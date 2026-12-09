@@ -13,6 +13,8 @@ from prism.knobs import (
     analyze_knob_telemetry,
     load_telemetry,
     render_optimization_report,
+    render_session_leaderboard,
+    sort_sessions,
 )
 
 PRISM_ROOT = Path(__file__).resolve().parents[1]
@@ -151,3 +153,60 @@ def test_knobs_cli_turn_hydrate_outcome_and_analyze_round_trip(tmp_path):
     rep = json.loads(p4.stdout)
     assert rep["completed_sessions"] == 1
     assert rep["total_events"] == 5
+
+
+def test_sortable_problem_solution_and_human_intuition_review(tmp_path):
+    log = tmp_path / "review.jsonl"
+
+    # Session A: agent-only, modest files, 1 hydration
+    s_a = KnobSession("A-AGENT", PRISM_ROOT, ("prism/envelope.py",), agent="claude", log_path=log)
+    s_a.record_problem("Verify ADSR sample boundaries")
+    s_a.set_phase("sustain")
+    s_a.hydrate(["prism/envelope.py::sample_adsr"])
+    s_a.record_outcome("done", solution="Checked attack/decay/release clamps")
+
+    # Session B: larger slice + human intuition visual cue -> biggest savings & intuition top rank
+    s_b = KnobSession("B-INTUITION", PRISM_ROOT, SAMPLE_FILES, agent="ag", log_path=log)
+    s_b.record_problem("Why is sidechain floor holding background energy?")
+    s_b.mute_band("ARCH")
+    s_b.visual_cue(
+        ["MODEL:4"],
+        ["prism/envelope.py::sidechain_compress_signal"],
+        intuition="Spotted bright flux spike at MODEL:4 without priming a bug guess",
+    )
+    s_b.record_outcome(
+        "done",
+        solution="Confirmed floor=0.12 release curve held; fixed caller threshold",
+        intuition="Pure positional cue isolated root function in 1 hop",
+    )
+
+    events = load_telemetry(log)
+    by_saved = sort_sessions(events, sort_by="saved")
+    assert [r.session_id for r in by_saved] == ["B-INTUITION", "A-AGENT"]
+    assert by_saved[0].problem == "Why is sidechain floor holding background energy?"
+    assert "Confirmed floor=0.12" in by_saved[0].solution
+    assert "Pure positional cue" in by_saved[0].human_intuition
+
+    by_intuition = sort_sessions(events, sort_by="intuition", only_human=True)
+    assert [r.session_id for r in by_intuition] == ["B-INTUITION"]
+    assert by_intuition[0].human_cues >= 1
+
+    by_hyd = sort_sessions(events, sort_by="hydrations")
+    assert by_hyd[0].session_id == "A-AGENT" and by_hyd[0].hydration_misses == 1
+
+    with pytest.raises(ValueError, match="intuition"):
+        sort_sessions(events, sort_by="bad_key")
+
+    board = render_session_leaderboard(by_saved, sort_by="saved")
+    assert "Problem:   Why is sidechain floor holding background energy?" in board
+    assert "Solution:  Confirmed floor=0.12" in board
+    assert "Intuition:" in board
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "prism.knobs", "review", "--log", str(log), "--sort", "intuition", "--only-human", "--json"],
+        text=True,
+        capture_output=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    rows = json.loads(proc.stdout)
+    assert len(rows) == 1 and rows[0]["session_id"] == "B-INTUITION"

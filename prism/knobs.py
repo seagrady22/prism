@@ -58,22 +58,28 @@ from prism.skeleton import (
 
 __all__ = [
     "VALID_PHASES",
+    "VALID_SORT_KEYS",
     "PHASE_T",
     "KnobState",
     "KnobEvent",
     "BandKnobStats",
     "TrajectoryPattern",
     "HarnessKnobStats",
+    "SessionSummary",
     "OptimizationReport",
     "KnobSession",
     "load_telemetry",
     "append_telemetry",
+    "summarize_sessions",
+    "sort_sessions",
     "analyze_knob_telemetry",
+    "render_session_leaderboard",
     "render_optimization_report",
     "main",
 ]
 
 VALID_PHASES: tuple[str, ...] = ("attack", "decay", "sustain", "release")
+VALID_SORT_KEYS: tuple[str, ...] = ("saved", "ratio", "intuition", "hydrations", "moves", "recent")
 PHASE_T: Mapping[str, float] = {
     "attack": 0.12,
     "decay": 0.28,
@@ -237,6 +243,7 @@ class KnobSession:
         *,
         agent: str = "claude",
         actor: str = "agent",
+        problem: str = "",
         log_path: Path | None = None,
         state: KnobState | None = None,
     ) -> None:
@@ -244,6 +251,7 @@ class KnobSession:
         self.repo_root = repo_root.resolve()
         self.agent = agent
         self.actor = actor
+        self.problem = problem.strip()
         self.log_path = (log_path or (self.repo_root / DEFAULT_LOG_REL)).resolve()
         self.state = state or KnobState()
 
@@ -473,6 +481,7 @@ class KnobSession:
         event_ids: Sequence[str],
         *,
         gesture: str = "focus_only",
+        intuition: str = "",
     ) -> KnobEvent:
         """Apply a bias-free positional visual cue (Note 08 §3a) with zero prose hypothesis."""
         old_keys = list(self.state.sidechain_keys)
@@ -485,6 +494,9 @@ class KnobSession:
             if new_keys and new_keys[0] in self.event_by_id
             else (source_bins[0].split(":", 1)[0].upper() if source_bins else "")
         )
+        reason_str = f"visual_cue:{gesture}"
+        if intuition.strip():
+            reason_str = f"{reason_str} | {intuition.strip()}"
         return self._record(
             knob="visual_cue",
             target=",".join(new_keys) or ",".join(source_bins),
@@ -493,19 +505,50 @@ class KnobSession:
             tokens_before=tok_before,
             tokens_after=self.current_tokens,
             band_affected=band,
-            reason=f"visual_cue:{gesture}",
+            reason=reason_str,
             actor="human",
         )
 
-    def record_outcome(self, status: str, *, note: str = "") -> KnobEvent:
+    def record_problem(self, problem: str, *, actor: str | None = None) -> KnobEvent:
+        """Record what problem this session is solving (for sortable post-hoc review)."""
+        self.problem = problem.strip()
+        return self._record(
+            knob="problem",
+            target=self.problem,
+            before="",
+            after=self.problem,
+            tokens_before=self.current_tokens,
+            tokens_after=self.current_tokens,
+            reason="problem_statement",
+            actor=actor or "human",
+        )
+
+    def record_outcome(
+        self,
+        status: str,
+        *,
+        note: str = "",
+        problem: str = "",
+        solution: str = "",
+        intuition: str = "",
+    ) -> KnobEvent:
+        """Record final outcome plus crisp problem/solution/human-intuition reflection."""
+        prob = problem.strip() or self.problem
+        sol = solution.strip() or note.strip()
+        payload = {
+            "status": status,
+            "problem": prob,
+            "solution": sol,
+            "intuition": intuition.strip(),
+        }
         return self._record(
             knob="outcome",
             target=status,
-            before=self.state.phase,
-            after=status,
+            before=prob,
+            after=payload,
             tokens_before=self.current_tokens,
             tokens_after=self.current_tokens,
-            reason=note,
+            reason=sol,
         )
 
 
@@ -543,6 +586,171 @@ class HarnessKnobStats:
     hydration_rate: float
     net_delta_tokens: int
     avg_compression_ratio: float
+
+
+@dataclass(frozen=True)
+class SessionSummary:
+    """Sortable problem/solution/intuition card for one completed or active session."""
+
+    session_id: str
+    agent: str
+    status: str                   # "done" | "error" | "waiting_input" | "open"
+    problem: str
+    solution: str
+    human_intuition: str
+    started_ts: float
+    ended_ts: float
+    raw_tokens: int
+    final_tokens: int
+    tokens_saved: int
+    final_ratio: float
+    move_count: int
+    human_cues: int
+    hydration_misses: int
+    trajectory: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
+    """Build one sortable problem/solution/human-intuition card per session."""
+    by_sid: dict[str, list[KnobEvent]] = defaultdict(list)
+    for ev in sorted(events, key=lambda x: x.ts):
+        by_sid[ev.session_id].append(ev)
+
+    cards: list[SessionSummary] = []
+    for sid, evs in by_sid.items():
+        problem = ""
+        solution = ""
+        intuition_notes: list[str] = []
+        status = "open"
+        agent = evs[0].agent
+        raw_tokens = 0
+        final_tokens = 0
+        final_ratio = 1.0
+        move_count = 0
+        human_cues = 0
+        hyd_misses = 0
+        traj: list[str] = []
+
+        for e in evs:
+            if e.raw_tokens > raw_tokens:
+                raw_tokens = e.raw_tokens
+            if e.knob == "problem":
+                problem = str(e.target or e.after or "").strip()
+                continue
+            if e.knob == "outcome":
+                status = str(e.target or "done")
+                if isinstance(e.after, Mapping):
+                    if e.after.get("problem"):
+                        problem = str(e.after["problem"]).strip()
+                    if e.after.get("solution"):
+                        solution = str(e.after["solution"]).strip()
+                    if e.after.get("intuition"):
+                        intuition_notes.append(str(e.after["intuition"]).strip())
+                elif e.reason:
+                    solution = e.reason.strip()
+                continue
+
+            # Regular knob move
+            move_count += 1
+            final_tokens = e.tokens_after
+            final_ratio = e.compression_ratio
+            traj.append(_step_signature(e))
+            if e.knob == "hydrate":
+                hyd_misses += 1
+            if e.actor == "human" or e.knob == "visual_cue":
+                human_cues += 1
+                if e.knob == "visual_cue":
+                    cue_note = f"cued {e.target}" + (f" ({e.reason})" if e.reason else "")
+                    intuition_notes.append(cue_note)
+                elif e.reason:
+                    intuition_notes.append(e.reason)
+
+        tokens_saved = max(0, raw_tokens - final_tokens) if raw_tokens else 0
+        cards.append(
+            SessionSummary(
+                session_id=sid,
+                agent=agent,
+                status=status,
+                problem=problem or "(unrecorded problem)",
+                solution=solution or "(in progress)",
+                human_intuition="; ".join(dict.fromkeys(n for n in intuition_notes if n)),
+                started_ts=evs[0].ts,
+                ended_ts=evs[-1].ts,
+                raw_tokens=raw_tokens,
+                final_tokens=final_tokens,
+                tokens_saved=tokens_saved,
+                final_ratio=final_ratio,
+                move_count=move_count,
+                human_cues=human_cues,
+                hydration_misses=hyd_misses,
+                trajectory=tuple(traj),
+            )
+        )
+    return cards
+
+
+def sort_sessions(
+    events: Sequence[KnobEvent],
+    *,
+    sort_by: str = "saved",
+    descending: bool = True,
+    status: str | None = None,
+    agent: str | None = None,
+    only_human: bool = False,
+    limit: int | None = None,
+) -> list[SessionSummary]:
+    """Filter and sort session records so humans can revisit what worked best and why."""
+    key_name = sort_by.strip().lower()
+    if key_name not in VALID_SORT_KEYS:
+        raise ValueError(f"Unknown sort key {sort_by!r}. Valid sort keys: {', '.join(VALID_SORT_KEYS)}")
+
+    cards = summarize_sessions(events)
+    if status:
+        cards = [c for c in cards if c.status == status]
+    if agent:
+        cards = [c for c in cards if c.agent == agent]
+    if only_human:
+        cards = [c for c in cards if c.human_cues > 0 or bool(c.human_intuition)]
+
+    key_fns = {
+        "saved": lambda c: (c.tokens_saved, c.final_ratio, c.ended_ts),
+        "ratio": lambda c: (c.final_ratio, c.tokens_saved, c.ended_ts),
+        "intuition": lambda c: (1 if c.human_intuition else 0, c.human_cues, c.final_ratio, c.tokens_saved),
+        "hydrations": lambda c: (c.hydration_misses, c.move_count, c.ended_ts),
+        "moves": lambda c: (c.move_count, c.final_ratio, c.ended_ts),
+        "recent": lambda c: (c.ended_ts, c.tokens_saved),
+    }
+    cards.sort(key=key_fns[key_name], reverse=descending)
+    return cards[:limit] if limit is not None else cards
+
+
+def render_session_leaderboard(
+    records: Sequence[SessionSummary],
+    *,
+    sort_by: str = "saved",
+) -> str:
+    """Render sortable Problem / Solution / Human-Intuition cards for revisiting what worked best."""
+    lines = [f"=== PRISM PROBLEM / SOLUTION REVIEW (sorted by: {sort_by}, n={len(records)}) ==="]
+    if not records:
+        lines.append("  (no matching sessions recorded yet)")
+        return "\n".join(lines)
+    for rank, r in enumerate(records, start=1):
+        human_tag = f"human_cues={r.human_cues}" if r.human_cues else "agent_only"
+        lines.append(
+            f"\n#{rank:<2d} {r.session_id} [{r.agent} | {r.status}]  "
+            f"{r.raw_tokens:,} -> {r.final_tokens:,} tok ({r.final_ratio:.2f}x, saved {r.tokens_saved:,})  "
+            f"| moves={r.move_count} hyd={r.hydration_misses} {human_tag}"
+        )
+        lines.append(f"    Problem:   {r.problem}")
+        lines.append(f"    Solution:  {r.solution}")
+        if r.human_intuition:
+            lines.append(f"    Intuition: {r.human_intuition}")
+        if r.trajectory:
+            lines.append(f"    Knobs:     {' -> '.join(r.trajectory)}")
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -616,7 +824,7 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
         sessions[ev.session_id].append(ev)
         knob_counts[ev.knob] += 1
         agent_sessions[ev.agent].add(ev.session_id)
-        if ev.knob != "outcome":
+        if ev.knob not in ("outcome", "problem"):
             agent_moves[ev.agent] += 1
             agent_deltas[ev.agent] += ev.delta_tokens
             if ev.compression_ratio > 0:
@@ -688,7 +896,7 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
         final_status = outcomes[-1] if outcomes else ""
         if final_status == "done":
             completed_sessions += 1
-        non_out = [e for e in evs if e.knob != "outcome"]
+        non_out = [e for e in evs if e.knob not in ("outcome", "problem")]
         if not non_out:
             continue
         sess_delta = sum(e.delta_tokens for e in non_out)
@@ -840,6 +1048,9 @@ def main(argv: list[str] | None = None) -> int:
     p_turn.add_argument("--eq", nargs="*", default=[], help="Band gains as BAND=GAIN (e.g. DEVOPS=0.0 UNIT=1.5)")
     p_turn.add_argument("--phase", default=None, choices=VALID_PHASES)
     p_turn.add_argument("--duck", nargs="*", default=None, help="Sidechain key event_ids (empty clears sidechain)")
+    p_turn.add_argument("--problem", default="", help="Short problem statement for sortable post-hoc review")
+    p_turn.add_argument("--cue", nargs="*", default=None, help="Bias-free human visual cue event_ids")
+    p_turn.add_argument("--intuition", default="", help="Optional human intuition note for visual cue")
     p_turn.add_argument("--reason", default="")
     p_turn.add_argument("--print-skeleton", action="store_true")
 
@@ -850,13 +1061,24 @@ def main(argv: list[str] | None = None) -> int:
     p_hyd.add_argument("--ids", nargs="+", required=True)
     p_hyd.add_argument("--reason", default="")
 
-    p_out = sub.add_parser("outcome", parents=[sub_common], help="Record final session outcome (done | error | waiting_input).")
+    p_out = sub.add_parser("outcome", parents=[sub_common], help="Record final session outcome + problem/solution/intuition summary.")
     p_out.add_argument("--session", required=True)
     p_out.add_argument("--agent", default="claude")
     p_out.add_argument("--status", required=True, choices=("done", "error", "waiting_input"))
+    p_out.add_argument("--problem", default="")
+    p_out.add_argument("--solution", default="")
+    p_out.add_argument("--intuition", default="")
     p_out.add_argument("--note", default="")
 
     sub.add_parser("analyze", parents=[sub_common], help="Analyze recorded knob telemetry and surface optimization patterns.")
+
+    p_rev = sub.add_parser("review", parents=[sub_common], help="Sortable Problem / Solution / Human-Intuition leaderboard.")
+    p_rev.add_argument("--sort", dest="sort_by", default="saved", choices=VALID_SORT_KEYS)
+    p_rev.add_argument("--asc", action="store_true", help="Sort ascending instead of descending.")
+    p_rev.add_argument("--status", default=None, choices=("done", "error", "waiting_input", "open"))
+    p_rev.add_argument("--agent", default=None)
+    p_rev.add_argument("--only-human", action="store_true", help="Show only sessions with human intuition/visual cues.")
+    p_rev.add_argument("--limit", type=int, default=20)
 
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
@@ -870,10 +1092,32 @@ def main(argv: list[str] | None = None) -> int:
             print(render_optimization_report(report))
         return 0
 
+    if args.cmd == "review":
+        records = sort_sessions(
+            load_telemetry(log_path),
+            sort_by=args.sort_by,
+            descending=not args.asc,
+            status=args.status,
+            agent=args.agent,
+            only_human=args.only_human,
+            limit=args.limit,
+        )
+        if args.as_json:
+            print(json.dumps([r.to_dict() for r in records], indent=2))
+        else:
+            print(render_session_leaderboard(records, sort_by=args.sort_by))
+        return 0
+
     if args.cmd == "outcome":
         state = _load_state(log_path, args.session)
         sess = KnobSession(args.session, repo, (), agent=args.agent, log_path=log_path, state=state)
-        ev = sess.record_outcome(args.status, note=args.note)
+        ev = sess.record_outcome(
+            args.status,
+            note=args.note,
+            problem=args.problem,
+            solution=args.solution,
+            intuition=args.intuition,
+        )
         print(json.dumps(ev.to_dict(), indent=2) if args.as_json else f"Recorded outcome {args.status} for {args.session}")
         return 0
 
@@ -891,8 +1135,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "turn":
         state = _load_state(log_path, args.session)
-        sess = KnobSession(args.session, repo, args.files, agent=args.agent, actor=args.actor, log_path=log_path, state=state)
+        sess = KnobSession(args.session, repo, args.files, agent=args.agent, actor=args.actor, problem=args.problem, log_path=log_path, state=state)
         logged: list[KnobEvent] = []
+        if args.problem:
+            logged.append(sess.record_problem(args.problem, actor=args.actor))
         if args.phase:
             logged.append(sess.set_phase(args.phase, reason=args.reason))
         for item in args.eq:
@@ -905,6 +1151,8 @@ def main(argv: list[str] | None = None) -> int:
                 logged.append(sess.sidechain_duck(args.duck, reason=args.reason))
             else:
                 logged.append(sess.clear_sidechain(reason=args.reason))
+        if args.cue:
+            logged.append(sess.visual_cue([], args.cue, intuition=args.intuition))
         _save_state(log_path, args.session, sess.state)
         if args.as_json:
             print(json.dumps({

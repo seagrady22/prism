@@ -20,10 +20,10 @@ When given a set of Python or Markdown files for a task, compress them locally (
 
 You have direct access to Prism's 12-band EQ, ADSR phase, sidechain ducking, and hydration knobs—and every adjustment is logged (metadata only, zero raw source) so we can mine what optimization patterns actually win:
 
-- `python3 -m prism.knobs turn --session <ID> --agent claude|ag --files ... [--phase attack|decay|sustain|release] [--eq DEVOPS=0.0 UNIT=1.5] [--duck <event_id>] [--print-skeleton]`
+- `python3 -m prism.knobs turn --session <ID> --agent claude|ag --files ... [--problem "..."] [--phase attack|decay|sustain|release] [--eq DEVOPS=0.0 UNIT=1.5] [--duck <event_id>] [--cue <event_id> --intuition "..."]`
 - `python3 -m prism.knobs hydrate --session <ID> --agent claude|ag --files ... --ids <event_id>` *(logs exact band over-compression misses)*
-- `python3 -m prism.knobs outcome --session <ID> --agent claude|ag --status done|error|waiting_input`
-- `python3 -m prism.knobs analyze` *(shows per-band auto-tuning suggestions, winning 2/3-step knob trajectories, and cross-harness stats)*
+- `python3 -m prism.knobs outcome --session <ID> --agent claude|ag --status done|error|waiting_input --solution "..." [--intuition "..."]`
+- `python3 -m prism.knobs analyze` / `review --sort saved|ratio|intuition|hydrations|moves|recent [--only-human]` *(mines band tuning + sortable Problem/Solution/Intuition history)*
 
 ## 2. Minimal-Node Orchestration (`prism.hub`)
 
