@@ -341,6 +341,9 @@ class NodeBroker:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         (self.state_dir / "packets").mkdir(exist_ok=True)
         (self.state_dir / "logs").mkdir(exist_ok=True)
+        ignore = self.state_dir / ".gitignore"
+        if not ignore.exists():  # packets hold source skeletons; logs and tokens are private
+            ignore.write_text("# Written by prism.hub: nothing in here belongs in git.\n*\n", encoding="utf-8")
         self._lock = threading.RLock()
         self.nodes: dict[str, NodeSpec] = {}
         self.asks: dict[str, AskItem] = {}

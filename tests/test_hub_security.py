@@ -173,3 +173,8 @@ def test_the_hub_binds_loopback_only(tmp_path):
     broker = NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state")
     with pytest.raises(ValueError, match="loopback"):
         make_http_server(broker, host="0.0.0.0", port=0)
+
+
+def test_the_state_dir_keeps_itself_out_of_git(tmp_path):
+    NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state")
+    assert "*" in (tmp_path / "state" / ".gitignore").read_text().splitlines()
