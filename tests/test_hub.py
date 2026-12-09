@@ -24,7 +24,7 @@ def test_broker_precompresses_node_ducks_on_sidechain_and_routes_user_asks(tmp_p
         "N1",
         "Inspect sidechain compression",
         agent="claude",
-        files=("prism/envelope.py", "prism/spectrum.py", "notes/07-skeletons-sidechaining-and-multiband.md"),
+        files=("lab/envelope.py", "lab/spectrum.py", "notes/07-skeletons-sidechaining-and-multiband.md"),
         done_when="Verify ducking gain floor and release recovery.",
     )
     assert n1.raw_tokens > n1.packet_tokens
@@ -32,9 +32,9 @@ def test_broker_precompresses_node_ducks_on_sidechain_and_routes_user_asks(tmp_p
     assert (tmp_path / ".prism_hub" / "packets" / "N1.md").is_file()
 
     # Sidechain duck shrinks packet further while keeping key function lossless
-    n1_ducked = broker.sidechain_duck("N1", ["prism/envelope.py::sidechain_compress_signal"])
+    n1_ducked = broker.sidechain_duck("N1", ["lab/envelope.py::sidechain_compress_signal"])
     assert n1_ducked.packet_tokens < n1.packet_tokens
-    assert "[MODEL:full] prism/envelope.py::sidechain_compress_signal" in n1_ducked.packet_text
+    assert "[MODEL:full] lab/envelope.py::sidechain_compress_signal" in n1_ducked.packet_text
 
     # Dispatch against a mock CLI worker that emits an `ASK:` user-input request!
     mock_ask_cmd = [sys.executable, "-c", "import sys; _ = sys.stdin.read(); print('ASK: Keep floor at 0.12?')"]
@@ -57,7 +57,7 @@ def test_broker_precompresses_node_ducks_on_sidechain_and_routes_user_asks(tmp_p
     assert "Verified floor=0.12 passes." in n2.packet_text
 
     # On-demand lossless span hydration
-    spans = broker.hydrate_node_spans("N1", ["prism/envelope.py::sidechain_duck_bands"])
+    spans = broker.hydrate_node_spans("N1", ["lab/envelope.py::sidechain_duck_bands"])
     assert len(spans) == 1 and "def sidechain_duck_bands" in spans[0]["source"]
 
 

@@ -16,14 +16,14 @@ When given a set of Python or Markdown files for a task, compress them locally (
   - Treat positional cues as **bias-free spatial impulses**: focus full attention at that coordinate without inventing or confirming unverified hypotheses.
 - **Exact Lossless Hydration:** Before editing any stubbed symbol, call `prism.skeleton.hydrate_spans(events, sources, [event_id])` to pull the exact raw lines—never guess missing lines from a stub.
 
-## 1a. Live Agent Knobs & Optimization Telemetry (`prism.knobs`)
+## 1a. Live Agent Knobs & Optimization Telemetry (`lab.knobs`)
 
 You have direct access to Prism's 12-band EQ, ADSR phase, sidechain ducking, and hydration knobs—and every adjustment is logged (metadata only, zero raw source) so we can mine what optimization patterns actually win:
 
-- `python3 -m prism.knobs turn --session <ID> --agent claude|ag --files ... [--problem "..."] [--phase attack|decay|sustain|release] [--eq DEVOPS=0.0 UNIT=1.5] [--duck <event_id>] [--cue <event_id> --intuition "..."]`
-- `python3 -m prism.knobs hydrate --session <ID> --agent claude|ag --files ... --ids <event_id>` *(logs exact band over-compression misses)*
-- `python3 -m prism.knobs outcome --session <ID> --agent claude|ag --status done|error|waiting_input --solution "..." [--intuition "..."]`
-- `python3 -m prism.knobs analyze` / `review --sort saved|ratio|intuition|hydrations|moves|recent [--only-human]` *(mines band tuning + sortable Problem/Solution/Intuition history)*
+- `python3 -m lab.knobs turn --session <ID> --agent claude|ag --files ... [--problem "..."] [--phase attack|decay|sustain|release] [--eq DEVOPS=0.0 UNIT=1.5] [--duck <event_id>] [--cue <event_id> --intuition "..."]`
+- `python3 -m lab.knobs hydrate --session <ID> --agent claude|ag --files ... --ids <event_id>` *(logs exact band over-compression misses)*
+- `python3 -m lab.knobs outcome --session <ID> --agent claude|ag --status done|error|waiting_input --solution "..." [--intuition "..."]`
+- `python3 -m lab.knobs analyze` / `review --sort saved|ratio|intuition|hydrations|moves|recent [--only-human]` *(mines band tuning + sortable Problem/Solution/Intuition history)*
 
 ## 2. Minimal-Node Orchestration (`prism.hub`)
 

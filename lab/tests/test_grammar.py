@@ -1,7 +1,7 @@
 """Unit tests for Prism-12 compositional sentence grammar & Duolingo-style curriculum tiers."""
 from __future__ import annotations
 
-from prism.grammar import PrismGrammar
+from lab.grammar import PrismGrammar
 
 
 def test_novice_tier1_cross_language_sentences_including_sov_japanese():

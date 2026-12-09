@@ -26,7 +26,7 @@ from fractions import Fraction
 from typing import Mapping, Sequence
 import numpy as np
 
-from prism.graph_basis import BASE_INDEX, BASE_KEYS
+from lab.graph_basis import BASE_INDEX, BASE_KEYS
 
 __all__ = [
     "BASE_PRIMES",

@@ -40,7 +40,7 @@ Smoothing each bin with a fast attack coefficient ($\alpha_{\text{rise}} \approx
 
 ### Primitive 4 — Spectral Flux Onset Detector & Topology State
 Tracking positive bin-over-bin energy deltas weighted by a focus bell (`flux += max(0, cur - prev) * weight`) gives a zero-LLM **transient trigger (`onsetEnv`)**. When `fluxNorm` crosses a threshold, a topology phase counter advances—marking a genuine structural transition rather than steady-state hum.
-- **In Prism:** `onsetEnv` automatically flags the exact turn or commit where a session shifted regimes (e.g., from clean implementation into a failing-gate thrash loop)—and acts as the **sidechain key trigger** for `prism.envelope.sidechain_compress_signal`.
+- **In Prism:** `onsetEnv` automatically flags the exact turn or commit where a session shifted regimes (e.g., from clean implementation into a failing-gate thrash loop)—and acts as the **sidechain key trigger** for `lab.envelope.sidechain_compress_signal`.
 
 ### Primitive 5 — Dedicated Meta-Feature Channels Packed Into Top Bins
 Packing scalar health signals directly into reserved trailing bins of the same uniform vector (`[lowBand, midBand, highBand, phaseLockEnv, midBassBand, onsetEnv, topologyState, globalPulse]`) lets any renderer—whether a 60fps GLSL shader, an HTML Canvas, or an 80×24 ASCII monitor—drive layout, thickness, and alert brightness from one flat array with zero custom schema plumbing.

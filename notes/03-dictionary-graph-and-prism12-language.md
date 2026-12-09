@@ -1,6 +1,6 @@
 # Note 03 — Dictionary-Thesaurus Graph Invariance & Prism-12 Language Spec (v0.1)
 
-*Date: 2026-12-08 · Code: `prism/graph_basis.py`, `prism/lang.py` · Tests: `tests/test_prism12.py`.*
+*Date: 2026-12-08 · Code: `lab/graph_basis.py`, `lab/lang.py` · Tests: `lab/tests/test_prism12.py`.*
 
 ## 1. The Stretching Principle ("2 Different Structures, 2 Meanings")
 

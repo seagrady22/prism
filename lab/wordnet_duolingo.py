@@ -22,7 +22,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import eigsh
 
-from prism.wordnet_lab import (
+from lab.wordnet_lab import (
     build_dict_thesaurus_graph,
     build_native_polysemy_graph,
     load_language_data,

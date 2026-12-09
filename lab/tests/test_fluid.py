@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from prism.fluid import (
+from lab.fluid import (
     GLYPH_MODES,
     SCENES,
     FluidField,
@@ -36,7 +36,7 @@ def test_fluid_solver_is_stable_incompressible_and_respects_prism_obstacle():
 
 
 def test_scan_repo_telemetry_reads_real_prism_layers_and_bins():
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     tel = scan_repo_telemetry(repo_root)
 
     assert tel.file_count >= 10
@@ -50,7 +50,7 @@ def test_scan_repo_telemetry_reads_real_prism_layers_and_bins():
 
 
 def test_all_scenes_and_glyph_modes_render_exact_terminal_geometry():
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     tel = scan_repo_telemetry(repo_root)
 
     for scene in SCENES:
@@ -73,7 +73,7 @@ def test_all_scenes_and_glyph_modes_render_exact_terminal_geometry():
 
 
 def test_sidechain_kick_ducks_background_gain_and_boosts_key_energy():
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     tel = scan_repo_telemetry(repo_root)
     eng = PrismFluidEngine(tel, width=80, height=22, scene="sidechain", glyph_mode="flow")
     for _ in range(10):

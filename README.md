@@ -37,7 +37,7 @@ flowchart LR
 ```
 
 1. **Skeletonize locally (`prism.skeleton`):** Parse Python (via stdlib AST) and Markdown (via headings) into compact, address-tagged cards (`file::symbol (L10-L42)`), ranked by relative novelty inside the current task.
-2. **Mix & compress by engineering band (`prism.envelope`):** Like a studio mixing console, Prism splits context into 12 software-engineering bands (types, contracts, unit tests, core logic, docs, DevOps). Bloated low-priority docs hit a hard limiter while interfaces stay crisp. When a high-priority focus item or failing test fires, **sidechain ducking** automatically drops background files to compact stubs or addresses so the active issue stands out.
+2. **Mix & compress by engineering band (`prism.bands`):** Like a studio mixing console, Prism splits context into 12 software-engineering bands (types, contracts, unit tests, core logic, docs, DevOps). Bloated low-priority docs hit a hard limiter while interfaces stay crisp. When a high-priority focus item or failing test fires, **sidechain ducking** automatically drops background files to compact stubs or addresses so the active issue stands out.
 3. **Hydrate exact spans on demand:** Once the LLM picks the 1–3 symbols it actually needs to modify, Prism hydrates **only those exact line ranges** back to 100% lossless source code.
 
 > **New to the concepts behind Prism?** Read our plain-English visual walkthrough with diagrams and links to the underlying math: [**How Prism Works →**](docs/how-prism-works.md)
@@ -68,20 +68,20 @@ Prism is organized into three modular layers—all built on **Python stdlib + Nu
 flowchart TD
     subgraph L1["Layer 1: Token Spend Reduction & Local Orchestration"]
         SK["prism/skeleton.py<br/>AST & Heading Skeleton + Lossless Hydrator"]
-        EN["prism/envelope.py<br/>12-Band EQ, ADSR, Multiband & Sidechain"]
+        EN["lab/envelope.py<br/>12-Band EQ, ADSR, Multiband & Sidechain"]
         HB["prism/hub.py<br/>Local HTTP Node Broker + Hyper/tmux Deck"]
         EN --> SK --> HB
     end
 
     subgraph L2["Layer 2: Token Spectroscopy & Prompt Diagnostics"]
-        SP["prism/spectrum.py<br/>Permutation-Normalized FFT & Phase-Delta Gate"]
+        SP["lab/spectrum.py<br/>Permutation-Normalized FFT & Phase-Delta Gate"]
     end
 
     subgraph L3["Layer 3: Experimental Semantic Compression Research"]
-        GB["prism/graph_basis.py<br/>Graph Laplacian 12-Pole Basis"]
-        LN["prism/lang.py & grammar.py<br/>Prism-12 Cross-Lingual Clauses"]
-        RT["prism/rationals.py<br/>Prime-Rational & Continued-Fraction Algebra"]
-        WN["prism/wordnet_lab.py & wordnet_duolingo.py<br/>4-Language WordNet Benchmarks"]
+        GB["lab/graph_basis.py<br/>Graph Laplacian 12-Pole Basis"]
+        LN["lab/lang.py & grammar.py<br/>Prism-12 Cross-Lingual Clauses"]
+        RT["lab/rationals.py<br/>Prime-Rational & Continued-Fraction Algebra"]
+        WN["lab/wordnet_lab.py & wordnet_duolingo.py<br/>4-Language WordNet Benchmarks"]
         GB --> LN --> RT
         GB -.-> WN
     end
@@ -91,10 +91,10 @@ flowchart TD
 
 | Area | Modules | Purpose | Deep Dive |
 |---|---|---|---|
-| **Pre-LLM Token Compression** | [`prism/skeleton.py`](prism/skeleton.py), [`prism/envelope.py`](prism/envelope.py) | 12-band multiband limiting, sidechain ducking, relative ranking, exact-span hydration | [How Prism Works](docs/how-prism-works.md) · [Note 06](notes/06-twelve-band-eq-and-enveloping.md) · [Note 07](notes/07-skeletons-sidechaining-and-multiband.md) |
+| **Pre-LLM Token Compression** | [`prism/skeleton.py`](prism/skeleton.py), [`prism/bands.py`](prism/bands.py) | 12-band multiband limiting, sidechain ducking, relative ranking, exact-span hydration | [How Prism Works](docs/how-prism-works.md) · [Note 06](notes/06-twelve-band-eq-and-enveloping.md) · [Note 07](notes/07-skeletons-sidechaining-and-multiband.md) |
 | **Local Agent Node Broker** | [`prism/hub.py`](prism/hub.py) | Zero-MCP localhost HTTP/JSON broker + 4-pane Hyper/tmux deck for ephemeral Claude & Antigravity workers | [How Prism Works](docs/how-prism-works.md#4-ephemeral-worker-nodes-prism-hub) |
-| **Token Spectroscopy & Drift** | [`prism/spectrum.py`](prism/spectrum.py) | Permutation-normalized frequency spectra, phase-locked concept chords, prompt phase-delta gate | [Note 00](notes/00-founding-experiments.md) · [Note 01](notes/01-translation-phase-delta.md) · [Note 02](notes/02-proof-sketch-and-falsification.md) |
-| **Semantic Basis *(Research)*** | [`prism/graph_basis.py`](prism/graph_basis.py), [`prism/lang.py`](prism/lang.py), [`prism/grammar.py`](prism/grammar.py), [`prism/rationals.py`](prism/rationals.py) | Cross-lingual 12-concept Graph Laplacian basis, SVO/SOV grammar, prime-rational & continued-fraction encodings | [Note 03](notes/03-dictionary-graph-and-prism12-language.md) · [Note 04](notes/04-real-wordnet-and-compositional-grammar.md) · [Note 05](notes/05-primes-rationals-and-semantic-compression.md) |
+| **Token Spectroscopy & Drift** | [`lab/spectrum.py`](lab/spectrum.py) | Permutation-normalized frequency spectra, phase-locked concept chords, prompt phase-delta gate | [Note 00](notes/00-founding-experiments.md) · [Note 01](notes/01-translation-phase-delta.md) · [Note 02](notes/02-proof-sketch-and-falsification.md) |
+| **Semantic Basis *(Research)*** | [`lab/graph_basis.py`](lab/graph_basis.py), [`lab/lang.py`](lab/lang.py), [`lab/grammar.py`](lab/grammar.py), [`lab/rationals.py`](lab/rationals.py) | Cross-lingual 12-concept Graph Laplacian basis, SVO/SOV grammar, prime-rational & continued-fraction encodings | [Note 03](notes/03-dictionary-graph-and-prism12-language.md) · [Note 04](notes/04-real-wordnet-and-compositional-grammar.md) · [Note 05](notes/05-primes-rationals-and-semantic-compression.md) |
 
 ---
 
@@ -122,27 +122,27 @@ from prism import (
     hydrate_spans,
 )
 
-py_src = Path("prism/envelope.py").read_text()
+py_src = Path("lab/envelope.py").read_text()
 md_src = Path("notes/07-skeletons-sidechaining-and-multiband.md").read_text()
 
 events = (
-    extract_python_skeleton(py_src, "prism/envelope.py")
+    extract_python_skeleton(py_src, "lab/envelope.py")
     + extract_markdown_skeleton(md_src, "notes/07-skeletons-sidechaining-and-multiband.md")
 )
 
 # Sidechain-duck background symbols while keeping the active function 100% full
 compressed = compress_skeleton(
     events,
-    sidechain_key_ids=("prism/envelope.py::sidechain_compress_signal",),
+    sidechain_key_ids=("lab/envelope.py::sidechain_compress_signal",),
 )
 print(f"{compressed.raw_total_tokens:,} -> {compressed.compressed_total_tokens:,} tok ({compressed.compression_ratio:.2f}x)")
 
 # Render compact skeleton prompt for the LLM
-sources = {"prism/envelope.py": py_src, "notes/07-skeletons-sidechaining-and-multiband.md": md_src}
+sources = {"prism/bands.py": py_src, "notes/07-skeletons-sidechaining-and-multiband.md": md_src}
 prompt_skeleton = render_skeleton(compressed, sources)
 
 # Later, hydrate ONLY the exact line ranges the LLM asks to edit (100% lossless)
-spans = hydrate_spans(events, sources, ["prism/envelope.py::multiband_compress_bands"])
+spans = hydrate_spans(events, sources, ["prism/bands.py::multiband_compress_bands"])
 ```
 
 ### 2. Inspect Token Structure & Prompt Drift (Zero LLM)

@@ -62,7 +62,7 @@ def test_sidechain_key_ducks_background_events_to_clear_headroom():
     prism_root = Path(__file__).resolve().parents[1]
     sources = {}
     all_events = []
-    for rel in ("prism/spectrum.py", "prism/envelope.py", "notes/06-twelve-band-eq-and-enveloping.md"):
+    for rel in ("lab/spectrum.py", "lab/envelope.py", "notes/06-twelve-band-eq-and-enveloping.md"):
         txt = (prism_root / rel).read_text(encoding="utf-8")
         sources[rel] = txt
         if rel.endswith(".py"):
@@ -71,7 +71,7 @@ def test_sidechain_key_ducks_background_events_to_clear_headroom():
             all_events.extend(extract_markdown_skeleton(txt, rel))
 
     normal = compress_skeleton(all_events)
-    key_id = "prism/envelope.py::sidechain_compress_signal"
+    key_id = "lab/envelope.py::sidechain_compress_signal"
     ducked = compress_skeleton(all_events, sidechain_key_ids=(key_id,))
 
     assert ducked.sidechain_active is True

@@ -1,6 +1,6 @@
 # Note 01 — Exercise: Measuring the Translation Phase Delta of an LLM-Relayed Prompt
 
-*Date: 2026-12-08 · Engine: `prism.spectrum.compute_phase_delta` (pure NumPy, zero LLM).*
+*Date: 2026-12-08 · Engine: `lab.spectrum.compute_phase_delta` (pure NumPy, zero LLM).*
 
 ## Question
 

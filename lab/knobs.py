@@ -21,11 +21,11 @@ to an append-only JSONL telemetry ledger (metadata only, zero raw code/PII):
    - Cross-harness breakdown (`claude` vs `ag` vs `human`).
 
 CLI usage:
-    python3 -m prism.knobs turn --session N1 --agent claude --files a.py b.py \\
+    python3 -m lab.knobs turn --session N1 --agent claude --files a.py b.py \\
         --eq DEVOPS=0.0 UI=0.3 --phase attack --duck a.py::fn
-    python3 -m prism.knobs hydrate --session N1 --agent claude --files a.py b.py --ids a.py::helper
-    python3 -m prism.knobs outcome --session N1 --agent claude --status done
-    python3 -m prism.knobs analyze --log .prism_hub/telemetry/knobs.jsonl
+    python3 -m lab.knobs hydrate --session N1 --agent claude --files a.py b.py --ids a.py::helper
+    python3 -m lab.knobs outcome --session N1 --agent claude --status done
+    python3 -m lab.knobs analyze --log .prism_hub/telemetry/knobs.jsonl
 """
 from __future__ import annotations
 
@@ -38,13 +38,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism.envelope import (
-    DEFAULT_MULTIBAND_RACK,
-    PRESET_ENVELOPES,
-    SE_BIN_KEYS,
-    BandCompressorSpec,
-    evaluate_lifetime_envelope,
-)
+from prism.bands import DEFAULT_MULTIBAND_RACK, SE_BIN_KEYS, BandCompressorSpec
+from lab.envelope import PRESET_ENVELOPES, evaluate_lifetime_envelope
 from prism.skeleton import (
     CompressedSkeleton,
     HydratedSpan,

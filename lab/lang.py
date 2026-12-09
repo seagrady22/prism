@@ -24,12 +24,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 import numpy as np
 
-from prism.graph_basis import (
-    BASE_INDEX,
-    BASE_KEYS,
-    LexicalGraph,
-    build_language_graph,
-)
+from lab.graph_basis import BASE_INDEX, BASE_KEYS, LexicalGraph, build_language_graph
 
 __all__ = [
     "PrismExpression",

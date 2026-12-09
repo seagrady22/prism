@@ -1,6 +1,6 @@
 # Note 04 — Real 4-Language WordNet Spectroscopy (Duolingo Core vs. Full Tree) & Compositional Prism-12 Grammar
 
-*Date: 2026-12-08 · Code: `prism/wordnet_lab.py`, `prism/wordnet_duolingo.py`, `prism/grammar.py` · Tests: `tests/test_grammar.py`.*
+*Date: 2026-12-08 · Code: `lab/wordnet_lab.py`, `lab/wordnet_duolingo.py`, `lab/grammar.py` · Tests: `lab/tests/test_grammar.py`.*
 
 ## 1. Real Uncurated WordNet Experiment (EN, ES, FR, JA — 347k Words)
 
@@ -35,7 +35,7 @@ Even at the Novice Core, cross-lingual `mean_cos` hits **`0.51–0.67`** (`2.8×
 
 ---
 
-## 2. Prism-12 Compositional Sentence Grammar (`prism/grammar.py`)
+## 2. Prism-12 Compositional Sentence Grammar (`lab/grammar.py`)
 
 Unrelated tokens in a bag carry no directed meaning (`"prism splits light"` vs `"light splits prism"` have `0.0°` bag-of-words angle). `PrismGrammar` lifts Prism-12 from isolated words to **directed compositional clause trees**, structured in Duolingo-style curriculum tiers (**Tier 1 Novice Core** → **Tier 2 Systems/Prism**):
 
@@ -43,7 +43,7 @@ Unrelated tokens in a bag carry no directed meaning (`"prism splits light"` vs `
 (SUBJ:SEP:0.72 TRN:0.55 TRU:0.42/prism) --[SEP:0.85 TRN:0.53/split @tok ~2 +gen]--> (OBJ:ENT:0.75 GEN:0.50 ORD:0.35/new+token) :: (CTX:TRU:0.81 SEP:0.56/clear+color)
 ```
 
-### Verified Capabilities (`tests/test_grammar.py`)
+### Verified Capabilities (`lab/tests/test_grammar.py`)
 1. **Cross-lingual SVO & SOV sentence invariance:** `"I eat bread"` (`EN`), `"yo como pan"` (`ES`), `"je mange pain"` (`FR`), and SOV Japanese `"watashi pan taberu"` (`JA`) all encode to the **exact same directional Prism-12 clause (`0.0°` stretch)** and realize cleanly across all four languages.
 2. **Role-swap detection:** `"prism splits light"` vs `"light splits prism"` triggers `role_swap_detected=True` with **`> 25°` directional stretch** (where orderless bag-of-words reports `0.0°`).
 3. **Lossless wire round-trip & compound clause trees:** `parse_wire(clause.format())` recovers the clause within `< 1.0°`, and compound sentences chain via explicit relational operators (`=>` cause, `->` sequence, `|/` contrast, `&` co-occurrence).

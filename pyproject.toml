@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "prism-tokens"
 version = "0.1.0"
-description = "Open-source, CPU-only pre-LLM token compression, AST skeleton hydration, token spectroscopy, and local agent node brokerage to help reduce LLM token spend."
+description = "Compress Python and Markdown files into token skeletons with exact line ranges, and hand minimal packets to coding agents."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -23,14 +23,10 @@ keywords = [
     "ast",
     "claude-code",
     "ai-agents",
-    "signal-processing",
-    "fft",
-    "spectroscopy",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
@@ -40,11 +36,9 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Libraries :: Python Modules",
-    "Topic :: Text Processing :: Linguistic",
 ]
-dependencies = [
-    "numpy>=1.26",
-]
+# The core (prism/) is standard library only; the research code in lab/ needs the extras.
+dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/seagrady22/prism"
@@ -53,7 +47,11 @@ Documentation = "https://github.com/seagrady22/prism/blob/main/docs/how-prism-wo
 Issues = "https://github.com/seagrady22/prism/issues"
 
 [project.optional-dependencies]
+lab = [
+    "numpy>=1.26",
+]
 wordnet = [
+    "numpy>=1.26",
     "scipy>=1.11",
     "wn>=0.9",
 ]
@@ -69,4 +67,4 @@ include = ["prism*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["tests", "lab/tests"]

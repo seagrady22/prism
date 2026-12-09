@@ -36,9 +36,9 @@ Community-ready engineering tickets for Prism Hub and the core token-spectroscop
 ## `PRISM-003` — Bi-Directional Visual Cueing (`POST /cue` Reverse-Prism Protocol)
 
 - **Priority:** High (bridges `PRISM-001` Monitor & interactive shaders back into `prism.hub`)
-- **Area:** `prism/hub.py`, `prism/envelope.py`, `notes/08-synthesthesia-and-bidirectional-visual-cueing.md`
+- **Area:** `prism/hub.py`, `lab/envelope.py`, `notes/08-synthesthesia-and-bidirectional-visual-cueing.md`
 - **Why it matters:** Turns Prism visualizers (ASCII Monitor, HTML/Canvas Strata, or WebGL/OpenGL *Orbit Ink* shaders) from passive read-only dashboards into **playable bidirectional control surfaces**: when the human eye spots a flux spike or phase-coherent arc, clicking/selecting that bin cues the broker directly (`sidechain_duck`, `hydrate`, `spawn_node`, `eq_override`, or external OSC/webhook) with zero prose translation.
 - **Done when:**
   - The hub exposes `POST /cue` accepting a typed `VisualCue` (`gesture`, `source_bins`, `event_ids`, `action`, `eq_override`) and broadcasts cue telemetry over SSE `/events`.
-  - `prism/spectrum.py` / `prism/envelope.py` exposes pairwise **phase-coherence edges** and **spectral-flux onset triggers** matching Note 08's forward primitives.
+  - `lab/spectrum.py` / `lab/envelope.py` exposes pairwise **phase-coherence edges** and **spectral-flux onset triggers** matching Note 08's forward primitives.
   - Contract tests verify clicking a phase-coherent pair spawns a compressed minimal node and clicking a flux spike triggers lossless sidechain hydration.

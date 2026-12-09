@@ -39,7 +39,7 @@ flowchart LR
 > - [Discrete Fourier Transform (DFT) / FFT](https://en.wikipedia.org/wiki/Fast_Fourier_transform) — splits sequences into short-range vs. long-range waves.
 > - [Wiener–Khinchin theorem](https://en.wikipedia.org/wiki/Wiener%E2%80%93Khinchin_theorem) — connects a sequence's repetition patterns to its frequency power spectrum.
 > - [Self-information (Surprisal / IDF)](https://en.wikipedia.org/wiki/Information_content) — weights rare, meaningful concepts higher than repetitive glue tokens.
-> - **Prism source & data:** [`prism/spectrum.py`](../prism/spectrum.py) · [Note 00 — Founding Experiments](../notes/00-founding-experiments.md)
+> - **Prism source & data:** [`lab/spectrum.py`](../lab/spectrum.py) · [Note 00 — Founding Experiments](../notes/00-founding-experiments.md)
 
 ---
 
@@ -96,7 +96,7 @@ sequenceDiagram
 > - [ADSR Envelope](https://en.wikipedia.org/wiki/Envelope_(music)) — Attack, Decay, Sustain, Release gain shaping over time.
 > - [Amplitude modulation & sidebands](https://en.wikipedia.org/wiki/Amplitude_modulation) — the signal-processing basis for Prism's Cross-Bin Enveloping (`Env(A) * B`).
 > - [Abstract Syntax Tree (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) — exact, lossless code parsing in Python's standard library.
-> - **Prism source & data:** [`prism/envelope.py`](../prism/envelope.py) · [`prism/skeleton.py`](../prism/skeleton.py) · [Note 06](../notes/06-twelve-band-eq-and-enveloping.md) · [Note 07](../notes/07-skeletons-sidechaining-and-multiband.md)
+> - **Prism source & data:** [`prism/bands.py`](../prism/bands.py) · [`prism/skeleton.py`](../prism/skeleton.py) · [Note 06](../notes/06-twelve-band-eq-and-enveloping.md) · [Note 07](../notes/07-skeletons-sidechaining-and-multiband.md)
 
 ---
 
@@ -114,7 +114,7 @@ Prism's `compute_phase_delta(origin, relayed)` measures that distortion in milli
 flowchart LR
     H["Human Origin Intent<br/>(High Signal / Generative)"] --> T["Planner / Repo Prompt Template"]
     T --> R["Relayed Handoff Prompt"]
-    H --> G["Pre-Flight Phase-Delta Gate<br/>(prism.spectrum.compute_phase_delta)"]
+    H --> G["Pre-Flight Phase-Delta Gate<br/>(lab.spectrum.compute_phase_delta)"]
     R --> G
     G -- "Aligned (angle < 45 deg,<br/>healthy SNR)" --> B["Builder Agent<br/>(Clean First-Shot Run)"]
     G -- "Drifted (angle > 45 deg or<br/>polarity flipped)" --> FIX["Flag Mismatch Early<br/>(0 Build Tokens Wasted)"]
@@ -125,7 +125,7 @@ flowchart LR
 > - [Signal-to-noise ratio (dB)](https://en.wikipedia.org/wiki/Signal-to-noise_ratio) — measures core technical signal vs. workflow/guardrail overhead.
 > - [Jensen–Shannon divergence](https://en.wikipedia.org/wiki/Jensen%E2%80%93Shannon_divergence) — symmetric, bounded (0–1 bits) measure of how much vocabulary shifted between two texts.
 > - [Cross-spectral phase lag](https://en.wikipedia.org/wiki/Spectral_density#Cross-spectral_density) — detects whether key concepts moved from the front of a prompt to the back (or inverted).
-> - **Prism source & data:** [`prism/spectrum.py`](../prism/spectrum.py) · [Note 01 — Translation Phase Delta](../notes/01-translation-phase-delta.md) · [Note 02 — Proof Sketch & Falsification Tests](../notes/02-proof-sketch-and-falsification.md)
+> - **Prism source & data:** [`lab/spectrum.py`](../lab/spectrum.py) · [Note 01 — Translation Phase Delta](../notes/01-translation-phase-delta.md) · [Note 02 — Proof Sketch & Falsification Tests](../notes/02-proof-sketch-and-falsification.md)
 
 ---
 
@@ -167,9 +167,9 @@ flowchart LR
 ```
 
 In plain terms:
-- **Graph Spectral Basis (`prism/graph_basis.py`, `prism/wordnet_duolingo.py`):** Words in English, Spanish, French, and Japanese share almost zero spelling—yet everyday conversational words connect to one another in remarkably similar webs. Once rare taxonomy twigs (like obscure Latin beetle species) are pruned out of real 4-language Open Multilingual Wordnets, the lowest "standing waves" of each language's word graph align **`2.8×`–`3.4×` above random chance**, even between English and Japanese (`0.10%` shared spellings).
-- **Directed Compositional Grammar (`prism/grammar.py`):** Bags of words can't tell *"prism splits light"* from *"light splits prism"*. Prism-12 binds Subject, Predicate, and Object into a directional clause so both SVO (`EN/ES/FR`) and SOV (`JA`) sentences map to the exact same structure and flag role-swaps cleanly.
-- **Prime-Rational Semantic Algebra (`prism/rationals.py`):** Ordinary decimal numbers only measure *size* (`12` and `13` look close). Factoring positive fractions into **prime numbers** treats each prime (`2, 3, 5, 7, ...`) as an indivisible semantic atom—so multiplying opposite concepts automatically cancels them via `gcd` reduction, noisy ratios snap to their simplest fraction via the Stern–Brocot tree, and ordered sentences encode reversibly as finite continued fractions.
+- **Graph Spectral Basis (`lab/graph_basis.py`, `lab/wordnet_duolingo.py`):** Words in English, Spanish, French, and Japanese share almost zero spelling—yet everyday conversational words connect to one another in remarkably similar webs. Once rare taxonomy twigs (like obscure Latin beetle species) are pruned out of real 4-language Open Multilingual Wordnets, the lowest "standing waves" of each language's word graph align **`2.8×`–`3.4×` above random chance**, even between English and Japanese (`0.10%` shared spellings).
+- **Directed Compositional Grammar (`lab/grammar.py`):** Bags of words can't tell *"prism splits light"* from *"light splits prism"*. Prism-12 binds Subject, Predicate, and Object into a directional clause so both SVO (`EN/ES/FR`) and SOV (`JA`) sentences map to the exact same structure and flag role-swaps cleanly.
+- **Prime-Rational Semantic Algebra (`lab/rationals.py`):** Ordinary decimal numbers only measure *size* (`12` and `13` look close). Factoring positive fractions into **prime numbers** treats each prime (`2, 3, 5, 7, ...`) as an indivisible semantic atom—so multiplying opposite concepts automatically cancels them via `gcd` reduction, noisy ratios snap to their simplest fraction via the Stern–Brocot tree, and ordered sentences encode reversibly as finite continued fractions.
 
 > **Want the higher-level math?**
 > - [Graph Laplacian & spectral clustering](https://en.wikipedia.org/wiki/Laplacian_matrix) — extracts the smooth "standing waves" of a dictionary/thesaurus graph.

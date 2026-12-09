@@ -24,11 +24,7 @@ import re
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
-from prism.envelope import (
-    DEFAULT_MULTIBAND_RACK,
-    BandCompressorSpec,
-    multiband_compress_bands,
-)
+from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 
 __all__ = [
     "SkeletonEvent",
@@ -55,7 +51,7 @@ _COMMON_STOP = frozenset({
 class SkeletonEvent:
     """One address-tagged structural unit inside a pre-LLM Token Skeleton."""
 
-    event_id: str          # e.g. "prism/envelope.py::sidechain_compress_signal" or "notes/06.md#section-2"
+    event_id: str          # e.g. "lab/envelope.py::sidechain_compress_signal" or "notes/06.md#section-2"
     path: str
     start_line: int        # 1-indexed inclusive
     end_line: int          # 1-indexed inclusive

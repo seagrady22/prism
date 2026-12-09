@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import numpy as np
-from prism.envelope import (
+from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
-    PRESET_ENVELOPES,
     SE_BIN_KEYS,
     SE_MAJOR_MINOR_PAIRS,
+    multiband_compress_bands,
+)
+from lab.envelope import (
+    PRESET_ENVELOPES,
     EQProfile,
     compose_enveloped_handoff,
     cross_envelop_signal,
     evaluate_lifetime_envelope,
     measure_lshape_efficiency,
-    multiband_compress_bands,
     sidechain_compress_signal,
     sidechain_duck_bands,
 )

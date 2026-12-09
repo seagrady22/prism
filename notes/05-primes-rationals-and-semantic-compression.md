@@ -1,6 +1,6 @@
 # Note 05 — Primes, Smallest Rationals & Semantic Numbers
 
-*Date: 2026-12-08 · Code: `prism/rationals.py` · Tests: `tests/test_rationals.py`.*
+*Date: 2026-12-08 · Code: `lab/rationals.py` · Tests: `lab/tests/test_rationals.py`.*
 
 ## 1. Decimal Magnitude vs. Prime Semantics
 

@@ -22,11 +22,11 @@ so every droplet, meniscus, piston, and water level maps 1-to-1 to Prism's math:
                    low-pass `Env(DOMAIN) * VIEW` (1.69x less mass, emergent cyan sidebands).
 
 Usage:
-    python3 -m prism.fluid --repo . --scene prism
-    python3 -m prism.fluid --repo . --scene mixer
-    python3 -m prism.fluid --repo . --scene sidechain
-    python3 -m prism.fluid --repo . --scene envelope
-    python3 -m prism.fluid --repo . --scene prism --once --no-color
+    python3 -m lab.fluid --repo . --scene prism
+    python3 -m lab.fluid --repo . --scene mixer
+    python3 -m lab.fluid --repo . --scene sidechain
+    python3 -m lab.fluid --repo . --scene envelope
+    python3 -m lab.fluid --repo . --scene prism --once --no-color
 """
 from __future__ import annotations
 
@@ -44,16 +44,13 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
-from prism.envelope import (
+from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
-    PRESET_ENVELOPES,
     SE_BIN_KEYS,
     SE_MAJOR_MINOR_PAIRS,
-    cross_envelop_signal,
     multiband_compress_bands,
-    sample_adsr,
-    sidechain_duck_bands,
 )
+from lab.envelope import PRESET_ENVELOPES, cross_envelop_signal, sample_adsr, sidechain_duck_bands
 from prism.skeleton import (
     CompressedSkeleton,
     SkeletonEvent,
@@ -61,12 +58,7 @@ from prism.skeleton import (
     extract_markdown_skeleton,
     extract_python_skeleton,
 )
-from prism.spectrum import (
-    classify_bands,
-    extract_phase_chords,
-    octave_spectrum,
-    tokenize,
-)
+from lab.spectrum import classify_bands, extract_phase_chords, octave_spectrum, tokenize
 
 __all__ = [
     "OPTICAL_BAND_RGB",
@@ -303,7 +295,7 @@ def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -
             break
     if key_ev is None and events:
         key_ev = max(events, key=lambda e: e.novelty_crest)
-    key_id = key_ev.event_id if key_ev else "prism/envelope.py::sidechain_compress_signal"
+    key_id = key_ev.event_id if key_ev else "lab/envelope.py::sidechain_compress_signal"
     key_band = key_ev.band if key_ev else "MODEL"
 
     comp: CompressedSkeleton = compress_skeleton(events)

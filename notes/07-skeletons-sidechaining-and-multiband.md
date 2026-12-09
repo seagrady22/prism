@@ -1,6 +1,6 @@
 # Note 07 — Pre-LLM Token Skeletons, Sidechain Compression & Multiband Limiting
 
-*Date: 2026-12-09 · Code: `prism/skeleton.py`, `prism/envelope.py` · Tests: `tests/test_skeleton.py`, `tests/test_envelope.py`.*
+*Date: 2026-12-09 · Code: `prism/skeleton.py`, `prism/bands.py`, `lab/envelope.py` · Tests: `tests/test_skeleton.py`, `lab/tests/test_envelope.py`.*
 
 ## 1. The Audio-to-Token Transfer: Reason on the Skeleton, Hydrate Exact Spans
 

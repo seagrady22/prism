@@ -1,6 +1,6 @@
 # Note 06 — The 12-Band SE Spectrum, L-Shape Attenuation & Cross-Bin Enveloping
 
-*Date: 2026-12-09 · Code: `prism/envelope.py` · Tests: `tests/test_envelope.py`.*
+*Date: 2026-12-09 · Code: `lab/envelope.py` · Tests: `lab/tests/test_envelope.py`.*
 
 ## 1. Why Coarse Folder Bins Are Still Bounding Boxes
 

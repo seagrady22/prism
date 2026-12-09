@@ -1,12 +1,8 @@
 """Tests for Dictionary-Thesaurus Graph Invariance and the Prism-12 Spectral Language."""
 from __future__ import annotations
 
-from prism.graph_basis import (
-    build_language_graph,
-    measure_base_invariance,
-    perturb_graph,
-)
-from prism.lang import PrismLanguage
+from lab.graph_basis import build_language_graph, measure_base_invariance, perturb_graph
+from lab.lang import PrismLanguage
 
 
 def test_neighbor_perturbation_and_cross_language_base_invariance():

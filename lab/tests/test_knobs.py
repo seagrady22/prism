@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from prism.knobs import (
+from lab.knobs import (
     KnobSession,
     analyze_knob_telemetry,
     load_telemetry,
@@ -17,10 +17,10 @@ from prism.knobs import (
     sort_sessions,
 )
 
-PRISM_ROOT = Path(__file__).resolve().parents[1]
+PRISM_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_FILES = (
-    "prism/envelope.py",
-    "prism/spectrum.py",
+    "lab/envelope.py",
+    "lab/spectrum.py",
     "notes/07-skeletons-sidechaining-and-multiband.md",
 )
 
@@ -43,15 +43,15 @@ def test_knob_session_validation_clamping_and_metadata_only_telemetry(tmp_path):
     assert ev_mute.knob == "mute_band" and ev_mute.band_affected == "ARCH"
     assert ev_mute.after == 0.0
 
-    ev_duck = sess.sidechain_duck(["prism/envelope.py::sidechain_compress_signal"], reason="focus transient")
+    ev_duck = sess.sidechain_duck(["lab/envelope.py::sidechain_compress_signal"], reason="focus transient")
     assert ev_duck.tokens_after < start_tokens
     assert ev_duck.compression_ratio >= 3.0
 
-    spans, hyd_events = sess.hydrate(["prism/envelope.py::sidechain_duck_bands"], reason="need helper body")
+    spans, hyd_events = sess.hydrate(["lab/envelope.py::sidechain_duck_bands"], reason="need helper body")
     assert len(spans) == 1 and "def sidechain_duck_bands" in spans[0].source
     assert len(hyd_events) == 1 and hyd_events[0].knob == "hydrate" and hyd_events[0].band_affected == "MODEL"
 
-    ev_cue = sess.visual_cue(["MODEL:1"], ["prism/envelope.py::multiband_compress_bands"])
+    ev_cue = sess.visual_cue(["MODEL:1"], ["lab/envelope.py::multiband_compress_bands"])
     assert ev_cue.actor == "human" and ev_cue.knob == "visual_cue" and ev_cue.reason == "visual_cue:focus_only"
 
     sess.record_outcome("done", note="clean pass")
@@ -72,8 +72,8 @@ def test_analyzer_surfaces_band_tuning_suggestions_trajectories_and_harness_spli
         s = KnobSession(sid, PRISM_ROOT, SAMPLE_FILES, agent=ag, log_path=log)
         s.set_phase("attack")
         s.mute_band("ARCH", reason="notes not needed during coding")
-        s.sidechain_duck(["prism/envelope.py::sidechain_compress_signal"])
-        s.hydrate(["prism/envelope.py::sidechain_duck_bands"])
+        s.sidechain_duck(["lab/envelope.py::sidechain_compress_signal"])
+        s.hydrate(["lab/envelope.py::sidechain_duck_bands"])
         s.record_outcome("done")
 
     report = analyze_knob_telemetry(load_telemetry(log))
@@ -104,7 +104,7 @@ def test_analyzer_surfaces_band_tuning_suggestions_trajectories_and_harness_spli
 
 def test_knobs_cli_turn_hydrate_outcome_and_analyze_round_trip(tmp_path):
     log = tmp_path / "cli_knobs.jsonl"
-    base = [sys.executable, "-m", "prism.knobs", "--repo", str(PRISM_ROOT), "--log", str(log)]
+    base = [sys.executable, "-m", "lab.knobs", "--repo", str(PRISM_ROOT), "--log", str(log)]
 
     p1 = subprocess.run(
         [
@@ -115,7 +115,7 @@ def test_knobs_cli_turn_hydrate_outcome_and_analyze_round_trip(tmp_path):
             "--files", *SAMPLE_FILES,
             "--phase", "attack",
             "--eq", "ARCH=0.0",
-            "--duck", "prism/envelope.py::sidechain_compress_signal",
+            "--duck", "lab/envelope.py::sidechain_compress_signal",
             "--json",
         ],
         text=True,
@@ -132,7 +132,7 @@ def test_knobs_cli_turn_hydrate_outcome_and_analyze_round_trip(tmp_path):
             "--session", "CLI-1",
             "--agent", "claude",
             "--files", *SAMPLE_FILES,
-            "--ids", "prism/envelope.py::sidechain_duck_bands",
+            "--ids", "lab/envelope.py::sidechain_duck_bands",
             "--json",
         ],
         text=True,
@@ -159,10 +159,10 @@ def test_sortable_problem_solution_and_human_intuition_review(tmp_path):
     log = tmp_path / "review.jsonl"
 
     # Session A: agent-only, modest files, 1 hydration
-    s_a = KnobSession("A-AGENT", PRISM_ROOT, ("prism/envelope.py",), agent="claude", log_path=log)
+    s_a = KnobSession("A-AGENT", PRISM_ROOT, ("lab/envelope.py",), agent="claude", log_path=log)
     s_a.record_problem("Verify ADSR sample boundaries")
     s_a.set_phase("sustain")
-    s_a.hydrate(["prism/envelope.py::sample_adsr"])
+    s_a.hydrate(["lab/envelope.py::sample_adsr"])
     s_a.record_outcome("done", solution="Checked attack/decay/release clamps")
 
     # Session B: larger slice + human intuition visual cue -> biggest savings & intuition top rank
@@ -171,7 +171,7 @@ def test_sortable_problem_solution_and_human_intuition_review(tmp_path):
     s_b.mute_band("ARCH")
     s_b.visual_cue(
         ["MODEL:4"],
-        ["prism/envelope.py::sidechain_compress_signal"],
+        ["lab/envelope.py::sidechain_compress_signal"],
         intuition="Spotted bright flux spike at MODEL:4 without priming a bug guess",
     )
     s_b.record_outcome(
@@ -203,7 +203,7 @@ def test_sortable_problem_solution_and_human_intuition_review(tmp_path):
     assert "Intuition:" in board
 
     proc = subprocess.run(
-        [sys.executable, "-m", "prism.knobs", "review", "--log", str(log), "--sort", "intuition", "--only-human", "--json"],
+        [sys.executable, "-m", "lab.knobs", "review", "--log", str(log), "--sort", "intuition", "--only-human", "--json"],
         text=True,
         capture_output=True,
     )

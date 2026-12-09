@@ -3,12 +3,7 @@ from __future__ import annotations
 
 import json
 import random
-from prism import (
-    compute_phase_delta,
-    extract_phase_chords,
-    octave_spectrum,
-    tokenize,
-)
+from lab.spectrum import compute_phase_delta, extract_phase_chords, octave_spectrum, tokenize
 
 
 def test_shuffled_null_is_flat_white_gas_and_yields_zero_chords():

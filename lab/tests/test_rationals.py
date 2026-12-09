@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from prism.rationals import (
+from lab.rationals import (
     BASE_PRIMES,
     SEMANTIC_RATIONALS,
     SemanticRational,
