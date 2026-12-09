@@ -145,4 +145,30 @@ __all__ = [
     "compress_skeleton",
     "render_skeleton",
     "hydrate_spans",
+    "NodeSpec",
+    "AskItem",
+    "AgentAdapter",
+    "NodeBroker",
+    "DEFAULT_ADAPTERS",
+    "detect_installed_adapters",
+    "build_minimal_node_packet",
+    "render_hyper_workspace_script",
 ]
+
+_HUB_EXPORTS = frozenset({
+    "NodeSpec",
+    "AskItem",
+    "AgentAdapter",
+    "NodeBroker",
+    "DEFAULT_ADAPTERS",
+    "detect_installed_adapters",
+    "build_minimal_node_packet",
+    "render_hyper_workspace_script",
+})
+
+
+def __getattr__(name: str):
+    if name in _HUB_EXPORTS:
+        from prism import hub
+        return getattr(hub, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

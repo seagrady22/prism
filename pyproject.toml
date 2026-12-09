@@ -22,6 +22,9 @@ dev = [
     "pytest>=8.0",
 ]
 
+[project.scripts]
+prism-hub = "prism.hub:main"
+
 [tool.setuptools.packages.find]
 include = ["prism*"]
 

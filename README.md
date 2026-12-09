@@ -21,6 +21,7 @@
 - [`prism/rationals.py`](prism/rationals.py) — **Prime-Rational Semantic Algebra** mapping irreducible primes to semantic atoms (`SemanticRational`), Stern–Brocot smallest-rational frequency snapping (`snap_frequency`), and non-commutative continued-fraction sentence encoding (`encode_cf_sentence` / `decode_cf_sentence`).
 - [`prism/envelope.py`](prism/envelope.py) — **12-Band SE Chromatic EQ, ADSR Envelopes, Cross-Bin Enveloping, Sidechain Ducking & Multiband Compression** (`SE_TWELVE_BINS`, `EQProfile`, `ADSRCurve`, `cross_envelop_signal`, `sidechain_compress_signal`, `multiband_compress_bands`).
 - [`prism/skeleton.py`](prism/skeleton.py) — **Pre-LLM Token Skeleton & On-Demand Span Hydrator** (`extract_python_skeleton`, `extract_markdown_skeleton`, `assign_relative_tiers`, `compress_skeleton`, `hydrate_spans`, `render_skeleton`).
+- [`prism/hub.py`](prism/hub.py) — **Prism Hub: Local Node Broker & Hyper/tmux CLI** (`NodeBroker`, `make_http_server`, `render_hyper_workspace_script`) routing minimal multiband+sidechain compressed nodes to ephemeral Claude and Antigravity worker slots with a unified `ASK:` user-input queue.
 - [`prism/wordnet_lab.py`](prism/wordnet_lab.py) & [`prism/wordnet_duolingo.py`](prism/wordnet_duolingo.py) — Real 4-language Open Multilingual Wordnet 1.4 (`omw-en`, `omw-es`, `omw-fr`, `omw-ja`) Graph Laplacian experiments comparing raw 117k taxonomies vs Duolingo Novice Core shells.
 - [`notes/00-founding-experiments.md`](notes/00-founding-experiments.md) — Founding empirical experiments (Experiments 1–4 + multi-resolution scale invariance).
 - [`notes/01-translation-phase-delta.md`](notes/01-translation-phase-delta.md) — Exercise #1: Measuring the spectral phase delta of a real human → translator-LLM → builder-LLM handoff.
@@ -30,7 +31,7 @@
 - [`notes/05-primes-rationals-and-semantic-compression.md`](notes/05-primes-rationals-and-semantic-compression.md) — Primes as orthogonal semantic atoms, Stern–Brocot smallest-rational compression, and non-commutative continued-fraction sentences.
 - [`notes/06-twelve-band-eq-and-enveloping.md`](notes/06-twelve-band-eq-and-enveloping.md) — 12-band Major/Minor SE spectrum, L-shape attenuation vs rectangular bounding boxes, ADSR temporal envelopes, and cross-bin enveloping.
 - [`notes/07-skeletons-sidechaining-and-multiband.md`](notes/07-skeletons-sidechaining-and-multiband.md) — Pre-LLM Token Skeletons, relative layer ranking, multiband limiting, sidechain ducking, and exact-span hydration.
-- [`tests/`](tests/) — Unit tests (`test_spectrum.py`, `test_prism12.py`, `test_grammar.py`, `test_rationals.py`, `test_envelope.py`, `test_skeleton.py`).
+- [`tests/`](tests/) — Unit tests (`test_spectrum.py`, `test_prism12.py`, `test_grammar.py`, `test_rationals.py`, `test_envelope.py`, `test_skeleton.py`, `test_hub.py`).
 
 ## Quick Start
 
@@ -40,4 +41,11 @@ from prism import tokenize, octave_spectrum, extract_phase_chords, compute_phase
 tokens = tokenize(open("example.py").read())
 spec = octave_spectrum(tokens)       # Shuffled null == 1.00 across all octaves
 chords = extract_phase_chords(tokens) # Phase-locked conceptual spine (zero LLM)
+```
+
+### Hyper + tmux Control Deck (Claude + Antigravity)
+
+```bash
+python3 -m prism.hub hyper --repo . --out .prism_hub/launch_hyper.sh
+.prism_hub/launch_hyper.sh
 ```

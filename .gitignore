@@ -3,4 +3,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 .wn_data/
+.prism_hub/
 .DS_Store
