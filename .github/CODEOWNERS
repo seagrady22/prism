@@ -1,0 +1,3 @@
+# Require explicit maintainer review and approval on all Pull Requests.
+# Combine with GitHub branch protection / rulesets on `main` ("Require review from Code Owners").
+* @seagrady22

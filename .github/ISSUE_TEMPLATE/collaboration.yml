@@ -1,0 +1,30 @@
+name: Open-Source / Research Collaboration
+description: Reach out about integrating Prism with another OSS project, joint benchmarks, or research collaboration.
+title: "[Collaboration] "
+labels: ["collaboration"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We're actively excited to collaborate with maintainers and researchers working on pre-LLM context compression, AST/Tree-sitter code skeletons, CLI token reducers, multi-agent local orchestrators, and spectral/NLP methods!
+  - type: input
+    id: project
+    attributes:
+      label: Project / Repo / Paper URL
+      placeholder: "https://github.com/org/repo"
+    validations:
+      required: true
+  - type: textarea
+    id: synergy
+    attributes:
+      label: Where Our Projects Complement Each Other
+      description: Briefly describe what your project does and how it connects with Prism.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Collaboration Idea
+      description: e.g., Tree-sitter adapter, shared token-reduction benchmark, CLI hook integration, or joint writeup.
+    validations:
+      required: true

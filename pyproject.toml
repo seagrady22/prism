@@ -5,13 +5,52 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "prism-tokens"
 version = "0.1.0"
-description = "Token spectroscopy, graph-spectral 12-concept language, prime-rational semantics, and cross-bin enveloping."
+description = "Open-source, CPU-only pre-LLM token compression, AST skeleton hydration, token spectroscopy, and local agent node brokerage to help reduce LLM token spend."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
+authors = [
+    { name = "Prism Contributors" },
+]
+keywords = [
+    "llm",
+    "token-compression",
+    "prompt-compression",
+    "context-compression",
+    "token-spend",
+    "token-optimization",
+    "code-skeleton",
+    "ast",
+    "claude-code",
+    "ai-agents",
+    "signal-processing",
+    "fft",
+    "spectroscopy",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Text Processing :: Linguistic",
+]
 dependencies = [
     "numpy>=1.26",
 ]
+
+[project.urls]
+Homepage = "https://github.com/seagrady22/prism"
+Repository = "https://github.com/seagrady22/prism"
+Documentation = "https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md"
+Issues = "https://github.com/seagrady22/prism/issues"
 
 [project.optional-dependencies]
 wordnet = [
@@ -29,4 +68,5 @@ prism-hub = "prism.hub:main"
 include = ["prism*"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]

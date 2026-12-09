@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How Prism Works (Visual Guide & Math Links)
+    url: https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md
+    about: Read the high-level architecture overview and linked mathematical references.

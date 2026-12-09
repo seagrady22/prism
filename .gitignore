@@ -4,4 +4,5 @@ __pycache__/
 .venv/
 .wn_data/
 .prism_hub/
+hub-rs/target/
 .DS_Store

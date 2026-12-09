@@ -1,0 +1,30 @@
+name: Feature or Change Proposal
+description: Propose a change before opening a Pull Request (required for non-trivial PRs).
+title: "[Proposal] "
+labels: ["proposal", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing an improvement to Prism! We require maintainer alignment before merging non-trivial Pull Requests so your effort isn't wasted.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What token-spend, compression, spectroscopy, or developer-experience gap does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Proposed Design (High Level)
+      description: Outline the approach, affected modules, and whether any new dependencies are needed (core stays stdlib + NumPy).
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How Will We Measure Success?
+      description: Describe tests or reproducible token-compression benchmarks you plan to include.
+    validations:
+      required: true

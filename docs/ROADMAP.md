@@ -28,9 +28,26 @@ Community-ready engineering tickets for Prism Hub and the core token-spectroscop
 
 ## `PRISM-002` — Rust (`tokio` + PTY) Node Broker Drop-In (`prism-hub-rs`)
 
-- **Priority:** Medium (next architectural step after `PRISM-001`)
+- **Priority:** Medium (initial drop-in implemented; switchable via `--backend python|rust|auto` or `PRISM_BACKEND`)
 - **Area:** Optional `hub-rs/` crate implementing the exact same HTTP/JSON contract as `prism/hub.py`
 - **Why it matters:** Enables a single zero-venv static binary, native bidirectional PTY supervision (keeping interactive `claude` and `agy` sessions alive while injecting user answers mid-turn), and SSE/WebSocket streaming for both the ASCII Monitor and any future browser UI.
+- **Current status:**
+  - `hub-rs/` (`prism-hub-rs`) implements 1-to-1 HTTP/JSON contract parity (`/health`, `/status`, `/packet/<id>`, `/nodes`, `/dispatch`, `/duck`, `/asks`, `/answer`, `/hydrate`, `/complete`), native Python/Markdown skeleton + 12-band multiband/sidechain compression, SSE event streaming (`/events`), and bidirectional PTY supervision (`/dispatch` with `pty: true`, `/pty/<id>/input`, `/pty/<id>/output`).
+  - Switch seamlessly via `--backend python|rust|auto`, `PRISM_BACKEND=...`, or `python3 -m prism.hub backend [--bench]`.
+  - See [Python vs. Rust Backend Tradeoffs & Benchmarks](rust-vs-python-backend.md).
 - **Done when:**
-  - Passes the exact same HTTP/JSON contract tests in `tests/test_hub.py` (`/status`, `/packet/<id>`, `/nodes`, `/dispatch`, `/duck`, `/asks`, `/answer`, `/hydrate`, `/complete`).
-  - Supports bidirectional PTY message injection for open Claude and Antigravity worker processes.
+  - [x] Passes the exact same HTTP/JSON contract tests across both backends in `tests/test_hub_backends.py` (`/status`, `/packet/<id>`, `/nodes`, `/dispatch`, `/duck`, `/asks`, `/answer`, `/hydrate`, `/complete`).
+  - [x] Supports bidirectional PTY message injection for open worker processes (tested end-to-end over HTTP + SSE).
+  - [ ] Optional follow-up: multi-language Tree-sitter extractors (TS/JS/Rust/Go) and prebuilt GitHub Release binaries.
+
+---
+
+## `PRISM-003` — Bi-Directional Visual Cueing (`POST /cue` Reverse-Prism Protocol)
+
+- **Priority:** High (bridges `PRISM-001` Monitor & interactive shaders directly back into `prism.hub` / `hub-rs` SSE + PTY)
+- **Area:** `prism/hub.py`, `hub-rs/`, `prism/envelope.py`, `notes/08-synthesthesia-and-bidirectional-visual-cueing.md`
+- **Why it matters:** Turns Prism visualizers (ASCII Monitor, HTML/Canvas Strata, or WebGL/OpenGL *Orbit Ink* shaders) from passive read-only dashboards into **playable bidirectional control surfaces**: when the human eye spots a flux spike or phase-coherent arc, clicking/selecting that bin cues the broker directly (`sidechain_duck`, `hydrate`, `spawn_node`, `eq_override`, live PTY input, or external OSC/webhook) with zero prose translation.
+- **Done when:**
+  - Both Python and Rust (`hub-rs`) brokers expose `POST /cue` accepting a typed `VisualCue` (`gesture`, `source_bins`, `event_ids`, `action`, `eq_override`) and broadcast cue telemetry over SSE `/events`.
+  - `prism/spectrum.py` / `prism/envelope.py` exposes pairwise **phase-coherence edges** and **spectral-flux onset triggers** matching Note 08's forward primitives.
+  - Contract tests verify clicking a phase-coherent pair spawns a compressed minimal node and clicking a flux spike triggers lossless sidechain hydration.
