@@ -61,6 +61,7 @@ dev = [
 
 [project.scripts]
 prism-hub = "prism.hub:main"
+prism-skeleton = "prism.skeleton:main"
 
 [tool.setuptools.packages.find]
 include = ["prism*"]

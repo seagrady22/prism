@@ -48,11 +48,10 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism.skeleton import (
-    CompressedSkeleton,
     SkeletonEvent,
     compress_skeleton,
-    extract_markdown_skeleton,
-    extract_python_skeleton,
+    estimate_tokens,
+    extract_skeleton,
     hydrate_spans,
     render_skeleton,
 )
@@ -264,10 +263,7 @@ def _load_node_sources(repo_root: Path, files: Sequence[str]) -> tuple[dict[str,
             continue
         txt = path.read_text(encoding="utf-8", errors="replace")
         sources[norm] = txt
-        if path.suffix == ".py":
-            events.extend(extract_python_skeleton(txt, norm))
-        elif path.suffix == ".md":
-            events.extend(extract_markdown_skeleton(txt, norm))
+        events.extend(extract_skeleton(txt, norm))
     return sources, events
 
 
@@ -278,17 +274,16 @@ def build_minimal_node_packet(
 ) -> tuple[str, int, int, float]:
     """Pre-compress `node.files` with Prism's Multiband + Sidechain Token Skeleton BEFORE LLM wakeup."""
     sources, events = _load_node_sources(repo_root, node.files)
-
+    raw_tok = sum(estimate_tokens(t) for t in sources.values())
     if events:
-        comp: CompressedSkeleton = compress_skeleton(
+        comp = compress_skeleton(
             events,
             sidechain_key_ids=node.sidechain_key_ids,
             focus_ids=node.focus_ids,
+            task=f"{node.title} {node.done_when}",
         )
         skel_body = render_skeleton(comp, sources)
-        raw_tok = comp.raw_total_tokens
     else:
-        raw_tok = sum(max(1, round(len(t.encode("utf-8")) / 4.0)) for t in sources.values())
         skel_body = "(No Python/Markdown skeleton files attached yet; operate on the stated intent.)\n"
 
     header_lines = [
@@ -308,8 +303,8 @@ def build_minimal_node_packet(
         "If blocked on a human decision, output `ASK: <one crisp question>` and stop."
     )
     packet = "\n".join(header_lines).strip() + "\n"
-    pkt_tok = max(1, round(len(packet.encode("utf-8")) / 4.0))
-    ratio = round(max(raw_tok, pkt_tok) / pkt_tok, 2) if raw_tok else 1.0
+    pkt_tok = estimate_tokens(packet)
+    ratio = round(raw_tok / pkt_tok, 2) if raw_tok else 1.0
     return packet, raw_tok, pkt_tok, ratio
 
 
@@ -444,7 +439,7 @@ class NodeBroker:
                     + f"\n\n## User Answer ({target.ask_id} — Sidechain Priority)\n"
                     + f"- Q: {target.question}\n- A: {answer}\n"
                 )
-                node.packet_tokens = max(1, round(len(node.packet_text.encode("utf-8")) / 4.0))
+                node.packet_tokens = estimate_tokens(node.packet_text)
                 (self.state_dir / "packets" / f"{node.node_id}.md").write_text(node.packet_text, encoding="utf-8")
             return copy.deepcopy(target)
 

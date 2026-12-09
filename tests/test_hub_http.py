@@ -57,7 +57,7 @@ def test_http_routes_round_trip(tmp_path):
             "node_id": "N1",
             "title": "Inspect the skeleton",
             "agent": "claude",
-            "files": [SKELETON, "prism/hub.py", "notes/07-skeletons-sidechaining-and-multiband.md"],
+            "files": [SKELETON, "prism/hub.py", "docs/how-prism-works.md"],
             "done_when": "Explain how sidechain focus picks modes.",
         })
         assert code == 201 and n1["node_id"] == "N1" and "packet_text" not in n1
