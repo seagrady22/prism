@@ -100,6 +100,9 @@ def test_http_server_and_hyper_launcher_round_trip(tmp_path):
 
     script = render_hyper_workspace_script(str(PRISM_ROOT), port=8765)
     assert "tmux new-session" in script
+    assert "mouse on" in script
+    assert "Control Deck paused (broker still live" in script
+    assert "Already inside tmux session" in script
     assert "CLAUDE NODE SLOT" in script
     assert "ANTIGRAVITY NODE SLOT" in script
     assert isinstance(detect_installed_adapters(), dict)

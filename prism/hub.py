@@ -586,13 +586,22 @@ def render_hyper_workspace_script(
         f"PRISM_PATH={prism_root}",
         "export PYTHONPATH=\"${PRISM_PATH}${PYTHONPATH:+:$PYTHONPATH}\"",
         "",
+        "if [ -n \"${TMUX:-}\" ] && [ \"$(tmux display-message -p '#S' 2>/dev/null || true)\" = \"$SESSION\" ]; then",
+        "  echo \"Already inside tmux session '$SESSION'. Detach first (Ctrl+B then d) and re-run.\" >&2",
+        "  exit 1",
+        "fi",
+        "",
         "tmux kill-session -t \"$SESSION\" 2>/dev/null || true",
         "",
         "# Pane 0 (top-left): Local Node Broker (background) + Interactive Control Deck",
+        "# Dropping out of `prism>` (q / Ctrl+D) keeps the broker + pane alive and falls back to an interactive shell.",
         "DECK=\"PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub serve --repo \\\"$REPO\\\" --port $PORT & "
         "BROKER_PID=\\$!; trap 'kill \\$BROKER_PID 2>/dev/null || true' EXIT; sleep 0.4; "
-        "PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub deck --port $PORT --tmux \\\"$SESSION\\\"\"",
+        "PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub deck --port $PORT --tmux \\\"$SESSION\\\" || true; "
+        "printf '\\nControl Deck paused (broker still live on 127.0.0.1:%s).\\nRe-enter with: %s -m prism.hub deck --port %s --tmux %s\\n' "
+        "$PORT \\\"$PY\\\" $PORT \\\"$SESSION\\\"; ${SHELL:-/bin/zsh}\"",
         "DECK_PANE=$(tmux new-session -d -P -F '#{pane_id}' -s \"$SESSION\" -n prism-hub -c \"$REPO\" \"$DECK\")",
+        "tmux set-option -t \"$SESSION\" mouse on",
         "tmux set-environment -t \"$SESSION\" PYTHONPATH \"$PYTHONPATH\"",
         "tmux select-pane -t \"$DECK_PANE\" -T \"prism-deck\"",
         "",
