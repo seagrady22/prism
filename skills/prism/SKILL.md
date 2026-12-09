@@ -29,7 +29,7 @@ You have direct access to Prism's 12-band EQ, ADSR phase, sidechain ducking, and
 
 Use the local HTTP/JSON broker (`python3 -m prism.hub`) when coordinating multi-step or cross-agent slices:
 
-- `python3 -m prism.hub hyper --repo <repo> --out <repo>/.prism_hub/launch_hyper.sh` — generate the mouse-enabled Hyper/tmux Control Deck (auto-selects Rust `hub-rs` or Python backend via `--backend auto`).
+- `python3 -m prism.hub hyper --repo <repo> --out <repo>/.prism_hub/launch_hyper.sh` — generate the mouse-enabled Hyper/tmux Control Deck.
 - `add <ID> "<title>" --agent claude|ag|ag-sdk --files ...` — pre-compresses files and attaches 1-hop `--links-to` neighbor `found` notes.
 - `duck <ID> <event_id>` — fire sidechain ducking on a live node.
 - `dispatch <ID> [--pane | --dry-run]` — wake a fresh ephemeral worker context (`<= 350k` lifetime).

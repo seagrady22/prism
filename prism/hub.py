@@ -1,6 +1,6 @@
 """Prism Hub — Local Node Broker & Hyper/tmux CLI for Claude + Antigravity Workers.
 
-Architecture (Zero-MCP, Harness-Agnostic, Rust-Portable JSON Protocol):
+Architecture (zero-MCP, harness-agnostic, Python stdlib only):
   - Local HTTP/JSON Node Broker (`127.0.0.1:<port>`, stdlib `ThreadingHTTPServer`,
     zero external deps) holds the Linked Node Graph, pre-compresses each node's files
     via `prism.skeleton` (Multiband + Sidechain Ducking), tracks per-node token
@@ -56,11 +56,6 @@ __all__ = [
     "AgentAdapter",
     "NodeBroker",
     "DEFAULT_ADAPTERS",
-    "VALID_BACKENDS",
-    "BACKEND_ENV_VAR",
-    "find_rust_broker_binary",
-    "resolve_hub_backend",
-    "describe_backends",
     "start_broker_process",
     "detect_installed_adapters",
     "build_minimal_node_packet",
@@ -70,149 +65,39 @@ __all__ = [
 
 DEFAULT_PORT = 8765
 DEFAULT_MAX_TOKENS = 350_000
-DEFAULT_BACKEND = "auto"
-VALID_BACKENDS = ("auto", "rust", "python")
-BACKEND_ENV_VAR = "PRISM_BACKEND"
-RUST_BIN_ENV_VAR = "PRISM_HUB_RS_BIN"
-
-
-def find_rust_broker_binary(repo_root: Path | None = None) -> Path | None:
-    """Locate the compiled `prism-hub-rs` binary (env override -> release -> debug -> PATH)."""
-    env_bin = os.environ.get(RUST_BIN_ENV_VAR)
-    if env_bin:
-        cand = Path(env_bin).expanduser()
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return cand.resolve()
-
-    search_roots = [Path(__file__).resolve().parents[1]]
-    if repo_root is not None:
-        resolved_repo = repo_root.resolve()
-        if resolved_repo not in search_roots:
-            search_roots.append(resolved_repo)
-
-    for root in search_roots:
-        for profile in ("release", "debug"):
-            cand = root / "hub-rs" / "target" / profile / "prism-hub-rs"
-            if cand.is_file() and os.access(cand, os.X_OK):
-                return cand.resolve()
-
-    on_path = shutil.which("prism-hub-rs")
-    return Path(on_path).resolve() if on_path else None
-
-
-def resolve_hub_backend(
-    backend: str | None = None,
-    *,
-    repo_root: Path | None = None,
-) -> tuple[str, Path | None]:
-    """Resolve the active Node Broker backend (`rust` or `python`) and optional Rust binary path.
-
-    Precedence: explicit `backend` argument -> `PRISM_BACKEND` env var -> `"auto"`.
-    `"auto"` (the default) prefers `prism-hub-rs` whenever compiled and falls back cleanly to Python.
-    """
-    choice = (backend or os.environ.get(BACKEND_ENV_VAR) or DEFAULT_BACKEND).strip().lower()
-    if choice not in VALID_BACKENDS:
-        raise ValueError(f"Unsupported backend {choice!r}; expected one of {', '.join(VALID_BACKENDS)}")
-    if choice == "python":
-        return "python", None
-    rust_bin = find_rust_broker_binary(repo_root)
-    if choice == "rust":
-        if rust_bin is None:
-            raise FileNotFoundError(
-                "Rust backend requested (`--backend rust` / `PRISM_BACKEND=rust`) but `prism-hub-rs` "
-                "was not found. Build it with:\n"
-                "  cargo build --release --manifest-path hub-rs/Cargo.toml"
-            )
-        return "rust", rust_bin
-    # "auto": Rust wins when built, Python acts as automatic fallback
-    if rust_bin is not None:
-        return "rust", rust_bin
-    return "python", None
-
-
-def describe_backends(repo_root: Path | None = None) -> dict[str, Any]:
-    """Inspect both available broker backends, capabilities, and active selection."""
-    rust_bin = find_rust_broker_binary(repo_root)
-    env_choice = os.environ.get(BACKEND_ENV_VAR, DEFAULT_BACKEND)
-    try:
-        active_name, _ = resolve_hub_backend(None, repo_root=repo_root)
-    except (FileNotFoundError, ValueError):
-        active_name = f"unresolved ({env_choice})"
-    return {
-        "env_var": BACKEND_ENV_VAR,
-        "env_value": env_choice,
-        "default_policy": "auto (rust -> python fallback)",
-        "active_default": active_name,
-        "backends": {
-            "rust": {
-                "available": rust_bin is not None,
-                "binary": str(rust_bin) if rust_bin else None,
-                "capabilities": ["http", "subprocess", "tmux", "pty", "sse"],
-                "build_cmd": "cargo build --release --manifest-path hub-rs/Cargo.toml",
-                "notes": "Preferred default when built: single static tokio+Axum binary with native PTY & SSE.",
-            },
-            "python": {
-                "available": True,
-                "runtime": sys.executable,
-                "capabilities": ["http", "subprocess", "tmux"],
-                "notes": "Automatic fallback: zero-compile stdlib ThreadingHTTPServer + Python ast.parse.",
-            },
-        },
-    }
 
 
 def start_broker_process(
     repo_root: Path,
     *,
-    backend: str = "auto",
     port: int = 0,
     host: str = "127.0.0.1",
     state_dir: Path | None = None,
     startup_timeout: float = 10.0,
-) -> tuple[subprocess.Popen[str], int, str]:
-    """Start either the Python or Rust Node Broker as a managed subprocess and wait until ready.
+) -> tuple[subprocess.Popen[str], int]:
+    """Start the broker as a managed subprocess and wait until it is listening.
 
-    Returns `(process, bound_port, resolved_backend)`.
+    Returns `(process, bound_port)`.
     """
-    resolved, rust_bin = resolve_hub_backend(backend, repo_root=repo_root)
     env = os.environ.copy()
     prism_root = str(Path(__file__).resolve().parents[1])
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{prism_root}:{existing_pp}" if existing_pp else prism_root
-    env["PRISM_PYTHON_BIN"] = sys.executable
-
-    if resolved == "rust":
-        assert rust_bin is not None
-        cmd = [
-            str(rust_bin),
-            "serve",
-            "--repo",
-            str(repo_root.resolve()),
-            "--host",
-            host,
-            "--port",
-            str(port),
-        ]
-        if state_dir is not None:
-            cmd.extend(["--state-dir", str(state_dir.resolve())])
-    else:
-        cmd = [
-            sys.executable,
-            "-u",
-            "-m",
-            "prism.hub",
-            "serve",
-            "--backend",
-            "python",
-            "--repo",
-            str(repo_root.resolve()),
-            "--host",
-            host,
-            "--port",
-            str(port),
-        ]
-        if state_dir is not None:
-            cmd.extend(["--state-dir", str(state_dir.resolve())])
+    cmd = [
+        sys.executable,
+        "-u",
+        "-m",
+        "prism.hub",
+        "serve",
+        "--repo",
+        str(repo_root.resolve()),
+        "--host",
+        host,
+        "--port",
+        str(port),
+    ]
+    if state_dir is not None:
+        cmd.extend(["--state-dir", str(state_dir.resolve())])
 
     proc = subprocess.Popen(
         cmd,
@@ -236,7 +121,7 @@ def start_broker_process(
                 break
         elif proc.poll() is not None:
             err = proc.stderr.read() if proc.stderr else ""
-            raise RuntimeError(f"{resolved} broker exited early ({proc.returncode}): {err}")
+            raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
         else:
             time.sleep(0.02)
 
@@ -246,9 +131,9 @@ def start_broker_process(
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
             proc.kill()
-        raise TimeoutError(f"Timed out waiting for {resolved} broker to bind port")
+        raise TimeoutError("Timed out waiting for the broker to bind its port")
 
-    return proc, bound_port, resolved
+    return proc, bound_port
 
 
 @dataclass(frozen=True)
@@ -645,8 +530,6 @@ class NodeBroker:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "backend": "python",
-                "capabilities": ["http", "subprocess", "tmux"],
                 "repo_root": str(self.repo_root),
                 "adapters": detect_installed_adapters(),
                 "nodes": [
@@ -661,7 +544,7 @@ class NodeBroker:
 
 
 def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
-    """Create the local JSON API server (same contract `prism-hub-rs` implements 1-to-1)."""
+    """Create the local JSON API server."""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -683,11 +566,7 @@ def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DE
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                self._send(200, {
-                    "ok": True,
-                    "backend": "python",
-                    "capabilities": ["http", "subprocess", "tmux"],
-                })
+                self._send(200, {"ok": True})
             elif self.path == "/status":
                 self._send(200, broker.snapshot())
             elif self.path.startswith("/packet/"):
@@ -717,11 +596,6 @@ def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DE
                     )
                     self._send(201, {k: v for k, v in asdict(node).items() if k != "packet_text"})
                 elif self.path == "/dispatch":
-                    if data.get("pty"):
-                        raise ValueError(
-                            "Bidirectional PTY dispatch requires the Rust backend "
-                            "(start with `--backend rust` or `PRISM_BACKEND=rust`)."
-                        )
                     res = broker.dispatch_node(
                         data["node_id"],
                         dry_run=bool(data.get("dry_run", False)),
@@ -762,16 +636,13 @@ def render_hyper_workspace_script(
     session: str = "prism-hub",
     python_bin: str = sys.executable,
     ag_cmd: str = "agy",
-    backend: str = "auto",
 ) -> str:
     """Emit a ready-to-run Hyper + tmux launcher with 4 live panes:
-      Pane 0: Prism Broker (Python or Rust via `--backend` / `PRISM_BACKEND`) + Control Deck
+      Pane 0: Prism Broker + Control Deck
       Pane 1: Claude fresh-node worker slot
       Pane 2: Antigravity (`agy` / `ag-sdk`) fresh-node worker slot
       Pane 3: Live status & open-asks watch board
     """
-    if backend not in VALID_BACKENDS:
-        raise ValueError(f"Unsupported backend {backend!r}; expected one of {', '.join(VALID_BACKENDS)}")
     py = shlex.quote(python_bin)
     repo = shlex.quote(repo_root)
     sess = shlex.quote(session)
@@ -779,14 +650,12 @@ def render_hyper_workspace_script(
     return "\n".join([
         "#!/usr/bin/env bash",
         "# Prism Hub — Live Hyper + tmux Control Deck for Claude & Antigravity Nodes",
-        "# Switch broker backend anytime: PRISM_BACKEND=rust|python|auto ./launch_hyper.sh",
         "set -euo pipefail",
         f"REPO={repo}",
         f"PORT={int(port)}",
         f"SESSION={sess}",
         f"PY={py}",
         f"PRISM_PATH={prism_root}",
-        f"BACKEND=\"${{PRISM_BACKEND:-{backend}}}\"",
         "export PYTHONPATH=\"${PRISM_PATH}${PYTHONPATH:+:$PYTHONPATH}\"",
         "",
         "if [ -n \"${TMUX:-}\" ] && [ \"$(tmux display-message -p '#S' 2>/dev/null || true)\" = \"$SESSION\" ]; then",
@@ -798,15 +667,14 @@ def render_hyper_workspace_script(
         "",
         "# Pane 0 (top-left): Local Node Broker (background) + Interactive Control Deck",
         "# Dropping out of `prism>` (q / Ctrl+D) keeps the broker + pane alive and falls back to an interactive shell.",
-        "DECK=\"PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub serve --backend \\\"$BACKEND\\\" --repo \\\"$REPO\\\" --port $PORT & "
+        "DECK=\"PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub serve --repo \\\"$REPO\\\" --port $PORT & "
         "BROKER_PID=\\$!; trap 'kill \\$BROKER_PID 2>/dev/null || true' EXIT; sleep 0.4; "
         "PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub deck --port $PORT --tmux \\\"$SESSION\\\" || true; "
-        "printf '\\nControl Deck paused (broker still live on 127.0.0.1:%s, backend=%s).\\nRe-enter with: %s -m prism.hub deck --port %s --tmux %s\\n' "
-        "$PORT \\\"$BACKEND\\\" \\\"$PY\\\" $PORT \\\"$SESSION\\\"; ${SHELL:-/bin/zsh}\"",
+        "printf '\\nControl Deck paused (broker still live on 127.0.0.1:%s).\\nRe-enter with: %s -m prism.hub deck --port %s --tmux %s\\n' "
+        "$PORT \\\"$PY\\\" $PORT \\\"$SESSION\\\"; ${SHELL:-/bin/zsh}\"",
         "DECK_PANE=$(tmux new-session -d -P -F '#{pane_id}' -s \"$SESSION\" -n prism-hub -c \"$REPO\" \"$DECK\")",
         "tmux set-option -t \"$SESSION\" mouse on",
         "tmux set-environment -t \"$SESSION\" PYTHONPATH \"$PYTHONPATH\"",
-        "tmux set-environment -t \"$SESSION\" PRISM_BACKEND \"$BACKEND\"",
         "tmux select-pane -t \"$DECK_PANE\" -T \"prism-deck\"",
         "",
         "# Right column top: Claude interactive/worker lane",
@@ -845,11 +713,7 @@ def _api(port: int, method: str, path: str, payload: Mapping[str, Any] | None = 
 
 
 def _print_status(snap: Mapping[str, Any]) -> None:
-    backend = snap.get("backend", "python")
-    caps = ",".join(snap.get("capabilities", ()))
-    print(f"=== PRISM HUB [{backend}] ({snap['repo_root']}) ===")
-    if caps:
-        print(f"Capabilities: {caps}")
+    print(f"=== PRISM HUB ({snap['repo_root']}) ===")
     ads = snap.get("adapters", {})
     ready_str = ", ".join(f"{k}:{'OK' if v.get('available') else 'missing'}" for k, v in ads.items())
     print(f"Harnesses: {ready_str}")
@@ -862,12 +726,6 @@ def _print_status(snap: Mapping[str, Any]) -> None:
             f"  {n['node_id']:<8s} [{n['agent']:<6s}] {n['status']:<13s} | "
             f"{n['raw_tokens']:>6,d} -> {n['packet_tokens']:>5,d} tok ({n['compression_ratio']:.2f}x) | {n['title']}"
         )
-    pty_sessions = snap.get("pty_sessions", [])
-    if pty_sessions:
-        print(f"\nLive PTY Sessions ({len(pty_sessions)}):")
-        for s in pty_sessions:
-            state = "running" if s.get("running") else f"exited({s.get('exit_code')})"
-            print(f"  {s['node_id']:<8s} {state:<14s} | {s.get('bytes_captured', 0):,} bytes")
     asks = snap.get("open_asks", [])
     if asks:
         print(f"\nOPEN USER ASKS ({len(asks)}):")
@@ -876,10 +734,11 @@ def _print_status(snap: Mapping[str, Any]) -> None:
 
 
 def _interactive_deck(port: int, tmux_session: str | None = None) -> int:
-    print(
-        "Prism Hub Control Deck — commands: status | backend | add <ID> <title> --agent claude|ag|ag-sdk --files ... "
-        "| dispatch <ID> [--pane] [--pty] [--dry-run] | send <ID> <text> | duck <ID> <key_id> | answer <ASK|ID> <text> | quit"
+    usage = (
+        "Commands: status | add <ID> <title> --agent claude|ag|ag-sdk --files ... "
+        "| dispatch <ID> [--pane] [--dry-run] | duck <ID> <key_id> | answer <ASK|ID> <text> | quit"
     )
+    print(f"Prism Hub Control Deck — {usage}")
     while True:
         try:
             raw = input("prism> ").strip()
@@ -894,95 +753,24 @@ def _interactive_deck(port: int, tmux_session: str | None = None) -> int:
             cmd = parts[0]
             if cmd == "status":
                 _print_status(_api(port, "GET", "/status"))
-            elif cmd == "backend":
-                health = _api(port, "GET", "/health")
-                info = describe_backends()
-                print(json.dumps({"live_broker": health, "local_backends": info}, indent=2))
             elif cmd == "answer" and len(parts) >= 3:
                 res = _api(port, "POST", "/answer", {"target": parts[1], "answer": " ".join(parts[2:])})
                 print(f"Answered {res['ask_id']} -> node {res['node_id']} updated (sidechain priority).")
-            elif cmd == "send" and len(parts) >= 3:
-                res = _api(port, "POST", f"/pty/{parts[1]}/input", {"text": " ".join(parts[2:]), "newline": True})
-                print(f"Sent {res['bytes_written']} bytes to live PTY {res['node_id']} (running={res['running']}).")
             elif cmd == "duck" and len(parts) >= 3:
                 res = _api(port, "POST", "/duck", {"node_id": parts[1], "key_ids": parts[2:]})
                 print(f"Sidechain ducked {res['node_id']}: {res['raw_tokens']} -> {res['packet_tokens']} tok ({res['compression_ratio']}x)")
             elif cmd == "dispatch" and len(parts) >= 2:
-                dry = "--dry-run" in parts
-                use_pane = "--pane" in parts
-                use_pty = "--pty" in parts
-                payload: dict[str, Any] = {"node_id": parts[1], "dry_run": dry, "pty": use_pty}
-                if use_pane and tmux_session:
+                payload: dict[str, Any] = {"node_id": parts[1], "dry_run": "--dry-run" in parts}
+                if "--pane" in parts and tmux_session:
                     payload["tmux_session"] = tmux_session
                 res = _api(port, "POST", "/dispatch", payload)
                 print(json.dumps(res, indent=2))
             elif cmd == "add" and len(parts) >= 3:
                 main(["add", "--port", str(port), *parts[1:]])
             else:
-                print(
-                    "Commands: status | backend | add <ID> <title> --agent claude|ag|ag-sdk --files ... "
-                    "| dispatch <ID> [--pane] [--pty] [--dry-run] | send <ID> <text> | duck <ID> <key_id> | answer <ASK|ID> <text> | quit"
-                )
+                print(usage)
         except Exception as exc:
             print(f"err: {exc}")
-
-
-def _benchmark_backends(repo_root: Path, iterations: int = 20) -> dict[str, Any]:
-    """Compare pure Python vs Rust skeleton extraction + multiband compression on `repo_root`."""
-    repo = repo_root.resolve()
-    skip = {".git", ".venv", "target", ".pytest_cache", "__pycache__", ".prism_hub", ".wn_data"}
-    files = sorted(
-        str(p.relative_to(repo)).replace("\\", "/")
-        for p in repo.rglob("*")
-        if p.is_file() and p.suffix in (".py", ".md") and not (set(p.parts) & skip)
-    )
-    sources = {rel: (repo / rel).read_text(encoding="utf-8", errors="replace") for rel in files}
-    iters = max(1, iterations)
-
-    t0 = time.perf_counter()
-    last_evs: list[Any] = []
-    last_comp: CompressedSkeleton | None = None
-    for _ in range(iters):
-        evs = []
-        for rel in files:
-            if rel.endswith(".py"):
-                evs.extend(extract_python_skeleton(sources[rel], rel))
-            else:
-                evs.extend(extract_markdown_skeleton(sources[rel], rel))
-        comp = compress_skeleton(evs)
-        _ = render_skeleton(comp, sources)
-        last_evs = evs
-        last_comp = comp
-    py_avg_ms = round((time.perf_counter() - t0) * 1000.0 / iters, 3)
-
-    result: dict[str, Any] = {
-        "repo": str(repo),
-        "iterations": iters,
-        "python": {
-            "files": len(files),
-            "events": len(last_evs),
-            "raw_tokens": last_comp.raw_total_tokens if last_comp else 0,
-            "compressed_tokens": last_comp.compressed_total_tokens if last_comp else 0,
-            "compression_ratio": last_comp.compression_ratio if last_comp else 1.0,
-            "avg_ms": py_avg_ms,
-        },
-    }
-
-    rust_bin = find_rust_broker_binary(repo)
-    if rust_bin is not None:
-        proc = subprocess.run(
-            [str(rust_bin), "bench", "--repo", str(repo), "--iterations", str(iters)],
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        rust_data = json.loads(proc.stdout)
-        result["rust"] = rust_data
-        if rust_data.get("avg_ms", 0) > 0:
-            result["speedup_x"] = round(py_avg_ms / rust_data["avg_ms"], 2)
-    else:
-        result["rust"] = {"available": False, "build_cmd": "cargo build --release --manifest-path hub-rs/Cargo.toml"}
-    return result
 
 
 def _run_ag_sdk_stdin() -> int:
@@ -1015,33 +803,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prism Hub — Local Node Broker & Hyper CLI for Claude + Antigravity.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_srv = sub.add_parser("serve", help="Run the local HTTP/JSON Node Broker (Python or Rust).")
+    p_srv = sub.add_parser("serve", help="Run the local HTTP/JSON Node Broker.")
     p_srv.add_argument("--repo", type=Path, default=Path.cwd())
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_srv.add_argument("--state-dir", type=Path, default=None, help="Optional state directory override.")
-    p_srv.add_argument(
-        "--backend",
-        choices=VALID_BACKENDS,
-        default=None,
-        help="Broker backend: auto | rust | python (defaults to PRISM_BACKEND env var or 'auto': Rust-first, Python fallback).",
-    )
 
     p_hyp = sub.add_parser("hyper", help="Emit (or launch) the Hyper + tmux 4-pane Control Deck.")
     p_hyp.add_argument("--repo", type=Path, default=Path.cwd())
     p_hyp.add_argument("--port", type=int, default=DEFAULT_PORT)
-    p_hyp.add_argument(
-        "--backend",
-        choices=VALID_BACKENDS,
-        default="auto",
-        help="Default broker backend written into launcher (overridable via PRISM_BACKEND).",
-    )
     p_hyp.add_argument("--out", type=Path, help="Write executable script to path instead of stdout.")
-
-    p_be = sub.add_parser("backend", help="Inspect Python/Rust backends or benchmark them side-by-side.")
-    p_be.add_argument("--repo", type=Path, default=Path.cwd())
-    p_be.add_argument("--bench", action="store_true", help="Benchmark Python vs Rust skeleton compression.")
-    p_be.add_argument("--iterations", type=int, default=20, help="Benchmark iterations (with --bench).")
 
     p_deck = sub.add_parser("deck", help="Attach interactive Control Deck prompt to a running broker.")
     p_deck.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -1064,7 +835,6 @@ def main(argv: list[str] | None = None) -> int:
     p_disp = sub.add_parser("dispatch", help="Run a node in a fresh ephemeral worker context.")
     p_disp.add_argument("node_id")
     p_disp.add_argument("--dry-run", action="store_true")
-    p_disp.add_argument("--pty", action="store_true", help="Run inside a live bidirectional PTY (Rust backend).")
     p_disp.add_argument("--tmux", default=None, help="Send worker command live to tmux session pane.")
     p_disp.add_argument("--port", type=int, default=DEFAULT_PORT)
 
@@ -1083,37 +853,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "_run-ag-sdk":
         return _run_ag_sdk_stdin()
-    if args.cmd == "backend":
-        if args.bench:
-            print(json.dumps(_benchmark_backends(args.repo, iterations=args.iterations), indent=2))
-        else:
-            print(json.dumps(describe_backends(args.repo), indent=2))
-        return 0
     if args.cmd == "serve":
-        try:
-            resolved, rust_bin = resolve_hub_backend(args.backend, repo_root=args.repo)
-        except (FileNotFoundError, ValueError) as exc:
-            raise SystemExit(str(exc)) from exc
-        if resolved == "rust":
-            assert rust_bin is not None
-            cmd = [
-                str(rust_bin),
-                "serve",
-                "--repo",
-                str(args.repo.resolve()),
-                "--host",
-                args.host,
-                "--port",
-                str(args.port),
-            ]
-            if args.state_dir is not None:
-                cmd.extend(["--state-dir", str(args.state_dir.resolve())])
-            env = os.environ.copy()
-            env["PRISM_PYTHON_BIN"] = sys.executable
-            try:
-                return subprocess.run(cmd, env=env).returncode
-            except KeyboardInterrupt:
-                return 0
         broker = NodeBroker(args.repo, state_dir=args.state_dir)
         srv = make_http_server(broker, host=args.host, port=args.port)
         bind_host, bind_port = srv.server_address[:2]
@@ -1126,16 +866,12 @@ def main(argv: list[str] | None = None) -> int:
             srv.server_close()
         return 0
     if args.cmd == "hyper":
-        script = render_hyper_workspace_script(
-            str(args.repo.resolve()),
-            port=args.port,
-            backend=args.backend,
-        )
+        script = render_hyper_workspace_script(str(args.repo.resolve()), port=args.port)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(script, encoding="utf-8")
             args.out.chmod(0o755)
-            print(f"Wrote Hyper + tmux launcher to {args.out} (default backend: {args.backend})")
+            print(f"Wrote Hyper + tmux launcher to {args.out}")
         else:
             print(script, end="")
         return 0
@@ -1164,7 +900,6 @@ def main(argv: list[str] | None = None) -> int:
         res = _api(args.port, "POST", "/dispatch", {
             "node_id": args.node_id,
             "dry_run": args.dry_run,
-            "pty": args.pty,
             "tmux_session": args.tmux,
         })
         print(json.dumps(res, indent=2))
