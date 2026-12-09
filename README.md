@@ -19,7 +19,8 @@
 - [`prism/lang.py`](prism/lang.py) — **Prism-12** lexical encoder/decoder (`P12[@axis ~scale mode | 12-base chord]`) and structural stretch meter (`PrismLanguage`, `StretchDelta`).
 - [`prism/grammar.py`](prism/grammar.py) — **Prism-12 Compositional Sentence Grammar** (`Subject --[Predicate @axis ~scale mode]--> Object :: Context`) supporting SVO (`EN`/`ES`/`FR`) and SOV (`JA`) across Duolingo-style curriculum tiers (`Tier 1 Novice` → `Tier 2 Systems`), role-swap detection, wire parser, and multi-clause trees.
 - [`prism/rationals.py`](prism/rationals.py) — **Prime-Rational Semantic Algebra** mapping irreducible primes to semantic atoms (`SemanticRational`), Stern–Brocot smallest-rational frequency snapping (`snap_frequency`), and non-commutative continued-fraction sentence encoding (`encode_cf_sentence` / `decode_cf_sentence`).
-- [`prism/envelope.py`](prism/envelope.py) — **12-Band SE Chromatic EQ, ADSR Envelopes & Cross-Bin Enveloping** (`SE_TWELVE_BINS`, `EQProfile`, `ADSRCurve`, `measure_lshape_efficiency`, `cross_envelop_signal`, `compose_enveloped_handoff`).
+- [`prism/envelope.py`](prism/envelope.py) — **12-Band SE Chromatic EQ, ADSR Envelopes, Cross-Bin Enveloping, Sidechain Ducking & Multiband Compression** (`SE_TWELVE_BINS`, `EQProfile`, `ADSRCurve`, `cross_envelop_signal`, `sidechain_compress_signal`, `multiband_compress_bands`).
+- [`prism/skeleton.py`](prism/skeleton.py) — **Pre-LLM Token Skeleton & On-Demand Span Hydrator** (`extract_python_skeleton`, `extract_markdown_skeleton`, `assign_relative_tiers`, `compress_skeleton`, `hydrate_spans`, `render_skeleton`).
 - [`prism/wordnet_lab.py`](prism/wordnet_lab.py) & [`prism/wordnet_duolingo.py`](prism/wordnet_duolingo.py) — Real 4-language Open Multilingual Wordnet 1.4 (`omw-en`, `omw-es`, `omw-fr`, `omw-ja`) Graph Laplacian experiments comparing raw 117k taxonomies vs Duolingo Novice Core shells.
 - [`notes/00-founding-experiments.md`](notes/00-founding-experiments.md) — Founding empirical experiments (Experiments 1–4 + multi-resolution scale invariance).
 - [`notes/01-translation-phase-delta.md`](notes/01-translation-phase-delta.md) — Exercise #1: Measuring the spectral phase delta of a real human → translator-LLM → builder-LLM handoff.
@@ -28,7 +29,8 @@
 - [`notes/04-real-wordnet-and-compositional-grammar.md`](notes/04-real-wordnet-and-compositional-grammar.md) — Real 347k-word 4-language WordNet results (Duolingo Novice Core breakthrough) & compositional sentence grammar.
 - [`notes/05-primes-rationals-and-semantic-compression.md`](notes/05-primes-rationals-and-semantic-compression.md) — Primes as orthogonal semantic atoms, Stern–Brocot smallest-rational compression, and non-commutative continued-fraction sentences.
 - [`notes/06-twelve-band-eq-and-enveloping.md`](notes/06-twelve-band-eq-and-enveloping.md) — 12-band Major/Minor SE spectrum, L-shape attenuation vs rectangular bounding boxes, ADSR temporal envelopes, and cross-bin enveloping.
-- [`tests/`](tests/) — Unit tests (`test_spectrum.py`, `test_prism12.py`, `test_grammar.py`, `test_rationals.py`, `test_envelope.py`).
+- [`notes/07-skeletons-sidechaining-and-multiband.md`](notes/07-skeletons-sidechaining-and-multiband.md) — Pre-LLM Token Skeletons, relative layer ranking, multiband limiting, sidechain ducking, and exact-span hydration.
+- [`tests/`](tests/) — Unit tests (`test_spectrum.py`, `test_prism12.py`, `test_grammar.py`, `test_rationals.py`, `test_envelope.py`, `test_skeleton.py`).
 
 ## Quick Start
 

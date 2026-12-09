@@ -33,12 +33,19 @@ __all__ = [
     "EQProfile",
     "EnvelopeStep",
     "CrossEnvelopeResult",
+    "SidechainResult",
+    "BandCompressorSpec",
+    "MultibandResult",
     "PRESET_ENVELOPES",
+    "DEFAULT_MULTIBAND_RACK",
     "sample_adsr",
     "evaluate_lifetime_envelope",
     "measure_lshape_efficiency",
     "cross_envelop_signal",
     "compose_enveloped_handoff",
+    "sidechain_compress_signal",
+    "sidechain_duck_bands",
+    "multiband_compress_bands",
 ]
 
 #: 6 Major (implementation) <-> 6 Minor (interface/boundary) chromatic SE bins.
@@ -254,4 +261,168 @@ def compose_enveloped_handoff(
         f"(do not load raw `{modulator_band}` implementation):\n"
         f"{contours}\n"
         f"Target `{carrier_band}` outcome: {carrier_goal}"
+    )
+
+
+# ------------------------------------------------ Sidechain Compression (Ducking)
+
+
+@dataclass(frozen=True)
+class SidechainResult:
+    """Result of sidechain ducking a target signal/context against a high-priority key transient."""
+
+    ducked_signal: tuple[float, ...]
+    gain_reduction_curve: tuple[float, ...]
+    peak_duck_db: float
+    mean_gain: float
+
+
+def sidechain_compress_signal(
+    key: Sequence[float],
+    target: Sequence[float],
+    *,
+    threshold: float = 0.25,
+    ratio: float = 6.0,
+    attack: float = 0.65,
+    release: float = 0.12,
+    floor_gain: float = 0.12,
+) -> SidechainResult:
+    """Sidechain-duck `target` whenever `key` exceeds `threshold`, with fast attack & smooth release.
+
+    Unlike static muting (0.0), background context stays audible during quiet gaps and ducks
+    immediately when a high-priority transient (failing test, seam error, user correction) hits.
+    """
+    k = np.abs(np.asarray(key, dtype=np.float64))
+    y = np.asarray(target, dtype=np.float64)
+    n = min(len(k), len(y))
+    if n < 2:
+        raise ValueError("Signals must have length >= 2")
+    k, y = k[:n], y[:n]
+
+    gains = np.ones(n, dtype=np.float64)
+    cur_gain = 1.0
+    for i in range(n):
+        over = max(0.0, float(k[i]) - threshold)
+        desired = 1.0 / (1.0 + ratio * over) if over > 0.0 else 1.0
+        desired = max(floor_gain, min(1.0, desired))
+        # Fast attack when ducking down; smooth release when recovering up
+        coeff = attack if desired < cur_gain else release
+        cur_gain = cur_gain + coeff * (desired - cur_gain)
+        gains[i] = cur_gain
+
+    ducked = y * gains
+    min_g = max(1e-6, float(np.min(gains)))
+    peak_duck_db = round(20.0 * float(np.log10(min_g)), 2)  # negative dB of peak ducking
+    return SidechainResult(
+        ducked_signal=tuple(round(float(v), 4) for v in ducked),
+        gain_reduction_curve=tuple(round(float(g), 4) for g in gains),
+        peak_duck_db=peak_duck_db,
+        mean_gain=round(float(np.mean(gains)), 4),
+    )
+
+
+def sidechain_duck_bands(
+    band_gains: Mapping[str, float],
+    *,
+    key_bands: Sequence[str],
+    transient_strength: float = 1.0,
+    duck_floor: float = 0.15,
+    ratio: float = 6.0,
+) -> dict[str, float]:
+    """Duck all non-key context bands immediately when a high-priority transient hits `key_bands`.
+
+    Key bands stay at full headroom (1.0); competing background bins duck cleanly toward
+    `duck_floor` (skeleton-only) so the critical error, seam, or user correction punches through.
+    """
+    keys = set(key_bands)
+    strength = max(0.0, min(1.0, float(transient_strength)))
+    duck_mult = max(duck_floor, 1.0 / (1.0 + ratio * strength))
+    out: dict[str, float] = {}
+    for band, g in band_gains.items():
+        if band in keys:
+            out[band] = round(max(float(g), 1.0), 4)
+        else:
+            out[band] = round(float(g) * duck_mult, 4)
+    return out
+
+
+# ------------------------------------------------ Multiband Compression
+
+
+@dataclass(frozen=True)
+class BandCompressorSpec:
+    """Per-band threshold (tokens), compression ratio above threshold, and hard ceiling."""
+
+    threshold_tokens: int
+    ratio: float         # 1.0 = uncompressed, 4.0 = 4:1 bus compression, 10.0+ = hard limiter
+    ceiling_tokens: int
+
+
+@dataclass(frozen=True)
+class MultibandResult:
+    """Per-band compressed token allocations vs. raw input tokens."""
+
+    raw_total: int
+    compressed_total: int
+    overall_ratio: float
+    per_band_raw: Mapping[str, int]
+    per_band_compressed: Mapping[str, int]
+    per_band_gain: Mapping[str, float]
+
+
+#: Default 12-band multiband compressor rack:
+#: - High/Air (TYPES, CONTRACT, UNIT): light 1.15-1.5:1 compression — preserve exact seams & specs!
+#: - Mid (MODEL, CONTROLLER, VIEW, DOMAIN, ARCH): moderate 3:1-4:1 compression — edit full, stub rest!
+#: - Low/Sub (PROCESS, DEVOPS, INTEGRATION, INTERACTION): hard 8:1-12:1 limiter — stop doc monoliths!
+DEFAULT_MULTIBAND_RACK: dict[str, BandCompressorSpec] = {
+    "TYPES":       BandCompressorSpec(threshold_tokens=3_000, ratio=1.2,  ceiling_tokens=8_000),
+    "CONTRACT":    BandCompressorSpec(threshold_tokens=3_000, ratio=1.15, ceiling_tokens=8_000),
+    "UNIT":        BandCompressorSpec(threshold_tokens=4_000, ratio=1.5,  ceiling_tokens=10_000),
+    "MODEL":       BandCompressorSpec(threshold_tokens=6_000, ratio=3.0,  ceiling_tokens=16_000),
+    "CONTROLLER":  BandCompressorSpec(threshold_tokens=6_000, ratio=3.5,  ceiling_tokens=16_000),
+    "VIEW":        BandCompressorSpec(threshold_tokens=5_000, ratio=3.5,  ceiling_tokens=14_000),
+    "DOMAIN":      BandCompressorSpec(threshold_tokens=4_000, ratio=3.0,  ceiling_tokens=10_000),
+    "ARCH":        BandCompressorSpec(threshold_tokens=3_000, ratio=4.0,  ceiling_tokens=8_000),
+    "INTERACTION": BandCompressorSpec(threshold_tokens=2_500, ratio=8.0,  ceiling_tokens=6_000),
+    "INTEGRATION": BandCompressorSpec(threshold_tokens=2_500, ratio=8.0,  ceiling_tokens=6_000),
+    "PROCESS":     BandCompressorSpec(threshold_tokens=1_000, ratio=12.0, ceiling_tokens=2_500),
+    "DEVOPS":      BandCompressorSpec(threshold_tokens=1_500, ratio=12.0, ceiling_tokens=3_500),
+}
+
+
+def multiband_compress_bands(
+    raw_band_tokens: Mapping[str, int],
+    rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
+) -> MultibandResult:
+    """Apply independent per-band threshold, ratio, and ceiling compression across bands.
+
+    Unlike single-band truncation (which crushes high-value contracts equally with verbose docs),
+    multiband compression hard-limits bloated low-end bands while keeping seam contracts crisp.
+    """
+    per_raw: dict[str, int] = {}
+    per_comp: dict[str, int] = {}
+    per_gain: dict[str, float] = {}
+
+    for band, raw in raw_band_tokens.items():
+        r = max(0, int(raw))
+        per_raw[band] = r
+        spec = rack.get(band, BandCompressorSpec(4_000, 3.0, 12_000))
+        if r <= spec.threshold_tokens:
+            comp = r
+        else:
+            excess = r - spec.threshold_tokens
+            comp = round(spec.threshold_tokens + excess / max(1.0, spec.ratio))
+        comp = min(comp, spec.ceiling_tokens)
+        per_comp[band] = comp
+        per_gain[band] = round(comp / r, 4) if r > 0 else 1.0
+
+    raw_total = sum(per_raw.values())
+    comp_total = sum(per_comp.values())
+    return MultibandResult(
+        raw_total=raw_total,
+        compressed_total=comp_total,
+        overall_ratio=round(raw_total / max(1, comp_total), 2),
+        per_band_raw=per_raw,
+        per_band_compressed=per_comp,
+        per_band_gain=per_gain,
     )

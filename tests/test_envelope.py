@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from prism.envelope import (
+    DEFAULT_MULTIBAND_RACK,
     PRESET_ENVELOPES,
     SE_BIN_KEYS,
     SE_MAJOR_MINOR_PAIRS,
@@ -11,6 +12,9 @@ from prism.envelope import (
     cross_envelop_signal,
     evaluate_lifetime_envelope,
     measure_lshape_efficiency,
+    multiband_compress_bands,
+    sidechain_compress_signal,
+    sidechain_duck_bands,
 )
 
 
@@ -91,3 +95,39 @@ def test_cross_bin_enveloping_produces_emergent_sidebands_with_less_mass_than_fl
     )
     assert "[ENVELOPE MODEL -> VIEW]" in handoff
     assert "do not load raw `MODEL` implementation" in handoff
+
+
+def test_sidechain_compression_ducks_pad_on_transient_and_releases_cleanly():
+    # Key transient ("kick") hits in frames 20..30, quiet before and after
+    key = np.zeros(100)
+    key[20:30] = 1.0
+    pad = np.ones(100)
+
+    sc = sidechain_compress_signal(key, pad, threshold=0.2, ratio=8.0, attack=0.8, release=0.15)
+    assert sc.peak_duck_db < -10.0
+    # Ducked sharply during kick, recovered back near 1.0 by frame 90
+    assert sc.gain_reduction_curve[25] < 0.25
+    assert sc.gain_reduction_curve[90] > 0.95
+
+    ducked = sidechain_duck_bands(
+        {"UNIT": 0.8, "MODEL": 1.0, "DEVOPS": 1.0, "ARCH": 1.0},
+        key_bands=("UNIT",),
+        transient_strength=1.0,
+    )
+    assert ducked["UNIT"] == 1.0
+    assert ducked["DEVOPS"] <= 0.20 and ducked["ARCH"] <= 0.20
+
+
+def test_multiband_compression_hard_limits_bloated_low_bands_while_preserving_contracts():
+    raw = {
+        "CONTRACT": 2_800,    # below threshold -> 100% preserved!
+        "TYPES": 2_500,       # below threshold -> 100% preserved!
+        "MODEL": 12_000,      # moderate 3:1 compression
+        "DEVOPS": 103_000,    # giant monolith -> hard limited!
+        "INTERACTION": 55_000,
+    }
+    mb = multiband_compress_bands(raw, rack=DEFAULT_MULTIBAND_RACK)
+    assert mb.per_band_compressed["CONTRACT"] == 2_800
+    assert mb.per_band_compressed["TYPES"] == 2_500
+    assert mb.per_band_compressed["DEVOPS"] <= 3_500
+    assert mb.overall_ratio >= 6.0
