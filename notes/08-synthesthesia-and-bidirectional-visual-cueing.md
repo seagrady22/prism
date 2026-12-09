@@ -80,6 +80,17 @@ Because every visual mark is painted from a `BinAddress`, clicking, hovering, la
 | **Noisy bands drowning out the core** | **Pull EQ faders** (L-shape attenuation mask) | Update `EQProfile` on active node | Visually dials down low-signal bands and previews the live token count drop *before* dispatching |
 | **Phase drift / orthogonal chatter** ($\Delta\phi \to \pi$) | **Pin marker** on the drift turn | `POST /answer` (Sidechain Priority) | Injects a crisp human steering correction right at the drift point, snapping the next worker turn back in phase |
 
+### 3a. Bias-Free Attention Pointers (Spatial Impulse vs. Hypothesis Priming)
+
+There is an even cleaner—and arguably more powerful—mode of visual cueing: **sending ONLY the coordinate, with zero prose hypothesis attached.**
+
+When a human notices something off and explains it in English (*"I think there is a caching race in `foo`..."*), the prompt injects **perception bias and hypothesis priming**. LLMs naturally bend attention to confirm the user's narrative—even when the human saw a real anomaly for the wrong guessed reason.
+
+A **pure positional `VisualCue`** (`action: "focus_only"`, `hypothesis: null`) acts as a **spatial impulse** ($\delta(x - x_0)$) rather than an opinionated waveform:
+- **Human visual cortex** supplies unbiased, 200ms anomaly localization (*"something stands out right here at `bin_i ↔ bin_j`"*).
+- **Prism broker** opens the sidechain gate to lossless `[full]` resolution at that exact address and ducks the surrounding noise—without telling the agent *what* to conclude.
+- **Agent** inspects the raw hydrated spans cold, free of confirmation bias and translation phase error ($\Delta\phi = 0$).
+
 ---
 
 ## 4. Cueing *Anything* Back (Beyond LLMs)
