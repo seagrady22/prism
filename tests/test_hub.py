@@ -8,6 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from prism.hub import (
+    TOKEN_HEADER,
     NodeBroker,
     detect_installed_adapters,
     make_http_server,
@@ -73,7 +74,7 @@ def test_http_server_and_hyper_launcher_round_trip(tmp_path):
                 f"http://127.0.0.1:{port}{path}",
                 data=data,
                 method=method,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", TOKEN_HEADER: srv.token},
             )
             with urllib.request.urlopen(req, timeout=5) as r:
                 return json.loads(r.read().decode("utf-8"))

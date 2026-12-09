@@ -133,7 +133,7 @@ flowchart LR
 
 Long-running agent chat threads accumulate stale tool outputs, failed attempts, and obsolete file reads—multiplying input token cost on every single turn.
 
-**Prism Hub (`prism/hub.py`)** runs a tiny, zero-dependency local HTTP/JSON broker (`127.0.0.1:8765`) paired with a 4-pane Hyper/tmux Control Deck for **Claude Code** and **Antigravity** workers:
+**Prism Hub (`prism/hub.py`)** runs a tiny, zero-dependency local HTTP/JSON broker (`127.0.0.1:8765`) paired with a 4-pane Hyper/tmux Control Deck for **Claude Code** and **Antigravity** workers. It answers only local clients holding the token it writes to `.prism_hub/hub-<port>.token` on each start, refuses web pages (any `Origin`, or a Host other than `127.0.0.1`/`localhost`), and never runs a command sent to it over HTTP:
 
 ```mermaid
 flowchart LR

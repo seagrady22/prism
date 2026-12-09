@@ -12,6 +12,8 @@ Architecture (zero-MCP, harness-agnostic, Python stdlib only):
   - When a worker needs a human decision, it posts an Ask to the broker (or pauses),
     surfacing in Pane 0 (Control Deck); answering injects the user's reply straight
     back into the node (optionally triggering sidechain ducking on stale turns).
+  - The HTTP API answers only a local client holding the token the hub writes on
+    each start (`make_http_server`), and never runs a command sent to it.
 
 Usage:
     python3 -m prism.hub serve --repo /path/to/repo --port 8765
@@ -26,10 +28,14 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hmac
 import json
 import os
+import re
+import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -43,6 +49,7 @@ from typing import Any, Mapping, Sequence
 
 from prism.skeleton import (
     CompressedSkeleton,
+    SkeletonEvent,
     compress_skeleton,
     extract_markdown_skeleton,
     extract_python_skeleton,
@@ -55,6 +62,8 @@ __all__ = [
     "AskItem",
     "AgentAdapter",
     "NodeBroker",
+    "HubServer",
+    "TOKEN_HEADER",
     "DEFAULT_ADAPTERS",
     "start_broker_process",
     "detect_installed_adapters",
@@ -65,6 +74,11 @@ __all__ = [
 
 DEFAULT_PORT = 8765
 DEFAULT_MAX_TOKENS = 350_000
+TOKEN_HEADER = "X-Prism-Token"
+TOKEN_ENV_VAR = "PRISM_HUB_TOKEN"
+MAX_BODY_BYTES = 1_000_000
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
+_NODE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 def start_broker_process(
@@ -74,10 +88,10 @@ def start_broker_process(
     host: str = "127.0.0.1",
     state_dir: Path | None = None,
     startup_timeout: float = 10.0,
-) -> tuple[subprocess.Popen[str], int]:
+) -> tuple[subprocess.Popen[str], int, str]:
     """Start the broker as a managed subprocess and wait until it is listening.
 
-    Returns `(process, bound_port)`.
+    Returns `(process, bound_port, token)`.
     """
     env = os.environ.copy()
     prism_root = str(Path(__file__).resolve().parents[1])
@@ -133,7 +147,8 @@ def start_broker_process(
             proc.kill()
         raise TimeoutError("Timed out waiting for the broker to bind its port")
 
-    return proc, bound_port
+    token_file = _token_path((state_dir or repo_root / ".prism_hub").resolve(), bound_port)
+    return proc, bound_port, token_file.read_text(encoding="utf-8").strip()
 
 
 @dataclass(frozen=True)
@@ -227,25 +242,42 @@ class NodeSpec:
     packet_text: str = ""
 
 
+def _repo_file(repo_root: Path, rel: str) -> tuple[str, Path]:
+    """Resolve `rel` inside `repo_root` and return (repo-relative posix path, absolute path).
+
+    Refuses any path that lands outside the repo, through `..`, an absolute path or a link.
+    """
+    root = repo_root.resolve()
+    path = (root / str(rel).replace("\\", "/")).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"{rel!r} is outside the repo")
+    return path.relative_to(root).as_posix(), path
+
+
+def _load_node_sources(repo_root: Path, files: Sequence[str]) -> tuple[dict[str, str], list[SkeletonEvent]]:
+    """Read a node's Python and Markdown files (inside the repo only) and extract their skeleton events."""
+    sources: dict[str, str] = {}
+    events: list[SkeletonEvent] = []
+    for rel in files:
+        norm, path = _repo_file(repo_root, rel)
+        if not path.is_file():
+            continue
+        txt = path.read_text(encoding="utf-8", errors="replace")
+        sources[norm] = txt
+        if path.suffix == ".py":
+            events.extend(extract_python_skeleton(txt, norm))
+        elif path.suffix == ".md":
+            events.extend(extract_markdown_skeleton(txt, norm))
+    return sources, events
+
+
 def build_minimal_node_packet(
     node: NodeSpec,
     repo_root: Path,
     neighbor_found: Mapping[str, str] | None = None,
 ) -> tuple[str, int, int, float]:
     """Pre-compress `node.files` with Prism's Multiband + Sidechain Token Skeleton BEFORE LLM wakeup."""
-    sources: dict[str, str] = {}
-    events = []
-    for rel in node.files:
-        norm = rel.replace("\\", "/").lstrip("./")
-        p = repo_root / norm
-        if not p.is_file():
-            continue
-        txt = p.read_text(encoding="utf-8", errors="replace")
-        sources[norm] = txt
-        if p.suffix == ".py":
-            events.extend(extract_python_skeleton(txt, norm))
-        elif p.suffix == ".md":
-            events.extend(extract_markdown_skeleton(txt, norm))
+    sources, events = _load_node_sources(repo_root, node.files)
 
     if events:
         comp: CompressedSkeleton = compress_skeleton(
@@ -327,6 +359,10 @@ class NodeBroker:
         done_when: str = "",
         max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> NodeSpec:
+        if not isinstance(node_id, str) or not _NODE_ID_RE.fullmatch(node_id):
+            raise ValueError(f"node_id {node_id!r}: use 1-64 letters, digits, '-' or '_', starting with a letter or digit")
+        if agent not in DEFAULT_ADAPTERS:
+            raise ValueError(f"Unknown agent {agent!r}; expected one of {', '.join(DEFAULT_ADAPTERS)}")
         with self._lock:
             neighbors = {
                 nid: self.nodes[nid].found
@@ -419,19 +455,7 @@ class NodeBroker:
     def hydrate_node_spans(self, node_id: str, event_ids: Sequence[str]) -> list[dict[str, Any]]:
         with self._lock:
             node = self.nodes[node_id]
-            sources: dict[str, str] = {}
-            events = []
-            for rel in node.files:
-                norm = rel.replace("\\", "/").lstrip("./")
-                p = self.repo_root / norm
-                if not p.is_file():
-                    continue
-                txt = p.read_text(encoding="utf-8", errors="replace")
-                sources[norm] = txt
-                if p.suffix == ".py":
-                    events.extend(extract_python_skeleton(txt, norm))
-                elif p.suffix == ".md":
-                    events.extend(extract_markdown_skeleton(txt, norm))
+            sources, events = _load_node_sources(self.repo_root, node.files)
             spans = hydrate_spans(events, sources, event_ids)
             return [asdict(s) for s in spans]
 
@@ -443,7 +467,10 @@ class NodeBroker:
         cmd_override: Sequence[str] | None = None,
         tmux_session: str | None = None,
     ) -> dict[str, Any]:
-        """Dispatch a node as a fresh ephemeral worker process, live tmux pane, or dry-run preview."""
+        """Dispatch a node as a fresh ephemeral worker process, live tmux pane, or dry-run preview.
+
+        `cmd_override` is for Python callers (tests, scripts); the HTTP API refuses it.
+        """
         with self._lock:
             node = self.nodes[node_id]
             adapter = DEFAULT_ADAPTERS.get(node.agent, DEFAULT_ADAPTERS["claude"])
@@ -543,10 +570,69 @@ class NodeBroker:
 # --------------------------------------------------------- Local HTTP/JSON Server
 
 
-def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
-    """Create the local JSON API server."""
+class _Refused(Exception):
+    """A request the hub turns away, with the HTTP status to send."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class HubServer(ThreadingHTTPServer):
+    """The broker's HTTP server. Holds this launch's token and removes its token file on close."""
+
+    token: str = ""
+    token_file: Path | None = None
+
+    def server_close(self) -> None:
+        super().server_close()
+        if self.token_file is None:
+            return
+        try:
+            if self.token_file.read_text(encoding="utf-8").strip() == self.token:
+                self.token_file.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _token_path(state_dir: Path, port: int) -> Path:
+    return state_dir / f"hub-{port}.token"
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write `text` to a fresh file only this user can read (0600), never through a planted link."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def make_http_server(
+    broker: NodeBroker,
+    host: str = "127.0.0.1",
+    port: int = DEFAULT_PORT,
+    *,
+    token: str | None = None,
+) -> HubServer:
+    """Create the local JSON API server.
+
+    It answers only a local client holding this launch's token. It binds loopback
+    only, and each request must name a loopback Host on the hub's port, carry no
+    `Origin` or `Sec-Fetch-Site` header (so no web page can drive it, DNS rebinding
+    included), and send the token in `X-Prism-Token`. POST bodies must be JSON, and
+    a command to run is never taken from a request. The token is fresh each launch
+    and written to `<state_dir>/hub-<port>.token`, readable by this user only.
+    """
+    if host not in LOOPBACK_HOSTS:
+        raise ValueError(f"The hub binds loopback only ({' or '.join(LOOPBACK_HOSTS)}), not {host!r}.")
 
     class Handler(BaseHTTPRequestHandler):
+        server: HubServer
+
         def log_message(self, fmt: str, *args: Any) -> None:
             return  # keep terminal panes clean
 
@@ -558,13 +644,48 @@ def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DE
             self.end_headers()
             self.wfile.write(body)
 
-        def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
+        def _read_body(self) -> bytes:
+            # Read the body before any refusal, so the client gets the answer, not a reset.
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                raise _Refused(400, "Bad Content-Length.") from None
+            if length > MAX_BODY_BYTES:
+                raise _Refused(413, f"Body over {MAX_BODY_BYTES:,} bytes.")
+            return self.rfile.read(length) if length > 0 else b""
+
+        def _check_caller(self) -> None:
+            """Raise `_Refused` unless the request comes from a local client holding the token."""
+            bound_port = str(self.server.server_address[1])
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            name, sep, host_port = host_hdr.rpartition(":")
+            if not sep:
+                name, host_port = host_hdr, bound_port
+            if name not in LOOPBACK_HOSTS or host_port != bound_port:
+                raise _Refused(403, "Host must be 127.0.0.1 or localhost on the hub's port.")
+            if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
+                raise _Refused(403, "The hub does not answer web pages.")
+            sent = (self.headers.get(TOKEN_HEADER) or "").strip().encode("utf-8", "replace")
+            if not hmac.compare_digest(sent, self.server.token.encode("utf-8")):
+                raise _Refused(401, f"Missing or wrong {TOKEN_HEADER} header.")
+
+        def _parse_json(self, body: bytes) -> dict[str, Any]:
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                raise _Refused(415, "Content-Type must be application/json.")
+            if not body:
                 return {}
-            return json.loads(self.rfile.read(length).decode("utf-8"))
+            data = json.loads(body.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("The body must be a JSON object.")
+            return data
 
         def do_GET(self) -> None:
+            try:
+                self._check_caller()
+            except _Refused as refused:
+                self._send(refused.status, {"error": str(refused)})
+                return
             if self.path == "/health":
                 self._send(200, {"ok": True})
             elif self.path == "/status":
@@ -581,7 +702,9 @@ def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DE
 
         def do_POST(self) -> None:
             try:
-                data = self._read_json()
+                body = self._read_body()
+                self._check_caller()
+                data = self._parse_json(body)
                 if self.path == "/nodes":
                     node = broker.add_node(
                         data["node_id"],
@@ -596,10 +719,11 @@ def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DE
                     )
                     self._send(201, {k: v for k, v in asdict(node).items() if k != "packet_text"})
                 elif self.path == "/dispatch":
+                    if "cmd_override" in data:
+                        raise ValueError("cmd_override is not accepted over HTTP; a node runs its agent's adapter.")
                     res = broker.dispatch_node(
                         data["node_id"],
                         dry_run=bool(data.get("dry_run", False)),
-                        cmd_override=data.get("cmd_override"),
                         tmux_session=data.get("tmux_session"),
                     )
                     self._send(200, res)
@@ -620,10 +744,16 @@ def make_http_server(broker: NodeBroker, host: str = "127.0.0.1", port: int = DE
                     self._send(200, {k: v for k, v in asdict(node).items() if k != "packet_text"})
                 else:
                     self._send(404, {"error": f"Unknown route {self.path}"})
-            except (KeyError, ValueError) as exc:
+            except _Refused as refused:
+                self._send(refused.status, {"error": str(refused)})
+            except (KeyError, ValueError, TypeError) as exc:
                 self._send(400, {"error": str(exc)})
 
-    return ThreadingHTTPServer((host, port), Handler)
+    srv = HubServer((host, port), Handler)
+    srv.token = token or secrets.token_urlsafe(32)
+    srv.token_file = _token_path(broker.state_dir, srv.server_address[1])
+    _write_private(srv.token_file, srv.token)
+    return srv
 
 
 # --------------------------------------------------------- Hyper + tmux Workspace
@@ -669,7 +799,7 @@ def render_hyper_workspace_script(
         "# Dropping out of `prism>` (q / Ctrl+D) keeps the broker + pane alive and falls back to an interactive shell.",
         "DECK=\"PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub serve --repo \\\"$REPO\\\" --port $PORT & "
         "BROKER_PID=\\$!; trap 'kill \\$BROKER_PID 2>/dev/null || true' EXIT; sleep 0.4; "
-        "PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub deck --port $PORT --tmux \\\"$SESSION\\\" || true; "
+        "PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub deck --repo \\\"$REPO\\\" --port $PORT --tmux \\\"$SESSION\\\" || true; "
         "printf '\\nControl Deck paused (broker still live on 127.0.0.1:%s).\\nRe-enter with: %s -m prism.hub deck --port %s --tmux %s\\n' "
         "$PORT \\\"$PY\\\" $PORT \\\"$SESSION\\\"; ${SHELL:-/bin/zsh}\"",
         "DECK_PANE=$(tmux new-session -d -P -F '#{pane_id}' -s \"$SESSION\" -n prism-hub -c \"$REPO\" \"$DECK\")",
@@ -684,7 +814,7 @@ def render_hyper_workspace_script(
         "",
         "# Left column bottom: Live status + open-asks watch",
         "STATUS_PANE=$(tmux split-window -v -P -F '#{pane_id}' -t \"$DECK_PANE\" -c \"$REPO\" "
-        "\"while true; do clear; PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub status --port $PORT 2>/dev/null || echo 'Starting broker...'; sleep 2; done\")",
+        "\"while true; do clear; PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub status --repo \\\"$REPO\\\" --port $PORT 2>/dev/null || echo 'Starting broker...'; sleep 2; done\")",
         "tmux select-pane -t \"$STATUS_PANE\" -T \"prism-status\"",
         "",
         "# Right column bottom: Antigravity interactive/worker lane",
@@ -701,15 +831,42 @@ def render_hyper_workspace_script(
 # --------------------------------------------------------- HTTP Client & CLI
 
 
-def _api(port: int, method: str, path: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def _api(
+    port: int,
+    method: str,
+    path: str,
+    payload: Mapping[str, Any] | None = None,
+    *,
+    token: str,
+) -> dict[str, Any]:
     url = f"http://127.0.0.1:{port}{path}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json", TOKEN_HEADER: token}
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise SystemExit(f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}") from exc
+
+
+def _client_state_dir(args: argparse.Namespace) -> Path:
+    return (args.state_dir or args.repo / ".prism_hub").resolve()
+
+
+def _client_token(port: int, state_dir: Path) -> str:
+    """This launch's token: `PRISM_HUB_TOKEN` if set, else the file the hub wrote on start."""
+    env_token = os.environ.get(TOKEN_ENV_VAR, "").strip()
+    if env_token:
+        return env_token
+    path = _token_path(state_dir, port)
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise SystemExit(
+            f"No hub token at {path}. Is the hub running on port {port}? "
+            f"Pass the --repo (and --state-dir) you gave `serve`, or set {TOKEN_ENV_VAR}."
+        ) from None
 
 
 def _print_status(snap: Mapping[str, Any]) -> None:
@@ -733,7 +890,7 @@ def _print_status(snap: Mapping[str, Any]) -> None:
             print(f"  {a['ask_id']} [{a['node_id']}]: {a['question']}")
 
 
-def _interactive_deck(port: int, tmux_session: str | None = None) -> int:
+def _interactive_deck(port: int, token: str, *, state_dir: Path, tmux_session: str | None = None) -> int:
     usage = (
         "Commands: status | add <ID> <title> --agent claude|ag|ag-sdk --files ... "
         "| dispatch <ID> [--pane] [--dry-run] | duck <ID> <key_id> | answer <ASK|ID> <text> | quit"
@@ -752,24 +909,24 @@ def _interactive_deck(port: int, tmux_session: str | None = None) -> int:
             parts = shlex.split(raw)
             cmd = parts[0]
             if cmd == "status":
-                _print_status(_api(port, "GET", "/status"))
+                _print_status(_api(port, "GET", "/status", token=token))
             elif cmd == "answer" and len(parts) >= 3:
-                res = _api(port, "POST", "/answer", {"target": parts[1], "answer": " ".join(parts[2:])})
+                res = _api(port, "POST", "/answer", {"target": parts[1], "answer": " ".join(parts[2:])}, token=token)
                 print(f"Answered {res['ask_id']} -> node {res['node_id']} updated (sidechain priority).")
             elif cmd == "duck" and len(parts) >= 3:
-                res = _api(port, "POST", "/duck", {"node_id": parts[1], "key_ids": parts[2:]})
+                res = _api(port, "POST", "/duck", {"node_id": parts[1], "key_ids": parts[2:]}, token=token)
                 print(f"Sidechain ducked {res['node_id']}: {res['raw_tokens']} -> {res['packet_tokens']} tok ({res['compression_ratio']}x)")
             elif cmd == "dispatch" and len(parts) >= 2:
                 payload: dict[str, Any] = {"node_id": parts[1], "dry_run": "--dry-run" in parts}
                 if "--pane" in parts and tmux_session:
                     payload["tmux_session"] = tmux_session
-                res = _api(port, "POST", "/dispatch", payload)
+                res = _api(port, "POST", "/dispatch", payload, token=token)
                 print(json.dumps(res, indent=2))
             elif cmd == "add" and len(parts) >= 3:
-                main(["add", "--port", str(port), *parts[1:]])
+                main(["add", "--port", str(port), "--state-dir", str(state_dir), *parts[1:]])
             else:
                 print(usage)
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:  # an HTTP error or a bad `add` line must not end the deck
             print(f"err: {exc}")
 
 
@@ -805,7 +962,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_srv = sub.add_parser("serve", help="Run the local HTTP/JSON Node Broker.")
     p_srv.add_argument("--repo", type=Path, default=Path.cwd())
-    p_srv.add_argument("--host", default="127.0.0.1")
+    p_srv.add_argument("--host", default="127.0.0.1", choices=LOOPBACK_HOSTS)
     p_srv.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_srv.add_argument("--state-dir", type=Path, default=None, help="Optional state directory override.")
 
@@ -814,14 +971,18 @@ def main(argv: list[str] | None = None) -> int:
     p_hyp.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_hyp.add_argument("--out", type=Path, help="Write executable script to path instead of stdout.")
 
-    p_deck = sub.add_parser("deck", help="Attach interactive Control Deck prompt to a running broker.")
-    p_deck.add_argument("--port", type=int, default=DEFAULT_PORT)
+    # Client commands find the hub by port and read its token from the hub's state directory.
+    client = argparse.ArgumentParser(add_help=False)
+    client.add_argument("--port", type=int, default=DEFAULT_PORT)
+    client.add_argument("--repo", type=Path, default=Path.cwd(), help="The repo the hub serves (default: here).")
+    client.add_argument("--state-dir", type=Path, default=None, help="The hub's --state-dir, if it was given one.")
+
+    p_deck = sub.add_parser("deck", parents=[client], help="Attach interactive Control Deck prompt to a running broker.")
     p_deck.add_argument("--tmux", default=None, help="Optional tmux session name for `--pane` live dispatch.")
 
-    p_st = sub.add_parser("status", help="Show live broker nodes, harnesses, and open user asks.")
-    p_st.add_argument("--port", type=int, default=DEFAULT_PORT)
+    sub.add_parser("status", parents=[client], help="Show live broker nodes, harnesses, and open user asks.")
 
-    p_add = sub.add_parser("add", help="Add a node with automatic Prism multiband skeleton compression.")
+    p_add = sub.add_parser("add", parents=[client], help="Add a node with automatic Prism multiband skeleton compression.")
     p_add.add_argument("node_id")
     p_add.add_argument("title")
     p_add.add_argument("--agent", default="claude", choices=tuple(DEFAULT_ADAPTERS.keys()))
@@ -830,23 +991,19 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument("--focus", nargs="*", default=[])
     p_add.add_argument("--duck-key", nargs="*", default=[])
     p_add.add_argument("--done-when", default="")
-    p_add.add_argument("--port", type=int, default=DEFAULT_PORT)
 
-    p_disp = sub.add_parser("dispatch", help="Run a node in a fresh ephemeral worker context.")
+    p_disp = sub.add_parser("dispatch", parents=[client], help="Run a node in a fresh ephemeral worker context.")
     p_disp.add_argument("node_id")
     p_disp.add_argument("--dry-run", action="store_true")
     p_disp.add_argument("--tmux", default=None, help="Send worker command live to tmux session pane.")
-    p_disp.add_argument("--port", type=int, default=DEFAULT_PORT)
 
-    p_ask = sub.add_parser("ask", help="Post a human user-input ask from a node.")
+    p_ask = sub.add_parser("ask", parents=[client], help="Post a human user-input ask from a node.")
     p_ask.add_argument("node_id")
     p_ask.add_argument("question")
-    p_ask.add_argument("--port", type=int, default=DEFAULT_PORT)
 
-    p_ans = sub.add_parser("answer", help="Answer an open ask (by ASK-id or node_id) with sidechain priority.")
+    p_ans = sub.add_parser("answer", parents=[client], help="Answer an open ask (by ASK-id or node_id) with sidechain priority.")
     p_ans.add_argument("target")
     p_ans.add_argument("answer")
-    p_ans.add_argument("--port", type=int, default=DEFAULT_PORT)
 
     sub.add_parser("_run-ag-sdk", help=argparse.SUPPRESS)
 
@@ -857,11 +1014,14 @@ def main(argv: list[str] | None = None) -> int:
         broker = NodeBroker(args.repo, state_dir=args.state_dir)
         srv = make_http_server(broker, host=args.host, port=args.port)
         bind_host, bind_port = srv.server_address[:2]
+        # Exit through `finally` on SIGTERM too, so the token file goes with the hub.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         print(f"LISTENING {bind_host}:{bind_port}", flush=True)
+        print(f"Token for this launch: {srv.token_file}", file=sys.stderr, flush=True)
         try:
             srv.serve_forever()
         except KeyboardInterrupt:
-            srv.shutdown()
+            pass
         finally:
             srv.server_close()
         return 0
@@ -875,10 +1035,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(script, end="")
         return 0
+
+    state_dir = _client_state_dir(args)
+    token = _client_token(args.port, state_dir)
     if args.cmd == "deck":
-        return _interactive_deck(args.port, tmux_session=args.tmux)
+        return _interactive_deck(args.port, token, state_dir=state_dir, tmux_session=args.tmux)
     if args.cmd == "status":
-        _print_status(_api(args.port, "GET", "/status"))
+        _print_status(_api(args.port, "GET", "/status", token=token))
         return 0
     if args.cmd == "add":
         res = _api(args.port, "POST", "/nodes", {
@@ -890,7 +1053,7 @@ def main(argv: list[str] | None = None) -> int:
             "focus_ids": args.focus,
             "sidechain_key_ids": args.duck_key,
             "done_when": args.done_when,
-        })
+        }, token=token)
         print(
             f"Added {res['node_id']} [{res['agent']}]: "
             f"{res['raw_tokens']:,} -> {res['packet_tokens']:,} tok ({res['compression_ratio']:.2f}x)"
@@ -901,15 +1064,15 @@ def main(argv: list[str] | None = None) -> int:
             "node_id": args.node_id,
             "dry_run": args.dry_run,
             "tmux_session": args.tmux,
-        })
+        }, token=token)
         print(json.dumps(res, indent=2))
         return 0
     if args.cmd == "ask":
-        res = _api(args.port, "POST", "/asks", {"node_id": args.node_id, "question": args.question})
+        res = _api(args.port, "POST", "/asks", {"node_id": args.node_id, "question": args.question}, token=token)
         print(f"Opened {res['ask_id']} for {res['node_id']}: {res['question']}")
         return 0
     if args.cmd == "answer":
-        res = _api(args.port, "POST", "/answer", {"target": args.target, "answer": args.answer})
+        res = _api(args.port, "POST", "/answer", {"target": args.target, "answer": args.answer}, token=token)
         print(f"Answered {res['ask_id']} -> {res['node_id']} ready.")
         return 0
     return 0
