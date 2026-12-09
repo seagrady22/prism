@@ -12,6 +12,7 @@ from prism.knobs import (
     KnobSession,
     analyze_knob_telemetry,
     load_telemetry,
+    recommend_expert,
     render_optimization_report,
     render_session_leaderboard,
     sort_sessions,
@@ -210,3 +211,70 @@ def test_sortable_problem_solution_and_human_intuition_review(tmp_path):
     assert proc.returncode == 0, proc.stderr
     rows = json.loads(proc.stdout)
     assert len(rows) == 1 and rows[0]["session_id"] == "B-INTUITION"
+
+
+def test_u_curve_expert_routing_release_floor_escalation_and_compute_comparison(tmp_path):
+    # 1. Pure recommender checks (small slice, U-curve, cross-family skeptic, FrugalGPT cascade)
+    small = recommend_expert("attack", raw_tokens=2_500, primary_agent="ag")
+    assert small.single_pass is True and small.tier == "mid"
+
+    atk = recommend_expert("attack", raw_tokens=20_000, primary_agent="ag")
+    sus = recommend_expert("sustain", raw_tokens=20_000, primary_agent="ag")
+    rel = recommend_expert("release", raw_tokens=20_000, primary_agent="ag")
+    assert (atk.tier, atk.agent, atk.cross_family) == ("high", "ag", False)
+    assert (sus.tier, sus.agent, sus.cross_family) == ("fast", "ag", False)
+    assert (rel.tier, rel.agent, rel.cross_family) == ("high", "claude", True)
+
+    esc1 = recommend_expert("sustain", raw_tokens=20_000, primary_agent="ag", consecutive_failures=1)
+    esc2 = recommend_expert("sustain", raw_tokens=20_000, primary_agent="ag", consecutive_failures=2)
+    assert esc1.tier == "mid" and esc2.tier == "high"
+
+    # 2. Live telemetry comparison: U-curve (High -> Fast -> High cross-family) vs All-High
+    log = tmp_path / "ucurve.jsonl"
+
+    # Session U1: U-curve (attack=high -> sustain=fast with 3 moves -> release=high cross-family)
+    u1 = KnobSession("U1", PRISM_ROOT, SAMPLE_FILES, agent="ag", log_path=log)
+    u1.record_problem("Multi-file feature using U-curve routing")
+    u1.set_phase("attack")   # auto -> ag:high
+    u1.set_phase("sustain")  # auto -> ag:fast
+    u1.mute_band("ARCH")
+    u1.sidechain_duck(["prism/envelope.py::sidechain_compress_signal"])
+    u1.set_phase("release")  # auto -> claude:high (cross-family skeptic!)
+    # Anti-reward-hacking floor: cannot mute UNIT or CONTRACT to 0 during release
+    ev_floor = u1.mute_band("UNIT", reason="attempt mute at release")
+    assert ev_floor.after == 0.2 and "release floor" in ev_floor.reason
+    u1.record_outcome("done", solution="Built fast, accepted by cross-family skeptic")
+
+    # Session H1: All-High baseline doing the exact same moves at tier="high"
+    h1 = KnobSession("H1", PRISM_ROOT, SAMPLE_FILES, agent="ag", tier="high", log_path=log)
+    h1.record_problem("Same multi-file feature kept on high tier throughout")
+    h1.set_phase("attack", auto_route_tier=False)
+    h1.set_phase("sustain", auto_route_tier=False)
+    h1.mute_band("ARCH")
+    h1.sidechain_duck(["prism/envelope.py::sidechain_compress_signal"])
+    h1.set_phase("release", auto_route_tier=False)
+    h1.record_outcome("done", solution="Built and accepted on high tier only")
+
+    # Session E1: Fast worker hits failure and triggers FrugalGPT sidechain auto-escalation
+    e1 = KnobSession("E1", PRISM_ROOT, SAMPLE_FILES, agent="claude", log_path=log)
+    e1.set_phase("attack")
+    e1.set_phase("sustain")
+    ev_esc = e1.escalate(["prism/envelope.py::sidechain_duck_bands"], reason="test failed twice")
+    assert ev_esc.knob == "escalate" and ev_esc.before == "fast" and ev_esc.after == "high"
+    e1.record_outcome("done", solution="Auto-escalated on failure transient and fixed")
+
+    events = load_telemetry(log)
+    rep = analyze_knob_telemetry(events)
+    by_strat = {s.strategy: s for s in rep.by_strategy}
+    assert "u_curve" in by_strat and "all_high" in by_strat
+    assert by_strat["u_curve"].avg_compute_units < by_strat["all_high"].avg_compute_units
+    assert by_strat["u_curve"].cross_family_reviews >= 1
+    assert by_strat["u_curve"].escalations == 1
+
+    cheapest = sort_sessions(events, sort_by="compute", descending=False)
+    assert cheapest[0].strategy == "u_curve"
+    assert cheapest[-1].session_id == "H1"
+
+    rendered = render_optimization_report(rep)
+    assert "By Expert-Routing Strategy" in rendered
+    assert "u_curve" in rendered and "all_high" in rendered

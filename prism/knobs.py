@@ -58,16 +58,23 @@ from prism.skeleton import (
 
 __all__ = [
     "VALID_PHASES",
+    "VALID_TIERS",
     "VALID_SORT_KEYS",
     "PHASE_T",
+    "TIER_WEIGHTS",
+    "PHASE_EXPERT_DEFAULTS",
+    "SMALL_SLICE_TOKEN_THRESHOLD",
+    "ExpertRecommendation",
     "KnobState",
     "KnobEvent",
     "BandKnobStats",
     "TrajectoryPattern",
     "HarnessKnobStats",
+    "StrategyStats",
     "SessionSummary",
     "OptimizationReport",
     "KnobSession",
+    "recommend_expert",
     "load_telemetry",
     "append_telemetry",
     "summarize_sessions",
@@ -79,15 +86,118 @@ __all__ = [
 ]
 
 VALID_PHASES: tuple[str, ...] = ("attack", "decay", "sustain", "release")
-VALID_SORT_KEYS: tuple[str, ...] = ("saved", "ratio", "intuition", "hydrations", "moves", "recent")
+VALID_TIERS: tuple[str, ...] = ("high", "mid", "fast")
+VALID_SORT_KEYS: tuple[str, ...] = ("saved", "ratio", "compute", "intuition", "hydrations", "moves", "recent")
 PHASE_T: Mapping[str, float] = {
     "attack": 0.12,
     "decay": 0.28,
     "sustain": 0.58,
     "release": 0.92,
 }
+#: Relative inference compute weight per token (high=1.0 baseline, mid=0.35x, fast=0.10x).
+TIER_WEIGHTS: Mapping[str, float] = {
+    "high": 1.0,
+    "mid": 0.35,
+    "fast": 0.10,
+}
+#: U-shaped expert envelope: reason high (define) -> work simple (implement) -> reason high cross-family (accept).
+PHASE_EXPERT_DEFAULTS: Mapping[str, Mapping[str, Any]] = {
+    "attack":  {"tier": "high", "role": "architect", "cross_family": False},
+    "decay":   {"tier": "mid",  "role": "refiner",   "cross_family": False},
+    "sustain": {"tier": "fast", "role": "builder",   "cross_family": False},
+    "release": {"tier": "high", "role": "skeptic",   "cross_family": True},
+}
+#: Slices below this raw token size stay single-pass rather than paying multi-model handoff overhead.
+SMALL_SLICE_TOKEN_THRESHOLD = 5_000
+#: Protected verification bands that cannot be muted to zero during `release` (anti-reward-hacking floor).
+_RELEASE_FLOOR_BANDS = frozenset({"UNIT", "CONTRACT"})
+_RELEASE_MIN_GAIN = 0.2
 DEFAULT_LOG_REL = Path(".prism_hub") / "telemetry" / "knobs.jsonl"
 _SUPPORTED_SUFFIXES = frozenset({".py", ".md"})
+
+
+def _validate_tier(tier: str) -> str:
+    t = tier.strip().lower()
+    if t not in VALID_TIERS:
+        raise ValueError(f"Unknown expert tier {tier!r}. Valid tiers: {', '.join(VALID_TIERS)}")
+    return t
+
+
+def _cross_family_agent(primary_agent: str) -> str:
+    """Rotate to an independent model family for Release/Skeptic review (`claude` <-> `ag`)."""
+    a = primary_agent.strip().lower()
+    if a == "claude":
+        return "ag"
+    if a in ("ag", "ag-sdk"):
+        return "claude"
+    return primary_agent
+
+
+@dataclass(frozen=True)
+class ExpertRecommendation:
+    """Recommended expert tier & harness for one Prism ADSR phase."""
+
+    phase: str
+    tier: str                     # "high" | "mid" | "fast"
+    agent: str                    # e.g. "claude" | "ag"
+    role: str                     # "architect" | "refiner" | "builder" | "skeptic" | "single_pass"
+    cross_family: bool
+    single_pass: bool
+    reason: str
+
+
+def recommend_expert(
+    phase: str,
+    *,
+    raw_tokens: int,
+    primary_agent: str = "claude",
+    consecutive_failures: int = 0,
+    high_risk: bool = False,
+) -> ExpertRecommendation:
+    """Compute U-shaped expert routing (`high -> fast -> high` cross-family) with cascade escalation."""
+    ph = phase.strip().lower()
+    if ph not in VALID_PHASES:
+        raise ValueError(f"Unknown phase {phase!r}. Valid phases: {', '.join(VALID_PHASES)}")
+
+    if raw_tokens < SMALL_SLICE_TOKEN_THRESHOLD and not high_risk and consecutive_failures == 0:
+        return ExpertRecommendation(
+            phase=ph,
+            tier="mid",
+            agent=primary_agent,
+            role="single_pass",
+            cross_family=False,
+            single_pass=True,
+            reason=f"small slice ({raw_tokens} < {SMALL_SLICE_TOKEN_THRESHOLD} tok): single-pass beats 3-tier handoff",
+        )
+
+    spec = PHASE_EXPERT_DEFAULTS[ph]
+    tier = str(spec["tier"])
+    role = str(spec["role"])
+    cross = bool(spec["cross_family"])
+    agent = _cross_family_agent(primary_agent) if cross else primary_agent
+    reason = f"u-curve {ph} ({role})"
+
+    if high_risk and ph == "sustain" and tier == "fast":
+        tier = "mid"
+        reason = "high-risk slice: sustain floor raised fast -> mid"
+
+    if consecutive_failures >= 2 and tier != "high":
+        tier = "high"
+        role = "escalated_debugger"
+        reason = f"FrugalGPT cascade: {consecutive_failures} consecutive failures -> escalate to high"
+    elif consecutive_failures == 1 and tier == "fast":
+        tier = "mid"
+        reason = "1 failure on fast worker -> escalate fast -> mid"
+
+    return ExpertRecommendation(
+        phase=ph,
+        tier=tier,
+        agent=agent,
+        role=role,
+        cross_family=cross,
+        single_pass=False,
+        reason=reason,
+    )
 
 
 def _validate_band(band: str) -> str:
@@ -114,6 +224,7 @@ class KnobState:
     focus_ids: tuple[str, ...] = ()
     hydrated_ids: tuple[str, ...] = ()
     phase: str = "sustain"
+    tier: str = "fast"
 
     def build_rack(
         self,
@@ -148,6 +259,7 @@ class KnobState:
             "focus_ids": list(self.focus_ids),
             "hydrated_ids": list(self.hydrated_ids),
             "phase": self.phase,
+            "tier": self.tier,
         }
 
     @classmethod
@@ -159,12 +271,16 @@ class KnobState:
         phase = str(data.get("phase", "sustain"))
         if phase not in VALID_PHASES:
             phase = "sustain"
+        tier = str(data.get("tier", PHASE_EXPERT_DEFAULTS[phase]["tier"]))
+        if tier not in VALID_TIERS:
+            tier = "fast"
         return cls(
             eq_gains=gains,
             sidechain_keys=tuple(data.get("sidechain_keys", ())),
             focus_ids=tuple(data.get("focus_ids", ())),
             hydrated_ids=tuple(data.get("hydrated_ids", ())),
             phase=phase,
+            tier=tier,
         )
 
 
@@ -176,8 +292,8 @@ class KnobEvent:
     session_id: str
     actor: str                    # "agent" | "human" | "auto"
     agent: str                    # "claude" | "ag" | "ag-sdk" | "human"
-    knob: str                     # "eq_gain" | "mute_band" | "boost_band" | "phase" | "sidechain_duck" | "clear_sidechain" | "hydrate" | "visual_cue" | "outcome"
-    target: str                   # band name, phase name, event_id(s), or outcome status
+    knob: str                     # "eq_gain" | "mute_band" | "boost_band" | "phase" | "tier" | "escalate" | "sidechain_duck" | "clear_sidechain" | "hydrate" | "visual_cue" | "problem" | "outcome"
+    target: str                   # band name, phase/tier name, event_id(s), or outcome status
     before: Any
     after: Any
     phase: str
@@ -186,6 +302,8 @@ class KnobEvent:
     tokens_after: int
     delta_tokens: int
     compression_ratio: float
+    tier: str = "high"            # "high" | "mid" | "fast"
+    compute_units: float = 0.0    # tokens_after * TIER_WEIGHTS[tier]
     band_affected: str = ""
     reason: str = ""
 
@@ -194,6 +312,12 @@ class KnobEvent:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "KnobEvent":
+        tier = str(d.get("tier", "high"))
+        if tier not in VALID_TIERS:
+            tier = "high"
+        tok_after = int(d.get("tokens_after", 0))
+        cu = d.get("compute_units")
+        compute_units = float(cu) if cu is not None else round(tok_after * TIER_WEIGHTS[tier], 1)
         return cls(
             ts=float(d["ts"]),
             session_id=str(d["session_id"]),
@@ -206,9 +330,11 @@ class KnobEvent:
             phase=str(d.get("phase", "sustain")),
             raw_tokens=int(d.get("raw_tokens", 0)),
             tokens_before=int(d.get("tokens_before", 0)),
-            tokens_after=int(d.get("tokens_after", 0)),
+            tokens_after=tok_after,
             delta_tokens=int(d.get("delta_tokens", 0)),
             compression_ratio=float(d.get("compression_ratio", 1.0)),
+            tier=tier,
+            compute_units=compute_units,
             band_affected=str(d.get("band_affected", "")),
             reason=str(d.get("reason", "")),
         )
@@ -243,6 +369,7 @@ class KnobSession:
         *,
         agent: str = "claude",
         actor: str = "agent",
+        tier: str | None = None,
         problem: str = "",
         log_path: Path | None = None,
         state: KnobState | None = None,
@@ -254,6 +381,8 @@ class KnobSession:
         self.problem = problem.strip()
         self.log_path = (log_path or (self.repo_root / DEFAULT_LOG_REL)).resolve()
         self.state = state or KnobState()
+        if tier is not None:
+            self.state.tier = _validate_tier(tier)
 
         self.sources: dict[str, str] = {}
         self.events: list[SkeletonEvent] = []
@@ -329,13 +458,16 @@ class KnobSession:
         band_affected: str = "",
         reason: str = "",
         actor: str | None = None,
+        agent: str | None = None,
     ) -> KnobEvent:
         raw = self.raw_tokens
+        tier = self.state.tier if self.state.tier in VALID_TIERS else "high"
+        cu = 0.0 if knob in ("outcome", "problem") else round(tokens_after * TIER_WEIGHTS[tier], 1)
         ev = KnobEvent(
             ts=time.time(),
             session_id=self.session_id,
             actor=actor or self.actor,
-            agent=self.agent,
+            agent=agent or self.agent,
             knob=knob,
             target=target,
             before=before,
@@ -346,6 +478,8 @@ class KnobSession:
             tokens_after=tokens_after,
             delta_tokens=tokens_after - tokens_before,
             compression_ratio=round(raw / max(1, tokens_after), 2) if raw else 1.0,
+            tier=tier,
+            compute_units=cu,
             band_affected=band_affected,
             reason=reason,
         )
@@ -356,6 +490,12 @@ class KnobSession:
         key = _validate_band(band)
         old_gain = self.state.eq_gains.get(key, 1.0)
         new_gain = _clamp_gain(gain)
+        # Anti-reward-hacking floor: cannot mute UNIT or CONTRACT below 0.2 during release review.
+        note = reason
+        if self.state.phase == "release" and key in _RELEASE_FLOOR_BANDS and new_gain < _RELEASE_MIN_GAIN:
+            new_gain = _RELEASE_MIN_GAIN
+            floor_msg = f"clamped to release floor {_RELEASE_MIN_GAIN}"
+            note = f"{reason} ({floor_msg})" if reason else floor_msg
         tok_before = self.current_tokens
         self.state.eq_gains[key] = new_gain
         self.render()
@@ -368,7 +508,7 @@ class KnobSession:
             tokens_before=tok_before,
             tokens_after=self.current_tokens,
             band_affected=key,
-            reason=reason,
+            reason=note,
             actor=actor,
         )
 
@@ -378,11 +518,30 @@ class KnobSession:
     def boost_band(self, band: str, gain: float = 1.5, *, reason: str = "") -> KnobEvent:
         return self.set_eq(band, max(1.25, gain), reason=reason)
 
+    def set_tier(self, tier: str, *, reason: str = "", actor: str | None = None, agent: str | None = None) -> KnobEvent:
+        """Explicitly shift expert compute tier (`high` | `mid` | `fast`)."""
+        new_tier = _validate_tier(tier)
+        old_tier = self.state.tier
+        tok = self.current_tokens
+        self.state.tier = new_tier
+        return self._record(
+            knob="tier",
+            target=new_tier,
+            before=old_tier,
+            after=new_tier,
+            tokens_before=tok,
+            tokens_after=tok,
+            reason=reason or f"tier_shift:{old_tier}->{new_tier}",
+            actor=actor,
+            agent=agent,
+        )
+
     def set_phase(
         self,
         phase: str,
         *,
         envelope_name: str = "two_stroke_feature",
+        auto_route_tier: bool = True,
         reason: str = "",
         actor: str | None = None,
     ) -> KnobEvent:
@@ -394,10 +553,21 @@ class KnobSession:
         curves = PRESET_ENVELOPES.get(envelope_name, PRESET_ENVELOPES["two_stroke_feature"])
         step = evaluate_lifetime_envelope(curves, (PHASE_T[ph],))[0]
         self.state.phase = ph
+        active_agent = self.agent
+        rec_note = ""
+        if auto_route_tier:
+            rec = recommend_expert(ph, raw_tokens=self.raw_tokens, primary_agent=self.agent)
+            self.state.tier = rec.tier
+            active_agent = rec.agent
+            rec_note = f" | expert={rec.agent}:{rec.tier} ({rec.role})"
         for band, val in step.gains.items():
             if band in self.state.eq_gains:
-                self.state.eq_gains[band] = _clamp_gain(val)
+                g = _clamp_gain(val)
+                if ph == "release" and band in _RELEASE_FLOOR_BANDS and g < _RELEASE_MIN_GAIN:
+                    g = _RELEASE_MIN_GAIN
+                self.state.eq_gains[band] = g
         self.render()
+        base_reason = reason or f"envelope:{envelope_name}"
         return self._record(
             knob="phase",
             target=ph,
@@ -406,7 +576,41 @@ class KnobSession:
             tokens_before=tok_before,
             tokens_after=self.current_tokens,
             band_affected="ALL",
-            reason=reason or f"envelope:{envelope_name}",
+            reason=f"{base_reason}{rec_note}",
+            actor=actor,
+            agent=active_agent,
+        )
+
+    def escalate(
+        self,
+        failure_key_ids: Sequence[str],
+        *,
+        reason: str = "fast worker failed check",
+        target_tier: str = "high",
+        actor: str = "auto",
+    ) -> KnobEvent:
+        """FrugalGPT sidechain cascade: duck everything except failing key and escalate tier up."""
+        old_tier = self.state.tier
+        new_tier = _validate_tier(target_tier)
+        tok_before = self.current_tokens
+        self.state.tier = new_tier
+        if failure_key_ids:
+            self.state.sidechain_keys = tuple(failure_key_ids)
+        self.render()
+        first_band = (
+            self.event_by_id[failure_key_ids[0]].band
+            if failure_key_ids and failure_key_ids[0] in self.event_by_id
+            else ""
+        )
+        return self._record(
+            knob="escalate",
+            target=",".join(failure_key_ids) or new_tier,
+            before=old_tier,
+            after=new_tier,
+            tokens_before=tok_before,
+            tokens_after=self.current_tokens,
+            band_affected=first_band,
+            reason=f"cascade {old_tier}->{new_tier}: {reason}",
             actor=actor,
         )
 
@@ -589,12 +793,26 @@ class HarnessKnobStats:
 
 
 @dataclass(frozen=True)
+class StrategyStats:
+    """Empirical comparison across expert-routing strategies (`u_curve` vs `all_high` vs `all_fast` vs `mixed`)."""
+
+    strategy: str
+    sessions: int
+    done_count: int
+    escalations: int
+    avg_compute_units: float
+    avg_final_ratio: float
+    cross_family_reviews: int
+
+
+@dataclass(frozen=True)
 class SessionSummary:
     """Sortable problem/solution/intuition card for one completed or active session."""
 
     session_id: str
     agent: str
     status: str                   # "done" | "error" | "waiting_input" | "open"
+    strategy: str                 # "u_curve" | "all_high" | "all_fast" | "mixed"
     problem: str
     solution: str
     human_intuition: str
@@ -604,13 +822,39 @@ class SessionSummary:
     final_tokens: int
     tokens_saved: int
     final_ratio: float
+    total_compute_units: float
     move_count: int
     human_cues: int
     hydration_misses: int
+    escalations: int
+    cross_family_review: bool
+    tiers_used: tuple[str, ...]
     trajectory: tuple[str, ...]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _classify_strategy(tiers_seq: Sequence[str], phases_seq: Sequence[str]) -> str:
+    unique_tiers = set(tiers_seq)
+    if not unique_tiers:
+        return "mixed"
+    if unique_tiers == {"high"}:
+        return "all_high"
+    if unique_tiers == {"fast"}:
+        return "all_fast"
+    # Detect U-shaped curve: uses high in attack or release AND fast/mid in sustain
+    has_high_edge = any(
+        t == "high" and p in ("attack", "release")
+        for t, p in zip(tiers_seq, phases_seq)
+    )
+    has_lower_middle = any(
+        t in ("fast", "mid") and p in ("sustain", "decay")
+        for t, p in zip(tiers_seq, phases_seq)
+    )
+    if has_high_edge and has_lower_middle:
+        return "u_curve"
+    return "mixed"
 
 
 def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
@@ -629,10 +873,15 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
         raw_tokens = 0
         final_tokens = 0
         final_ratio = 1.0
+        total_cu = 0.0
         move_count = 0
         human_cues = 0
         hyd_misses = 0
+        escalations = 0
         traj: list[str] = []
+        tiers_seq: list[str] = []
+        phases_seq: list[str] = []
+        agents_seen: set[str] = set()
 
         for e in evs:
             if e.raw_tokens > raw_tokens:
@@ -657,9 +906,16 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
             move_count += 1
             final_tokens = e.tokens_after
             final_ratio = e.compression_ratio
+            total_cu += e.compute_units
             traj.append(_step_signature(e))
+            tiers_seq.append(e.tier)
+            phases_seq.append(e.phase)
+            if e.agent and e.actor != "human":
+                agents_seen.add(e.agent)
             if e.knob == "hydrate":
                 hyd_misses += 1
+            if e.knob == "escalate":
+                escalations += 1
             if e.actor == "human" or e.knob == "visual_cue":
                 human_cues += 1
                 if e.knob == "visual_cue":
@@ -669,11 +925,14 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
                     intuition_notes.append(e.reason)
 
         tokens_saved = max(0, raw_tokens - final_tokens) if raw_tokens else 0
+        cross_family = len(agents_seen) >= 2
+        strategy = _classify_strategy(tiers_seq, phases_seq)
         cards.append(
             SessionSummary(
                 session_id=sid,
                 agent=agent,
                 status=status,
+                strategy=strategy,
                 problem=problem or "(unrecorded problem)",
                 solution=solution or "(in progress)",
                 human_intuition="; ".join(dict.fromkeys(n for n in intuition_notes if n)),
@@ -683,9 +942,13 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
                 final_tokens=final_tokens,
                 tokens_saved=tokens_saved,
                 final_ratio=final_ratio,
+                total_compute_units=round(total_cu, 1),
                 move_count=move_count,
                 human_cues=human_cues,
                 hydration_misses=hyd_misses,
+                escalations=escalations,
+                cross_family_review=cross_family,
+                tiers_used=tuple(dict.fromkeys(tiers_seq)),
                 trajectory=tuple(traj),
             )
         )
@@ -718,6 +981,7 @@ def sort_sessions(
     key_fns = {
         "saved": lambda c: (c.tokens_saved, c.final_ratio, c.ended_ts),
         "ratio": lambda c: (c.final_ratio, c.tokens_saved, c.ended_ts),
+        "compute": lambda c: (c.total_compute_units, c.final_tokens, c.ended_ts),
         "intuition": lambda c: (1 if c.human_intuition else 0, c.human_cues, c.final_ratio, c.tokens_saved),
         "hydrations": lambda c: (c.hydration_misses, c.move_count, c.ended_ts),
         "moves": lambda c: (c.move_count, c.final_ratio, c.ended_ts),
@@ -739,10 +1003,11 @@ def render_session_leaderboard(
         return "\n".join(lines)
     for rank, r in enumerate(records, start=1):
         human_tag = f"human_cues={r.human_cues}" if r.human_cues else "agent_only"
+        x_tag = " xfam" if r.cross_family_review else ""
         lines.append(
-            f"\n#{rank:<2d} {r.session_id} [{r.agent} | {r.status}]  "
-            f"{r.raw_tokens:,} -> {r.final_tokens:,} tok ({r.final_ratio:.2f}x, saved {r.tokens_saved:,})  "
-            f"| moves={r.move_count} hyd={r.hydration_misses} {human_tag}"
+            f"\n#{rank:<2d} {r.session_id} [{r.agent} | {r.status} | {r.strategy}{x_tag}]  "
+            f"{r.raw_tokens:,} -> {r.final_tokens:,} tok ({r.final_ratio:.2f}x, saved {r.tokens_saved:,}, "
+            f"cu={r.total_compute_units:,.1f}) | moves={r.move_count} hyd={r.hydration_misses} esc={r.escalations} {human_tag}"
         )
         lines.append(f"    Problem:   {r.problem}")
         lines.append(f"    Solution:  {r.solution}")
@@ -763,6 +1028,7 @@ class OptimizationReport:
     band_stats: tuple[BandKnobStats, ...]
     top_trajectories: tuple[TrajectoryPattern, ...]
     by_agent: tuple[HarnessKnobStats, ...]
+    by_strategy: tuple[StrategyStats, ...]
     knob_counts: Mapping[str, int]
 
     def to_dict(self) -> dict[str, Any]:
@@ -775,13 +1041,16 @@ class OptimizationReport:
             "band_stats": [asdict(b) for b in self.band_stats],
             "top_trajectories": [asdict(t) for t in self.top_trajectories],
             "by_agent": [asdict(a) for a in self.by_agent],
+            "by_strategy": [asdict(s) for s in self.by_strategy],
             "knob_counts": dict(self.knob_counts),
         }
 
 
 def _step_signature(ev: KnobEvent) -> str:
-    if ev.knob in ("mute_band", "boost_band", "eq_gain", "phase"):
+    if ev.knob in ("mute_band", "boost_band", "eq_gain", "phase", "tier"):
         return f"{ev.knob}:{ev.target}"
+    if ev.knob == "escalate":
+        return f"escalate:{ev.after}"
     if ev.knob == "hydrate" and ev.band_affected:
         return f"hydrate:{ev.band_affected}"
     return ev.knob
@@ -799,6 +1068,7 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
             band_stats=(),
             top_trajectories=(),
             by_agent=(),
+            by_strategy=(),
             knob_counts={},
         )
 
@@ -952,6 +1222,25 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
             )
         )
 
+    # Group session summaries by expert-routing strategy (u_curve vs all_high vs all_fast vs mixed)
+    strat_buckets: dict[str, list[SessionSummary]] = defaultdict(list)
+    for card in summarize_sessions(events):
+        strat_buckets[card.strategy].append(card)
+    by_strategy: list[StrategyStats] = []
+    for strat in sorted(strat_buckets.keys()):
+        cards = strat_buckets[strat]
+        by_strategy.append(
+            StrategyStats(
+                strategy=strat,
+                sessions=len(cards),
+                done_count=sum(1 for c in cards if c.status == "done"),
+                escalations=sum(c.escalations for c in cards),
+                avg_compute_units=round(sum(c.total_compute_units for c in cards) / len(cards), 1),
+                avg_final_ratio=round(sum(c.final_ratio for c in cards) / len(cards), 2),
+                cross_family_reviews=sum(1 for c in cards if c.cross_family_review),
+            )
+        )
+
     return OptimizationReport(
         total_events=len(events),
         total_sessions=len(sessions),
@@ -961,6 +1250,7 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
         band_stats=tuple(band_stats),
         top_trajectories=tuple(top_trajs),
         by_agent=tuple(by_agent),
+        by_strategy=tuple(by_strategy),
         knob_counts=dict(knob_counts),
     )
 
@@ -975,6 +1265,14 @@ def render_optimization_report(report: OptimizationReport) -> str:
             f"Avg final ratio: {report.avg_final_compression_ratio:.2f}x"
         ),
     ]
+    if report.by_strategy:
+        lines.append("\nBy Expert-Routing Strategy (Compute Units to Green):")
+        lines.append("  STRATEGY   SESSIONS  DONE  ESCAL  AVG_COMPUTE_UNITS  AVG_RATIO  CROSS_FAMILY")
+        for s in report.by_strategy:
+            lines.append(
+                f"  {s.strategy:<9s}  {s.sessions:>8d}  {s.done_count:>4d}  {s.escalations:>5d}  "
+                f"{s.avg_compute_units:>17,.1f}  {s.avg_final_ratio:>8.2f}x  {s.cross_family_reviews:>12d}"
+            )
     if report.band_stats:
         lines.append("\nPer-Band Usage & Auto-Tuning:")
         lines.append("  BAND         MOVES  MEAN_GAIN  MUTES  HYD_MISS  NET_DELTA  SUGGESTION")
@@ -1047,6 +1345,9 @@ def main(argv: list[str] | None = None) -> int:
     p_turn.add_argument("--files", nargs="+", required=True)
     p_turn.add_argument("--eq", nargs="*", default=[], help="Band gains as BAND=GAIN (e.g. DEVOPS=0.0 UNIT=1.5)")
     p_turn.add_argument("--phase", default=None, choices=VALID_PHASES)
+    p_turn.add_argument("--tier", default=None, choices=VALID_TIERS, help="Override expert compute tier (default follows U-curve phase)")
+    p_turn.add_argument("--no-auto-tier", action="store_true", help="Do not auto-shift tier on --phase")
+    p_turn.add_argument("--escalate", nargs="*", default=None, help="FrugalGPT cascade: duck onto failure key(s) & escalate to high")
     p_turn.add_argument("--duck", nargs="*", default=None, help="Sidechain key event_ids (empty clears sidechain)")
     p_turn.add_argument("--problem", default="", help="Short problem statement for sortable post-hoc review")
     p_turn.add_argument("--cue", nargs="*", default=None, help="Bias-free human visual cue event_ids")
@@ -1135,12 +1436,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "turn":
         state = _load_state(log_path, args.session)
-        sess = KnobSession(args.session, repo, args.files, agent=args.agent, actor=args.actor, problem=args.problem, log_path=log_path, state=state)
+        sess = KnobSession(args.session, repo, args.files, agent=args.agent, actor=args.actor, tier=args.tier, problem=args.problem, log_path=log_path, state=state)
         logged: list[KnobEvent] = []
         if args.problem:
             logged.append(sess.record_problem(args.problem, actor=args.actor))
         if args.phase:
-            logged.append(sess.set_phase(args.phase, reason=args.reason))
+            logged.append(sess.set_phase(args.phase, auto_route_tier=not args.no_auto_tier, reason=args.reason))
+        if args.tier and args.phase:
+            logged.append(sess.set_tier(args.tier, reason=args.reason or "explicit_override"))
+        elif args.tier:
+            logged.append(sess.set_tier(args.tier, reason=args.reason))
         for item in args.eq:
             if "=" not in item:
                 raise SystemExit(f"Expected BAND=GAIN, got {item!r}")
@@ -1151,6 +1456,8 @@ def main(argv: list[str] | None = None) -> int:
                 logged.append(sess.sidechain_duck(args.duck, reason=args.reason))
             else:
                 logged.append(sess.clear_sidechain(reason=args.reason))
+        if args.escalate is not None:
+            logged.append(sess.escalate(args.escalate, reason=args.reason or "cli_escalate"))
         if args.cue:
             logged.append(sess.visual_cue([], args.cue, intuition=args.intuition))
         _save_state(log_path, args.session, sess.state)
