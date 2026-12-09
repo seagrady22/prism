@@ -88,9 +88,9 @@ DEFAULT_ADAPTERS: dict[str, AgentAdapter] = {
     "ag": AgentAdapter(
         name="ag",
         binary="agy",
-        headless_argv=("agy", "--print"),
-        interactive_cmd="agy < {prompt_file}",
-        install_hint="Install Antigravity CLI (`agy`) or use `--agent ag-sdk` (`pip install google-antigravity`)",
+        headless_argv=("agy", "-p", "Execute the Prism node packet provided on stdin.", "--output-format", "text"),
+        interactive_cmd="agy -p 'Execute the Prism node packet provided on stdin.' --output-format text < {prompt_file}",
+        install_hint="Install Antigravity CLI (`curl -fsSL https://antigravity.google/cli/install.sh | bash`) or use `--agent ag-sdk`",
     ),
     "ag-sdk": AgentAdapter(
         name="ag-sdk",
