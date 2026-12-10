@@ -9,11 +9,14 @@ from pathlib import Path
 import pytest
 
 from lab.knobs import (
+    REWORK_KNOB_PRESETS,
     KnobSession,
     analyze_knob_telemetry,
+    compare_rework_knob_strategies,
     load_telemetry,
     recommend_expert,
     render_optimization_report,
+    render_rework_strategy_report,
     render_session_leaderboard,
     sort_sessions,
 )
@@ -350,3 +353,42 @@ def test_knobs_security_confinement_session_id_and_gate_timeout(tmp_path):
     passed, ev_to = ok.run_gate([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.15)
     assert passed is False and ev_to.after["returncode"] == -1
     assert stat.S_IMODE(log.stat().st_mode) == 0o600
+
+
+def test_rework_risk_presets_comparator_and_cli_risk_command(tmp_path):
+    assert set(REWORK_KNOB_PRESETS.keys()) == {"lean_pocket", "seam_shield", "decompressed_focus", "surgical_duck"}
+
+    comp = compare_rework_knob_strategies(PRISM_ROOT, SAMPLE_FILES, rework_multiplier=7.0)
+    by_name = {s.preset: s for s in comp.strategies}
+    assert set(by_name.keys()) == set(REWORK_KNOB_PRESETS.keys())
+    # Decompressed Focus genuinely compresses less than Lean Pocket; Surgical Duck compresses more via sidechain!
+    assert by_name["decompressed_focus"].first_pass_tokens > by_name["lean_pocket"].first_pass_tokens
+    assert by_name["surgical_duck"].first_pass_tokens < by_name["lean_pocket"].first_pass_tokens
+    # On high-risk slice under 7x rework, adaptive presets beat blind lean_pocket on expected total tokens
+    assert by_name["surgical_duck"].expected_total_tokens < by_name["lean_pocket"].expected_total_tokens
+    assert "REWORK RISK & KNOB STRATEGY SIMULATOR" in render_rework_strategy_report(comp)
+
+    # Apply preset inside a live KnobSession and verify telemetry persistence
+    log = tmp_path / "risk_knobs.jsonl"
+    sess = KnobSession("RISK-1", PRISM_ROOT, SAMPLE_FILES, agent="claude", log_path=log)
+    risk, ev = sess.apply_risk_preset("seam_shield", reason="high rework slice")
+    assert risk.rework_ratio > 0.5
+    assert ev.knob == "risk_preset" and ev.target == "seam_shield"
+    assert sess.state.eq_gains["TYPES"] >= 1.5 and sess.state.eq_gains["PROCESS"] <= 0.1
+    assert sess.state.tier == "mid"
+
+    # Ringing auto-preset selects surgical_duck and locks a sidechain key
+    risk_ring, ev_ring = sess.apply_risk_preset("auto", ringing=True)
+    assert risk_ring.recommended_preset == "surgical_duck"
+    assert ev_ring.target == "surgical_duck" and sess.state.sidechain_keys and sess.state.tier == "high"
+
+    # CLI `risk` subcommand JSON round-trip
+    proc = subprocess.run(
+        [sys.executable, "-m", "lab.knobs", "--repo", str(PRISM_ROOT), "risk", "--files", *SAMPLE_FILES, "--json"],
+        text=True,
+        capture_output=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["best_by_compute"] in REWORK_KNOB_PRESETS
+    assert len(payload["strategies"]) == 4

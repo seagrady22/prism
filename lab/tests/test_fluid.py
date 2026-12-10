@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from lab.fluid import (
+    BAND_RESOLUTIONS,
     GLYPH_MODES,
     SCENES,
     FluidField,
@@ -90,3 +91,24 @@ def test_sidechain_kick_ducks_background_gain_and_boosts_key_energy():
         eng.step()
     assert eng.sidechain_env < 0.1
     assert eng.sidechain_gain_db > -5.0
+
+
+def test_prism_scene_renders_cleanly_at_4_7_and_12_band_resolutions():
+    repo_root = Path(__file__).resolve().parents[2]
+    tel = scan_repo_telemetry(repo_root)
+
+    for res in BAND_RESOLUTIONS:
+        cols, rows = 96, 28
+        eng = PrismFluidEngine(tel, width=cols, height=rows - 2, scene="prism", band_resolution=res)
+        for _ in range(25):
+            eng.step()
+        frame = render_fluid_frame(eng, cols=cols, rows=rows, color=True, fps=30.0)
+        plain = strip_ansi(frame).splitlines()
+        assert len(plain) == rows
+        assert all(len(ln) == cols for ln in plain)
+        joined = "\n".join(plain)
+        assert f"PRISM-{res}" in joined
+        if res == 12:
+            assert "p2" in joined and "p37 ERR" in joined
+        elif res == 7:
+            assert "BLUE" in joined and "ORANGE" in joined and "GREEN" in joined

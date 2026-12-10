@@ -22,7 +22,7 @@ Community-ready engineering tickets for Prism Hub and the core token-spectroscop
 - **Done when:**
   - `python3 -m prism.hub monitor --once` renders a deterministic, cleanly aligned ASCII frame (tested in `tests/test_monitor.py` at both 80×24 and 120×36).
   - `python3 -m prism.hub hyper --layout 2pane` launches a 2-pane Hyper/tmux split with mouse mode enabled and live broker telemetry updating cleanly without flicker.
-  - Zero new mandatory runtime dependencies (pure Python stdlib + NumPy).
+  - Zero new mandatory runtime dependencies (pure Python stdlib).
 
 ---
 
@@ -42,3 +42,14 @@ Community-ready engineering tickets for Prism Hub and the core token-spectroscop
   - The hub exposes `POST /cue` accepting a typed `VisualCue` (`gesture`, `source_bins`, `event_ids`, `action`, `eq_override`) and broadcasts cue telemetry over SSE `/events`.
   - `lab/spectrum.py` / `lab/envelope.py` exposes pairwise **phase-coherence edges** and **spectral-flux onset triggers** matching Note 08's forward primitives.
   - Contract tests verify clicking a phase-coherent pair spawns a compressed minimal node and clicking a flux spike triggers lossless sidechain hydration.
+
+---
+
+## `PRISM-004` — Adaptive Tempo & Anti-Rush Governor (`notes/09-improv-and-tempo.md`)
+
+- **Priority:** Medium (research-to-product track in `lab/knobs.py` & `prism/hub.py`)
+- **Area:** `lab/knobs.py`, `lab/spectrum.py`, `prism/hub.py`, `notes/09-improv-and-tempo.md`
+- **Why it matters:** Pairs dynamic compression with rhythmic tempo regulation (`pocket` / `rushing` / `dragging`): when consecutive verification bars fail with rising error flux, cutting tempo in half and sidechain-ducking onto the failing trace prevents blind retry loops from burning more compute than they save.
+- **Done when:**
+  - `lab/knobs.py` computes a deterministic 3-state tempo readout (`pocket`, `rushing`, `dragging`) from `knobs.jsonl` streaks and surfaces it in `analyze` / `review`.
+  - Replay benchmark over recorded sessions tests whether early anti-rush intervention reduces total compute units without reducing final mechanical gate pass rate.

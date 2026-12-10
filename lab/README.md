@@ -10,18 +10,18 @@ logs, not results.
 
 | Module | What it tries |
 |---|---|
-| `spectrum.py` | Frequency spectra of a text's tokens, low-frequency "phase chords", and the phase delta between a text and its translation. |
-| `envelope.py` | Per-band gain curves over a task's life (ADSR), one band's contour shaping another, and sidechain ducking of a signal. |
-| `knobs.py` | Lets an agent turn per-band gains on a session, logging each turn (metadata only) to `.prism_hub/telemetry/knobs.jsonl`. `python -m lab.knobs turn\|hydrate\|outcome\|analyze\|review`. |
-| `fluid.py` | An ASCII fluid animation of tokens moving through the bands. `python -m lab.fluid --repo . --scene prism`. |
-| `graph_basis.py`, `lang.py`, `grammar.py` | A 12-concept basis from a dictionary graph's Laplacian, and a small language and grammar built on it. |
-| `rationals.py` | Prime-factorized rationals as semantic coordinates. |
-| `wordnet_lab.py`, `wordnet_duolingo.py` | The graph experiments on Open Multilingual WordNet data (EN, ES, FR, JA), read from `.wn_data/` at the repo root. |
+| `spectrum.py` | Multi-resolution token spectroscopy (4-band Optical, 7-band ROYGBIV, and 12-Pole Semantic Primes), low-frequency "phase chords", prompt translation phase delta, and zero-LLM 12-pole structural rework risk (`assess_rework_risk`, `assess_slice_rework_risk`). |
+| `envelope.py` | Per-band gain curves over a task's life (ADSR), one band's contour shaping another (`Env(A) * B`), and sidechain ducking of a signal. |
+| `knobs.py` | Live agent Knob Deck (12-band EQ, ADSR phase, U-curve expert routing, cross-family skeptic rotation, FrugalGPT escalation, mechanical gate verification, `OVER_COMP_TAX` detection, 4-strategy rework risk simulator, and sortable Problem/Solution/Human-Intuition leaderboard), logging metadata only (`0600`) to `.prism_hub/telemetry/knobs.jsonl`. `python -m lab.knobs turn\|hydrate\|gate\|outcome\|analyze\|risk\|review`. |
+| `fluid.py` | Truecolor ASCII fluid physics lab of tokens flowing through selectable 4-, 7-, or 12-band chambers, multiband limiter pistons, sidechain ducking, and cross-bin wave tanks. `python -m lab.fluid --repo . --scene prism --bands 12`. |
+| `graph_basis.py`, `lang.py`, `grammar.py` | A 12-concept basis from a dictionary graph's Laplacian, plus a directional cross-lingual grammar (`EN`/`ES`/`FR`/`JA`) built on it. |
+| `rationals.py` | Prime-factorized rationals, Stern–Brocot frequency snapping, and non-commutative continued-fraction sentences. |
+| `wordnet_lab.py`, `wordnet_duolingo.py` | Real 4-language Open Multilingual WordNet 1.4 (`EN`, `ES`, `FR`, `JA`) Graph Laplacian & k-core experiments, read from `.wn_data/` at the repo root. |
 
 ## Running it
 
 ```bash
 pip install -e ".[dev,lab]"     # numpy
 pip install -e ".[wordnet]"     # scipy and wn, for the WordNet experiments
-pytest lab/tests
+pytest lab/tests -v
 ```

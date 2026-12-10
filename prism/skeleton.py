@@ -764,9 +764,16 @@ def compress_skeleton(
                 take(i, "full", "task")
                 task_fulls += 1
                 continue
-        elif spec.ratio < 8.0 and ev.relative_tier == "high" and ev.kind in _NOVEL_FULL_KINDS and rem >= ev.full_tokens:
-            take(i, "full", "multiband_fit")
-            continue
+        else:
+            # Explicitly boosted knobs (ratio <= 1.10 / <= 1.02) open mid/low tiers full up to ceiling.
+            tier_allowed = (
+                ev.relative_tier == "high"
+                or (spec.ratio <= 1.10 and ev.relative_tier == "mid")
+                or spec.ratio <= 1.02
+            )
+            if spec.ratio < 8.0 and tier_allowed and ev.kind in _NOVEL_FULL_KINDS and rem >= ev.full_tokens:
+                take(i, "full", "multiband_fit")
+                continue
         if rem >= ev.stub_tokens:
             take(i, "stub", "multiband_limit")
         else:

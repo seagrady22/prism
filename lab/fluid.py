@@ -1,32 +1,32 @@
-"""Prism Fluid — Live Truecolor ASCII Fluid Lab for Token Spectroscopy,
+"""Prism Fluid — Live Truecolor ASCII Fluid Lab for Token Spectroscopy (4 / 7 / 12 Bands),
 12-Band Liquid Compression, Sidechain Ducking & Cross-Bin Enveloping (Pure NumPy + Stdlib).
 
 Combines physical liquid conservation, Endoh-style melting source text, shallow-water
 surface wave dynamics, and an optional 2D Stable Fluids Navier-Stokes solver (`FluidField`)
 so every droplet, meniscus, piston, and water level maps 1-to-1 to Prism's math:
 
-  1. `prism`     — Melting Code Prism: real tokenized code from your repo (or structured
-                   JSON logs with an error burst, or shuffled white gas) marches into an
-                   ASCII glass wedge, liquefies by exact `classify_bands()` band, and
-                   splashes into 4 optical liquid basins (Violet, Cyan, Amber, Red) with
-                   condensed Violet concept chips floating on top.
-  2. `mixer`     — 12-Band Liquid Vessels + LLM Context Tank: 12 glass cylinders (6 Major
-                   <-> 6 Minor pairs) filled with sloshing liquid proportional to token
-                   mass, compressed by physical multiband pistons (`====`), pumped by the
-                   ADSR Lifetime Envelope, and feeding a stratified LLM Context Vessel.
-  3. `sidechain` — Sidechain Ducking Chamber: firing a key transient surges the active
-                   band to full lossless height (0 dB) while all 11 competing cylinders
-                   physically drain down to their 0.15 stub/addr floor and smoothly release.
-  4. `envelope`  — Wave-Tank Cross-Bin Enveloping: stacked glass wave-tanks contrasting
-                   overflowing chaotic Flat Sum (`A + B`, 2.00x mass) against sculpted
-                   low-pass `Env(DOMAIN) * VIEW` (1.69x less mass, emergent cyan sidebands).
+  1. `prism`     — Melting Code Prism at selectable spectral resolution (`--bands 4|7|12`
+                   or live hotkey `b`):
+                     *  4 bands: Classic Optical (Violet, Cyan, Amber, Red)
+                     *  7 bands: ROYGBIV Optical (Violet, Blue, Cyan, Green, Amber, Orange, Red)
+                     * 12 bands: 12-Pole Semantic Prime Basis (`ENT`..`ERR`, primes `2..37`,
+                                 rendered as a 4-Triad x 3-Pole chamber matrix!)
+                   Real tokenized code from your repo (or JSON logs with an error burst,
+                   or shuffled white gas) liquefies at the glass wedge and splashes into
+                   live shallow-water basins with floating condensed tokens.
+  2. `mixer`     — 12-Band Liquid Vessels + LLM Context Tank (6 Major <-> 6 Minor pairs,
+                   physical multiband limiter pistons `====`, ADSR pumping, hydration).
+  3. `sidechain` — Sidechain Ducking Chamber: key transient surges to full lossless height
+                   while all 11 competing cylinders physically drain to stub/addr puddles.
+  4. `envelope`  — Wave-Tank Cross-Bin Enveloping: overflowing Flat Sum (`A + B`, 2.00x)
+                   vs low-pass sculpted `Env(DOMAIN) * VIEW` (1.69x less mass + cyan sidebands).
 
 Usage:
-    python3 -m lab.fluid --repo . --scene prism
+    python3 -m lab.fluid --repo . --scene prism --bands 4
+    python3 -m lab.fluid --repo . --scene prism --bands 7
+    python3 -m lab.fluid --repo . --scene prism --bands 12
     python3 -m lab.fluid --repo . --scene mixer
-    python3 -m lab.fluid --repo . --scene sidechain
     python3 -m lab.fluid --repo . --scene envelope
-    python3 -m lab.fluid --repo . --scene prism --once --no-color
 """
 from __future__ import annotations
 
@@ -47,10 +47,15 @@ import numpy as np
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
     SE_BIN_KEYS,
-    SE_MAJOR_MINOR_PAIRS,
     multiband_compress_bands,
 )
-from lab.envelope import PRESET_ENVELOPES, cross_envelop_signal, sample_adsr, sidechain_duck_bands
+from lab.envelope import (
+    PRESET_ENVELOPES,
+    cross_envelop_signal,
+    sample_adsr,
+    sidechain_duck_bands,
+)
+from lab.rationals import BASE_PRIMES
 from prism.skeleton import (
     CompressedSkeleton,
     SkeletonEvent,
@@ -58,15 +63,25 @@ from prism.skeleton import (
     extract_markdown_skeleton,
     extract_python_skeleton,
 )
-from lab.spectrum import classify_bands, extract_phase_chords, octave_spectrum, tokenize
+from lab.spectrum import (
+    BAND_SCHEMES,
+    ReworkRiskReport,
+    assess_slice_rework_risk,
+    classify_bands,
+    extract_phase_chords,
+    octave_spectrum,
+    tokenize,
+)
 
 __all__ = [
     "OPTICAL_BAND_RGB",
     "SE_BAND_RGB",
     "SE_BAND_SHORT",
+    "POLE_BAND_RGB",
     "SCENES",
     "GLYPH_MODES",
     "MATTER_PHASES",
+    "BAND_RESOLUTIONS",
     "RepoTelemetry",
     "TokenTracer",
     "FluidField",
@@ -80,22 +95,57 @@ __all__ = [
 SCENES: tuple[str, ...] = ("prism", "mixer", "sidechain", "envelope")
 GLYPH_MODES: tuple[str, ...] = ("chamber", "flow", "halfblock")
 MATTER_PHASES: tuple[str, ...] = ("cloud", "crystal", "gas")
+BAND_RESOLUTIONS: tuple[int, ...] = (4, 7, 12)
 
-OPTICAL_ORDER: tuple[str, ...] = ("violet", "cyan", "amber", "red")
+#: Display order (high energy top -> low energy bottom) for 4-band and 7-band optical prisms.
+OPTICAL_DISPLAY_ORDER: dict[int, tuple[str, ...]] = {
+    4:  ("violet", "cyan", "amber", "red"),
+    7:  ("violet", "blue", "cyan", "green", "amber", "orange", "red"),
+    12: BAND_SCHEMES[12],  # 4 triads x 3 poles: Being / Change / Relation / Quality
+}
 
 OPTICAL_BAND_RGB: dict[str, tuple[int, int, int]] = {
     "white":  (242, 246, 255),
     "violet": (186, 114, 255),
+    "blue":   (82, 148, 255),
     "cyan":   (0, 229, 255),
-    "amber":  (255, 186, 36),
+    "green":  (52, 211, 153),
+    "amber":  (250, 204, 21),
+    "orange": (251, 146, 60),
     "red":    (255, 82, 114),
 }
 
 OPTICAL_LABELS: dict[str, str] = {
     "violet": "VIOLET Concepts",
+    "blue":   "BLUE   Actions ",
+    "cyan":   "CYAN   Types   ",
+    "green":  "GREEN  Literals",
+    "amber":  "AMBER  Keywords",
+    "orange": "ORANGE Ops     ",
+    "red":    "RED    Layout  ",
+}
+
+OPTICAL_LABELS_4: dict[str, str] = {
+    "violet": "VIOLET Concepts",
     "cyan":   "CYAN   Literals",
     "amber":  "AMBER  Keywords",
     "red":    "RED    Syntax  ",
+}
+
+#: 12-Pole Semantic Prime palette (4 Triads x 3 Poles: Being / Change / Relation / Quality).
+POLE_BAND_RGB: dict[str, tuple[int, int, int]] = {
+    "ENT": (100, 181, 246),
+    "SET": (79, 134, 247),
+    "BND": (129, 140, 248),
+    "GEN": (52, 211, 153),
+    "TRN": (34, 211, 238),
+    "END": (251, 113, 133),
+    "LNK": (192, 132, 252),
+    "SEP": (251, 146, 60),
+    "ORD": (250, 204, 21),
+    "MAG": (163, 230, 53),
+    "TRU": (74, 222, 128),
+    "ERR": (244, 63, 94),
 }
 
 SE_BAND_RGB: dict[str, tuple[int, int, int]] = {
@@ -143,15 +193,16 @@ _FALLBACK_SE_RAW: dict[str, int] = {
     "DEVOPS": 24_000,
 }
 
-_LOG_NORMAL_LINES: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("{", "red"), ('"ts"', "amber"), (":", "red"), ("1041", "cyan"), (",", "red"), ('"lvl"', "amber"), (":", "red"), ('"INFO"', "amber"), (",", "red"), ('"ms"', "amber"), (":", "red"), ("12", "cyan"), ("}", "red")),
-    (("{", "red"), ('"ts"', "amber"), (":", "red"), ("1042", "cyan"), (",", "red"), ('"lvl"', "amber"), (":", "red"), ('"INFO"', "amber"), (",", "red"), ('"ms"', "amber"), (":", "red"), ("11", "cyan"), ("}", "red")),
-    (("{", "red"), ('"ts"', "amber"), (":", "red"), ("1043", "cyan"), (",", "red"), ('"lvl"', "amber"), (":", "red"), ('"INFO"', "amber"), (",", "red"), ('"ms"', "amber"), (":", "red"), ("13", "cyan"), ("}", "red")),
+_LOG_NORMAL_RAW: tuple[str, ...] = (
+    '{"ts":1041,"lvl":"INFO","ms":12,"ok":true}',
+    '{"ts":1042,"lvl":"INFO","ms":11,"ok":true}',
+    '{"ts":1043,"lvl":"INFO","ms":13,"ok":true}',
 )
 
-_LOG_ERROR_LINES: tuple[tuple[tuple[str, str], ...], ...] = (
-    (("{", "red"), ('"ts"', "amber"), (":", "red"), ("1045", "cyan"), (",", "red"), ('"FATAL"', "violet"), (":", "red"), ('"OOM_DEADLOCK"', "violet"), (",", "red"), ('"wal"', "violet"), (":", "red"), ('"corrupt"', "violet"), ("}", "red")),
-    (("{", "red"), ('"ts"', "amber"), (":", "red"), ("1046", "cyan"), (",", "red"), ('"PANIC"', "violet"), (":", "red"), ('"lease_expired"', "violet"), (",", "red"), ('"retry"', "violet"), (":", "red"), ("99", "cyan"), ("}", "red")),
+_LOG_ERROR_RAW: tuple[str, ...] = (
+    '{"ts":1045,"FATAL":"OOM_DEADLOCK","wal":"corrupt"}',
+    '{"ts":1046,"PANIC":"lease_expired","retry":99}',
+    '{"ts":1047,"ERROR":"checksum_fail","shard":7}',
 )
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -160,6 +211,10 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 def strip_ansi(text: str) -> str:
     """Remove ANSI escape codes for deterministic width/content assertions."""
     return _ANSI_RE.sub("", text)
+
+
+def _band_rgb(band: str) -> tuple[int, int, int]:
+    return OPTICAL_BAND_RGB.get(band) or POLE_BAND_RGB.get(band) or SE_BAND_RGB.get(band) or (220, 230, 245)
 
 
 # --------------------------------------------------------- Real Repo Telemetry
@@ -173,6 +228,7 @@ class RepoTelemetry:
     file_count: int
     total_tokens: int
     optical_shares: Mapping[str, float]
+    band_shares_by_res: Mapping[int, Mapping[str, float]]
     violet_low_coherence: float
     red_bragg_coherence: float
     raw_total_tokens: int
@@ -187,27 +243,23 @@ class RepoTelemetry:
     sidechain_key_band: str
     crest_labels: tuple[tuple[str, str], ...]
     chord_tokens: tuple[str, ...]
-    sample_code_lines: tuple[tuple[tuple[str, str], ...], ...]
+    sample_code_by_res: Mapping[int, tuple[tuple[tuple[str, str], ...], ...]]
+    log_normal_by_res: Mapping[int, tuple[tuple[tuple[str, str], ...], ...]]
+    log_error_by_res: Mapping[int, tuple[tuple[tuple[str, str], ...], ...]]
     envelope_contour: tuple[float, ...]
     envelope_mass_compression: float
     envelope_sideband_novelty: float
+    rework_ratio: float = 0.0
+    rework_tier: str = "low"
+    rework_prob: float = 0.20
+    recommended_preset: str = "lean_pocket"
 
 
-def _tokenize_lines_for_stream(source: str, max_lines: int = 24) -> tuple[tuple[tuple[str, str], ...], ...]:
-    """Slice real Python source lines into `(token, optical_band)` streams via `classify_bands`."""
-    raw_lines = [ln for ln in source.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    # Skip docstrings/imports near top to grab dense executable code lines
-    start = 0
-    for idx, ln in enumerate(raw_lines):
-        if ln.startswith("def "):
-            start = idx
-            break
-    chosen = raw_lines[start : start + max_lines]
-    if not chosen:
-        chosen = raw_lines[:max_lines]
-    snippet = "\n".join(chosen)
+def _classify_raw_lines(raw_lines: Sequence[str], resolution: int) -> tuple[tuple[tuple[str, str], ...], ...]:
+    """Tokenize and classify raw source/log lines via `prism.spectrum.classify_bands(resolution=...)`."""
+    snippet = "\n".join(raw_lines)
     toks = tokenize(snippet)
-    bands, _ = classify_bands(toks)
+    bands, _ = classify_bands(toks, resolution=resolution)
     grouped: list[list[tuple[str, str]]] = []
     cur: list[tuple[str, str]] = []
     for tok, b in zip(toks, bands):
@@ -219,12 +271,24 @@ def _tokenize_lines_for_stream(source: str, max_lines: int = 24) -> tuple[tuple[
             cur.append((tok, b))
     if cur:
         grouped.append(cur)
-    return tuple(tuple(ln[:14]) for ln in grouped if ln)
+    return tuple(tuple(ln[:16]) for ln in grouped if ln)
+
+
+def _extract_code_lines(source: str, max_lines: int = 22) -> list[str]:
+    raw_lines = [ln for ln in source.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    start = 0
+    for idx, ln in enumerate(raw_lines):
+        if ln.startswith("def sidechain") or ln.startswith("def "):
+            start = idx
+            if "sidechain" in ln:
+                break
+    chosen = raw_lines[start : start + max_lines]
+    return chosen if chosen else raw_lines[:max_lines]
 
 
 def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -> RepoTelemetry:
-    """Run Prism's real tokenizer, spectroscopy, AST/heading skeleton, multiband compressor,
-    and cross-bin envelope analyzer on `repo_root` (zero LLM, millisecond CPU)."""
+    """Run Prism's real tokenizer, 4/7/12-band spectroscopy, AST/heading skeleton, multiband
+    compressor, and cross-bin envelope analyzer on `repo_root` (zero LLM, millisecond CPU)."""
     root = (repo_root or Path.cwd()).resolve()
     candidates: list[Path] = []
     if root.is_dir():
@@ -239,6 +303,7 @@ def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -
 
     all_tokens: list[str] = []
     events: list[SkeletonEvent] = []
+    sources_map: dict[str, str] = {}
     sample_py_source = ""
     for p in candidates:
         try:
@@ -246,6 +311,7 @@ def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -
         except ValueError:
             rel = p.name
         txt = p.read_text(encoding="utf-8", errors="replace")
+        sources_map[rel] = txt
         all_tokens.extend(tokenize(txt))
         if p.suffix == ".py":
             events.extend(extract_python_skeleton(txt, rel))
@@ -264,10 +330,14 @@ def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -
         all_tokens = tokenize(sample_py_source)
         events = list(extract_python_skeleton(sample_py_source, "sample.py"))
 
-    bands, _idf = classify_bands(all_tokens)
-    bc = Counter(bands)
     tot = max(1, len(all_tokens))
-    optical_shares = {b: round(bc.get(b, 0) / tot, 4) for b in ("red", "amber", "cyan", "violet")}
+    band_shares_by_res: dict[int, dict[str, float]] = {}
+    for res in BAND_RESOLUTIONS:
+        bs, _ = classify_bands(all_tokens, resolution=res)
+        bc = Counter(bs)
+        band_shares_by_res[res] = {b: round(bc.get(b, 0) / tot, 4) for b in BAND_SCHEMES[res]}
+
+    optical_shares = band_shares_by_res[4]
 
     sample_toks = all_tokens[:12_000]
     spec = octave_spectrum(sample_toks)
@@ -295,7 +365,7 @@ def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -
             break
     if key_ev is None and events:
         key_ev = max(events, key=lambda e: e.novelty_crest)
-    key_id = key_ev.event_id if key_ev else "lab/envelope.py::sidechain_compress_signal"
+    key_id = key_ev.event_id if key_ev else "prism/envelope.py::sidechain_compress_signal"
     key_band = key_ev.band if key_ev else "MODEL"
 
     comp: CompressedSkeleton = compress_skeleton(events)
@@ -325,18 +395,29 @@ def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -
             seen_lbls.add(tok[:12])
             crest_labels.append((tok[:12], "violet"))
 
-    code_lines = _tokenize_lines_for_stream(sample_py_source, max_lines=22)
+    raw_code_lines = _extract_code_lines(sample_py_source, max_lines=22)
+    sample_code_by_res = {res: _classify_raw_lines(raw_code_lines, res) for res in BAND_RESOLUTIONS}
+    # Classify repeated normal logs + rare error burst together so frequency-rank IDF mirrors a real server log
+    log_normal_by_res: dict[int, tuple[tuple[tuple[str, str], ...], ...]] = {}
+    log_error_by_res: dict[int, tuple[tuple[tuple[str, str], ...], ...]] = {}
+    combined_logs = list(_LOG_NORMAL_RAW) * 10 + list(_LOG_ERROR_RAW)
+    for res in BAND_RESOLUTIONS:
+        classified_logs = _classify_raw_lines(combined_logs, res)
+        log_normal_by_res[res] = classified_logs[: len(_LOG_NORMAL_RAW)]
+        log_error_by_res[res] = classified_logs[-len(_LOG_ERROR_RAW) :]
 
     t_sig = np.linspace(0.0, 1.0, 64, endpoint=False)
     mod_sig = 0.65 * np.cos(2.0 * np.pi * 2.0 * t_sig) + 0.35 * np.sin(2.0 * np.pi * 17.0 * t_sig)
     car_sig = np.sin(2.0 * np.pi * 10.0 * t_sig)
     env_res = cross_envelop_signal(mod_sig, car_sig, modulator_band="DOMAIN", carrier_band="VIEW", depth=0.88)
+    risk_rep: ReworkRiskReport = assess_slice_rework_risk(sources_map)
 
     return RepoTelemetry(
         repo_name=root.name,
         file_count=len(candidates),
         total_tokens=len(all_tokens),
         optical_shares=optical_shares,
+        band_shares_by_res=band_shares_by_res,
         violet_low_coherence=violet_coh,
         red_bragg_coherence=red_coh,
         raw_total_tokens=comp.raw_total_tokens,
@@ -351,10 +432,16 @@ def scan_repo_telemetry(repo_root: Path | None = None, *, max_files: int = 40) -
         sidechain_key_band=key_band,
         crest_labels=tuple(crest_labels) or (("prism", "violet"),),
         chord_tokens=tuple(chord_toks[:12]),
-        sample_code_lines=code_lines,
+        sample_code_by_res=sample_code_by_res,
+        log_normal_by_res=log_normal_by_res,
+        log_error_by_res=log_error_by_res,
         envelope_contour=env_res.shaped_signal,
         envelope_mass_compression=env_res.mass_compression,
         envelope_sideband_novelty=env_res.sideband_novelty,
+        rework_ratio=risk_rep.rework_ratio,
+        rework_tier=risk_rep.risk_tier,
+        rework_prob=risk_rep.est_rework_prob,
+        recommended_preset=risk_rep.recommended_preset,
     )
 
 
@@ -533,21 +620,21 @@ class TokenTracer:
     ay: float = 0.0
     glyph: str = "·"
     life: float = 1.0
+    is_primary: bool = True
     is_burst: bool = False
 
 
 @dataclass
 class _BasinState:
     band: str
-    level: float = 0.10
+    level: float = 0.08
     count: int = 0
-    wave: np.ndarray = field(default_factory=lambda: np.zeros(36, dtype=np.float32))
-    vel: np.ndarray = field(default_factory=lambda: np.zeros(36, dtype=np.float32))
+    wave: np.ndarray = field(default_factory=lambda: np.zeros(32, dtype=np.float32))
+    vel: np.ndarray = field(default_factory=lambda: np.zeros(32, dtype=np.float32))
     chips: list[tuple[str, float, int]] = field(default_factory=list)
 
 
 def _step_wave_1d(wave: np.ndarray, vel: np.ndarray, damping: float = 0.89, tension: float = 0.16) -> None:
-    """Coupled 1D shallow-water spring wave equation for sloshing liquid surfaces."""
     left = np.empty_like(wave)
     right = np.empty_like(wave)
     left[0] = wave[0]
@@ -559,9 +646,33 @@ def _step_wave_1d(wave: np.ndarray, vel: np.ndarray, damping: float = 0.89, tens
     wave[:] = np.clip(wave + vel, -1.5, 1.5)
 
 
+def _basin_rect(idx: int, resolution: int, cols: int, rows: int) -> tuple[int, int, int, int]:
+    """Compute `(x0, y0, w, h)` for basin `idx` at 4, 7, or 12-band resolution."""
+    if resolution == 12:
+        # 4 Triad rows (Being / Change / Relation / Quality) x 3 Pole columns
+        basin_x = int(cols * 0.44)
+        total_w = max(36, cols - basin_x - 1)
+        col_w = max(12, total_w // 3)
+        row_h = max(4, rows // 4)
+        r_idx = idx // 3
+        c_idx = idx % 3
+        return basin_x + c_idx * col_w, r_idx * row_h, col_w, row_h
+
+    basin_x = int(cols * 0.54)
+    basin_w = max(22, cols - basin_x - 1)
+    if resolution == 7:
+        # Distribute available rows cleanly across 7 rainbow troughs using shared borders
+        step_h = max(3, (rows - 1) // 7)
+        y0 = idx * step_h
+        h = step_h + 1 if (y0 + step_h < rows) else max(3, rows - y0)
+        return basin_x, y0, basin_w, h
+    row_h = max(4, rows // 4)
+    return basin_x, idx * row_h, basin_w, row_h
+
+
 class PrismFluidEngine:
-    """Legible live ASCII fluid engine binding melting source tokens, 12-band liquid vessels,
-    multiband compression pistons, ADSR pumping, sidechain ducking, and wave-tank enveloping."""
+    """Legible live ASCII fluid engine with selectable 4 / 7 / 12-band Melting Code Prism,
+    12-band liquid compression vessels, sidechain ducking, and wave-tank enveloping."""
 
     def __init__(
         self,
@@ -572,6 +683,7 @@ class PrismFluidEngine:
         scene: str = "prism",
         glyph_mode: str = "chamber",
         matter_phase: str = "cloud",
+        band_resolution: int = 4,
         auto_adsr: bool = False,
         seed: int = 42,
     ):
@@ -579,6 +691,7 @@ class PrismFluidEngine:
         self.scene = scene if scene in SCENES else "prism"
         self.glyph_mode = glyph_mode if glyph_mode in GLYPH_MODES else "chamber"
         self.matter_phase = matter_phase if matter_phase in MATTER_PHASES else "cloud"
+        self.band_resolution = band_resolution if band_resolution in BAND_RESOLUTIONS else 4
         self.auto_adsr = auto_adsr
         self.rng = np.random.default_rng(seed)
 
@@ -589,21 +702,20 @@ class PrismFluidEngine:
         self.tick = 0
         self.sim_time = 0.0
         self.adsr_t = 0.18
-        self.tank_mode = "multiband"  # "raw" | "multiband" | "adsr"
+        self.tank_mode = "seam_shield"  # "raw" | "lean_pocket" | "seam_shield" | "decompressed_focus" | "surgical_duck" | "adsr"
         self.sidechain_env = 0.0
         self.sidechain_gain_db = 0.0
         self.key_band_idx = SE_BIN_KEYS.index(telemetry.sidechain_key_band) if telemetry.sidechain_key_band in SE_BIN_KEYS else 0
         self.hydrated_extra = 0
 
-        # Scene 1: Melting Code Prism state
         self.incoming: list[TokenTracer] = []
         self.droplets: list[TokenTracer] = []
-        self.basins: list[_BasinState] = [_BasinState(b) for b in OPTICAL_ORDER]
+        self.basins: list[_BasinState] = []
         self.line_cursor = 0
         self.burst_remaining = 0
         self.defect_flash = 0.0
+        self._init_basins()
 
-        # Scene 2 & 3: 12-Band Liquid Vessels + Context Tank
         self.tank_levels = np.array(
             [min(1.0, max(0.05, telemetry.se_band_compressed.get(k, 2000) / 26_000.0)) for k in SE_BIN_KEYS],
             dtype=np.float32,
@@ -614,12 +726,20 @@ class PrismFluidEngine:
         self.ctx_wave = np.zeros(18, dtype=np.float32)
         self.ctx_vel = np.zeros(18, dtype=np.float32)
         self.ctx_level = 0.24
-        self.tank_particles: list[TokenTracer] = []
 
-        # Scene 4: Wave-Tank Envelope
         self.env_depth = 0.88
         self.top_wave = np.zeros(80, dtype=np.float32)
         self.bot_wave = np.zeros(80, dtype=np.float32)
+
+    def _init_basins(self) -> None:
+        order = OPTICAL_DISPLAY_ORDER[self.band_resolution]
+        self.basins = [_BasinState(b) for b in order]
+
+    def set_band_resolution(self, resolution: int) -> None:
+        if resolution not in BAND_RESOLUTIONS or resolution == self.band_resolution:
+            return
+        self.band_resolution = resolution
+        self.reset_prism()
 
     def resize(self, width: int, height: int) -> None:
         w = max(60, int(width))
@@ -644,15 +764,9 @@ class PrismFluidEngine:
         self.droplets.clear()
         self.line_cursor = 0
         self.defect_flash = 0.0
-        for b in self.basins:
-            b.level = 0.08
-            b.count = 0
-            b.wave.fill(0.0)
-            b.vel.fill(0.0)
-            b.chips.clear()
+        self._init_basins()
 
     def trigger_sidechain_kick(self, strength: float = 1.0) -> None:
-        """Surge the key cylinder to 0 dB and duck all 11 competing cylinders down to 0.15 floor."""
         self.sidechain_env = min(1.0, max(self.sidechain_env, float(strength)))
         self.tank_vels[self.key_band_idx][:] = -0.85
         for i in range(len(SE_BIN_KEYS)):
@@ -660,7 +774,6 @@ class PrismFluidEngine:
                 self.tank_vels[i][:] = 0.72
 
     def trigger_hydrate(self) -> None:
-        """Hydrate one targeted lossless span (+420 tok) straight into the LLM Context Vessel."""
         self.hydrated_extra = min(4_200, self.hydrated_extra + 420)
         self.ctx_vel[:] = -0.55
 
@@ -680,7 +793,6 @@ class PrismFluidEngine:
         return "RELEASE"
 
     def compute_band_tokens(self) -> list[int]:
-        """Compute active token volumes across the 12 SE bands for the current mixer/sidechain mode."""
         adsr = self.current_adsr_gains()
         key_band = SE_BIN_KEYS[self.key_band_idx]
         if self.sidechain_env > 0.02:
@@ -698,6 +810,30 @@ class PrismFluidEngine:
             self.sidechain_gain_db = 0.0
 
         out: list[int] = []
+        # Preset multipliers matching REWORK_KNOB_PRESETS so all 4 rework strategies show physically in the 12 tanks!
+        preset_mults: dict[str, dict[str, float]] = {
+            "lean_pocket": {
+                "MODEL": 0.75, "TYPES": 0.80, "CONTROLLER": 0.75, "CONTRACT": 0.80,
+                "VIEW": 0.65, "INTERACTION": 0.25, "INTEGRATION": 0.25, "UNIT": 0.80,
+                "DOMAIN": 0.45, "ARCH": 0.20, "PROCESS": 0.12, "DEVOPS": 0.15,
+            },
+            "seam_shield": {
+                "MODEL": 1.05, "TYPES": 1.75, "CONTROLLER": 1.05, "CONTRACT": 1.75,
+                "VIEW": 0.90, "INTERACTION": 0.25, "INTEGRATION": 0.55, "UNIT": 1.65,
+                "DOMAIN": 0.85, "ARCH": 0.22, "PROCESS": 0.10, "DEVOPS": 0.18,
+            },
+            "decompressed_focus": {
+                "MODEL": 1.65, "TYPES": 1.80, "CONTROLLER": 1.55, "CONTRACT": 1.80,
+                "VIEW": 1.35, "INTERACTION": 0.45, "INTEGRATION": 0.95, "UNIT": 1.70,
+                "DOMAIN": 1.35, "ARCH": 0.60, "PROCESS": 0.20, "DEVOPS": 0.30,
+            },
+            "surgical_duck": {
+                "MODEL": 0.22, "TYPES": 1.45, "CONTROLLER": 0.20, "CONTRACT": 1.45,
+                "VIEW": 0.18, "INTERACTION": 0.12, "INTEGRATION": 0.22, "UNIT": 1.50,
+                "DOMAIN": 0.18, "ARCH": 0.12, "PROCESS": 0.10, "DEVOPS": 0.12,
+            },
+        }
+        pmap = preset_mults.get(self.tank_mode)
         for i, band in enumerate(SE_BIN_KEYS):
             raw_v = self.telemetry.se_band_raw.get(band, 4000)
             comp_v = self.telemetry.se_band_compressed.get(band, 2000)
@@ -705,6 +841,10 @@ class PrismFluidEngine:
                 tok = raw_v
             elif self.tank_mode == "adsr":
                 tok = round(comp_v * (0.12 + 1.05 * adsr[band]))
+            elif pmap is not None:
+                tok = min(raw_v, round(comp_v * pmap[band]))
+                if self.tank_mode == "surgical_duck" and i == self.key_band_idx:
+                    tok = max(tok, min(raw_v, 11_000))
             else:
                 tok = comp_v
             if self.sidechain_env > 0.02:
@@ -717,29 +857,36 @@ class PrismFluidEngine:
 
     # --------------------------------------------------------- Step Sub-Engines
 
+    def _anomaly_band_key(self) -> str:
+        return "ERR" if self.band_resolution == 12 else "violet"
+
     def _spawn_prism_line(self) -> None:
+        res = self.band_resolution
+        order = OPTICAL_DISPLAY_ORDER[res]
         is_burst = False
         if self.matter_phase == "crystal":
             if self.burst_remaining > 0 or (self.line_cursor % 10 >= 8):
-                line = _LOG_ERROR_LINES[self.line_cursor % len(_LOG_ERROR_LINES)]
+                lines = self.telemetry.log_error_by_res[res]
+                line = lines[self.line_cursor % len(lines)]
                 is_burst = True
                 if self.burst_remaining > 0:
                     self.burst_remaining -= 1
             else:
-                line = _LOG_NORMAL_LINES[self.line_cursor % len(_LOG_NORMAL_LINES)]
+                lines = self.telemetry.log_normal_by_res[res]
+                line = lines[self.line_cursor % len(lines)]
         elif self.matter_phase == "gas":
-            src_lines = self.telemetry.sample_code_lines or _LOG_NORMAL_LINES
+            src_lines = self.telemetry.sample_code_by_res[res]
             flat = [tok for ln in src_lines for tok in ln]
             picks = [flat[int(self.rng.integers(0, len(flat)))] for _ in range(7)]
-            line = tuple((t, OPTICAL_ORDER[int(self.rng.integers(0, 4))]) for t, _ in picks)
+            line = tuple((t, order[int(self.rng.integers(0, len(order)))]) for t, _ in picks)
         else:
-            src_lines = self.telemetry.sample_code_lines or _LOG_NORMAL_LINES
+            src_lines = self.telemetry.sample_code_by_res[res]
             line = src_lines[self.line_cursor % len(src_lines)]
 
         self.line_cursor += 1
         mid_y = self.height // 2
         lane_y = max(3, min(self.height - 4, mid_y - 3 + (self.line_cursor % 6)))
-        cx = -16.0
+        cx = -14.0
         for text, band in line:
             clean = text.strip()
             if not clean:
@@ -747,56 +894,59 @@ class PrismFluidEngine:
                 continue
             self.incoming.append(
                 TokenTracer(
-                    label=clean[:14],
-                    band=band if band in OPTICAL_BAND_RGB else "red",
+                    label=clean[:13],
+                    band=band if band in order else order[-1],
                     color=OPTICAL_BAND_RGB["white"],
                     x=cx,
                     y=float(lane_y),
-                    vx=0.75,
+                    vx=0.78,
                     is_burst=is_burst,
                 )
             )
-            cx += len(clean[:14]) + 1.0
+            cx += len(clean[:13]) + 1.0
 
     def _step_prism(self) -> None:
-        if self.tick % 12 == 1:
+        res = self.band_resolution
+        order = OPTICAL_DISPLAY_ORDER[res]
+        anomaly_key = self._anomaly_band_key()
+
+        if self.tick % 8 == 1:
             self._spawn_prism_line()
         self.defect_flash = max(0.0, self.defect_flash - 0.04)
 
-        prism_x = int(self.width * 0.40)
-        basin_x = int(self.width * 0.56)
-        basin_w = max(20, self.width - basin_x - 1)
-        basin_h = max(4, (self.height - 2) // 4)
+        prism_x = int(self.width * (0.31 if res == 12 else 0.39))
 
         alive_in: list[TokenTracer] = []
         for tok in self.incoming:
             tok.x += tok.vx
-            edge = prism_x - abs(tok.y - self.height * 0.5) * 0.4
+            edge = prism_x - abs(tok.y - self.height * 0.5) * 0.35
             if tok.x + len(tok.label) * 0.45 >= edge:
-                b_idx = OPTICAL_ORDER.index(tok.band) if tok.band in OPTICAL_ORDER else 3
-                target_y = 1 + b_idx * basin_h + basin_h * 0.55
-                col = OPTICAL_BAND_RGB[OPTICAL_ORDER[b_idx]]
-                if tok.is_burst and tok.band == "violet":
+                b_idx = order.index(tok.band) if tok.band in order else len(order) - 1
+                bx, by, bw, bh = _basin_rect(b_idx, res, self.width, self.height)
+                target_x = bx + 2 + float(self.rng.uniform(0, max(2, bw - 5)))
+                target_y = by + bh * 0.55
+                col = _band_rgb(order[b_idx])
+                if tok.is_burst and tok.band == anomaly_key:
                     self.defect_flash = 1.0
                 n_drops = min(3, max(1, (len(tok.label) + 3) // 4))
                 for d in range(n_drops):
-                    dx = (basin_x + 3 + float(self.rng.uniform(0, max(2, basin_w - 7)))) - (edge + 2.5)
+                    dx = target_x - (edge + 2.0)
                     dy = target_y - tok.y
-                    flight = 14.0 + float(self.rng.uniform(0, 8))
-                    ch = tok.label[min(len(tok.label) - 1, d * 2)] if d == 0 else ("·", ":", "~", "°")[d % 4]
+                    flight = 12.0 + float(self.rng.uniform(0, 7))
+                    ch = tok.label[min(len(tok.label) - 1, d * 2)] if d == 0 else ("·", ":", "~")[d % 3]
                     self.droplets.append(
                         TokenTracer(
                             label=tok.label if d == 0 else "",
-                            band=OPTICAL_ORDER[b_idx],
+                            band=order[b_idx],
                             color=col,
-                            x=edge + 2.5 + d * 0.5,
+                            x=edge + 2.0 + d * 0.4,
                             y=tok.y,
                             vx=dx / flight,
-                            vy=dy / flight - 0.16,
-                            ay=0.024,
+                            vy=dy / flight - 0.14,
+                            ay=0.022,
                             glyph=ch,
-                            life=36.0,
-                            is_burst=(d == 0),  # only the primary droplet increments exact token count
+                            life=32.0,
+                            is_primary=(d == 0),
                         )
                     )
             else:
@@ -809,35 +959,37 @@ class PrismFluidEngine:
             dr.y += dr.vy
             dr.vy += dr.ay
             dr.life -= 1.0
-            b_idx = OPTICAL_ORDER.index(dr.band)
-            y0 = 1 + b_idx * basin_h
-            y1 = y0 + basin_h - 1
+            b_idx = order.index(dr.band) if dr.band in order else len(order) - 1
+            bx, by, bw, bh = _basin_rect(b_idx, res, self.width, self.height)
             b = self.basins[b_idx]
-            surf_y = y1 - 1 - b.level * max(1.0, basin_h - 2.5)
-            if basin_x + 1 <= dr.x <= basin_x + basin_w - 2 and dr.y >= surf_y:
-                wi = int(np.clip(((dr.x - (basin_x + 1)) / max(1, basin_w - 2)) * len(b.wave), 0, len(b.wave) - 1))
-                b.vel[wi] += 0.9 if (b_idx == 0 and self.defect_flash > 0.2) else 0.45
-                if dr.is_burst:
+            surf_y = by + bh - 1 - b.level * max(1.0, bh - 2.2)
+            if bx + 1 <= dr.x <= bx + bw - 2 and by <= dr.y <= by + bh:
+                wi = int(np.clip(((dr.x - (bx + 1)) / max(1, bw - 2)) * len(b.wave), 0, len(b.wave) - 1))
+                b.vel[wi] += 0.9 if (dr.band == anomaly_key and self.defect_flash > 0.2) else 0.42
+                if dr.is_primary:
                     b.count += 1
-                b.level = min(0.92, b.level + 0.02)
-                if dr.label and len(dr.label) >= 3 and b_idx in (0, 1):
-                    clean = dr.label.strip("\"'")[:12]
+                b.level = min(0.92, b.level + 0.025)
+                if dr.label and len(dr.label) >= 3:
+                    clean = dr.label.strip("\"'")[: max(4, bw - 4)]
                     if clean and not any(c[0] == clean for c in b.chips):
-                        cx = float(np.clip(dr.x - basin_x, 2, max(2, basin_w - len(clean) - 3)))
-                        b.chips.append((clean, cx, 120))
-                        if len(b.chips) > 3:
-                            b.chips.pop(0)
+                        cx = float(np.clip(dr.x - bx, 1, max(1, bw - len(clean) - 2)))
+                        # Avoid overlapping existing floating chips in the same basin
+                        if all(abs(cx - ox) >= max(len(clean), len(ot)) + 2 for ot, ox, _ in b.chips):
+                            b.chips.append((clean, cx, 110))
+                            if len(b.chips) > (1 if res == 12 else 2):
+                                b.chips.pop(0)
             elif dr.life > 0 and 0 <= dr.x < self.width and 0 <= dr.y < self.height:
                 alive_dr.append(dr)
         self.droplets = alive_dr
 
         tot = max(1, sum(b.count for b in self.basins))
-        for idx, b in enumerate(self.basins):
+        scale = 1.15 if res == 4 else (1.85 if res == 7 else 2.8)
+        for b in self.basins:
             _step_wave_1d(b.wave, b.vel)
-            eq = min(0.88, 0.10 + (b.count / tot) * 1.15)
-            b.level += (eq - b.level) * 0.02
-            if self.matter_phase == "crystal" and idx == 0 and self.defect_flash < 0.05:
-                b.level *= 0.985
+            eq = min(0.90, 0.08 + (b.count / tot) * scale)
+            b.level += (eq - b.level) * 0.025
+            if self.matter_phase == "crystal" and b.band == anomaly_key and self.defect_flash < 0.05:
+                b.level *= 0.98
             b.chips = [(txt, cx, ttl - 1) for txt, cx, ttl in b.chips if ttl > 1]
 
     def _step_tanks(self) -> None:
@@ -881,7 +1033,6 @@ class PrismFluidEngine:
         self.bot_wave[:] = (0.42 + 0.32 * env * carrier).astype(np.float32)
 
     def step(self, dt: float = 0.45) -> None:
-        """Advance active fluid scene by one step."""
         self.tick += 1
         self.sim_time += dt * 0.22
         self.sidechain_env *= 0.88
@@ -943,8 +1094,8 @@ class _CellCanvas:
         for y in range(y0 + 1, y1):
             self.put(x0, y, "│", border_rgb)
             self.put(x1, y, "│", border_rgb)
-        if title and w > 6:
-            lbl = f" {title[: max(1, w - 4)]} "
+        if title and w > 4:
+            lbl = f"{title[: max(1, w - 3)]}"
             self.put_str(x0 + 1, y0, lbl, title_rgb)
 
     def to_lines(self, *, color: bool = True) -> list[str]:
@@ -987,19 +1138,18 @@ def _dim_rgb(rgb: tuple[int, int, int], factor: float) -> tuple[int, int, int]:
 
 def _draw_prism_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
     cols, rows = cv.cols, cv.rows
-    prism_x = int(cols * 0.40)
-    basin_x = int(cols * 0.56)
-    basin_w = max(20, cols - basin_x - 1)
-    basin_h = max(4, (rows - 1) // 4)
-    in_w = max(18, prism_x - 7)
+    res = engine.band_resolution
+    prism_x = int(cols * (0.31 if res == 12 else 0.39))
+    in_w = max(16, prism_x - 6)
+    anomaly_key = engine._anomaly_band_key()
 
     # 1. Input readable white-light feed box
     in_y0 = max(1, rows // 2 - 5)
     in_h = min(10, rows - in_y0 - 1)
     feed_lbl = (
-        "WHITE LIGHT: CODE" if engine.matter_phase == "cloud"
-        else "WHITE LIGHT: JSON LOGS" if engine.matter_phase == "crystal"
-        else "WHITE LIGHT: SHUFFLED"
+        " WHITE LIGHT: CODE " if engine.matter_phase == "cloud"
+        else " WHITE LIGHT: LOGS " if engine.matter_phase == "crystal"
+        else " WHITE LIGHT: GAS "
     )
     cv.box(0, in_y0, in_w, in_h, feed_lbl, (88, 104, 130), OPTICAL_BAND_RGB["white"])
     for tok in engine.incoming:
@@ -1011,17 +1161,16 @@ def _draw_prism_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
                 if 1 <= cx < in_w - 1:
                     cv.put(cx, iy, ch, col)
 
-    # White beam arrow into prism
     mid_y = rows // 2
-    for x in range(in_w, max(in_w, prism_x - 3)):
+    for x in range(in_w, max(in_w, prism_x - 2)):
         cv.put(x, mid_y, "═" if (x + engine.tick) % 2 == 0 else "─", OPTICAL_BAND_RGB["white"])
 
     # 2. Glass triangular prism wedge
-    p_top = max(2, mid_y - 6)
-    p_bot = min(rows - 3, mid_y + 6)
+    p_top = max(2, mid_y - 5)
+    p_bot = min(rows - 3, mid_y + 5)
     for y in range(p_top, p_bot + 1):
         frac = (y - p_top) / max(1, p_bot - p_top)
-        half = int(round(frac * 5))
+        half = int(round(frac * 4))
         xl, xr = prism_x - half, prism_x + half
         if y == p_top:
             cv.put(prism_x, y, "▲", OPTICAL_BAND_RGB["white"])
@@ -1034,40 +1183,51 @@ def _draw_prism_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
             for x in range(xl + 1, xr):
                 if (x + y) % 3 == 0:
                     cv.put(x, y, "·", (72, 86, 110))
-    cv.put_str(prism_x - 2, min(rows - 1, p_bot + 1), "PRISM", (148, 163, 184))
+    cv.put_str(prism_x - 3, min(rows - 1, p_bot + 1), f"PRISM-{res}", (148, 163, 184))
 
     # 3. Liquefied flying droplets
     for dr in engine.droplets:
         cv.put(int(round(dr.x)), int(round(dr.y)), dr.glyph, dr.color)
 
-    # 4. Four filling optical liquid basins
+    # 4. Optical (4 or 7) or 12-Pole Semantic Prime liquid basins
     tot = max(1, sum(b.count for b in engine.basins))
     for idx, b in enumerate(engine.basins):
-        y0 = idx * basin_h
-        if y0 + basin_h > rows:
-            break
-        rgb = OPTICAL_BAND_RGB[b.band]
+        bx, by, bw, bh = _basin_rect(idx, res, cols, rows)
+        if by + bh > rows or bx + bw > cols:
+            continue
+        rgb = _band_rgb(b.band)
         pct = round(100 * b.count / tot)
-        alert = " !DEFECT" if (idx == 0 and engine.defect_flash > 0.15) else ""
-        b_col = (240, 171, 252) if alert else _dim_rgb(rgb, 0.6)
-        cv.box(basin_x, y0, basin_w, basin_h, f"{OPTICAL_LABELS[b.band]} {pct:2d}%{alert}", b_col, rgb)
+        alert = "!" if (b.band == anomaly_key and engine.defect_flash > 0.15) else ""
+        if res == 12:
+            prime = BASE_PRIMES.get(b.band, 2)
+            title = f"p{prime:<2d} {b.band} {pct:2d}%{alert}"
+        elif res == 7:
+            title = f" {OPTICAL_LABELS[b.band]} {pct:2d}%{alert} "
+        else:
+            title = f" {OPTICAL_LABELS_4[b.band]} {pct:2d}%{alert} "
 
-        inner_w = basin_w - 2
-        inner_h = max(1, basin_h - 2)
+        b_col = (240, 171, 252) if alert else _dim_rgb(rgb, 0.58)
+        cv.box(bx, by, bw, bh, title, b_col, rgb)
+
+        inner_w = max(1, bw - 2)
+        inner_h = max(1, bh - 2)
         for lx in range(inner_w):
-            wi = min(len(b.wave) - 1, int((lx / max(1, inner_w)) * len(b.wave)))
-            h_f = b.level * inner_h + float(b.wave[wi]) * 0.65
-            surf_y = int(math.floor(y0 + basin_h - 1 - max(0.2, min(inner_h - 0.1, h_f))))
-            for y in range(y0 + 1, y0 + basin_h - 1):
-                gx = basin_x + 1 + lx
+            wi = min(len(b.wave) - 1, int((lx / inner_w) * len(b.wave)))
+            h_f = b.level * inner_h + float(b.wave[wi]) * 0.55
+            surf_y = int(math.floor(by + bh - 1 - max(0.2, min(inner_h - 0.1, h_f))))
+            for y in range(by + 1, by + bh - 1):
+                gx = bx + 1 + lx
                 if y == surf_y:
                     ch = "≈" if abs(float(b.vel[wi])) > 0.22 else "~"
                     cv.put(gx, y, ch, rgb)
                 elif y > surf_y:
-                    ch = "▓" if engine.glyph_mode != "halfblock" else "█"
+                    ch = "█" if engine.glyph_mode == "halfblock" else "▓"
                     cv.put(gx, y, ch, _dim_rgb(rgb, 0.80))
-        for txt, cx, _ttl in b.chips:
-            cv.put_str(basin_x + 1 + int(cx), y0 + 1, txt[: max(1, basin_w - 3)], (255, 255, 255))
+
+        # Float condensed token chip cleanly on the top interior row
+        if inner_h >= 1:
+            for txt, cx, _ttl in b.chips:
+                cv.put_str(bx + 1 + int(cx), by + 1, txt[: max(1, bw - 3)], (255, 255, 255))
 
 
 def _draw_tanks_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
@@ -1105,7 +1265,6 @@ def _draw_tanks_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
                     ch = "█" if is_key else ("▓" if y > surf_y + 1 else "▒")
                     cv.put(gx, y, ch, _dim_rgb(rgb, dim * 0.85))
 
-        # Horizontal compression piston inside tank
         if engine.tank_mode != "raw" or is_duck:
             py = int(round(tank_top + tank_h - 2 - float(engine.tank_pistons[i]) * (inner_h - 1)))
             py = max(tank_top + 1, min(tank_top + tank_h - 2, py))
@@ -1119,18 +1278,16 @@ def _draw_tanks_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
         t_col = (56, 189, 248) if is_key else (74, 222, 128) if tag == "FULL" else (251, 191, 36) if tag == "stub" else (148, 163, 184)
         cv.put_str(x0 + 1, tank_top + tank_h + 1, tag[: max(2, tank_w - 1)], t_col)
 
-    # Pipe -> LLM Context Vessel
     mid_p = tank_top + tank_h // 2
     for x in range(tank_x0 + 12 * tank_w, ctx_x0):
         cv.put(x, mid_p, "►" if x == ctx_x0 - 1 else "═", (56, 189, 248))
 
-    # Stratified LLM Context Vessel
     if ctx_x0 + 8 < cols:
         actual_ctx_w = min(ctx_w, cols - ctx_x0)
         pct = round(engine.ctx_level * 100)
         danger = engine.ctx_level > 0.72
         c_border = (244, 63, 94) if danger else (56, 189, 248)
-        cv.box(ctx_x0, tank_top, actual_ctx_w, tank_h, f"CONTEXT {pct}%", c_border, (224, 242, 254))
+        cv.box(ctx_x0, tank_top, actual_ctx_w, tank_h, f" CONTEXT {pct}% ", c_border, (224, 242, 254))
 
         total_tok = max(1, sum(toks) + engine.hydrated_extra)
         strata: list[tuple[float, float, tuple[int, int, int]]] = []
@@ -1174,8 +1331,7 @@ def _draw_envelope_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
     inner_h = max(2, tank_h - 2)
     wave_w = max(8, tank_w - 4)
 
-    # TOP TANK: Flat Sum A + B
-    cv.box(1, 0, tank_w, tank_h, "FLAT SUM: DOMAIN + VIEW (2.00x mass · noisy clutter collision)", (120, 134, 156), (253, 164, 175))
+    cv.box(1, 0, tank_w, tank_h, " FLAT SUM: DOMAIN + VIEW (2.00x mass · noisy clutter collision) ", (120, 134, 156), (253, 164, 175))
     for lx in range(wave_w):
         wi = min(len(engine.top_wave) - 1, int((lx / max(1, wave_w)) * len(engine.top_wave)))
         fill = max(0.8, min(inner_h - 0.1, float(engine.top_wave[wi]) * inner_h))
@@ -1189,7 +1345,6 @@ def _draw_envelope_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
                 col = SE_BAND_RGB["DOMAIN"] if mix == 0 else SE_BAND_RGB["VIEW"] if mix == 1 else SE_BAND_RGB["PROCESS"]
                 cv.put(gx, y, "▒" if y == surf_y + 1 else "▓", _dim_rgb(col, 0.78))
 
-    # BOTTOM TANK: Cross-Bin Enveloping Env(A) * B
     y_bot = tank_h + 1
     if y_bot + tank_h <= rows:
         cv.box(
@@ -1197,11 +1352,10 @@ def _draw_envelope_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
             y_bot,
             tank_w,
             tank_h,
-            f"CROSS-BIN ENVELOPE: Env(DOMAIN)*VIEW ({engine.telemetry.envelope_mass_compression:.2f}x less mass · {engine.telemetry.envelope_sideband_novelty*100:.1f}% sidebands)",
+            f" CROSS-BIN ENVELOPE: Env(DOMAIN)*VIEW ({engine.telemetry.envelope_mass_compression:.2f}x less mass · {engine.telemetry.envelope_sideband_novelty*100:.1f}% sidebands) ",
             (56, 189, 248),
             (125, 211, 252),
         )
-        # Low-pass sieve on left
         for y in range(y_bot + 1, y_bot + tank_h - 1):
             cv.put(2, y, "░", (167, 139, 250))
 
@@ -1229,9 +1383,10 @@ def _draw_envelope_scene(cv: _CellCanvas, engine: PrismFluidEngine) -> None:
 def _render_hud_top(engine: PrismFluidEngine, cols: int, fps: float, color: bool) -> str:
     t = engine.telemetry
     if engine.scene == "prism":
-        detail = f"PHASE:{engine.matter_phase.upper()}  V-COH:{t.violet_low_coherence:.2f}x"
+        res_name = {4: "4-CLASSIC", 7: "7-ROYGBIV", 12: "12-POLES"}[engine.band_resolution]
+        detail = f"BANDS:{res_name}  PHASE:{engine.matter_phase.upper()}  R_rew:{t.rework_ratio:.2f}({t.rework_tier.upper()})"
     elif engine.scene in ("mixer", "sidechain"):
-        detail = f"MODE:{engine.tank_mode.upper()}  ADSR:{engine.current_adsr_phase()}({engine.adsr_t:.2f})  DUCK:{engine.sidechain_gain_db:+.1f}dB"
+        detail = f"PRESET:{engine.tank_mode.upper()}  R_rew:{t.rework_ratio:.2f}  DUCK:{engine.sidechain_gain_db:+.1f}dB"
     else:
         detail = f"MASS:{t.envelope_mass_compression:.2f}x  SIDEBANDS:{t.envelope_sideband_novelty*100:.1f}%"
 
@@ -1243,7 +1398,7 @@ def _render_hud_top(engine: PrismFluidEngine, cols: int, fps: float, color: bool
 
 
 def _render_hud_bottom(cols: int, color: bool) -> str:
-    txt = " [1]Prism [2]12-Band Tanks [3]Sidechain [4]Env(A)*B  [Space/k]Kick  [w]Raw/MB/ADSR  [+]Hydrate  [m]Phase  [q]Quit"
+    txt = " [1]Prism [2]Tanks [3]Sidechain [4]Env(A)*B  [b]4/7/12-Bands  [w]Preset(Raw/Lean/Seam/Decomp/Duck/ADSR)  [Space]Kick  [+]Hydrate  [q]Quit"
     line = txt[:cols].ljust(cols)
     if not color:
         return line
@@ -1332,14 +1487,18 @@ def run_interactive(
                         engine.set_scene("sidechain")
                     elif key == "4":
                         engine.set_scene("envelope")
+                    elif key in ("b", "B"):
+                        nxt = BAND_RESOLUTIONS[(BAND_RESOLUTIONS.index(engine.band_resolution) + 1) % len(BAND_RESOLUTIONS)]
+                        engine.set_band_resolution(nxt)
                     elif key in ("k", "K", " "):
                         if engine.scene == "prism":
                             engine.trigger_error_burst()
                         else:
                             engine.trigger_sidechain_kick(1.0)
                     elif key in ("w", "W"):
-                        modes = ("raw", "multiband", "adsr")
-                        engine.tank_mode = modes[(modes.index(engine.tank_mode) + 1) % 3]
+                        modes = ("raw", "lean_pocket", "seam_shield", "decompressed_focus", "surgical_duck", "adsr")
+                        cur_idx = modes.index(engine.tank_mode) if engine.tank_mode in modes else 0
+                        engine.tank_mode = modes[(cur_idx + 1) % len(modes)]
                     elif key == "+":
                         engine.trigger_hydrate()
                     elif key in ("m", "M"):
@@ -1398,12 +1557,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Repository path to scan for real Prism telemetry.")
     parser.add_argument("--scene", choices=SCENES, default="prism", help="Scene to render.")
+    parser.add_argument("--bands", type=int, choices=BAND_RESOLUTIONS, default=4, help="Prism band resolution: 4 (classic), 7 (ROYGBIV), or 12 (semantic prime poles).")
     parser.add_argument("--glyph", choices=GLYPH_MODES, default="chamber", help="Surface/fill style.")
     parser.add_argument("--phase", choices=MATTER_PHASES, default="cloud", help="Matter phase for prism scene.")
     parser.add_argument("--fps", type=float, default=24.0, help="Target frames per second.")
     parser.add_argument("--width", type=int, default=None, help="Override terminal width (columns).")
     parser.add_argument("--height", type=int, default=None, help="Override terminal height (rows).")
-    parser.add_argument("--warmup", type=int, default=45, help="Warmup steps before rendering --once.")
+    parser.add_argument("--warmup", type=int, default=55, help="Warmup steps before rendering --once.")
     parser.add_argument("--once", action="store_true", help="Render one deterministic frame and exit.")
     parser.add_argument("--frames", type=int, default=None, help="Render N frames then exit.")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI truecolor escapes (pure ASCII).")
@@ -1421,6 +1581,7 @@ def main(argv: list[str] | None = None) -> int:
         scene=args.scene,
         glyph_mode=args.glyph,
         matter_phase=args.phase,
+        band_resolution=args.bands,
     )
 
     if args.once:

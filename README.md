@@ -1,26 +1,26 @@
 # Prism
 
-**Open-source, CPU-only pre-LLM token compression, code skeleton hydration, and prompt-stream diagnostics — built to help reduce LLM token spend without a data center.**
+**Open-source, zero-dependency, CPU-only pre-LLM token compression, polyglot code skeletons, KV-cache frozen prefixes, and local agent brokerage — built to explore practical ways to reduce LLM token spend without a data center.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
-[![Zero LLM Overhead](https://img.shields.io/badge/Pre--LLM-CPU%20Only%20(Stdlib)-2ea44f.svg)](docs/how-prism-works.md)
+[![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](tests/test_zero_deps.py)
+[![Tests](https://img.shields.io/badge/Tests-93%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
 [![Contributions: PR Approval Required](https://img.shields.io/badge/Contributions-Approved%20PRs%20Only-orange.svg)](CONTRIBUTING.md)
 
 > **Looking for a practical, open-source way to cut unnecessary LLM context bloat?**
-> Prism pre-processes codebases and documentation locally on your CPU in milliseconds—sending your model a structured, address-tagged **Token Skeleton** instead of whole raw files, then hydrating **only the exact line ranges** it asks to edit.
+> Prism pre-processes codebases and docs locally on your CPU in milliseconds—sending your model a compact, address-tagged **Token Skeleton** across Python, Markdown, TypeScript/JS, Rust, and SQL, keeping provider **KV prompt caches frozen**, and hydrating **only the exact line ranges** it asks to edit.
 
 ---
 
-## The Problem: Why Token Spend Spirals
+## Why Token Spend Spirals (And What We're Learning)
 
-When you paste folders, long docs, or multi-turn transcripts into a coding assistant or LLM workflow, you pay repeatedly for three kinds of waste:
+When you feed raw folders, long docs, or multi-turn transcripts into coding assistants, spend spirals for four reasons—and our experiments turned up two counterintuitive traps along the way:
 
-1. **Rectangular context dumps:** Pulling in entire directories and 10,000-token process docs when the task only touches two functions.
-2. **Flat truncation that hurts the wrong things:** Naive context trimming cuts vital type definitions and API contracts at the same rate as repetitive boilerplate.
-3. **Silent prompt drift and rework loops:** When handoff prompts bury technical intent under workflow boilerplate, agents misread the goal and burn extra turns fixing avoidable mistakes.
-
-Prism treats raw token streams like **white light**—passing them through a lightweight local filter to separate structure, contracts, concepts, and noise *before* an LLM spends a single token.
+1. **Rectangular context dumps:** Pulling whole directories and 10k-token process docs when a task touches two functions.
+2. **Flat truncation breaks interfaces:** Trimming every file equally crushes tiny type/contract seams right alongside repetitive boilerplate.
+3. **The KV-Cache Churn Trap:** Re-sorting or re-compressing a skeleton every turn busts provider prompt caches (`0.10×` reads vs. `1.25×` cache writes), erasing token savings unless the Turn-1 skeleton stays **byte-frozen** and edits append strictly to the tail.
+4. **The Over-Compression Tax:** Blindly squeezing high-branching, thin-boundary code `4×` on Turn 1 can trigger an `8×` `fix → fix` rework loop. Knowing *when to loosen seams or isolate surgically* matters as much as compression ratio.
 
 ---
 
@@ -28,73 +28,79 @@ Prism treats raw token streams like **white light**—passing them through a lig
 
 ```mermaid
 flowchart LR
-    A["Raw Repo & Docs<br/>(Full 'White Light' Context)"] --> B["1. Pre-LLM Skeletonizer<br/>(Local CPU, ~38 ms, 0 LLM cost)"]
-    B --> C["2. 12-Band Mixer<br/>Multiband Compression +<br/>Sidechain Ducking"]
-    C --> D["Compact Token Skeleton<br/>(Focus = Full | Rest = Stubs/Addresses)"]
-    D --> E["LLM / Coding Agent<br/>(Reasons on Small Map)"]
-    E -- "Requests exact event IDs" --> F["3. Exact-Span Hydrator<br/>(100% Lossless file:L1-L2)"]
+    A["Raw Repo & Docs<br/>(.py .md .ts .js .rs .sql)"] --> B["1. Pre-LLM Skeletonizer<br/>(Pure Python Stdlib · 0 LLM Cost)"]
+    B --> C["2. 12-Band Mixer<br/>Multiband Compression +<br/>Sidechain Ducking +<br/>1-Hop Call-Graph Guards"]
+    C --> D["3. FrozenPrefixSession<br/>Turn-1 Bytes Locked (KV Cache Warm)<br/>Focus = Full | Callers = Stub | Rest = Addr"]
+    D --> E["LLM / Coding Agent<br/>(Reasons on Compact Map)"]
+    E -- "Requests exact event IDs" --> F["4. Append-Only Exact-Span Hydrator<br/>(100% Lossless file:L1-L2 at Tail)"]
     F --> E
 ```
 
-1. **Skeletonize locally (`prism.skeleton`):** Parse Python (stdlib AST, every top-level statement + class methods with decorators and leading comments), Markdown (skipping fenced code blocks), TypeScript/JavaScript, Rust, and SQL DDL into compact, address-tagged cards (`file::symbol (L10-L42)`), ranked by relative novelty or `--task` lexical relevance.
-2. **Mix & compress by engineering band (`prism.bands`):** Like a studio mixing console, Prism splits context into 12 software-engineering bands (types, contracts, unit tests, core logic, docs, DevOps). Bloated low-priority docs hit a hard limiter while interfaces stay crisp. When a high-priority focus item or failing test fires, **sidechain ducking** drops background files to compact stubs or addresses while protecting 1-hop call-graph neighbors at `[stub]`.
-3. **Keep KV caches warm & hydrate on demand (`FrozenPrefixSession`):** Freeze Turn-1 skeleton bytes `0..len(prefix)` and append deduplicated `+HYDRATE` / `+FOCUS_CUE` / `+DELTA_NOTE` deltas strictly to the tail so provider prompt caches stay warm across multi-turn loops.
+1. **Polyglot zero-dep skeletonizer (`prism.skeleton`):** Extracts every Python top-level statement, class, method, decorator, and leading comment via stdlib AST—plus Markdown (skipping fenced code blocks), TypeScript/JavaScript, Rust, and SQL DDL—into compact, address-tagged cards ranked by relative novelty or `--task` lexical relevance.
+2. **12-Band engineering mixer (`prism.bands`):** Splits context into 12 software-engineering bands (`TYPES`, `CONTRACT`, `UNIT` stay crisp; giant `PROCESS`/`DEVOPS` docs hit a hard limiter). When a focus symbol or failing test fires, **sidechain ducking** drops background files to compact stubs/addresses while **1-hop call-graph guards** (`extract_call_edges`) keep immediate callers and callees visible at `[stub]`.
+3. **Frozen-prefix KV cache & exact-span hydration (`FrozenPrefixSession`):** Locks Turn-1 skeleton bytes `0..len(prefix)` and appends deduplicated `+HYDRATE` / `+FOCUS_CUE` / `+DELTA_NOTE` deltas strictly to the tail so provider KV prompt caches stay warm across multi-turn sessions.
 
-> **New to the concepts behind Prism?** Read our plain-English visual walkthrough with diagrams and links to the underlying math: [**How Prism Works →**](docs/how-prism-works.md)
+> **New to the ideas behind Prism?** Read our plain-English visual walkthrough with diagrams and links to the underlying math: [**How Prism Works →**](docs/how-prism-works.md)
 
 ---
 
-## Measured Example: Prism Running on Its Own Repo
+## Measured Example: Prism Running on Its Own Unified Repo
 
-Below is a live, reproducible CPU benchmark running `prism.skeleton` and `prism.hub` directly on this repository (`27` Python & Markdown files, `62,805` estimated raw tokens, measured locally in **`~38 ms`** with zero LLM calls):
+Live, reproducible local CPU benchmark running `prism.skeleton` and `prism.hub` across all **44 tracked Python & Markdown files** in this repository (`143,281` estimated raw tokens, `676` extracted entries — **`228 ms`** extraction, **`4.7 ms`** compression, **zero LLM calls, zero third-party deps**):
 
-| Workflow Mode | Input Tokens Sent | vs. Raw Files | Reduction | What the LLM Sees |
+| Workflow Mode | Prompt Tokens | vs. Raw Files | Reduction | What the LLM Sees |
 |---|---:|---:|---:|---|
-| **Raw repo dump** (27 `.py` + `.md` files) | `62,805` | `1.00×` | `0.0%` | Every byte of every file |
-| **Default Multiband Skeleton** | `12,651` | **`4.96×`** | **`79.9%`** | 46 high-novelty symbols full, 93 stubs, 21 addresses |
-| **Sidechain-Ducked Skeleton** (1 key function) | `6,383` | **`9.84×`** | **`89.8%`** | Key function 100% lossless + 54 stubs + 105 addresses |
-| **Sidechain Skeleton + 2 Hydrated Functions** | `7,149` | **`8.79×`** | **`88.6%`** | 3 exact lossless functions + full navigable repo map |
-| **5-File Feature Node (`prism.hub`, ducked)** | `2,657` *(from 19,594)* | **`7.37×`** | **`86.4%`** | Task packet + 1-hop neighbor notes + lossless focus |
+| **Raw repo dump** (44 `.py` + `.md` files) | `143,281` | `1.00×` | `0.0%` | Every byte of every file |
+| **Default Multiband Skeleton** | `33,028` | **`4.34×`** | **`76.9%`** | 86 high-novelty entries full, 540 stubs, 50 addresses |
+| **Task-Filtered (`--task`)** | `30,217` | **`4.74×`** | **`78.9%`** | Top 5 task-matching entries full, 661 stubs, 10 addresses |
+| **Sidechain Duck + 41 1-Hop Call Guards** | `18,400` | **`7.79×`** | **`87.2%`** | Key function 100% lossless + callers/callees at `[stub]` |
+| **FrozenPrefix Turn 2 (+2 Hydrated Spans)** | `19,016` *(617 new)* | **`7.53×`** | **`86.7%`** | `prefix_intact=True`: `2,457` cached-equiv cost vs. `23,770` naive re-render (**`9.67×` cache win**) |
+| **5-File Feature Node (`prism.hub`, ducked)** | `5,580` *(from 29,425)* | **`5.27×`** | **`81.0%`** | Task packet + 1-hop neighbor notes + lossless focus |
 
-> **Honest engineering note on real-world savings:** Actual dollar savings depend on your model, prompt structure, and provider **prompt caching**. Use `prism.FrozenPrefixSession` to freeze Turn-1 skeleton bytes as a stable prefix and append newly hydrated spans at the **tail of the prompt** rather than reshuffling the skeleton every turn. `prism.skeleton` parses **Python, Markdown, TypeScript/JavaScript, Rust, and SQL DDL** out of the box with zero third-party dependencies (full multi-language Tree-sitter support is on our collaboration roadmap).
+> **Honest boundary:** Token counts above use Prism's `UTF-8 bytes / 4` estimator and measure input context size—not guaranteed dollar savings on every workflow. Pair `FrozenPrefixSession` with real mechanical verification gates so aggressive compression never trades Turn-1 tokens for multi-turn rework (see our [Over-Compression Tax & Rework Risk lab](lab/README.md) and [3 falsification tests](notes/02-proof-sketch-and-falsification.md)).
 
 ---
 
-## Architecture at a Glance
+## Architecture: Clean Core vs. Research Lab
 
-Prism is organized into a **zero-dependency stdlib core (`prism/`)** plus optional research experiments in **`lab/`** (NumPy, with `scipy` and `wn` strictly optional for WordNet research):
+We intentionally split Prism into a **zero-dependency product core (`prism/`)** and a clearly bounded **experimental research sandbox (`lab/`)**:
 
 ```mermaid
 flowchart TD
-    subgraph L1["Layer 1: Token Spend Reduction & Local Orchestration"]
-        SK["prism/skeleton.py<br/>AST & Heading Skeleton + Lossless Hydrator"]
-        EN["lab/envelope.py<br/>12-Band EQ, ADSR, Multiband & Sidechain"]
-        HB["prism/hub.py<br/>Local HTTP Node Broker + Hyper/tmux Deck"]
-        EN --> SK --> HB
+    subgraph CORE["prism/ — Zero-Dependency Product Core (Python Stdlib Only)"]
+        BN["prism/bands.py<br/>12-Band SE Spectrum & Multiband Rack"]
+        SK["prism/skeleton.py & __main__.py<br/>Polyglot Skeleton, Call Guards & FrozenPrefixSession"]
+        HB["prism/hub.py<br/>Hardened Local HTTP Broker + Hyper/tmux Deck"]
+        BN --> SK --> HB
     end
 
-    subgraph L2["Layer 2: Token Spectroscopy & Prompt Diagnostics"]
-        SP["lab/spectrum.py<br/>Permutation-Normalized FFT & Phase-Delta Gate"]
+    subgraph LAB["lab/ — Optional Research Sandbox (NumPy / Optional WordNet)"]
+        SP["lab/spectrum.py<br/>4 / 7 / 12-Band FFT Spectroscopy, Phase Delta & Rework Risk"]
+        EN["lab/envelope.py<br/>ADSR Envelopes, Cross-Bin Modulation & Sidechain Curves"]
+        KN["lab/knobs.py<br/>Live Knob Deck, U-Curve Routing & Rework Strategy Simulator"]
+        FL["lab/fluid.py<br/>4 / 7 / 12-Band Truecolor ASCII Fluid Lab"]
+        SM["lab/graph_basis.py · lang.py · grammar.py · rationals.py<br/>WordNet Graph Laplacian, Prism-12 & Prime Rationals"]
+        EN --> KN
+        SP --> KN
+        SP --> FL
+        EN --> FL
     end
 
-    subgraph L3["Layer 3: Experimental Semantic Compression Research"]
-        GB["lab/graph_basis.py<br/>Graph Laplacian 12-Pole Basis"]
-        LN["lab/lang.py & grammar.py<br/>Prism-12 Cross-Lingual Clauses"]
-        RT["lab/rationals.py<br/>Prime-Rational & Continued-Fraction Algebra"]
-        WN["lab/wordnet_lab.py & wordnet_duolingo.py<br/>4-Language WordNet Benchmarks"]
-        GB --> LN --> RT
-        GB -.-> WN
-    end
+    SK -. "Consumed by (never reverse)" .-> KN
+    SK -. "Visualized by" .-> FL
 ```
 
-### Quick Map of Modules & Research Notes
+### What's New & What We're Actively Learning
 
-| Area | Modules | Purpose | Deep Dive |
-|---|---|---|---|
-| **Pre-LLM Token Compression** | [`prism/skeleton.py`](prism/skeleton.py), [`prism/bands.py`](prism/bands.py) | 12-band multiband limiting, sidechain ducking, relative ranking, exact-span hydration | [How Prism Works](docs/how-prism-works.md) · [Note 06](notes/06-twelve-band-eq-and-enveloping.md) · [Note 07](notes/07-skeletons-sidechaining-and-multiband.md) |
-| **Local Agent Node Broker** | [`prism/hub.py`](prism/hub.py) | Zero-MCP localhost HTTP/JSON broker + 4-pane Hyper/tmux deck for ephemeral Claude & Antigravity workers | [How Prism Works](docs/how-prism-works.md#4-ephemeral-worker-nodes-prism-hub) |
-| **Token Spectroscopy & Drift** | [`lab/spectrum.py`](lab/spectrum.py) | Permutation-normalized frequency spectra, phase-locked concept chords, prompt phase-delta gate | [Note 00](notes/00-founding-experiments.md) · [Note 01](notes/01-translation-phase-delta.md) · [Note 02](notes/02-proof-sketch-and-falsification.md) |
-| **Semantic Basis *(Research)*** | [`lab/graph_basis.py`](lab/graph_basis.py), [`lab/lang.py`](lab/lang.py), [`lab/grammar.py`](lab/grammar.py), [`lab/rationals.py`](lab/rationals.py) | Cross-lingual 12-concept Graph Laplacian basis, SVO/SOV grammar, prime-rational & continued-fraction encodings | [Note 03](notes/03-dictionary-graph-and-prism12-language.md) · [Note 04](notes/04-real-wordnet-and-compositional-grammar.md) · [Note 05](notes/05-primes-rationals-and-semantic-compression.md) |
+| Milestone / Learning | Where It Lives | Key Takeaway |
+|---|---|---|
+| **Zero-Dependency Core Split** | [`prism/`](prism/), [`tests/test_zero_deps.py`](tests/test_zero_deps.py) | `prism/` runs on bare Python 3.10+ stdlib (NumPy & SciPy blocked in CI guard). Research lives cleanly in [`lab/`](lab/README.md). |
+| **Polyglot Skeleton + Frozen KV Cache** | [`prism/skeleton.py`](prism/skeleton.py) | Full Python AST statements/methods/decorators + Markdown, TS/JS, Rust, SQL; `--task` relevance; 1-hop call-graph guards; byte-frozen `FrozenPrefixSession`. |
+| **Blue-Team Local Hub Hardening** | [`prism/hub.py`](prism/hub.py), [`tests/test_hub_security.py`](tests/test_hub_security.py) | Per-launch private bearer token (`0600`), browser `Origin`/foreign `Host` refusal, zero arbitrary commands over HTTP, repo path confinement, sensitive-file filter. Rust prototype archived to `archive/hub-rs` to avoid doubling the security surface. |
+| **12-Pole Rework Risk & Adaptive Presets** | [`lab/spectrum.py`](lab/spectrum.py), [`lab/knobs.py`](lab/knobs.py) | Measures $R_{\text{rework}} = (\text{SEP}+\text{ORD}+\text{END})/(\text{BND}+0.01)$ and compares 4 strategies (`lean_pocket`, `seam_shield`, `decompressed_focus`, `surgical_duck`) so `4×` compression doesn't turn into `8×` fix→fix loops. |
+| **Live Agent Knob Deck & U-Curve Routing** | [`lab/knobs.py`](lab/knobs.py), [`skills/prism/SKILL.md`](skills/prism/SKILL.md) | Lets Claude & Antigravity adjust 12-band EQ, route `high → fast → high` (cross-family skeptic), detect gate-verified `OVER_COMP_TAX`, and rank sessions by Problem/Solution/Human-Intuition. |
+| **4 / 7 / 12-Band ASCII Fluid Lab** | [`lab/fluid.py`](lab/fluid.py) | Live truecolor terminal fluid physics rendering 4-band Optical, 7-band ROYGBIV, and 12-Pole Prime Chambers (`p2..p37`), multiband pistons, and sidechain ducking. |
+| **Visual Cueing & Bounded Improv Notes** | [Note 08](notes/08-synthesthesia-and-bidirectional-visual-cueing.md), [Note 09](notes/09-improv-and-tempo.md) | Bias-free spatial attention pointers (*"point here, don't prime a hypothesis"*) and musical tempo/improv (*Minor seams = fixed form; Major code = solo space; anti-rush governor*). |
 
 ---
 
@@ -106,56 +112,48 @@ flowchart TD
 git clone https://github.com/seagrady22/prism.git
 cd prism
 python3 -m venv .venv && source .venv/bin/activate
+
+# Core product only (zero third-party runtime dependencies)
 pip install -e ".[dev]"
-pytest
+
+# Optional: include research lab (NumPy) + WordNet experiments (SciPy + wn)
+pip install -e ".[dev,lab]"
+pytest -v
 ```
 
-### 1. Compress Code & Docs Before Sending to an LLM
+### 1. One-Line CLI Skeleton (Zero Dependencies)
+
+```bash
+# Compress files or directories with optional --task focus
+python3 -m prism prism/ --task "sidechain ducking and frozen prefix"
+```
+
+### 2. Python API: Frozen-Prefix KV Cache + Exact-Span Hydration
 
 ```python
 from pathlib import Path
 from prism import (
-    extract_python_skeleton,
-    extract_markdown_skeleton,
-    compress_skeleton,
-    render_skeleton,
+    FrozenPrefixSession,
+    extract_file_skeleton,
     hydrate_spans,
 )
 
-py_src = Path("lab/envelope.py").read_text()
-md_src = Path("notes/07-skeletons-sidechaining-and-multiband.md").read_text()
+files = ["prism/skeleton.py", "prism/bands.py", "notes/07-skeletons-sidechaining-and-multiband.md"]
+sources = {p: Path(p).read_text(encoding="utf-8") for p in files}
+events = [ev for p, src in sources.items() for ev in extract_file_skeleton(src, p)]
 
-events = (
-    extract_python_skeleton(py_src, "lab/envelope.py")
-    + extract_markdown_skeleton(md_src, "notes/07-skeletons-sidechaining-and-multiband.md")
-)
-
-# Sidechain-duck background symbols while keeping the active function 100% full
-compressed = compress_skeleton(
+# Turn 1: lock the sidechain-ducked skeleton as a byte-frozen KV-cache prefix
+session = FrozenPrefixSession(
     events,
-    sidechain_key_ids=("lab/envelope.py::sidechain_compress_signal",),
+    sources,
+    sidechain_key_ids=("prism/skeleton.py::compress_skeleton",),
 )
-print(f"{compressed.raw_total_tokens:,} -> {compressed.compressed_total_tokens:,} tok ({compressed.compression_ratio:.2f}x)")
+t1 = session.turn_one()
+print(f"Turn 1: {t1.total_prompt_tokens:,} tok (prefix={t1.prefix_sha256})")
 
-# Render compact skeleton prompt for the LLM
-sources = {"prism/bands.py": py_src, "notes/07-skeletons-sidechaining-and-multiband.md": md_src}
-prompt_skeleton = render_skeleton(compressed, sources)
-
-# Later, hydrate ONLY the exact line ranges the LLM asks to edit (100% lossless)
-spans = hydrate_spans(events, sources, ["prism/bands.py::multiband_compress_bands"])
-```
-
-### 2. Inspect Token Structure & Prompt Drift (Zero LLM, `lab` extra)
-
-```python
-from lab.spectrum import tokenize, octave_spectrum, extract_phase_chords, compute_phase_delta
-
-tokens = tokenize(open("prism/hub.py").read())
-spec = octave_spectrum(tokens)        # Shuffled white-noise control == 1.00 across all bands
-chords = extract_phase_chords(tokens) # Low-frequency phase-locked concept clusters
-
-delta = compute_phase_delta(human_intent_text, relayed_prompt_text)
-print(f"Rotation: {delta.channel_rotation_deg} deg | SNR shift: {delta.signal_to_overhead_db_a} -> {delta.signal_to_overhead_db_b} dB")
+# Turn 2: append exact lossless spans strictly to the tail (KV prefix stays 100% intact!)
+t2 = session.append_delta(hydrate_ids=("prism/bands.py::multiband_compress_bands",))
+print(f"Turn 2: +{t2.appended_delta_tokens:,} delta tok | prefix_intact={t2.prefix_intact} | cache_win={t2.cache_savings_ratio:.2f}x")
 ```
 
 ### 3. Launch the Local Prism Hub (Claude Code + Antigravity Control Deck)
@@ -165,26 +163,38 @@ python3 -m prism.hub hyper --repo . --out .prism_hub/launch_hyper.sh
 .prism_hub/launch_hyper.sh
 ```
 
+> Using Claude Code or Antigravity? Drop in the model-agnostic [`/prism` skill](skills/prism/SKILL.md).
+
+### 4. Try the Research Lab (`pip install -e ".[lab]"`)
+
+```bash
+# Compare 4 rework-risk knob strategies on a slice before compressing blindly
+python3 -m lab.knobs risk --files prism/skeleton.py prism/hub.py prism/bands.py
+
+# Watch your repo flow through a live 4-, 7-, or 12-band ASCII Fluid Prism (press `b` to switch bands)
+python3 -m lab.fluid --repo . --scene prism --bands 12
+```
+
 ---
 
-## Documentation & Underlying Math
+## Documentation, Lab & Working Notes
 
-We intentionally keep top-level explanations simple and link directly to formal references where helpful:
-
-- [**How Prism Works (Visual Guide & Math Links)**](docs/how-prism-works.md) — High-level diagrams explaining white-light token separation, 12-band multiband/sidechain mixing, prompt phase-delta diagnostics, and links to the formal math (Wiener–Khinchin, FFT, Graph Laplacian, Orthogonal Procrustes, Jensen–Shannon divergence, Stern–Brocot trees, and continued fractions).
-- [**Research Notes (`notes/00`–`07`)**](notes/) — Reproducible empirical findings, honest boundaries, and our [3 falsification tests](notes/02-proof-sketch-and-falsification.md).
+- [**How Prism Works (Visual Guide & Math Links)**](docs/how-prism-works.md) — Simple, high-level walkthrough with diagrams and outbound links to formal math (Wiener–Khinchin, FFT, Dynamic Range/Sidechain Compression, ADSR, Cosine/JS Divergence, Graph Laplacian, Orthogonal Procrustes, Stern–Brocot Trees, Continued Fractions).
+- [**Research Lab (`lab/README.md`)**](lab/README.md) — Guide to the experimental NumPy/WordNet modules (spectroscopy, rework risk, live knob deck, fluid visualizer, Prism-12, prime rationals).
+- [**Working Notes (`notes/00`–`09`)**](notes/README.md) — Chronological engineering logs, honest negative results, and falsifiable hypotheses (through Note 08 Visual Cueing & Note 09 Improv/Tempo).
+- [**Open Roadmap (`docs/ROADMAP.md`)**](docs/ROADMAP.md) — Self-contained tickets (`PRISM-001` 2-pane ASCII Monitor, `PRISM-003` Reverse-Prism `POST /cue`, and archived `PRISM-002` rationale).
 
 ---
 
 ## Contributing & Collaboration
 
-Prism is MIT-licensed open source, and we actively welcome **research collaborations, joint benchmarks, and integrations** with adjacent open-source projects (multi-language AST/Tree-sitter parsers, repo-mappers, CLI output compressors, and local multi-agent orchestrators).
+Prism is MIT-licensed open source, and we actively welcome **research collaborations, joint benchmarks, and integrations** with adjacent open-source tools (multi-language AST/Tree-sitter parsers, repo-mappers, CLI output compressors, token dashboards, and local agent orchestrators).
 
 **Contribution policy (PR-approved only):**
-- **No unapproved direct contributions:** All changes must go through a Pull Request from a fork and receive explicit **maintainer review and approval** (`@seagrady22`) before merging into `main`.
-- **Propose before coding big changes:** Please open a [Proposal](https://github.com/seagrady22/prism/issues/new?template=proposal.yml) or [Collaboration](https://github.com/seagrady22/prism/issues/new?template=collaboration.yml) issue first so we can align on scope before you invest time in a PR.
+- **No unapproved direct contributions:** All changes must arrive via a Pull Request from a fork and receive explicit **maintainer review and approval** (`@seagrady22`) plus passing CI before merging into `main`.
+- **Propose before coding big changes:** Please open a [Proposal](https://github.com/seagrady22/prism/issues/new?template=proposal.yml) or [Collaboration](https://github.com/seagrady22/prism/issues/new?template=collaboration.yml) issue first so we can align on scope.
 
-See [**CONTRIBUTING.md**](CONTRIBUTING.md) for the full review workflow and test requirements.
+See [**CONTRIBUTING.md**](CONTRIBUTING.md) for full review guidelines.
 
 ---
 

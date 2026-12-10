@@ -21,7 +21,8 @@ When given code (`.py`, `.ts`/`.tsx`/`.js`/`.jsx`, `.rs`, `.sql`) or Markdown fi
 
 You have direct access to Prism's 12-band EQ, ADSR phase, U-curve tier routing, mechanical gates, sidechain ducking, and hydration knobs—and every adjustment is logged (metadata only, zero raw source, `0600` private permissions) so we can mine what optimization patterns actually win:
 
-- `python3 -m lab.knobs turn --session <ID> --agent claude|ag --files ... [--problem "..."] [--phase attack|decay|sustain|release] [--tier high|mid|fast] [--eq DEVOPS=0.0 UNIT=1.5] [--duck <event_id>] [--escalate <failure_id>] [--cue <event_id> --intuition "..."]`
+- `python3 -m lab.knobs turn --session <ID> --agent claude|ag --files ... [--problem "..."] [--phase attack|decay|sustain|release] [--risk-preset auto|lean_pocket|seam_shield|decompressed_focus|surgical_duck] [--tier high|mid|fast] [--eq DEVOPS=0.0 UNIT=1.5] [--duck <event_id>] [--escalate <failure_id>] [--cue <event_id> --intuition "..."]`
+- `python3 -m lab.knobs risk --files ... [--rework-mult 6.0] [--ringing]` *(12-pole rework risk check + compares `lean_pocket`, `seam_shield`, `decompressed_focus`, and `surgical_duck` before compressing blindly)*
 - `python3 -m lab.knobs hydrate --session <ID> --agent claude|ag --files ... --ids <event_id>` *(logs exact band over-compression misses)*
 - `python3 -m lab.knobs gate --session <ID> --agent claude|ag -- pytest -q` *(runs real local mechanical gate and records verdict)*
 - `python3 -m lab.knobs outcome --session <ID> --agent claude|ag --status done|error|waiting_input --solution "..." [--intuition "..."]`

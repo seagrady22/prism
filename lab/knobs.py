@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from lab.envelope import PRESET_ENVELOPES, evaluate_lifetime_envelope
+from lab.spectrum import ReworkRiskReport, assess_slice_rework_risk
 from prism.bands import DEFAULT_MULTIBAND_RACK, SE_BIN_KEYS, BandCompressorSpec
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
@@ -66,6 +67,10 @@ __all__ = [
     "TIER_WEIGHTS",
     "PHASE_EXPERT_DEFAULTS",
     "SMALL_SLICE_TOKEN_THRESHOLD",
+    "REWORK_KNOB_PRESETS",
+    "ReworkKnobPreset",
+    "StrategyCostEstimate",
+    "ReworkStrategyComparison",
     "ExpertRecommendation",
     "KnobState",
     "KnobEvent",
@@ -77,6 +82,8 @@ __all__ = [
     "OptimizationReport",
     "KnobSession",
     "recommend_expert",
+    "compare_rework_knob_strategies",
+    "render_rework_strategy_report",
     "load_telemetry",
     "append_telemetry",
     "summarize_sessions",
@@ -114,6 +121,76 @@ SMALL_SLICE_TOKEN_THRESHOLD = 5_000
 #: Protected verification bands that cannot be muted to zero during `release` (anti-reward-hacking floor).
 _RELEASE_FLOOR_BANDS = frozenset({"UNIT", "CONTRACT"})
 _RELEASE_MIN_GAIN = 0.2
+
+
+@dataclass(frozen=True)
+class ReworkKnobPreset:
+    """Explicit, testable 12-band EQ + compression + tier configuration for rework-risk control."""
+
+    name: str
+    philosophy: str                 # "compress_hard" | "asymmetric_seam" | "compress_less" | "compress_more_focused"
+    summary: str
+    eq_gains: Mapping[str, float]
+    sustain_tier: str               # "fast" | "mid" | "high"
+    use_sidechain: bool
+    rework_prob_multiplier: float   # prior factor on baseline rework prob (to be calibrated from knobs.jsonl)
+
+
+#: Four explicit knob strategies to prevent 4x compression from turning into 8x rework loops.
+REWORK_KNOB_PRESETS: dict[str, ReworkKnobPreset] = {
+    "lean_pocket": ReworkKnobPreset(
+        name="lean_pocket",
+        philosophy="compress_hard",
+        summary="Low-risk strong-BND slice: compress aggressively (4x-8x), fast tier in Sustain.",
+        eq_gains={
+            "MODEL": 0.9, "TYPES": 0.85, "CONTROLLER": 0.9, "CONTRACT": 0.85,
+            "VIEW": 0.8, "INTERACTION": 0.2, "INTEGRATION": 0.2, "UNIT": 0.85,
+            "DOMAIN": 0.5, "ARCH": 0.15, "PROCESS": 0.05, "DEVOPS": 0.1,
+        },
+        sustain_tier="fast",
+        use_sidechain=False,
+        rework_prob_multiplier=1.0,
+    ),
+    "seam_shield": ReworkKnobPreset(
+        name="seam_shield",
+        philosophy="asymmetric_seam",
+        summary="Asymmetric: LOOSEN TYPES/CONTRACT/UNIT (1.6x, supply BND+MAG+TRU) while compressing PROCESS/ARCH/DEVOPS harder + mid tier.",
+        eq_gains={
+            "MODEL": 1.15, "TYPES": 1.6, "CONTROLLER": 1.15, "CONTRACT": 1.6,
+            "VIEW": 1.0, "INTERACTION": 0.2, "INTEGRATION": 0.55, "UNIT": 1.6,
+            "DOMAIN": 0.9, "ARCH": 0.2, "PROCESS": 0.05, "DEVOPS": 0.15,
+        },
+        sustain_tier="mid",
+        use_sidechain=False,
+        rework_prob_multiplier=0.52,
+    ),
+    "decompressed_focus": ReworkKnobPreset(
+        name="decompressed_focus",
+        philosophy="compress_less",
+        summary="Compress LESS on high-risk monoliths: open active MODEL + seams (1.7x) to avoid 8x rework blowup.",
+        eq_gains={
+            "MODEL": 1.7, "TYPES": 1.7, "CONTROLLER": 1.6, "CONTRACT": 1.7,
+            "VIEW": 1.4, "INTERACTION": 0.4, "INTEGRATION": 0.9, "UNIT": 1.7,
+            "DOMAIN": 1.3, "ARCH": 0.6, "PROCESS": 0.15, "DEVOPS": 0.25,
+        },
+        sustain_tier="mid",
+        use_sidechain=False,
+        rework_prob_multiplier=0.38,
+    ),
+    "surgical_duck": ReworkKnobPreset(
+        name="surgical_duck",
+        philosophy="compress_more_focused",
+        summary="Compress MORE via laser sidechain duck onto exact key symbol + 1-hop callers + high tier (anti-ringing).",
+        eq_gains={
+            "MODEL": 0.85, "TYPES": 1.4, "CONTROLLER": 0.85, "CONTRACT": 1.4,
+            "VIEW": 0.6, "INTERACTION": 0.1, "INTEGRATION": 0.3, "UNIT": 1.5,
+            "DOMAIN": 0.4, "ARCH": 0.1, "PROCESS": 0.05, "DEVOPS": 0.1,
+        },
+        sustain_tier="high",
+        use_sidechain=True,
+        rework_prob_multiplier=0.42,
+    ),
+}
 CACHE_READ_WEIGHT = 0.10
 CACHE_WRITE_WEIGHT = 1.25
 DEFAULT_LOG_REL = Path(".prism_hub") / "telemetry" / "knobs.jsonl"
@@ -266,8 +343,17 @@ class KnobState:
                     ceiling_tokens=1,
                 )
             else:
-                # Scale threshold & ceiling by gain; boosting >1.25 relaxes hard ratio so events can open
-                ratio = max(1.5, round(base.ratio / max(1.0, gain), 2)) if gain > 1.0 else base.ratio
+                # Scale threshold & ceiling by gain; boosting >= 1.5 relaxes ratio <= 1.10 so mid/low tiers open full
+                if gain >= 1.65:
+                    ratio = 1.0
+                elif gain >= 1.45:
+                    ratio = 1.08
+                elif gain > 1.0:
+                    ratio = max(1.15, round(base.ratio / gain, 2))
+                elif gain < 0.85:
+                    ratio = min(14.0, round(base.ratio / max(0.35, gain), 2))
+                else:
+                    ratio = base.ratio
                 out[band] = BandCompressorSpec(
                     threshold_tokens=max(64, int(round(base.threshold_tokens * gain))),
                     ratio=ratio,
@@ -601,6 +687,7 @@ class KnobSession:
         *,
         envelope_name: str = "two_stroke_feature",
         auto_route_tier: bool = True,
+        risk_aware: bool = False,
         reason: str = "",
         actor: str | None = None,
     ) -> KnobEvent:
@@ -615,7 +702,14 @@ class KnobSession:
         active_agent = self.agent
         rec_note = ""
         if auto_route_tier:
-            rec = recommend_expert(ph, raw_tokens=self.raw_tokens, primary_agent=self.agent)
+            high_risk = (self.assess_risk().risk_tier != "low") if risk_aware else False
+            rec = recommend_expert(
+                ph,
+                raw_tokens=self.raw_tokens,
+                primary_agent=self.agent,
+                consecutive_failures=self.retry_count,
+                high_risk=high_risk,
+            )
             self.state.tier = rec.tier
             active_agent = rec.agent
             rec_note = f" | expert={rec.agent}:{rec.tier} ({rec.role})"
@@ -713,6 +807,76 @@ class KnobSession:
             actor=actor,
             prefix_intact=(self._last_prefix_sha == prev_sha),
         )
+
+    def assess_risk(self, *, diff_add_text: str = "", ringing: bool | None = None) -> ReworkRiskReport:
+        """Compute live zero-LLM 12-pole universal rework risk for the active file slice."""
+        is_ringing = (self.retry_count >= 1) if ringing is None else bool(ringing)
+        return assess_slice_rework_risk(self.sources, diff_add_text=diff_add_text, ringing=is_ringing)
+
+    def apply_risk_preset(
+        self,
+        preset: str = "auto",
+        *,
+        key_ids: Sequence[str] = (),
+        diff_add_text: str = "",
+        ringing: bool | None = None,
+        reason: str = "",
+        actor: str | None = None,
+    ) -> tuple[ReworkRiskReport, KnobEvent]:
+        """Apply a rework-adaptive knob preset (`auto` | `lean_pocket` | `seam_shield` |
+        `decompressed_focus` | `surgical_duck`) driven by 12-pole rework risk."""
+        risk = self.assess_risk(diff_add_text=diff_add_text, ringing=ringing)
+        chosen_name = risk.recommended_preset if preset == "auto" else preset.strip().lower()
+        if chosen_name not in REWORK_KNOB_PRESETS:
+            raise ValueError(
+                f"Unknown risk preset {preset!r}. Valid presets: auto, {', '.join(REWORK_KNOB_PRESETS)}"
+            )
+        spec = REWORK_KNOB_PRESETS[chosen_name]
+        old_gains = dict(self.state.eq_gains)
+        tok_before = self.current_tokens
+        prev_sha = self._last_prefix_sha
+
+        for band, g in spec.eq_gains.items():
+            val = _clamp_gain(g)
+            if self.state.phase == "release" and band in _RELEASE_FLOOR_BANDS and val < _RELEASE_MIN_GAIN:
+                val = _RELEASE_MIN_GAIN
+            self.state.eq_gains[band] = val
+
+        if self.state.phase == "sustain":
+            self.state.tier = spec.sustain_tier
+        elif risk.risk_tier == "high" and self.state.tier == "fast":
+            self.state.tier = "mid"
+
+        if spec.use_sidechain:
+            if key_ids:
+                self.state.sidechain_keys = tuple(key_ids)
+            elif self.events and not self.state.sidechain_keys:
+                code_evs = [e for e in self.events if not e.path.lower().endswith(".md")]
+                pool = code_evs or self.events
+                top_ev = max(pool, key=lambda e: (e.novelty_crest, e.raw_tokens))
+                self.state.sidechain_keys = (top_ev.event_id,)
+        else:
+            if key_ids:
+                self.state.focus_ids = tuple(key_ids)
+
+        self.render()
+        auto_note = (
+            f"risk={risk.risk_tier} (R={risk.rework_ratio:.2f}, P_rew={risk.est_rework_prob*100:.0f}%) "
+            f"-> {spec.name} [{spec.philosophy}]"
+        )
+        ev = self._record(
+            knob="risk_preset",
+            target=spec.name,
+            before={"tier": risk.risk_tier, "R": risk.rework_ratio, "eq_mean": round(sum(old_gains.values()) / max(1, len(old_gains)), 2)},
+            after={"preset": spec.name, "tier": self.state.tier, "sidechain": len(self.state.sidechain_keys)},
+            tokens_before=tok_before,
+            tokens_after=self.current_tokens,
+            band_affected="ALL",
+            reason=f"{reason} ({auto_note})" if reason else auto_note,
+            actor=actor or ("auto" if preset == "auto" else self.actor),
+            prefix_intact=(self._last_prefix_sha == prev_sha),
+        )
+        return risk, ev
 
     def run_gate(
         self,
@@ -1478,6 +1642,199 @@ def render_optimization_report(report: OptimizationReport) -> str:
     return "\n".join(lines)
 
 
+# --------------------------------------------------------- Rework-Adjusted Strategy Comparator
+
+
+@dataclass(frozen=True)
+class StrategyCostEstimate:
+    """First-pass compression vs. expected rework-adjusted token & compute cost for one knob preset."""
+
+    preset: str
+    philosophy: str
+    tier: str
+    first_pass_tokens: int
+    first_pass_ratio: float
+    est_rework_prob: float
+    expected_total_tokens: int          # first_pass * (1 + P_rew * rework_multiplier)
+    effective_ratio: float              # raw_tokens / expected_total_tokens
+    first_pass_compute: float           # first_pass_tokens * TIER_WEIGHTS[tier]
+    expected_total_compute: float       # accounts for rework + high-tier escalation cost on retry
+    vs_naive_4x_savings_pct: float      # positive = cheaper expected tokens than blind lean_pocket
+    summary: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ReworkStrategyComparison:
+    """Side-by-side comparison of all 4 knob strategies against 12-pole rework risk."""
+
+    risk: ReworkRiskReport
+    raw_tokens: int
+    rework_multiplier: float
+    best_by_tokens: str
+    best_by_compute: str
+    strategies: tuple[StrategyCostEstimate, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "risk": asdict(self.risk),
+            "raw_tokens": self.raw_tokens,
+            "rework_multiplier": self.rework_multiplier,
+            "best_by_tokens": self.best_by_tokens,
+            "best_by_compute": self.best_by_compute,
+            "strategies": [s.to_dict() for s in self.strategies],
+        }
+
+
+def compare_rework_knob_strategies(
+    repo_root: Path,
+    files: Sequence[str],
+    *,
+    rework_multiplier: float = 6.0,
+    key_ids: Sequence[str] = (),
+    diff_add_text: str = "",
+    ringing: bool = False,
+) -> ReworkStrategyComparison:
+    """Evaluate all 4 rework knob presets on a real file slice without logging to disk.
+
+    Quantifies the exact trade-off between aggressive first-pass compression (`lean_pocket`),
+    asymmetric seam protection (`seam_shield`), relaxed active compression (`decompressed_focus`),
+    and surgical sidechain isolation (`surgical_duck`) when rework carries an Nx multiplier
+    (e.g., 4x compression turning into 8x total spend during a fix->fix ringing loop).
+    """
+    root = repo_root.resolve()
+    sources: dict[str, str] = {}
+    events: list[SkeletonEvent] = []
+    seen: set[str] = set()
+    for rel in files:
+        norm, p = _confined_repo_file(root, rel)
+        if _is_sensitive_file(p):
+            raise ValueError(f"{rel!r} is a sensitive file and cannot be loaded.")
+        if norm in seen or not p.is_file() or p.suffix.lower() not in _SUPPORTED_SUFFIXES:
+            continue
+        if p.stat().st_size > MAX_SOURCE_BYTES:
+            raise ValueError(f"{rel!r} exceeds the {MAX_SOURCE_BYTES:,}-byte per-file limit.")
+        seen.add(norm)
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        sources[norm] = txt
+        events.extend(extract_file_skeleton(txt, norm))
+
+    risk = assess_slice_rework_risk(sources, diff_add_text=diff_add_text, ringing=ringing)
+    call_edges = extract_call_edges(events, sources)
+    raw_tok = sum(_estimate_tokens(t) for t in sources.values())
+    mult = max(1.0, float(rework_multiplier))
+
+    auto_key = tuple(key_ids)
+    if not auto_key and events:
+        code_evs = [e for e in events if not e.path.lower().endswith(".md")]
+        pool = code_evs or events
+        auto_key = (max(pool, key=lambda e: (e.novelty_crest, e.raw_tokens)).event_id,)
+
+    prelim: list[tuple[ReworkKnobPreset, int, float, float, int, float, float]] = []
+    for name in ("lean_pocket", "seam_shield", "decompressed_focus", "surgical_duck"):
+        spec = REWORK_KNOB_PRESETS[name]
+        st = KnobState(
+            eq_gains=dict(spec.eq_gains),
+            sidechain_keys=auto_key if spec.use_sidechain else (),
+            focus_ids=auto_key if (not spec.use_sidechain and key_ids) else (),
+            phase="sustain",
+            tier=spec.sustain_tier,
+        )
+        if events:
+            nb: set[str] = set()
+            for kid in st.sidechain_keys:
+                nb.update(call_edges.get(kid, ()))
+            comp = compress_skeleton(
+                events,
+                rack=st.build_rack(),
+                sidechain_key_ids=st.sidechain_keys,
+                focus_ids=st.focus_ids,
+                neighbor_ids=tuple(sorted(nb)),
+            )
+            txt = render_skeleton(comp, sources)
+            fp_tok = _estimate_tokens(txt)
+            raw_base = max(raw_tok, comp.raw_total_tokens)
+        else:
+            fp_tok = max(1, raw_tok)
+            raw_base = fp_tok
+
+        if risk.risk_tier == "low":
+            eff_p = round(risk.est_rework_prob * (0.85 + 0.15 * spec.rework_prob_multiplier), 3)
+        else:
+            over_comp_pen = 1.18 if (name == "lean_pocket" and (raw_base / max(1, fp_tok)) >= 3.5) else 1.0
+            eff_p = round(min(0.88, risk.est_rework_prob * spec.rework_prob_multiplier * over_comp_pen), 3)
+
+        exp_tok = int(round(fp_tok * (1.0 + eff_p * mult)))
+        w_tier = TIER_WEIGHTS[spec.sustain_tier]
+        fp_cu = round(fp_tok * w_tier, 1)
+        rework_cu = fp_tok * eff_p * mult * max(w_tier, 0.75)
+        exp_cu = round(fp_cu + rework_cu, 1)
+        prelim.append((spec, fp_tok, round(raw_base / max(1, fp_tok), 2), eff_p, exp_tok, fp_cu, exp_cu))
+
+    naive_exp_tok = prelim[0][4] if prelim else 1
+    strategies: list[StrategyCostEstimate] = []
+    for spec, fp_tok, fp_ratio, eff_p, exp_tok, fp_cu, exp_cu in prelim:
+        raw_base = max(raw_tok, fp_tok)
+        sav_pct = round(100.0 * (naive_exp_tok - exp_tok) / max(1, naive_exp_tok), 1)
+        strategies.append(
+            StrategyCostEstimate(
+                preset=spec.name,
+                philosophy=spec.philosophy,
+                tier=spec.sustain_tier,
+                first_pass_tokens=fp_tok,
+                first_pass_ratio=fp_ratio,
+                est_rework_prob=eff_p,
+                expected_total_tokens=exp_tok,
+                effective_ratio=round(raw_base / max(1, exp_tok), 2),
+                first_pass_compute=fp_cu,
+                expected_total_compute=exp_cu,
+                vs_naive_4x_savings_pct=sav_pct,
+                summary=spec.summary,
+            )
+        )
+
+    best_tok = min(strategies, key=lambda s: s.expected_total_tokens).preset
+    best_cu = min(strategies, key=lambda s: s.expected_total_compute).preset
+    return ReworkStrategyComparison(
+        risk=risk,
+        raw_tokens=raw_tok,
+        rework_multiplier=mult,
+        best_by_tokens=best_tok,
+        best_by_compute=best_cu,
+        strategies=tuple(strategies),
+    )
+
+
+def render_rework_strategy_report(comp: ReworkStrategyComparison) -> str:
+    """Format a crisp terminal table comparing all 4 rework knob presets on a file slice."""
+    r = comp.risk
+    lines = [
+        "=== PRISM 12-POLE REWORK RISK & KNOB STRATEGY SIMULATOR ===",
+        f"Target: {r.target} | Raw: {comp.raw_tokens:,} tok | Semantic tok: {r.semantic_tokens:,}",
+        f"Risk: {r.risk_tier.upper()} (score={r.risk_score:.2f}, R=(SEP+ORD+END)/BND={r.rework_ratio:.2f}, "
+        f"MAG+TRU={r.mag_tru_share*100:.1f}%, P_rework={r.est_rework_prob*100:.0f}%)",
+    ]
+    for msg in r.reasons:
+        lines.append(f"  - {msg}")
+    lines.append("")
+    lines.append(
+        f"{'Preset':<20s} {'Tier':<5s} {'1st Pass':>10s} {'Ratio':>6s} {'P_rew':>6s} "
+        f"{'Exp Tok(x'+str(int(comp.rework_multiplier))+')':>11s} {'EffRatio':>8s} {'ExpCU':>9s} {'vs Lean':>8s}"
+    )
+    lines.append("-" * 92)
+    for s in comp.strategies:
+        star = "*" if s.preset == comp.best_by_compute else " "
+        lines.append(
+            f"{star}{s.preset:<19s} {s.tier:<5s} {s.first_pass_tokens:>10,d} {s.first_pass_ratio:>5.2f}x "
+            f"{s.est_rework_prob*100:>5.0f}% {s.expected_total_tokens:>11,d} {s.effective_ratio:>7.2f}x "
+            f"{s.expected_total_compute:>9.1f} {s.vs_naive_4x_savings_pct:>+7.1f}%"
+        )
+    lines.append(f"\nBest by expected tokens: {comp.best_by_tokens} | Best by rework-adjusted compute: {comp.best_by_compute}")
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------- CLI
 
 
@@ -1537,6 +1894,7 @@ def main(argv: list[str] | None = None) -> int:
     p_turn.add_argument("--files", nargs="+", required=True)
     p_turn.add_argument("--eq", nargs="*", default=[], help="Band gains as BAND=GAIN (e.g. DEVOPS=0.0 UNIT=1.5)")
     p_turn.add_argument("--phase", default=None, choices=VALID_PHASES)
+    p_turn.add_argument("--risk-preset", default=None, choices=("auto", *REWORK_KNOB_PRESETS.keys()), help="Apply 12-pole rework-adaptive knob preset (auto|lean_pocket|seam_shield|decompressed_focus|surgical_duck)")
     p_turn.add_argument("--tier", default=None, choices=VALID_TIERS, help="Override expert compute tier (default follows U-curve phase)")
     p_turn.add_argument("--no-auto-tier", action="store_true", help="Do not auto-shift tier on --phase")
     p_turn.add_argument("--escalate", nargs="*", default=None, help="FrugalGPT cascade: duck onto failure key(s) & escalate to high")
@@ -1572,6 +1930,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("analyze", parents=[sub_common], help="Analyze recorded knob telemetry and surface optimization patterns.")
 
+    p_risk = sub.add_parser("risk", parents=[sub_common], help="Assess 12-pole rework risk & compare all 4 knob presets on a file slice.")
+    p_risk.add_argument("--files", nargs="+", required=True)
+    p_risk.add_argument("--rework-mult", type=float, default=6.0, help="Expected rework blowup multiplier when a pass fails (default 6.0).")
+    p_risk.add_argument("--ringing", action="store_true", help="Flag an active fix->fix ringing loop.")
+    p_risk.add_argument("--key-ids", nargs="*", default=[])
+
     p_rev = sub.add_parser("review", parents=[sub_common], help="Sortable Problem / Solution / Human-Intuition leaderboard.")
     p_rev.add_argument("--sort", dest="sort_by", default="saved", choices=VALID_SORT_KEYS)
     p_rev.add_argument("--asc", action="store_true", help="Sort ascending instead of descending.")
@@ -1590,6 +1954,20 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report.to_dict(), indent=2))
         else:
             print(render_optimization_report(report))
+        return 0
+
+    if args.cmd == "risk":
+        comp = compare_rework_knob_strategies(
+            repo,
+            args.files,
+            rework_multiplier=args.rework_mult,
+            key_ids=args.key_ids,
+            ringing=args.ringing,
+        )
+        if args.as_json:
+            print(json.dumps(comp.to_dict(), indent=2))
+        else:
+            print(render_rework_strategy_report(comp))
         return 0
 
     if args.cmd == "review":
@@ -1653,6 +2031,9 @@ def main(argv: list[str] | None = None) -> int:
             logged.append(sess.record_problem(args.problem, actor=args.actor))
         if args.phase:
             logged.append(sess.set_phase(args.phase, auto_route_tier=not args.no_auto_tier, reason=args.reason))
+        if args.risk_preset:
+            _risk_rep, risk_ev = sess.apply_risk_preset(args.risk_preset, reason=args.reason)
+            logged.append(risk_ev)
         if args.tier and args.phase:
             logged.append(sess.set_tier(args.tier, reason=args.reason or "explicit_override"))
         elif args.tier:

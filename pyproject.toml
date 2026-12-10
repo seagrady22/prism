@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "prism-tokens"
 version = "0.1.0"
-description = "Compress Python and Markdown files into token skeletons with exact line ranges, and hand minimal packets to coding agents."
+description = "Zero-dependency pre-LLM token skeletons (Python, Markdown, TS/JS, Rust, SQL), KV-cache frozen prefixes, and hardened local agent brokerage to help reduce LLM token spend."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -20,9 +20,11 @@ keywords = [
     "token-spend",
     "token-optimization",
     "code-skeleton",
+    "kv-cache",
     "ast",
     "claude-code",
     "ai-agents",
+    "signal-processing",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
