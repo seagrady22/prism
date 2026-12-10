@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
-[![Zero LLM Overhead](https://img.shields.io/badge/Pre--LLM-CPU%20Only%20(NumPy)-2ea44f.svg)](docs/how-prism-works.md)
+[![Zero LLM Overhead](https://img.shields.io/badge/Pre--LLM-CPU%20Only%20(Stdlib)-2ea44f.svg)](docs/how-prism-works.md)
 [![Contributions: PR Approval Required](https://img.shields.io/badge/Contributions-Approved%20PRs%20Only-orange.svg)](CONTRIBUTING.md)
 
 > **Looking for a practical, open-source way to cut unnecessary LLM context bloat?**
@@ -36,9 +36,9 @@ flowchart LR
     F --> E
 ```
 
-1. **Skeletonize locally (`prism.skeleton`):** Parse Python (via stdlib AST) and Markdown (via headings) into compact, address-tagged cards (`file::symbol (L10-L42)`), ranked by relative novelty inside the current task.
-2. **Mix & compress by engineering band (`prism.bands`):** Like a studio mixing console, Prism splits context into 12 software-engineering bands (types, contracts, unit tests, core logic, docs, DevOps). Bloated low-priority docs hit a hard limiter while interfaces stay crisp. When a high-priority focus item or failing test fires, **sidechain ducking** automatically drops background files to compact stubs or addresses so the active issue stands out.
-3. **Hydrate exact spans on demand:** Once the LLM picks the 1–3 symbols it actually needs to modify, Prism hydrates **only those exact line ranges** back to 100% lossless source code.
+1. **Skeletonize locally (`prism.skeleton`):** Parse Python (stdlib AST, every top-level statement + class methods with decorators and leading comments), Markdown (skipping fenced code blocks), TypeScript/JavaScript, Rust, and SQL DDL into compact, address-tagged cards (`file::symbol (L10-L42)`), ranked by relative novelty or `--task` lexical relevance.
+2. **Mix & compress by engineering band (`prism.bands`):** Like a studio mixing console, Prism splits context into 12 software-engineering bands (types, contracts, unit tests, core logic, docs, DevOps). Bloated low-priority docs hit a hard limiter while interfaces stay crisp. When a high-priority focus item or failing test fires, **sidechain ducking** drops background files to compact stubs or addresses while protecting 1-hop call-graph neighbors at `[stub]`.
+3. **Keep KV caches warm & hydrate on demand (`FrozenPrefixSession`):** Freeze Turn-1 skeleton bytes `0..len(prefix)` and append deduplicated `+HYDRATE` / `+FOCUS_CUE` / `+DELTA_NOTE` deltas strictly to the tail so provider prompt caches stay warm across multi-turn loops.
 
 > **New to the concepts behind Prism?** Read our plain-English visual walkthrough with diagrams and links to the underlying math: [**How Prism Works →**](docs/how-prism-works.md)
 
@@ -56,13 +56,13 @@ Below is a live, reproducible CPU benchmark running `prism.skeleton` and `prism.
 | **Sidechain Skeleton + 2 Hydrated Functions** | `7,149` | **`8.79×`** | **`88.6%`** | 3 exact lossless functions + full navigable repo map |
 | **5-File Feature Node (`prism.hub`, ducked)** | `2,657` *(from 19,594)* | **`7.37×`** | **`86.4%`** | Task packet + 1-hop neighbor notes + lossless focus |
 
-> **Honest engineering note on real-world savings:** Actual dollar savings depend on your model, prompt structure, and provider **prompt caching**. To preserve KV prefix caches across multi-turn sessions, treat the compressed skeleton as a **stable prefix** and append newly hydrated spans at the **end of the prompt** rather than reshuffling the skeleton every turn. Currently, `prism.skeleton` parses **Python and Markdown** out of the box (multi-language Tree-sitter support is on our collaboration roadmap).
+> **Honest engineering note on real-world savings:** Actual dollar savings depend on your model, prompt structure, and provider **prompt caching**. Use `prism.FrozenPrefixSession` to freeze Turn-1 skeleton bytes as a stable prefix and append newly hydrated spans at the **tail of the prompt** rather than reshuffling the skeleton every turn. `prism.skeleton` parses **Python, Markdown, TypeScript/JavaScript, Rust, and SQL DDL** out of the box with zero third-party dependencies (full multi-language Tree-sitter support is on our collaboration roadmap).
 
 ---
 
 ## Architecture at a Glance
 
-Prism is organized into three modular layers—all built on **Python stdlib + NumPy** (with `scipy` and `wn` strictly optional for WordNet research):
+Prism is organized into a **zero-dependency stdlib core (`prism/`)** plus optional research experiments in **`lab/`** (NumPy, with `scipy` and `wn` strictly optional for WordNet research):
 
 ```mermaid
 flowchart TD
@@ -145,10 +145,10 @@ prompt_skeleton = render_skeleton(compressed, sources)
 spans = hydrate_spans(events, sources, ["prism/bands.py::multiband_compress_bands"])
 ```
 
-### 2. Inspect Token Structure & Prompt Drift (Zero LLM)
+### 2. Inspect Token Structure & Prompt Drift (Zero LLM, `lab` extra)
 
 ```python
-from prism import tokenize, octave_spectrum, extract_phase_chords, compute_phase_delta
+from lab.spectrum import tokenize, octave_spectrum, extract_phase_chords, compute_phase_delta
 
 tokens = tokenize(open("prism/hub.py").read())
 spec = octave_spectrum(tokens)        # Shuffled white-noise control == 1.00 across all bands

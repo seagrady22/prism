@@ -1,10 +1,12 @@
 """Prism: compress source files into token skeletons, and hand minimal packets to agents.
 
-- `prism.skeleton`: extract, compress and render Python and Markdown skeletons; hydrate exact spans.
+- `prism.skeleton`: extract, compress and render Python, Markdown, TS/JS, Rust, and SQL
+  skeletons; keep KV-cache prefixes frozen (`FrozenPrefixSession`); hydrate exact spans.
 - `prism.bands`: the twelve bands and the per-band compressor the skeleton uses.
 - `prism.hub`: a local broker that builds node packets and runs agent CLIs (imported on first use).
 
-Research code (spectra, envelopes, the fluid view, WordNet experiments) lives in `lab/`.
+Zero external dependencies in `prism/` (Python standard library only).
+Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -16,16 +18,25 @@ from prism.bands import (
     multiband_compress_bands,
 )
 from prism.skeleton import (
+    MAX_SOURCE_BYTES,
+    SUPPORTED_SKELETON_SUFFIXES,
     CompressedEvent,
     CompressedSkeleton,
+    FrozenPrefixSession,
     HydratedSpan,
+    PrefixTurnResult,
     SkeletonEvent,
     assign_relative_tiers,
     compress_skeleton,
     estimate_tokens,
+    extract_call_edges,
+    extract_file_skeleton,
     extract_markdown_skeleton,
     extract_python_skeleton,
+    extract_rust_skeleton,
     extract_skeleton,
+    extract_sql_skeleton,
+    extract_ts_skeleton,
     hydrate_spans,
     infer_se_band,
     render_skeleton,
@@ -39,15 +50,24 @@ __all__ = [
     "MultibandResult",
     "DEFAULT_MULTIBAND_RACK",
     "multiband_compress_bands",
+    "SUPPORTED_SKELETON_SUFFIXES",
+    "MAX_SOURCE_BYTES",
     "SkeletonEvent",
     "CompressedEvent",
     "CompressedSkeleton",
     "HydratedSpan",
+    "PrefixTurnResult",
+    "FrozenPrefixSession",
     "estimate_tokens",
     "infer_se_band",
     "extract_skeleton",
+    "extract_file_skeleton",
     "extract_python_skeleton",
     "extract_markdown_skeleton",
+    "extract_ts_skeleton",
+    "extract_rust_skeleton",
+    "extract_sql_skeleton",
+    "extract_call_edges",
     "assign_relative_tiers",
     "compress_skeleton",
     "render_skeleton",

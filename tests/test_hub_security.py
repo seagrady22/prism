@@ -178,3 +178,130 @@ def test_the_hub_binds_loopback_only(tmp_path):
 def test_the_state_dir_keeps_itself_out_of_git(tmp_path):
     NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state")
     assert "*" in (tmp_path / "state" / ".gitignore").read_text().splitlines()
+
+
+def test_security_headers_are_sent_on_every_response(hub):
+    srv, _ = hub
+    conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+    try:
+        conn.request("GET", "/health", headers=_trusted(srv))
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 200
+        assert resp.getheader("X-Content-Type-Options") == "nosniff"
+        assert resp.getheader("X-Frame-Options") == "DENY"
+        assert "frame-ancestors 'none'" in (resp.getheader("Content-Security-Policy") or "")
+        assert resp.getheader("Cache-Control") == "no-store"
+    finally:
+        conn.close()
+
+
+def test_negative_content_length_and_chunked_encoding_are_refused(hub):
+    srv, _ = hub
+    code, _ = _request(srv, "POST", "/nodes", b"", _trusted(srv, **{"Content-Length": "-5"}))
+    assert code == 400
+    code, _ = _request(srv, "POST", "/nodes", b"0\r\n\r\n", _trusted(srv, **{"Transfer-Encoding": "chunked"}))
+    assert code == 411
+
+
+def test_tmux_session_injection_and_session_pinning_are_refused(tmp_path):
+    broker = NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state", allowed_tmux_session="prism-hub")
+    broker.add_node("N1", "probe", agent="claude")
+    srv = make_http_server(broker, host="127.0.0.1", port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        # Flags, pane IDs, target syntax, shell chars -> 400
+        for bad_sess in ("-L evil", "%0", "other:0.0", "a;id", "../x", ""):
+            body = json.dumps({"node_id": "N1", "dry_run": True, "tmux_session": bad_sess}).encode()
+            assert _request(srv, "POST", "/dispatch", body, _trusted(srv))[0] == 400, bad_sess
+        # Valid session name that does NOT match pinned `allowed_tmux_session` -> 403
+        body = json.dumps({"node_id": "N1", "dry_run": True, "tmux_session": "other-session"}).encode()
+        assert _request(srv, "POST", "/dispatch", body, _trusted(srv))[0] == 403
+        # Pinned session succeeds
+        body = json.dumps({"node_id": "N1", "dry_run": True, "tmux_session": "prism-hub"}).encode()
+        assert _request(srv, "POST", "/dispatch", body, _trusted(srv))[0] == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_state_dir_and_packets_are_private_and_symlink_safe(tmp_path):
+    import os
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (repo / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
+
+    state_dir = tmp_path / "state"
+    broker = NodeBroker(repo, state_dir=state_dir)
+    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((state_dir / "packets").stat().st_mode) == 0o700
+
+    # Planted symlink at packet destination is unlinked, never followed!
+    victim = tmp_path / "victim.txt"
+    victim.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
+    (state_dir / "packets" / "N1.md").symlink_to(victim)
+
+    broker.add_node("N1", "probe", files=["app.py"])
+    assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
+    pkt = state_dir / "packets" / "N1.md"
+    assert not pkt.is_symlink() and stat.S_IMODE(pkt.stat().st_mode) == 0o600
+
+    # Sensitive files, oversized files, and bare-string `files` payloads are refused
+    import pytest as _pt
+    with _pt.raises(ValueError, match="sensitive"):
+        broker.add_node("N2", "env", files=[".env"])
+    huge = repo / "huge.py"
+    huge.write_text("x = 1\n" * 400_000, encoding="utf-8")
+    with _pt.raises(ValueError, match="per-file limit"):
+        broker.add_node("N3", "big", files=["huge.py"])
+
+
+def test_malformed_field_types_invalid_packet_route_and_dispatch_timeout(hub):
+    srv, _ = hub
+    # Passing a bare string for `files` must be rejected (400), not iterated character-by-character!
+    body = json.dumps({"node_id": "N2", "title": "t", "files": "prism/hub.py"}).encode()
+    assert _request(srv, "POST", "/nodes", body, _trusted(srv))[0] == 400
+    assert _request(srv, "GET", "/packet/..%2Fbad", headers=_trusted(srv))[0] == 400
+
+
+def test_dispatch_worker_timeout_does_not_hang(tmp_path):
+    broker = NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state")
+    broker.add_node("N1", "slow")
+    res = broker.dispatch_node(
+        "N1",
+        cmd_override=[sys.executable, "-c", "import time; time.sleep(5)"],
+        timeout=0.15,
+    )
+    assert res["status"] == "error" and "timed out" in res["found"]
+
+
+def test_hyper_script_quotes_metacharacters_and_passes_bash_syntax_check():
+    import subprocess
+    from prism.hub import render_hyper_workspace_script
+
+    tricky_repo = "/tmp/repo with spaces $(echo NOPE) `id`"
+    script = render_hyper_workspace_script(tricky_repo, port=8765, session="prism-hub")
+    proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "--tmux-session prism-hub" in script
+
+    with pytest.raises(ValueError, match="Unsafe ag_cmd"):
+        render_hyper_workspace_script("/tmp/repo", ag_cmd="agy; rm -rf /")
+
+
+def test_skeleton_walk_refuses_symlink_escape_sensitive_files_and_oversized_files(tmp_path):
+    from prism.skeleton import _walk
+
+    outside = tmp_path / "outside.py"
+    outside.write_text("def leaked():\n    return 1\n", encoding="utf-8")
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "ok.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (root / "escape.py").symlink_to(outside)
+    (root / "huge.py").write_text("x = 1\n" * 400_000, encoding="utf-8")
+
+    walked = [p.name for p in _walk(root)]
+    assert walked == ["ok.py"]

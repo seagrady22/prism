@@ -1,28 +1,35 @@
-"""Prism token skeletons: a compact, addressed map of Python and Markdown files.
+"""Prism token skeletons: a compact, addressed map of code and Markdown files.
 
-1. Extract (`extract_skeleton`, `extract_python_skeleton`, `extract_markdown_skeleton`).
+1. Extract (`extract_skeleton`, `extract_python_skeleton`, `extract_markdown_skeleton`,
+   `extract_ts_skeleton`, `extract_rust_skeleton`, `extract_sql_skeleton`).
    Every top-level statement of a Python file becomes one entry with its exact line range:
    the module docstring, each block of imports, each constant, function and class, and each
    method of a class (`Class.method`). Decorators and the comment lines directly above a
-   definition belong to it. Every Markdown section (`#` to `###`) becomes one entry.
+   definition belong to it. Markdown sections (`#` to `###`, skipping fenced code), plus
+   TypeScript/JavaScript, Rust, and SQL DDL declarations follow the same exact-span contract.
 2. Rank (`assign_relative_tiers`). Entries are ranked high/mid/low against each other by
    lexical novelty. Given a task, the entries that share its words (in their name,
    signature or source lines) come first instead.
 3. Compress (`compress_skeleton`). Each of the twelve bands (`prism.bands`) gets its own
    token budget, and inside it each entry is shown in full, as a one-line stub, or as its
    address only. Sidechain keys are always full and push everything else down to stubs and
-   addresses; focus entries are full too.
-4. Render (`render_skeleton`). The text an agent reads; its header counts that text.
+   addresses (while 1-hop `neighbor_ids` stay at stub); focus entries are full too.
+4. Render (`render_skeleton`) & KV-Cache Frozen Prefix (`FrozenPrefixSession`).
+   `render_skeleton` produces text whose header counts that exact text; `FrozenPrefixSession`
+   locks Turn-1 bytes `0..len(prefix)` and appends deduplicated `+HYDRATE` / `+FOCUS_CUE` /
+   `+DELTA_NOTE` deltas strictly to the tail so provider prompt caches stay warm.
    To see an entry's exact source, read its line range from the file (`hydrate_spans`
    does the same in Python).
 
-Tokens are estimated as UTF-8 bytes / 4 (`estimate_tokens`). Run it from a shell with
+Tokens are estimated as UTF-8 bytes / 4 (`estimate_tokens`). Zero external dependencies
+(Python standard library only). Run it from a shell with
 `python -m prism <files or folders> [--task "..."]`.
 """
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import math
 import re
 import sys
@@ -34,21 +41,37 @@ from typing import Iterator, Mapping, Sequence
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 
 __all__ = [
+    "SUPPORTED_SKELETON_SUFFIXES",
+    "MAX_SOURCE_BYTES",
     "SkeletonEvent",
     "CompressedEvent",
     "CompressedSkeleton",
     "HydratedSpan",
+    "PrefixTurnResult",
+    "FrozenPrefixSession",
     "estimate_tokens",
     "infer_se_band",
     "extract_skeleton",
+    "extract_file_skeleton",
     "extract_python_skeleton",
     "extract_markdown_skeleton",
+    "extract_ts_skeleton",
+    "extract_rust_skeleton",
+    "extract_sql_skeleton",
+    "extract_call_edges",
     "assign_relative_tiers",
     "compress_skeleton",
     "render_skeleton",
     "hydrate_spans",
     "main",
 ]
+
+SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
+    {".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sql"}
+)
+MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
+_SENSITIVE_NAMES = frozenset({".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"})
+_SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 
 _WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 _COMMON_STOP = frozenset({
@@ -68,7 +91,7 @@ _FENCE_RX = re.compile(r"^\s{0,3}(```|~~~)")
 _SIG_MAX = 100
 _TASK_FULL = 5  # with a task, the most entries shown in full for it
 _NOVEL_FULL_KINDS = frozenset({"func", "async_func", "method", "class", "heading"})
-_SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".prism_hub", "build", "dist"})
+_SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".prism_hub", "build", "dist", "target"})
 
 
 @dataclass(frozen=True)
@@ -99,7 +122,7 @@ class CompressedEvent:
     event: SkeletonEvent
     mode: str              # "full" | "stub" | "addr"
     tokens_used: int       # tokens of its rendered form in that mode
-    reason: str            # "sidechain_key" | "focus" | "task" | "multiband_fit" | "multiband_limit" | "sidechain_ducked"
+    reason: str            # "sidechain_key" | "focus" | "neighbor_guard" | "task" | "multiband_fit" | "multiband_limit" | "sidechain_ducked"
 
 
 @dataclass(frozen=True)
@@ -164,10 +187,12 @@ def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
         if _path_has(words, ("frontend", "design", "ui")):
             return "INTERACTION"
         return "ARCH"
+    if low.endswith(".sql"):
+        return "TYPES"
     name = parts[-1]
     is_test = (
         name.startswith("test_")
-        or name.endswith(("_test.py", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js"))
+        or name.endswith(("_test.py", "_test.rs", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js"))
         or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
     )
     if is_test:
@@ -391,13 +416,216 @@ def extract_markdown_skeleton(source: str, path: str, *, band: str | None = None
     return tuple(events)
 
 
+def _find_brace_block_end(lines: Sequence[str], start_idx: int) -> int:
+    """Find 1-based inclusive end line for a brace-delimited block starting at 0-based `start_idx`."""
+    depth = 0
+    seen_open = False
+    for idx in range(start_idx, len(lines)):
+        code = lines[idx].split("//", 1)[0]
+        for ch in code:
+            if ch == "{":
+                depth += 1
+                seen_open = True
+            elif ch == "}":
+                depth -= 1
+                if seen_open and depth <= 0:
+                    return idx + 1
+        if not seen_open and code.rstrip().endswith(";"):
+            return idx + 1
+    return len(lines)
+
+
+_TS_DECL_RX = re.compile(
+    r"^(?:export\s+(?:default\s+)?)?"
+    r"(?:(async)\s+)?"
+    r"(function|class|interface|type|const|let)\s+"
+    r"([A-Za-z_$][A-Za-z0-9_$]*)"
+)
+
+
+def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract top-level functions, components, classes, interfaces & types from TS/TSX/JS/JSX."""
+    lines = source.splitlines()
+    if not lines:
+        return ()
+    events: list[SkeletonEvent] = []
+    seen: set[str] = set()
+    i = 0
+    while i < len(lines):
+        raw_ln = lines[i]
+        if not raw_ln or raw_ln[0].isspace():
+            i += 1
+            continue
+        m = _TS_DECL_RX.match(raw_ln)
+        if not m:
+            i += 1
+            continue
+        is_async, kw, name = m.group(1), m.group(2), m.group(3)
+        if kw in ("const", "let"):
+            is_interesting = (
+                raw_ln.startswith("export ")
+                or "=>" in raw_ln
+                or "function" in raw_ln
+                or raw_ln.rstrip().endswith(("{", "[", "("))
+                or name.isupper()
+            )
+            if not is_interesting:
+                i += 1
+                continue
+        start = i + 1
+        end = _find_brace_block_end(lines, i)
+        if kw == "type" and "{" not in raw_ln:
+            end = start
+            for k in range(i, len(lines)):
+                if ";" in lines[k]:
+                    end = k + 1
+                    break
+        eid = f"{path}::{name}"
+        if eid in seen:
+            eid = f"{eid}@L{start}"
+        seen.add(eid)
+        kind = "class" if kw == "class" else "const" if kw in ("interface", "type", "const", "let") else ("async_func" if is_async else "func")
+        ev_band = band or ("TYPES" if kw in ("interface", "type") else None)
+        events.append(_make_event(path, eid, kind, start, end, _clip(raw_ln), lines, ev_band))
+        i = max(i + 1, end)
+    return tuple(events)
+
+
+_RUST_DECL_RX = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?"
+    r"(?:(async)\s+)?"
+    r"(fn|struct|enum|trait|impl|const|static|mod)\s+"
+    r"([A-Za-z_][A-Za-z0-9_<>:,\s]*?)(?:[(<{=;]|$)"
+)
+
+
+def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract top-level Rust functions, structs, enums, traits, impls & constants (stdlib only)."""
+    lines = source.splitlines()
+    if not lines:
+        return ()
+    events: list[SkeletonEvent] = []
+    seen: set[str] = set()
+    floor = 0
+    i = 0
+    while i < len(lines):
+        raw_ln = lines[i]
+        if not raw_ln or raw_ln[0].isspace():
+            i += 1
+            continue
+        m = _RUST_DECL_RX.match(raw_ln)
+        if not m:
+            i += 1
+            continue
+        attr_start = i
+        while attr_start > floor and lines[attr_start - 1].lstrip().startswith(("#[", "///")):
+            attr_start -= 1
+        is_async, kw, raw_name = m.group(1), m.group(2), m.group(3).strip()
+        clean_name = re.sub(r"\s+", "_", raw_name.split("<", 1)[0].strip()) or f"{kw}@L{i + 1}"
+        start = attr_start + 1
+        end = _find_brace_block_end(lines, i)
+        floor = end
+        eid = f"{path}::{clean_name}"
+        if eid in seen:
+            eid = f"{eid}@L{start}"
+        seen.add(eid)
+        kind = "class" if kw in ("struct", "enum", "trait", "impl") else "const" if kw in ("const", "static", "mod") else ("async_func" if is_async else "func")
+        ev_band = band or ("TYPES" if kw in ("struct", "enum", "trait") else None)
+        doc_lines = [lines[k].strip()[3:].strip() for k in range(attr_start, i) if lines[k].lstrip().startswith("///")]
+        sig = raw_ln.strip().rstrip("{").strip()
+        if doc_lines:
+            sig = f"{sig}  // {doc_lines[0]}"
+        events.append(_make_event(path, eid, kind, start, end, _clip(sig), lines, ev_band))
+        i = max(i + 1, end)
+    return tuple(events)
+
+
+_SQL_DECL_RX = re.compile(
+    r"^\s*(CREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|TRIGGER)|ALTER\s+TABLE)\s+"
+    r"(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_.\"`]+)",
+    re.IGNORECASE,
+)
+
+
+def extract_sql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract SQL DDL statements (CREATE TABLE/VIEW/INDEX/FUNCTION, ALTER TABLE) with exact line spans."""
+    lines = source.splitlines()
+    if not lines:
+        return ()
+    events: list[SkeletonEvent] = []
+    seen: set[str] = set()
+    i = 0
+    while i < len(lines):
+        m = _SQL_DECL_RX.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        stmt_kind, obj_name = m.group(1).upper(), m.group(2).strip('"`')
+        start = i + 1
+        end = start
+        for k in range(i, len(lines)):
+            end = k + 1
+            if ";" in lines[k]:
+                break
+        eid = f"{path}::{obj_name}"
+        if eid in seen:
+            eid = f"{eid}@L{start}"
+        seen.add(eid)
+        sig = _clip(f"{stmt_kind} {obj_name}")
+        events.append(_make_event(path, eid, "const", start, end, sig, lines, band or "TYPES"))
+        i = max(i + 1, end)
+    return tuple(events)
+
+
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    """Entries of a Python or Markdown file, by its suffix; other files have none."""
-    if path.endswith(".py"):
+    """Entries of a supported source or Markdown file, by its suffix; other files have none."""
+    suf = Path(path).suffix.lower()
+    if suf == ".py":
         return extract_python_skeleton(source, path, band=band)
-    if path.endswith((".md", ".markdown")):
+    if suf in (".md", ".markdown"):
         return extract_markdown_skeleton(source, path, band=band)
+    if suf in (".ts", ".tsx", ".js", ".jsx"):
+        return extract_ts_skeleton(source, path, band=band)
+    if suf == ".rs":
+        return extract_rust_skeleton(source, path, band=band)
+    if suf == ".sql":
+        return extract_sql_skeleton(source, path, band=band)
     return ()
+
+
+extract_file_skeleton = extract_skeleton
+
+
+def extract_call_edges(
+    events: Sequence[SkeletonEvent],
+    sources_by_path: Mapping[str, str],
+) -> dict[str, tuple[str, ...]]:
+    """Build intra-slice 1-hop reference/caller graph (`event_id -> connected event_ids`) without an LLM."""
+    sym_to_ids: dict[str, list[str]] = {}
+    for ev in events:
+        if "::" not in ev.event_id:
+            continue
+        raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
+        short_sym = raw_sym.rsplit(".", 1)[-1]
+        for sym in {raw_sym, short_sym}:
+            if len(sym) >= 3 and sym not in ("imports", "__doc__", "__main__", "__file__", "__init__"):
+                sym_to_ids.setdefault(sym, []).append(ev.event_id)
+
+    adj: dict[str, set[str]] = {ev.event_id: set() for ev in events}
+    for ev in events:
+        src = sources_by_path.get(ev.path)
+        if not src:
+            continue
+        body = "\n".join(src.splitlines()[ev.start_line - 1 : ev.end_line])
+        for tok in set(_WORD_RX.findall(body)):
+            targets = sym_to_ids.get(tok)
+            if not targets:
+                continue
+            for tid in targets:
+                if tid != ev.event_id:
+                    adj[ev.event_id].add(tid)
+                    adj[tid].add(ev.event_id)
+    return {k: tuple(sorted(v)) for k, v in adj.items() if v}
 
 
 # ------------------------------------------------------------------ ranking and compression
@@ -456,13 +684,15 @@ def compress_skeleton(
     rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
     sidechain_key_ids: Sequence[str] = (),
     focus_ids: Sequence[str] = (),
+    neighbor_ids: Sequence[str] = (),
     task: str = "",
 ) -> CompressedSkeleton:
     """Fit the entries to per-band budgets: each is shown full, as a stub, or as an address.
 
     - Each band's budget comes from `multiband_compress_bands` over the band's raw tokens.
     - `sidechain_key_ids` are always full; while any is given, every other entry is a stub
-      at most.
+      at most (and `neighbor_ids` — 1-hop callers/callees — are protected at stub so
+      signature changes do not blindside callers).
     - `focus_ids` are always full.
     - A key or focus id that names a class covers its methods too.
     - Without a task, the definitions and sections in the top third by novelty are full if
@@ -473,7 +703,7 @@ def compress_skeleton(
       before the rest for stubs. A task that matches nothing is ignored.
     """
     ranked = assign_relative_tiers(events)
-    keys, focus = set(sidechain_key_ids), set(focus_ids)
+    keys, focus, neighbors = set(sidechain_key_ids), set(focus_ids), set(neighbor_ids)
     sidechain_active = bool(keys)
     task_terms = _terms(task)
     in_name = [task_terms & _event_terms(e) for e in ranked] if task_terms else [set() for _ in ranked]
@@ -487,6 +717,7 @@ def compress_skeleton(
     task_fulls = 0
     is_key = [_named(e.event_id, keys) for e in ranked]
     is_focus = [_named(e.event_id, focus) for e in ranked]
+    is_neighbor = [_named(e.event_id, neighbors) for e in ranked]
 
     raw_by_band: dict[str, int] = {}
     for e in ranked:
@@ -497,7 +728,7 @@ def compress_skeleton(
     order = sorted(
         range(len(ranked)),
         key=lambda i: (
-            0 if is_key[i] else 1 if is_focus[i] else 2,
+            0 if is_key[i] else 1 if is_focus[i] else 2 if is_neighbor[i] else 3,
             -relevance[i],
             tier_pri.get(ranked[i].relative_tier, 1),
             -ranked[i].novelty_crest,
@@ -522,7 +753,10 @@ def compress_skeleton(
             continue
         detail = relevance[i] > 0 if task_terms else ev.relative_tier == "high"
         if sidechain_active:
-            take(i, "stub" if detail and rem >= ev.stub_tokens else "addr", "sidechain_ducked")
+            if is_neighbor[i]:
+                take(i, "stub", "neighbor_guard")
+            else:
+                take(i, "stub" if detail and rem >= ev.stub_tokens else "addr", "sidechain_ducked")
             continue
         spec = rack.get(ev.band, BandCompressorSpec(4_000, 3.0, 12_000))
         if task_terms:
@@ -555,7 +789,7 @@ def compress_skeleton(
     )
 
 
-# ------------------------------------------------------------------ rendering and hydration
+# ------------------------------------------------------------------ rendering, hydration & KV-cache prefix
 
 
 def _render_entry(ce: CompressedEvent, sources_by_path: Mapping[str, str]) -> str:
@@ -609,27 +843,233 @@ def hydrate_spans(
     return tuple(out)
 
 
+@dataclass(frozen=True)
+class PrefixTurnResult:
+    """KV-cache-aware turn output comparing append-only prefix stability vs. naive top re-renders."""
+
+    turn_index: int
+    prefix_sha256: str
+    prefix_intact: bool
+    cached_prefix_tokens: int
+    appended_delta_tokens: int
+    total_prompt_tokens: int
+    effective_cached_cost: float
+    naive_rerender_cost: float
+    cache_savings_ratio: float
+    prompt_text: str
+
+
+class FrozenPrefixSession:
+    """Append-only skeleton session that keeps KV prompt caches warm across intra-phase turns.
+
+    - Turn 1 renders a deterministic base skeleton sorted by `(path, start_line, event_id)`
+      and freezes its exact byte prefix (`prefix_sha256`).
+    - Subsequent turns never rewrite bytes `0..len(prefix)`; hydrations, positional focus
+      cues, and notes append strictly to the tail (deduplicated).
+    - Call `reset_prefix(...)` only when crossing a phase or model-family switch where a KV
+      cache does not transfer anyway.
+    """
+
+    def __init__(
+        self,
+        events: Sequence[SkeletonEvent],
+        sources_by_path: Mapping[str, str],
+        *,
+        rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
+        sidechain_key_ids: Sequence[str] = (),
+        focus_ids: Sequence[str] = (),
+        task: str = "",
+        include_neighbors: bool = True,
+        cache_read_weight: float = 0.10,
+        cache_write_weight: float = 1.25,
+    ) -> None:
+        self.events = tuple(sorted(events, key=lambda e: (e.path, e.start_line, e.event_id)))
+        self.sources_by_path = dict(sources_by_path)
+        self.cache_read_weight = float(cache_read_weight)
+        self.cache_write_weight = float(cache_write_weight)
+        self.call_edges = extract_call_edges(self.events, self.sources_by_path) if include_neighbors else {}
+        self.turn_index = 0
+        self.prefix_busts = 0
+        self.cache_hits = 0
+        self._deltas: list[str] = []
+        self._hydrated_seen: set[str] = set()
+        self.frozen_prefix = ""
+        self.prefix_sha256 = ""
+        self.frozen_prefix_tokens = 0
+        self._build_frozen_prefix(rack=rack, sidechain_key_ids=sidechain_key_ids, focus_ids=focus_ids, task=task)
+
+    def _neighbors_for(self, key_ids: Sequence[str]) -> tuple[str, ...]:
+        nb: set[str] = set()
+        for kid in key_ids:
+            nb.update(self.call_edges.get(kid, ()))
+        return tuple(sorted(nb))
+
+    def _build_frozen_prefix(
+        self,
+        *,
+        rack: Mapping[str, BandCompressorSpec],
+        sidechain_key_ids: Sequence[str],
+        focus_ids: Sequence[str],
+        task: str = "",
+    ) -> None:
+        comp = compress_skeleton(
+            self.events,
+            rack=rack,
+            sidechain_key_ids=sidechain_key_ids,
+            focus_ids=focus_ids,
+            neighbor_ids=self._neighbors_for(sidechain_key_ids),
+            task=task,
+        )
+        self.frozen_prefix = render_skeleton(comp, self.sources_by_path)
+        self.prefix_sha256 = hashlib.sha256(self.frozen_prefix.encode("utf-8")).hexdigest()[:16]
+        self.frozen_prefix_tokens = estimate_tokens(self.frozen_prefix)
+        self._deltas = []
+        self._hydrated_seen = {ce.event.event_id for ce in comp.events if ce.mode == "full"}
+
+    def turn_one(self) -> PrefixTurnResult:
+        """Emit Turn 1 (initial cache write of the frozen base skeleton)."""
+        self.turn_index = 1
+        cost = round(self.frozen_prefix_tokens * self.cache_write_weight, 1)
+        return PrefixTurnResult(
+            turn_index=1,
+            prefix_sha256=self.prefix_sha256,
+            prefix_intact=True,
+            cached_prefix_tokens=0,
+            appended_delta_tokens=self.frozen_prefix_tokens,
+            total_prompt_tokens=self.frozen_prefix_tokens,
+            effective_cached_cost=cost,
+            naive_rerender_cost=cost,
+            cache_savings_ratio=1.0,
+            prompt_text=self.frozen_prefix,
+        )
+
+    def append_delta(
+        self,
+        *,
+        hydrate_ids: Sequence[str] = (),
+        focus_cue_ids: Sequence[str] = (),
+        note: str = "",
+    ) -> PrefixTurnResult:
+        """Append tail-only deltas while keeping bytes `0..len(frozen_prefix)` 100% cache-intact."""
+        if self.turn_index == 0:
+            self.turn_one()
+
+        prior_prompt = self.frozen_prefix + "".join(self._deltas)
+        prior_tokens = estimate_tokens(prior_prompt)
+
+        new_chunks: list[str] = []
+        to_pull = [eid for eid in (*focus_cue_ids, *hydrate_ids) if eid not in self._hydrated_seen]
+        if focus_cue_ids:
+            nb = [n for n in self._neighbors_for(focus_cue_ids) if n not in self._hydrated_seen]
+            cue_hdr = f"\n# +FOCUS_CUE (bias-free pointer): {', '.join(focus_cue_ids)}"
+            if nb:
+                cue_hdr += f" | 1-hop neighbors: {', '.join(nb[:6])}"
+            new_chunks.append(cue_hdr + "\n")
+        if to_pull:
+            spans = hydrate_spans(self.events, self.sources_by_path, to_pull)
+            for sp in spans:
+                self._hydrated_seen.add(sp.event_id)
+                new_chunks.append(f"\n# +HYDRATE {sp.event_id} (L{sp.start_line}-L{sp.end_line})\n{sp.source}\n")
+        if note.strip():
+            new_chunks.append(f"\n# +DELTA_NOTE\n{note.strip()}\n")
+
+        delta_block = "".join(new_chunks)
+        if delta_block:
+            self._deltas.append(delta_block)
+
+        self.turn_index += 1
+        self.cache_hits += 1
+        full_prompt = self.frozen_prefix + "".join(self._deltas)
+        assert full_prompt.startswith(self.frozen_prefix)
+        delta_tok = estimate_tokens(delta_block) if delta_block else 0
+        total_tok = estimate_tokens(full_prompt)
+        eff_cost = round(prior_tokens * self.cache_read_weight + delta_tok * 1.0, 1)
+        naive_cost = round(total_tok * self.cache_write_weight, 1)
+        savings = round(naive_cost / max(0.1, eff_cost), 2)
+        return PrefixTurnResult(
+            turn_index=self.turn_index,
+            prefix_sha256=self.prefix_sha256,
+            prefix_intact=True,
+            cached_prefix_tokens=prior_tokens,
+            appended_delta_tokens=delta_tok,
+            total_prompt_tokens=total_tok,
+            effective_cached_cost=eff_cost,
+            naive_rerender_cost=naive_cost,
+            cache_savings_ratio=savings,
+            prompt_text=full_prompt,
+        )
+
+    def reset_prefix(
+        self,
+        *,
+        rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
+        sidechain_key_ids: Sequence[str] = (),
+        focus_ids: Sequence[str] = (),
+        task: str = "",
+    ) -> PrefixTurnResult:
+        """Intentionally rebuild the frozen prefix (use across phase/model switches)."""
+        self.prefix_busts += 1
+        self._build_frozen_prefix(rack=rack, sidechain_key_ids=sidechain_key_ids, focus_ids=focus_ids, task=task)
+        self.turn_index += 1
+        cost = round(self.frozen_prefix_tokens * self.cache_write_weight, 1)
+        return PrefixTurnResult(
+            turn_index=self.turn_index,
+            prefix_sha256=self.prefix_sha256,
+            prefix_intact=False,
+            cached_prefix_tokens=0,
+            appended_delta_tokens=self.frozen_prefix_tokens,
+            total_prompt_tokens=self.frozen_prefix_tokens,
+            effective_cached_cost=cost,
+            naive_rerender_cost=cost,
+            cache_savings_ratio=1.0,
+            prompt_text=self.frozen_prefix,
+        )
+
+
 # ------------------------------------------------------------------ command line
 
 
+def _is_sensitive_file(path: Path) -> bool:
+    name = path.name.lower()
+    return (
+        name in _SENSITIVE_NAMES
+        or name.startswith(".env.")
+        or path.suffix.lower() in _SENSITIVE_SUFFIXES
+    )
+
+
 def _walk(path: Path) -> Iterator[Path]:
+    """Yield supported non-sensitive files strictly inside `path` (refusing escaping symlinks and >2 MB files)."""
     if path.is_file():
-        yield path
+        if not _is_sensitive_file(path) and path.stat().st_size <= MAX_SOURCE_BYTES:
+            yield path
         return
+    root_res = path.resolve()
     for p in sorted(path.rglob("*")):
         rel_parts = p.relative_to(path).parts
-        if p.is_file() and p.suffix in (".py", ".md", ".markdown") and not any(
-            part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]
-        ):
-            yield p
+        if any(part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]):
+            continue
+        if not p.is_file() or _is_sensitive_file(p):
+            continue
+        if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES:
+            continue
+        try:
+            resolved = p.resolve()
+            if not resolved.is_relative_to(root_res):
+                continue
+            if resolved.stat().st_size > MAX_SOURCE_BYTES:
+                continue
+        except OSError:
+            continue
+        yield p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m prism",
-        description="Print a token skeleton of Python and Markdown files: one line per entry, with its line range.",
+        description="Print a token skeleton of code and Markdown files: one line per entry, with its line range.",
     )
-    parser.add_argument("paths", nargs="+", type=Path, help="Files, or folders to walk for .py and .md files.")
+    parser.add_argument("paths", nargs="+", type=Path, help="Files, or folders to walk for supported code and Markdown files.")
     parser.add_argument("--task", default="", help="What you are about to do; the entries that match it best are shown in full.")
     parser.add_argument("--key", action="append", default=[], help="An entry id to show in full while everything else shrinks (repeatable).")
     parser.add_argument("--focus", action="append", default=[], help="An entry id to show in full (repeatable).")
@@ -643,7 +1083,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sources[f.as_posix()] = f.read_text(encoding="utf-8", errors="replace")
     events = [ev for rel, src in sources.items() for ev in extract_skeleton(src, rel)]
     if not events:
-        print("No Python or Markdown entries found.", file=sys.stderr)
+        print("No supported code or Markdown entries found.", file=sys.stderr)
         return 1
     comp = compress_skeleton(events, sidechain_key_ids=args.key, focus_ids=args.focus, task=args.task)
     sys.stdout.write(render_skeleton(comp, sources))

@@ -292,3 +292,72 @@ def test_python_dash_m_prism_runs_without_warnings():
     )
     assert run.stdout.startswith("# PRISM SKELETON: ")
     assert run.stderr == ""
+
+
+def test_polyglot_ts_rust_sql_extractors_and_call_graph_neighbor_guard():
+    from prism.skeleton import (
+        extract_call_edges,
+        extract_rust_skeleton,
+        extract_sql_skeleton,
+        extract_ts_skeleton,
+    )
+
+    ts_src = (
+        "export interface OrderRow {\n  id: string;\n  total: number;\n}\n\n"
+        "export async function fetchOrder(id: string): Promise<OrderRow> {\n  return { id, total: 10 };\n}\n"
+    )
+    rs_src = (
+        "/// Compute net token budget.\n"
+        "pub struct Budget {\n    pub limit: usize,\n}\n\n"
+        "pub fn apply_budget(b: &Budget) -> usize {\n    b.limit\n}\n"
+    )
+    sql_src = (
+        "CREATE TABLE invoices (\n  id INTEGER PRIMARY KEY,\n  amount NUMERIC NOT NULL\n);\n"
+    )
+    ts_ev = extract_ts_skeleton(ts_src, "web/orders.tsx")
+    rs_ev = extract_rust_skeleton(rs_src, "src/budget.rs")
+    sql_ev = extract_sql_skeleton(sql_src, "db/schema.sql")
+    assert {e.event_id for e in ts_ev} == {"web/orders.tsx::OrderRow", "web/orders.tsx::fetchOrder"}
+    assert {e.event_id for e in rs_ev} == {"src/budget.rs::Budget", "src/budget.rs::apply_budget"}
+    assert {e.event_id for e in sql_ev} == {"db/schema.sql::invoices"}
+    assert sql_ev[0].band == "TYPES"
+
+    py_src = (
+        "def compute_fee(amount: int) -> int:\n    return amount * 2\n\n"
+        "def settle_order(amount: int) -> int:\n    return compute_fee(amount) + 1\n\n"
+        "def unrelated_helper(x: int) -> int:\n    return x - 1\n"
+    )
+    py_ev = extract_python_skeleton(py_src, "core/billing.py")
+    edges = extract_call_edges(py_ev, {"core/billing.py": py_src})
+    assert "core/billing.py::settle_order" in edges["core/billing.py::compute_fee"]
+
+    ducked = compress_skeleton(
+        py_ev,
+        sidechain_key_ids=("core/billing.py::compute_fee",),
+        neighbor_ids=edges["core/billing.py::compute_fee"],
+    )
+    by_id = {ce.event.event_id: ce for ce in ducked.events}
+    assert by_id["core/billing.py::compute_fee"].mode == "full"
+    assert by_id["core/billing.py::settle_order"].mode == "stub"
+    assert by_id["core/billing.py::settle_order"].reason == "neighbor_guard"
+
+
+def test_frozen_prefix_session_keeps_kv_cache_byte_stable_across_turns():
+    from prism.skeleton import FrozenPrefixSession
+
+    sources, events = _core()
+    sess = FrozenPrefixSession(events, sources, sidechain_key_ids=("prism/skeleton.py::compress_skeleton",))
+    t1 = sess.turn_one()
+    t2 = sess.append_delta(hydrate_ids=("prism/bands.py::multiband_compress_bands",))
+    t3 = sess.append_delta(focus_cue_ids=("prism/skeleton.py::hydrate_spans",), note="Check class span end.")
+
+    assert t1.prefix_intact and t2.prefix_intact and t3.prefix_intact
+    assert t2.prefix_sha256 == t1.prefix_sha256 == t3.prefix_sha256
+    assert t2.prompt_text.startswith(t1.prompt_text)
+    assert t3.prompt_text.startswith(t2.prompt_text)
+    assert t2.cache_savings_ratio > 2.0
+    assert t3.effective_cached_cost < t3.naive_rerender_cost
+
+    # Intentional reset across phase switch marks prefix_intact=False and bumps prefix_busts
+    t4 = sess.reset_prefix(sidechain_key_ids=("prism/skeleton.py::hydrate_spans",))
+    assert t4.prefix_intact is False and sess.prefix_busts == 1

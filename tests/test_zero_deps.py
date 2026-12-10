@@ -1,0 +1,51 @@
+"""Guard that the product core (`prism/`) stays 100% Python stdlib with zero third-party dependencies."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+PRISM_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_prism_core_imports_and_runs_with_numpy_and_scipy_blocked():
+    code = """
+import sys
+class _BlockThirdParty:
+    def find_spec(self, fullname, path=None, target=None):
+        root = fullname.split('.')[0]
+        if root in ('numpy', 'scipy', 'wn', 'lab'):
+            raise ImportError(f'{root} is blocked for prism core')
+        return None
+sys.meta_path.insert(0, _BlockThirdParty())
+
+import prism
+from prism import (
+    FrozenPrefixSession,
+    NodeBroker,
+    compress_skeleton,
+    extract_call_edges,
+    extract_skeleton,
+    hydrate_spans,
+    render_skeleton,
+)
+
+src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
+events = extract_skeleton(src, 'app/demo.py')
+edges = extract_call_edges(events, {'app/demo.py': src})
+assert edges
+sess = FrozenPrefixSession(events, {'app/demo.py': src})
+t1 = sess.turn_one()
+t2 = sess.append_delta(hydrate_ids=['app/demo.py::helper'])
+assert t2.prompt_text.startswith(t1.prompt_text)
+assert t2.prefix_intact is True
+print('ZERO_DEP_OK')
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=PRISM_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "ZERO_DEP_OK" in proc.stdout

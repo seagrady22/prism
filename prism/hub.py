@@ -48,7 +48,9 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism.skeleton import (
+    MAX_SOURCE_BYTES,
     SkeletonEvent,
+    _is_sensitive_file,
     compress_skeleton,
     estimate_tokens,
     extract_skeleton,
@@ -76,8 +78,12 @@ DEFAULT_MAX_TOKENS = 350_000
 TOKEN_HEADER = "X-Prism-Token"
 TOKEN_ENV_VAR = "PRISM_HUB_TOKEN"
 MAX_BODY_BYTES = 1_000_000
+MAX_FILES_PER_NODE = 200
+DEFAULT_DISPATCH_TIMEOUT = 300.0
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 _NODE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_TMUX_SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_TMUX_PANE_ID_RE = re.compile(r"%[0-9]+")
 
 
 def start_broker_process(
@@ -254,13 +260,21 @@ def _repo_file(repo_root: Path, rel: str) -> tuple[str, Path]:
 
 
 def _load_node_sources(repo_root: Path, files: Sequence[str]) -> tuple[dict[str, str], list[SkeletonEvent]]:
-    """Read a node's Python and Markdown files (inside the repo only) and extract their skeleton events."""
+    """Read a node's supported code and Markdown files (inside the repo only) and extract their skeleton events."""
+    if len(files) > MAX_FILES_PER_NODE:
+        raise ValueError(f"Too many files ({len(files)} > {MAX_FILES_PER_NODE}).")
     sources: dict[str, str] = {}
     events: list[SkeletonEvent] = []
     for rel in files:
+        if not isinstance(rel, str):
+            raise ValueError("Every entry in `files` must be a path string.")
         norm, path = _repo_file(repo_root, rel)
-        if not path.is_file():
+        if _is_sensitive_file(path):
+            raise ValueError(f"{rel!r} is a sensitive file and cannot be loaded into a node packet.")
+        if not path.is_file() or norm in sources:
             continue
+        if path.stat().st_size > MAX_SOURCE_BYTES:
+            raise ValueError(f"{rel!r} exceeds the {MAX_SOURCE_BYTES:,}-byte per-file limit.")
         txt = path.read_text(encoding="utf-8", errors="replace")
         sources[norm] = txt
         events.extend(extract_skeleton(txt, norm))
@@ -308,8 +322,17 @@ def build_minimal_node_packet(
     return packet, raw_tok, pkt_tok, ratio
 
 
+def _validate_tmux_session(session: str) -> str:
+    if not isinstance(session, str) or not _TMUX_SESSION_RE.fullmatch(session):
+        raise ValueError(
+            f"tmux_session {session!r}: use 1-64 letters, digits, '-' or '_', starting with a letter or digit"
+        )
+    return session
+
+
 def _resolve_tmux_pane(session: str, agent: str) -> str:
     """Resolve the live tmux pane id by title (`prism-claude` / `prism-ag`), falling back to 0.2 / 0.3."""
+    session = _validate_tmux_session(session)
     wanted = "prism-claude" if agent == "claude" else "prism-ag"
     fallback = f"{session}:0.2" if agent == "claude" else f"{session}:0.3"
     if not shutil.which("tmux"):
@@ -318,24 +341,39 @@ def _resolve_tmux_pane(session: str, agent: str) -> str:
         ["tmux", "list-panes", "-t", session, "-F", "#{pane_id}\t#{pane_title}"],
         text=True,
         capture_output=True,
+        timeout=10,
     )
     if proc.returncode == 0:
         for line in proc.stdout.splitlines():
             parts = line.split("\t", 1)
             if len(parts) == 2 and parts[1].strip() == wanted:
-                return parts[0].strip()
+                pane_id = parts[0].strip()
+                if _TMUX_PANE_ID_RE.fullmatch(pane_id):
+                    return pane_id
     return fallback
 
 
 class NodeBroker:
     """Thread-safe in-memory + disk-persisted node graph & user-input queue."""
 
-    def __init__(self, repo_root: Path, state_dir: Path | None = None):
+    def __init__(
+        self,
+        repo_root: Path,
+        state_dir: Path | None = None,
+        *,
+        allowed_tmux_session: str | None = None,
+    ):
         self.repo_root = repo_root.resolve()
         self.state_dir = (state_dir or (self.repo_root / ".prism_hub")).resolve()
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        (self.state_dir / "packets").mkdir(exist_ok=True)
-        (self.state_dir / "logs").mkdir(exist_ok=True)
+        self.allowed_tmux_session = (
+            _validate_tmux_session(allowed_tmux_session) if allowed_tmux_session is not None else None
+        )
+        for sub in (self.state_dir, self.state_dir / "packets", self.state_dir / "logs"):
+            sub.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(sub, 0o700)
+            except OSError:
+                pass
         ignore = self.state_dir / ".gitignore"
         if not ignore.exists():  # packets hold source skeletons; logs and tokens are private
             ignore.write_text("# Written by prism.hub: nothing in here belongs in git.\n*\n", encoding="utf-8")
@@ -384,7 +422,7 @@ class NodeBroker:
             node.packet_tokens = pkt_tok
             node.compression_ratio = ratio
             self.nodes[node_id] = node
-            (self.state_dir / "packets" / f"{node_id}.md").write_text(packet, encoding="utf-8")
+            _write_private(self.state_dir / "packets" / f"{node_id}.md", packet)
             return copy.deepcopy(node)
 
     def sidechain_duck(self, node_id: str, key_ids: Sequence[str]) -> NodeSpec:
@@ -402,7 +440,7 @@ class NodeBroker:
             node.raw_tokens = raw_tok
             node.packet_tokens = pkt_tok
             node.compression_ratio = ratio
-            (self.state_dir / "packets" / f"{node_id}.md").write_text(packet, encoding="utf-8")
+            _write_private(self.state_dir / "packets" / f"{node_id}.md", packet)
             return copy.deepcopy(node)
 
     def post_ask(self, node_id: str, question: str) -> AskItem:
@@ -440,7 +478,7 @@ class NodeBroker:
                     + f"- Q: {target.question}\n- A: {answer}\n"
                 )
                 node.packet_tokens = estimate_tokens(node.packet_text)
-                (self.state_dir / "packets" / f"{node.node_id}.md").write_text(node.packet_text, encoding="utf-8")
+                _write_private(self.state_dir / "packets" / f"{node.node_id}.md", node.packet_text)
             return copy.deepcopy(target)
 
     def complete_node(self, node_id: str, found: str, *, status: str = "done") -> NodeSpec:
@@ -464,11 +502,18 @@ class NodeBroker:
         dry_run: bool = False,
         cmd_override: Sequence[str] | None = None,
         tmux_session: str | None = None,
+        timeout: float = DEFAULT_DISPATCH_TIMEOUT,
     ) -> dict[str, Any]:
         """Dispatch a node as a fresh ephemeral worker process, live tmux pane, or dry-run preview.
 
         `cmd_override` is for Python callers (tests, scripts); the HTTP API refuses it.
         """
+        if tmux_session is not None:
+            tmux_session = _validate_tmux_session(tmux_session)
+            if self.allowed_tmux_session is not None and tmux_session != self.allowed_tmux_session:
+                raise PermissionError(
+                    f"tmux_session {tmux_session!r} does not match this broker's pinned session {self.allowed_tmux_session!r}."
+                )
         with self._lock:
             node = self.nodes[node_id]
             adapter = DEFAULT_ADAPTERS.get(node.agent, DEFAULT_ADAPTERS["claude"])
@@ -506,6 +551,7 @@ class NodeBroker:
                 ["tmux", "send-keys", "-t", live_target, pane_cmd, "C-m"],
                 check=True,
                 cwd=self.repo_root,
+                timeout=15,
             )
             return {
                 "node_id": node_id,
@@ -519,13 +565,26 @@ class NodeBroker:
         with self._lock:
             node.status = "running"
 
-        proc = subprocess.run(
-            argv,
-            input=packet,
-            text=True,
-            capture_output=True,
-            cwd=self.repo_root,
-        )
+        try:
+            proc = subprocess.run(
+                argv,
+                input=packet,
+                text=True,
+                capture_output=True,
+                cwd=self.repo_root,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker timed out after {timeout:.0f}s"
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": -1,
+                "found": node.found,
+                "output_tail": "",
+            }
         out_text = (proc.stdout or "").strip()
         ask_lines = [ln[4:].strip() for ln in out_text.splitlines() if ln.strip().startswith("ASK:")]
         with self._lock:
@@ -639,15 +698,23 @@ def make_http_server(
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
         def _read_body(self) -> bytes:
             # Read the body before any refusal, so the client gets the answer, not a reset.
+            if self.headers.get("Transfer-Encoding") is not None:
+                raise _Refused(411, "Transfer-Encoding is not supported; send Content-Length.")
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")
             except ValueError:
                 raise _Refused(400, "Bad Content-Length.") from None
+            if length < 0:
+                raise _Refused(400, "Negative Content-Length.")
             if length > MAX_BODY_BYTES:
                 raise _Refused(413, f"Body over {MAX_BODY_BYTES:,} bytes.")
             return self.rfile.read(length) if length > 0 else b""
@@ -678,6 +745,13 @@ def make_http_server(
                 raise ValueError("The body must be a JSON object.")
             return data
 
+        def _require_str_list(self, val: Any, field_name: str) -> list[str]:
+            if val is None:
+                return []
+            if isinstance(val, (str, bytes)) or not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                raise ValueError(f"{field_name!r} must be a JSON array of strings.")
+            return val
+
         def do_GET(self) -> None:
             try:
                 self._check_caller()
@@ -689,7 +763,10 @@ def make_http_server(
             elif self.path == "/status":
                 self._send(200, broker.snapshot())
             elif self.path.startswith("/packet/"):
-                nid = self.path.split("/packet/", 1)[1]
+                nid = self.path.split("/packet/", 1)[1].split("?", 1)[0]
+                if not _NODE_ID_RE.fullmatch(nid):
+                    self._send(400, {"error": f"Invalid node_id {nid!r}"})
+                    return
                 node = broker.nodes.get(nid)
                 if node is None:
                     self._send(404, {"error": f"Unknown node {nid!r}"})
@@ -708,11 +785,11 @@ def make_http_server(
                         data["node_id"],
                         data["title"],
                         agent=data.get("agent", "claude"),
-                        files=data.get("files", ()),
-                        links_to=data.get("links_to", ()),
-                        focus_ids=data.get("focus_ids", ()),
-                        sidechain_key_ids=data.get("sidechain_key_ids", ()),
-                        done_when=data.get("done_when", ""),
+                        files=self._require_str_list(data.get("files"), "files"),
+                        links_to=self._require_str_list(data.get("links_to"), "links_to"),
+                        focus_ids=self._require_str_list(data.get("focus_ids"), "focus_ids"),
+                        sidechain_key_ids=self._require_str_list(data.get("sidechain_key_ids"), "sidechain_key_ids"),
+                        done_when=str(data.get("done_when", "")),
                         max_tokens=int(data.get("max_tokens", DEFAULT_MAX_TOKENS)),
                     )
                     self._send(201, {k: v for k, v in asdict(node).items() if k != "packet_text"})
@@ -726,7 +803,7 @@ def make_http_server(
                     )
                     self._send(200, res)
                 elif self.path == "/duck":
-                    node = broker.sidechain_duck(data["node_id"], data.get("key_ids", ()))
+                    node = broker.sidechain_duck(data["node_id"], self._require_str_list(data.get("key_ids"), "key_ids"))
                     self._send(200, {k: v for k, v in asdict(node).items() if k != "packet_text"})
                 elif self.path == "/asks":
                     item = broker.post_ask(data["node_id"], data["question"])
@@ -735,7 +812,7 @@ def make_http_server(
                     item = broker.answer_ask(data["target"], data["answer"])
                     self._send(200, asdict(item))
                 elif self.path == "/hydrate":
-                    spans = broker.hydrate_node_spans(data["node_id"], data.get("event_ids", ()))
+                    spans = broker.hydrate_node_spans(data["node_id"], self._require_str_list(data.get("event_ids"), "event_ids"))
                     self._send(200, {"node_id": data["node_id"], "spans": spans})
                 elif self.path == "/complete":
                     node = broker.complete_node(data["node_id"], data.get("found", ""), status=data.get("status", "done"))
@@ -744,6 +821,8 @@ def make_http_server(
                     self._send(404, {"error": f"Unknown route {self.path}"})
             except _Refused as refused:
                 self._send(refused.status, {"error": str(refused)})
+            except PermissionError as exc:
+                self._send(403, {"error": str(exc)})
             except (KeyError, ValueError, TypeError) as exc:
                 self._send(400, {"error": str(exc)})
 
@@ -771,10 +850,29 @@ def render_hyper_workspace_script(
       Pane 2: Antigravity (`agy` / `ag-sdk`) fresh-node worker slot
       Pane 3: Live status & open-asks watch board
     """
+    _validate_tmux_session(session)
+    if not isinstance(ag_cmd, str) or not re.fullmatch(r"[A-Za-z0-9._/@ -]{1,80}", ag_cmd):
+        raise ValueError(f"Unsafe ag_cmd {ag_cmd!r}")
     py = shlex.quote(python_bin)
     repo = shlex.quote(repo_root)
     sess = shlex.quote(session)
+    ag_safe = shlex.quote(ag_cmd)
     prism_root = shlex.quote(str(Path(__file__).resolve().parents[1]))
+    deck_cmd = shlex.quote(
+        f"PYTHONPATH={prism_root}:${{PYTHONPATH:-}} {py} -m prism.hub serve --repo {repo} --port {int(port)} --tmux-session {sess} & "
+        f"BROKER_PID=$!; trap 'kill $BROKER_PID 2>/dev/null || true' EXIT; sleep 0.4; "
+        f"PYTHONPATH={prism_root}:${{PYTHONPATH:-}} {py} -m prism.hub deck --repo {repo} --port {int(port)} --tmux {sess} || true; "
+        f"printf '\\nControl Deck paused (broker still live on 127.0.0.1:%s).\\nRe-enter with: %s -m prism.hub deck --port %s --tmux %s\\n' "
+        f"{int(port)} {py} {int(port)} {sess}; exec ${{SHELL:-/bin/zsh}}"
+    )
+    status_cmd = shlex.quote(
+        f"while true; do clear; PYTHONPATH={prism_root}:${{PYTHONPATH:-}} {py} -m prism.hub status --repo {repo} --port {int(port)} 2>/dev/null "
+        f"|| echo 'Starting broker...'; sleep 2; done"
+    )
+    ag_banner = shlex.quote(
+        f"printf '=== ANTIGRAVITY NODE SLOT (%s) ===\\nAssign via Control Deck (`dispatch <ID> --pane`) or run: %s < .prism_hub/packets/<ID>.md\\n' "
+        f"{ag_safe} {ag_safe}; exec ${{SHELL:-/bin/zsh}}"
+    )
     return "\n".join([
         "#!/usr/bin/env bash",
         "# Prism Hub — Live Hyper + tmux Control Deck for Claude & Antigravity Nodes",
@@ -784,44 +882,38 @@ def render_hyper_workspace_script(
         f"SESSION={sess}",
         f"PY={py}",
         f"PRISM_PATH={prism_root}",
-        "export PYTHONPATH=\"${PRISM_PATH}${PYTHONPATH:+:$PYTHONPATH}\"",
+        'export PYTHONPATH="${PRISM_PATH}${PYTHONPATH:+:$PYTHONPATH}"',
         "",
-        "if [ -n \"${TMUX:-}\" ] && [ \"$(tmux display-message -p '#S' 2>/dev/null || true)\" = \"$SESSION\" ]; then",
-        "  echo \"Already inside tmux session '$SESSION'. Detach first (Ctrl+B then d) and re-run.\" >&2",
+        'if [ -n "${TMUX:-}" ] && [ "$(tmux display-message -p \'#S\' 2>/dev/null || true)" = "$SESSION" ]; then',
+        '  echo "Already inside tmux session \'$SESSION\'. Detach first (Ctrl+B then d) and re-run." >&2',
         "  exit 1",
         "fi",
         "",
-        "tmux kill-session -t \"$SESSION\" 2>/dev/null || true",
+        'tmux kill-session -t "$SESSION" 2>/dev/null || true',
         "",
         "# Pane 0 (top-left): Local Node Broker (background) + Interactive Control Deck",
         "# Dropping out of `prism>` (q / Ctrl+D) keeps the broker + pane alive and falls back to an interactive shell.",
-        "DECK=\"PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub serve --repo \\\"$REPO\\\" --port $PORT & "
-        "BROKER_PID=\\$!; trap 'kill \\$BROKER_PID 2>/dev/null || true' EXIT; sleep 0.4; "
-        "PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub deck --repo \\\"$REPO\\\" --port $PORT --tmux \\\"$SESSION\\\" || true; "
-        "printf '\\nControl Deck paused (broker still live on 127.0.0.1:%s).\\nRe-enter with: %s -m prism.hub deck --port %s --tmux %s\\n' "
-        "$PORT \\\"$PY\\\" $PORT \\\"$SESSION\\\"; ${SHELL:-/bin/zsh}\"",
-        "DECK_PANE=$(tmux new-session -d -P -F '#{pane_id}' -s \"$SESSION\" -n prism-hub -c \"$REPO\" \"$DECK\")",
-        "tmux set-option -t \"$SESSION\" mouse on",
-        "tmux set-environment -t \"$SESSION\" PYTHONPATH \"$PYTHONPATH\"",
-        "tmux select-pane -t \"$DECK_PANE\" -T \"prism-deck\"",
+        f"DECK={deck_cmd}",
+        'DECK_PANE=$(tmux new-session -d -P -F \'#{pane_id}\' -s "$SESSION" -n prism-hub -c "$REPO" "$DECK")',
+        'tmux set-option -t "$SESSION" mouse on',
+        'tmux set-environment -t "$SESSION" PYTHONPATH "$PYTHONPATH"',
+        'tmux select-pane -t "$DECK_PANE" -T "prism-deck"',
         "",
         "# Right column top: Claude interactive/worker lane",
-        "CLAUDE_PANE=$(tmux split-window -h -P -F '#{pane_id}' -t \"$DECK_PANE\" -c \"$REPO\" "
-        "\"printf '=== CLAUDE NODE SLOT ===\\nAssign via Control Deck (`dispatch <ID> --pane`) or run: claude -p < .prism_hub/packets/<ID>.md\\n'; exec ${SHELL:-/bin/zsh}\")",
-        "tmux select-pane -t \"$CLAUDE_PANE\" -T \"prism-claude\"",
+        'CLAUDE_PANE=$(tmux split-window -h -P -F \'#{pane_id}\' -t "$DECK_PANE" -c "$REPO" '
+        '"printf \'=== CLAUDE NODE SLOT ===\\nAssign via Control Deck (`dispatch <ID> --pane`) or run: claude -p < .prism_hub/packets/<ID>.md\\n\'; exec ${SHELL:-/bin/zsh}")',
+        'tmux select-pane -t "$CLAUDE_PANE" -T "prism-claude"',
         "",
         "# Left column bottom: Live status + open-asks watch",
-        "STATUS_PANE=$(tmux split-window -v -P -F '#{pane_id}' -t \"$DECK_PANE\" -c \"$REPO\" "
-        "\"while true; do clear; PYTHONPATH=\\\"$PYTHONPATH\\\" \\\"$PY\\\" -m prism.hub status --repo \\\"$REPO\\\" --port $PORT 2>/dev/null || echo 'Starting broker...'; sleep 2; done\")",
-        "tmux select-pane -t \"$STATUS_PANE\" -T \"prism-status\"",
+        f'STATUS_PANE=$(tmux split-window -v -P -F \'#{{pane_id}}\' -t "$DECK_PANE" -c "$REPO" {status_cmd})',
+        'tmux select-pane -t "$STATUS_PANE" -T "prism-status"',
         "",
         "# Right column bottom: Antigravity interactive/worker lane",
-        f"AG_PANE=$(tmux split-window -v -P -F '#{{pane_id}}' -t \"$CLAUDE_PANE\" -c \"$REPO\" "
-        f"\"printf '=== ANTIGRAVITY NODE SLOT ({ag_cmd}) ===\\nAssign via Control Deck (`dispatch <ID> --pane`) or run: {ag_cmd} < .prism_hub/packets/<ID>.md\\n'; exec ${{SHELL:-/bin/zsh}}\")",
-        "tmux select-pane -t \"$AG_PANE\" -T \"prism-ag\"",
+        f'AG_PANE=$(tmux split-window -v -P -F \'#{{pane_id}}\' -t "$CLAUDE_PANE" -c "$REPO" {ag_banner})',
+        'tmux select-pane -t "$AG_PANE" -T "prism-ag"',
         "",
-        "tmux select-pane -t \"$DECK_PANE\"",
-        "tmux attach -t \"$SESSION\"",
+        'tmux select-pane -t "$DECK_PANE"',
+        'tmux attach -t "$SESSION"',
         "",
     ])
 
@@ -963,6 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--host", default="127.0.0.1", choices=LOOPBACK_HOSTS)
     p_srv.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_srv.add_argument("--state-dir", type=Path, default=None, help="Optional state directory override.")
+    p_srv.add_argument("--tmux-session", default=None, help="Optional tmux session name this broker is pinned to.")
 
     p_hyp = sub.add_parser("hyper", help="Emit (or launch) the Hyper + tmux 4-pane Control Deck.")
     p_hyp.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1009,7 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "_run-ag-sdk":
         return _run_ag_sdk_stdin()
     if args.cmd == "serve":
-        broker = NodeBroker(args.repo, state_dir=args.state_dir)
+        broker = NodeBroker(args.repo, state_dir=args.state_dir, allowed_tmux_session=args.tmux_session)
         srv = make_http_server(broker, host=args.host, port=args.port)
         bind_host, bind_port = srv.server_address[:2]
         # Exit through `finally` on SIGTERM too, so the token file goes with the hub.
