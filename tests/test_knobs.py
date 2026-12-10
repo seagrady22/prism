@@ -278,3 +278,40 @@ def test_u_curve_expert_routing_release_floor_escalation_and_compute_comparison(
     rendered = render_optimization_report(rep)
     assert "By Expert-Routing Strategy" in rendered
     assert "u_curve" in rendered and "all_high" in rendered
+
+
+def test_mechanical_gate_over_compression_tax_and_live_event_sink(tmp_path):
+    log = tmp_path / "gate_tax.jsonl"
+    streamed = []
+
+    # 1. Clean verified session with live `on_event` sink
+    clean = KnobSession("CLEAN-1", PRISM_ROOT, SAMPLE_FILES, agent="claude", log_path=log, on_event=streamed.append)
+    clean.record_problem("Verify mechanical gate wiring")
+    clean.set_phase("sustain")
+    ok, ev_gate = clean.run_gate([sys.executable, "-c", "print('ok')"])
+    assert ok is True and ev_gate.knob == "gate" and ev_gate.target == "passed"
+    clean.record_outcome("done", solution="Passed mechanical check cleanly")
+    assert len(streamed) == 4
+
+    # 2. Thrashing session that triggers failing gates, repeated prefix busts, and escalations -> OVER_COMP_TAX
+    thrash = KnobSession("THRASH-1", PRISM_ROOT, ("prism/envelope.py",), agent="claude", tier="high", log_path=log)
+    thrash.record_problem("Over-compressed slice causing retry thrash")
+    thrash.set_phase("attack", auto_route_tier=False)
+    for _ in range(2):
+        ok_fail, _ = thrash.run_gate([sys.executable, "-c", "import sys; sys.exit(1)"])
+        assert ok_fail is False
+        thrash.escalate(["prism/envelope.py::sidechain_compress_signal"], reason="retry after miss")
+        thrash.clear_sidechain(reason="reset")
+    thrash.record_outcome("done", solution="Eventually fixed after costly churn", gate_passed=True)
+
+    events = load_telemetry(log)
+    cards = {c.session_id: c for c in sort_sessions(events, sort_by="recent")}
+    assert cards["CLEAN-1"].verified_done is True
+    assert cards["CLEAN-1"].over_compression_tax is False
+    assert cards["THRASH-1"].retry_count == 2
+    assert cards["THRASH-1"].over_compression_tax is True
+
+    rep = analyze_knob_telemetry(events)
+    assert rep.verified_sessions == 2
+    assert rep.over_compression_tax_sessions == 1
+    assert "OVER_COMP_TAX!" in render_session_leaderboard(list(cards.values()), sort_by="compute")

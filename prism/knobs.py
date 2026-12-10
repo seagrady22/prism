@@ -30,13 +30,15 @@ CLI usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from prism.envelope import (
     DEFAULT_MULTIBAND_RACK,
@@ -46,12 +48,13 @@ from prism.envelope import (
     evaluate_lifetime_envelope,
 )
 from prism.skeleton import (
+    SUPPORTED_SKELETON_SUFFIXES,
     CompressedSkeleton,
     HydratedSpan,
     SkeletonEvent,
     compress_skeleton,
-    extract_markdown_skeleton,
-    extract_python_skeleton,
+    extract_call_edges,
+    extract_file_skeleton,
     hydrate_spans,
     render_skeleton,
 )
@@ -112,8 +115,10 @@ SMALL_SLICE_TOKEN_THRESHOLD = 5_000
 #: Protected verification bands that cannot be muted to zero during `release` (anti-reward-hacking floor).
 _RELEASE_FLOOR_BANDS = frozenset({"UNIT", "CONTRACT"})
 _RELEASE_MIN_GAIN = 0.2
+CACHE_READ_WEIGHT = 0.10
+CACHE_WRITE_WEIGHT = 1.25
 DEFAULT_LOG_REL = Path(".prism_hub") / "telemetry" / "knobs.jsonl"
-_SUPPORTED_SUFFIXES = frozenset({".py", ".md"})
+_SUPPORTED_SUFFIXES = SUPPORTED_SKELETON_SUFFIXES
 
 
 def _validate_tier(tier: str) -> str:
@@ -303,7 +308,9 @@ class KnobEvent:
     delta_tokens: int
     compression_ratio: float
     tier: str = "high"            # "high" | "mid" | "fast"
-    compute_units: float = 0.0    # tokens_after * TIER_WEIGHTS[tier]
+    compute_units: float = 0.0    # tokens_after * TIER_WEIGHTS[tier] (naive uncached)
+    prefix_intact: bool = True    # True = tail-only KV cache hit; False = prefix bust / cache write
+    cached_compute_units: float = 0.0  # cache-aware compute units (0.10x cached prefix + 1.0x delta vs 1.25x bust)
     band_affected: str = ""
     reason: str = ""
 
@@ -318,6 +325,9 @@ class KnobEvent:
         tok_after = int(d.get("tokens_after", 0))
         cu = d.get("compute_units")
         compute_units = float(cu) if cu is not None else round(tok_after * TIER_WEIGHTS[tier], 1)
+        prefix_intact = bool(d.get("prefix_intact", True))
+        ccu = d.get("cached_compute_units")
+        cached_compute_units = float(ccu) if ccu is not None else compute_units
         return cls(
             ts=float(d["ts"]),
             session_id=str(d["session_id"]),
@@ -335,6 +345,8 @@ class KnobEvent:
             compression_ratio=float(d.get("compression_ratio", 1.0)),
             tier=tier,
             compute_units=compute_units,
+            prefix_intact=prefix_intact,
+            cached_compute_units=cached_compute_units,
             band_affected=str(d.get("band_affected", "")),
             reason=str(d.get("reason", "")),
         )
@@ -373,6 +385,7 @@ class KnobSession:
         problem: str = "",
         log_path: Path | None = None,
         state: KnobState | None = None,
+        on_event: Callable[[KnobEvent], None] | None = None,
     ) -> None:
         self.session_id = session_id
         self.repo_root = repo_root.resolve()
@@ -381,6 +394,7 @@ class KnobSession:
         self.problem = problem.strip()
         self.log_path = (log_path or (self.repo_root / DEFAULT_LOG_REL)).resolve()
         self.state = state or KnobState()
+        self.on_event = on_event
         if tier is not None:
             self.state.tier = _validate_tier(tier)
 
@@ -393,23 +407,22 @@ class KnobSession:
             if norm in seen:
                 continue
             p = self.repo_root / norm
-            if not p.is_file() or p.suffix not in _SUPPORTED_SUFFIXES:
+            if not p.is_file() or p.suffix.lower() not in _SUPPORTED_SUFFIXES:
                 continue
             seen.add(norm)
             txt = p.read_text(encoding="utf-8", errors="replace")
             self.sources[norm] = txt
-            extracted = (
-                extract_python_skeleton(txt, norm)
-                if p.suffix == ".py"
-                else extract_markdown_skeleton(txt, norm)
-            )
-            self.events.extend(extracted)
+            self.events.extend(extract_file_skeleton(txt, norm))
         for ev in self.events:
             self.event_by_id[ev.event_id] = ev
+        self.call_edges = extract_call_edges(self.events, self.sources)
 
         self._last_comp: CompressedSkeleton | None = None
         self._last_text: str = ""
+        self._last_prefix_sha: str = ""
         self._last_tokens: int = 0
+        self.gate_passed: bool | None = None
+        self.retry_count: int = 0
         self.render()
 
     @property
@@ -428,21 +441,26 @@ class KnobSession:
         return round(raw / max(1, self._last_tokens), 2) if raw else 1.0
 
     def render(self) -> tuple[CompressedSkeleton | None, str]:
-        """Re-compress the slice using the current live `KnobState`."""
+        """Re-compress the slice using the current live `KnobState` (protecting 1-hop call neighbors)."""
         if not self.events:
             self._last_comp = None
             self._last_text = ""
             self._last_tokens = self.raw_tokens
             return None, ""
+        nb: set[str] = set()
+        for kid in self.state.sidechain_keys:
+            nb.update(self.call_edges.get(kid, ()))
         comp = compress_skeleton(
             self.events,
             rack=self.state.build_rack(),
             sidechain_key_ids=self.state.sidechain_keys,
             focus_ids=self.state.focus_ids,
+            neighbor_ids=tuple(sorted(nb)),
         )
         txt = render_skeleton(comp, self.sources)
         self._last_comp = comp
         self._last_text = txt
+        self._last_prefix_sha = hashlib.sha256(txt.encode("utf-8")).hexdigest()[:16]
         self._last_tokens = _estimate_tokens(txt)
         return comp, txt
 
@@ -459,10 +477,21 @@ class KnobSession:
         reason: str = "",
         actor: str | None = None,
         agent: str | None = None,
+        prefix_intact: bool = True,
     ) -> KnobEvent:
         raw = self.raw_tokens
         tier = self.state.tier if self.state.tier in VALID_TIERS else "high"
-        cu = 0.0 if knob in ("outcome", "problem") else round(tokens_after * TIER_WEIGHTS[tier], 1)
+        weight = TIER_WEIGHTS[tier]
+        if knob in ("outcome", "problem", "gate"):
+            cu = 0.0
+            ccu = 0.0
+        else:
+            cu = round(tokens_after * weight, 1)
+            if prefix_intact:
+                delta_added = max(0, tokens_after - tokens_before)
+                ccu = round((tokens_before * CACHE_READ_WEIGHT + delta_added * 1.0) * weight, 1)
+            else:
+                ccu = round(tokens_after * CACHE_WRITE_WEIGHT * weight, 1)
         ev = KnobEvent(
             ts=time.time(),
             session_id=self.session_id,
@@ -480,10 +509,14 @@ class KnobSession:
             compression_ratio=round(raw / max(1, tokens_after), 2) if raw else 1.0,
             tier=tier,
             compute_units=cu,
+            prefix_intact=prefix_intact,
+            cached_compute_units=ccu,
             band_affected=band_affected,
             reason=reason,
         )
         append_telemetry(self.log_path, ev)
+        if self.on_event is not None:
+            self.on_event(ev)
         return ev
 
     def set_eq(self, band: str, gain: float, *, reason: str = "", actor: str | None = None) -> KnobEvent:
@@ -497,6 +530,7 @@ class KnobSession:
             floor_msg = f"clamped to release floor {_RELEASE_MIN_GAIN}"
             note = f"{reason} ({floor_msg})" if reason else floor_msg
         tok_before = self.current_tokens
+        prev_sha = self._last_prefix_sha
         self.state.eq_gains[key] = new_gain
         self.render()
         knob_name = "mute_band" if new_gain <= 0.05 else "boost_band" if new_gain >= 1.25 else "eq_gain"
@@ -510,6 +544,7 @@ class KnobSession:
             band_affected=key,
             reason=note,
             actor=actor,
+            prefix_intact=(self._last_prefix_sha == prev_sha),
         )
 
     def mute_band(self, band: str, *, reason: str = "") -> KnobEvent:
@@ -579,6 +614,7 @@ class KnobSession:
             reason=f"{base_reason}{rec_note}",
             actor=actor,
             agent=active_agent,
+            prefix_intact=False,
         )
 
     def escalate(
@@ -612,12 +648,14 @@ class KnobSession:
             band_affected=first_band,
             reason=f"cascade {old_tier}->{new_tier}: {reason}",
             actor=actor,
+            prefix_intact=False,
         )
 
     def sidechain_duck(self, key_ids: Sequence[str], *, reason: str = "", actor: str | None = None) -> KnobEvent:
         old_keys = list(self.state.sidechain_keys)
         new_keys = tuple(key_ids)
         tok_before = self.current_tokens
+        prev_sha = self._last_prefix_sha
         self.state.sidechain_keys = new_keys
         self.render()
         first_band = self.event_by_id[new_keys[0]].band if new_keys and new_keys[0] in self.event_by_id else ""
@@ -631,11 +669,13 @@ class KnobSession:
             band_affected=first_band,
             reason=reason,
             actor=actor,
+            prefix_intact=(self._last_prefix_sha == prev_sha),
         )
 
     def clear_sidechain(self, *, reason: str = "", actor: str | None = None) -> KnobEvent:
         old_keys = list(self.state.sidechain_keys)
         tok_before = self.current_tokens
+        prev_sha = self._last_prefix_sha
         self.state.sidechain_keys = ()
         self.render()
         return self._record(
@@ -647,7 +687,39 @@ class KnobSession:
             tokens_after=self.current_tokens,
             reason=reason,
             actor=actor,
+            prefix_intact=(self._last_prefix_sha == prev_sha),
         )
+
+    def run_gate(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Path | None = None,
+    ) -> tuple[bool, KnobEvent]:
+        """Execute a real local mechanical gate (e.g. pytest) and log its verdict (anti-reward-hacking)."""
+        proc = subprocess.run(
+            list(command),
+            cwd=cwd or self.repo_root,
+            text=True,
+            capture_output=True,
+        )
+        passed = proc.returncode == 0
+        self.gate_passed = passed
+        if not passed:
+            self.retry_count += 1
+        cmd_str = " ".join(command)
+        ev = self._record(
+            knob="gate",
+            target="passed" if passed else "failed",
+            before=cmd_str,
+            after={"passed": passed, "returncode": proc.returncode, "retry_count": self.retry_count},
+            tokens_before=self.current_tokens,
+            tokens_after=self.current_tokens,
+            reason=f"gate {'PASSED' if passed else 'FAILED'} (rc={proc.returncode}): {cmd_str}",
+            actor="auto",
+            prefix_intact=True,
+        )
+        return passed, ev
 
     def hydrate(self, event_ids: Sequence[str], *, reason: str = "", actor: str | None = None) -> tuple[list[HydratedSpan], list[KnobEvent]]:
         """Pull lossless raw source spans and log each hydration as a band over-compression signal."""
@@ -735,15 +807,21 @@ class KnobSession:
         problem: str = "",
         solution: str = "",
         intuition: str = "",
+        gate_passed: bool | None = None,
+        retry_count: int | None = None,
     ) -> KnobEvent:
-        """Record final outcome plus crisp problem/solution/human-intuition reflection."""
+        """Record final outcome plus crisp problem/solution/intuition and mechanical gate verdict."""
         prob = problem.strip() or self.problem
         sol = solution.strip() or note.strip()
+        gp = self.gate_passed if gate_passed is None else bool(gate_passed)
+        rc = self.retry_count if retry_count is None else int(retry_count)
         payload = {
             "status": status,
             "problem": prob,
             "solution": sol,
             "intuition": intuition.strip(),
+            "gate_passed": gp,
+            "retry_count": rc,
         }
         return self._record(
             knob="outcome",
@@ -823,10 +901,17 @@ class SessionSummary:
     tokens_saved: int
     final_ratio: float
     total_compute_units: float
+    cached_compute_units: float
     move_count: int
     human_cues: int
     hydration_misses: int
     escalations: int
+    retry_count: int
+    prefix_busts: int
+    cache_hits: int
+    gate_passed: bool | None
+    verified_done: bool
+    over_compression_tax: bool
     cross_family_review: bool
     tiers_used: tuple[str, ...]
     trajectory: tuple[str, ...]
@@ -874,10 +959,15 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
         final_tokens = 0
         final_ratio = 1.0
         total_cu = 0.0
+        cached_cu = 0.0
         move_count = 0
         human_cues = 0
         hyd_misses = 0
         escalations = 0
+        retry_count = 0
+        prefix_busts = 0
+        cache_hits = 0
+        gate_passed: bool | None = None
         traj: list[str] = []
         tiers_seq: list[str] = []
         phases_seq: list[str] = []
@@ -889,6 +979,15 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
             if e.knob == "problem":
                 problem = str(e.target or e.after or "").strip()
                 continue
+            if e.knob == "gate":
+                if isinstance(e.after, Mapping):
+                    gate_passed = bool(e.after.get("passed"))
+                    retry_count = max(retry_count, int(e.after.get("retry_count", 0)))
+                else:
+                    gate_passed = e.target == "passed"
+                    if not gate_passed:
+                        retry_count += 1
+                continue
             if e.knob == "outcome":
                 status = str(e.target or "done")
                 if isinstance(e.after, Mapping):
@@ -898,6 +997,10 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
                         solution = str(e.after["solution"]).strip()
                     if e.after.get("intuition"):
                         intuition_notes.append(str(e.after["intuition"]).strip())
+                    if e.after.get("gate_passed") is not None:
+                        gate_passed = bool(e.after["gate_passed"])
+                    if e.after.get("retry_count") is not None:
+                        retry_count = max(retry_count, int(e.after["retry_count"]))
                 elif e.reason:
                     solution = e.reason.strip()
                 continue
@@ -907,6 +1010,11 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
             final_tokens = e.tokens_after
             final_ratio = e.compression_ratio
             total_cu += e.compute_units
+            cached_cu += e.cached_compute_units
+            if e.prefix_intact:
+                cache_hits += 1
+            else:
+                prefix_busts += 1
             traj.append(_step_signature(e))
             tiers_seq.append(e.tier)
             phases_seq.append(e.phase)
@@ -927,6 +1035,10 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
         tokens_saved = max(0, raw_tokens - final_tokens) if raw_tokens else 0
         cross_family = len(agents_seen) >= 2
         strategy = _classify_strategy(tiers_seq, phases_seq)
+        verified_done = status == "done" and gate_passed is True
+        # Flag over-compression tax when retries/escalations/hydrations + prefix churn cost >= 65% of raw slice
+        churn_signal = escalations > 0 or hyd_misses >= 3 or retry_count >= 2 or prefix_busts >= 4
+        over_tax = bool(raw_tokens > 0 and churn_signal and cached_cu >= raw_tokens * 0.65)
         cards.append(
             SessionSummary(
                 session_id=sid,
@@ -943,10 +1055,17 @@ def summarize_sessions(events: Sequence[KnobEvent]) -> list[SessionSummary]:
                 tokens_saved=tokens_saved,
                 final_ratio=final_ratio,
                 total_compute_units=round(total_cu, 1),
+                cached_compute_units=round(cached_cu, 1),
                 move_count=move_count,
                 human_cues=human_cues,
                 hydration_misses=hyd_misses,
                 escalations=escalations,
+                retry_count=retry_count,
+                prefix_busts=prefix_busts,
+                cache_hits=cache_hits,
+                gate_passed=gate_passed,
+                verified_done=verified_done,
+                over_compression_tax=over_tax,
                 cross_family_review=cross_family,
                 tiers_used=tuple(dict.fromkeys(tiers_seq)),
                 trajectory=tuple(traj),
@@ -981,7 +1100,7 @@ def sort_sessions(
     key_fns = {
         "saved": lambda c: (c.tokens_saved, c.final_ratio, c.ended_ts),
         "ratio": lambda c: (c.final_ratio, c.tokens_saved, c.ended_ts),
-        "compute": lambda c: (c.total_compute_units, c.final_tokens, c.ended_ts),
+        "compute": lambda c: (c.cached_compute_units, c.total_compute_units, c.ended_ts),
         "intuition": lambda c: (1 if c.human_intuition else 0, c.human_cues, c.final_ratio, c.tokens_saved),
         "hydrations": lambda c: (c.hydration_misses, c.move_count, c.ended_ts),
         "moves": lambda c: (c.move_count, c.final_ratio, c.ended_ts),
@@ -1004,10 +1123,13 @@ def render_session_leaderboard(
     for rank, r in enumerate(records, start=1):
         human_tag = f"human_cues={r.human_cues}" if r.human_cues else "agent_only"
         x_tag = " xfam" if r.cross_family_review else ""
+        gate_tag = " VERIFIED" if r.verified_done else (" GATE_FAIL" if r.gate_passed is False else "")
+        tax_tag = " OVER_COMP_TAX!" if r.over_compression_tax else ""
         lines.append(
-            f"\n#{rank:<2d} {r.session_id} [{r.agent} | {r.status} | {r.strategy}{x_tag}]  "
+            f"\n#{rank:<2d} {r.session_id} [{r.agent} | {r.status}{gate_tag} | {r.strategy}{x_tag}{tax_tag}]  "
             f"{r.raw_tokens:,} -> {r.final_tokens:,} tok ({r.final_ratio:.2f}x, saved {r.tokens_saved:,}, "
-            f"cu={r.total_compute_units:,.1f}) | moves={r.move_count} hyd={r.hydration_misses} esc={r.escalations} {human_tag}"
+            f"cu={r.cached_compute_units:,.1f}) | moves={r.move_count} hyd={r.hydration_misses} "
+            f"esc={r.escalations} bust={r.prefix_busts} {human_tag}"
         )
         lines.append(f"    Problem:   {r.problem}")
         lines.append(f"    Solution:  {r.solution}")
@@ -1023,6 +1145,10 @@ class OptimizationReport:
     total_events: int
     total_sessions: int
     completed_sessions: int
+    verified_sessions: int
+    over_compression_tax_sessions: int
+    total_prefix_busts: int
+    total_cache_hits: int
     total_net_delta_tokens: int
     avg_final_compression_ratio: float
     band_stats: tuple[BandKnobStats, ...]
@@ -1036,6 +1162,10 @@ class OptimizationReport:
             "total_events": self.total_events,
             "total_sessions": self.total_sessions,
             "completed_sessions": self.completed_sessions,
+            "verified_sessions": self.verified_sessions,
+            "over_compression_tax_sessions": self.over_compression_tax_sessions,
+            "total_prefix_busts": self.total_prefix_busts,
+            "total_cache_hits": self.total_cache_hits,
             "total_net_delta_tokens": self.total_net_delta_tokens,
             "avg_final_compression_ratio": self.avg_final_compression_ratio,
             "band_stats": [asdict(b) for b in self.band_stats],
@@ -1063,6 +1193,10 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
             total_events=0,
             total_sessions=0,
             completed_sessions=0,
+            verified_sessions=0,
+            over_compression_tax_sessions=0,
+            total_prefix_busts=0,
+            total_cache_hits=0,
             total_net_delta_tokens=0,
             avg_final_compression_ratio=1.0,
             band_stats=(),
@@ -1094,7 +1228,7 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
         sessions[ev.session_id].append(ev)
         knob_counts[ev.knob] += 1
         agent_sessions[ev.agent].add(ev.session_id)
-        if ev.knob not in ("outcome", "problem"):
+        if ev.knob not in ("outcome", "problem", "gate"):
             agent_moves[ev.agent] += 1
             agent_deltas[ev.agent] += ev.delta_tokens
             if ev.compression_ratio > 0:
@@ -1166,7 +1300,7 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
         final_status = outcomes[-1] if outcomes else ""
         if final_status == "done":
             completed_sessions += 1
-        non_out = [e for e in evs if e.knob not in ("outcome", "problem")]
+        non_out = [e for e in evs if e.knob not in ("outcome", "problem", "gate")]
         if not non_out:
             continue
         sess_delta = sum(e.delta_tokens for e in non_out)
@@ -1223,8 +1357,9 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
         )
 
     # Group session summaries by expert-routing strategy (u_curve vs all_high vs all_fast vs mixed)
+    all_cards = summarize_sessions(events)
     strat_buckets: dict[str, list[SessionSummary]] = defaultdict(list)
-    for card in summarize_sessions(events):
+    for card in all_cards:
         strat_buckets[card.strategy].append(card)
     by_strategy: list[StrategyStats] = []
     for strat in sorted(strat_buckets.keys()):
@@ -1235,7 +1370,7 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
                 sessions=len(cards),
                 done_count=sum(1 for c in cards if c.status == "done"),
                 escalations=sum(c.escalations for c in cards),
-                avg_compute_units=round(sum(c.total_compute_units for c in cards) / len(cards), 1),
+                avg_compute_units=round(sum(c.cached_compute_units for c in cards) / len(cards), 1),
                 avg_final_ratio=round(sum(c.final_ratio for c in cards) / len(cards), 2),
                 cross_family_reviews=sum(1 for c in cards if c.cross_family_review),
             )
@@ -1245,6 +1380,10 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
         total_events=len(events),
         total_sessions=len(sessions),
         completed_sessions=completed_sessions,
+        verified_sessions=sum(1 for c in all_cards if c.verified_done),
+        over_compression_tax_sessions=sum(1 for c in all_cards if c.over_compression_tax),
+        total_prefix_busts=sum(c.prefix_busts for c in all_cards),
+        total_cache_hits=sum(c.cache_hits for c in all_cards),
         total_net_delta_tokens=total_net_delta,
         avg_final_compression_ratio=round(sum(final_ratios) / len(final_ratios), 2) if final_ratios else 1.0,
         band_stats=tuple(band_stats),
@@ -1257,12 +1396,16 @@ def analyze_knob_telemetry(events: Sequence[KnobEvent]) -> OptimizationReport:
 
 def render_optimization_report(report: OptimizationReport) -> str:
     """Render an 80-column ASCII optimization summary showing how agents used Prism knobs."""
+    total_cache_ops = report.total_cache_hits + report.total_prefix_busts
+    hit_pct = round(100.0 * report.total_cache_hits / max(1, total_cache_ops), 1)
     lines = [
         "=== PRISM KNOB OPTIMIZATION TELEMETRY ===",
         (
             f"Events: {report.total_events} | Sessions: {report.total_sessions} "
-            f"(done: {report.completed_sessions}) | Net token delta: {report.total_net_delta_tokens:+,d} | "
-            f"Avg final ratio: {report.avg_final_compression_ratio:.2f}x"
+            f"(done: {report.completed_sessions}, gate-verified: {report.verified_sessions}, "
+            f"over-comp-tax: {report.over_compression_tax_sessions}) | "
+            f"Cache hits: {report.total_cache_hits}/{total_cache_ops} ({hit_pct:.1f}%) | "
+            f"Avg ratio: {report.avg_final_compression_ratio:.2f}x"
         ),
     ]
     if report.by_strategy:
@@ -1369,7 +1512,14 @@ def main(argv: list[str] | None = None) -> int:
     p_out.add_argument("--problem", default="")
     p_out.add_argument("--solution", default="")
     p_out.add_argument("--intuition", default="")
+    p_out.add_argument("--gate-passed", action="store_true", default=None)
+    p_out.add_argument("--gate-failed", action="store_true", default=False)
     p_out.add_argument("--note", default="")
+
+    p_gate = sub.add_parser("gate", parents=[sub_common], help="Run a real mechanical gate command and log its verdict.")
+    p_gate.add_argument("--session", required=True)
+    p_gate.add_argument("--agent", default="claude")
+    p_gate.add_argument("gate_cmd", nargs=argparse.REMAINDER, help="Command after `--` (e.g. -- pytest -q)")
 
     sub.add_parser("analyze", parents=[sub_common], help="Analyze recorded knob telemetry and surface optimization patterns.")
 
@@ -1409,15 +1559,27 @@ def main(argv: list[str] | None = None) -> int:
             print(render_session_leaderboard(records, sort_by=args.sort_by))
         return 0
 
+    if args.cmd == "gate":
+        cmd = [c for c in args.gate_cmd if c != "--"]
+        if not cmd:
+            raise SystemExit("Provide a gate command after `--`, e.g. `gate --session N1 -- pytest -q`")
+        state = _load_state(log_path, args.session)
+        sess = KnobSession(args.session, repo, (), agent=args.agent, log_path=log_path, state=state)
+        passed, ev = sess.run_gate(cmd)
+        print(json.dumps(ev.to_dict(), indent=2) if args.as_json else ev.reason)
+        return 0 if passed else 1
+
     if args.cmd == "outcome":
         state = _load_state(log_path, args.session)
         sess = KnobSession(args.session, repo, (), agent=args.agent, log_path=log_path, state=state)
+        gp = False if args.gate_failed else (True if args.gate_passed else None)
         ev = sess.record_outcome(
             args.status,
             note=args.note,
             problem=args.problem,
             solution=args.solution,
             intuition=args.intuition,
+            gate_passed=gp,
         )
         print(json.dumps(ev.to_dict(), indent=2) if args.as_json else f"Recorded outcome {args.status} for {args.session}")
         return 0
