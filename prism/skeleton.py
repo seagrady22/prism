@@ -207,7 +207,7 @@ def extract_python_skeleton(
             eid = f"{path}::{node.name}"
         elif isinstance(node, ast.ClassDef):
             kind = "class"
-            decs = " ".join(f"@{ast.unparse(d)}" for d in node.decorator_list)
+            decs = " ".join(f"@{ast.unparse(d)}" for d in node.decorator_list) if include_registries else ""
             prefix = f"{decs} " if decs else ""
             methods = [b.name for b in node.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))][:6]
             doc = _first_doc_line(node)
