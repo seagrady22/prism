@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+import json
 from pathlib import Path
 import random
 import pytest
 
 from lab.libticket import (
+    ExecutionRef,
     Fault,
     FaultTier,
     MAX_ROUNDS,
@@ -20,19 +22,25 @@ from lab.libticket import (
     TicketStatus,
     WaitsOnDep,
     WaitsOnDeploy,
+    WaitsOnGate,
     WaitsOnOwner,
     add_ticket,
     affected_subgraph,
+    approve,
     claim,
     drop,
     from_json,
     land,
+    park_on_gate,
     park_on_owner,
     ready_queue,
     recharter,
     record_build,
     record_read,
+    refine,
+    reject,
     resolve_wait,
+    set_execution,
     to_json,
 )
 
@@ -688,3 +696,501 @@ def test_prism_roadmap_fixture_ready_queue_and_affected_subgraph():
     assert {k: v.content_hash() for k, v in reloaded.tickets.items()} == {
         k: v.content_hash() for k, v in g.tickets.items()
     }
+
+
+# ---------------------------------------------------------------------------
+# 5. Standing Order (2026-12-08): Universal Owner Approval, Gate Waits & ExecutionRef
+# ---------------------------------------------------------------------------
+
+
+def _exec_ref(tag: str = "1", sha: str = "8dbf3b0") -> ExecutionRef:
+    return ExecutionRef(
+        agent=f"worker-{tag}",
+        branch=f"feat/t-{tag}",
+        worktree=f"/tmp/wt-{tag}",
+        head_sha=sha,
+    )
+
+
+def test_universal_owner_approval_enforced_across_all_problem_classes():
+    # Non-bool require_owner_approval rejected
+    with pytest.raises(ValueError):
+        TicketGraph(require_owner_approval=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        TicketGraph(
+            {"BAD": _ticket("BAD", status=TicketStatus.CLAIMED)},
+            require_owner_approval=True,
+        )
+    with pytest.raises(ValueError):
+        TicketGraph(
+            {"BAD": _ticket("BAD", status=TicketStatus.LANDED)},
+            require_owner_approval=True,
+        )
+
+    g = TicketGraph(require_owner_approval=True)
+    _refused(add_ticket(g, _ticket("BAD-C", status=TicketStatus.CLAIMED)), "OWNER_APPROVAL_REQUIRED:")
+    _refused(add_ticket(g, _ticket("BAD-L", status=TicketStatus.LANDED)), "OWNER_APPROVAL_REQUIRED:")
+    # DROPPED without approval is permitted
+    g = _ok(add_ticket(g, _ticket("DROP-0", status=TicketStatus.DROPPED)))
+
+    class_ids: list[str] = []
+    for idx, pclass in enumerate(ProblemClass):
+        tid = f"CLS-{idx}-{pclass.value}"
+        class_ids.append(tid)
+        g = _ok(add_ticket(g, _ticket(tid, priority=idx, problem_class=pclass)))
+
+    g = _ok(add_ticket(g, _ticket("OWN-WAIT", priority=10, wait=WaitsOnOwner("call-1"))))
+    g = _ok(add_ticket(g, _ticket("DEP-WAIT", priority=11, wait=WaitsOnDeploy("v2.0"))))
+
+    # Nothing is ready before explicit owner approval
+    assert ready_queue(g) == ()
+    for tid in class_ids:
+        _refused(claim(g, tid), "OWNER_APPROVAL_REQUIRED:")
+
+    # Resolving WaitsOnOwner alone sets owner_resolved=True, NOT owner_approved=True
+    g_res = _ok(resolve_wait(g, "OWN-WAIT"))
+    assert g_res.tickets["OWN-WAIT"].owner_resolved is True
+    assert g_res.tickets["OWN-WAIT"].owner_approved is False
+    assert ready_queue(g_res) == ()
+    _refused(claim(g_res, "OWN-WAIT"), "OWNER_APPROVAL_REQUIRED:")
+
+    # Approving a WaitsOnDeploy ticket approves owner flags but preserves the deploy wait
+    g = _ok(approve(g, "DEP-WAIT"))
+    assert g.tickets["DEP-WAIT"].owner_approved is True
+    assert g.tickets["DEP-WAIT"].owner_resolved is True
+    assert g.tickets["DEP-WAIT"].wait == WaitsOnDeploy("v2.0")
+    _refused(claim(g, "DEP-WAIT"), "WAIT_BLOCKED:")
+    g = _ok(resolve_wait(g, "DEP-WAIT"))
+    assert [t.id for t in ready_queue(g)] == ["DEP-WAIT"]
+
+    # Approving a PARKED + WaitsOnOwner ticket unparks to OPEN + Ready()
+    g = _ok(park_on_owner(g, "DEP-WAIT", "call-recheck"))
+    assert g.tickets["DEP-WAIT"].status is TicketStatus.PARKED
+    g = _ok(approve(g, "DEP-WAIT"))
+    assert g.tickets["DEP-WAIT"].status is TicketStatus.OPEN
+    assert g.tickets["DEP-WAIT"].wait == Ready()
+    assert g.tickets["DEP-WAIT"].owner_approved is True
+    assert g.tickets["DEP-WAIT"].owner_resolved is True
+
+    # Approving OWN-WAIT resolves WaitsOnOwner -> Ready() and unlocks claim
+    g = _ok(approve(g, "OWN-WAIT"))
+    assert g.tickets["OWN-WAIT"].wait == Ready()
+    assert g.tickets["OWN-WAIT"].owner_approved is True
+
+    # Approve, claim, build, read, and land EVERY ProblemClass cleanly while preserving graph policy
+    for tid in class_ids:
+        g = _ok(approve(g, tid))
+        assert g.require_owner_approval is True
+        assert tid in {t.id for t in ready_queue(g)}
+        g = _ok(claim(g, tid))
+        g = _ok(record_build(g, tid))
+        g = _ok(record_read(g, tid, ReadVerdict.HOLDS))
+        g = _ok(land(g, tid))
+        assert g.tickets[tid].status is TicketStatus.LANDED
+        assert g.require_owner_approval is True
+
+    # Unknown and terminal approvals are refused
+    _refused(approve(g, "MISSING"), "UNKNOWN_TICKET:")
+    _refused(approve(g, class_ids[0]), "ILLEGAL_TRANSITION:")
+    _refused(approve(g, "DROP-0"), "ILLEGAL_TRANSITION:")
+
+
+def test_reject_and_refine_transitions_and_guards():
+    g = TicketGraph(require_owner_approval=True)
+    g = _ok(add_ticket(g, _ticket("R-OPEN")))
+    g = _ok(add_ticket(g, _ticket("R-CLAIMED")))
+    g = _ok(add_ticket(g, _ticket("R-REFINE")))
+    g = _ok(add_ticket(g, _ticket("R-UNTOUCHED")))
+    h_untouched = g.tickets["R-UNTOUCHED"].content_hash()
+
+    # Reject guards: unknown, blank/whitespace/non-str reason
+    _refused(reject(g, "MISSING", "nope"), "UNKNOWN_TICKET:")
+    for bad_reason in ("", "   ", None, 123):
+        _refused(reject(g, "R-OPEN", bad_reason), "INVALID_REASON:")  # type: ignore[arg-type]
+
+    # Reject OPEN -> DROPPED with P1_OUT_OF_SCOPE note
+    g = _ok(reject(g, "R-OPEN", "  duplicate of another train  "))
+    t_open = g.tickets["R-OPEN"]
+    assert t_open.status is TicketStatus.DROPPED
+    assert t_open.owner_approved is False
+    assert len(t_open.notes) == 1
+    assert t_open.notes[0].tier is FaultTier.P1_OUT_OF_SCOPE
+    assert "duplicate of another train" in t_open.notes[0].detail
+    _refused(reject(g, "R-OPEN", "again"), "ILLEGAL_TRANSITION:")
+
+    # Approve + claim R-CLAIMED, accumulate a P2 note and P0 blocker, then reject cleanly
+    g = _ok(claim(_ok(approve(g, "R-CLAIMED")), "R-CLAIMED"))
+    g = _ok(record_build(g, "R-CLAIMED"))
+    p0 = Fault(FaultTier.P0_BLOCKER, "broken invariant")
+    p2 = Fault(FaultTier.P2_PROSE, "nit")
+    g = _ok(record_read(g, "R-CLAIMED", ReadVerdict.FAULT, (p0, p2)))
+    g = _ok(reject(g, "R-CLAIMED", "abandoned after discovery"))
+    t_cl = g.tickets["R-CLAIMED"]
+    assert t_cl.status is TicketStatus.DROPPED
+    assert t_cl.owner_approved is False
+    assert t_cl.notes[0] == p2
+    assert t_cl.notes[1].tier is FaultTier.P1_OUT_OF_SCOPE
+    assert "abandoned after discovery" in t_cl.notes[1].detail
+
+    # Refine guards: unknown, blank call_id, invalid charter, unchanged charter
+    _refused(refine(g, "MISSING", "call-1"), "UNKNOWN_TICKET:")
+    _refused(refine(g, "R-OPEN", "call-1"), "ILLEGAL_TRANSITION:")
+    _refused(refine(g, "R-REFINE", "   "), "INVALID_WAIT:")
+    _refused(refine(g, "R-REFINE", "call-1", "not-a-charter"), "INVALID_CHARTER:")  # type: ignore[arg-type]
+    _refused(refine(g, "R-REFINE", "call-1", g.tickets["R-REFINE"].charter), "UNCHANGED_CHARTER:")
+
+    # Approve, claim, hit RHD 2 builds + 2 reads + attach ExecutionRef, then refine WITHOUT charter
+    ref = _exec_ref("refine")
+    g = _ok(claim(_ok(approve(g, "R-REFINE")), "R-REFINE", execution=ref))
+    for _ in range(MAX_ROUNDS):
+        g = _ok(record_build(g, "R-REFINE"))
+        g = _ok(record_read(g, "R-REFINE", ReadVerdict.FAULT, (p0, p2)))
+    _refused(record_build(g, "R-REFINE"), "RHD_TRIPWIRE:")
+
+    g_ref1 = _ok(refine(g, "R-REFINE", "call-r1"))
+    t_r1 = g_ref1.tickets["R-REFINE"]
+    assert t_r1.status is TicketStatus.PARKED
+    assert t_r1.wait == WaitsOnOwner("call-r1")
+    assert t_r1.owner_approved is False
+    assert t_r1.owner_resolved is False
+    assert t_r1.builds == MAX_ROUNDS and t_r1.reads == MAX_ROUNDS
+    assert t_r1.blockers == (p0,)
+    assert t_r1.execution == ref
+    assert ready_queue(g_ref1) == ()
+
+    # Second refine from PARKED WITH distinct charter resets builds/reads/verdict/blockers
+    new_charter = _charter("R-REFINE-v2")
+    g_ref2 = _ok(refine(g_ref1, "R-REFINE", "call-r2", charter=new_charter))
+    t_r2 = g_ref2.tickets["R-REFINE"]
+    assert t_r2.status is TicketStatus.PARKED
+    assert t_r2.wait == WaitsOnOwner("call-r2")
+    assert t_r2.owner_approved is False
+    assert t_r2.owner_resolved is False
+    assert t_r2.charter == new_charter
+    assert t_r2.builds == 0 and t_r2.reads == 0 and t_r2.verdict is None and t_r2.blockers == ()
+    assert t_r2.notes == (p2, p2)
+    assert t_r2.execution == ref
+
+    # Approve unparks and lets the re-chartered ticket land
+    g_done = _ok(approve(g_ref2, "R-REFINE"))
+    assert g_done.tickets["R-REFINE"].status is TicketStatus.OPEN
+    assert g_done.tickets["R-REFINE"].wait == Ready()
+    g_done = _ok(land(_ok(record_read(_ok(record_build(_ok(claim(g_done, "R-REFINE")), "R-REFINE")), "R-REFINE", ReadVerdict.HOLDS)), "R-REFINE"))
+    assert g_done.tickets["R-REFINE"].status is TicketStatus.LANDED
+    _refused(refine(g_done, "R-REFINE", "call-late"), "ILLEGAL_TRANSITION:")
+
+    # Untouched sibling hash never changed
+    assert g_done.tickets["R-UNTOUCHED"].content_hash() == h_untouched
+
+
+def test_waits_on_gate_and_park_on_gate_blocking_lifecycle():
+    # WaitsOnGate construction validation & immutability
+    w = WaitsOnGate("run-1", "feat/x", "abc1234")
+    with pytest.raises(FrozenInstanceError):
+        w.run_id = "run-2"  # type: ignore[misc]
+    for args in (
+        ("", "feat/x", "abc"),
+        ("run-1", "   ", "abc"),
+        ("run-1", "feat/x", ""),
+        (123, "feat/x", "abc"),
+    ):
+        with pytest.raises(ValueError):
+            WaitsOnGate(*args)  # type: ignore[arg-type]
+
+    g = TicketGraph()
+    g = _ok(add_ticket(g, _ticket("G-1")))
+    g = _ok(add_ticket(g, _ticket("G-SIB")))
+    h_sib = g.tickets["G-SIB"].content_hash()
+
+    # park_on_gate guards
+    _refused(park_on_gate(g, "MISSING", "r1", "b1", "sha1"), "UNKNOWN_TICKET:")
+    _refused(park_on_gate(g, "G-1", "r1", "b1", "sha1"), "ILLEGAL_TRANSITION:")  # OPEN
+
+    g = _ok(claim(g, "G-1"))
+    _refused(park_on_gate(g, "G-1", "  ", "b1", "sha1"), "INVALID_WAIT:")
+    _refused(park_on_gate(g, "G-1", "r1", "", "sha1"), "INVALID_WAIT:")
+    _refused(park_on_gate(g, "G-1", "r1", "b1", "   "), "INVALID_WAIT:")
+
+    # Park CLAIMED ticket on gate BEFORE build/read
+    g_gate = _ok(park_on_gate(g, "G-1", "gh-9001", "feat/libticket-pilot", "8dbf3b0"))
+    t_gate = g_gate.tickets["G-1"]
+    assert t_gate.status is TicketStatus.CLAIMED
+    assert t_gate.wait == WaitsOnGate("gh-9001", "feat/libticket-pilot", "8dbf3b0")
+    assert g_gate.tickets["G-SIB"].content_hash() == h_sib
+
+    # While WaitsOnGate is active, build, read, and land ALL refuse with WAIT_BLOCKED:
+    _refused(record_build(g_gate, "G-1"), "WAIT_BLOCKED:")
+    _refused(record_read(g_gate, "G-1", ReadVerdict.HOLDS), "WAIT_BLOCKED:")
+    _refused(land(g_gate, "G-1"), "WAIT_BLOCKED:")
+
+    # resolve_wait returns to Ready() while staying CLAIMED and NOT setting owner_resolved
+    g_ready = _ok(resolve_wait(g_gate, "G-1"))
+    t_ready = g_ready.tickets["G-1"]
+    assert t_ready.status is TicketStatus.CLAIMED
+    assert t_ready.wait == Ready()
+    assert t_ready.owner_resolved is False
+    assert g_ready.tickets["G-SIB"].content_hash() == h_sib
+
+    # Build + HOLDS read succeeds, then park on a post-read CI gate -> land MUST still refuse WAIT_BLOCKED:
+    g_verified = _ok(record_read(_ok(record_build(g_ready, "G-1")), "G-1", ReadVerdict.HOLDS))
+    g_gate2 = _ok(park_on_gate(g_verified, "G-1", "gh-9002", "feat/libticket-pilot", "deadbee"))
+    _refused(record_build(g_gate2, "G-1"), "WAIT_BLOCKED:")
+    _refused(record_read(g_gate2, "G-1", ReadVerdict.HOLDS), "WAIT_BLOCKED:")
+    _refused(land(g_gate2, "G-1"), "WAIT_BLOCKED:")
+
+    # Resolve second gate -> land succeeds!
+    g_landed = _ok(land(_ok(resolve_wait(g_gate2, "G-1")), "G-1"))
+    assert g_landed.tickets["G-1"].status is TicketStatus.LANDED
+    assert g_landed.tickets["G-SIB"].content_hash() == h_sib
+
+    # PARKED, LANDED, DROPPED all refuse park_on_gate
+    _refused(park_on_gate(g_landed, "G-1", "r", "b", "s"), "ILLEGAL_TRANSITION:")
+    g_parked = _ok(park_on_owner(g_landed, "G-SIB", "call-sib"))
+    _refused(park_on_gate(g_parked, "G-SIB", "r", "b", "s"), "ILLEGAL_TRANSITION:")
+    g_dropped = _ok(drop(g_parked, "G-SIB"))
+    _refused(park_on_gate(g_dropped, "G-SIB", "r", "b", "s"), "ILLEGAL_TRANSITION:")
+
+
+def test_execution_ref_claim_and_set_execution():
+    ref1 = _exec_ref("a", sha="1111111")
+    ref2 = _exec_ref("a", sha="2222222")
+    with pytest.raises(FrozenInstanceError):
+        ref1.head_sha = "3333333"  # type: ignore[misc]
+    for args in (
+        ("", "b", "/w", "sha"),
+        ("a", " ", "/w", "sha"),
+        ("a", "b", "", "sha"),
+        ("a", "b", "/w", "   "),
+        ("a", "b", "/w", 999),
+    ):
+        with pytest.raises(ValueError):
+            ExecutionRef(*args)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        Ticket(
+            id="E-BAD",
+            title="Bad",
+            priority=1,
+            problem_class=ProblemClass.CLOSED,
+            charter=_charter("bad"),
+            execution="not-an-exec-ref",  # type: ignore[arg-type]
+        )
+
+    g = TicketGraph()
+    g = _ok(add_ticket(g, _ticket("E-1")))
+    g = _ok(add_ticket(g, _ticket("E-2")))
+    h_e2 = g.tickets["E-2"].content_hash()
+
+    # claim with invalid execution refused; valid execution attached
+    _refused(claim(g, "E-1", execution="bad"), "INVALID_EXECUTION:")  # type: ignore[arg-type]
+    g = _ok(claim(g, "E-1", execution=ref1))
+    assert g.tickets["E-1"].execution == ref1
+    h_e1_v1 = g.tickets["E-1"].content_hash()
+    assert g.tickets["E-2"].content_hash() == h_e2
+
+    # set_execution updates head_sha cleanly and changes only E-1's content_hash
+    _refused(set_execution(g, "MISSING", ref2), "UNKNOWN_TICKET:")
+    _refused(set_execution(g, "E-1", None), "INVALID_EXECUTION:")  # type: ignore[arg-type]
+    g = _ok(set_execution(g, "E-1", ref2))
+    assert g.tickets["E-1"].execution == ref2
+    assert g.tickets["E-1"].content_hash() != h_e1_v1
+    assert g.tickets["E-2"].content_hash() == h_e2
+
+    # Pre-attaching execution on OPEN is preserved when claim() omits execution
+    ref_e2 = _exec_ref("b", sha="aaaaaaa")
+    g = _ok(set_execution(g, "E-2", ref_e2))
+    g = _ok(claim(g, "E-2"))
+    assert g.tickets["E-2"].execution == ref_e2
+
+    # Terminal states refuse set_execution
+    g = _ok(land(_ok(record_read(g, "E-1", ReadVerdict.HOLDS)), "E-1"))
+    _refused(set_execution(g, "E-1", ref1), "ILLEGAL_TRANSITION:")
+    g = _ok(drop(g, "E-2"))
+    _refused(set_execution(g, "E-2", ref1), "ILLEGAL_TRANSITION:")
+
+
+def test_property_universal_approval_and_gate_invariants_across_random_dags():
+    rng = random.Random(20261208)
+    for seed_idx in range(60):
+        n = rng.randint(4, 10)
+        ids = [f"SO-{seed_idx}-{i:02d}" for i in range(n)]
+        g = TicketGraph(require_owner_approval=True)
+        for i, tid in enumerate(ids):
+            deps = tuple(rng.sample(ids[:i], k=rng.randint(0, min(2, i))))
+            pclass = rng.choice(tuple(ProblemClass))
+            wait = rng.choice((
+                Ready(),
+                WaitsOnOwner(f"call-{i}"),
+                WaitsOnDeploy(f"tag-{i}"),
+                WaitsOnDep(deps[0]) if deps else Ready(),
+            ))
+            g = _ok(add_ticket(g, _ticket(tid, priority=rng.randint(0, 4), problem_class=pclass, deps=deps, wait=wait)))
+
+        for step in range(n * 3):
+            assert g.require_owner_approval is True
+            rq = ready_queue(g)
+            # Invariant 1: ready_queue only ever yields approved, open, Ready, dep-landed tickets
+            for t in rq:
+                assert t.owner_approved is True
+                assert t.status is TicketStatus.OPEN
+                assert isinstance(t.wait, Ready)
+                assert t.problem_class is not ProblemClass.POLICY_UNRULED or t.owner_resolved
+                assert all(g.tickets[d].status is TicketStatus.LANDED for d in t.deps)
+
+            # Invariant 2: no CLAIMED/LANDED ticket is ever unapproved; unapproved OPEN refuses claim;
+            # CLAIMED + WaitsOnGate refuses build/read/land
+            for t in g.tickets.values():
+                if t.status in (TicketStatus.CLAIMED, TicketStatus.LANDED):
+                    assert t.owner_approved is True
+                if t.status is TicketStatus.OPEN and not t.owner_approved:
+                    _refused(claim(g, t.id), "OWNER_APPROVAL_REQUIRED:")
+                if t.status is TicketStatus.CLAIMED and isinstance(t.wait, WaitsOnGate):
+                    _refused(record_build(g, t.id), "WAIT_BLOCKED:")
+                    _refused(record_read(g, t.id, ReadVerdict.HOLDS), "WAIT_BLOCKED:")
+                    _refused(land(g, t.id), "WAIT_BLOCKED:")
+
+            # Pick one active ticket to advance and assert all OTHER tickets keep exact content_hash
+            active = [t for t in g.tickets.values() if t.status in (TicketStatus.OPEN, TicketStatus.CLAIMED, TicketStatus.PARKED)]
+            if not active:
+                break
+            target = rng.choice(active)
+            before_hashes = {k: v.content_hash() for k, v in g.tickets.items() if k != target.id}
+
+            if target.status is TicketStatus.CLAIMED:
+                if isinstance(target.wait, WaitsOnGate):
+                    res = resolve_wait(g, target.id)
+                elif target.verdict in (ReadVerdict.HOLDS, ReadVerdict.MAY_LAND):
+                    res = land(g, target.id)
+                elif rng.random() < 0.3:
+                    res = park_on_gate(g, target.id, f"run-{step}", f"feat/{target.id}", f"sha{step:04x}")
+                elif rng.random() < 0.15:
+                    res = refine(g, target.id, f"ref-{step}", _charter(f"{target.id}-r{step}"))
+                else:
+                    res = record_read(g, target.id, ReadVerdict.HOLDS)
+            elif not target.owner_approved:
+                roll = rng.random()
+                if roll < 0.75:
+                    res = approve(g, target.id)
+                elif roll < 0.9:
+                    res = refine(g, target.id, f"ref-{step}")
+                else:
+                    res = reject(g, target.id, f"not approved at step {step}")
+            elif not isinstance(target.wait, Ready):
+                res = resolve_wait(g, target.id)
+            else:
+                res = claim(g, target.id, execution=_exec_ref(target.id, sha=f"c{step:06x}"))
+
+            if isinstance(res, TicketGraph):
+                g = res
+                for k, h in before_hashes.items():
+                    assert g.tickets[k].content_hash() == h
+
+
+def test_json_v1_backwards_compat_and_v2_round_trip_hash_invariance():
+    # Legacy schema_version=1 JSON without require_owner_approval / owner_approved / execution loads cleanly
+    v1_payload = json.dumps({
+        "schema_version": 1,
+        "tickets": [
+            {
+                "id": "LEG-1",
+                "title": "Legacy ticket",
+                "priority": 1,
+                "problem_class": "BOUNDED_BUILD",
+                "charter": {"domain": "legacy", "finite_oracle": "pytest", "out_of_scope": "cli"},
+                "deps": [],
+                "wait": {"kind": "Ready"},
+                "status": "OPEN",
+                "reads": 0,
+                "builds": 0,
+                "verdict": None,
+                "owner_resolved": False,
+                "blockers": [],
+                "notes": [],
+            }
+        ],
+    })
+    loaded_v1 = from_json(v1_payload)
+    expected_v1 = _ok(add_ticket(
+        TicketGraph(),
+        Ticket(
+            id="LEG-1",
+            title="Legacy ticket",
+            priority=1,
+            problem_class=ProblemClass.BOUNDED_BUILD,
+            charter=TicketCharter("legacy", "pytest", "cli"),
+        ),
+    ))
+    assert loaded_v1 == expected_v1
+    assert loaded_v1.require_owner_approval is False
+    assert loaded_v1.tickets["LEG-1"].owner_approved is False
+    assert loaded_v1.tickets["LEG-1"].execution is None
+    assert loaded_v1.tickets["LEG-1"].content_hash() == expected_v1.tickets["LEG-1"].content_hash()
+
+    # 60-trial randomized v2 round-trip across require_owner_approval, owner_approved, WaitsOnGate, ExecutionRef
+    rng = random.Random(20261211)
+    for trial in range(60):
+        req_app = bool(trial % 2)
+        g = TicketGraph(require_owner_approval=req_app)
+        n = rng.randint(3, 8)
+        ids = [f"V2-{trial}-{i}" for i in range(n)]
+        for i, tid in enumerate(ids):
+            deps = tuple(rng.sample(ids[:i], k=rng.randint(0, min(2, i))))
+            pclass = rng.choice(tuple(ProblemClass))
+            status = rng.choice((TicketStatus.OPEN, TicketStatus.CLAIMED, TicketStatus.PARKED, TicketStatus.DROPPED))
+            owner_app = True if (req_app and status is TicketStatus.CLAIMED) else (rng.random() < 0.5)
+            owner_res = True if (pclass is ProblemClass.POLICY_UNRULED and status is TicketStatus.CLAIMED) else (owner_app or rng.random() < 0.4)
+            wait = rng.choice((
+                Ready(),
+                WaitsOnDeploy(f"v{i}"),
+                WaitsOnOwner(f"c{i}"),
+                WaitsOnGate(f"run-{trial}-{i}", f"feat/{tid}", f"sha{trial:02x}{i:02x}"),
+                WaitsOnDep(deps[0]) if deps else Ready(),
+            ))
+            execution = _exec_ref(f"{trial}-{i}", sha=f"e{trial:02x}{i:02x}") if rng.random() < 0.6 else None
+            t = Ticket(
+                id=tid,
+                title=f"Node {tid}",
+                priority=rng.randint(-2, 5),
+                problem_class=pclass,
+                charter=_charter(tid),
+                deps=deps,
+                wait=wait,
+                status=status,
+                reads=rng.randint(0, 2),
+                builds=rng.randint(0, 2),
+                owner_resolved=owner_res,
+                owner_approved=owner_app,
+                execution=execution,
+            )
+            g = _ok(add_ticket(g, t))
+
+        serialized = to_json(g)
+        restored = from_json(serialized)
+        assert restored == g
+        assert restored.require_owner_approval is req_app
+        assert to_json(restored) == serialized
+        assert {k: v.content_hash() for k, v in restored.tickets.items()} == {
+            k: v.content_hash() for k, v in g.tickets.items()
+        }
+
+    # Malformed v2 payloads fail loudly with ValueError
+    base_ticket = {
+        "id": "A", "title": "A", "priority": 1, "problem_class": "CLOSED",
+        "charter": {"domain": "d", "finite_oracle": "o", "out_of_scope": "s"},
+        "deps": [], "wait": {"kind": "Ready"}, "status": "OPEN",
+        "reads": 0, "builds": 0, "verdict": None, "owner_resolved": False,
+        "owner_approved": False, "execution": None, "blockers": [], "notes": [],
+    }
+    bad_payloads = (
+        {"schema_version": True, "tickets": []},
+        {"schema_version": 2, "require_owner_approval": "yes", "tickets": []},
+        {"schema_version": 2, "tickets": [{**base_ticket, "owner_approved": 1}]},
+        {"schema_version": 2, "tickets": [{**base_ticket, "wait": {"kind": "WaitsOnGate", "run_id": "r1"}}]},
+        {"schema_version": 2, "tickets": [{**base_ticket, "wait": {"kind": "WaitsOnGate", "run_id": "r1", "branch": "b1", "sha": "   "}}]},
+        {"schema_version": 2, "tickets": [{**base_ticket, "execution": "bad"}]},
+        {"schema_version": 2, "tickets": [{**base_ticket, "execution": {"agent": "a", "branch": "b", "worktree": "/w"}}]},
+        {"schema_version": 2, "tickets": [{**base_ticket, "execution": {"agent": "a", "branch": "b", "worktree": "/w", "head_sha": ""}}]},
+        {"schema_version": 2, "require_owner_approval": True, "tickets": [{**base_ticket, "status": "CLAIMED", "owner_approved": False}]},
+    )
+    for bad in bad_payloads:
+        with pytest.raises(ValueError):
+            from_json(json.dumps(bad))
