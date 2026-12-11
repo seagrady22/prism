@@ -1,6 +1,6 @@
 """Prism: compress source files into token skeletons, and hand minimal packets to agents.
 
-- `prism.skeleton`: extract, compress and render Python, Markdown, TS/JS, Rust, and SQL
+- `prism.skeleton`: extract, compress and render Python, Markdown, TS/JS, Rust, SQL, and C/C++
   skeletons; keep KV-cache prefixes frozen (`FrozenPrefixSession`); hydrate exact spans.
 - `prism.bands`: the twelve bands and the per-band compressor the skeleton uses.
 - `prism.hub`: a local broker that builds node packets and runs agent CLIs (imported on first use).
@@ -30,6 +30,7 @@ from prism.skeleton import (
     compress_skeleton,
     estimate_tokens,
     extract_call_edges,
+    extract_cpp_skeleton,
     extract_file_skeleton,
     extract_markdown_skeleton,
     extract_python_skeleton,
@@ -67,6 +68,7 @@ __all__ = [
     "extract_ts_skeleton",
     "extract_rust_skeleton",
     "extract_sql_skeleton",
+    "extract_cpp_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
     "compress_skeleton",

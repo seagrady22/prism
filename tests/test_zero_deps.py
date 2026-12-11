@@ -39,6 +39,10 @@ t1 = sess.turn_one()
 t2 = sess.append_delta(hydrate_ids=['app/demo.py::helper'])
 assert t2.prompt_text.startswith(t1.prompt_text)
 assert t2.prefix_intact is True
+
+cpp_src = '#include <cstdint>\\nnamespace demo { inline int add(int a, int b) noexcept { return a + b; } }\\n'
+cpp_events = extract_skeleton(cpp_src, 'include/demo.hpp')
+assert cpp_events
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

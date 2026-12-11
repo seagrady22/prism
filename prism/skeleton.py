@@ -1,12 +1,12 @@
 """Prism token skeletons: a compact, addressed map of code and Markdown files.
 
 1. Extract (`extract_skeleton`, `extract_python_skeleton`, `extract_markdown_skeleton`,
-   `extract_ts_skeleton`, `extract_rust_skeleton`, `extract_sql_skeleton`).
+   `extract_ts_skeleton`, `extract_rust_skeleton`, `extract_sql_skeleton`, `extract_cpp_skeleton`).
    Every top-level statement of a Python file becomes one entry with its exact line range:
    the module docstring, each block of imports, each constant, function and class, and each
    method of a class (`Class.method`). Decorators and the comment lines directly above a
    definition belong to it. Markdown sections (`#` to `###`, skipping fenced code), plus
-   TypeScript/JavaScript, Rust, and SQL DDL declarations follow the same exact-span contract.
+   TypeScript/JavaScript, Rust, SQL DDL, and C/C++ declarations follow the same exact-span contract.
 2. Rank (`assign_relative_tiers`). Entries are ranked high/mid/low against each other by
    lexical novelty. Given a task, the entries that share its words (in their name,
    signature or source lines) come first instead.
@@ -58,6 +58,7 @@ __all__ = [
     "extract_ts_skeleton",
     "extract_rust_skeleton",
     "extract_sql_skeleton",
+    "extract_cpp_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
     "compress_skeleton",
@@ -67,7 +68,7 @@ __all__ = [
 ]
 
 SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
-    {".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sql"}
+    {".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sql", ".h", ".hpp", ".cpp", ".cc"}
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
 _SENSITIVE_NAMES = frozenset({".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"})
@@ -113,6 +114,7 @@ class SkeletonEvent:
     full_tokens: int = 0   # its rendered full form: address line plus source
     relative_tier: str = "mid"  # "high" | "mid" | "low" (set by assign_relative_tiers)
     body_terms: frozenset[str] = field(default=frozenset(), repr=False, compare=False)  # word stems of its source
+    container_end_line: int = field(default=0, repr=False, compare=False)  # full closing line for split containers (C++ class/namespace/extern)
 
 
 @dataclass(frozen=True)
@@ -192,7 +194,10 @@ def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
     name = parts[-1]
     is_test = (
         name.startswith("test_")
-        or name.endswith(("_test.py", "_test.rs", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js"))
+        or name.endswith((
+            "_test.py", "_test.rs", "_test.cpp", "_test.cc", "_test.h", "_test.hpp",
+            ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js",
+        ))
         or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
     )
     if is_test:
@@ -219,7 +224,16 @@ def _render_head(ev: SkeletonEvent, mode: str) -> str:
 
 
 def _make_event(
-    path: str, eid: str, kind: str, start: int, end: int, sig: str, lines: Sequence[str], band: str | None,
+    path: str,
+    eid: str,
+    kind: str,
+    start: int,
+    end: int,
+    sig: str,
+    lines: Sequence[str],
+    band: str | None,
+    *,
+    container_end_line: int = 0,
 ) -> SkeletonEvent:
     body = "\n".join(lines[start - 1 : end])
     ev = SkeletonEvent(
@@ -236,6 +250,7 @@ def _make_event(
         novelty_crest=_novelty_crest(body),
         section_progress=round((start - 1) / max(1, len(lines)), 3),
         body_terms=frozenset(_terms(body)),
+        container_end_line=container_end_line,
     )
     return replace(
         ev,
@@ -577,6 +592,1281 @@ def extract_sql_skeleton(source: str, path: str, *, band: str | None = None) -> 
     return tuple(events)
 
 
+_CPP_NUM_RX = re.compile(
+    r"0[xXbB][0-9A-Fa-f']+[A-Za-z0-9_]*"
+    r"|(?:\d[\d']*(?:\.[\d']*)?|\.\d[\d']*)(?:[eE][+-]?[\d']+)?[A-Za-z0-9_]*"
+)
+_CPP_IDENT_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CPP_MULTI_PUNCT = (
+    "...", "::", "->*", "->", "<=>", "<=", ">=", "==", "!=",
+    "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--",
+)
+_CPP_ATTR_KW = frozenset({"alignas", "__attribute__", "__declspec", "decltype", "noexcept", "sizeof", "alignof"})
+_CPP_QUAL_KW = frozenset({"const", "volatile", "noexcept", "override", "final", "mutable", "throw"})
+_CPP_NON_FUNC_NAMES = frozenset({
+    "if", "else", "for", "while", "switch", "catch", "return", "sizeof",
+    "alignof", "alignas", "decltype", "noexcept", "static_assert", "_Static_assert",
+    "requires", "__attribute__", "__declspec", "delete", "new",
+})
+_CPP_PREPROC_DIR_RX = re.compile(r"^#\s*([A-Za-z_][A-Za-z0-9_]*)")
+_CPP_INCLUDE_HDR_RX = re.compile(r'^#\s*include\s*[<"]([^>"]+)[>"]')
+_CPP_DEFINE_RX = re.compile(r"^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)(.*)")
+_CPP_IFNDEF_RX = re.compile(r"^#\s*ifndef\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+@dataclass(frozen=True)
+class _CppTok:
+    kind: str  # COMMENT | PREPROC | STRING | IDENT | NUMBER | PUNCT
+    text: str
+    start_line: int
+    end_line: int
+
+
+def _cpp_tokenize(source: str) -> tuple[list[_CppTok], list[_CppTok]]:
+    """Linear-time, ReDoS-safe C/C++ lexer splitting `(code_tokens, comment_tokens)`.
+
+    Handles `//` and `/* */` comments, `#...` directives with `\\` line continuations,
+    normal/prefixed string & char literals with escapes, C++11 raw strings `R"d(...)d"`,
+    and C++14 numeric digit separators (`1'000`) while keeping `<` and `>` separate so
+    nested template brackets (`Foo<Bar<int>>`) balance cleanly.
+    """
+    code_toks: list[_CppTok] = []
+    comments: list[_CppTok] = []
+    n = len(source)
+    pos = 0
+    line = 1
+    at_line_start = True
+
+    while pos < n:
+        ch = source[pos]
+
+        # Whitespace
+        if ch in " \t\r\v\f\n":
+            if ch == "\n":
+                line += 1
+                at_line_start = True
+            pos += 1
+            continue
+
+        # Line comment //
+        if ch == "/" and pos + 1 < n and source[pos + 1] == "/":
+            start_pos = pos
+            start_line = line
+            pos += 2
+            while pos < n:
+                if source[pos] == "\n":
+                    # Escaped newline continuation inside // comment
+                    if pos > start_pos and (source[pos - 1] == "\\" or (pos >= 2 and source[pos - 1] == "\r" and source[pos - 2] == "\\")):
+                        line += 1
+                        pos += 1
+                        continue
+                    break
+                pos += 1
+            comments.append(_CppTok("COMMENT", source[start_pos:pos], start_line, line))
+            continue
+
+        # Block comment /* ... */
+        if ch == "/" and pos + 1 < n and source[pos + 1] == "*":
+            start_pos = pos
+            start_line = line
+            end_pos = source.find("*/", pos + 2)
+            end_pos = n if end_pos == -1 else end_pos + 2
+            seg = source[start_pos:end_pos]
+            line += seg.count("\n")
+            comments.append(_CppTok("COMMENT", seg, start_line, line))
+            pos = end_pos
+            continue
+
+        # Preprocessor directive at start of line
+        if ch == "#" and at_line_start:
+            start_pos = pos
+            start_line = line
+            pos += 1
+            while pos < n:
+                c2 = source[pos]
+                if c2 == "/" and pos + 1 < n and source[pos + 1] == "*":
+                    end_c = source.find("*/", pos + 2)
+                    end_c = n if end_c == -1 else end_c + 2
+                    line += source[pos:end_c].count("\n")
+                    pos = end_c
+                    continue
+                if c2 == "\n":
+                    if source[pos - 1] == "\\" or (pos >= 2 and source[pos - 1] == "\r" and source[pos - 2] == "\\"):
+                        line += 1
+                        pos += 1
+                        continue
+                    break
+                pos += 1
+            code_toks.append(_CppTok("PREPROC", source[start_pos:pos], start_line, line))
+            at_line_start = False
+            continue
+
+        # Check string / raw-string prefixes (u8, u, U, L, R)
+        str_prefix_len = 0
+        is_raw = False
+        if ch == "R" and pos + 1 < n and source[pos + 1] == '"':
+            str_prefix_len, is_raw = 1, True
+        elif ch in ("u", "U", "L"):
+            if ch == "u" and pos + 1 < n and source[pos + 1] == "8":
+                if pos + 2 < n and source[pos + 2] in ('"', "'"):
+                    str_prefix_len = 2
+                elif pos + 3 < n and source[pos + 2] == "R" and source[pos + 3] == '"':
+                    str_prefix_len, is_raw = 3, True
+            elif pos + 1 < n and source[pos + 1] in ('"', "'"):
+                str_prefix_len = 1
+            elif pos + 2 < n and source[pos + 1] == "R" and source[pos + 2] == '"':
+                str_prefix_len, is_raw = 2, True
+
+        # C++11 raw string literal R"delim(...)delim"
+        if is_raw:
+            start_pos = pos
+            start_line = line
+            q_pos = pos + str_prefix_len  # points at '"'
+            open_paren = source.find("(", q_pos + 1, min(n, q_pos + 18))
+            if open_paren != -1 and not any(c in " \t\r\n()\\" for c in source[q_pos + 1 : open_paren]):
+                delim = source[q_pos + 1 : open_paren]
+                closing = f'){delim}"'
+                close_pos = source.find(closing, open_paren + 1)
+                end_pos = n if close_pos == -1 else close_pos + len(closing)
+                seg = source[start_pos:end_pos]
+                line += seg.count("\n")
+                code_toks.append(_CppTok("STRING", seg, start_line, line))
+                pos = end_pos
+                at_line_start = False
+                continue
+
+        # Normal string or char literal
+        if str_prefix_len > 0 or ch in ('"', "'"):
+            start_pos = pos
+            start_line = line
+            q_pos = pos + str_prefix_len
+            quote = source[q_pos]
+            pos = q_pos + 1
+            while pos < n:
+                c2 = source[pos]
+                if c2 == "\\" and pos + 1 < n:
+                    if source[pos + 1] == "\n":
+                        line += 1
+                    elif source[pos + 1] == "\r" and pos + 2 < n and source[pos + 2] == "\n":
+                        line += 1
+                        pos += 1
+                    pos += 2
+                    continue
+                if c2 == quote:
+                    pos += 1
+                    break
+                if c2 == "\n":
+                    break
+                pos += 1
+            code_toks.append(_CppTok("STRING", source[start_pos:pos], start_line, line))
+            at_line_start = False
+            continue
+
+        # Numeric literal (matched before single quote so 1'000 stays one NUMBER)
+        if ch.isdigit() or (ch == "." and pos + 1 < n and source[pos + 1].isdigit()):
+            m = _CPP_NUM_RX.match(source, pos)
+            assert m is not None
+            code_toks.append(_CppTok("NUMBER", m.group(0), line, line))
+            pos = m.end()
+            at_line_start = False
+            continue
+
+        # Identifier
+        if ch.isalpha() or ch == "_":
+            m = _CPP_IDENT_RX.match(source, pos)
+            assert m is not None
+            code_toks.append(_CppTok("IDENT", m.group(0), line, line))
+            pos = m.end()
+            at_line_start = False
+            continue
+
+        # Punctuation / operators
+        matched_op = ch
+        for op in _CPP_MULTI_PUNCT:
+            if source.startswith(op, pos):
+                matched_op = op
+                break
+        code_toks.append(_CppTok("PUNCT", matched_op, line, line))
+        pos += len(matched_op)
+        at_line_start = False
+
+    return code_toks, comments
+
+
+def _cpp_clean_comment_line(text: str) -> str:
+    """First meaningful prose line inside a C/C++ comment block."""
+    for raw in text.splitlines():
+        s = raw.strip()
+        for pfx in ("///", "//!", "//", "/**", "/*", "*/", "*"):
+            if s.startswith(pfx):
+                s = s[len(pfx) :].strip()
+        if s.endswith("*/"):
+            s = s[:-2].strip()
+        if s and not set(s) <= {"-", "=", "*", "/", "_"}:
+            return s
+    return ""
+
+
+def _cpp_preproc_kind(tok: _CppTok) -> str:
+    m = _CPP_PREPROC_DIR_RX.match(tok.text)
+    return m.group(1) if m else ""
+
+
+def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_ch: str, limit: int) -> int:
+    """Return index of matching `close_ch` for `toks[idx].text == open_ch` (skipping PREPROC)."""
+    depth = 0
+    for k in range(idx, limit):
+        t = toks[k]
+        if t.kind == "PREPROC":
+            continue
+        if t.text == open_ch:
+            depth += 1
+        elif t.text == close_ch:
+            depth -= 1
+            if depth <= 0:
+                return k
+    return limit - 1
+
+
+def _cpp_skip_angles(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
+    """Given `toks[idx].text == '<'`, return index of matching `'>'` (respecting `(...)` / `[...]`)."""
+    depth = 0
+    k = idx
+    while k < limit:
+        t = toks[k]
+        if t.kind == "PREPROC":
+            k += 1
+            continue
+        if t.text == "(":
+            k = _cpp_match_balanced(toks, k, "(", ")", limit) + 1
+            continue
+        if t.text == "[":
+            k = _cpp_match_balanced(toks, k, "[", "]", limit) + 1
+            continue
+        if t.text == "<":
+            depth += 1
+        elif t.text == ">":
+            depth -= 1
+            if depth <= 0:
+                return k
+        elif t.text in (";", "{", "}") and depth > 0:
+            # Comparison `<`, not a template argument list
+            return idx
+        k += 1
+    return limit - 1
+
+
+def _cpp_skip_attributes(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
+    """Skip C++11 `[[...]]`, `alignas(...)`, `__attribute__((...))`, `__declspec(...)`."""
+    k = idx
+    while k < limit:
+        t = toks[k]
+        if t.kind == "PREPROC":
+            break
+        if t.text == "[" and k + 1 < limit and toks[k + 1].text == "[":
+            end_b = _cpp_match_balanced(toks, k, "[", "]", limit)
+            k = end_b + 1
+            continue
+        if t.kind == "IDENT" and t.text in ("alignas", "__attribute__", "__declspec") and k + 1 < limit and toks[k + 1].text == "(":
+            end_p = _cpp_match_balanced(toks, k + 1, "(", ")", limit)
+            k = end_p + 1
+            continue
+        break
+    return k
+
+
+def _cpp_skip_requires_clause(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
+    """Skip a C++20 `requires <constraint>` clause starting at `toks[idx].text == 'requires'`."""
+    k = idx + 1
+    while k < limit:
+        t = toks[k]
+        if t.kind == "PREPROC":
+            k += 1
+            continue
+        if t.text == "(":
+            k = _cpp_match_balanced(toks, k, "(", ")", limit) + 1
+            # Optional requires-expression body `{ ... }`
+            if k < limit and toks[k].text == "{":
+                k = _cpp_match_balanced(toks, k, "{", "}", limit) + 1
+        elif t.text == "!":
+            k += 1
+            continue
+        elif t.kind == "IDENT":
+            # Qualified concept name like `std::integral<T>`
+            k += 1
+            while k < limit and toks[k].text == "::":
+                k += 2
+            if k < limit and toks[k].text == "<":
+                k = _cpp_skip_angles(toks, k, limit) + 1
+        else:
+            break
+        if k < limit and toks[k].text in ("&&", "||"):
+            k += 1
+            continue
+        break
+    return k
+
+
+def _cpp_match_preproc_if_end(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
+    """Return index of matching `#endif` for a `#if`/`#ifdef`/`#ifndef` at `idx`."""
+    depth = 0
+    for k in range(idx, limit):
+        if toks[k].kind != "PREPROC":
+            continue
+        d = _cpp_preproc_kind(toks[k])
+        if d in ("if", "ifdef", "ifndef"):
+            depth += 1
+        elif d == "endif":
+            depth -= 1
+            if depth <= 0:
+                return k
+    return limit - 1
+
+
+def _cpp_is_include_only_if(toks: Sequence[_CppTok], idx: int, endif_idx: int) -> bool:
+    """True when `#if ... #endif` contains only `#include` and nested conditional directives."""
+    has_include = False
+    for k in range(idx + 1, endif_idx):
+        if toks[k].kind != "PREPROC":
+            return False
+        d = _cpp_preproc_kind(toks[k])
+        if d == "include":
+            has_include = True
+        elif d not in ("if", "ifdef", "ifndef", "elif", "else", "endif"):
+            return False
+    return has_include
+
+
+def _cpp_sig_text(lines: Sequence[str], start_line: int, end_line: int, doc: str = "") -> str:
+    """Collapse a C/C++ declaration header into a concise one-line signature."""
+    raw = " ".join(ln.strip() for ln in lines[start_line - 1 : end_line] if ln.strip())
+    raw = raw.replace("( ", "(")
+    # Strip trailing opening brace body if declaration and body share a line (keep empty `{}` init)
+    brace_pos = raw.find("{")
+    if brace_pos > 0 and raw[brace_pos : brace_pos + 2] != "{}" and not raw[:brace_pos].rstrip().endswith("="):
+        raw = raw[:brace_pos].rstrip()
+    raw = raw.rstrip(";").strip()
+    if doc and len(raw) < 72:
+        raw = f"{raw}  // {doc}"
+    return _clip(raw)
+
+
+def _cpp_skip_operator_name(toks: Sequence[_CppTok], op_idx: int, limit: int) -> tuple[str, int]:
+    """Starting at `toks[op_idx].text == 'operator'`, return `(clean_op_name, next_idx)`."""
+    k = op_idx + 1
+    if k >= limit:
+        return "operator", k
+    # Call / subscript operators: operator() / operator[]
+    if toks[k].text == "(" and k + 1 < limit and toks[k + 1].text == ")":
+        return "operator()", k + 2
+    if toks[k].text == "[" and k + 1 < limit and toks[k + 1].text == "]":
+        return "operator[]", k + 2
+    # new / delete / new[] / delete[]
+    if toks[k].kind == "IDENT" and toks[k].text in ("new", "delete"):
+        op_txt = toks[k].text
+        k += 1
+        if k + 1 < limit and toks[k].text == "[" and toks[k + 1].text == "]":
+            op_txt += "[]"
+            k += 2
+        return f"operator_{op_txt}", k
+    # Punctuation operators (including <<, >>, <=>, ->*, etc.)
+    if toks[k].kind == "PUNCT":
+        parts = [toks[k].text]
+        k += 1
+        if parts[0] in ("<", ">") and k < limit and toks[k].text == parts[0]:
+            parts.append(toks[k].text)
+            k += 1
+            if k < limit and toks[k].text == "=":
+                parts.append("=")
+                k += 1
+        return "operator" + "".join(parts), k
+    # Conversion operator: `operator bool() const`, `operator std::string_view() const`
+    conv_parts: list[str] = []
+    while k < limit and toks[k].text not in ("(", ";", "{"):
+        if toks[k].kind == "IDENT":
+            conv_parts.append(toks[k].text)
+        elif toks[k].text == "<":
+            k = _cpp_skip_angles(toks, k, limit)
+        k += 1
+    suffix = "_".join(conv_parts[-2:]) if conv_parts else "conv"
+    return f"operator_{suffix}", k
+
+
+def _cpp_try_tag_decl(
+    toks: Sequence[_CppTok],
+    cur: int,
+    limit: int,
+) -> tuple[str, str, int, int, int] | None:
+    """Check if `toks[cur]` starts a `struct`/`class`/`union`/`enum` definition or forward decl.
+
+    Returns `(kw, name, open_brace_idx, close_brace_idx, semi_idx)` where `open_brace_idx == -1`
+    for forward declarations, or `None` if this is a variable/function using an elaborated type.
+    """
+    kw = toks[cur].text
+    if kw not in ("struct", "class", "union", "enum"):
+        return None
+    k = cur + 1
+    if kw == "enum" and k < limit and toks[k].text in ("class", "struct"):
+        kw = f"enum {toks[k].text}"
+        k += 1
+    k = _cpp_skip_attributes(toks, k, limit)
+
+    # Collect tag name tokens before `:`, `{`, `;` (handles `GEX_API Widget final`, `Box<T*>`)
+    name_parts: list[str] = []
+    while k < limit:
+        t = toks[k]
+        if t.kind == "PREPROC":
+            k += 1
+            continue
+        if t.text in ("{", ";", ":"):
+            break
+        if t.text in ("(", "=", "*", "&", "["):
+            # Variable or function with elaborated return type (e.g. `struct Foo* make_foo()`)
+            return None
+        if t.text == "<":
+            k = _cpp_skip_angles(toks, k, limit) + 1
+            continue
+        if t.kind == "IDENT":
+            if t.text != "final":
+                name_parts.append(t.text)
+            k += 1
+            continue
+        if t.text == "::":
+            if name_parts:
+                name_parts.append(".")
+            k += 1
+            continue
+        return None
+
+    # Handle `GEX_API Widget` export macro before class/struct name
+    if len(name_parts) >= 2 and "." not in name_parts:
+        clean_name = name_parts[-1]
+    else:
+        clean_name = "".join(name_parts).strip(".")
+
+    # Skip base-class list or enum underlying type `: ...` up to `{` or `;`
+    if k < limit and toks[k].text == ":":
+        k += 1
+        while k < limit:
+            t = toks[k]
+            if t.kind == "PREPROC":
+                k += 1
+                continue
+            if t.text in ("{", ";"):
+                break
+            if t.text == "<":
+                k = _cpp_skip_angles(toks, k, limit) + 1
+                continue
+            if t.text == "(":
+                k = _cpp_match_balanced(toks, k, "(", ")", limit) + 1
+                continue
+            k += 1
+
+    if k >= limit:
+        return None
+    if toks[k].text == ";":
+        return (kw, clean_name, -1, -1, k)
+    if toks[k].text != "{":
+        return None
+
+    open_b = k
+    close_b = _cpp_match_balanced(toks, open_b, "{", "}", limit)
+    # Scan past closing `}` to trailing `;` (covers `typedef struct { ... } Alias;` or `struct S {} v;`)
+    semi = close_b + 1
+    while semi < limit and toks[semi].text != ";":
+        if toks[semi].text == "{":
+            semi = _cpp_match_balanced(toks, semi, "{", "}", limit)
+        elif toks[semi].text == "(":
+            semi = _cpp_match_balanced(toks, semi, "(", ")", limit)
+        semi += 1
+    if semi >= limit:
+        semi = close_b
+    return (kw, clean_name, open_b, close_b, semi)
+
+
+def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract C/C++ declarations with exact 1-based line spans using Python stdlib only.
+
+    Extracts header doc/comment preamble, `#include` blocks, `namespace` / `extern "C"` blocks,
+    `struct` / `class` / `union` / `enum` / `enum class` / `typedef struct` declarations,
+    `static_assert` / `constexpr` / `#define` / `using` constants, and free/member function
+    definitions & declarations (including templates, `inline`, `noexcept`, multi-line signatures,
+    and string/comment-safe brace matching).
+    """
+    lines = source.splitlines()
+    if not lines:
+        return ()
+
+    code_toks, comments = _cpp_tokenize(source)
+    code_lines: set[int] = set()
+    for t in code_toks:
+        for ln in range(t.start_line, t.end_line + 1):
+            code_lines.add(ln)
+
+    # Map standalone comment spans (no code tokens on their lines) by end_line
+    standalone_comments: list[_CppTok] = [
+        c for c in comments if all(ln not in code_lines for ln in range(c.start_line, c.end_line + 1))
+    ]
+    comment_by_end: dict[int, _CppTok] = {c.end_line: c for c in standalone_comments}
+
+    default_band = band or infer_se_band(path)
+    type_band = band or ("TYPES" if default_band == "MODEL" else default_band)
+    events: list[SkeletonEvent] = []
+    seen: set[str] = set()
+
+    def add_ev(
+        name: str,
+        kind: str,
+        start: int,
+        end: int,
+        sig: str,
+        *,
+        ev_band: str | None = None,
+        container_end_line: int = 0,
+    ) -> str:
+        eid = f"{path}::{name}"
+        if eid in seen:
+            eid = f"{eid}@L{start}"
+        seen.add(eid)
+        events.append(
+            _make_event(
+                path,
+                eid,
+                kind,
+                start,
+                end,
+                sig,
+                lines,
+                ev_band or default_band,
+                container_end_line=container_end_line,
+            )
+        )
+        return eid
+
+    def attached_doc(decl_line: int, floor: int) -> tuple[int, str]:
+        s = decl_line
+        doc_chunks: list[_CppTok] = []
+        while s - 1 > floor:
+            c = comment_by_end.get(s - 1)
+            if c is None or c.start_line <= floor:
+                break
+            doc_chunks.append(c)
+            s = c.start_line
+        doc = ""
+        for c in reversed(doc_chunks):
+            cleaned = _cpp_clean_comment_line(c.text)
+            if cleaned:
+                doc = cleaned
+                break
+        return s, doc
+
+    # --- Top-of-file header doc/comment preamble ---
+    start_idx = 0
+    top_floor = 0
+    guard_name = ""
+    first_non_preamble = 0
+    while first_non_preamble < len(code_toks):
+        t = code_toks[first_non_preamble]
+        if t.kind != "PREPROC":
+            break
+        d = _cpp_preproc_kind(t)
+        if d == "pragma":
+            first_non_preamble += 1
+            continue
+        if d == "ifndef" and not guard_name and first_non_preamble + 1 < len(code_toks):
+            m_if = _CPP_IFNDEF_RX.match(t.text)
+            nxt = code_toks[first_non_preamble + 1]
+            if m_if and nxt.kind == "PREPROC" and _cpp_preproc_kind(nxt) == "define":
+                m_def = _CPP_DEFINE_RX.match(nxt.text.splitlines()[0])
+                if m_def and m_def.group(1) == m_if.group(1) and not m_def.group(2).strip():
+                    guard_name = m_if.group(1)
+                    first_non_preamble += 2
+                    continue
+        break
+
+    boundary_line = code_toks[first_non_preamble].start_line if first_non_preamble < len(code_toks) else len(lines) + 1
+    pre_comments = [c for c in standalone_comments if c.end_line < boundary_line]
+    if pre_comments:
+        last_pre_line = max(
+            [c.end_line for c in pre_comments]
+            + [code_toks[k].end_line for k in range(first_non_preamble)]
+        )
+        next_is_preproc = first_non_preamble < len(code_toks) and code_toks[first_non_preamble].kind == "PREPROC"
+        has_gap = boundary_line - last_pre_line > 1
+        has_top_preproc = first_non_preamble > 0
+        if has_top_preproc or next_is_preproc or has_gap or first_non_preamble >= len(code_toks):
+            first_pre_line = min(
+                [c.start_line for c in pre_comments]
+                + [code_toks[k].start_line for k in range(first_non_preamble)]
+            )
+            doc_summary = next((_cpp_clean_comment_line(c.text) for c in pre_comments if _cpp_clean_comment_line(c.text)), "")
+            add_ev("__doc__", "doc", first_pre_line, last_pre_line, _clip(doc_summary or lines[first_pre_line - 1].strip()))
+            top_floor = last_pre_line
+            start_idx = first_non_preamble
+    elif first_non_preamble > 0:
+        # Advance past empty header guards / standalone `#pragma once` so `#define GUARD` is not emitted as const
+        start_idx = first_non_preamble
+        top_floor = code_toks[first_non_preamble - 1].end_line
+
+    def parse_scope(lo: int, hi: int, *, prefix: str, in_class: bool, floor: int) -> int:
+        idx = lo
+        while idx < hi:
+            t = code_toks[idx]
+
+            # Stray semicolons
+            if t.text == ";":
+                idx += 1
+                continue
+
+            # Class access specifiers: public: / protected: / private:
+            if in_class and t.kind == "IDENT" and t.text in ("public", "protected", "private") and idx + 1 < hi and code_toks[idx + 1].text == ":":
+                idx += 2
+                continue
+
+            # Preprocessor directives
+            if t.kind == "PREPROC":
+                d = _cpp_preproc_kind(t)
+                # Group `#include` lines and include-only `#if ... #endif` wrappers
+                is_inc_block = d == "include" or (
+                    d in ("if", "ifdef", "ifndef")
+                    and _cpp_is_include_only_if(code_toks, idx, _cpp_match_preproc_if_end(code_toks, idx, hi))
+                )
+                if is_inc_block:
+                    inc_start_line = t.start_line
+                    inc_end_line = t.end_line
+                    headers: list[str] = []
+                    k = idx
+                    while k < hi and code_toks[k].kind == "PREPROC":
+                        dk = _cpp_preproc_kind(code_toks[k])
+                        if dk == "include":
+                            m_h = _CPP_INCLUDE_HDR_RX.match(code_toks[k].text)
+                            if m_h:
+                                headers.append(m_h.group(1))
+                            inc_end_line = code_toks[k].end_line
+                            k += 1
+                            continue
+                        if dk in ("if", "ifdef", "ifndef"):
+                            end_if = _cpp_match_preproc_if_end(code_toks, k, hi)
+                            if _cpp_is_include_only_if(code_toks, k, end_if):
+                                for j in range(k + 1, end_if):
+                                    m_h = _CPP_INCLUDE_HDR_RX.match(code_toks[j].text)
+                                    if m_h:
+                                        headers.append(m_h.group(1))
+                                inc_end_line = code_toks[end_if].end_line
+                                k = end_if + 1
+                                continue
+                        break
+                    sig = _clip("imports: " + ", ".join(dict.fromkeys(headers))) if headers else _clip(t.text)
+                    add_ev(f"{prefix}imports", "imports", inc_start_line, inc_end_line, sig)
+                    floor = max(floor, inc_end_line)
+                    idx = k
+                    continue
+
+                if d == "define":
+                    first_ln = t.text.splitlines()[0]
+                    m_def = _CPP_DEFINE_RX.match(first_ln)
+                    if m_def:
+                        macro_name = m_def.group(1)
+                        macro_body = m_def.group(2).strip()
+                        if macro_name == guard_name and not macro_body:
+                            idx += 1
+                            continue
+                        s_line, doc = attached_doc(t.start_line, floor)
+                        sig = _clip(first_ln.strip() + (" ..." if t.end_line > t.start_line else "") + (f"  // {doc}" if doc and len(first_ln) < 70 else ""))
+                        add_ev(f"{prefix}{macro_name}", "const", s_line, t.end_line, sig)
+                        floor = max(floor, t.end_line)
+                    idx += 1
+                    continue
+
+                # Other preprocessor directives (#if, #ifdef, #else, #endif, #pragma, #undef, etc.)
+                idx += 1
+                continue
+
+            # extern "C" { ... } block
+            if (
+                not in_class
+                and t.kind == "IDENT"
+                and t.text == "extern"
+                and idx + 2 < hi
+                and code_toks[idx + 1].kind == "STRING"
+                and code_toks[idx + 2].text == "{"
+            ):
+                lang_lit = code_toks[idx + 1].text
+                open_b = idx + 2
+                close_b = _cpp_match_balanced(code_toks, open_b, "{", "}", hi)
+                close_line = code_toks[close_b].end_line
+                open_line = code_toks[open_b].start_line
+                s_line, doc = attached_doc(t.start_line, floor)
+                lang_slug = re.sub(r"[^a-z0-9]+", "_", lang_lit.lower()).strip("_") or "c"
+                sig = _clip(f"extern {lang_lit} {{" + (f"  // {doc}" if doc else ""))
+                if open_line >= close_line:
+                    add_ev(f"{prefix}extern_{lang_slug}", "block", s_line, close_line, sig, container_end_line=close_line)
+                    floor = max(floor, close_line)
+                    idx = close_b + 1
+                    continue
+                before_len = len(events)
+                hdr_idx = len(events)
+                add_ev(f"{prefix}extern_{lang_slug}", "block", s_line, open_line, sig, container_end_line=close_line)
+                parse_scope(open_b + 1, close_b, prefix=prefix, in_class=False, floor=open_line)
+                if len(events) == before_len + 1:
+                    # Empty extern block -> cover full span
+                    ev = events[hdr_idx]
+                    events[hdr_idx] = _make_event(path, ev.event_id, "block", s_line, close_line, sig, lines, default_band, container_end_line=close_line)
+                floor = max(floor, close_line)
+                idx = close_b + 1
+                continue
+
+            # namespace [inline] [a::b] { ... } or namespace alias = ...;
+            if not in_class and (
+                (t.kind == "IDENT" and t.text == "namespace")
+                or (t.kind == "IDENT" and t.text == "inline" and idx + 1 < hi and code_toks[idx + 1].text == "namespace")
+            ):
+                k = idx + (2 if t.text == "inline" else 1)
+                ns_parts: list[str] = []
+                while k < hi and (code_toks[k].kind == "IDENT" or code_toks[k].text == "::"):
+                    if code_toks[k].kind == "IDENT":
+                        ns_parts.append(code_toks[k].text)
+                    k += 1
+                if k < hi and code_toks[k].text == "=":
+                    semi = k + 1
+                    while semi < hi and code_toks[semi].text != ";":
+                        semi += 1
+                    end_l = code_toks[min(semi, hi - 1)].end_line
+                    s_line, doc = attached_doc(t.start_line, floor)
+                    alias = ns_parts[0] if ns_parts else f"namespace@L{s_line}"
+                    add_ev(f"{prefix}{alias}", "const", s_line, end_l, _cpp_sig_text(lines, t.start_line, end_l, doc))
+                    floor = max(floor, end_l)
+                    idx = semi + 1
+                    continue
+                if k < hi and code_toks[k].text == "{":
+                    open_b = k
+                    close_b = _cpp_match_balanced(code_toks, open_b, "{", "}", hi)
+                    open_line = code_toks[open_b].start_line
+                    close_line = code_toks[close_b].end_line
+                    s_line, doc = attached_doc(t.start_line, floor)
+                    ns_label = "::".join(ns_parts)
+                    ns_name = ".".join(ns_parts) if ns_parts else "anonymous_namespace"
+                    child_prefix = f"{prefix}{ns_name}." if ns_parts else prefix
+                    sig = _clip((f"namespace {ns_label} {{" if ns_label else "namespace {") + (f"  // {doc}" if doc else ""))
+                    if open_line >= close_line:
+                        add_ev(f"{prefix}{ns_name}", "block", s_line, close_line, sig, container_end_line=close_line)
+                        floor = max(floor, close_line)
+                        idx = close_b + 1
+                        continue
+                    before_len = len(events)
+                    hdr_idx = len(events)
+                    add_ev(f"{prefix}{ns_name}", "block", s_line, open_line, sig, container_end_line=close_line)
+                    parse_scope(open_b + 1, close_b, prefix=child_prefix, in_class=False, floor=open_line)
+                    if len(events) == before_len + 1:
+                        ev = events[hdr_idx]
+                        events[hdr_idx] = _make_event(path, ev.event_id, "block", s_line, close_line, sig, lines, default_band, container_end_line=close_line)
+                    floor = max(floor, close_line)
+                    idx = close_b + 1
+                    continue
+
+            # static_assert(...) / _Static_assert(...)
+            if t.kind == "IDENT" and t.text in ("static_assert", "_Static_assert"):
+                k = idx + 1
+                if k < hi and code_toks[k].text == "(":
+                    k = _cpp_match_balanced(code_toks, k, "(", ")", hi) + 1
+                while k < hi and code_toks[k].text != ";":
+                    k += 1
+                end_l = code_toks[min(k, hi - 1)].end_line
+                s_line, doc = attached_doc(t.start_line, floor)
+                add_ev(f"{prefix}static_assert@L{s_line}", "const", s_line, end_l, _cpp_sig_text(lines, t.start_line, end_l, doc))
+                floor = max(floor, end_l)
+                idx = k + 1
+                continue
+
+            # Track optional `template <...> [requires ...]` prefix
+            decl_start = idx
+            cur = idx
+            has_template = False
+            while cur < hi and code_toks[cur].kind == "IDENT" and code_toks[cur].text == "template":
+                if cur + 1 < hi and code_toks[cur + 1].text == "<":
+                    has_template = True
+                    cur = _cpp_skip_angles(code_toks, cur + 1, hi) + 1
+                    if cur < hi and code_toks[cur].kind == "IDENT" and code_toks[cur].text == "requires":
+                        cur = _cpp_skip_requires_clause(code_toks, cur, hi)
+                else:
+                    break
+            cur = _cpp_skip_attributes(code_toks, cur, hi)
+            if cur >= hi:
+                break
+
+            ct = code_toks[cur]
+
+            # `using` alias or using-declaration group
+            if ct.kind == "IDENT" and ct.text == "using":
+                # Check if `using Alias = Type;` vs `using foo::bar;` / `using namespace x;`
+                scan = cur + 1
+                has_eq = False
+                while scan < hi and code_toks[scan].text != ";":
+                    if code_toks[scan].text == "=":
+                        has_eq = True
+                    elif code_toks[scan].text == "<":
+                        scan = _cpp_skip_angles(code_toks, scan, hi)
+                    elif code_toks[scan].text == "(":
+                        scan = _cpp_match_balanced(code_toks, scan, "(", ")", hi)
+                    scan += 1
+                end_l = code_toks[min(scan, hi - 1)].end_line
+                s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                if has_eq and cur + 1 < hi and code_toks[cur + 1].kind == "IDENT":
+                    alias = code_toks[cur + 1].text
+                    add_ev(f"{prefix}{alias}", "const", s_line, end_l, _cpp_sig_text(lines, code_toks[decl_start].start_line, end_l, doc), ev_band=type_band)
+                    floor = max(floor, end_l)
+                    idx = scan + 1
+                    continue
+                if not in_class and not has_template:
+                    # Group consecutive non-alias `using ...;` lines
+                    grp_end = scan
+                    nxt = scan + 1
+                    while nxt < hi and code_toks[nxt].kind == "IDENT" and code_toks[nxt].text == "using":
+                        s2 = nxt + 1
+                        eq2 = False
+                        while s2 < hi and code_toks[s2].text != ";":
+                            if code_toks[s2].text == "=":
+                                eq2 = True
+                            s2 += 1
+                        if eq2:
+                            break
+                        grp_end = s2
+                        nxt = s2 + 1
+                    end_l = code_toks[min(grp_end, hi - 1)].end_line
+                    add_ev(f"{prefix}using", "const", s_line, end_l, _cpp_sig_text(lines, code_toks[decl_start].start_line, code_toks[decl_start].start_line, doc))
+                    floor = max(floor, end_l)
+                    idx = grp_end + 1
+                    continue
+                idx = scan + 1
+                continue
+
+            # `typedef` (including `typedef struct { ... } Alias;` and `typedef enum { ... } Alias;`)
+            if ct.kind == "IDENT" and ct.text == "typedef":
+                k = _cpp_skip_attributes(code_toks, cur + 1, hi)
+                if k < hi and code_toks[k].kind == "IDENT" and code_toks[k].text in ("struct", "class", "union", "enum"):
+                    tag_info = _cpp_try_tag_decl(code_toks, k, hi)
+                    if tag_info is not None:
+                        kw, tag_name, open_b, close_b, semi = tag_info
+                        alias = ""
+                        if close_b != -1:
+                            for j in range(semi - 1, close_b, -1):
+                                if code_toks[j].kind == "IDENT":
+                                    alias = code_toks[j].text
+                                    break
+                        name = alias or tag_name or f"{kw}@L{code_toks[decl_start].start_line}"
+                        end_l = code_toks[semi].end_line
+                        s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                        hdr_end_l = code_toks[open_b].start_line if open_b != -1 else end_l
+                        sig = _cpp_sig_text(lines, code_toks[decl_start].start_line, hdr_end_l, doc)
+                        add_ev(f"{prefix}{name}", "class" if open_b != -1 else "const", s_line, end_l, sig, ev_band=type_band, container_end_line=end_l)
+                        floor = max(floor, end_l)
+                        idx = semi + 1
+                        continue
+                # Plain typedef `typedef uint64_t my_int;` or `typedef void (*Fn)(int);`
+                semi = cur + 1
+                while semi < hi and code_toks[semi].text != ";":
+                    if code_toks[semi].text == "(":
+                        semi = _cpp_match_balanced(code_toks, semi, "(", ")", hi)
+                    elif code_toks[semi].text == "{":
+                        semi = _cpp_match_balanced(code_toks, semi, "{", "}", hi)
+                    semi += 1
+                end_l = code_toks[min(semi, hi - 1)].end_line
+                td_name = ""
+                for j in range(min(semi, hi) - 1, cur, -1):
+                    if code_toks[j].kind == "IDENT":
+                        td_name = code_toks[j].text
+                        break
+                s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                add_ev(
+                    f"{prefix}{td_name or f'typedef@L{s_line}'}",
+                    "const",
+                    s_line,
+                    end_l,
+                    _cpp_sig_text(lines, code_toks[decl_start].start_line, end_l, doc),
+                    ev_band=type_band,
+                )
+                floor = max(floor, end_l)
+                idx = semi + 1
+                continue
+
+            # `struct` / `class` / `union` / `enum` / `enum class` definition or forward decl
+            if ct.kind == "IDENT" and ct.text in ("struct", "class", "union", "enum"):
+                tag_info = _cpp_try_tag_decl(code_toks, cur, hi)
+                if tag_info is not None:
+                    kw, tag_name, open_b, close_b, semi = tag_info
+                    s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                    end_l = code_toks[semi].end_line
+                    name = tag_name or f"{kw.replace(' ', '_')}@L{s_line}"
+
+                    # Forward declaration (`struct Foo;`)
+                    if open_b == -1:
+                        if not in_class:
+                            add_ev(
+                                f"{prefix}{name}",
+                                "const",
+                                s_line,
+                                end_l,
+                                _cpp_sig_text(lines, code_toks[decl_start].start_line, end_l, doc),
+                                ev_band=type_band,
+                            )
+                            floor = max(floor, end_l)
+                        idx = semi + 1
+                        continue
+
+                    hdr_end_l = code_toks[open_b].start_line
+                    sig = _cpp_sig_text(lines, code_toks[decl_start].start_line, hdr_end_l, doc)
+
+                    # Enums or single-line structs/classes -> single atomic event
+                    if kw.startswith("enum") or code_toks[open_b].start_line >= code_toks[close_b].end_line:
+                        add_ev(f"{prefix}{name}", "class", s_line, end_l, sig, ev_band=type_band, container_end_line=end_l)
+                        floor = max(floor, end_l)
+                        idx = semi + 1
+                        continue
+
+                    # Multi-line struct/class/union: inspect members
+                    before_len = len(events)
+                    # Temporarily collect member events by parsing body
+                    child_prefix = f"{prefix}{name}."
+                    parse_scope(open_b + 1, close_b, prefix=child_prefix, in_class=True, floor=hdr_end_l)
+                    member_evs = events[before_len:]
+                    has_rich_members = any(m.kind in ("method", "class") for m in member_evs)
+
+                    if not has_rich_members:
+                        # Pure POD data struct (no methods/nested classes) -> one whole TYPES event
+                        del events[before_len:]
+                        # Clean seen set of any member IDs we dropped (e.g. inner static_assert)
+                        for m in member_evs:
+                            seen.discard(m.event_id)
+                        add_ev(f"{prefix}{name}", "class", s_line, end_l, sig, ev_band=type_band, container_end_line=end_l)
+                        floor = max(floor, end_l)
+                        idx = semi + 1
+                        continue
+
+                    # Class/struct with methods -> insert header event before members, plus optional trailing `_fields`
+                    first_m = member_evs[0]
+                    head_end = first_m.start_line - 1
+                    while head_end > s_line and not lines[head_end - 1].strip():
+                        head_end -= 1
+                    head_end = max(s_line, head_end)
+                    cls_eid = f"{path}::{prefix}{name}"
+                    if cls_eid in seen:
+                        cls_eid = f"{cls_eid}@L{s_line}"
+                        # Update member prefixes if class was deduplicated
+                        old_pfx = f"{path}::{prefix}{name}."
+                        new_pfx = f"{cls_eid}."
+                        for mi in range(before_len, len(events)):
+                            me = events[mi]
+                            if me.event_id.startswith(old_pfx):
+                                seen.discard(me.event_id)
+                                new_id = new_pfx + me.event_id[len(old_pfx) :]
+                                seen.add(new_id)
+                                events[mi] = replace(me, event_id=new_id)
+                    seen.add(cls_eid)
+                    cls_ev = _make_event(
+                        path,
+                        cls_eid,
+                        "class",
+                        s_line,
+                        head_end,
+                        sig,
+                        lines,
+                        default_band,
+                        container_end_line=end_l,
+                    )
+                    events.insert(before_len, cls_ev)
+
+                    # Emit trailing data fields block if tokens exist after the last member before closing `}`
+                    last_m_end = max(m.end_line for m in events[before_len + 1 :])
+                    tail_toks = [
+                        tok for tok in code_toks[open_b + 1 : close_b]
+                        if tok.start_line > last_m_end and tok.kind != "PREPROC"
+                    ]
+                    if tail_toks:
+                        tail_start = tail_toks[0].start_line
+                        tail_sig = _cpp_sig_text(lines, tail_start, tail_start)
+                        if end_l > tail_start and not tail_sig.endswith("..."):
+                            tail_sig = _clip(tail_sig + " ...")
+                        tail_sym = cls_eid.split("::", 1)[1] + "._fields"
+                        add_ev(tail_sym, "const", tail_start, end_l, tail_sig, ev_band=default_band)
+
+                    floor = max(floor, end_l)
+                    idx = semi + 1
+                    continue
+
+            # --- General declaration: free/member function OR constant/variable/field ---
+            # Skip `friend ...;` inside class
+            if in_class and ct.kind == "IDENT" and ct.text == "friend":
+                k = cur + 1
+                while k < hi and code_toks[k].text not in (";", "{"):
+                    if code_toks[k].text == "(":
+                        k = _cpp_match_balanced(code_toks, k, "(", ")", hi)
+                    k += 1
+                if k < hi and code_toks[k].text == "{":
+                    k = _cpp_match_balanced(code_toks, k, "{", "}", hi)
+                idx = k + 1
+                continue
+
+            # Scan forward to distinguish function vs variable/constant
+            k = cur
+            paren_idx = -1
+            paren_close = -1
+            eq_before_paren = False
+            op_name: str | None = None
+            seen_brace_init = False
+            while k < hi:
+                tk = code_toks[k]
+                if tk.kind == "PREPROC":
+                    k += 1
+                    continue
+                if tk.text == "[" and k + 1 < hi and code_toks[k + 1].text == "[":
+                    k = _cpp_match_balanced(code_toks, k, "[", "]", hi) + 1
+                    continue
+                if tk.kind == "IDENT" and tk.text in _CPP_ATTR_KW and k + 1 < hi and code_toks[k + 1].text == "(":
+                    k = _cpp_match_balanced(code_toks, k + 1, "(", ")", hi) + 1
+                    continue
+                if tk.kind == "IDENT" and tk.text == "operator":
+                    op_name, k = _cpp_skip_operator_name(code_toks, k, hi)
+                    continue
+                if tk.text == "<":
+                    end_ang = _cpp_skip_angles(code_toks, k, hi)
+                    k = end_ang + 1
+                    continue
+                if tk.text == "[":
+                    k = _cpp_match_balanced(code_toks, k, "[", "]", hi) + 1
+                    continue
+                if tk.text == "=":
+                    eq_before_paren = True
+                    break
+                if tk.text == ";":
+                    break
+                if tk.text == "{":
+                    seen_brace_init = True
+                    break
+                if tk.text == "(":
+                    paren_idx = k
+                    paren_close = _cpp_match_balanced(code_toks, k, "(", ")", hi)
+                    break
+                k += 1
+
+            is_func = False
+            func_end_idx = k
+            func_sig_end_line = code_toks[min(k, hi - 1)].end_line
+
+            if paren_idx != -1 and not eq_before_paren:
+                # Inspect what follows the parameter list `)`
+                after = paren_close + 1
+                saw_func_qual = False
+                while after < hi:
+                    at = code_toks[after]
+                    if at.kind == "PREPROC":
+                        after += 1
+                        continue
+                    if at.text == "[" and after + 1 < hi and code_toks[after + 1].text == "[":
+                        after = _cpp_match_balanced(code_toks, after, "[", "]", hi) + 1
+                        continue
+                    if at.kind == "IDENT" and at.text in _CPP_QUAL_KW:
+                        saw_func_qual = True
+                        after += 1
+                        if at.text in ("noexcept", "throw") and after < hi and code_toks[after].text == "(":
+                            after = _cpp_match_balanced(code_toks, after, "(", ")", hi) + 1
+                        continue
+                    if at.text in ("&", "&&"):
+                        saw_func_qual = True
+                        after += 1
+                        continue
+                    if at.kind == "IDENT" and at.text == "requires":
+                        saw_func_qual = True
+                        after = _cpp_skip_requires_clause(code_toks, after, hi)
+                        continue
+                    if at.text == "->":
+                        # Trailing return type
+                        saw_func_qual = True
+                        after += 1
+                        while after < hi and code_toks[after].text not in ("{", ";", "="):
+                            if code_toks[after].text == "<":
+                                after = _cpp_skip_angles(code_toks, after, hi)
+                            elif code_toks[after].text == "(":
+                                after = _cpp_match_balanced(code_toks, after, "(", ")", hi)
+                            elif code_toks[after].kind == "IDENT" and code_toks[after].text in ("override", "final", "requires"):
+                                break
+                            after += 1
+                        continue
+                    if at.text == ":":
+                        # Constructor member initializer list: `: a_(x), b_{y} { ... }`
+                        saw_func_qual = True
+                        after += 1
+                        while after < hi:
+                            if code_toks[after].kind == "PREPROC":
+                                after += 1
+                                continue
+                            # Member/base identifier with optional :: and <...>
+                            while after < hi and (code_toks[after].kind == "IDENT" or code_toks[after].text in ("::", "<")):
+                                if code_toks[after].text == "<":
+                                    after = _cpp_skip_angles(code_toks, after, hi) + 1
+                                else:
+                                    after += 1
+                            if after < hi and code_toks[after].text == "(":
+                                after = _cpp_match_balanced(code_toks, after, "(", ")", hi) + 1
+                            elif after < hi and code_toks[after].text == "{":
+                                after = _cpp_match_balanced(code_toks, after, "{", "}", hi) + 1
+                            if after < hi and code_toks[after].text == "...":
+                                after += 1
+                            if after < hi and code_toks[after].text == ",":
+                                after += 1
+                                continue
+                            break
+                        continue
+                    break
+
+                if after < hi and code_toks[after].text == "{":
+                    # Function / method definition!
+                    is_func = True
+                    func_sig_end_line = code_toks[after].start_line
+                    func_end_idx = _cpp_match_balanced(code_toks, after, "{", "}", hi)
+                elif after < hi and code_toks[after].text == "=":
+                    # `= default;`, `= delete;`, `= 0;`
+                    if after + 1 < hi and code_toks[after + 1].text in ("default", "delete", "0"):
+                        is_func = True
+                        semi = after + 2
+                        while semi < hi and code_toks[semi].text != ";":
+                            semi += 1
+                        func_end_idx = min(semi, hi - 1)
+                        func_sig_end_line = code_toks[func_end_idx].end_line
+                elif after < hi and code_toks[after].text == ";":
+                    # Prototype vs variable constructor-init: literals inside `(...)` mean variable init
+                    first_arg = code_toks[paren_idx + 1] if paren_idx + 1 < paren_close else None
+                    looks_like_var_init = (
+                        not saw_func_qual
+                        and first_arg is not None
+                        and first_arg.kind in ("STRING", "NUMBER")
+                    )
+                    if not looks_like_var_init:
+                        is_func = True
+                        func_end_idx = after
+                        func_sig_end_line = code_toks[after].end_line
+
+            if is_func:
+                # Determine function / method name right before `paren_idx`
+                def _back_qual(start_q: int) -> list[str]:
+                    parts: list[str] = []
+                    qq = start_q
+                    while qq >= cur and code_toks[qq].text == "::":
+                        qq -= 1
+                        if qq >= cur and code_toks[qq].text == ">":
+                            depth = 1
+                            qq -= 1
+                            while qq >= cur and depth > 0:
+                                if code_toks[qq].text == ">":
+                                    depth += 1
+                                elif code_toks[qq].text == "<":
+                                    depth -= 1
+                                qq -= 1
+                        if qq >= cur and code_toks[qq].kind == "IDENT":
+                            parts.append(code_toks[qq].text)
+                            qq -= 1
+                        else:
+                            break
+                    parts.reverse()
+                    return parts
+
+                fn_name = ""
+                if op_name:
+                    op_pos = paren_idx - 1
+                    while op_pos >= cur and code_toks[op_pos].text != "operator":
+                        op_pos -= 1
+                    fn_name = ".".join([*_back_qual(op_pos - 1), op_name])
+                else:
+                    q = paren_idx - 1
+                    # Skip template specialization args `<...>` right before `(`
+                    if q >= cur and code_toks[q].text == ">":
+                        depth = 1
+                        q -= 1
+                        while q >= cur and depth > 0:
+                            if code_toks[q].text == ">":
+                                depth += 1
+                            elif code_toks[q].text == "<":
+                                depth -= 1
+                            q -= 1
+                    if q >= cur and code_toks[q].kind == "IDENT":
+                        base = code_toks[q].text
+                        q -= 1
+                        if q >= cur and code_toks[q].text == "~":
+                            base = "~" + base
+                            q -= 1
+                        fn_name = ".".join([*_back_qual(q), base])
+
+                short_fn = fn_name.rsplit(".", 1)[-1].lstrip("~")
+                if fn_name and short_fn not in _CPP_NON_FUNC_NAMES:
+                    s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                    end_l = code_toks[func_end_idx].end_line
+                    sig = _cpp_sig_text(lines, code_toks[decl_start].start_line, func_sig_end_line, doc)
+                    kind = "method" if in_class else "func"
+                    add_ev(f"{prefix}{fn_name}", kind, s_line, end_l, sig)
+                    floor = max(floor, end_l)
+                idx = func_end_idx + 1
+                continue
+
+            # Variable / constant / class field: scan to `;`
+            scan = k
+            while scan < hi and code_toks[scan].text != ";":
+                if code_toks[scan].text == "{":
+                    scan = _cpp_match_balanced(code_toks, scan, "{", "}", hi)
+                elif code_toks[scan].text == "(":
+                    scan = _cpp_match_balanced(code_toks, scan, "(", ")", hi)
+                elif code_toks[scan].text == "[":
+                    scan = _cpp_match_balanced(code_toks, scan, "[", "]", hi)
+                scan += 1
+            end_idx = min(scan, hi - 1)
+            end_l = code_toks[end_idx].end_line
+
+            # Emit constants/globals at file or namespace scope (and static constexpr inside classes)
+            decl_slice = code_toks[cur : min(k + 1, hi)]
+            is_static_const = any(tk.text in ("constexpr", "consteval", "constinit") for tk in decl_slice) and any(
+                tk.text == "static" for tk in decl_slice
+            )
+            if not in_class or is_static_const:
+                # Variable name is the last IDENT before `=`, `[`, `{`, `(`, or `;`
+                var_name = ""
+                j = k - 1
+                while j >= cur:
+                    tj = code_toks[j]
+                    if tj.text == "]":
+                        # Skip array bounds `[N]`
+                        depth = 1
+                        j -= 1
+                        while j >= cur and depth > 0:
+                            if code_toks[j].text == "]":
+                                depth += 1
+                            elif code_toks[j].text == "[":
+                                depth -= 1
+                            j -= 1
+                        continue
+                    if tj.kind == "IDENT" and tj.text not in ("const", "volatile", "noexcept"):
+                        var_name = tj.text
+                        break
+                    j -= 1
+                if var_name:
+                    s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                    sig_end = code_toks[decl_start].start_line
+                    sig = _clip(
+                        lines[sig_end - 1].strip()
+                        + (" ..." if end_l > sig_end else "")
+                        + (f"  // {doc}" if doc and len(lines[sig_end - 1].strip()) < 70 else "")
+                    )
+                    add_ev(f"{prefix}{var_name}", "const", s_line, end_l, sig)
+                    floor = max(floor, end_l)
+
+            idx = scan + 1
+
+        return floor
+
+    parse_scope(start_idx, len(code_toks), prefix="", in_class=False, floor=top_floor)
+
+    if not events and any(ln.strip() for ln in lines):
+        add_ev("__file__", "file", 1, len(lines), _clip(next(ln.strip() for ln in lines if ln.strip())))
+    return tuple(events)
+
+
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
     suf = Path(path).suffix.lower()
@@ -590,6 +1880,8 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_rust_skeleton(source, path, band=band)
     if suf == ".sql":
         return extract_sql_skeleton(source, path, band=band)
+    if suf in (".h", ".hpp", ".cpp", ".cc"):
+        return extract_cpp_skeleton(source, path, band=band)
     return ()
 
 
@@ -603,12 +1895,15 @@ def extract_call_edges(
     """Build intra-slice 1-hop reference/caller graph (`event_id -> connected event_ids`) without an LLM."""
     sym_to_ids: dict[str, list[str]] = {}
     for ev in events:
-        if "::" not in ev.event_id:
+        if "::" not in ev.event_id or ev.kind in ("doc", "imports", "block"):
             continue
         raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
         short_sym = raw_sym.rsplit(".", 1)[-1]
         for sym in {raw_sym, short_sym}:
-            if len(sym) >= 3 and sym not in ("imports", "__doc__", "__main__", "__file__", "__init__"):
+            if len(sym) >= 3 and sym not in (
+                "imports", "__doc__", "__main__", "__file__", "__init__",
+                "extern_c", "anonymous_namespace", "_fields", "static_assert", "using",
+            ):
                 sym_to_ids.setdefault(sym, []).append(ev.event_id)
 
     adj: dict[str, set[str]] = {ev.event_id: set() for ev in events}
@@ -843,8 +2138,11 @@ def hydrate_spans(
         if ev is None or ev.path not in sources_by_path:
             continue
         end = ev.end_line
-        if ev.kind == "class":
-            end = max([end] + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(eid + ".")])
+        if ev.kind == "class" or ev.container_end_line > end:
+            end = max(
+                [end, ev.container_end_line]
+                + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(eid + ".")]
+            )
         raw = "\n".join(sources_by_path[ev.path].splitlines()[ev.start_line - 1 : end])
         out.append(HydratedSpan(ev.event_id, ev.path, ev.start_line, end, raw, estimate_tokens(raw)))
     return tuple(out)
