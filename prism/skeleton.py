@@ -61,6 +61,7 @@ __all__ = [
     "extract_cpp_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
+    "score_task_relevance",
     "compress_skeleton",
     "render_skeleton",
     "hydrate_spans",
@@ -452,29 +453,509 @@ def _find_brace_block_end(lines: Sequence[str], start_idx: int) -> int:
 
 _TS_DECL_RX = re.compile(
     r"^(?:export\s+(?:default\s+)?)?"
+    r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
-    r"(function|class|interface|type|const|let)\s+"
+    r"(?:abstract\s+)?"
+    r"(function|class|interface|type|enum|const|let)\s+"
     r"([A-Za-z_$][A-Za-z0-9_$]*)"
 )
+_TS_IMPORT_RX = re.compile(r"^import(?:\s+type\b|\s+[{*A-Za-z_$]|\s*[\"'])")
+_TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s+|import\s+)["']([^"']+)["']""")
+_TS_REGEX_PRECEDERS = frozenset({
+    "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
+    "+", "-", "*", "%", ">", "=>", "return", "case", "throw", "in", "of",
+    "typeof", "void", "delete", "await", "yield", "else", "do",
+})
+_TS_RETURN_TYPE_BRACE_PRECEDERS = frozenset({":", "|", "&", "<", ",", "(", "[", "=>", "extends"})
+_TS_CONTINUATION_TAIL = frozenset({"=", "=>", "+", "-", "*", "/", "?", ":", "|", "&", ",", ".", "(", "{", "[", "<"})
+_TS_CONTINUATION_LEAD = (".", "?", ":", "|", "&", "=>", ")", "}", "]")
+
+
+def _ts_clean_comment_line(text: str) -> str:
+    """First meaningful prose line inside a TS/JS comment block."""
+    for raw in text.splitlines():
+        s = raw.strip()
+        for pfx in ("/**", "/*", "*/", "//", "*"):
+            if s.startswith(pfx):
+                s = s[len(pfx) :].strip()
+        if s.endswith("*/"):
+            s = s[:-2].strip()
+        if s and not set(s) <= {"-", "=", "*", "/", "_"}:
+            return s
+    return ""
+
+
+def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int, str]]:
+    """Linear-time, string/comment/template-literal-safe token stream for TS/TSX/JS/JSX.
+
+    Yields ``(line_idx, tok)`` for structural delimiters, operators, and words.
+    Template literals (including nested ``${...}`` interpolations), ``//`` and ``/* */``
+    comments, quoted strings (ignoring English apostrophes in JSX prose), and single-line
+    regex literals are skipped so inner braces never corrupt declaration spans.
+    """
+    in_block_comment = False
+    in_template = False
+    tpl_brace_stack: list[int] = []
+    tpl_inner_depth = 0
+    prev_tok = ""
+
+    for li in range(start_idx, len(lines)):
+        ln = lines[li]
+        n = len(ln)
+        pos = 0
+        while pos < n:
+            if in_block_comment:
+                end_c = ln.find("*/", pos)
+                if end_c == -1:
+                    break
+                in_block_comment = False
+                pos = end_c + 2
+                continue
+
+            if in_template:
+                ch = ln[pos]
+                if ch == "\\" and pos + 1 < n:
+                    pos += 2
+                    continue
+                if ch == "`":
+                    in_template = False
+                    prev_tok = "`"
+                    pos += 1
+                    continue
+                if ch == "$" and pos + 1 < n and ln[pos + 1] == "{":
+                    tpl_brace_stack.append(tpl_inner_depth)
+                    tpl_inner_depth += 1
+                    in_template = False
+                    prev_tok = "${"
+                    pos += 2
+                    continue
+                pos += 1
+                continue
+
+            ch = ln[pos]
+            if ch in " \t\r":
+                pos += 1
+                continue
+
+            # Line comment //
+            if ch == "/" and pos + 1 < n and ln[pos + 1] == "/":
+                break
+
+            # Block comment /* ... */
+            if ch == "/" and pos + 1 < n and ln[pos + 1] == "*":
+                end_c = ln.find("*/", pos + 2)
+                if end_c == -1:
+                    in_block_comment = True
+                    break
+                pos = end_c + 2
+                continue
+
+            # Template literal `...`
+            if ch == "`":
+                in_template = True
+                pos += 1
+                continue
+
+            # Double-quoted string "..."
+            if ch == '"':
+                pos += 1
+                while pos < n:
+                    if ln[pos] == "\\" and pos + 1 < n:
+                        pos += 2
+                        continue
+                    if ln[pos] == '"':
+                        pos += 1
+                        break
+                    pos += 1
+                if not tpl_brace_stack:
+                    yield li, "STR"
+                prev_tok = '"'
+                continue
+
+            # Single-quoted string '...' (skip English apostrophes in JSX prose like today's)
+            if ch == "'" and not (pos > 0 and ln[pos - 1].isalnum()):
+                pos += 1
+                while pos < n:
+                    if ln[pos] == "\\" and pos + 1 < n:
+                        pos += 2
+                        continue
+                    if ln[pos] == "'":
+                        pos += 1
+                        break
+                    pos += 1
+                if not tpl_brace_stack:
+                    yield li, "STR"
+                prev_tok = "'"
+                continue
+
+            # Single-line regex literal /.../flags (never triggered after `<` so `</tag>` stays intact)
+            if ch == "/" and prev_tok in _TS_REGEX_PRECEDERS:
+                scan = pos + 1
+                in_cc = False
+                found_end = -1
+                while scan < n:
+                    rc = ln[scan]
+                    if rc == "\\" and scan + 1 < n:
+                        scan += 2
+                        continue
+                    if rc == "[" and not in_cc:
+                        in_cc = True
+                    elif rc == "]" and in_cc:
+                        in_cc = False
+                    elif rc == "/" and not in_cc:
+                        found_end = scan
+                        break
+                    scan += 1
+                if found_end != -1:
+                    pos = found_end + 1
+                    while pos < n and ln[pos].isalpha():
+                        pos += 1
+                    prev_tok = "/"
+                    continue
+
+            # Track braces inside active template ${...} interpolations privately
+            if tpl_brace_stack:
+                if ch == "{":
+                    tpl_inner_depth += 1
+                    prev_tok = "{"
+                    pos += 1
+                    continue
+                if ch == "}":
+                    tpl_inner_depth -= 1
+                    if tpl_inner_depth == tpl_brace_stack[-1]:
+                        tpl_brace_stack.pop()
+                        in_template = True
+                    prev_tok = "}"
+                    pos += 1
+                    continue
+
+            # Arrow token `=>` (kept whole so `>` never closes generic `<`)
+            if ch == "=" and pos + 1 < n and ln[pos + 1] == ">":
+                yield li, "=>"
+                prev_tok = "=>"
+                pos += 2
+                continue
+
+            # Identifiers / keywords
+            if ch.isalpha() or ch in ("_", "$"):
+                end_id = pos + 1
+                while end_id < n and (ln[end_id].isalnum() or ln[end_id] in ("_", "$")):
+                    end_id += 1
+                word = ln[pos:end_id]
+                yield li, word
+                prev_tok = word
+                pos = end_id
+                continue
+
+            # Single-char structural punctuation
+            if ch in "{}()[];:=<>,|&?.+-*%!^~":
+                yield li, ch
+                prev_tok = ch
+            pos += 1
+
+
+def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
+    """Find 1-based inclusive end line for a top-level TS/TSX/JS/JSX declaration."""
+    tok_iter = _ts_scan_tokens(lines, start_idx)
+
+    def _match_balanced(open_ch: str, close_ch: str, initial_line: int) -> int:
+        depth = 1
+        last_li = initial_line
+        for li, tok in tok_iter:
+            last_li = li
+            if tok == open_ch:
+                depth += 1
+            elif tok == close_ch:
+                depth -= 1
+                if depth <= 0:
+                    return li + 1
+        return len(lines)
+
+    if kw == "function":
+        # 1. Advance to parameter list `(`, skipping optional generic `<...>` (and braces inside it)
+        angle_depth = 0
+        found_paren = False
+        for li, tok in tok_iter:
+            if tok == "<":
+                angle_depth += 1
+            elif tok == ">" and angle_depth > 0:
+                angle_depth -= 1
+            elif tok == "(" and angle_depth == 0:
+                found_paren = True
+                _match_balanced("(", ")", li)
+                break
+            elif tok == ";" and angle_depth == 0:
+                return li + 1
+        if not found_paren:
+            return start_idx + 1
+
+        # 2. Scan optional return type `: ...` until body `{` or ambient `;`
+        in_return_type = False
+        prev_sig = ")"
+        paren_d = bracket_d = angle_d = 0
+        for li, tok in tok_iter:
+            if tok == "(":
+                paren_d += 1
+            elif tok == ")" and paren_d > 0:
+                paren_d -= 1
+            elif tok == "[":
+                bracket_d += 1
+            elif tok == "]" and bracket_d > 0:
+                bracket_d -= 1
+            elif tok == "<":
+                angle_d += 1
+            elif tok == ">" and angle_d > 0:
+                angle_d -= 1
+            elif paren_d == 0 and bracket_d == 0 and angle_d == 0:
+                if tok == ";" and prev_sig != "":
+                    return li + 1
+                if tok == ":" and not in_return_type:
+                    in_return_type = True
+                elif tok == "{":
+                    if in_return_type and prev_sig in _TS_RETURN_TYPE_BRACE_PRECEDERS:
+                        # Inline object type inside return annotation (`: { a: number } {`)
+                        _match_balanced("{", "}", li)
+                        prev_sig = "}"
+                        continue
+                    return _match_balanced("{", "}", li)
+            prev_sig = tok
+        return len(lines)
+
+    if kw in ("class", "interface", "enum"):
+        paren_d = bracket_d = angle_d = 0
+        for li, tok in tok_iter:
+            if tok == "(":
+                paren_d += 1
+            elif tok == ")" and paren_d > 0:
+                paren_d -= 1
+            elif tok == "[":
+                bracket_d += 1
+            elif tok == "]" and bracket_d > 0:
+                bracket_d -= 1
+            elif tok == "<":
+                angle_d += 1
+            elif tok == ">" and angle_d > 0:
+                angle_d -= 1
+            elif paren_d == 0 and bracket_d == 0 and angle_d == 0:
+                if tok == ";":
+                    return li + 1
+                if tok == "{":
+                    return _match_balanced("{", "}", li)
+        return len(lines)
+
+    # `type`, `const`, `let`: scan past top-level `=` (skipping typed annotations before `=`)
+    # then track balanced delimiters to `;` or clean ASI line boundary.
+    seen_eq = False
+    paren_d = brace_d = bracket_d = angle_d = 0
+    saw_value_tok = False
+    last_li = start_idx
+    last_tok = ""
+    closed_top_block = False
+
+    def _next_nonblank_starts_continuation(line_idx: int) -> bool:
+        for k in range(line_idx + 1, len(lines)):
+            s = lines[k].strip()
+            if not s:
+                continue
+            return s.startswith(_TS_CONTINUATION_LEAD)
+        return False
+
+    for li, tok in tok_iter:
+        # Check ASI boundary when advancing to a new line after a complete statement
+        if (
+            li > last_li
+            and seen_eq
+            and saw_value_tok
+            and paren_d == 0
+            and brace_d == 0
+            and bracket_d == 0
+            and angle_d == 0
+            and last_tok not in _TS_CONTINUATION_TAIL
+            and (closed_top_block or not lines[li].startswith((" ", "\t")))
+            and not _next_nonblank_starts_continuation(last_li)
+        ):
+            return last_li + 1
+
+        closed_top_block = False
+        if not seen_eq:
+            if tok == "(":
+                paren_d += 1
+            elif tok == ")" and paren_d > 0:
+                paren_d -= 1
+            elif tok == "{":
+                brace_d += 1
+            elif tok == "}" and brace_d > 0:
+                brace_d -= 1
+            elif tok == "[":
+                bracket_d += 1
+            elif tok == "]" and bracket_d > 0:
+                bracket_d -= 1
+            elif tok == "<":
+                angle_d += 1
+            elif tok == ">" and angle_d > 0:
+                angle_d -= 1
+            elif paren_d == 0 and brace_d == 0 and bracket_d == 0 and angle_d == 0:
+                if tok == "=":
+                    seen_eq = True
+                elif tok == ";":
+                    return li + 1
+        else:
+            saw_value_tok = True
+            if tok == "(":
+                paren_d += 1
+            elif tok == ")" and paren_d > 0:
+                paren_d -= 1
+                if paren_d == 0 and brace_d == 0 and bracket_d == 0 and angle_d == 0:
+                    closed_top_block = True
+            elif tok == "{":
+                brace_d += 1
+            elif tok == "}" and brace_d > 0:
+                brace_d -= 1
+                if paren_d == 0 and brace_d == 0 and bracket_d == 0 and angle_d == 0:
+                    closed_top_block = True
+            elif tok == "[":
+                bracket_d += 1
+            elif tok == "]" and bracket_d > 0:
+                bracket_d -= 1
+                if paren_d == 0 and brace_d == 0 and bracket_d == 0 and angle_d == 0:
+                    closed_top_block = True
+            elif kw == "type" and tok == "<":
+                angle_d += 1
+            elif kw == "type" and tok == ">" and angle_d > 0:
+                angle_d -= 1
+            elif tok == ";" and paren_d == 0 and brace_d == 0 and bracket_d == 0 and angle_d == 0:
+                return li + 1
+
+        last_li = li
+        last_tok = tok
+
+    return last_li + 1
+
+
+def _ts_import_end(lines: Sequence[str], start_idx: int) -> int:
+    """Find 1-based inclusive end line for a top-level TS/JS import statement."""
+    brace_d = 0
+    for li in range(start_idx, len(lines)):
+        ln = lines[li]
+        code = ln.split("//", 1)[0]
+        for ch in code:
+            if ch == "{":
+                brace_d += 1
+            elif ch == "}":
+                brace_d = max(0, brace_d - 1)
+        stripped = code.rstrip()
+        if brace_d == 0 and (stripped.endswith(";") or _TS_IMPORT_FROM_RX.search(stripped)):
+            return li + 1
+    return start_idx + 1
 
 
 def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    """Extract top-level functions, components, classes, interfaces & types from TS/TSX/JS/JSX."""
+    """Extract top-level imports, module doc, functions, components, classes, interfaces & types from TS/TSX/JS/JSX."""
     lines = source.splitlines()
     if not lines:
         return ()
     events: list[SkeletonEvent] = []
     seen: set[str] = set()
+    floor = 0
+    seen_code_decl = False
     i = 0
+
+    def _add(name: str, kind: str, start: int, end: int, sig: str, ev_band: str | None = None) -> None:
+        eid = f"{path}::{name}"
+        if eid in seen:
+            eid = f"{eid}@L{start}"
+        seen.add(eid)
+        events.append(_make_event(path, eid, kind, start, end, sig, lines, ev_band))
+
+    def _attached_comment_start(decl_idx: int, min_line: int) -> tuple[int, str]:
+        """Include immediately preceding standalone `//` or `/* ... */` comment lines."""
+        cur = decl_idx  # 0-based
+        doc_lines: list[str] = []
+        while cur > min_line:
+            prev = lines[cur - 1].strip()
+            if not prev:
+                break
+            if prev.startswith("//"):
+                doc_lines.append(lines[cur - 1])
+                cur -= 1
+                continue
+            if prev.endswith("*/"):
+                k = cur - 1
+                while k >= min_line and "/*" not in lines[k]:
+                    k -= 1
+                if k >= min_line and lines[k].lstrip().startswith("/*"):
+                    doc_lines.extend(reversed(lines[k:cur]))
+                    cur = k
+                    continue
+            break
+        doc = _ts_clean_comment_line("\n".join(reversed(doc_lines))) if doc_lines else ""
+        return cur + 1, doc
+
     while i < len(lines):
         raw_ln = lines[i]
-        if not raw_ln or raw_ln[0].isspace():
+        stripped = raw_ln.strip()
+        if not stripped:
             i += 1
             continue
+
+        # Contiguous top-level `import ...` block
+        if not raw_ln[0].isspace() and _TS_IMPORT_RX.match(raw_ln):
+            imp_start = i + 1
+            imp_end = imp_start
+            mods: list[str] = []
+            k = i
+            while k < len(lines):
+                if not lines[k].strip():
+                    # Bridge blank lines only if another import immediately follows
+                    nxt = k + 1
+                    while nxt < len(lines) and not lines[nxt].strip():
+                        nxt += 1
+                    if nxt < len(lines) and not lines[nxt][0].isspace() and _TS_IMPORT_RX.match(lines[nxt]):
+                        k = nxt
+                        continue
+                    break
+                if not lines[k][0].isspace() and _TS_IMPORT_RX.match(lines[k]):
+                    one_end = _ts_import_end(lines, k)
+                    chunk = "\n".join(lines[k:one_end])
+                    for mm in _TS_IMPORT_FROM_RX.finditer(chunk):
+                        mods.append(mm.group(1))
+                    imp_end = one_end
+                    k = one_end
+                    continue
+                break
+            sig = _clip("imports: " + ", ".join(dict.fromkeys(mods))) if mods else _clip(raw_ln)
+            _add("imports", "imports", imp_start, imp_end, sig, band)
+            floor = max(floor, imp_end)
+            i = max(i + 1, imp_end)
+            continue
+
+        # Top-of-file standalone module JSDoc `/** ... */` before first code declaration
+        if not seen_code_decl and not raw_ln[0].isspace() and stripped.startswith("/*"):
+            end_k = i
+            while end_k < len(lines) and "*/" not in lines[end_k]:
+                end_k += 1
+            end_line = min(end_k + 1, len(lines))
+            # Standalone module doc when followed by a blank line or EOF (otherwise attached to decl below)
+            has_gap = end_line >= len(lines) or not lines[end_line].strip()
+            if has_gap and f"{path}::__doc__" not in seen:
+                doc_text = "\n".join(lines[i:end_line])
+                summary = _ts_clean_comment_line(doc_text) or stripped
+                _add("__doc__", "doc", i + 1, end_line, _clip(summary), band)
+                floor = max(floor, end_line)
+                i = max(i + 1, end_line)
+                continue
+            i = max(i + 1, end_line)
+            continue
+
+        if raw_ln[0].isspace():
+            i += 1
+            continue
+
         m = _TS_DECL_RX.match(raw_ln)
         if not m:
             i += 1
             continue
+
         is_async, kw, name = m.group(1), m.group(2), m.group(3)
         if kw in ("const", "let"):
             is_interesting = (
@@ -483,25 +964,26 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 or "function" in raw_ln
                 or raw_ln.rstrip().endswith(("{", "[", "("))
                 or name.isupper()
+                or (name[0].isupper() and "=" in raw_ln)
             )
             if not is_interesting:
                 i += 1
                 continue
-        start = i + 1
-        end = _find_brace_block_end(lines, i)
-        if kw == "type" and "{" not in raw_ln:
-            end = start
-            for k in range(i, len(lines)):
-                if ";" in lines[k]:
-                    end = k + 1
-                    break
-        eid = f"{path}::{name}"
-        if eid in seen:
-            eid = f"{eid}@L{start}"
-        seen.add(eid)
-        kind = "class" if kw == "class" else "const" if kw in ("interface", "type", "const", "let") else ("async_func" if is_async else "func")
-        ev_band = band or ("TYPES" if kw in ("interface", "type") else None)
-        events.append(_make_event(path, eid, kind, start, end, _clip(raw_ln), lines, ev_band))
+
+        seen_code_decl = True
+        start, doc = _attached_comment_start(i, floor)
+        end = _ts_find_decl_end(lines, i, kw)
+        kind = (
+            "class" if kw == "class"
+            else "const" if kw in ("interface", "type", "enum", "const", "let")
+            else ("async_func" if is_async else "func")
+        )
+        ev_band = band or ("TYPES" if kw in ("interface", "type", "enum") else None)
+        sig_head = raw_ln.strip()
+        if doc and len(sig_head) < 72:
+            sig_head = f"{sig_head}  // {doc}"
+        _add(name, kind, start, end, _clip(sig_head), ev_band)
+        floor = max(floor, end)
         i = max(i + 1, end)
     return tuple(events)
 
@@ -1973,6 +2455,33 @@ def _event_terms(ev: SkeletonEvent) -> set[str]:
     return _terms(name.replace("-", " ") + " " + ev.signature)
 
 
+def score_task_relevance(
+    events: Sequence[SkeletonEvent],
+    task: str,
+    *,
+    include_path_terms: bool = False,
+) -> list[float]:
+    """IDF-weighted relevance of each event to ``task`` (name/signature 1.0x, body 0.5x, optional path stem 0.35x)."""
+    task_terms = _terms(task)
+    if not task_terms or not events:
+        return [0.0 for _ in events]
+    in_name = [task_terms & _event_terms(e) for e in events]
+    in_body = [(task_terms & e.body_terms) - n for e, n in zip(events, in_name)]
+    if include_path_terms:
+        in_path = [
+            (task_terms & _terms(Path(e.path).stem.replace("-", " "))) - n - b
+            for e, n, b in zip(events, in_name, in_body)
+        ]
+    else:
+        in_path = [set() for _ in events]
+    shared_by = Counter(t for n, b, p in zip(in_name, in_body, in_path) for t in n | b | p)
+    weight = {t: math.log(1 + len(events) / c) for t, c in shared_by.items()}
+    return [
+        sum(weight[t] for t in n) + 0.5 * sum(weight[t] for t in b) + 0.35 * sum(weight[t] for t in p)
+        for n, b, p in zip(in_name, in_body, in_path)
+    ]
+
+
 def compress_skeleton(
     events: Sequence[SkeletonEvent],
     *,
@@ -2001,11 +2510,7 @@ def compress_skeleton(
     keys, focus, neighbors = set(sidechain_key_ids), set(focus_ids), set(neighbor_ids)
     sidechain_active = bool(keys)
     task_terms = _terms(task)
-    in_name = [task_terms & _event_terms(e) for e in ranked] if task_terms else [set() for _ in ranked]
-    in_body = [(task_terms & e.body_terms) - n for e, n in zip(ranked, in_name)]
-    shared_by = Counter(t for n, b in zip(in_name, in_body) for t in n | b)
-    weight = {t: math.log(1 + len(ranked) / c) for t, c in shared_by.items()}
-    relevance = [sum(weight[t] for t in n) + 0.5 * sum(weight[t] for t in b) for n, b in zip(in_name, in_body)]
+    relevance = score_task_relevance(ranked, task) if task_terms else [0.0 for _ in ranked]
     best = max(relevance, default=0.0)
     if task_terms and best == 0:  # the task matches nothing here: rank as if there were none
         task_terms = set()

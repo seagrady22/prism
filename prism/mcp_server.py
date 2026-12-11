@@ -10,7 +10,7 @@ Exposes 5 ultra-lean, strictly read-only filesystem tools (< 1,000 tokens total 
 Run over stdio::
 
     python3 -m prism.mcp_server --root /path/to/repo
-    # or via PRISM_ALLOWED_ROOTS=/path/a:/path/b prism-mcp
+    # or via PRISM_ALLOWED_ROOTS=/path/a:/path/b (POSIX) or C:\a;D:\b (Windows, os.pathsep) prism-mcp
 
 All JSON-RPC 2.0 frames are emitted as newline-delimited UTF-8 JSON to ``stdout``.
 No diagnostics or logs are ever written to ``stdout`` (debug logs go strictly to ``stderr``).
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
+import hashlib
 import importlib
 import json
 import math
@@ -51,6 +52,7 @@ from prism.skeleton import (
     hydrate_spans,
     infer_se_band,
     render_skeleton,
+    score_task_relevance,
 )
 
 __all__ = [
@@ -62,6 +64,10 @@ __all__ = [
     "MAX_TOTAL_BYTES",
     "MAX_FILES_PER_CALL",
     "MAX_SESSIONS",
+    "DEFAULT_SKELETON_MAX_TOKENS",
+    "DEFAULT_PASSTHROUGH_BELOW_TOKENS",
+    "LARGE_MD_TOC_TOKENS",
+    "LARGE_CONTAINER_TOKENS",
     "TOOL_DEFINITIONS",
     "SecurityError",
     "PrismMCPServer",
@@ -70,7 +76,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -83,24 +89,29 @@ SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
 
 SERVER_INSTRUCTIONS = (
     "Prism token-skeleton MCP server (read-only). Survey large/multi-file targets with "
-    "prism_skeleton or prism_packet, hydrate exact lines with prism_hydrate before editing, "
-    "hold KV-cache prefixes with prism_session, and measure BND%/H/R with prism_spectrum."
+    "prism_skeleton or prism_packet (files <= 400 tok auto-passthrough raw), hydrate exact "
+    "lines with prism_hydrate before editing, hold KV-cache prefixes with prism_session, "
+    "and measure doc BND%/H/R with prism_spectrum."
 )
 
 # ---------------------------------------------------------------------------
 # Blue-Team Security Limits & Unconditional Deny-List
 # ---------------------------------------------------------------------------
 
-MAX_FILE_BYTES = 1_000_000      # 1 MB per-file hard ceiling
-MAX_TOTAL_BYTES = 4_000_000     # 4 MB aggregate per-call ceiling
-MAX_FILES_PER_CALL = 64         # max files per tool invocation
-MAX_SESSIONS = 16               # LRU-bounded in-memory FrozenPrefixSession cap
-MAX_SESSION_TURNS = 128         # cap per-session delta appends
-MAX_NOTE_CHARS = 16_384         # cap note length on session delta
-MAX_BUDGET_TOKENS = 128_000     # upper bound for prism_packet budget_tokens
-MIN_BUDGET_TOKENS = 128         # lower bound for prism_packet budget_tokens
-MIN_MAX_TOKENS = 64             # lower bound for prism_skeleton max_tokens
+MAX_FILE_BYTES = 1_000_000          # 1 MB per-file hard ceiling
+MAX_TOTAL_BYTES = 4_000_000         # 4 MB aggregate per-call ceiling
+MAX_FILES_PER_CALL = 64             # max files per tool invocation
+MAX_SESSIONS = 16                   # LRU-bounded in-memory FrozenPrefixSession cap
+MAX_SESSION_TURNS = 128             # cap per-session delta appends
+MAX_NOTE_CHARS = 16_384             # cap note length on session delta
+MAX_BUDGET_TOKENS = 128_000         # upper bound for packet/skeleton token caps
+MIN_BUDGET_TOKENS = 128             # lower bound for prism_packet budget_tokens
+MIN_MAX_TOKENS = 64                 # lower bound for prism_skeleton max_tokens
 DEFAULT_PACKET_BUDGET = 4_000
+DEFAULT_SKELETON_MAX_TOKENS = 4_000     # safe inline default (< Claude Code tool-result spill cap)
+DEFAULT_PASSTHROUGH_BELOW_TOKENS = 400  # GEX-5078 raw passthrough floor (p90 <1.0x = 414 tok)
+LARGE_MD_TOC_TOKENS = 10_000            # large Markdown (>10k tok, no task) -> headings-only TOC
+LARGE_CONTAINER_TOKENS = 3_000          # guard container hydration dumping whole files
 
 _SESSION_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
@@ -113,10 +124,12 @@ _DENY_EXACT_NAMES: frozenset[str] = frozenset(
 )
 _ALLOW_ENV_EXCEPTIONS: frozenset[str] = frozenset({".env.example"})
 _DENY_SUFFIXES: tuple[str, ...] = (
+    # Private keys / certificates
     ".pem",
     ".key",
     ".p12",
     ".pfx",
+    # SQLite databases & journals
     ".db",
     ".db-wal",
     ".db-shm",
@@ -126,6 +139,16 @@ _DENY_SUFFIXES: tuple[str, ...] = (
     ".sqlite3",
     ".sqlite3-wal",
     ".sqlite3-shm",
+    # Raw tabular / document formats (never bypass PII/schema peek gates like bin/peek.py)
+    ".xlsx",
+    ".xlsm",
+    ".xls",
+    ".csv",
+    ".tsv",
+    ".pdf",
+    ".parquet",
+    ".docx",
+    ".doc",
 )
 _DENY_KEY_PREFIXES: tuple[str, ...] = (
     "id_rsa",
@@ -134,6 +157,8 @@ _DENY_KEY_PREFIXES: tuple[str, ...] = (
     "id_dsa",
 )
 _EXTRA_CPP_SUFFIXES: frozenset[str] = frozenset({".c", ".cxx", ".hh", ".hxx"})
+_JSX_SUFFIXES: frozenset[str] = frozenset({".tsx", ".jsx"})
+_MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown"})
 
 
 class SecurityError(ValueError):
@@ -521,30 +546,83 @@ def _extract_file_events(source: str, label: str) -> tuple[SkeletonEvent, ...]:
     return ()
 
 
+def _format_raw_passthrough(label: str, text: str, raw_tokens: int, floor: int, *, reason: str = "") -> str:
+    """Format a file cleanly as 1-based numbered raw lines for auto raw-passthrough."""
+    lines = text.splitlines()
+    numbered = "\n".join(f"{idx}| {ln}" for idx, ln in enumerate(lines, 1))
+    why = reason or f"<= {floor:,} floor"
+    return f"# PRISM RAW PASSTHROUGH: {label} ({raw_tokens:,} tok, {why}, {len(lines)} lines)\n{numbered}"
+
+
+def _has_truncated_tsx_span(events: Sequence[SkeletonEvent], text: str) -> bool:
+    """Defensive guard: detect any single-line TSX/JSX function event ending with an unclosed `{`."""
+    if not events:
+        return False
+    lines = text.splitlines()
+    for ev in events:
+        if ev.kind in ("func", "async_func") and ev.start_line == ev.end_line and 1 <= ev.start_line <= len(lines):
+            ln = lines[ev.start_line - 1].rstrip()
+            if ln.endswith("{") and "}" not in ln[ln.rfind("{") :]:
+                return True
+    return False
+
+
+def _jsx_or_low_ratio_note(skeletonized_files: Sequence[str], ratio: float) -> str | None:
+    """Return a concise safeguard note when skeletonizing `.tsx`/`.jsx` or low-compression files."""
+    jsx_files = [p for p in skeletonized_files if Path(p).suffix.lower() in _JSX_SUFFIXES]
+    low_ratio = bool(skeletonized_files) and ratio < 1.2
+    if jsx_files and low_ratio:
+        return (
+            f"JSX/low-compression skeleton ({ratio:.2f}x on {', '.join(jsx_files[:3])}): "
+            "call prism_hydrate or read directly before editing UI JSX."
+        )
+    if jsx_files:
+        return (
+            f"UI JSX skeleton ({', '.join(jsx_files[:3])}): "
+            "call prism_hydrate or read directly before editing UI JSX."
+        )
+    if low_ratio:
+        return (
+            f"Low compression ratio ({ratio:.2f}x): "
+            "call prism_hydrate or read directly before editing."
+        )
+    return None
+
+
+def _rebuild_compressed(comp: CompressedSkeleton, curr: Sequence[CompressedEvent]) -> CompressedSkeleton:
+    per_comp: dict[str, int] = {}
+    for ce in curr:
+        per_comp[ce.event.band] = per_comp.get(ce.event.band, 0) + ce.tokens_used
+    comp_total = sum(per_comp.values())
+    return CompressedSkeleton(
+        events=tuple(curr),
+        raw_total_tokens=comp.raw_total_tokens,
+        compressed_total_tokens=comp_total,
+        compression_ratio=round(comp.raw_total_tokens / max(1, comp_total), 2),
+        per_band_raw=comp.per_band_raw,
+        per_band_compressed=per_comp,
+        sidechain_active=comp.sidechain_active,
+    )
+
+
 def _demote_compressed_to_budget(
     comp: CompressedSkeleton,
     sources_by_path: Mapping[str, str],
     max_tokens: int,
-) -> tuple[CompressedSkeleton, int, bool]:
-    """Progressively demote non-key full->stub->addr, then drop lowest-priority entries to fit ``max_tokens``."""
-    items: list[CompressedEvent] = list(comp.events)
-    if estimate_tokens(render_skeleton(comp, sources_by_path)) <= max_tokens:
-        return comp, 0, False
+    *,
+    task: str = "",
+    preserve_per_file: bool = False,
+) -> tuple[CompressedSkeleton, list[str], bool]:
+    """Progressively demote full->stub->addr, then drop lowest-priority entries to fit ``max_tokens``.
 
-    def _rebuild(curr: Sequence[CompressedEvent]) -> CompressedSkeleton:
-        per_comp: dict[str, int] = {}
-        for ce in curr:
-            per_comp[ce.event.band] = per_comp.get(ce.event.band, 0) + ce.tokens_used
-        comp_total = sum(per_comp.values())
-        return CompressedSkeleton(
-            events=tuple(curr),
-            raw_total_tokens=comp.raw_total_tokens,
-            compressed_total_tokens=comp_total,
-            compression_ratio=round(comp.raw_total_tokens / max(1, comp_total), 2),
-            per_band_raw=comp.per_band_raw,
-            per_band_compressed=per_comp,
-            sidechain_active=comp.sidechain_active,
-        )
+    Preserves immutable task-relevance + reason priorities across all passes so task-matched
+    symbols are NEVER dropped ahead of irrelevant constants, and (when ``preserve_per_file=True``)
+    keeps at least one top-ranked entry per file while lower-relevance entries remain droppable.
+    Returns ``(compressed, omitted_event_ids, truncated)``.
+    """
+    items: list[CompressedEvent] = list(comp.events)
+    if not items or estimate_tokens(render_skeleton(comp, sources_by_path)) <= max_tokens:
+        return comp, [], False
 
     tier_rank = {"high": 2, "mid": 1, "low": 0}
     reason_rank = {
@@ -556,86 +634,174 @@ def _demote_compressed_to_budget(
         "multiband_limit": 0,
         "sidechain_ducked": 0,
     }
+    kind_rank = {"func": 2, "async_func": 2, "method": 2, "class": 2, "heading": 2, "block": 1, "doc": 1, "const": 0, "imports": 0}
+
+    relevance = score_task_relevance([ce.event for ce in items], task, include_path_terms=True) if task.strip() else [0.0 for _ in items]
+    # Immutable priority per original index: NEVER overwritten when Pass 1/2 demotes mode!
+    orig_reason = [ce.reason for ce in items]
+    orig_pri = [
+        (
+            1 if orig_reason[i] == "sidechain_key" else 0,
+            1 if orig_reason[i] == "focus" else 0,
+            1 if relevance[i] > 0.0 else 0,
+            round(relevance[i], 4),
+            reason_rank.get(orig_reason[i], 0),
+            kind_rank.get(items[i].event.kind, 1),
+            tier_rank.get(items[i].event.relative_tier, 1),
+            items[i].event.novelty_crest,
+        )
+        for i in range(len(items))
+    ]
+
+    # When a task is active in packet mode, ensure top task-relevant entries start with signatures (`stub`)
+    # even if their band limiter pushed them down to `addr`, so irrelevant constants demote/drop first.
+    if task.strip() and preserve_per_file:
+        for i, ce in enumerate(items):
+            if ce.mode == "addr" and relevance[i] > 0.0:
+                items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, ce.reason)
 
     def _drop_order(indices: Sequence[int]) -> list[int]:
         return sorted(
             indices,
-            key=lambda i: (
-                reason_rank.get(items[i].reason, 0),
-                tier_rank.get(items[i].event.relative_tier, 1),
-                items[i].event.novelty_crest,
-                -items[i].tokens_used,
-            ),
+            key=lambda i: (orig_pri[i], -items[i].tokens_used),
         )
 
-    # Pass 1: Demote non-key full -> stub
-    full_idxs = [i for i, ce in enumerate(items) if ce.mode == "full" and ce.reason != "sidechain_key"]
+    def _fits(curr: Sequence[CompressedEvent]) -> CompressedSkeleton | None:
+        cand = _rebuild_compressed(comp, curr)
+        if cand.compressed_total_tokens > max_tokens:
+            return None
+        if estimate_tokens(render_skeleton(cand, sources_by_path)) <= max_tokens:
+            return cand
+        return None
+
+    # Pass 1: Demote non-key full -> stub (lowest priority first)
+    full_idxs = [i for i, ce in enumerate(items) if ce.mode == "full" and orig_reason[i] != "sidechain_key"]
     for idx in _drop_order(full_idxs):
         ev = items[idx].event
-        items[idx] = CompressedEvent(ev, "stub", ev.stub_tokens, "budget_demote")
-        cand = _rebuild(items)
-        if estimate_tokens(render_skeleton(cand, sources_by_path)) <= max_tokens:
-            return cand, 0, False
+        items[idx] = CompressedEvent(ev, "stub", ev.stub_tokens, orig_reason[idx])
+        fitted = _fits(items)
+        if fitted is not None:
+            return fitted, [], False
 
-    # Pass 2: Demote non-key, non-neighbor stub -> addr
-    stub_idxs = [i for i, ce in enumerate(items) if ce.mode == "stub" and ce.reason != "sidechain_key"]
+    # Pass 2: Demote non-key stub -> addr (lowest priority first; task-matched signatures demote last)
+    stub_idxs = [i for i, ce in enumerate(items) if ce.mode == "stub" and orig_reason[i] != "sidechain_key"]
     for idx in _drop_order(stub_idxs):
         ev = items[idx].event
-        items[idx] = CompressedEvent(ev, "addr", ev.addr_tokens, "budget_demote")
-        cand = _rebuild(items)
-        if estimate_tokens(render_skeleton(cand, sources_by_path)) <= max_tokens:
-            return cand, 0, False
+        items[idx] = CompressedEvent(ev, "addr", ev.addr_tokens, orig_reason[idx])
+        fitted = _fits(items)
+        if fitted is not None:
+            return fitted, [], False
 
-    # Pass 3: Drop lowest-priority non-key entries
-    omitted = 0
+    # Pass 3: Drop lowest-priority non-key entries (preserve >= 1 top entry per file before final pass)
     keep_flags = [True] * len(items)
-    droppable = _drop_order([i for i, ce in enumerate(items) if ce.reason != "sidechain_key"])
-    for idx in droppable:
+    file_counts = Counter(ce.event.path for ce in items)
+    droppable = _drop_order([i for i in range(len(items)) if orig_reason[i] != "sidechain_key"])
+
+    if preserve_per_file:
+        deferred: list[int] = []
+        for idx in droppable:
+            p = items[idx].event.path
+            if file_counts[p] <= 1:
+                deferred.append(idx)
+                continue
+            keep_flags[idx] = False
+            file_counts[p] -= 1
+            kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
+            fitted = _fits(kept)
+            if fitted is not None:
+                omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
+                return fitted, omitted_ids, True
+        remaining_droppable = deferred
+    else:
+        remaining_droppable = droppable
+
+    for idx in remaining_droppable:
         keep_flags[idx] = False
-        omitted += 1
         kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
-        cand = _rebuild(kept)
-        if estimate_tokens(render_skeleton(cand, sources_by_path)) <= max_tokens:
-            return cand, omitted, True
+        fitted = _fits(kept)
+        if fitted is not None:
+            omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
+            return fitted, omitted_ids, True
 
     kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
-    return _rebuild(kept), omitted, True
+    omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
+    return _rebuild_compressed(comp, kept), omitted_ids, True
 
 
 def _resolve_event_ids(
     requested_ids: Sequence[str],
     events: Sequence[SkeletonEvent],
-) -> tuple[list[str], list[str]]:
-    """Map exact or suffix-matched requested IDs to canonical ``SkeletonEvent.event_id``s."""
-    by_exact = {e.event_id: e.event_id for e in events}
+) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    """Map exact, suffix, or unqualified C++/class leaf names to canonical ``SkeletonEvent.event_id``s.
+
+    Returns ``(resolved_ids, missing_ids, ambiguous_matches)``.
+    """
+    by_exact: dict[str, str] = {e.event_id: e.event_id for e in events}
     by_suffix: dict[str, list[str]] = {}
+    by_tail: dict[str, list[str]] = {}
+
     for ev in events:
         if "::" in ev.event_id:
             suf = ev.event_id.split("::", 1)[1]
             by_suffix.setdefault(suf, []).append(ev.event_id)
+            # Index dot-qualified tails (`gex.gps_route.find_silences` -> `gps_route.find_silences`, `find_silences`)
+            if "." in suf:
+                parts = suf.split(".")
+                for start_i in range(1, len(parts)):
+                    tail = ".".join(parts[start_i:])
+                    by_tail.setdefault(tail, []).append(ev.event_id)
         elif "#" in ev.event_id:
             suf = ev.event_id.split("#", 1)[1]
             by_suffix.setdefault(suf, []).append(ev.event_id)
+            by_suffix.setdefault(f"#{suf}", []).append(ev.event_id)
 
     resolved: list[str] = []
     missing: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
+    seen_resolved: set[str] = set()
+
+    def _add_resolved(eid: str) -> None:
+        if eid not in seen_resolved:
+            seen_resolved.add(eid)
+            resolved.append(eid)
+
     for raw in requested_ids:
         rid = raw.strip()
         if rid in by_exact:
-            resolved.append(by_exact[rid])
+            _add_resolved(by_exact[rid])
             continue
         candidate_suf = rid.split("::", 1)[1] if "::" in rid else (rid.split("#", 1)[1] if "#" in rid else rid)
-        matches = by_suffix.get(candidate_suf, [])
+        matches = by_suffix.get(rid) or by_suffix.get(candidate_suf) or []
         if len(matches) == 1:
-            resolved.append(matches[0])
-        else:
+            _add_resolved(matches[0])
+            continue
+        if len(matches) > 1:
             missing.append(rid)
-    return resolved, missing
+            ambiguous[rid] = matches[:8]
+            continue
+        tail_matches = by_tail.get(candidate_suf, [])
+        if len(tail_matches) == 1:
+            _add_resolved(tail_matches[0])
+            continue
+        if len(tail_matches) > 1:
+            missing.append(rid)
+            ambiguous[rid] = tail_matches[:8]
+            continue
+        missing.append(rid)
+    return resolved, missing, ambiguous
 
 
 # ---------------------------------------------------------------------------
 # Stateful MCP Server Instance (Blue-Team Confinement + LRU Sessions)
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _FileFingerprint:
+    label: str
+    real_path: str
+    mtime_ns: int
+    sha256: str
 
 
 @dataclass
@@ -644,6 +810,7 @@ class _SessionRecord:
     files: tuple[str, ...]
     session: FrozenPrefixSession
     task: str
+    fingerprints: tuple[_FileFingerprint, ...] = ()
 
 
 class PrismMCPServer:
@@ -683,8 +850,26 @@ class PrismMCPServer:
             return rel
         return f"{self._root_aliases[matched_root]}/{rel}"
 
-    def _resolve_allowed_file(self, raw_path: str) -> tuple[str, str]:
-        """Resolve ``raw_path`` into ``(canonical_label, real_abs_path)`` or raise ``SecurityError`` / ``FileNotFoundError``.
+    def _compact_event_label(self, real_path: str, matched_root: str) -> str:
+        """Compute a compact repo-relative (or root-relative) label for event IDs.
+
+        Avoids burning ~35% of skeleton tokens on worktree container prefixes like
+        ``GEX-gemini-worktrees/<worktree>/...`` while staying strictly inside ``matched_root``.
+        """
+        cur = os.path.dirname(real_path)
+        while _is_within_root(cur, matched_root):
+            if os.path.exists(os.path.join(cur, ".git")):
+                return Path(os.path.relpath(real_path, cur)).as_posix()
+            if cur == matched_root:
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        return Path(os.path.relpath(real_path, matched_root)).as_posix()
+
+    def _resolve_allowed_file_with_root(self, raw_path: str) -> tuple[str, str, str]:
+        """Resolve ``raw_path`` into ``(canonical_label, real_abs_path, matched_root)``.
 
         Checks null bytes, unconditional deny-list (on BOTH logical and resolved realpath),
         and ``os.path.realpath`` root confinement BEFORE touching file contents.
@@ -697,7 +882,7 @@ class PrismMCPServer:
 
         cleaned = raw_path.strip()
 
-        # Check unconditional deny-list on the raw/logical path FIRST (catches non-existent .env / .claude/projects)
+        # Check unconditional deny-list on the raw/logical path FIRST (catches non-existent .env / .claude/projects / .xlsx)
         if _matches_deny_list(cleaned):
             raise SecurityError("Access denied: path matches security deny-list.")
 
@@ -718,7 +903,7 @@ class PrismMCPServer:
                 raise SecurityError("Access denied: path matches security deny-list.")
             if not os.path.exists(real):
                 raise FileNotFoundError(f"File not found within allowed roots: {self._canonical_label(real, matched_root)}")
-            return self._canonical_label(real, matched_root), real
+            return self._canonical_label(real, matched_root), real, matched_root
 
         # Relative path: evaluate against allowed roots in order
         saw_escape = False
@@ -735,25 +920,35 @@ class PrismMCPServer:
             for cand in candidates:
                 real = os.path.realpath(cand)
                 if not _is_within_root(real, root):
+                    # Immediate refusal if an actual symlink in this root escapes confinement
+                    if os.path.lexists(cand):
+                        raise SecurityError("Access denied: path escapes allowed roots.")
                     saw_escape = True
                     continue
                 if _matches_deny_list(real):
                     raise SecurityError("Access denied: path matches security deny-list.")
                 label = self._canonical_label(real, root)
                 if os.path.exists(real):
-                    return label, real
+                    return label, real, root
                 if first_valid_missing is None:
                     first_valid_missing = (label, real)
 
-        if saw_escape and first_valid_missing is None:
+        if saw_escape:
             raise SecurityError("Access denied: path escapes allowed roots.")
         if first_valid_missing is not None:
             raise FileNotFoundError(f"File not found within allowed roots: {first_valid_missing[0]}")
         raise SecurityError("Access denied: path escapes allowed roots.")
 
-    def _read_safe_file(self, raw_path: str) -> tuple[str, str, int]:
-        """Validate and read a single bounded UTF-8 text file -> ``(label, text, byte_len)``."""
-        label, real = self._resolve_allowed_file(raw_path)
+    def _resolve_allowed_file(self, raw_path: str) -> tuple[str, str]:
+        label, real, _ = self._resolve_allowed_file_with_root(raw_path)
+        return label, real
+
+    def _read_safe_file_meta(self, raw_path: str) -> tuple[str, str, str, int, _FileFingerprint]:
+        """Validate and read a single bounded UTF-8 text file.
+
+        Returns ``(canonical_label, compact_event_label, text, byte_len, fingerprint)``.
+        """
+        label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
         try:
             st = os.stat(real)
         except OSError as exc:
@@ -772,34 +967,111 @@ class PrismMCPServer:
             raise ValueError(f"Binary file refused: {label}")
 
         text = raw.decode("utf-8", errors="replace")
-        return label, text, len(raw)
+        compact = self._compact_event_label(real, matched_root)
+        fp = _FileFingerprint(
+            label=label,
+            real_path=real,
+            mtime_ns=st.st_mtime_ns,
+            sha256=hashlib.sha256(raw).hexdigest(),
+        )
+        return label, compact, text, len(raw), fp
 
-    def _load_paths(self, raw_paths: Any) -> tuple[list[str], dict[str, str], list[SkeletonEvent]]:
-        """Validate, bound, read, and extract skeletons for a list of file paths."""
+    def _read_safe_file(self, raw_path: str) -> tuple[str, str, int]:
+        """Validate and read a single bounded UTF-8 text file -> ``(label, text, byte_len)``."""
+        label, _, text, byte_len, _ = self._read_safe_file_meta(raw_path)
+        return label, text, byte_len
+
+    def _load_paths_detailed(
+        self,
+        raw_paths: Any,
+    ) -> tuple[
+        list[str],
+        dict[str, str],
+        dict[str, str],
+        dict[str, str],
+        dict[str, list[SkeletonEvent]],
+        list[SkeletonEvent],
+        list[_FileFingerprint],
+    ]:
+        """Validate, bound, read, and extract skeletons with collision-free compact event labels."""
         if not isinstance(raw_paths, list) or not raw_paths:
             raise ValueError("'paths' must be a non-empty list of file path strings.")
         if len(raw_paths) > MAX_FILES_PER_CALL:
             raise ValueError(f"Too many files ({len(raw_paths)} > {MAX_FILES_PER_CALL}).")
 
-        ordered_labels: list[str] = []
-        sources: dict[str, str] = {}
-        events: list[SkeletonEvent] = []
+        loaded: list[tuple[str, str, str, _FileFingerprint]] = []
+        seen_canonical: set[str] = set()
         total_bytes = 0
 
         for item in raw_paths:
             if not isinstance(item, str) or not item.strip():
                 raise ValueError("Every entry in 'paths' must be a non-empty string.")
-            label, text, byte_len = self._read_safe_file(item)
-            if label in sources:
+            label, compact, text, byte_len, fp = self._read_safe_file_meta(item)
+            if label in seen_canonical:
                 continue
             total_bytes += byte_len
             if total_bytes > MAX_TOTAL_BYTES:
                 raise ValueError(f"Total read size exceeds per-call limit ({MAX_TOTAL_BYTES:,} bytes).")
-            ordered_labels.append(label)
-            sources[label] = text
-            events.extend(_extract_file_events(text, label))
+            seen_canonical.add(label)
+            loaded.append((label, compact, text, fp))
 
-        return ordered_labels, sources, events
+        compact_counts = Counter(c for _, c, _, _ in loaded)
+        canonical_files: list[str] = []
+        event_labels: dict[str, str] = {}
+        sources_by_canonical: dict[str, str] = {}
+        sources_by_event_label: dict[str, str] = {}
+        events_by_canonical: dict[str, list[SkeletonEvent]] = {}
+        all_events: list[SkeletonEvent] = []
+        fingerprints: list[_FileFingerprint] = []
+
+        for label, compact, text, fp in loaded:
+            ev_label = label if compact_counts[compact] > 1 else compact
+            canonical_files.append(label)
+            event_labels[label] = ev_label
+            sources_by_canonical[label] = text
+            sources_by_event_label[ev_label] = text
+            file_events = list(_extract_file_events(text, ev_label))
+            events_by_canonical[label] = file_events
+            all_events.extend(file_events)
+            fingerprints.append(fp)
+
+        return (
+            canonical_files,
+            event_labels,
+            sources_by_canonical,
+            sources_by_event_label,
+            events_by_canonical,
+            all_events,
+            fingerprints,
+        )
+
+    def _check_session_staleness(self, rec: _SessionRecord) -> list[str]:
+        """Re-check recorded ``(mtime_ns, sha256)`` fingerprints against disk safely."""
+        stale: list[str] = []
+        for fp in rec.fingerprints:
+            real_now = os.path.realpath(fp.real_path)
+            if not any(_is_within_root(real_now, root) for root in self.allowed_roots):
+                stale.append(fp.label)
+                continue
+            if _matches_deny_list(real_now):
+                stale.append(fp.label)
+                continue
+            try:
+                st = os.stat(real_now)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+                    stale.append(fp.label)
+                    continue
+                with open(real_now, "rb") as fh:
+                    raw = fh.read(MAX_FILE_BYTES + 1)
+                if len(raw) > MAX_FILE_BYTES:
+                    stale.append(fp.label)
+                    continue
+                cur_sha = hashlib.sha256(raw).hexdigest()
+                if cur_sha != fp.sha256:
+                    stale.append(fp.label)
+            except OSError:
+                stale.append(fp.label)
+        return stale
 
     # -----------------------------------------------------------------------
     # Tool 1: prism_skeleton
@@ -823,68 +1095,196 @@ class PrismMCPServer:
         rack = _build_gain_rack(band_gains) if band_gains is not None else DEFAULT_MULTIBAND_RACK
 
         raw_max_tokens = arguments.get("max_tokens")
-        max_tokens: int | None = None
-        if raw_max_tokens is not None:
+        if raw_max_tokens is None:
+            max_tokens = DEFAULT_SKELETON_MAX_TOKENS
+        else:
             if isinstance(raw_max_tokens, bool) or not isinstance(raw_max_tokens, int):
                 raise ValueError("'max_tokens' must be an integer.")
-            if raw_max_tokens < MIN_MAX_TOKENS:
-                raise ValueError(f"'max_tokens' must be >= {MIN_MAX_TOKENS}.")
+            if raw_max_tokens < MIN_MAX_TOKENS or raw_max_tokens > MAX_BUDGET_TOKENS:
+                raise ValueError(f"'max_tokens' must be between {MIN_MAX_TOKENS} and {MAX_BUDGET_TOKENS}.")
             max_tokens = raw_max_tokens
 
-        files, sources, events = self._load_paths(raw_paths)
-        raw_total = sum(estimate_tokens(t) for t in sources.values())
-        if not events:
-            return {
-                "ok": True,
-                "files": files,
-                "raw_tokens": raw_total,
-                "skeleton_tokens": 0,
-                "compression_ratio": 1.0,
-                "savings_pct": 0.0,
-                "sidechain_active": False,
-                "event_ids": [],
-                "events_summary": {"total": 0, "full": 0, "stub": 0, "addr": 0},
-                "skeleton": "(No supported skeleton entries found.)",
-            }
+        raw_floor = arguments.get("passthrough_below_tokens", DEFAULT_PASSTHROUGH_BELOW_TOKENS)
+        if isinstance(raw_floor, bool) or not isinstance(raw_floor, int) or raw_floor < 0:
+            raise ValueError("'passthrough_below_tokens' must be an integer >= 0.")
+        passthrough_floor = raw_floor
 
-        resolved_keys, _ = _resolve_event_ids(raw_keys, events) if raw_keys else ([], [])
+        include_event_ids = arguments.get("include_event_ids", False)
+        if not isinstance(include_event_ids, bool):
+            raise ValueError("'include_event_ids' must be a boolean.")
+
+        (
+            files,
+            event_labels,
+            sources_by_canonical,
+            sources_by_ev,
+            events_by_canonical,
+            all_events,
+            _,
+        ) = self._load_paths_detailed(raw_paths)
+
+        per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
+        raw_total = sum(per_file_raw_tok.values())
+
+        # Determine eligible raw-passthrough files (small <= floor OR defensive TSX truncation fallback)
+        passthrough_files: list[str] = []
+        passthrough_blocks: list[str] = []
+        skeleton_files: list[str] = []
+        allow_auto_passthrough = (not raw_keys) and (band_gains is None)
+
+        if allow_auto_passthrough:
+            cand_pt_files: list[str] = []
+            cand_pt_blocks: list[str] = []
+            for lbl in files:
+                text = sources_by_canonical[lbl]
+                ev_lbl = event_labels[lbl]
+                ftok = per_file_raw_tok[lbl]
+                fevs = events_by_canonical[lbl]
+                is_small = passthrough_floor > 0 and ftok <= passthrough_floor
+                is_truncated_tsx = Path(lbl).suffix.lower() in _JSX_SUFFIXES and _has_truncated_tsx_span(fevs, text)
+                if is_small or is_truncated_tsx:
+                    why = "tsx truncation guard" if (is_truncated_tsx and not is_small) else f"<= {passthrough_floor:,} floor"
+                    cand_pt_files.append(lbl)
+                    cand_pt_blocks.append(_format_raw_passthrough(ev_lbl, text, ftok, passthrough_floor, reason=why))
+                else:
+                    skeleton_files.append(lbl)
+
+            pt_tok = estimate_tokens("\n\n".join(cand_pt_blocks)) if cand_pt_blocks else 0
+            # Keep raw passthrough only when it respects max_tokens (leaving room for any skeletonized files)
+            min_skel_room = 128 if skeleton_files else 0
+            if cand_pt_files and pt_tok + min_skel_room <= max_tokens:
+                passthrough_files = cand_pt_files
+                passthrough_blocks = cand_pt_blocks
+            else:
+                skeleton_files = list(files)
+        else:
+            skeleton_files = list(files)
+
+        # Case 1: All files passed through raw (no skeleton overhead!)
+        if passthrough_files and not skeleton_files:
+            rendered = "\n\n".join(passthrough_blocks) + "\n"
+            skel_tokens = estimate_tokens(rendered)
+            ratio = round(raw_total / max(1, skel_tokens), 2) if raw_total else 1.0
+            savings_pct = round(100.0 * (1.0 - skel_tokens / max(1, raw_total)), 1) if raw_total else 0.0
+            out: dict[str, Any] = {
+                "ok": True,
+                "mode": "raw_passthrough",
+                "files": files,
+                "raw_passthrough_files": passthrough_files,
+                "raw_tokens": raw_total,
+                "skeleton_tokens": skel_tokens,
+                "compression_ratio": ratio,
+                "savings_pct": savings_pct,
+                "sidechain_active": False,
+                "truncated": False,
+                "omitted_events": 0,
+                "events_summary": {"total": len(all_events), "full": 0, "stub": 0, "addr": 0},
+                "skeleton": rendered,
+            }
+            if include_event_ids:
+                out["event_ids"] = [ev.event_id for ev in all_events]
+            return out
+
+        # Case 2: Skeletonize remaining files (plus any mixed raw-passthrough blocks)
+        skel_events: list[SkeletonEvent] = [ev for lbl in skeleton_files for ev in events_by_canonical[lbl]]
+        skel_sources: dict[str, str] = {event_labels[lbl]: sources_by_canonical[lbl] for lbl in skeleton_files}
+        notes: list[str] = []
+
+        if not skel_events:
+            if passthrough_blocks:
+                rendered = "\n\n".join(passthrough_blocks) + "\n"
+                skel_tokens = estimate_tokens(rendered)
+            else:
+                rendered = "(No supported skeleton entries found.)"
+                skel_tokens = 0
+            out_empty: dict[str, Any] = {
+                "ok": True,
+                "mode": "mixed" if passthrough_files else "skeleton",
+                "files": files,
+                "raw_passthrough_files": passthrough_files,
+                "raw_tokens": raw_total,
+                "skeleton_tokens": skel_tokens,
+                "compression_ratio": round(raw_total / max(1, skel_tokens), 2) if skel_tokens else 1.0,
+                "savings_pct": round(100.0 * (1.0 - skel_tokens / max(1, raw_total)), 1) if skel_tokens and raw_total else 0.0,
+                "sidechain_active": False,
+                "truncated": False,
+                "omitted_events": 0,
+                "events_summary": {"total": 0, "full": 0, "stub": 0, "addr": 0},
+                "skeleton": rendered,
+            }
+            if include_event_ids:
+                out_empty["event_ids"] = []
+            return out_empty
+
+        resolved_keys, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys else ([], [], {})
         neighbor_ids: tuple[str, ...] = ()
         if resolved_keys:
-            edges = extract_call_edges(events, sources)
+            edges = extract_call_edges(skel_events, skel_sources)
             nb: set[str] = set()
             for kid in resolved_keys:
                 nb.update(edges.get(kid, ()))
             neighbor_ids = tuple(sorted(nb))
 
         comp = compress_skeleton(
-            events,
+            skel_events,
             rack=rack,
             sidechain_key_ids=resolved_keys,
             neighbor_ids=neighbor_ids,
             task=task,
         )
-        omitted = 0
-        truncated = False
-        if max_tokens is not None:
-            comp, omitted, truncated = _demote_compressed_to_budget(comp, sources, max_tokens)
 
-        rendered = render_skeleton(comp, sources)
+        # Large Markdown (>10k raw tok) with no task/sidechain/EQ -> compact headings-only TOC!
+        large_md_ev_paths = {
+            event_labels[lbl]
+            for lbl in skeleton_files
+            if Path(lbl).suffix.lower() in _MD_SUFFIXES and per_file_raw_tok[lbl] > LARGE_MD_TOC_TOKENS
+        }
+        if large_md_ev_paths and not task.strip() and not resolved_keys and band_gains is None:
+            toc_events: list[CompressedEvent] = []
+            for ce in comp.events:
+                if ce.event.path in large_md_ev_paths and ce.mode != "stub":
+                    toc_events.append(CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "md_toc"))
+                else:
+                    toc_events.append(ce)
+            comp = _rebuild_compressed(comp, toc_events)
+            notes.append(
+                "Large Markdown (>10k tok, no task): rendered as headings-only TOC; "
+                "pass task='...' or call prism_hydrate(path, ['#heading-slug']) for exact sections."
+            )
+
+        pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
+        pt_tokens = estimate_tokens(pt_text) + 4 if pt_text else 0
+        skel_budget = max(MIN_MAX_TOKENS, max_tokens - pt_tokens)
+        comp, omitted_ids, truncated = _demote_compressed_to_budget(
+            comp,
+            skel_sources,
+            skel_budget,
+            task=task,
+        )
+
+        rendered_skel = render_skeleton(comp, skel_sources)
+        rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n" if pt_text else rendered_skel
         skel_tokens = estimate_tokens(rendered)
         ratio = round(raw_total / max(1, skel_tokens), 2) if raw_total else 1.0
         savings_pct = round(100.0 * (1.0 - skel_tokens / max(1, raw_total)), 1) if raw_total else 0.0
 
+        safeguard = _jsx_or_low_ratio_note([event_labels[lbl] for lbl in skeleton_files], ratio)
+        if safeguard:
+            notes.append(safeguard)
+
         mode_counts = Counter(ce.mode for ce in comp.events)
-        return {
+        result: dict[str, Any] = {
             "ok": True,
+            "mode": "mixed" if passthrough_files else "skeleton",
             "files": files,
+            "raw_passthrough_files": passthrough_files,
             "raw_tokens": raw_total,
             "skeleton_tokens": skel_tokens,
             "compression_ratio": ratio,
             "savings_pct": savings_pct,
             "sidechain_active": comp.sidechain_active,
             "truncated": truncated,
-            "omitted_events": omitted,
-            "event_ids": [ce.event.event_id for ce in comp.events],
+            "omitted_events": len(omitted_ids),
             "events_summary": {
                 "total": len(comp.events),
                 "full": mode_counts.get("full", 0),
@@ -893,6 +1293,11 @@ class PrismMCPServer:
             },
             "skeleton": rendered,
         }
+        if notes:
+            result["note"] = " ".join(notes)
+        if include_event_ids:
+            result["event_ids"] = [ce.event.event_id for ce in comp.events]
+        return result
 
     # -----------------------------------------------------------------------
     # Tool 2: prism_hydrate
@@ -904,31 +1309,93 @@ class PrismMCPServer:
         if not isinstance(raw_ids, list) or not raw_ids or not all(isinstance(x, str) and x.strip() for x in raw_ids):
             raise ValueError("'event_ids' must be a non-empty list of event_id strings.")
 
-        label, text, _ = self._read_safe_file(raw_path)
-        events = _extract_file_events(text, label)
-        resolved_ids, missing_ids = _resolve_event_ids(raw_ids, events)
-        spans = hydrate_spans(events, {label: text}, resolved_ids) if resolved_ids else ()
+        allow_large = arguments.get("allow_large", False)
+        if not isinstance(allow_large, bool):
+            raise ValueError("'allow_large' must be a boolean.")
 
-        span_dicts = [
-            {
-                "event_id": sp.event_id,
-                "path": sp.path,
-                "start_line": sp.start_line,
-                "end_line": sp.end_line,
-                "tokens": sp.tokens,
-                "source": sp.source,
+        label, compact_label, text, _, _ = self._read_safe_file_meta(raw_path)
+        events = _extract_file_events(text, compact_label)
+        resolved_ids, missing_ids, ambiguous_ids = _resolve_event_ids(raw_ids, events)
+        spans = hydrate_spans(events, {compact_label: text}, resolved_ids) if resolved_ids else ()
+        ev_by_id = {ev.event_id: ev for ev in events}
+
+        span_dicts: list[dict[str, Any]] = []
+        guarded_containers: list[dict[str, Any]] = []
+        for sp in spans:
+            ev = ev_by_id.get(sp.event_id)
+            is_container = ev is not None and (ev.kind == "class" or ev.container_end_line > ev.end_line)
+            if is_container and sp.tokens > LARGE_CONTAINER_TOKENS and not allow_large:
+                children = [
+                    c.event_id
+                    for c in events
+                    if c.event_id != ev.event_id and c.start_line >= ev.start_line and c.end_line <= sp.end_line
+                ]
+                if children:
+                    guarded_containers.append(
+                        {
+                            "event_id": sp.event_id,
+                            "start_line": sp.start_line,
+                            "end_line": sp.end_line,
+                            "tokens": sp.tokens,
+                            "child_count": len(children),
+                            "child_event_ids": children[:40],
+                            "hint": (
+                                f"Container exceeds {LARGE_CONTAINER_TOKENS:,} tok; "
+                                "hydrate specific child_event_ids or re-call with allow_large=true."
+                            ),
+                        }
+                    )
+                    continue
+            span_dicts.append(
+                {
+                    "event_id": sp.event_id,
+                    "path": sp.path,
+                    "start_line": sp.start_line,
+                    "end_line": sp.end_line,
+                    "tokens": sp.tokens,
+                    "source": sp.source,
+                }
+            )
+
+        if not span_dicts and not guarded_containers:
+            err_res: dict[str, Any] = {
+                "ok": False,
+                "error": "None of the requested event_ids matched.",
+                "path": label,
+                "spans": [],
+                "missing_ids": missing_ids,
+                "total_tokens": 0,
             }
-            for sp in spans
-        ]
+            if ambiguous_ids:
+                err_res["ambiguous_ids"] = ambiguous_ids
+            if events:
+                err_res["available_event_ids"] = [ev.event_id for ev in events[:30]]
+            return err_res
+
+        partial = bool(missing_ids)
         result: dict[str, Any] = {
             "ok": True,
+            "partial": partial,
             "path": label,
             "spans": span_dicts,
             "missing_ids": missing_ids,
-            "total_tokens": sum(sp.tokens for sp in spans),
+            "total_tokens": sum(int(sp["tokens"]) for sp in span_dicts),
         }
-        if not span_dicts and events:
-            result["available_event_ids"] = [ev.event_id for ev in events[:25]]
+        notes: list[str] = []
+        if ambiguous_ids:
+            result["ambiguous_ids"] = ambiguous_ids
+        if partial:
+            if events:
+                result["available_event_ids"] = [ev.event_id for ev in events[:30]]
+            notes.append("Some requested event_ids did not match (see missing_ids and available_event_ids).")
+        if guarded_containers:
+            result["guarded_containers"] = guarded_containers
+            notes.append(
+                f"Guarded {len(guarded_containers)} large container(s) > {LARGE_CONTAINER_TOKENS:,} tok; "
+                "hydrate child_event_ids or pass allow_large=true."
+            )
+        if notes:
+            result["note"] = " ".join(notes)
         return result
 
     # -----------------------------------------------------------------------
@@ -953,11 +1420,15 @@ class PrismMCPServer:
             if not isinstance(task, str):
                 raise ValueError("'task' must be a string.")
 
-            files, sources, events = self._load_paths(raw_paths)
+            include_event_ids = arguments.get("include_event_ids", False)
+            if not isinstance(include_event_ids, bool):
+                raise ValueError("'include_event_ids' must be a boolean.")
+
+            files, _, _, sources_by_ev, _, events, fingerprints = self._load_paths_detailed(raw_paths)
             if not events:
                 raise ValueError("No supported skeleton entries found in the provided paths.")
 
-            sess = FrozenPrefixSession(events, sources, task=task)
+            sess = FrozenPrefixSession(events, sources_by_ev, task=task)
             turn1 = sess.turn_one()
             sid = raw_sid or f"s_{secrets.token_hex(6)}"
 
@@ -972,6 +1443,7 @@ class PrismMCPServer:
                     files=tuple(files),
                     session=sess,
                     task=task,
+                    fingerprints=tuple(fingerprints),
                 )
 
             payload: dict[str, Any] = {
@@ -979,16 +1451,17 @@ class PrismMCPServer:
                 "op": "start",
                 "session_id": sid,
                 "files": files,
-                "event_ids": [ev.event_id for ev in sess.events],
                 "turn_index": turn1.turn_index,
                 "prefix_sha256": turn1.prefix_sha256,
                 "prefix_intact": turn1.prefix_intact,
-                "cached_prefix_tokens": turn1.cached_prefix_tokens,
-                "appended_delta_tokens": turn1.appended_delta_tokens,
+                "frozen_prefix_tokens": turn1.total_prompt_tokens,
                 "total_prompt_tokens": turn1.total_prompt_tokens,
-                "cache_savings_ratio": turn1.cache_savings_ratio,
+                "stale": False,
+                "stale_files": [],
                 "prompt_text": turn1.prompt_text,
             }
+            if include_event_ids:
+                payload["event_ids"] = [ev.event_id for ev in sess.events]
             if evicted_id is not None:
                 payload["evicted_session_id"] = evicted_id
             return payload
@@ -996,17 +1469,25 @@ class PrismMCPServer:
         if op == "status":
             with self._lock:
                 if raw_sid is None:
-                    summaries = [
-                        {
+                    summaries = []
+                    for rec in self._sessions.values():
+                        stale_files = self._check_session_staleness(rec)
+                        item: dict[str, Any] = {
                             "session_id": rec.session_id,
                             "files": list(rec.files),
                             "turn_index": rec.session.turn_index,
                             "prefix_sha256": rec.session.prefix_sha256,
                             "frozen_prefix_tokens": rec.session.frozen_prefix_tokens,
                             "cache_hits": rec.session.cache_hits,
+                            "stale": bool(stale_files),
+                            "stale_files": stale_files,
                         }
-                        for rec in self._sessions.values()
-                    ]
+                        if stale_files:
+                            item["stale_warning"] = (
+                                f"Disk changes detected in {', '.join(stale_files)}; "
+                                "re-start session or prism_hydrate before editing."
+                            )
+                        summaries.append(item)
                     return {
                         "ok": True,
                         "op": "status",
@@ -1018,7 +1499,8 @@ class PrismMCPServer:
                 if rec is None:
                     raise ValueError(f"Unknown session_id: {raw_sid!r}")
                 self._sessions.move_to_end(raw_sid)
-                return {
+                stale_files = self._check_session_staleness(rec)
+                status_out: dict[str, Any] = {
                     "ok": True,
                     "op": "status",
                     "session_id": rec.session_id,
@@ -1029,9 +1511,17 @@ class PrismMCPServer:
                     "frozen_prefix_tokens": rec.session.frozen_prefix_tokens,
                     "cache_hits": rec.session.cache_hits,
                     "prefix_busts": rec.session.prefix_busts,
+                    "stale": bool(stale_files),
+                    "stale_files": stale_files,
                     "active_sessions": len(self._sessions),
                     "max_sessions": self.max_sessions,
                 }
+                if stale_files:
+                    status_out["stale_warning"] = (
+                        f"Disk changes detected in {', '.join(stale_files)}; "
+                        "re-start session or prism_hydrate before editing."
+                    )
+                return status_out
 
         if op == "close":
             if raw_sid is None:
@@ -1073,6 +1563,10 @@ class PrismMCPServer:
         if len(note) > MAX_NOTE_CHARS:
             raise ValueError(f"'note' exceeds max length ({MAX_NOTE_CHARS} chars).")
 
+        include_full_prompt = arguments.get("include_full_prompt", False)
+        if not isinstance(include_full_prompt, bool):
+            raise ValueError("'include_full_prompt' must be a boolean.")
+
         with self._lock:
             rec = self._sessions.get(raw_sid)
             if rec is None:
@@ -1081,8 +1575,9 @@ class PrismMCPServer:
             if rec.session.turn_index >= MAX_SESSION_TURNS:
                 raise ValueError(f"Session {raw_sid!r} reached max turn cap ({MAX_SESSION_TURNS}).")
 
-            hyd_ids, missing_hyd = _resolve_event_ids(raw_hyd, rec.session.events) if raw_hyd else ([], [])
-            cue_ids, missing_cues = _resolve_event_ids(raw_cues, rec.session.events) if raw_cues else ([], [])
+            stale_files = self._check_session_staleness(rec)
+            hyd_ids, missing_hyd, _ = _resolve_event_ids(raw_hyd, rec.session.events) if raw_hyd else ([], [], {})
+            cue_ids, missing_cues, _ = _resolve_event_ids(raw_cues, rec.session.events) if raw_cues else ([], [], {})
             prior_len = len(rec.session.frozen_prefix) + sum(len(d) for d in rec.session._deltas)
             turn = rec.session.append_delta(
                 hydrate_ids=hyd_ids,
@@ -1091,7 +1586,7 @@ class PrismMCPServer:
             )
             delta_text = turn.prompt_text[prior_len:]
 
-        return {
+        delta_out: dict[str, Any] = {
             "ok": True,
             "op": "delta",
             "session_id": raw_sid,
@@ -1101,13 +1596,19 @@ class PrismMCPServer:
             "cached_prefix_tokens": turn.cached_prefix_tokens,
             "appended_delta_tokens": turn.appended_delta_tokens,
             "total_prompt_tokens": turn.total_prompt_tokens,
-            "effective_cached_cost": turn.effective_cached_cost,
-            "naive_rerender_cost": turn.naive_rerender_cost,
-            "cache_savings_ratio": turn.cache_savings_ratio,
+            "stale": bool(stale_files),
+            "stale_files": stale_files,
             "missing_ids": missing_hyd + missing_cues,
             "delta_text": delta_text,
-            "prompt_text": turn.prompt_text,
         }
+        if stale_files:
+            delta_out["stale_warning"] = (
+                f"Disk changes detected in {', '.join(stale_files)}; "
+                "re-start session or prism_hydrate before editing."
+            )
+        if include_full_prompt:
+            delta_out["prompt_text"] = turn.prompt_text
+        return delta_out
 
     # -----------------------------------------------------------------------
     # Tool 4: prism_spectrum
@@ -1115,7 +1616,9 @@ class PrismMCPServer:
 
     def tool_prism_spectrum(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raw_paths = arguments.get("paths")
-        files, sources, all_events = self._load_paths(raw_paths)
+        files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
+            self._load_paths_detailed(raw_paths)
+        )
 
         per_file: list[dict[str, Any]] = []
         engine_used = "prism.stdlib"
@@ -1124,16 +1627,17 @@ class PrismMCPServer:
         total_skel_tokens = 0
 
         for label in files:
-            text = sources[label]
+            text = sources_by_canonical[label]
+            ev_label = event_labels[label]
             byte_len = len(text.encode("utf-8"))
             est_tok = estimate_tokens(text)
-            spec = _compute_text_spectrum(text, label)
+            spec = _compute_text_spectrum(text, ev_label)
             engine_used = spec["engine"]
 
-            file_events = _extract_file_events(text, label)
+            file_events = events_by_canonical[label]
             if file_events:
                 comp = compress_skeleton(file_events)
-                skel_tok = estimate_tokens(render_skeleton(comp, {label: text}))
+                skel_tok = estimate_tokens(render_skeleton(comp, {ev_label: text}))
             else:
                 skel_tok = est_tok
 
@@ -1147,7 +1651,7 @@ class PrismMCPServer:
             per_file.append(
                 {
                     "path": label,
-                    "band": infer_se_band(label),
+                    "band": infer_se_band(ev_label),
                     "bytes": byte_len,
                     "lines": len(text.splitlines()),
                     "est_tokens": est_tok,
@@ -1185,12 +1689,12 @@ class PrismMCPServer:
                 "savings_pct": only["savings_pct"],
             }
         else:
-            combined_text = "\n".join(sources[p] for p in files)
+            combined_text = "\n".join(sources_by_canonical[p] for p in files)
             worst = max(per_file, key=lambda r: (r["risk_score"], r["rework_risk_r"]))
-            agg_spec = _compute_text_spectrum(combined_text, worst["path"])
+            agg_spec = _compute_text_spectrum(combined_text, event_labels[worst["path"]])
             if all_events:
                 agg_comp = compress_skeleton(all_events)
-                agg_skel_tok = estimate_tokens(render_skeleton(agg_comp, sources))
+                agg_skel_tok = estimate_tokens(render_skeleton(agg_comp, sources_by_ev))
             else:
                 agg_skel_tok = total_skel_tokens
             totals = {
@@ -1238,38 +1742,139 @@ class PrismMCPServer:
         if not isinstance(raw_keys, list) or not all(isinstance(k, str) for k in raw_keys):
             raise ValueError("'sidechain_key_ids' must be a list of strings.")
 
-        files, sources, events = self._load_paths(raw_paths)
-        raw_total = sum(estimate_tokens(t) for t in sources.values())
+        raw_floor = arguments.get("passthrough_below_tokens", DEFAULT_PASSTHROUGH_BELOW_TOKENS)
+        if isinstance(raw_floor, bool) or not isinstance(raw_floor, int) or raw_floor < 0:
+            raise ValueError("'passthrough_below_tokens' must be an integer >= 0.")
+        passthrough_floor = raw_floor
 
-        resolved_keys, _ = _resolve_event_ids(raw_keys, events) if raw_keys else ([], [])
+        include_event_ids = arguments.get("include_event_ids", False)
+        if not isinstance(include_event_ids, bool):
+            raise ValueError("'include_event_ids' must be a boolean.")
+
+        (
+            files,
+            event_labels,
+            sources_by_canonical,
+            sources_by_ev,
+            events_by_canonical,
+            all_events,
+            _,
+        ) = self._load_paths_detailed(raw_paths)
+
+        per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
+        raw_total = sum(per_file_raw_tok.values())
+        display_files = [event_labels[lbl] for lbl in files]
+
+        header = f"# PRISM PACKET | task: {task[:200]}\n# files ({len(files)}): {', '.join(display_files)}\n"
+        # Reserve tokens for packet header + explicit footer
+        overhead_reserve = estimate_tokens(header) + 52
+        body_budget = max(64, budget_tokens - overhead_reserve)
+
+        # Evaluate auto raw-passthrough eligibility for small files (<= floor) when budget fits
+        passthrough_files: list[str] = []
+        passthrough_blocks: list[str] = []
+        skeleton_files: list[str] = []
+
+        if not raw_keys and passthrough_floor > 0:
+            cand_pt_files: list[str] = []
+            cand_pt_blocks: list[str] = []
+            for lbl in files:
+                text = sources_by_canonical[lbl]
+                ev_lbl = event_labels[lbl]
+                ftok = per_file_raw_tok[lbl]
+                fevs = events_by_canonical[lbl]
+                is_small = ftok <= passthrough_floor
+                is_truncated_tsx = Path(lbl).suffix.lower() in _JSX_SUFFIXES and _has_truncated_tsx_span(fevs, text)
+                if is_small or is_truncated_tsx:
+                    why = "tsx truncation guard" if (is_truncated_tsx and not is_small) else f"<= {passthrough_floor:,} floor"
+                    cand_pt_files.append(lbl)
+                    cand_pt_blocks.append(_format_raw_passthrough(ev_lbl, text, ftok, passthrough_floor, reason=why))
+                else:
+                    skeleton_files.append(lbl)
+
+            pt_tok = estimate_tokens("\n\n".join(cand_pt_blocks)) if cand_pt_blocks else 0
+            min_skel_room = 96 if skeleton_files else 0
+            if cand_pt_files and pt_tok + min_skel_room <= body_budget:
+                passthrough_files = cand_pt_files
+                passthrough_blocks = cand_pt_blocks
+            else:
+                skeleton_files = list(files)
+        else:
+            skeleton_files = list(files)
+
+        skel_events: list[SkeletonEvent] = [ev for lbl in skeleton_files for ev in events_by_canonical[lbl]]
+        skel_sources: dict[str, str] = {event_labels[lbl]: sources_by_canonical[lbl] for lbl in skeleton_files}
+
+        # Minimum budget check: refuse cleanly if budget_tokens cannot fit even 1 signature per file
+        files_with_events = [lbl for lbl in skeleton_files if events_by_canonical[lbl]]
+        if files_with_events:
+            one_per_file: list[CompressedEvent] = []
+            for lbl in files_with_events:
+                shortest_ev = min(events_by_canonical[lbl], key=lambda e: e.stub_tokens)
+                one_per_file.append(CompressedEvent(shortest_ev, "stub", shortest_ev.stub_tokens, "min_check"))
+            min_comp = CompressedSkeleton(
+                events=tuple(one_per_file),
+                raw_total_tokens=raw_total,
+                compressed_total_tokens=sum(ce.tokens_used for ce in one_per_file),
+                compression_ratio=1.0,
+                per_band_raw={},
+                per_band_compressed={},
+                sidechain_active=False,
+            )
+            min_skel_tok = estimate_tokens(render_skeleton(min_comp, skel_sources))
+            pt_reserve = (estimate_tokens("\n\n".join(passthrough_blocks)) + 4) if passthrough_blocks else 0
+            min_budget_needed = estimate_tokens(header) + 40 + pt_reserve + min_skel_tok
+            if min_budget_needed > budget_tokens:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"budget_tokens ({budget_tokens:,}) is too small to fit even 1 signature per file "
+                        f"(need >= {min_budget_needed:,} tokens across {len(files_with_events)} files). "
+                        "Increase budget_tokens or pass fewer paths."
+                    ),
+                    "min_budget_tokens": min_budget_needed,
+                    "files": files,
+                    "budget_tokens": budget_tokens,
+                }
+
+        resolved_keys, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys and skel_events else ([], [], {})
         neighbor_ids: tuple[str, ...] = ()
         if resolved_keys:
-            edges = extract_call_edges(events, sources)
+            edges = extract_call_edges(skel_events, skel_sources)
             nb: set[str] = set()
             for kid in resolved_keys:
                 nb.update(edges.get(kid, ()))
             neighbor_ids = tuple(sorted(nb))
 
-        header = f"# PRISM PACKET | task: {task[:200]}\n# files ({len(files)}): {', '.join(files)}\n"
-        # Reserve tokens for packet header + explicit footer
-        overhead_reserve = estimate_tokens(header) + 56
-        body_budget = max(64, budget_tokens - overhead_reserve)
-
-        omitted = 0
+        omitted_ids: list[str] = []
         truncated = False
-        if events:
+        included_ids: list[str] = []
+        pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
+
+        if skel_events:
+            pt_tok = estimate_tokens(pt_text) + 4 if pt_text else 0
+            skel_body_budget = max(64, body_budget - pt_tok)
             comp = compress_skeleton(
-                events,
+                skel_events,
                 sidechain_key_ids=resolved_keys,
                 neighbor_ids=neighbor_ids,
                 task=task,
             )
-            comp, omitted, truncated = _demote_compressed_to_budget(comp, sources, body_budget)
-            body = render_skeleton(comp, sources).rstrip("\n")
+            comp, omitted_ids, truncated = _demote_compressed_to_budget(
+                comp,
+                skel_sources,
+                skel_body_budget,
+                task=task,
+                preserve_per_file=True,
+            )
+            skel_body = render_skeleton(comp, skel_sources).rstrip("\n")
+            body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
+        elif pt_text:
+            body = pt_text
+            included_ids = [ev.event_id for ev in all_events]
         else:
             body = "(No supported skeleton entries found in the provided files.)"
-            included_ids = []
 
         # Final hard safety clip if a single huge pinned entry still pushed past budget
         max_body_chars = max(256, body_budget * 4)
@@ -1286,6 +1891,7 @@ class PrismMCPServer:
             truncated = True
 
         # Settle exact packet token count in the explicit truncation/ratio footer
+        omitted_count = len(omitted_ids)
         pkt_tokens = estimate_tokens(header + "\n" + body) + 40
         packet = ""
         for _ in range(6):
@@ -1294,7 +1900,7 @@ class PrismMCPServer:
             footer = (
                 f"\n# PRISM PACKET FOOTER | raw={raw_total:,} tok -> packet={pkt_tokens:,} tok "
                 f"({ratio:.2f}x, {savings_pct:.1f}% saved) | budget={budget_tokens:,} tok "
-                f"| truncated={'yes' if truncated else 'no'} (omitted={omitted}) "
+                f"| truncated={'yes' if truncated else 'no'} (omitted={omitted_count}) "
                 f"| hydrate exact spans via prism_hydrate"
             )
             packet = f"{header}\n{body}\n{footer}\n"
@@ -1305,10 +1911,13 @@ class PrismMCPServer:
 
         ratio = round(raw_total / max(1, pkt_tokens), 2) if raw_total else 1.0
         savings_pct = round(100.0 * (1.0 - pkt_tokens / max(1, raw_total)), 1) if raw_total else 0.0
-        return {
+        mode = "raw_passthrough" if (passthrough_files and not skeleton_files) else ("mixed" if passthrough_files else "skeleton")
+        result: dict[str, Any] = {
             "ok": True,
+            "mode": mode,
             "task": task,
             "files": files,
+            "raw_passthrough_files": passthrough_files,
             "raw_tokens": raw_total,
             "packet_tokens": pkt_tokens,
             "budget_tokens": budget_tokens,
@@ -1316,10 +1925,19 @@ class PrismMCPServer:
             "savings_pct": savings_pct,
             "truncated": truncated,
             "included_events": len(included_ids),
-            "omitted_events": omitted,
-            "event_ids": included_ids,
+            "omitted_events": omitted_count,
+            "omitted_event_ids": omitted_ids[:50],
             "packet": packet,
         }
+        if len(omitted_ids) > 50:
+            result["omitted_event_ids_truncated"] = True
+        if include_event_ids:
+            result["event_ids"] = included_ids
+        if mode != "raw_passthrough":
+            safeguard = _jsx_or_low_ratio_note([event_labels[lbl] for lbl in skeleton_files], ratio)
+            if safeguard:
+                result["note"] = safeguard
+        return result
 
     # -----------------------------------------------------------------------
     # JSON-RPC 2.0 Dispatcher
@@ -1416,7 +2034,8 @@ class PrismMCPServer:
                     _tool_text_response({"ok": False, "tool": tool_name, "error": "Internal tool error."}, is_error=True),
                 )
 
-            return _jsonrpc_result(req_id, _tool_text_response(output, is_error=False))
+            is_err = isinstance(output, dict) and output.get("ok") is False
+            return _jsonrpc_result(req_id, _tool_text_response(output, is_error=is_err))
 
         return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
 
@@ -1441,15 +2060,16 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Compress files into an addressed token skeleton (Py, C/C++, TS/JS, Rust, SQL, Md).",
+        "description": "Token skeleton (Py, C/C++, TS/JS/TSX, Rust, SQL, Md); <=400 tok auto-passthrough.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in allowed roots."},
-                "task": {"type": "string", "description": "Task query to rank matching symbols."},
-                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}, "description": "Event IDs kept full while ducking others."},
-                "band_gains": {"type": "object", "additionalProperties": {"type": "number"}, "description": "Per-band EQ gains (0..2)."},
-                "max_tokens": {"type": "integer", "minimum": MIN_MAX_TOKENS, "description": "Optional output token cap."},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in roots."},
+                "task": {"type": "string", "description": "Task query."},
+                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}, "description": "IDs kept full."},
+                "band_gains": {"type": "object", "additionalProperties": {"type": "number"}, "description": "Band EQ (0..2)."},
+                "max_tokens": {"type": "integer", "minimum": MIN_MAX_TOKENS, "default": DEFAULT_SKELETON_MAX_TOKENS, "description": "Output cap."},
+                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS, "description": "Raw floor (0=off)."},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -1458,12 +2078,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_hydrate",
-        "description": "Return byte-exact source spans for stubbed event_ids before editing.",
+        "description": "Byte-exact source spans for event_ids (or short C++ names) before editing.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File path in allowed roots."},
-                "event_ids": {"type": "array", "items": {"type": "string"}, "description": "Event IDs from prism_skeleton."},
+                "path": {"type": "string", "description": "File in roots."},
+                "event_ids": {"type": "array", "items": {"type": "string"}, "description": "Event IDs or short names."},
+                "allow_large": {"type": "boolean", "description": "Allow >3000-tok containers."},
             },
             "required": ["path", "event_ids"],
             "additionalProperties": False,
@@ -1472,17 +2093,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "KV-cache frozen-prefix skeleton session (start, delta, status, close).",
+        "description": "Frozen-prefix session (start, delta, status, close) with disk staleness checks.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["start", "delta", "status", "close"], "description": "Operation."},
-                "session_id": {"type": "string", "description": "Session ID."},
+                "op": {"type": "string", "enum": ["start", "delta", "status", "close"]},
+                "session_id": {"type": "string"},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "Files for start."},
-                "task": {"type": "string", "description": "Initial task focus."},
-                "hydrate_ids": {"type": "array", "items": {"type": "string"}, "description": "Event IDs to hydrate on delta."},
-                "focus_cue_ids": {"type": "array", "items": {"type": "string"}, "description": "Focus cue IDs for delta."},
+                "task": {"type": "string", "description": "Focus query."},
+                "hydrate_ids": {"type": "array", "items": {"type": "string"}, "description": "IDs for delta."},
+                "focus_cue_ids": {"type": "array", "items": {"type": "string"}, "description": "Focus cues."},
                 "note": {"type": "string", "description": "Delta note."},
+                "include_full_prompt": {"type": "boolean", "description": "Include cumulative prompt on delta."},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -1491,11 +2113,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Measure tokens, BND%, Shannon entropy H, rework risk R, and skeleton ratio.",
+        "description": "Measure tokens, BND%, H_lex, rework risk R, and skeleton ratio.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in allowed roots."},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in roots."},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -1504,14 +2126,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Pack multi-file skeletons under a token budget for a task.",
+        "description": "Pack task-ranked multi-file skeletons under a token budget.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in allowed roots."},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in roots."},
                 "task": {"type": "string", "description": "Task objective."},
-                "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET, "description": "Target token budget."},
-                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}, "description": "Event IDs pinned full."},
+                "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET, "description": "Token budget."},
+                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}, "description": "IDs pinned full."},
+                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS, "description": "Raw floor (0=off)."},
             },
             "required": ["paths", "task"],
             "additionalProperties": False,

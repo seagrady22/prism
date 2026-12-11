@@ -648,3 +648,95 @@ def test_cli_walks_cpp_and_c_files_and_compresses(tmp_path, capsys, monkeypatch)
     assert "[MODEL:full] include/math_core.hpp::demo.math.combine_pairs" in out
     assert "include/demo_cabi.h::DemoState" in out
     assert "src/demo_cabi.cc::demo_eval" in out
+
+
+TSX_COMPONENT = '''import Link from "next/link";
+import { type FuelContract } from "@/lib/api";
+
+/**
+ * Module doc comment describing fuel contracts UI.
+ */
+
+function money(n: number | null) {
+  if (n == null) return "—";
+  return `$${n.toFixed(4)}`;
+}
+
+/** Threshold near the band. */
+const NEAR = 0.25;
+
+function Standing({ c }: { c: FuelContract }) {
+  const room = c.headroom ?? 0;
+  const near = room <= NEAR;
+  return (
+    <p
+      className={`mt-3 ${
+        near ? "border-amber-300" : "border-gray-200"
+      }`}
+    >
+      Today's room: {money(room)}
+    </p>
+  );
+}
+
+const TONE: Record<FuelContract["status"], string> = {
+  billed: "emerald",
+  unbilled: "red",
+};
+
+function findingTone(ok: boolean): "danger" | "warning" | "neutral" {
+  return ok ? "neutral" : "danger";
+}
+
+function Group({
+  title,
+  items,
+}: {
+  title: string;
+  items: FuelContract[];
+}) {
+  if (items.length === 0) return null;
+  return (
+    <section>
+      <h3>{title.replace(/\\.$/, "")}</h3>
+      {items.map((c) => (
+        <Standing key={c.job} c={c} />
+      ))}
+    </section>
+  );
+}
+'''
+
+
+def test_ts_tsx_extractor_handles_destructured_typed_props_templates_and_imports():
+    from prism.skeleton import extract_ts_skeleton
+
+    evs = extract_ts_skeleton(TSX_COMPONENT, "ui/components/FuelContracts.tsx")
+    by_sym = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert {
+        "imports",
+        "__doc__",
+        "money",
+        "NEAR",
+        "Standing",
+        "TONE",
+        "findingTone",
+        "Group",
+    } <= set(by_sym)
+
+    # Zero line overlaps across all emitted spans
+    covered = [ln for e in evs for ln in range(e.start_line, e.end_line + 1)]
+    assert len(covered) == len(set(covered)), "TSX spans must never overlap"
+
+    # Destructured typed props must NEVER truncate to 1-line stubs!
+    lines = TSX_COMPONENT.splitlines()
+    for sym in ("Standing", "Group", "findingTone", "money", "TONE"):
+        (sp,) = hydrate_spans(evs, {"ui/components/FuelContracts.tsx": TSX_COMPONENT}, [by_sym[sym].event_id])
+        assert sp.source == "\n".join(lines[sp.start_line - 1 : sp.end_line])
+        assert sp.end_line > sp.start_line
+        assert sp.source.rstrip().endswith(("}", "};"))
+
+    (st_sp,) = hydrate_spans(evs, {"ui/components/FuelContracts.tsx": TSX_COMPONENT}, [by_sym["Standing"].event_id])
+    assert "Today's room" in st_sp.source and "</p>" in st_sp.source
+    (grp_sp,) = hydrate_spans(evs, {"ui/components/FuelContracts.tsx": TSX_COMPONENT}, [by_sym["Group"].event_id])
+    assert "</section>" in grp_sp.source and "replace" in grp_sp.source

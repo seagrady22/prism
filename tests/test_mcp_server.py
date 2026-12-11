@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
@@ -11,11 +12,16 @@ from typing import Any
 import pytest
 
 from prism.mcp_server import (
+    DEFAULT_PASSTHROUGH_BELOW_TOKENS,
+    DEFAULT_SKELETON_MAX_TOKENS,
+    LARGE_CONTAINER_TOKENS,
     MAX_FILE_BYTES,
     MAX_FILES_PER_CALL,
     SERVER_NAME,
     TOOL_DEFINITIONS,
     PrismMCPServer,
+    SecurityError,
+    _resolve_roots,
     _stdlib_assess_spectrum,
 )
 
@@ -362,18 +368,21 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
     tools_raw = json.dumps(responses[2], separators=(",", ":"))
     assert len(tools_raw) / 4.0 < 1000
 
-    # 4. prism_skeleton
+    # 4. prism_skeleton (band_gains triggers skeleton mode; redundant event_ids array omitted by default)
     skel_data, is_err = _tool_payload(responses[3])
     assert not is_err and skel_data["ok"] is True
+    assert skel_data["mode"] == "skeleton"
     assert skel_data["files"] == ["src/pricing.py", "include/route_core.hpp"]
     assert skel_data["raw_tokens"] > 0 and skel_data["skeleton_tokens"] > 0
-    assert "src/pricing.py::compute_invoice_total" in skel_data["event_ids"]
-    assert "include/route_core.hpp::gex_demo.RouteAccumulator.add_point" in skel_data["event_ids"]
+    assert "event_ids" not in skel_data
+    assert "src/pricing.py::compute_invoice_total" in skel_data["skeleton"]
+    assert "include/route_core.hpp::gex_demo.RouteAccumulator.add_point" in skel_data["skeleton"]
     assert "# PRISM SKELETON:" in skel_data["skeleton"]
 
     # 5. prism_hydrate Python — byte-exact check
     hyd_py, is_err = _tool_payload(responses[4])
-    assert not is_err and len(hyd_py["spans"]) == 1
+    assert not is_err and hyd_py["ok"] is True and hyd_py["partial"] is False
+    assert len(hyd_py["spans"]) == 1
     sp_py = hyd_py["spans"][0]
     expected_py = "\n".join(SAMPLE_PY.splitlines()[sp_py["start_line"] - 1 : sp_py["end_line"]])
     assert sp_py["source"] == expected_py
@@ -381,27 +390,31 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
 
     # 6. prism_hydrate C++ — byte-exact check
     hyd_cpp, is_err = _tool_payload(responses[5])
-    assert not is_err and len(hyd_cpp["spans"]) == 1
+    assert not is_err and hyd_cpp["ok"] is True and len(hyd_cpp["spans"]) == 1
     sp_cpp = hyd_cpp["spans"][0]
     expected_cpp = "\n".join(SAMPLE_CPP.splitlines()[sp_cpp["start_line"] - 1 : sp_cpp["end_line"]])
     assert sp_cpp["source"] == expected_cpp
     assert "void add_point" in sp_cpp["source"]
 
-    # 7-10. prism_session start -> delta -> status -> close
+    # 7-10. prism_session start -> delta -> status -> close (delta omits prompt_text by default!)
     s_start, is_err = _tool_payload(responses[6])
     assert not is_err and s_start["session_id"] == "sess_demo"
     assert s_start["turn_index"] == 1 and s_start["prefix_intact"] is True
+    assert s_start["stale"] is False and s_start["stale_files"] == []
 
     s_delta, is_err = _tool_payload(responses[7])
     assert not is_err and s_delta["turn_index"] == 2
     assert s_delta["prefix_intact"] is True
     assert s_delta["prefix_sha256"] == s_start["prefix_sha256"]
-    assert s_delta["prompt_text"].startswith(s_start["prompt_text"])
+    assert "prompt_text" not in s_delta
+    assert "cache_savings_ratio" not in s_delta
+    assert s_delta["stale"] is False and s_delta["stale_files"] == []
     assert "+FOCUS_CUE" in s_delta["delta_text"]
     assert "+DELTA_NOTE" in s_delta["delta_text"]
 
     s_status, is_err = _tool_payload(responses[8])
     assert not is_err and s_status["turn_index"] == 2 and s_status["cache_hits"] == 1
+    assert s_status["stale"] is False and s_status["stale_files"] == []
 
     s_close, is_err = _tool_payload(responses[9])
     assert not is_err and s_close["closed"] is True and s_close["active_sessions"] == 0
@@ -421,6 +434,8 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
     pkt, is_err = _tool_payload(responses[11])
     assert not is_err and pkt["ok"] is True
     assert pkt["packet_tokens"] <= 220
+    assert "event_ids" not in pkt
+    assert isinstance(pkt["omitted_event_ids"], list)
     assert "# PRISM PACKET FOOTER |" in pkt["packet"]
     assert "budget=220 tok" in pkt["packet"]
 
@@ -708,3 +723,502 @@ def test_stdlib_spectrum_matches_lab_spectrum_exactly() -> None:
         assert std["est_rework_prob"] == rr.est_rework_prob
         assert std["recommended_preset"] == rr.recommended_preset
         assert std["pole_shares"] == dict(rr.pole_shares)
+
+
+# ---------------------------------------------------------------------------
+# 5. Production Hardenings & P0 Regression Guards (Passthrough, Staleness,
+#    TSX/JSX, Large MD TOC, C++ Short Names, Container Guard, Packet Ranking,
+#    Multi-Root Symlink SecurityError, bin/peek.py Data Deny-List, Skill)
+# ---------------------------------------------------------------------------
+
+
+def _make_large_py(num_funcs: int = 28) -> str:
+    parts = ['"""Large synthetic module (> 400 tokens)."""\n']
+    for i in range(num_funcs):
+        parts.append(
+            f"def worker_fn_{i}(alpha: int, beta: int) -> int:\n"
+            f'    """Compute weighted step {i} for reconciliation."""\n'
+            f"    acc = alpha * {i + 2} + beta\n"
+            f"    if acc < 0:\n"
+            f"        return -acc\n"
+            f"    return acc + {i}\n\n"
+        )
+    return "".join(parts)
+
+
+def test_auto_raw_passthrough_floor_in_skeleton_and_packet(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    tiny = repo / "tiny.py"
+    tiny.write_text(SAMPLE_PY, encoding="utf-8")  # ~190 tokens (<= 400 floor)
+    big = repo / "big.py"
+    big.write_text(_make_large_py(30), encoding="utf-8")  # > 1,000 tokens
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # 1. Single small file -> raw_passthrough in prism_skeleton
+    sk_tiny = srv.tool_prism_skeleton({"paths": ["tiny.py"]})
+    assert sk_tiny["ok"] is True
+    assert sk_tiny["mode"] == "raw_passthrough"
+    assert sk_tiny["raw_passthrough_files"] == ["tiny.py"]
+    assert "# PRISM RAW PASSTHROUGH: tiny.py" in sk_tiny["skeleton"]
+    assert "1| " in sk_tiny["skeleton"] and "def compute_invoice_total" in sk_tiny["skeleton"]
+
+    # 2. passthrough_below_tokens=0 disables auto-passthrough
+    sk_forced = srv.tool_prism_skeleton({"paths": ["tiny.py"], "passthrough_below_tokens": 0})
+    assert sk_forced["mode"] == "skeleton"
+    assert sk_forced["raw_passthrough_files"] == []
+    assert "# PRISM SKELETON:" in sk_forced["skeleton"]
+
+    # 3. Single small file -> raw_passthrough in prism_packet (still preserves packet footer)
+    pk_tiny = srv.tool_prism_packet({"paths": ["tiny.py"], "task": "check invoice tax"})
+    assert pk_tiny["ok"] is True
+    assert pk_tiny["mode"] == "raw_passthrough"
+    assert pk_tiny["raw_passthrough_files"] == ["tiny.py"]
+    assert "# PRISM RAW PASSTHROUGH: tiny.py" in pk_tiny["packet"]
+    assert "# PRISM PACKET FOOTER |" in pk_tiny["packet"]
+
+    # 4. Mixed large + small files -> mixed mode in BOTH prism_skeleton and prism_packet
+    sk_mix = srv.tool_prism_skeleton({"paths": ["big.py", "tiny.py"]})
+    assert sk_mix["mode"] == "mixed"
+    assert sk_mix["raw_passthrough_files"] == ["tiny.py"]
+    assert "# PRISM SKELETON:" in sk_mix["skeleton"]
+    assert "# PRISM RAW PASSTHROUGH: tiny.py" in sk_mix["skeleton"]
+
+    pk_mix = srv.tool_prism_packet({"paths": ["big.py", "tiny.py"], "task": "reconcile worker_fn_3 and invoice tax"})
+    assert pk_mix["mode"] == "mixed"
+    assert pk_mix["raw_passthrough_files"] == ["tiny.py"]
+    assert "# PRISM RAW PASSTHROUGH: tiny.py" in pk_mix["packet"]
+
+
+def test_tsx_exact_hydration_and_jsx_low_ratio_safeguard_note(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "ui").mkdir(parents=True)
+    tsx_src = (
+        'import Link from "next/link";\n'
+        'import { type FuelContract } from "@/lib/api";\n\n'
+        "/** Fuel escalation contract cards. */\n\n"
+        "function money(n: number | null) {\n"
+        '  if (n == null) return "—";\n'
+        "  return `$${n.toFixed(4)}`;\n"
+        "}\n\n"
+        "function Standing({ c }: { c: FuelContract }) {\n"
+        "  const room = c.headroom ?? 0;\n"
+        "  const near = room <= 0.25;\n"
+        "  return (\n"
+        "    <p\n"
+        "      className={`mt-3 rounded border px-3 py-2 text-sm ${\n"
+        '        near ? "border-amber-300 bg-amber-50" : "border-gray-200 bg-gray-50"\n'
+        "      }`}\n"
+        "    >\n"
+        "      Today's room: <span>{money(room)}</span> before escalation starts.\n"
+        "    </p>\n"
+        "  );\n"
+        "}\n\n"
+        "function Card({ c }: { c: FuelContract }) {\n"
+        "  return (\n"
+        '    <div className="rounded-lg border p-4 shadow-sm">\n'
+        "      <h4>{c.job} — {c.name}</h4>\n"
+        "      <Standing c={c} />\n"
+        + "".join(f'      <p className="text-sm text-gray-600">Detail row {i}: {{c.notes[{i}]}}</p>\n' for i in range(18))
+        + "    </div>\n"
+        "  );\n"
+        "}\n\n"
+        "function Group({\n"
+        "  title,\n"
+        "  items,\n"
+        "}: {\n"
+        "  title: string;\n"
+        "  items: FuelContract[];\n"
+        "}) {\n"
+        "  if (items.length === 0) return null;\n"
+        "  return (\n"
+        '    <section className="mt-8">\n'
+        '      <h3>{title.replace(/\\.$/, "")} ({items.length})</h3>\n'
+        "      {items.map((c) => (\n"
+        "        <Card key={c.job} c={c} />\n"
+        "      ))}\n"
+        "    </section>\n"
+        "  );\n"
+        "}\n"
+    )
+    tsx_file = repo / "ui" / "FuelContracts.tsx"
+    tsx_file.write_text(tsx_src, encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    sk = srv.tool_prism_skeleton({"paths": ["ui/FuelContracts.tsx"]})
+    assert sk["mode"] == "skeleton"
+    assert "note" in sk and "prism_hydrate" in sk["note"] and "JSX" in sk["note"]
+
+    # Byte-exact hydration on destructured typed props — NEVER 1-line truncated stubs!
+    hy = srv.tool_prism_hydrate({"path": "ui/FuelContracts.tsx", "event_ids": ["Standing", "Card", "Group", "money"]})
+    assert hy["ok"] is True and hy["partial"] is False and len(hy["spans"]) == 4
+    lines = tsx_src.splitlines()
+    by_name = {sp["event_id"].split("::", 1)[1]: sp for sp in hy["spans"]}
+    for name in ("Standing", "Card", "Group", "money"):
+        sp = by_name[name]
+        assert sp["end_line"] > sp["start_line"] + 2
+        assert sp["source"] == "\n".join(lines[sp["start_line"] - 1 : sp["end_line"]])
+    assert "</p>" in by_name["Standing"]["source"]
+    assert "<Standing c={c} />" in by_name["Card"]["source"]
+    assert "</section>" in by_name["Group"]["source"]
+
+    # Low-compression non-JSX file (ratio < 1.2) also emits safeguard note when forced to skeleton
+    short_py = repo / "short.py"
+    short_py.write_text("def a():\n    return 1\n", encoding="utf-8")
+    sk_low = srv.tool_prism_skeleton({"paths": ["short.py"], "passthrough_below_tokens": 0})
+    assert sk_low["compression_ratio"] < 1.2
+    assert "note" in sk_low and "prism_hydrate" in sk_low["note"]
+
+
+def test_large_markdown_toc_and_default_max_tokens_cap(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    sections = ["# Accounts Payable Playbook\n\nOverview paragraph.\n\n"]
+    for i in range(45):
+        sections.append(
+            f"## Section {i}: Vendor Audit Rule {i}\n\n"
+            + (f"Detailed AP reconciliation evidence line {i} covering Foundation invoices and tickets.\n" * 14)
+            + "\n"
+        )
+    big_md = repo / "docs" / "ap.md"
+    big_md.write_text("".join(sections), encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    sk = srv.tool_prism_skeleton({"paths": ["docs/ap.md"]})
+    assert sk["ok"] is True
+    assert sk["raw_tokens"] > 10_000
+    assert sk["skeleton_tokens"] <= DEFAULT_SKELETON_MAX_TOKENS
+    assert sk["events_summary"]["full"] == 0, "Large Markdown without task must render as headings-only TOC"
+    assert "note" in sk and "headings-only TOC" in sk["note"]
+    assert "docs/ap.md#section-10-vendor-audit-rule-10" in sk["skeleton"]
+
+
+def test_prism_session_staleness_detection_and_o1_delta(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    mod = repo / "pricing.py"
+    mod.write_text(_make_large_py(12), encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    s1 = srv.tool_prism_session({"op": "start", "session_id": "stale_test", "paths": ["pricing.py"], "task": "audit"})
+    assert s1["ok"] is True and s1["stale"] is False and s1["stale_files"] == []
+    assert "prompt_text" in s1
+
+    # Fresh delta omits prompt_text by default (no O(T^2) bloat!) and reports stale=False
+    d1 = srv.tool_prism_session({"op": "delta", "session_id": "stale_test", "hydrate_ids": ["worker_fn_1"], "note": "step 1"})
+    assert d1["ok"] is True and d1["stale"] is False and d1["stale_files"] == []
+    assert "prompt_text" not in d1
+    assert "cache_savings_ratio" not in d1
+    assert "stale_warning" not in d1
+    assert "worker_fn_1" in d1["delta_text"]
+
+    # Modify file on disk -> BOTH status and delta detect staleness with actionable guidance!
+    mod.write_text(_make_large_py(12) + "\n# modified on disk\ndef added_later():\n    return 42\n", encoding="utf-8")
+
+    st_one = srv.tool_prism_session({"op": "status", "session_id": "stale_test"})
+    assert st_one["stale"] is True
+    assert st_one["stale_files"] == ["pricing.py"]
+    assert "re-start session or prism_hydrate before editing" in st_one["stale_warning"]
+
+    st_all = srv.tool_prism_session({"op": "status"})
+    assert st_all["sessions"][0]["stale"] is True
+    assert st_all["sessions"][0]["stale_files"] == ["pricing.py"]
+
+    d2 = srv.tool_prism_session(
+        {
+            "op": "delta",
+            "session_id": "stale_test",
+            "note": "after edit",
+            "include_full_prompt": True,
+        }
+    )
+    assert d2["prefix_intact"] is True
+    assert d2["stale"] is True
+    assert d2["stale_files"] == ["pricing.py"]
+    assert "re-start session or prism_hydrate before editing" in d2["stale_warning"]
+    assert d2["prompt_text"].startswith(s1["prompt_text"])
+
+    # Deleting the file also flags staleness cleanly without crashing
+    mod.unlink()
+    st_del = srv.tool_prism_session({"op": "status", "session_id": "stale_test"})
+    assert st_del["stale"] is True and st_del["stale_files"] == ["pricing.py"]
+
+
+def test_prism_hydrate_cpp_short_names_missing_ids_and_large_container_guard(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "include").mkdir(parents=True)
+    # Build a C++ namespace > 3,000 tokens with many child functions
+    fn_blocks = [
+        "#pragma once\n#include <cstdint>\n\nnamespace gex::gps_route {\n\n",
+        "inline int find_silences(int n) noexcept {\n    return n * 2;\n}\n\n",
+    ]
+    for i in range(60):
+        fn_blocks.append(
+            f"// Detailed route processing helper number {i} for GPS geometry and drift clamping.\n"
+            f"inline double compute_segment_metric_{i}(double lat_a, double lon_a, double lat_b, double lon_b) noexcept {{\n"
+            f"    const double dlat = (lat_b - lat_a) * {i + 1}.25;\n"
+            f"    const double dlon = (lon_b - lon_a) * {i + 2}.50;\n"
+            f"    return dlat * dlat + dlon * dlon;\n"
+            f"}}\n\n"
+        )
+    fn_blocks.append("}  // namespace gex::gps_route\n")
+    hpp_src = "".join(fn_blocks)
+    (repo / "include" / "route_core.hpp").write_text(hpp_src, encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # 1. Unqualified C++ short name resolves cleanly + huge namespace is guarded by default!
+    res = srv.tool_prism_hydrate(
+        {
+            "path": "include/route_core.hpp",
+            "event_ids": ["find_silences", "gex.gps_route"],
+        }
+    )
+    assert res["ok"] is True and res["partial"] is False
+    assert len(res["spans"]) == 1
+    assert res["spans"][0]["event_id"] == "include/route_core.hpp::gex.gps_route.find_silences"
+    assert "return n * 2;" in res["spans"][0]["source"]
+    assert len(res["guarded_containers"]) == 1
+    gc = res["guarded_containers"][0]
+    assert gc["event_id"] == "include/route_core.hpp::gex.gps_route"
+    assert gc["tokens"] > LARGE_CONTAINER_TOKENS
+    assert gc["child_count"] >= 60
+    assert "include/route_core.hpp::gex.gps_route.find_silences" in gc["child_event_ids"]
+
+    # 2. allow_large=True explicitly hydrates the whole container byte-exact
+    res_big = srv.tool_prism_hydrate(
+        {
+            "path": "include/route_core.hpp",
+            "event_ids": ["gex.gps_route"],
+            "allow_large": True,
+        }
+    )
+    assert res_big["ok"] is True and len(res_big["spans"]) == 1
+    assert res_big["spans"][0]["tokens"] > LARGE_CONTAINER_TOKENS
+    assert "guarded_containers" not in res_big
+
+    # 3. Partial match sets partial=True and surfaces missing_ids + available_event_ids
+    res_part = srv.tool_prism_hydrate(
+        {
+            "path": "include/route_core.hpp",
+            "event_ids": ["find_silences", "does_not_exist"],
+        }
+    )
+    assert res_part["ok"] is True and res_part["partial"] is True
+    assert res_part["missing_ids"] == ["does_not_exist"]
+    assert "available_event_ids" in res_part
+
+    # 4. Zero matched IDs returns ok=False AND JSON-RPC isError=True
+    rpc_miss = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "tools/call",
+            "params": {
+                "name": "prism_hydrate",
+                "arguments": {"path": "include/route_core.hpp", "event_ids": ["nonexistent_fn"]},
+            },
+        }
+    )
+    assert rpc_miss is not None
+    miss_payload, is_err = _tool_payload(rpc_miss)
+    assert is_err is True and miss_payload["ok"] is False
+    assert miss_payload["missing_ids"] == ["nonexistent_fn"]
+    assert "available_event_ids" in miss_payload
+
+
+def test_prism_packet_task_first_ranking_omitted_ids_and_min_budget_refusal(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    py_lines = ['"""GPS route thinning module."""\n']
+    for i in range(20):
+        py_lines.append(f"CONST_PAD_{i} = {i}.123456\n")
+    py_lines.append(
+        "\ndef thin_route(points):\n"
+        '    """Thin GPS route fixes using Douglas-Peucker distance tolerance."""\n'
+        "    return [p for idx, p in enumerate(points) if idx % 2 == 0]\n\n"
+    )
+    py_lines.append(_make_large_py(15))
+    (repo / "route.py").write_text("".join(py_lines), encoding="utf-8")
+
+    cpp_lines = ["#pragma once\nnamespace gps {\n"]
+    for i in range(15):
+        cpp_lines.append(f"constexpr double kConst{i} = {i}.5;\n")
+    cpp_lines.append(
+        "inline int thin_fixes(int count) noexcept {\n"
+        "    return count / 2;\n"
+        "}\n"
+        "inline int find_silences(int gap) noexcept {\n"
+        "    return gap > 300 ? 1 : 0;\n"
+        "}\n"
+    )
+    for i in range(15):
+        cpp_lines.append(f"inline double unrelated_math_{i}(double x) noexcept {{ return x + {i}.0; }}\n")
+    cpp_lines.append("} // namespace gps\n")
+    (repo / "route_core.hpp").write_text("".join(cpp_lines), encoding="utf-8")
+
+    md_sections = ["# Working Agreement\n\n## Safety Rules\n\nNever bypass bin/peek.py or delete without owner go.\n\n"]
+    for i in range(10):
+        md_sections.append(f"## Misc Process Note {i}\n\n" + ("Routine process note details.\n" * 12) + "\n")
+    (repo / "AGENTS.md").write_text("".join(md_sections), encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    pkt = srv.tool_prism_packet(
+        {
+            "paths": ["route.py", "route_core.hpp", "AGENTS.md"],
+            "task": "Compare Python thin_route and C++ thin_fixes GPS route thinning and verify AGENTS.md safety rules",
+            "budget_tokens": 550,
+            "passthrough_below_tokens": 0,
+        }
+    )
+    assert pkt["ok"] is True
+    assert pkt["packet_tokens"] <= 550
+    assert "route.py::thin_route" in pkt["packet"]
+    assert "route_core.hpp::gps.thin_fixes" in pkt["packet"]
+    assert "AGENTS.md#safety-rules" in pkt["packet"]
+    assert pkt["omitted_events"] > 0
+    assert len(pkt["omitted_event_ids"]) == min(50, pkt["omitted_events"])
+    assert any("CONST_PAD_" in eid for eid in pkt["omitted_event_ids"])
+    assert "event_ids" not in pkt
+
+    # Budget too small for even 1 signature per file -> ok=False & isError=True with min_budget_tokens
+    many_files: list[str] = []
+    for i in range(8):
+        fp = repo / f"mod_{i}.py"
+        fp.write_text(_make_large_py(6), encoding="utf-8")
+        many_files.append(f"mod_{i}.py")
+    rpc_small = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 88,
+            "method": "tools/call",
+            "params": {
+                "name": "prism_packet",
+                "arguments": {
+                    "paths": many_files,
+                    "task": "inspect worker functions",
+                    "budget_tokens": 128,
+                },
+            },
+        }
+    )
+    assert rpc_small is not None
+    small_payload, is_err = _tool_payload(rpc_small)
+    assert is_err is True and small_payload["ok"] is False
+    assert small_payload["min_budget_tokens"] > 128
+
+
+def test_security_multi_root_symlink_escape_and_peek_data_denylist_and_pathsep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root_a = tmp_path / "alpha"
+    root_b = tmp_path / "beta"
+    outside = tmp_path / "outside"
+    root_a.mkdir()
+    root_b.mkdir()
+    outside.mkdir()
+
+    secret = outside / "secret.py"
+    secret.write_text("TOKEN = 'OUTSIDE_SECRET'\n", encoding="utf-8")
+    # Relative symlink in root 1 escaping outside; target does NOT exist in root 2 (#28 P2!)
+    (root_a / "escape.py").symlink_to(secret)
+    (root_a / "escape_dir").symlink_to(outside)
+
+    # Raw tabular/document files that must NEVER bypass bin/peek.py PII gates
+    peek_blocked = [
+        "payroll.xlsx",
+        "hours.xlsm",
+        "legacy.xls",
+        "drivers.csv",
+        "export.tsv",
+        "certified_payroll.pdf",
+        "fleet.parquet",
+        "letter.docx",
+        "memo.doc",
+        "nonexistent/drivers_2026.csv",
+        "nonexistent/report.xlsx",
+        "nonexistent/certified.pdf",
+    ]
+    for name in peek_blocked[:9]:
+        (root_a / name).write_text("dummy\n", encoding="utf-8")
+    (root_a / "innocent_csv_link.txt").symlink_to(root_a / "drivers.csv")
+
+    srv = PrismMCPServer(allowed_roots=[str(root_a), str(root_b)])
+
+    # 1. Multi-root symlink escape MUST raise SecurityError ("Access denied"), NEVER FileNotFoundError!
+    for bad_link in ("escape.py", "alpha/escape.py", "escape_dir/secret.py", "escape_dir/missing.py"):
+        with pytest.raises(SecurityError, match="Access denied"):
+            srv._resolve_allowed_file(bad_link)
+
+    # 2. All raw data/spreadsheet/PDF extensions refused across ALL 5 tools
+    for bad_data in (*peek_blocked, "innocent_csv_link.txt"):
+        for tool_name, args in (
+            ("prism_skeleton", {"paths": [bad_data]}),
+            ("prism_hydrate", {"path": bad_data, "event_ids": ["x"]}),
+            ("prism_spectrum", {"paths": [bad_data]}),
+            ("prism_packet", {"paths": [bad_data], "task": "probe"}),
+            ("prism_session", {"op": "start", "paths": [bad_data]}),
+        ):
+            resp = srv.handle_message(
+                {"jsonrpc": "2.0", "id": 55, "method": "tools/call", "params": {"name": tool_name, "arguments": args}}
+            )
+            assert resp is not None
+            payload, is_err = _tool_payload(resp)
+            assert is_err is True and payload["ok"] is False
+            assert "Access denied" in payload["error"], f"{tool_name} failed to deny {bad_data!r}: {payload}"
+
+    # 3. PRISM_ALLOWED_ROOTS splits strictly on os.pathsep (Windows ';' safe with drive-letter colons)
+    monkeypatch.setattr(os, "pathsep", ";")
+    roots_win = _resolve_roots(env={"PRISM_ALLOWED_ROOTS": f"{root_a};{root_b}"})
+    assert len(roots_win) == 2 and str(root_a.resolve()) in roots_win and str(root_b.resolve()) in roots_win
+
+
+def test_subprocess_e2e_compact_git_worktree_ids_and_raw_passthrough(tmp_path: Path) -> None:
+    wt_container = tmp_path / "worktrees"
+    wt = wt_container / "feature-branch-demo"
+    (wt / ".git").mkdir(parents=True)
+    (wt / "pkg").mkdir(parents=True)
+    (wt / "pkg" / "small.py").write_text(SAMPLE_PY, encoding="utf-8")
+    (wt / "pkg" / "large.py").write_text(_make_large_py(18), encoding="utf-8")
+
+    msgs: list[str | dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "prism_skeleton", "arguments": {"paths": [str(wt / "pkg" / "small.py")]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "prism_skeleton", "arguments": {"paths": [str(wt / "pkg" / "large.py")]}}},
+    ]
+    resps, stderr, rc = _run_stdio_session(msgs, roots=[str(wt_container)])
+    assert rc == 0 and stderr == ""
+    p_small, err1 = _tool_payload(resps[0])
+    p_large, err2 = _tool_payload(resps[1])
+    assert not err1 and p_small["mode"] == "raw_passthrough"
+    assert not err2 and p_large["mode"] == "skeleton"
+    # Compact git-repo-relative event IDs inside worktree container (no 'feature-branch-demo/' prefix!)
+    assert "pkg/large.py::worker_fn_0" in p_large["skeleton"]
+    assert "feature-branch-demo/pkg/large.py::" not in p_large["skeleton"]
+
+
+def test_canonical_prism_skill_contract() -> None:
+    skill_path = PRISM_ROOT / "skills" / "prism" / "SKILL.md"
+    raw = skill_path.read_bytes()
+    assert b"\r\n" not in raw, "SKILL.md must be LF-only"
+    text = raw.decode("utf-8")
+    lines = text.splitlines()
+    assert len(lines) <= 40, f"SKILL.md too long: {len(lines)} lines (> 40)"
+    assert len(text) < 3500, f"SKILL.md too large: {len(text)} chars (>= 3500)"
+    for required in (
+        "prism_skeleton",
+        "prism_hydrate",
+        "prism_session",
+        "prism_packet",
+        "400",
+        ".tsx",
+        ".env",
+        ".claude/projects",
+        "bin/peek.py",
+        "C/C++",
+    ):
+        assert required in text, f"Missing required contract token {required!r} in skills/prism/SKILL.md"
+    # Model-agnostic: never hardcode pinned model version strings (e.g. Opus 5.5, 4.6, claude-opus-4-...)
+    assert not re.search(r"\b(?:opus|sonnet|haiku)\s*\d+\.\d+", text, re.IGNORECASE)
+    assert "claude-opus-" not in text.lower()
+    assert "claude-sonnet-" not in text.lower()
