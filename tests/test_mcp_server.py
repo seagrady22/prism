@@ -756,13 +756,15 @@ def test_auto_raw_passthrough_floor_in_skeleton_and_packet(tmp_path: Path) -> No
 
     srv = PrismMCPServer(allowed_roots=[str(repo)])
 
-    # 1. Single small file -> raw_passthrough in prism_skeleton
+    # 1. Single small file -> true unity-gain raw_passthrough in prism_skeleton (zero N| bloat)
     sk_tiny = srv.tool_prism_skeleton({"paths": ["tiny.py"]})
     assert sk_tiny["ok"] is True
     assert sk_tiny["mode"] == "raw_passthrough"
     assert sk_tiny["raw_passthrough_files"] == ["tiny.py"]
-    assert "# PRISM RAW PASSTHROUGH: tiny.py" in sk_tiny["skeleton"]
-    assert "1| " in sk_tiny["skeleton"] and "def compute_invoice_total" in sk_tiny["skeleton"]
+    assert f"# PRISM RAW PASSTHROUGH: tiny.py (L1-L{len(SAMPLE_PY.splitlines())}," in sk_tiny["skeleton"]
+    assert "1| " not in sk_tiny["skeleton"] and "2| " not in sk_tiny["skeleton"]
+    assert SAMPLE_PY.rstrip("\n") in sk_tiny["skeleton"]
+    assert sk_tiny["skeleton_tokens"] <= sk_tiny["raw_tokens"] + 20
 
     # 2. passthrough_below_tokens=0 disables auto-passthrough
     sk_forced = srv.tool_prism_skeleton({"paths": ["tiny.py"], "passthrough_below_tokens": 0})
@@ -775,20 +777,129 @@ def test_auto_raw_passthrough_floor_in_skeleton_and_packet(tmp_path: Path) -> No
     assert pk_tiny["ok"] is True
     assert pk_tiny["mode"] == "raw_passthrough"
     assert pk_tiny["raw_passthrough_files"] == ["tiny.py"]
-    assert "# PRISM RAW PASSTHROUGH: tiny.py" in pk_tiny["packet"]
+    assert "# PRISM RAW PASSTHROUGH: tiny.py (L1-" in pk_tiny["packet"]
+    assert "1| " not in pk_tiny["packet"]
     assert "# PRISM PACKET FOOTER |" in pk_tiny["packet"]
 
-    # 4. Mixed large + small files -> mixed mode in BOTH prism_skeleton and prism_packet
+    # 4. Mixed large + small files:
+    #    - prism_skeleton without task stays mixed (small file passes raw, large file skeletonized)
     sk_mix = srv.tool_prism_skeleton({"paths": ["big.py", "tiny.py"]})
     assert sk_mix["mode"] == "mixed"
     assert sk_mix["raw_passthrough_files"] == ["tiny.py"]
     assert "# PRISM SKELETON:" in sk_mix["skeleton"]
     assert "# PRISM RAW PASSTHROUGH: tiny.py" in sk_mix["skeleton"]
 
+    #    - prism_packet (always has task, len(files) > 1) engages shared-bus ducking across all files
     pk_mix = srv.tool_prism_packet({"paths": ["big.py", "tiny.py"], "task": "reconcile worker_fn_3 and invoice tax"})
-    assert pk_mix["mode"] == "mixed"
-    assert pk_mix["raw_passthrough_files"] == ["tiny.py"]
-    assert "# PRISM RAW PASSTHROUGH: tiny.py" in pk_mix["packet"]
+    assert pk_mix["mode"] == "skeleton"
+    assert pk_mix["raw_passthrough_files"] == []
+    assert pk_mix["packet_tokens"] < pk_mix["raw_tokens"]
+    assert "big.py::worker_fn_3" in pk_mix["packet"]
+    assert "tiny.py::compute_invoice_total" in pk_mix["packet"]
+
+
+def test_unity_passthrough_and_shared_bus_sidechain_ducking_on_small_file_batches(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+
+    # 5 cohesive small Python files (~200 tok each, all <= 400 floor, ~1,000 tok total < default max_tokens)
+    (repo / "pkg" / "pricing.py").write_text(SAMPLE_PY, encoding="utf-8")
+    siblings: list[str] = ["pkg/pricing.py"]
+    for mod, domain in (
+        ("weather", "forecast"),
+        ("shipping", "freight"),
+        ("inventory", "warehouse"),
+        ("telemetry", "beacon"),
+    ):
+        src = (
+            f'"""Module for {domain} processing and reporting."""\n'
+            "from dataclasses import dataclass\n\n"
+            f"DEFAULT_{domain.upper()}_LIMIT = 250\n\n"
+            "@dataclass(frozen=True)\n"
+            f"class {domain.title()}Record:\n"
+            "    code: str\n"
+            "    weight: float\n"
+            "    region: str\n\n"
+            f"def normalize_{domain}_records(records: list[{domain.title()}Record]) -> list[{domain.title()}Record]:\n"
+            f'    """Filter out invalid {domain} entries and sort by region code."""\n'
+            "    valid = [r for r in records if r.weight > 0 and r.code.strip()]\n"
+            "    valid.sort(key=lambda r: (r.region, r.code))\n"
+            "    return valid\n\n"
+            f"def summarize_{domain}_batch(records: list[{domain.title()}Record]) -> dict[str, float]:\n"
+            f'    """Aggregate accumulated weight per region for a {domain} batch."""\n'
+            "    acc: dict[str, float] = {}\n"
+            f"    for rec in normalize_{domain}_records(records):\n"
+            "        acc[rec.region] = acc.get(rec.region, 0.0) + rec.weight\n"
+            "    return acc\n"
+        )
+        rel = f"pkg/{mod}.py"
+        (repo / rel).write_text(src, encoding="utf-8")
+        siblings.append(rel)
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    # (a) Single small file (<= 400 tok, even WITH a task) -> unity raw_passthrough, zero N| bloat
+    sk_single = srv.tool_prism_skeleton(
+        {"paths": ["pkg/pricing.py"], "task": "audit compute_invoice_total sales tax discount"}
+    )
+    assert sk_single["ok"] is True
+    assert sk_single["mode"] == "raw_passthrough"
+    assert sk_single["raw_passthrough_files"] == ["pkg/pricing.py"]
+    assert sk_single["raw_tokens"] <= DEFAULT_PASSTHROUGH_BELOW_TOKENS
+    assert sk_single["skeleton_tokens"] <= sk_single["raw_tokens"] + 20
+    assert "1| " not in sk_single["skeleton"]
+    assert f"# PRISM RAW PASSTHROUGH: pkg/pricing.py (L1-L{len(SAMPLE_PY.splitlines())}," in sk_single["skeleton"]
+    assert SAMPLE_PY.rstrip("\n") in sk_single["skeleton"]
+
+    # (b) Multi-file batch of 5 small files WITH targeted task -> shared-bus sidechain ducking engages!
+    sk_bus = srv.tool_prism_skeleton(
+        {"paths": siblings, "task": "audit compute_invoice_total sales tax discount"}
+    )
+    assert sk_bus["ok"] is True
+    assert sk_bus["mode"] == "skeleton"
+    assert sk_bus["raw_passthrough_files"] == []
+    assert sk_bus["sidechain_active"] is True
+    assert sk_bus["raw_tokens"] < DEFAULT_SKELETON_MAX_TOKENS
+    assert sk_bus["skeleton_tokens"] < sk_bus["raw_tokens"]
+    assert sk_bus["compression_ratio"] > 1.3
+    # On-task symbol kept [full] with its implementation visible; unrelated small siblings ducked to [addr]
+    assert "[MODEL:full] pkg/pricing.py::compute_invoice_total" in sk_bus["skeleton"]
+    assert "tax = round(net * TAX_RATE)" in sk_bus["skeleton"]
+    assert sk_bus["events_summary"]["addr"] >= 15
+    assert "[MODEL:addr] pkg/weather.py::summarize_forecast_batch" in sk_bus["skeleton"]
+    assert "[MODEL:addr] pkg/telemetry.py::summarize_beacon_batch" in sk_bus["skeleton"]
+    assert "acc[rec.region] = acc.get(rec.region, 0.0) + rec.weight" not in sk_bus["skeleton"]
+
+    # prism_packet on the same 5-file batch ALSO engages shared-bus ducking instead of raw-dumping siblings
+    pk_bus = srv.tool_prism_packet(
+        {"paths": siblings, "task": "audit compute_invoice_total sales tax discount"}
+    )
+    assert pk_bus["ok"] is True
+    assert pk_bus["mode"] == "skeleton"
+    assert pk_bus["raw_passthrough_files"] == []
+    assert pk_bus["packet_tokens"] < pk_bus["raw_tokens"]
+    assert "[MODEL:full] pkg/pricing.py::compute_invoice_total" in pk_bus["packet"]
+    assert "[MODEL:addr] pkg/shipping.py::summarize_freight_batch" in pk_bus["packet"]
+
+    # Tight budget on shared-bus packet demotes gracefully without hard-clipping
+    pk_tight = srv.tool_prism_packet(
+        {"paths": siblings, "task": "audit compute_invoice_total sales tax discount", "budget_tokens": 260}
+    )
+    assert pk_tight["ok"] is True
+    assert pk_tight["packet_tokens"] <= 260
+    assert "pkg/pricing.py::compute_invoice_total" in pk_tight["packet"]
+    assert "... [clipped to budget]" not in pk_tight["packet"]
+
+    # (c) Multi-file batch of 5 small files WITHOUT task/sidechain/band_gains under max_tokens -> raw passthrough
+    sk_raw_batch = srv.tool_prism_skeleton({"paths": siblings})
+    assert sk_raw_batch["ok"] is True
+    assert sk_raw_batch["mode"] == "raw_passthrough"
+    assert sk_raw_batch["raw_passthrough_files"] == siblings
+    assert sk_raw_batch["sidechain_active"] is False
+    assert "1| " not in sk_raw_batch["skeleton"]
+    assert "# PRISM RAW PASSTHROUGH: pkg/pricing.py (L1-" in sk_raw_batch["skeleton"]
+    assert "# PRISM RAW PASSTHROUGH: pkg/telemetry.py (L1-" in sk_raw_batch["skeleton"]
+    assert sk_raw_batch["skeleton_tokens"] <= sk_raw_batch["raw_tokens"] + 20 * len(siblings)
 
 
 def test_tsx_exact_hydration_and_jsx_low_ratio_safeguard_note(tmp_path: Path) -> None:

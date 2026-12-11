@@ -89,7 +89,8 @@ SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
 
 SERVER_INSTRUCTIONS = (
     "Prism token-skeleton MCP server (read-only). Survey large/multi-file targets with "
-    "prism_skeleton or prism_packet (files <= 400 tok auto-passthrough raw), hydrate exact "
+    "prism_skeleton or prism_packet (single small files <= 400 tok passthrough raw; "
+    "multi-file batches with task engage shared-bus ducking), hydrate exact "
     "lines with prism_hydrate before editing, hold KV-cache prefixes with prism_session, "
     "and measure doc BND%/H/R with prism_spectrum."
 )
@@ -547,11 +548,13 @@ def _extract_file_events(source: str, label: str) -> tuple[SkeletonEvent, ...]:
 
 
 def _format_raw_passthrough(label: str, text: str, raw_tokens: int, floor: int, *, reason: str = "") -> str:
-    """Format a file cleanly as 1-based numbered raw lines for auto raw-passthrough."""
-    lines = text.splitlines()
-    numbered = "\n".join(f"{idx}| {ln}" for idx, ln in enumerate(lines, 1))
+    """Format a file at unity gain (1-line header + raw source, zero per-line prefix bloat)."""
+    n_lines = len(text.splitlines())
+    span = f"L1-L{n_lines}" if n_lines else "L0"
     why = reason or f"<= {floor:,} floor"
-    return f"# PRISM RAW PASSTHROUGH: {label} ({raw_tokens:,} tok, {why}, {len(lines)} lines)\n{numbered}"
+    body = text.rstrip("\n")
+    hdr = f"# PRISM RAW PASSTHROUGH: {label} ({span}, {raw_tokens:,} tok, {why})"
+    return f"{hdr}\n{body}" if body else hdr
 
 
 def _has_truncated_tsx_span(events: Sequence[SkeletonEvent], text: str) -> bool:
@@ -603,6 +606,135 @@ def _rebuild_compressed(comp: CompressedSkeleton, curr: Sequence[CompressedEvent
         per_band_compressed=per_comp,
         sidechain_active=comp.sidechain_active,
     )
+
+
+_BUS_SUBSTANTIVE_KINDS: frozenset[str] = frozenset({"func", "async_func", "method", "class", "heading"})
+_BUS_MAX_TASK_KEYS = 5
+
+
+def _select_task_bus_keys(
+    events: Sequence[SkeletonEvent],
+    task: str,
+    *,
+    max_keys: int = _BUS_MAX_TASK_KEYS,
+) -> list[str]:
+    """Select top task-relevant symbols to drive shared-bus sidechain ducking on multi-file batches.
+
+    Prefers substantive declarations (functions, methods, headings, small classes, and TYPES-band
+    schemas/contracts) over boilerplate (`imports`, `__all__`, module docstrings) and skips large
+    container classes/namespaces (>= 4 nested members) so matching child symbols are keyed directly.
+    """
+    if not events or not task.strip():
+        return []
+    rel = score_task_relevance(events, task, include_path_terms=True)
+    best = max(rel, default=0.0)
+    if best <= 0.0:
+        return []
+
+    descendant_counts: Counter[str] = Counter()
+    for ev in events:
+        if "::" in ev.event_id:
+            prefix, sym = ev.event_id.split("::", 1)
+            if "." in sym:
+                parts = sym.split(".")
+                for depth in range(1, len(parts)):
+                    descendant_counts[f"{prefix}::{'.'.join(parts[:depth])}"] += 1
+
+    def _is_large_container(ev: SkeletonEvent) -> bool:
+        return (ev.kind == "class" or ev.container_end_line > ev.end_line) and descendant_counts.get(ev.event_id, 0) >= 4
+
+    def _is_substantive(ev: SkeletonEvent) -> bool:
+        if ev.kind == "imports" or ev.event_id.endswith("::__all__"):
+            return False
+        if _is_large_container(ev):
+            return False
+        if ev.kind in _BUS_SUBSTANTIVE_KINDS:
+            return True
+        if ev.kind == "const" and ev.band == "TYPES":
+            return True
+        return False
+
+    substantive = [(i, rel[i]) for i, ev in enumerate(events) if rel[i] > 0.0 and _is_substantive(ev)]
+    if substantive:
+        sub_best = max(score for _, score in substantive)
+        cands: list[tuple[int, float, int]] = [
+            (i, score, 1) for i, score in substantive if score >= 0.40 * sub_best
+        ]
+        for i, ev in enumerate(events):
+            if (
+                ev.kind == "const"
+                and ev.band != "TYPES"
+                and not ev.event_id.endswith("::__all__")
+                and rel[i] >= 0.75 * best
+            ):
+                cands.append((i, rel[i], 0))
+    else:
+        cands = [
+            (i, rel[i], 0)
+            for i, ev in enumerate(events)
+            if rel[i] >= 0.40 * best
+            and ev.kind != "imports"
+            and not ev.event_id.endswith("::__all__")
+            and not _is_large_container(ev)
+        ]
+        if not cands:
+            cands = [
+                (i, rel[i], 0)
+                for i, ev in enumerate(events)
+                if rel[i] >= 0.40 * best and not _is_large_container(ev)
+            ]
+
+    cands.sort(key=lambda t: (-round(t[1], 4), -t[2], -events[t[0]].novelty_crest))
+    return [events[i].event_id for i, _, _ in cands[:max_keys]]
+
+
+def _compress_with_shared_bus(
+    skel_events: Sequence[SkeletonEvent],
+    skel_sources: Mapping[str, str],
+    *,
+    rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
+    explicit_keys: Sequence[str] = (),
+    task: str = "",
+    enable_bus_task_ducking: bool = False,
+) -> CompressedSkeleton:
+    """Compress skeleton events with explicit sidechain or multi-file shared-bus task ducking.
+
+    When ``enable_bus_task_ducking=True`` and no explicit ``sidechain_key_ids`` were given,
+    promotes top task-relevant symbols as bus sidechain keys (keeping them ``[full]`` and
+    1-hop callers/callees at ``[stub]`` while ducking off-task small siblings to ``[addr]``).
+    Auto-derived keys are relabeled ``reason="task"`` so tight budget caps can still demote
+    them cleanly after off-task items, whereas explicit user keys stay pinned as ``sidechain_key``.
+    """
+    auto_bus_keys: list[str] = []
+    active_keys: Sequence[str] = explicit_keys
+    if not explicit_keys and enable_bus_task_ducking and task.strip():
+        auto_bus_keys = _select_task_bus_keys(skel_events, task)
+        active_keys = auto_bus_keys
+
+    neighbor_ids: tuple[str, ...] = ()
+    if active_keys:
+        edges = extract_call_edges(skel_events, skel_sources)
+        nb: set[str] = set()
+        for kid in active_keys:
+            nb.update(edges.get(kid, ()))
+        neighbor_ids = tuple(sorted(nb))
+
+    comp = compress_skeleton(
+        skel_events,
+        rack=rack,
+        sidechain_key_ids=active_keys,
+        neighbor_ids=neighbor_ids,
+        task=task,
+    )
+    if auto_bus_keys:
+        relabeled = [
+            CompressedEvent(ce.event, ce.mode, ce.tokens_used, "task")
+            if ce.reason == "sidechain_key"
+            else ce
+            for ce in comp.events
+        ]
+        comp = _rebuild_compressed(comp, relabeled)
+    return comp
 
 
 def _demote_compressed_to_budget(
@@ -1126,11 +1258,14 @@ class PrismMCPServer:
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
 
-        # Determine eligible raw-passthrough files (small <= floor OR defensive TSX truncation fallback)
+        # Determine eligible raw-passthrough files (small <= floor OR defensive TSX truncation fallback).
+        # Single small files stay dry at 1.00x unity gain; multi-file batches WITH a task disable
+        # auto-passthrough so shared-bus multiband + task-sidechain ducking can shrink off-task siblings.
         passthrough_files: list[str] = []
         passthrough_blocks: list[str] = []
         skeleton_files: list[str] = []
-        allow_auto_passthrough = (not raw_keys) and (band_gains is None)
+        has_task = bool(task.strip())
+        allow_auto_passthrough = (not raw_keys) and (band_gains is None) and not (has_task and len(files) > 1)
 
         if allow_auto_passthrough:
             cand_pt_files: list[str] = []
@@ -1217,20 +1352,14 @@ class PrismMCPServer:
             return out_empty
 
         resolved_keys, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys else ([], [], {})
-        neighbor_ids: tuple[str, ...] = ()
-        if resolved_keys:
-            edges = extract_call_edges(skel_events, skel_sources)
-            nb: set[str] = set()
-            for kid in resolved_keys:
-                nb.update(edges.get(kid, ()))
-            neighbor_ids = tuple(sorted(nb))
-
-        comp = compress_skeleton(
+        multi_file_bus_duck = (band_gains is None) and (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
+        comp = _compress_with_shared_bus(
             skel_events,
+            skel_sources,
             rack=rack,
-            sidechain_key_ids=resolved_keys,
-            neighbor_ids=neighbor_ids,
+            explicit_keys=resolved_keys,
             task=task,
+            enable_bus_task_ducking=multi_file_bus_duck,
         )
 
         # Large Markdown (>10k raw tok) with no task/sidechain/EQ -> compact headings-only TOC!
@@ -1770,12 +1899,14 @@ class PrismMCPServer:
         overhead_reserve = estimate_tokens(header) + 52
         body_budget = max(64, budget_tokens - overhead_reserve)
 
-        # Evaluate auto raw-passthrough eligibility for small files (<= floor) when budget fits
+        # Single small file (<= floor, fits budget) stays dry at unity gain;
+        # multi-file batches always engage shared-bus task-sidechain ducking (prism_packet always has a task).
         passthrough_files: list[str] = []
         passthrough_blocks: list[str] = []
         skeleton_files: list[str] = []
+        allow_auto_passthrough = (not raw_keys) and (len(files) == 1) and (passthrough_floor > 0)
 
-        if not raw_keys and passthrough_floor > 0:
+        if allow_auto_passthrough:
             cand_pt_files: list[str] = []
             cand_pt_blocks: list[str] = []
             for lbl in files:
@@ -1838,13 +1969,6 @@ class PrismMCPServer:
                 }
 
         resolved_keys, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys and skel_events else ([], [], {})
-        neighbor_ids: tuple[str, ...] = ()
-        if resolved_keys:
-            edges = extract_call_edges(skel_events, skel_sources)
-            nb: set[str] = set()
-            for kid in resolved_keys:
-                nb.update(edges.get(kid, ()))
-            neighbor_ids = tuple(sorted(nb))
 
         omitted_ids: list[str] = []
         truncated = False
@@ -1854,11 +1978,13 @@ class PrismMCPServer:
         if skel_events:
             pt_tok = estimate_tokens(pt_text) + 4 if pt_text else 0
             skel_body_budget = max(64, body_budget - pt_tok)
-            comp = compress_skeleton(
+            multi_file_bus_duck = (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
+            comp = _compress_with_shared_bus(
                 skel_events,
-                sidechain_key_ids=resolved_keys,
-                neighbor_ids=neighbor_ids,
+                skel_sources,
+                explicit_keys=resolved_keys,
                 task=task,
+                enable_bus_task_ducking=multi_file_bus_duck,
             )
             comp, omitted_ids, truncated = _demote_compressed_to_budget(
                 comp,
