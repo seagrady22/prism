@@ -1,0 +1,82 @@
+"""Unit tests for memoized recursive depth-2 12x12 Prism decomposition."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from prism.mcp_server import PrismMCPServer
+from prism.recursive import clear_recursive_cache, recursive_prism
+
+
+def test_recursive_12x12_splits_fat_bins_stops_at_atomic_floor_and_memoizes() -> None:
+    clear_recursive_cache()
+    blocks: list[str] = []
+    # Fat BND block (> 400 tok) where BND dominates every line while targeting 4 distinct poles (MAG, SEP, END, TRU)
+    for i in range(20):
+        blocks.append(f"rule_{i}: must never exceed threshold limit cap guard max_file_bytes={1000 + i} budget")
+        blocks.append(f"rule_sep_{i}: must never refuse limit wall guard scope confine isolate path_{i}")
+        blocks.append(f"rule_end_{i}: must never refuse limit wall guard policy delete shared_{i}")
+        blocks.append(f"rule_tru_{i}: must never refuse limit wall guard contract verify test_guard_{i}")
+    # Tiny ORD block (<= 400 tok) -> should stop at atomic_floor!
+    blocks.append("timeline step order before after sequence date schedule")
+    doc = "\n".join(blocks)
+
+    r1 = recursive_prism(doc, max_depth=2)
+    assert r1["memo_hit"] is False
+    assert r1["max_depth"] == 2
+    assert "BND" in r1["d2_split_bins"]
+    assert r1["bins"]["BND"]["status"] == "split_12"
+    bnd_subs = r1["bins"]["BND"]["sub_bins"]
+    assert any(k in bnd_subs for k in ("BND.MAG", "BND.SEP", "BND.END", "BND.TRU"))
+    assert "ORD" in r1["d2_atomic_bins"]
+    assert r1["bins"]["ORD"]["status"] == "atomic_floor"
+
+    # Second identical call hits content-addressed O(1) memo cache!
+    r2 = recursive_prism(doc, max_depth=2)
+    assert r2["memo_hit"] is True
+    assert r2["content_sha"] == r1["content_sha"]
+    assert r2["top_144_cells"] == r1["top_144_cells"]
+
+
+def test_recursive_fixed_point_halts_crystallized_bin() -> None:
+    clear_recursive_cache()
+    # > 400 tok of pure ERR+MAG repetition -> concentrates >= 85% into ERR.MAG fixed point!
+    lines = [
+        f"error fail mismatch drift overflow anomaly unbalanced fault cost={i} total=200"
+        for i in range(60)
+    ]
+    res = recursive_prism("\n".join(lines), max_depth=2, fixed_point_pct=85.0)
+    assert "ERR" in res["d2_atomic_bins"]
+    assert res["bins"]["ERR"]["status"].startswith("atomic_fixed_point(ERR.MAG=")
+
+
+def test_mcp_prism_spectrum_depth_2_and_validation(tmp_path: Path) -> None:
+    clear_recursive_cache()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = "\n".join(
+        [
+            f"def check_limit_{i}(cost: float, budget: float) -> bool:\n"
+            f"    assert cost <= budget, 'overflow error mismatch'\n"
+            f"    return cost + {i} < budget\n"
+            for i in range(40)
+        ]
+    )
+    (repo / "guards.py").write_text(src, encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    d1 = srv.tool_prism_spectrum({"paths": ["guards.py"]})
+    assert d1["ok"] is True and "recursive_12x12" not in d1["files"][0]
+
+    d2_a = srv.tool_prism_spectrum({"paths": ["guards.py"], "depth": 2})
+    assert d2_a["ok"] is True
+    rec_a = d2_a["files"][0]["recursive_12x12"]
+    assert rec_a["memo_hit"] is False
+    assert rec_a["d2_active_cells"] >= 1
+
+    d2_b = srv.tool_prism_spectrum({"paths": ["guards.py"], "depth": 2})
+    assert d2_b["files"][0]["recursive_12x12"]["memo_hit"] is True
+
+    with pytest.raises(ValueError, match="depth"):
+        srv.tool_prism_spectrum({"paths": ["guards.py"], "depth": 3})

@@ -49,6 +49,7 @@ from prism.keys import (
     is_process_or_contract_doc,
 )
 from prism.log_filter import compress_log
+from prism.recursive import recursive_prism
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -1895,6 +1896,9 @@ class PrismMCPServer:
 
     def tool_prism_spectrum(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raw_paths = arguments.get("paths")
+        depth = arguments.get("depth", 1)
+        if isinstance(depth, bool) or not isinstance(depth, int) or depth not in (1, 2):
+            raise ValueError("'depth' must be 1 or 2.")
         files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
             self._load_paths_detailed(raw_paths)
         )
@@ -1927,30 +1931,31 @@ class PrismMCPServer:
             total_est_tokens += est_tok
             total_skel_tokens += skel_tok
 
-            per_file.append(
-                {
-                    "path": label,
-                    "band": infer_se_band(ev_label),
-                    "bytes": byte_len,
-                    "lines": len(text.splitlines()),
-                    "est_tokens": est_tok,
-                    "lex_tokens": spec["lex_tokens"],
-                    "semantic_tokens": spec["semantic_tokens"],
-                    "bnd_pct": spec["bnd_pct"],
-                    "shannon_entropy_h": spec["shannon_entropy_h"],
-                    "rework_risk_r": spec["rework_risk_r"],
-                    "risk_score": spec["risk_score"],
-                    "risk_tier": spec["risk_tier"],
-                    "est_rework_prob": spec["est_rework_prob"],
-                    "recommended_preset": spec["recommended_preset"],
-                    "pressure_pct": spec["pressure_pct"],
-                    "tru_mag_pct": spec["tru_mag_pct"],
-                    "skeleton_tokens": skel_tok,
-                    "compression_ratio": comp_ratio,
-                    "savings_pct": savings_pct,
-                    "pole_shares": spec["pole_shares"],
-                }
-            )
+            file_entry: dict[str, Any] = {
+                "path": label,
+                "band": infer_se_band(ev_label),
+                "bytes": byte_len,
+                "lines": len(text.splitlines()),
+                "est_tokens": est_tok,
+                "lex_tokens": spec["lex_tokens"],
+                "semantic_tokens": spec["semantic_tokens"],
+                "bnd_pct": spec["bnd_pct"],
+                "shannon_entropy_h": spec["shannon_entropy_h"],
+                "rework_risk_r": spec["rework_risk_r"],
+                "risk_score": spec["risk_score"],
+                "risk_tier": spec["risk_tier"],
+                "est_rework_prob": spec["est_rework_prob"],
+                "recommended_preset": spec["recommended_preset"],
+                "pressure_pct": spec["pressure_pct"],
+                "tru_mag_pct": spec["tru_mag_pct"],
+                "skeleton_tokens": skel_tok,
+                "compression_ratio": comp_ratio,
+                "savings_pct": savings_pct,
+                "pole_shares": spec["pole_shares"],
+            }
+            if depth == 2:
+                file_entry["recursive_12x12"] = recursive_prism(text, events=file_events, max_depth=2)
+            per_file.append(file_entry)
 
         if len(per_file) == 1:
             only = per_file[0]
@@ -2463,11 +2468,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Measure tokens, BND%, H_lex, rework risk R, and skeleton ratio.",
+        "description": "Measure tokens, BND%, H_lex, rework risk R, skeleton ratio, and optional depth=2 12x12 recursion.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
             },
             "required": ["paths"],
             "additionalProperties": False,
