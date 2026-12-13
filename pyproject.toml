@@ -65,6 +65,7 @@ dev = [
 prism-hub = "prism.hub:main"
 prism-skeleton = "prism.skeleton:main"
 prism-mcp = "prism.mcp_server:main"
+prism-swarm = "prism.swarm:main"
 
 [tool.setuptools.packages.find]
 include = ["prism*"]

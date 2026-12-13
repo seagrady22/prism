@@ -2184,6 +2184,7 @@ class PrismMCPServer:
                 rec.event_last_turn,
                 event_bands=ev_bands,
                 last_band_ref=rec.last_band_ref,
+                stale_paths=stale_files,
             )
 
         delta_out: dict[str, Any] = {

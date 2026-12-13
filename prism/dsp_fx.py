@@ -1943,7 +1943,7 @@ def ambisonic_bformat_encode(
 
 
 # ---------------------------------------------------------------------------
-# Ch. 10: Doppler Trajectory Shift + Ch. 8 (p. 211) Chirp Bin-Crossing Tracker
+# Ch. 10 (pp. 242-247, Eq. 10.12-10.25, Fig. 10.3): General Vector Doppler & Multi-Agent Delay Lines
 # ---------------------------------------------------------------------------
 
 
@@ -1955,31 +1955,66 @@ def doppler_trajectory_shift(
     c_turns: float = 4.0,
     event_bands: Mapping[str, str] | None = None,
     last_band_ref: list[str] | None = None,
+    source_velocities: Mapping[str, float] | None = None,
+    stale_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Ch. 10 Spatial Doppler Shift + Ch. 8 (p. 211) Chirp Bin-Crossing Tracker.
+    """Ch. 10 General Vector Doppler (Eq. 10.12, 10.16, 10.25) + Ch. 8 (p. 211) Chirp Tracker.
 
-    Reiss & McPherson Ch. 10: variable delay velocity `v_r = d(proximity)/dt` shifts
-    apparent frequency by `f' / f = 1 / (1 - v_r / c)`:
-      - **Blue-shift (`factor > 1.0`)**: symbols being approached/re-focused rapidly
-        -> elevate sampling resolution (hydrate/keep sharp in working memory).
-      - **Red-shift (`factor < 1.0`)**: symbols untouched for >= 2 turns as focus moves away
-        -> decay resolution smoothly toward horizon without mutating the frozen prefix.
-    Reiss & McPherson Ch. 8 (p. 211): detects when focus crosses from one SE frequency bin
-    into another (`chirp_crossing`) so agents track band transitions without phase loss.
+    Reiss & McPherson Ch. 10:
+      - Moving listener (`v_ls`, agent focus velocity) + moving source (`v_sl`, file/repo churn):
+        `w_l / w_s = (c + v_ls) / (c - v_sl)` (Eq. 10.16)
+        `dD(t)/dt = -(v_ls + v_sl) / (c - v_sl)` (Eq. 10.25)
+      - **Blue-shift (`factor > 1.0`, `dD/dt < 0`)**: approaching symbol -> oversample.
+      - **Red-shift (`factor < 1.0`, `dD/dt > 0`)**: receding untouched symbol -> decay horizon.
+      - **Sonic-Boom Collision (`v_sl -> c` while `v_ls > 0`)**: active symbol's source file
+        mutated on disk while agent approaches -> immediate re-hydrate / conflict guard!
     """
     active_set = set(active_ids)
+    stale_set = set(stale_paths)
     blue_shifted: list[dict[str, Any]] = []
     red_shifted: list[dict[str, Any]] = []
+    collisions: list[dict[str, Any]] = []
 
     for eid in active_ids:
         prev_t = event_last_turn.get(eid)
         if prev_t is None:
-            v_r = 0.50 * c_turns * 0.65
+            v_ls = 0.50 * c_turns * 0.65
         else:
             dt = max(1, turn_index - prev_t)
-            v_r = min(0.60 * c_turns, c_turns / (dt + 1.0))
-        factor = round(1.0 / max(0.25, 1.0 - (v_r / c_turns)), 3)
-        blue_shifted.append({"event_id": eid, "shift_factor": factor, "action": "oversample"})
+            v_ls = min(0.60 * c_turns, c_turns / (dt + 1.0))
+
+        # Source velocity v_sl from explicit churn map or stale-on-disk mutation detection
+        ev_path = eid.split("::", 1)[0]
+        v_sl = 0.0
+        if source_velocities and eid in source_velocities:
+            v_sl = float(source_velocities[eid])
+        elif source_velocities and ev_path in source_velocities:
+            v_sl = float(source_velocities[ev_path])
+        elif stale_set and any(ev_path == sp or sp.endswith("/" + ev_path) or ev_path.endswith("/" + sp) for sp in stale_set):
+            v_sl = 0.75 * c_turns
+
+        v_sl_clamped = max(-0.85 * c_turns, min(0.85 * c_turns, v_sl))
+        denom = max(0.15 * c_turns, c_turns - v_sl_clamped)
+        # Eq. 10.16: w_l / w_s = (c + v_ls) / (c - v_sl)
+        factor = round((c_turns + v_ls) / denom, 3)
+        # Eq. 10.25: dD/dt = -(v_ls + v_sl) / (c - v_sl)
+        dd_dt = round(-(v_ls + v_sl_clamped) / denom, 3)
+        row: dict[str, Any] = {
+            "event_id": eid,
+            "shift_factor": factor,
+            "delay_growth_rate": dd_dt,
+            "action": "rehydrate_conflict" if v_sl_clamped >= 0.5 * c_turns else "oversample",
+        }
+        blue_shifted.append(row)
+        if v_sl_clamped >= 0.5 * c_turns:
+            collisions.append(
+                {
+                    "event_id": eid,
+                    "source_velocity": round(v_sl_clamped, 3),
+                    "shift_factor": factor,
+                    "delay_growth_rate": dd_dt,
+                }
+            )
         event_last_turn[eid] = turn_index
 
     for eid, last_t in list(event_last_turn.items()):
@@ -1987,8 +2022,18 @@ def doppler_trajectory_shift(
             continue
         age = turn_index - last_t
         if age >= 2:
+            # Receding listener (v_ls < 0 => dD/dt > 0, factor < 1.0)
             factor = round(1.0 / (1.0 + age / c_turns), 3)
-            red_shifted.append({"event_id": eid, "age_turns": age, "shift_factor": factor, "action": "decay_horizon"})
+            dd_dt = round(1.0 - factor, 3)
+            red_shifted.append(
+                {
+                    "event_id": eid,
+                    "age_turns": age,
+                    "shift_factor": factor,
+                    "delay_growth_rate": dd_dt,
+                    "action": "decay_horizon",
+                }
+            )
 
     blue_shifted.sort(key=lambda r: (-r["shift_factor"], r["event_id"]))
     red_shifted.sort(key=lambda r: (r["shift_factor"], r["event_id"]))
@@ -2016,6 +2061,8 @@ def doppler_trajectory_shift(
         "blue_shifted": blue_shifted[:8],
         "red_shifted": red_shifted[:8],
     }
+    if collisions:
+        out["sonic_boom_collisions"] = collisions[:6]
     if chirp_crossing is not None:
         out["chirp_crossing"] = chirp_crossing
     return out
