@@ -50,12 +50,16 @@ def test_compiler_log_collapses_duplicate_warnings_keeps_errors_and_ubsan() -> N
         "           ^~~\n"
         "runtime error: signed integer overflow: 9223372036854775807 + 1\n"
         "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior src/foo.cpp:88:12\n"
+        "Traceback (most recent call last):\n"
+        "  File 'a.py', line 1\n  File 'b.py', line 2\n  File 'c.py', line 3\n  File 'd.py', line 4\n"
+        "PermissionError: [Errno 13] Permission denied: '/cache/x.lock'\n"
     )
     res = compress_log(raw)
     assert res["kind"] == "compiler"
     assert res["compression_ratio"] >= 2.0
     assert "error: cannot convert" in res["output"]
     assert "UndefinedBehaviorSanitizer" in res["output"]
+    assert "PermissionError: [Errno 13]" in res["output"]
     assert "collapsed duplicate warning [x40]" in res["output"]
 
 

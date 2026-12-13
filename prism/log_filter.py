@@ -37,7 +37,7 @@ _FAILURE_SIGNAL_RE = re.compile(
     r"(?:^\s*(?:FAILED|ERROR|E\s{2,}|AssertionError|Traceback \(most recent call last\):|"
     r"FAIL\b|CROSS_LIB_UB_FAIL|MISMATCH|runtime error:|SUMMARY:|===+ FAILURES ===+|"
     r"===+ ERRORS ===+|===+ short test summary info ===+)|"
-    r"\b(?:Exception|Error|Traceback|Segmentation fault|Abort trap)\b)",
+    r"\b(?:\w*Exception|\w*Error|Traceback|Segmentation fault|Abort trap)\b)",
     re.IGNORECASE,
 )
 _PRECOMMIT_PASS_RE = re.compile(r"^.+\.{4,}(?:Passed|Skipped|\(no files to check\)Skipped)\s*$")
