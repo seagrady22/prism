@@ -50,6 +50,14 @@ from prism.keys import (
 )
 from prism.log_filter import compress_log
 from prism.recursive import analyze_additive_duality, analyze_batch_synergy, recursive_prism
+from prism.synth import (
+    apply_reverb_halo,
+    build_delay_tap_digest,
+    extract_fm_modulator,
+    format_delay_tap,
+    granular_cloud,
+    phaser_order_events,
+)
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -942,11 +950,14 @@ def _demote_compressed_to_budget(
     tier_rank = {"high": 2, "mid": 1, "low": 0}
     reason_rank = {
         "sidechain_key": 5,
+        "fm_modulator": 5,
         "focus": 4,
         "neighbor_guard": 3,
+        "reverb_1hop": 3,
         "synergy_fuse": 3,
         "task": 2,
         "bus_hub": 2,
+        "reverb_2hop": 1,
         "multiband_fit": 1,
         "multiband_limit": 0,
         "sidechain_ducked": 0,
@@ -1129,6 +1140,7 @@ class _SessionRecord:
     session: FrozenPrefixSession
     task: str
     fingerprints: tuple[_FileFingerprint, ...] = ()
+    tap_digest: str = ""
 
 
 class PrismMCPServer:
@@ -1435,6 +1447,14 @@ class PrismMCPServer:
         if not isinstance(include_event_ids, bool):
             raise ValueError("'include_event_ids' must be a boolean.")
 
+        packet_mode = arguments.get("mode", "skeleton")
+        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular"):
+            raise ValueError("'mode' must be 'skeleton' or 'granular'.")
+
+        window = arguments.get("window", 3)
+        if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
+            raise ValueError("'window' must be an integer between 0 and 12.")
+
         (
             files,
             event_labels,
@@ -1444,6 +1464,27 @@ class PrismMCPServer:
             all_events,
             _,
         ) = self._load_paths_detailed(raw_paths)
+
+        # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
+        if packet_mode == "granular":
+            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens)
+            return {
+                "ok": True,
+                "mode": "granular",
+                "task": task,
+                "files": files,
+                "files_hit": gc["files_hit"],
+                "raw_tokens": gc["raw_tokens"],
+                "packet_tokens": gc["cloud_tokens"],
+                "budget_tokens": budget_tokens,
+                "compression_ratio": gc["compression_ratio"],
+                "savings_pct": gc["savings_pct"],
+                "truncated": gc["truncated"],
+                "grains_total": gc["grains_total"],
+                "grains_included": gc["grains_included"],
+                "deduped_grains": gc["deduped_grains"],
+                "packet": gc["cloud"],
+            }
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
@@ -1851,6 +1892,7 @@ class PrismMCPServer:
                     session=sess,
                     task=task,
                     fingerprints=tuple(fingerprints),
+                    tap_digest=build_delay_tap_digest(task, events),
                 )
 
             payload: dict[str, Any] = {
@@ -1992,6 +2034,9 @@ class PrismMCPServer:
                 note=note,
             )
             delta_text = turn.prompt_text[prior_len:]
+            delay_tap = format_delay_tap(turn.turn_index, turn.prefix_sha256, rec.tap_digest)
+            if delay_tap:
+                delta_text = f"{delta_text.rstrip()}\n{delay_tap}\n"
 
         delta_out: dict[str, Any] = {
             "ok": True,
@@ -2001,13 +2046,16 @@ class PrismMCPServer:
             "prefix_sha256": turn.prefix_sha256,
             "prefix_intact": turn.prefix_intact,
             "cached_prefix_tokens": turn.cached_prefix_tokens,
-            "appended_delta_tokens": turn.appended_delta_tokens,
+            "appended_delta_tokens": turn.appended_delta_tokens + (estimate_tokens(delay_tap) if delay_tap else 0),
             "total_prompt_tokens": turn.total_prompt_tokens,
             "stale": bool(stale_files),
             "stale_files": stale_files,
             "missing_ids": missing_hyd + missing_cues,
+            "delay_tap_fired": bool(delay_tap),
             "delta_text": delta_text,
         }
+        if delay_tap:
+            delta_out["delay_tap"] = delay_tap
         if stale_files:
             delta_out["stale_warning"] = (
                 f"Disk changes detected in {', '.join(stale_files)}; "
@@ -2169,6 +2217,14 @@ class PrismMCPServer:
         if not isinstance(include_event_ids, bool):
             raise ValueError("'include_event_ids' must be a boolean.")
 
+        packet_mode = arguments.get("mode", "skeleton")
+        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular"):
+            raise ValueError("'mode' must be 'skeleton' or 'granular'.")
+
+        window = arguments.get("window", 3)
+        if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
+            raise ValueError("'window' must be an integer between 0 and 12.")
+
         (
             files,
             event_labels,
@@ -2178,6 +2234,27 @@ class PrismMCPServer:
             all_events,
             _,
         ) = self._load_paths_detailed(raw_paths)
+
+        # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
+        if packet_mode == "granular":
+            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens)
+            return {
+                "ok": True,
+                "mode": "granular",
+                "task": task,
+                "files": files,
+                "files_hit": gc["files_hit"],
+                "raw_tokens": gc["raw_tokens"],
+                "packet_tokens": gc["cloud_tokens"],
+                "budget_tokens": budget_tokens,
+                "compression_ratio": gc["compression_ratio"],
+                "savings_pct": gc["savings_pct"],
+                "truncated": gc["truncated"],
+                "grains_total": gc["grains_total"],
+                "grains_included": gc["grains_included"],
+                "deduped_grains": gc["deduped_grains"],
+                "packet": gc["cloud"],
+            }
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
@@ -2258,12 +2335,15 @@ class PrismMCPServer:
                 }
 
         resolved_keys, _, _ = _resolve_event_ids(raw_keys, skel_events) if raw_keys and skel_events else ([], [], {})
+        fm_ids, fm_signals = extract_fm_modulator(task, skel_events) if skel_events else ([], [])
+        effective_keys = list(dict.fromkeys([*resolved_keys, *fm_ids]))
 
         omitted_ids: list[str] = []
         truncated = False
         included_ids: list[str] = []
         shared_bus_active = False
         synergy_summary_pkt: dict[str, Any] | None = None
+        halo_counts: dict[str, int] = {"hop0": 0, "hop1": 0, "hop2": 0}
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
 
         if skel_events:
@@ -2273,7 +2353,7 @@ class PrismMCPServer:
             comp = _compress_with_shared_bus(
                 skel_events,
                 skel_sources,
-                explicit_keys=resolved_keys,
+                explicit_keys=effective_keys,
                 task=task,
                 enable_bus_task_ducking=multi_file_bus_duck,
             )
@@ -2283,8 +2363,12 @@ class PrismMCPServer:
                     skel_events,
                     skel_sources,
                     task=task,
-                    explicit_keys=resolved_keys,
+                    explicit_keys=effective_keys,
                 )
+            # 2-Hop Reverb Halo around FM/explicit keys or active [full] symbols
+            seed_ids = effective_keys or [ce.event.event_id for ce in comp.events if ce.mode == "full"][:4]
+            if seed_ids:
+                comp, halo_counts = apply_reverb_halo(comp, skel_events, skel_sources, seed_ids=seed_ids)
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
             comp, omitted_ids, truncated = _demote_compressed_to_budget(
                 comp,
@@ -2293,6 +2377,10 @@ class PrismMCPServer:
                 task=task,
                 preserve_per_file=True,
             )
+            # All-pass Phaser: causal attention ordering at zero extra token cost
+            anchor_p = synergy_summary_pkt["anchor"] if synergy_summary_pkt else (event_labels[skeleton_files[0]] if skeleton_files else "")
+            fused_p = [r["file"] for r in synergy_summary_pkt["fused_primes"]] if synergy_summary_pkt else []
+            comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
             skel_body = render_skeleton(comp, skel_sources).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
@@ -2360,6 +2448,8 @@ class PrismMCPServer:
             result["omitted_event_ids_truncated"] = True
         if synergy_summary_pkt is not None:
             result["synergy"] = synergy_summary_pkt
+        if fm_signals or halo_counts["hop1"] or halo_counts["hop2"]:
+            result["fx"] = {"fm_signals": fm_signals, "reverb_halo": halo_counts, "phaser_ordered": True}
         if include_event_ids:
             result["event_ids"] = included_ids
         if mode != "raw_passthrough":
@@ -2558,7 +2648,7 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Token skeleton (Py,C/C++,TS/JS,Rust,SQL,Md); <=400 tok raw; multi-file bus ducking.",
+        "description": "Token skeleton (Code/Process/Ledger); <=400t raw; bus ducking.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2576,7 +2666,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_hydrate",
-        "description": "Exact source by event_ids, line ranges (['10-45']), or top-level constants.",
+        "description": "Exact source by event_ids, lines (['10-45']), or constants.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2593,7 +2683,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "Frozen-prefix KV session (start|delta|status|close) + staleness check.",
+        "description": "Frozen-prefix KV session (start|delta|status|close) + delay taps.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2613,7 +2703,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Tokens, BND%, H_lex, risk R, ratio; depth=2 (12x12) & closure=true (additive gaps + seams).",
+        "description": "Tokens, BND%, H_lex, risk R; depth=2 (12x12) & closure=true.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2628,13 +2718,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Task-ranked multi-file skeleton packet under budget_tokens.",
+        "description": "Task-ranked skeleton or granular micro-span cloud under budget.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "task": {"type": "string"},
                 "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET},
+                "mode": {"type": "string", "enum": ["skeleton", "granular"]},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
             },
@@ -2645,7 +2736,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_log",
-        "description": "Compress pytest/compiler/diff/bash logs 10-40x keeping errors & summaries.",
+        "description": "Compress pytest/compiler/diff/bash logs 10-40x keeping errors.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2660,7 +2751,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_binary",
-        "description": "Binary Prism X-Ray (.wasm/.dylib/.so/.o): lane entropy & masked composites.",
+        "description": "Binary Prism X-Ray (.wasm/.dylib/.so/.o): SSA DAG & composites.",
         "inputSchema": {
             "type": "object",
             "properties": {
