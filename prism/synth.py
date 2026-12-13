@@ -178,10 +178,16 @@ def granular_cloud(
             body_lines = lines[s_ln - 1 : e_ln]
             body = "\n".join(body_lines)
             peak_sc = max(x[1] for x in cl)
-            sum_sc = sum(x[1] for x in cl)
+            # Ch. 8 Eq. 8.2 (pp. 192-193) Hann window taper: damp edge sidelobes vs rectangular window
+            win_len = max(2, e_ln - s_ln + 1)
+            hann_sum = 0.0
+            for ln_no, sc, _ in cl:
+                rel_pos = max(0, min(win_len - 1, ln_no - s_ln))
+                w_hann = 0.5 * (1.0 - math.cos(2.0 * math.pi * rel_pos / max(1, win_len - 1)))
+                hann_sum += sc * (0.25 + 0.75 * w_hann)
             max_hits = max(x[2] for x in cl)
-            # Combined grain score: favors multi-term dense clusters without rewarding bloated windows
-            grain_score = round(peak_sc + 0.35 * math.log1p(sum_sc) + 0.8 * max_hits, 3)
+            # Combined grain score: Hann-windowed cluster energy favors centered dense hits over edge sidelobes
+            grain_score = round(peak_sc + 0.35 * math.log1p(hann_sum) + 0.8 * max_hits, 3)
             norm_hash = hashlib.sha256(
                 "\n".join(ln.strip() for ln in body_lines if ln.strip()).encode("utf-8", errors="replace")
             ).hexdigest()[:16]
@@ -332,10 +338,16 @@ def apply_reverb_halo(
     skel_sources: Mapping[str, str],
     *,
     seed_ids: Sequence[str],
-) -> tuple[CompressedSkeleton, dict[str, int]]:
-    """Convolve seed symbols with a decaying 2-hop call-graph reverb halo (1-hop [stub], 2-hop [addr])."""
+    max_added_tokens: int | None = None,
+    duck_gain: float = 1.0,
+) -> tuple[CompressedSkeleton, dict[str, Any]]:
+    """Convolve seed symbols with a decaying 2-hop call-graph reverb halo (1-hop [stub], 2-hop [addr]).
+
+    Ch. 12 pp. 298 & 303: runs AFTER EQ/compression/budget-limiting so tails decay naturally,
+    and respects envelope-driven pre-reverb ducking (`max_added_tokens`, `duck_gain` in [0, 1]).
+    """
     if not seed_ids or not comp.events:
-        return comp, {"hop0": 0, "hop1": 0, "hop2": 0}
+        return comp, {"hop0": 0, "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": round(duck_gain, 3)}
 
     edges = extract_call_edges(skel_events, skel_sources)
     hop0 = set(seed_ids)
@@ -351,21 +363,46 @@ def apply_reverb_halo(
     hop2 -= hop1
 
     if not hop1 and not hop2:
-        return comp, {"hop0": len(hop0), "hop1": 0, "hop2": 0}
+        return comp, {"hop0": len(hop0), "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": round(duck_gain, 3)}
 
     items = list(comp.events)
     changed = False
+    promoted_hop1 = 0
+    added_tok = 0
+
+    # Promote highest-crest 1-hop reflections first within ducked headroom cap
+    hop1_cands = [
+        i
+        for i, ce in enumerate(items)
+        if ce.event.event_id in hop1 and ce.mode == "addr" and ce.reason not in ("synergy_duck", "deess_notch")
+    ]
+    hop1_cands.sort(key=lambda i: (-items[i].event.novelty_crest, items[i].event.stub_tokens))
+    for i in hop1_cands:
+        ce = items[i]
+        delta = max(0, ce.event.stub_tokens - ce.tokens_used)
+        if max_added_tokens is not None and (added_tok + delta) > max_added_tokens:
+            continue
+        items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "reverb_1hop")
+        added_tok += delta
+        promoted_hop1 += 1
+        changed = True
+
+    # 2-hop addr tagging is 0 extra tokens (pure phase label for Phaser ordering)
     for i, ce in enumerate(items):
         eid = ce.event.event_id
-        if eid in hop1 and ce.mode == "addr" and ce.reason != "synergy_duck":
-            items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "reverb_1hop")
-            changed = True
-        elif eid in hop2 and ce.mode == "addr" and ce.reason not in ("synergy_duck", "sidechain_key"):
+        if eid in hop2 and ce.mode == "addr" and ce.reason not in ("synergy_duck", "deess_notch", "sidechain_key"):
             items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "reverb_2hop")
             changed = True
 
+    meta = {
+        "hop0": len(hop0),
+        "hop1": len(hop1),
+        "hop2": len(hop2),
+        "promoted_hop1": promoted_hop1,
+        "duck_gain": round(max(0.0, min(1.0, duck_gain)), 3),
+    }
     if not changed:
-        return comp, {"hop0": len(hop0), "hop1": len(hop1), "hop2": len(hop2)}
+        return comp, meta
 
     raw_by_b: dict[str, int] = {}
     comp_by_b: dict[str, int] = {}
@@ -383,7 +420,7 @@ def apply_reverb_halo(
         per_band_compressed=comp_by_b,
         sidechain_active=comp.sidechain_active,
     )
-    return rebuilt, {"hop0": len(hop0), "hop1": len(hop1), "hop2": len(hop2)}
+    return rebuilt, meta
 
 
 def phaser_order_events(
@@ -413,13 +450,13 @@ def phaser_order_events(
             tier = 1
         elif m == "full":
             tier = 2
-        elif m == "stub" and (p == anchor_path or p in fused_set or r in ("anti_alias", "synergy_fuse", "reverb_1hop", "neighbor_guard", "task")):
+        elif m == "stub" and (p == anchor_path or p in fused_set or r in ("anti_alias", "parallel_upward", "synergy_fuse", "reverb_1hop", "neighbor_guard", "task")):
             tier = 3
         elif m == "stub":
             tier = 4
         elif r == "reverb_2hop":
             tier = 5
-        elif r in ("synergy_duck", "unmask_notch"):
+        elif r in ("synergy_duck", "unmask_notch", "deess_notch"):
             tier = 7
         else:
             tier = 6
@@ -476,8 +513,15 @@ def format_delay_tap(
     digest: str,
     *,
     delay_turns: int = DEFAULT_DELAY_TURNS,
+    prime_delay_turns: int = 7,
 ) -> str | None:
-    """Emit a <=20-token delay tap echo every ``delay_turns`` turns (defeats lost-in-middle drift)."""
-    if turn_index < delay_turns or (turn_index % delay_turns) != 0:
-        return None
-    return f"@delay_tap[D={delay_turns}, turn={turn_index}, prefix={prefix_sha256[:8]}] :: {digest}"
+    """Emit a <=20-token delay tap echo using Schroeder mutually-prime intervals (Ch. 11 p. 260).
+
+    Primary tap fires every ``delay_turns`` (default D=4); mutually-prime secondary tap
+    (D_prime=7, gcd(4,7)=1) staggers long-session refreshes to prevent periodic flutter echoes.
+    """
+    if turn_index >= delay_turns and (turn_index % delay_turns) == 0:
+        return f"@delay_tap[D={delay_turns}, turn={turn_index}, prefix={prefix_sha256[:8]}] :: {digest}"
+    if prime_delay_turns > 1 and math.gcd(delay_turns, prime_delay_turns) == 1 and turn_index >= prime_delay_turns and (turn_index % prime_delay_turns) == 0:
+        return f"@delay_tap[D={prime_delay_turns}p, turn={turn_index}, prefix={prefix_sha256[:8]}] :: {digest}"
+    return None

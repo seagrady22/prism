@@ -1,33 +1,37 @@
 """Reiss & McPherson Digital Audio Effects Engine for Prism (100% pure stdlib).
 
-Implements six concrete DSP primitives mapped directly from *Audio Effects: Theory,
-Implementation and Application* (Joshua D. Reiss & Andrew P. McPherson, CRC Press):
+Implements DSP primitives mapped directly from *Audio Effects: Theory, Implementation
+and Application* (Joshua D. Reiss & Andrew P. McPherson, CRC Press, 2015), verified
+against TOC pp. iv-vii and Ch. 12 Audio Production (pp. 293-304):
 
-  1. **Ch. 6 Anti-Aliasing Oversampling Filter (`measure_event_slew`, `apply_anti_alias_oversample`)**:
+  1. **Ch. 7 Anti-Aliasing Oversampling Filter (`measure_event_slew`, `apply_anti_alias_oversample`)**:
      Detects high slew-rate / branch-dense / mutation-dense spans exceeding the Nyquist
-     compression ceiling and auto-oversamples them (`addr -> stub -> full`) to prevent
-     semantic aliasing (LLM hallucination / 4x rework).
-  2. **Ch. 4 Cross-Adaptive Unmasking EQ (`apply_cross_adaptive_unmask`)**:
-     Reiss's multi-track unmasking algorithm: when >= 2 files collide in the same SE band,
-     notches only the colliding lower-priority band events on the masked companion file
-     while leaving its non-colliding bands intact.
-  3. **Ch. 5 Lookahead Soft-Knee Compressor (`apply_lookahead_soft_knee`)**:
-     Replaces brickwall hard-clipping with a lookahead pass + Reiss & McPherson soft-knee
-     gain curve (Threshold T, Ratio R=4:1, Knee W) over per-file RMS importance so no
-     relevant file is starved to zero tokens.
-  4. **Ch. 10 Mid/Side (`M/S`) Stereo Matrix (`mid_side_encode`)**:
+     compression ceiling (p. 180) and pins/oversamples them at the front of the chain
+     (Ch. 12 p. 298 #1) to prevent semantic aliasing (LLM hallucination / 4x rework).
+  2. **Ch. 12 Pre-Compression Noise Gate & Split-Band De-Esser (`apply_split_band_deesser`)**:
+     Fig. 12.10 (pp. 294-295), Order Summary #2 (p. 298), & Fig. 12.14a (pp. 300-301):
+     compresses sibilant structural chatter (`const`/`imports`/`doc`/boilerplate) in its
+     own split band and gates zero-relevance noise floors BEFORE compression so monolith
+     noise never starves real business logic.
+  3. **Ch. 4 & Ch. 12 Dynamic Unmasking EQ `H(w, L)` (`apply_cross_adaptive_unmask`)**:
+     Reiss's multi-track unmasking + Ch. 12 Dynamic EQ (pp. 302-303): when >= 2 files
+     collide in the same SE band, notch depth scales monotonically with band level L_w
+     on masked companions while leaving dominant tracks & pinned harmonics intact.
+  4. **Ch. 6 & Ch. 12 Lookahead Soft-Knee + Sidechain HPF + Parallel Upward Compression
+     (`apply_lookahead_soft_knee`)**:
+     Soft-knee gain curve (Ch. 6 p. 141) + Sidechain High-Pass (Ch. 12 p. 301) + Parallel
+     dry+wet upward boost (Ch. 12 pp. 298-299, Fig. 12.12) lifting lean companion files
+     without crushing hot-path transients.
+  5. **Ch. 9 Mid/Side (`M/S`) Stereo Matrix (`mid_side_encode`)**:
      Decomposes >= 2 correlated files into Mid (shared imports, identical blocks, shared
      signature contracts emitted ONCE) and Side (per-file unique deltas + compact diffs),
      reporting Stereo Width W in [0, 1].
-  5. **Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Difference Sideband (`vocoder_cross_synth`)**:
+  6. **Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Difference Sideband (`vocoder_cross_synth`)**:
      Extracts the 12-band spectral envelope + symbol excitation from a Modulator file
      (e.g. failing test / spec / diff) and shapes Carrier implementation files through it,
-     while isolating high-slew unexcited carrier symbols as the Ring-Mod difference sideband
-     (f_carrier - f_modulator = untested paths).
-  6. **Ch. 11 Convolution Repo Impulse Response (`build_repo_ir`)** & **Ch. 2-3 IIR Comb
-     Notch (`comb_notch_note`)**:
-     Captures a <=160-token architectural acoustic fingerprint for cold starts, and cancels
-     repeated cross-turn boilerplate lines (`1 - z^-D`) inside `prism_session` deltas.
+     isolating high-slew unexcited carrier symbols as `f_carrier - f_modulator`.
+  7. **Ch. 11 Convolution Repo IR (`build_repo_ir`)**, **Ch. 2-3 IIR Comb Notch
+     (`comb_notch_note`)**, & **Ch. 10 Spatial Doppler Shift (`doppler_trajectory_shift`)**.
 """
 from __future__ import annotations
 
@@ -52,6 +56,7 @@ from prism.skeleton import (
 __all__ = [
     "measure_event_slew",
     "apply_anti_alias_oversample",
+    "apply_split_band_deesser",
     "apply_cross_adaptive_unmask",
     "apply_lookahead_soft_knee",
     "mid_side_encode",
@@ -62,7 +67,7 @@ __all__ = [
 ]
 
 # ---------------------------------------------------------------------------
-# Ch. 6: Slew-Rate Curvature & Anti-Aliasing Oversampling Filter
+# Ch. 7 (p. 180): Slew-Rate Curvature & Anti-Aliasing Oversampling Filter
 # ---------------------------------------------------------------------------
 
 _BRANCH_RX = re.compile(
@@ -255,7 +260,137 @@ def apply_anti_alias_oversample(
 
 
 # ---------------------------------------------------------------------------
-# Ch. 4: Cross-Adaptive Unmasking EQ (Reiss Multi-Track Spectral Unmasking)
+# Ch. 12 (pp. 294-295, 298, 300-301): Pre-Compression Noise Gate & Split-Band De-Esser
+# ---------------------------------------------------------------------------
+
+_SIBILANT_KINDS: frozenset[str] = frozenset({"const", "imports", "doc"})
+_SIBILANT_BANDS: frozenset[str] = frozenset({"IMPORTS", "BOILERPLATE", "DOCS", "DATA"})
+
+
+def apply_split_band_deesser(
+    comp: CompressedSkeleton,
+    budget_tokens: int,
+    *,
+    task: str = "",
+) -> tuple[CompressedSkeleton, list[str], dict[str, Any]]:
+    """Ch. 12 Fig. 12.10 & Fig. 12.14a: Split-Band De-Esser + Pre-Compression Noise Gate.
+
+    Runs BEFORE Dynamic EQ and Soft-Knee Compression (Order Summary #2, p. 298):
+      1. Split-Band De-Esser (Fig. 12.14a, p. 300): isolates sibilant structural chatter
+         (`const`/`imports`/`doc` or `IMPORTS`/`BOILERPLATE`/`DOCS`/`DATA` with zero task
+         relevance) and compresses ONLY that band to `addr` without touching real logic.
+      2. Pre-Compression Noise Gate (Fig. 12.10, pp. 294-295): when zero-relevance `[addr]`
+         background noise alone exceeds 40% of `budget_tokens` (e.g. a 300-event monolith),
+         gates lowest-priority zero-relevance noise BEFORE compression so compressor passes
+         never crush wanted `[full]`/`[stub]` signal to keep irrelevant constants alive.
+         Always keeps >= 2 entries per file and never gates pinned/fused/task/anti-alias spans.
+    """
+    if not comp.events or budget_tokens <= 0:
+        return comp, [], {"deessed_events": 0, "gated_events": 0, "tokens_saved": 0}
+
+    events = [ce.event for ce in comp.events]
+    # Pure symbol/body relevance (no path-name bleed!) so a matching filename never shields 30 unrelated constants
+    rel_sym = score_task_relevance(events, task, include_path_terms=False) if task.strip() else [0.0] * len(events)
+    peak_rel = max(rel_sym, default=0.0)
+    # Adaptive Noise Gate threshold T_gate (Ch. 6 & Ch. 12 Fig. 12.10): room hiss sits above 0.0!
+    gate_thresh = min(0.18, 0.25 * peak_rel) if peak_rel > 0.0 else 0.0
+
+    items = list(comp.events)
+    deessed = 0
+    tokens_saved = 0
+
+    # Stage 1: Split-Band De-Esser — compress unreferenced sibilant bands (`full`/`stub` -> `addr`)
+    sibilant_tok = sum(
+        ce.tokens_used
+        for i, ce in enumerate(items)
+        if (ce.event.kind in _SIBILANT_KINDS or ce.event.band in _SIBILANT_BANDS)
+        and rel_sym[i] <= gate_thresh
+        and ce.reason not in _PINNED_REASONS
+    )
+    deess_active = comp.compressed_total_tokens > int(0.85 * budget_tokens) or sibilant_tok > int(0.25 * budget_tokens)
+    if deess_active:
+        for i, ce in enumerate(items):
+            if ce.mode == "addr" or ce.reason in _PINNED_REASONS or ce.reason in ("synergy_fuse", "reverb_1hop"):
+                continue
+            is_sibilant = ce.event.kind in _SIBILANT_KINDS or ce.event.band in _SIBILANT_BANDS
+            if is_sibilant and rel_sym[i] <= gate_thresh and ce.event.addr_tokens < ce.tokens_used:
+                tokens_saved += ce.tokens_used - ce.event.addr_tokens
+                items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "deess_notch")
+                deessed += 1
+
+    # Stage 2: Pre-Compression Noise Gate — guarantee addr floor never swamps >=55% of budget
+    # (Ch. 12 Fig. 12.10 + p. 298 #2: gate lowest-signal tail BEFORE compression so wanted code stays [full]/[stub])
+    gated_ids: list[str] = []
+    addr_floor_tok = sum(ce.event.addr_tokens for ce in items)
+    noise_ceiling = max(240, int(0.35 * budget_tokens))
+    addr_floor_cap = max(240, int(0.45 * budget_tokens))
+    _signal_reasons = frozenset({"synergy_fuse", "reverb_1hop", "neighbor_guard", "task", "bus_hub", "parallel_upward"})
+
+    # Tier-A candidates: below adaptive gate threshold T_gate (room hiss)
+    # Tier-B fallback (only if addr floor STILL exceeds 45% of budget, e.g. 100+ weak-keyword matches in a monolith):
+    # non-pinned lowest-relevance tail so direct signal retains >=55% of budget for [full]/[stub]!
+    over_floor = addr_floor_tok > addr_floor_cap
+    noise_candidates = [
+        i
+        for i, ce in enumerate(items)
+        if ce.reason not in _PINNED_REASONS
+        and ce.reason not in _signal_reasons
+        and (
+            (
+                rel_sym[i] <= gate_thresh
+                and (ce.mode == "addr" or ce.event.kind in _SIBILANT_KINDS or (over_floor and ce.mode == "stub"))
+            )
+            or over_floor
+        )
+    ]
+    noise_tok = sum(items[i].tokens_used for i in noise_candidates if rel_sym[i] <= gate_thresh)
+
+    if (over_floor or (comp.compressed_total_tokens > budget_tokens and noise_tok > noise_ceiling)) and noise_candidates:
+        file_counts = Counter(ce.event.path for ce in items)
+        # Gate lowest-value noise first: below-threshold room hiss before weak tail, sibilants before code, lowest rel first
+        noise_candidates.sort(
+            key=lambda i: (
+                0 if rel_sym[i] <= gate_thresh else 1,
+                0 if items[i].reason in ("synergy_duck", "deess_notch", "unmask_notch") else 1,
+                0 if items[i].event.kind in _SIBILANT_KINDS else 1,
+                round(rel_sym[i], 3),
+                0 if items[i].mode == "addr" else 1,
+                items[i].event.novelty_crest,
+                -items[i].tokens_used,
+            )
+        )
+        drop_mask = [False] * len(items)
+        target_addr_cut = max(0, addr_floor_tok - addr_floor_cap)
+        target_tok_cut = max(0, noise_tok - noise_ceiling)
+        freed_addr = 0
+        freed_tok = 0
+        for idx in noise_candidates:
+            if freed_addr >= target_addr_cut and (rel_sym[idx] > gate_thresh or freed_tok >= target_tok_cut):
+                break
+            p = items[idx].event.path
+            # Always keep at least 2 entries per file for orientation
+            if file_counts[p] <= 2:
+                continue
+            drop_mask[idx] = True
+            file_counts[p] -= 1
+            freed_addr += items[idx].event.addr_tokens
+            freed_tok += items[idx].tokens_used
+            tokens_saved += items[idx].tokens_used
+            gated_ids.append(items[idx].event.event_id)
+
+        if gated_ids:
+            items = [ce for i, ce in enumerate(items) if not drop_mask[i]]
+
+    rebuilt = _rebuild_comp(comp, items) if (deessed or gated_ids) else comp
+    return rebuilt, gated_ids, {
+        "deessed_events": deessed,
+        "gated_events": len(gated_ids),
+        "tokens_saved": tokens_saved,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch. 4 & Ch. 12 (pp. 302-303): Cross-Adaptive Dynamic Unmasking EQ H(w, L)
 # ---------------------------------------------------------------------------
 
 
@@ -266,7 +401,7 @@ def apply_cross_adaptive_unmask(
     task: str = "",
     collision_floor_tokens: int = 100,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
-    """Ch. 4 Cross-Adaptive Unmasking EQ: notch colliding bands on companion files."""
+    """Ch. 4 & Ch. 12 Dynamic Unmasking EQ H(w, L): level-dependent notch on colliding companion bands."""
     paths = {ce.event.path for ce in comp.events}
     if len(paths) < 2:
         return comp, {"notched_events": 0, "colliding_bands": [], "tokens_unmasked": 0}
@@ -278,7 +413,7 @@ def apply_cross_adaptive_unmask(
     band_file_tok: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     band_file_score: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for i, ce in enumerate(comp.events):
-        if ce.mode == "addr" or ce.reason == "synergy_duck":
+        if ce.mode == "addr" or ce.reason in ("synergy_duck", "deess_notch"):
             continue
         b, p = ce.event.band, ce.event.path
         band_file_tok[b][p] += ce.tokens_used
@@ -300,47 +435,77 @@ def apply_cross_adaptive_unmask(
     items = list(comp.events)
     notched = 0
     tokens_saved = 0
-    for i, ce in enumerate(items):
-        b = ce.event.band
-        if b not in dominant_for_band:
-            continue
-        if ce.event.path == dominant_for_band[b]:
-            continue
-        if ce.reason in _PINNED_REASONS or ce.reason in ("synergy_fuse", "reverb_1hop", "synergy_duck"):
-            continue
-        # Preserve strongly task-matched symbols even on masked tracks
-        if rel[i] >= 0.45:
-            continue
-        ev = ce.event
-        if ce.mode == "full":
-            if ev.stub_tokens < ce.tokens_used:
-                items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, "unmask_notch")
-                tokens_saved += ce.tokens_used - ev.stub_tokens
-                notched += 1
-            elif rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
-                items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
-                tokens_saved += ce.tokens_used - ev.addr_tokens
-                notched += 1
-        elif ce.mode == "stub" and rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
-            items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
-            tokens_saved += ce.tokens_used - ev.addr_tokens
-            notched += 1
+    dynamic_depths: dict[str, float] = {}
+
+    # Ch. 12 pp. 302-303 Dynamic EQ H(w, L): notch attenuation depth grows monotonically with band level L_w
+    for b in sorted(colliding_bands):
+        dom = dominant_for_band[b]
+        by_companion: dict[str, list[int]] = defaultdict(list)
+        for i, ce in enumerate(items):
+            if ce.event.band != b or ce.event.path == dom:
+                continue
+            if ce.reason in _PINNED_REASONS or ce.reason in ("synergy_fuse", "reverb_1hop", "synergy_duck", "deess_notch"):
+                continue
+            if rel[i] >= 0.45:
+                continue
+            if ce.mode in ("full", "stub"):
+                by_companion[ce.event.path].append(i)
+
+        for p, idxs in by_companion.items():
+            band_tok = band_file_tok[b].get(p, 0)
+            if band_tok < collision_floor_tokens:
+                continue
+            # Normalized level L_w >= 1.0 -> describing-function depth D(w, L) in [0.35, 0.95]
+            level_ratio = band_tok / max(1.0, float(collision_floor_tokens))
+            depth = min(0.95, max(0.35, 1.0 - 1.0 / (1.0 + max(0.0, level_ratio - 0.5))))
+            dynamic_depths[b] = max(dynamic_depths.get(b, 0.0), round(depth, 2))
+            target_cut = max(1, int(round(band_tok * depth)))
+            cut_so_far = 0
+            # Lowest relevance and largest bloated events notched first
+            idxs.sort(key=lambda i: (round(rel[i], 4), -items[i].tokens_used))
+            for i in idxs:
+                if cut_so_far >= target_cut:
+                    break
+                ce = items[i]
+                ev = ce.event
+                if ce.mode == "full":
+                    if ev.stub_tokens < ce.tokens_used:
+                        saved = ce.tokens_used - ev.stub_tokens
+                        items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, "unmask_notch")
+                        tokens_saved += saved
+                        cut_so_far += saved
+                        notched += 1
+                    elif rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
+                        saved = ce.tokens_used - ev.addr_tokens
+                        items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
+                        tokens_saved += saved
+                        cut_so_far += saved
+                        notched += 1
+                elif ce.mode == "stub" and level_ratio >= 1.5 and rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
+                    saved = ce.tokens_used - ev.addr_tokens
+                    items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
+                    tokens_saved += saved
+                    cut_so_far += saved
+                    notched += 1
 
     rebuilt = _rebuild_comp(comp, items) if notched else comp
-    return rebuilt, {
+    out_meta: dict[str, Any] = {
         "notched_events": notched,
         "colliding_bands": sorted(colliding_bands),
         "tokens_unmasked": tokens_saved,
     }
+    if dynamic_depths:
+        out_meta["dynamic_depth"] = dynamic_depths
+    return rebuilt, out_meta
 
 
 # ---------------------------------------------------------------------------
-# Ch. 5: Lookahead Soft-Knee Dynamic Range Compressor
+# Ch. 6 (p. 141) & Ch. 12 (pp. 298-301): Lookahead Soft-Knee + Sidechain HPF + Parallel Upward
 # ---------------------------------------------------------------------------
 
 
 def _soft_knee_gain(x: float, threshold: float = 1.0, ratio: float = 4.0, knee: float = 0.25) -> float:
-    """Reiss & McPherson Ch. 5 Eq. 5.6-5.8 soft-knee transfer curve (output / input)."""
+    """Reiss & McPherson Ch. 6 soft-knee transfer curve (output / input)."""
     if x <= 0.0:
         return 1.0
     half_w = knee / 2.0
@@ -362,15 +527,15 @@ def apply_lookahead_soft_knee(
     ratio: float = 4.0,
     knee_width: float = 0.25,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
-    """Ch. 5 Lookahead Soft-Knee Compressor: balance per-file quotas before global budget clipping."""
+    """Ch. 6 Lookahead Soft-Knee + Ch. 12 Sidechain HPF (p. 301) & Parallel Upward Boost (pp. 298-299)."""
     paths = list(dict.fromkeys(ce.event.path for ce in comp.events))
-    if len(paths) < 2 or comp.compressed_total_tokens <= budget_tokens:
-        return comp, {"active": False, "ratio": ratio, "knee": knee_width, "gain_reduction_db": 0.0, "demoted_events": 0}
+    if len(paths) < 2:
+        return comp, {"active": False, "ratio": ratio, "knee": knee_width, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
 
     events = [ce.event for ce in comp.events]
     rel = score_task_relevance(events, task, include_path_terms=True) if task.strip() else [0.0] * len(events)
 
-    # Lookahead Pass: compute per-file current tokens, min floor, and RMS importance weight
+    # Lookahead Pass with Ch. 12 p. 301 Sidechain High-Pass (ignore sibilant/gated bass noise in weight)
     file_idxs: dict[str, list[int]] = defaultdict(list)
     file_tok: dict[str, int] = defaultdict(int)
     file_weight: dict[str, float] = {}
@@ -383,11 +548,17 @@ def apply_lookahead_soft_knee(
 
     for p in paths:
         idxs = file_idxs[p]
-        ducked_only = all(comp.events[i].reason == "synergy_duck" for i in idxs)
-        rms_rel = math.sqrt(sum((rel[i] * rel[i]) for i in idxs) / max(1, len(idxs)))
+        ducked_only = all(comp.events[i].reason in ("synergy_duck", "deess_notch") for i in idxs)
+        # Sidechain HPF: compute RMS task relevance over substantive (non-sibilant) symbols
+        hpf_idxs = [
+            i for i in idxs
+            if comp.events[i].event.kind not in _SIBILANT_KINDS
+            and comp.events[i].reason not in ("synergy_duck", "deess_notch", "unmask_notch")
+        ] or idxs
+        rms_rel = math.sqrt(sum((rel[i] * rel[i]) for i in hpf_idxs) / max(1, len(hpf_idxs)))
         pin_boost = sum(
             1.2 if comp.events[i].reason in _PINNED_REASONS else (0.5 if comp.events[i].reason in ("synergy_fuse", "reverb_1hop") else 0.0)
-            for i in idxs
+            for i in hpf_idxs
         )
         base = 0.05 if ducked_only else 0.20
         file_weight[p] = base + 2.0 * rms_rel + min(3.0, pin_boost)
@@ -395,74 +566,129 @@ def apply_lookahead_soft_knee(
         file_floor[p] = min(file_tok[p], max(24, shortest))
 
     total_w = sum(file_weight.values()) or 1.0
-    # Compute each file's soft-knee compressed target quota
-    raw_targets: dict[str, float] = {}
-    for p in paths:
-        fair_share = max(file_floor[p], budget_tokens * (file_weight[p] / total_w))
-        overshoot = file_tok[p] / max(1.0, fair_share)
-        gain = _soft_knee_gain(overshoot, threshold=1.0, ratio=ratio, knee=knee_width)
-        raw_targets[p] = max(float(file_floor[p]), file_tok[p] * gain)
-
-    # Normalize targets to fit budget_tokens without starving lean files
-    sum_targets = sum(raw_targets.values()) or 1.0
-    scale = min(1.0, budget_tokens / sum_targets)
-    file_quota = {p: max(file_floor[p], int(round(raw_targets[p] * scale))) for p in paths}
+    fair_shares = {p: max(float(file_floor[p]), budget_tokens * (file_weight[p] / total_w)) for p in paths}
 
     items = list(comp.events)
     demoted = 0
+    parallel_boosted = 0
     per_file_gr_db: dict[str, float] = {}
 
-    for p in paths:
-        quota = file_quota[p]
-        curr = sum(items[i].tokens_used for i in file_idxs[p])
-        orig_p = curr
-        if curr <= quota:
-            per_file_gr_db[p] = 0.0
-            continue
+    # Downward Soft-Knee Pass (when total exceeds budget)
+    # Ch. 12 p. 301 Water-Filling Anti-Punching: lean files already <= fair_share stay UNTOUCHED
+    # (0.0 dB GR); only bloated over-share files absorb the remaining budget compression!
+    if comp.compressed_total_tokens > budget_tokens:
+        under_paths = [p for p in paths if file_tok[p] <= fair_shares[p]]
+        over_paths = [p for p in paths if file_tok[p] > fair_shares[p]]
+        locked_tok = sum(file_tok[p] for p in under_paths)
+        over_budget = max(sum(file_floor[p] for p in over_paths), budget_tokens - locked_tok)
 
-        # Sort this file's droppable events lowest-priority first
-        def _ev_pri(i: int) -> tuple[int, float, int]:
-            ce = items[i]
-            pinned = 2 if ce.reason in _PINNED_REASONS else (1 if ce.reason in ("synergy_fuse", "reverb_1hop", "neighbor_guard") else 0)
-            return (pinned, round(rel[i], 4), -ce.tokens_used)
+        raw_targets: dict[str, float] = {}
+        for p in over_paths:
+            overshoot = file_tok[p] / max(1.0, fair_shares[p])
+            gain = _soft_knee_gain(overshoot, threshold=1.0, ratio=ratio, knee=knee_width)
+            raw_targets[p] = max(float(file_floor[p]), file_tok[p] * gain)
 
-        # Pass A: full -> stub inside over-quota file
-        for i in sorted([k for k in file_idxs[p] if items[k].mode == "full" and items[k].reason not in _PINNED_REASONS], key=_ev_pri):
+        sum_over = sum(raw_targets.values()) or 1.0
+        over_scale = min(1.0, over_budget / sum_over) if over_paths else 1.0
+        file_quota: dict[str, int] = {}
+        for p in under_paths:
+            file_quota[p] = file_tok[p]
+        for p in over_paths:
+            file_quota[p] = max(file_floor[p], int(round(raw_targets[p] * over_scale)))
+
+        for p in paths:
+            quota = file_quota[p]
+            curr = sum(items[i].tokens_used for i in file_idxs[p])
+            orig_p = curr
             if curr <= quota:
-                break
-            ev = items[i].event
-            curr -= max(0, items[i].tokens_used - ev.stub_tokens)
-            items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, items[i].reason)
-            demoted += 1
+                per_file_gr_db[p] = 0.0
+                continue
 
-        # Pass B: stub -> addr inside over-quota file (keep >= 1 stub per non-ducked file)
-        stubs = [k for k in file_idxs[p] if items[k].mode == "stub" and items[k].reason not in _PINNED_REASONS]
-        if curr > quota and len(stubs) > 1:
-            for i in sorted(stubs, key=_ev_pri)[:-1]:
+            def _ev_pri(i: int) -> tuple[int, int, float, int]:
+                ce = items[i]
+                pinned = 2 if ce.reason in _PINNED_REASONS else (1 if ce.reason in ("synergy_fuse", "reverb_1hop", "neighbor_guard") else 0)
+                substantive = 0 if ce.event.kind in _SIBILANT_KINDS else 1
+                return (pinned, substantive, round(rel[i], 4), -ce.tokens_used)
+
+            # Pass A: full -> stub inside over-quota file
+            for i in sorted([k for k in file_idxs[p] if items[k].mode == "full" and items[k].reason not in _PINNED_REASONS], key=_ev_pri):
                 if curr <= quota:
                     break
                 ev = items[i].event
-                curr -= max(0, items[i].tokens_used - ev.addr_tokens)
-                items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, items[i].reason)
+                curr -= max(0, items[i].tokens_used - ev.stub_tokens)
+                items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, items[i].reason)
                 demoted += 1
 
-        gr = -20.0 * math.log10(max(1e-3, curr / max(1, orig_p)))
-        per_file_gr_db[p] = round(max(0.0, gr), 2)
+            # Pass B: stub -> addr inside over-quota file (keep >= 1 stub per non-ducked file)
+            stubs = [k for k in file_idxs[p] if items[k].mode == "stub" and items[k].reason not in _PINNED_REASONS]
+            if curr > quota and len(stubs) > 1:
+                for i in sorted(stubs, key=_ev_pri)[:-1]:
+                    if curr <= quota:
+                        break
+                    ev = items[i].event
+                    curr -= max(0, items[i].tokens_used - ev.addr_tokens)
+                    items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, items[i].reason)
+                    demoted += 1
 
-    rebuilt = _rebuild_comp(comp, items) if demoted else comp
+            gr = -20.0 * math.log10(max(1e-3, curr / max(1, orig_p)))
+            per_file_gr_db[p] = round(max(0.0, gr), 2)
+
+    # Ch. 12 pp. 298-299 (Fig. 12.12) Parallel Upward Compression:
+    # Lift quiet/under-threshold companion files (curr < fair_share) when budget headroom remains,
+    # preserving quiet invariants without disturbing loud hot-path peaks!
+    curr_total = sum(ce.tokens_used for ce in items)
+    headroom = budget_tokens - curr_total
+    if headroom >= 24:
+        for p in paths:
+            if headroom < 24:
+                break
+            p_idxs = file_idxs[p]
+            if all(items[i].reason in ("synergy_duck", "deess_notch") for i in p_idxs):
+                continue
+            curr_p = sum(items[i].tokens_used for i in p_idxs)
+            if curr_p >= fair_shares[p]:
+                continue
+            # Pick top substantive compressed symbol in this quiet file to upward-boost
+            cands = [
+                i for i in p_idxs
+                if items[i].mode in ("addr", "stub")
+                and items[i].event.kind in _CODE_KINDS
+                and items[i].reason not in ("synergy_duck", "deess_notch")
+                and (not task.strip() or rel[i] > 0.0)
+            ]
+            if not cands:
+                continue
+            cands.sort(key=lambda i: (-rel[i], -items[i].event.novelty_crest))
+            for i in cands[:2]:
+                ev = items[i].event
+                target_mode = "full" if (items[i].mode == "stub" and ev.raw_tokens <= 220) else ("stub" if items[i].mode == "addr" else None)
+                if target_mode is None:
+                    continue
+                target_tok = ev.raw_tokens if target_mode == "full" else ev.stub_tokens
+                delta = target_tok - items[i].tokens_used
+                if delta <= 0 or delta > headroom or (curr_p + delta) > fair_shares[p] * 1.15:
+                    continue
+                items[i] = CompressedEvent(ev, target_mode, target_tok, "parallel_upward")
+                curr_p += delta
+                headroom -= delta
+                parallel_boosted += 1
+
+    changed = demoted > 0 or parallel_boosted > 0
+    rebuilt = _rebuild_comp(comp, items) if changed else comp
     total_gr_db = -20.0 * math.log10(max(1e-3, rebuilt.compressed_total_tokens / max(1, comp.compressed_total_tokens)))
     return rebuilt, {
-        "active": demoted > 0,
+        "active": changed,
         "ratio": ratio,
         "knee": knee_width,
         "gain_reduction_db": round(max(0.0, total_gr_db), 2),
         "demoted_events": demoted,
+        "parallel_boosted": parallel_boosted,
         "per_file_gr_db": {k: v for k, v in per_file_gr_db.items() if v > 0.0},
     }
 
 
 # ---------------------------------------------------------------------------
-# Ch. 10: Mid/Side (M/S) Stereo Matrix for Correlated Files / Swarms
+# Ch. 9 (p. 213): Mid/Side (M/S) Stereo Matrix for Correlated Files / Swarms
 # ---------------------------------------------------------------------------
 
 
@@ -946,6 +1172,15 @@ def build_repo_ir(
         if len(sources_by_path) >= 2
         else 0.0
     )
+    # Ch. 11 pp. 254-255 (Eq. 11.1-11.2) Norris-Eyring acoustic absorption alpha & RT60 (hops to -60 dB):
+    # Higher coupling (shared_sym_ratio + hotspots) => lower absorption alpha => longer RT60 reverberation!
+    total_hot = sum(w["nyquist_hotspots"] for w in walls)
+    total_ev_count = sum(len(events_by_path.get(p, ())) for p in sources_by_path) or 1
+    coupling = min(0.85, 0.55 * shared_sym_ratio + 0.35 * min(1.0, total_hot / max(4.0, total_ev_count * 0.25)))
+    absorption_alpha = round(max(0.15, min(0.95, 1.0 - coupling)), 3)
+    # Norris-Eyring: (1 - alpha)^n = 10^-6 => n_60 = -6 / log10(1 - alpha) (in abstract reflection hops)
+    rt60_hops = round(min(12.0, -6.0 / math.log10(max(1e-4, 1.0 - absorption_alpha))) / 3.0, 2)
+
     if len(sources_by_path) >= 8:
         rec_fx = "granular"
     elif has_tests and has_impl and len(sources_by_path) >= 2:
@@ -962,7 +1197,7 @@ def build_repo_ir(
     ) or "none"
     cav_s = ", ".join(cavities) if cavities else "none"
     ir_prompt = (
-        f"@repo_ir[files={len(sources_by_path)}, fx={rec_fx}]\n"
+        f"@repo_ir[files={len(sources_by_path)}, alpha={absorption_alpha:.2f}, rt60={rt60_hops:.1f}h, fx={rec_fx}]\n"
         f"  modes: {modes_s}\n"
         f"  walls(anti_alias): {walls_s}\n"
         f"  cavities: {cav_s}"
@@ -973,6 +1208,8 @@ def build_repo_ir(
         "hard_walls": top_walls,
         "cavities": cavities,
         "shared_symbol_ratio": round(shared_sym_ratio, 3),
+        "absorption_alpha": absorption_alpha,
+        "rt60_hops": rt60_hops,
         "recommended_fx": rec_fx,
         "ir_tokens": estimate_tokens(ir_prompt),
         "ir_prompt": ir_prompt,

@@ -9,12 +9,14 @@ from prism.dsp_fx import (
     apply_anti_alias_oversample,
     apply_cross_adaptive_unmask,
     apply_lookahead_soft_knee,
+    apply_split_band_deesser,
     comb_notch_note,
     doppler_trajectory_shift,
     measure_event_slew,
 )
 from prism.mcp_server import PrismMCPServer
 from prism.skeleton import CompressedEvent, CompressedSkeleton, compress_skeleton, extract_skeleton
+from prism.synth import format_delay_tap
 
 
 HIGH_SLEW_PY = '''\
@@ -389,3 +391,89 @@ def test_session_comb_notch_and_doppler_trajectory_shift(tmp_path: Path) -> None
     assert dop["blue_shifted"][0]["shift_factor"] > 1.0
     assert dop["red_shifted"][0]["event_id"] == "a"
     assert dop["red_shifted"][0]["shift_factor"] < 1.0
+
+
+# ---------------------------------------------------------------------------
+# Ch. 12 (pp. 293-304) & Ch. 8/11: De-Esser Gate, Dynamic EQ, Parallel Upward,
+# Ducked Reverb, Schroeder Mutually-Prime Tap & Norris-Eyring RT60
+# ---------------------------------------------------------------------------
+
+
+def test_ch12_deesser_gate_waterfill_and_reverb_ducking(tmp_path: Path) -> None:
+    # Monolith with 60 irrelevant constants/helpers + 1 lean companion with the target loader
+    consts = "\n".join(f"_CONST_{i} = {i}" for i in range(30))
+    helpers = "\n\n".join(
+        f"def unrelated_helper_{i}(x: int) -> int:\n    return x + {i}\n" for i in range(40)
+    )
+    monolith = (
+        f"{consts}\n\n{helpers}\n\n"
+        "def check_vendor_key(a: str) -> str:\n    return a.strip().lower()\n\n"
+        "def match_duplicate_invoice(a: str, b: str) -> bool:\n    return check_vendor_key(a) == check_vendor_key(b)\n"
+    )
+    lean = (
+        "def find_native_lib(name: str) -> str:\n    return f'/lib/{name}'\n\n"
+        "def load_native_lib(name: str) -> object:\n    return find_native_lib(name)\n"
+    )
+    p_mono = tmp_path / "double_pay.py"
+    p_lean = tmp_path / "_native_loader.py"
+    p_mono.write_text(monolith, encoding="utf-8")
+    p_lean.write_text(lean, encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    tight = srv.tool_prism_packet(
+        {
+            "paths": [str(p_mono), str(p_lean)],
+            "task": "check match_duplicate_invoice and load_native_lib",
+            "budget_tokens": 900,
+        }
+    )
+    assert tight["ok"] is True
+    fx = tight["fx"]
+    assert fx["deesser_gate"]["gated_events"] > 0
+    # Water-filling anti-punching: lean companion takes 0.0 dB GR and keeps real signatures!
+    assert "_native_loader.py" not in fx.get("soft_knee", {}).get("per_file_gr_db", {})
+    assert any(
+        ("_native_loader.py" in ln) and (":stub]" in ln or ":full]" in ln)
+        for ln in tight["packet"].splitlines()
+    )
+
+    # Reverb Ducking (p. 303): generous budget opens strictly higher duck_gain than tight saturated budget
+    generous = srv.tool_prism_packet(
+        {
+            "paths": [str(p_mono), str(p_lean)],
+            "task": "check match_duplicate_invoice and load_native_lib",
+            "budget_tokens": 6000,
+        }
+    )
+    assert generous["fx"]["reverb_halo"]["hop1"] >= 1
+    assert generous["fx"]["reverb_halo"]["duck_gain"] > tight["fx"]["reverb_halo"]["duck_gain"]
+
+
+def test_ch12_dynamic_eq_schroeder_prime_tap_and_norris_eyring_rt60(tmp_path: Path) -> None:
+    # Schroeder mutually-prime delay taps: D=4 primary & D=7p secondary (gcd(4,7)==1)
+    assert format_delay_tap(3, "abcdef12", "task=test") is None
+    t4 = format_delay_tap(4, "abcdef12", "task=test")
+    t7 = format_delay_tap(7, "abcdef12", "task=test")
+    assert t4 is not None and "@delay_tap[D=4, turn=4," in t4
+    assert t7 is not None and "@delay_tap[D=7p, turn=7," in t7
+
+    # Norris-Eyring RT60 & absorption alpha in Repo IR
+    p_a = tmp_path / "mod_a.py"
+    p_b = tmp_path / "mod_b.py"
+    p_a.write_text(SIBLING_A_PY, encoding="utf-8")
+    p_b.write_text(SIBLING_B_PY, encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    spec = srv.tool_prism_spectrum({"paths": [str(p_a), str(p_b)], "closure": True})
+    ir = spec["repo_ir"]
+    assert 0.15 <= ir["absorption_alpha"] <= 0.95
+    assert ir["rt60_hops"] > 0.0
+    assert "rt60=" in ir["ir_prompt"]
+    assert ir["ir_tokens"] <= 160
+
+    # Direct unit test on apply_split_band_deesser
+    evs = extract_skeleton(SIBLING_A_PY, "mod_a.py")
+    comp = compress_skeleton(evs)
+    rebuilt, gated, meta = apply_split_band_deesser(comp, budget_tokens=40, task="compute_rate")
+    assert meta["tokens_saved"] >= 0
+    assert isinstance(gated, list)
+    assert rebuilt.compressed_total_tokens <= comp.compressed_total_tokens

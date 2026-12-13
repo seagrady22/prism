@@ -46,6 +46,7 @@ from prism.dsp_fx import (
     apply_anti_alias_oversample,
     apply_cross_adaptive_unmask,
     apply_lookahead_soft_knee,
+    apply_split_band_deesser,
     build_repo_ir,
     comb_notch_note,
     doppler_trajectory_shift,
@@ -967,11 +968,13 @@ def _demote_compressed_to_budget(
         "neighbor_guard": 3,
         "reverb_1hop": 3,
         "synergy_fuse": 3,
+        "parallel_upward": 3,
         "task": 2,
         "bus_hub": 2,
         "reverb_2hop": 1,
         "multiband_fit": 1,
         "unmask_notch": 0,
+        "deess_notch": 0,
         "multiband_limit": 0,
         "sidechain_ducked": 0,
         "synergy_duck": 0,
@@ -1016,28 +1019,86 @@ def _demote_compressed_to_budget(
             return cand
         return None
 
-    # Pass 1: Demote non-key full -> stub (lowest priority first)
-    full_idxs = [i for i, ce in enumerate(items) if ce.mode == "full" and orig_reason[i] != "sidechain_key"]
-    for idx in _drop_order(full_idxs):
+    keep_flags = [True] * len(items)
+    file_counts = Counter(ce.event.path for ce in items)
+    _protected_reasons = frozenset({"sidechain_key", "fm_modulator", "focus", "anti_alias", "synergy_fuse", "parallel_upward"})
+    rel_sym = score_task_relevance([ce.event for ce in items], task, include_path_terms=False) if task.strip() else [0.0 for _ in items]
+    peak_rel = max(rel_sym, default=0.0)
+    gate_thresh = min(0.18, 0.25 * peak_rel) if peak_rel > 0.0 else 0.0
+
+    # Pass 1A: Demote below-gate unpinned full -> stub first
+    low_full = [
+        i for i, ce in enumerate(items)
+        if ce.mode == "full" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
+    ]
+    for idx in _drop_order(low_full):
         ev = items[idx].event
         items[idx] = CompressedEvent(ev, "stub", ev.stub_tokens, orig_reason[idx])
         fitted = _fits(items)
         if fitted is not None:
             return fitted, [], False
 
-    # Pass 2: Demote non-key stub -> addr (lowest priority first; task-matched signatures demote last)
-    stub_idxs = [i for i, ce in enumerate(items) if ce.mode == "stub" and orig_reason[i] != "sidechain_key"]
-    for idx in _drop_order(stub_idxs):
+    # Pass 2A: Demote below-gate unpinned stub -> addr (fits with 0 omissions when possible)
+    unmatched_stubs = [
+        i for i, ce in enumerate(items)
+        if ce.mode == "stub" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
+    ]
+    for idx in _drop_order(unmatched_stubs):
         ev = items[idx].event
         items[idx] = CompressedEvent(ev, "addr", ev.addr_tokens, orig_reason[idx])
         fitted = _fits(items)
         if fitted is not None:
             return fitted, [], False
 
-    # Pass 3: Drop lowest-priority non-key entries (preserve >= 1 top entry per file before final pass)
-    keep_flags = [True] * len(items)
-    file_counts = Counter(ce.event.path for ce in items)
-    droppable = _drop_order([i for i in range(len(items)) if orig_reason[i] != "sidechain_key"])
+    # Pass 2B (Ch. 12 Fig. 12.10 Noise Gate): before crushing high-signal/pinned full or stub entries,
+    # gate below-threshold unpinned addr room hiss (keeping >= 1 entry per file) so wanted signal survives!
+    if preserve_per_file and task.strip():
+        noise_addrs = _drop_order([
+            i for i, ce in enumerate(items)
+            if keep_flags[i] and ce.mode == "addr" and orig_reason[i] not in _protected_reasons and rel_sym[i] <= gate_thresh
+        ])
+        for idx in noise_addrs:
+            p = items[idx].event.path
+            if file_counts[p] <= 1:
+                continue
+            keep_flags[idx] = False
+            file_counts[p] -= 1
+            kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
+            fitted = _fits(kept)
+            if fitted is not None:
+                omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
+                return fitted, omitted_ids, True
+
+    # Pass 1B: Demote remaining high-signal non-key full -> stub only if still over budget
+    rem_full = [
+        i for i, ce in enumerate(items)
+        if keep_flags[i] and ce.mode == "full" and orig_reason[i] != "sidechain_key"
+    ]
+    for idx in _drop_order(rem_full):
+        ev = items[idx].event
+        items[idx] = CompressedEvent(ev, "stub", ev.stub_tokens, orig_reason[idx])
+        kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
+        fitted = _fits(kept)
+        if fitted is not None:
+            omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
+            return fitted, omitted_ids, bool(omitted_ids)
+
+    # Pass 2C: Demote remaining non-key stub -> addr (lowest priority first)
+    rem_stubs = [
+        i for i, ce in enumerate(items)
+        if keep_flags[i] and ce.mode == "stub" and orig_reason[i] != "sidechain_key"
+    ]
+    for idx in _drop_order(rem_stubs):
+        ev = items[idx].event
+        items[idx] = CompressedEvent(ev, "addr", ev.addr_tokens, orig_reason[idx])
+        kept = [ce for k, ce in enumerate(items) if keep_flags[k]]
+        fitted = _fits(kept)
+        if fitted is not None:
+            omitted_ids = [items[k].event.event_id for k in range(len(items)) if not keep_flags[k]]
+            return fitted, omitted_ids, bool(omitted_ids)
+
+    # Pass 3: Drop lowest-priority remaining non-key entries (preserve >= 1 top entry per file before final pass)
+    droppable = _drop_order([i for i in range(len(items)) if keep_flags[i] and orig_reason[i] != "sidechain_key"])
 
     if preserve_per_file:
         deferred: list[int] = []
@@ -1480,9 +1541,9 @@ class PrismMCPServer:
             _,
         ) = self._load_paths_detailed(raw_paths)
 
-        # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
+        # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under max_tokens
         if packet_mode == "granular":
-            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens)
+            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=max_tokens)
             return {
                 "ok": True,
                 "mode": "granular",
@@ -1491,7 +1552,7 @@ class PrismMCPServer:
                 "files_hit": gc["files_hit"],
                 "raw_tokens": gc["raw_tokens"],
                 "packet_tokens": gc["cloud_tokens"],
-                "budget_tokens": budget_tokens,
+                "budget_tokens": max_tokens,
                 "compression_ratio": gc["compression_ratio"],
                 "savings_pct": gc["savings_pct"],
                 "truncated": gc["truncated"],
@@ -1501,20 +1562,20 @@ class PrismMCPServer:
                 "packet": gc["cloud"],
             }
 
-        # Ch. 10 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
+        # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
-            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
+            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens)
             return {
                 "ok": True,
                 "mode": "mid_side",
                 "task": task,
                 "files": files,
-                "budget_tokens": budget_tokens,
+                "budget_tokens": max_tokens,
                 **ms,
             }
 
-        # Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
+        # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
         if packet_mode == "vocoder":
             if len(files) >= 2:
                 mod_lbl = files[0]
@@ -1536,14 +1597,14 @@ class PrismMCPServer:
                 carr_sources,
                 carr_evs,
                 task=task,
-                budget_tokens=budget_tokens,
+                budget_tokens=max_tokens,
             )
             return {
                 "ok": True,
                 "mode": "vocoder",
                 "task": task,
                 "files": files,
-                "budget_tokens": budget_tokens,
+                "budget_tokens": max_tokens,
                 **voc,
             }
 
@@ -2328,7 +2389,7 @@ class PrismMCPServer:
                 "packet": gc["cloud"],
             }
 
-        # Ch. 10 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
+        # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
@@ -2341,7 +2402,7 @@ class PrismMCPServer:
                 **ms,
             }
 
-        # Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
+        # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
         if packet_mode == "vocoder":
             if len(files) >= 2:
                 mod_lbl = files[0]
@@ -2461,16 +2522,18 @@ class PrismMCPServer:
         included_ids: list[str] = []
         shared_bus_active = False
         synergy_summary_pkt: dict[str, Any] | None = None
-        halo_counts: dict[str, int] = {"hop0": 0, "hop1": 0, "hop2": 0}
+        halo_counts: dict[str, Any] = {"hop0": 0, "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": 1.0}
+        deess_info: dict[str, Any] = {"deessed_events": 0, "gated_events": 0, "tokens_saved": 0}
         unmask_info: dict[str, Any] = {"notched_events": 0, "colliding_bands": [], "tokens_unmasked": 0}
         aa_info: dict[str, Any] = {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
-        sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0}
+        sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
 
         if skel_events:
             pt_tok = estimate_tokens(pt_text) + 4 if pt_text else 0
             skel_body_budget = max(64, body_budget - pt_tok)
             multi_file_bus_duck = (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
+            # [1] Primary Routing: Shared Bus Multiband + Hermitian Synergy Fuse/Duck (Ch. 12 Fig. 12.13)
             comp = _compress_with_shared_bus(
                 skel_events,
                 skel_sources,
@@ -2486,16 +2549,10 @@ class PrismMCPServer:
                     task=task,
                     explicit_keys=effective_keys,
                 )
-            # 2-Hop Reverb Halo around FM/explicit keys or active [full] symbols
-            seed_ids = effective_keys or [ce.event.event_id for ce in comp.events if ce.mode == "full"][:4]
-            if seed_ids:
-                comp, halo_counts = apply_reverb_halo(comp, skel_events, skel_sources, seed_ids=seed_ids)
             anchor_p = synergy_summary_pkt["anchor"] if synergy_summary_pkt else (event_labels[skeleton_files[0]] if skeleton_files else "")
             fused_p = [r["file"] for r in synergy_summary_pkt["fused_primes"]] if synergy_summary_pkt else []
-            # Ch. 4 Cross-Adaptive Unmasking EQ on multi-file band collisions
-            if multi_file_bus_duck:
-                comp, unmask_info = apply_cross_adaptive_unmask(comp, anchor_path=anchor_p, task=task)
-            # Ch. 6 Anti-Aliasing Oversampling Filter on Nyquist-exceeding high-slew spans
+
+            # [2] Ch. 7 & Ch. 12 p. 298 #1: Nonlinear Anti-Aliasing Slew Pinning AT FRONT of FX chain
             aa_headroom = max(180, skel_body_budget - comp.compressed_total_tokens) if skel_body_budget >= 320 else 0
             if aa_headroom > 0:
                 comp, aa_info = apply_anti_alias_oversample(
@@ -2504,18 +2561,52 @@ class PrismMCPServer:
                     task=task,
                     headroom_tokens=aa_headroom,
                 )
-            # Ch. 5 Lookahead Soft-Knee Compressor before hard global budget ceiling
-            if multi_file_bus_duck and comp.compressed_total_tokens > skel_body_budget:
+
+            # [3] Ch. 12 pp. 294-295, 298 #2, 300-301 (Fig. 12.10 & 12.14a): Pre-Compression Gate & Split-Band De-Esser
+            comp, gated_ids, deess_info = apply_split_band_deesser(comp, skel_body_budget, task=task)
+
+            # [4] Ch. 4 & Ch. 12 pp. 295, 302-303: Dynamic Unmasking EQ H(w, L) BEFORE Compression
+            if multi_file_bus_duck:
+                comp, unmask_info = apply_cross_adaptive_unmask(comp, anchor_path=anchor_p, task=task)
+
+            # [5] Ch. 6 & Ch. 12 pp. 298-301 (Fig. 12.12): Lookahead Soft-Knee + Sidechain HPF + Parallel Upward Boost
+            if multi_file_bus_duck:
                 comp, sk_info = apply_lookahead_soft_knee(comp, skel_body_budget, task=task)
+
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
-            comp, omitted_ids, truncated = _demote_compressed_to_budget(
+
+            # [6] Final Budget Ceiling Limiter
+            comp, demote_omitted, demote_trunc = _demote_compressed_to_budget(
                 comp,
                 skel_sources,
                 skel_body_budget,
                 task=task,
                 preserve_per_file=True,
             )
-            # All-pass Phaser: causal attention ordering at zero extra token cost
+            omitted_ids = [*gated_ids, *demote_omitted]
+            truncated = bool(gated_ids) or demote_trunc
+
+            # [7] Ch. 11 & Ch. 12 pp. 298 #3, 303: Ducked 2-Hop Reverb Halo AT END of chain
+            # Envelope detector on direct signal ducks pre-reverb send when dense and blooms when sparse!
+            seed_ids = effective_keys or [ce.event.event_id for ce in comp.events if ce.mode == "full"][:4]
+            if not seed_ids:
+                seed_ids = [ce.event.event_id for ce in comp.events if ce.mode == "stub"][:4]
+            if seed_ids:
+                direct_tok = estimate_tokens(render_skeleton(comp, skel_sources))
+                reverb_headroom = max(0, skel_body_budget - direct_tok)
+                direct_level = direct_tok / max(1.0, float(skel_body_budget))
+                duck_gain = max(0.0, 1.0 - (direct_level / 0.95) ** 2)
+                reverb_cap = int(reverb_headroom * min(1.0, 0.30 + 0.70 * duck_gain)) if reverb_headroom > 0 else 0
+                comp, halo_counts = apply_reverb_halo(
+                    comp,
+                    skel_events,
+                    skel_sources,
+                    seed_ids=seed_ids,
+                    max_added_tokens=reverb_cap,
+                    duck_gain=duck_gain,
+                )
+
+            # [8] Ch. 4 All-Pass Phaser: causal attention phase alignment at zero extra token cost
             comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
             skel_body = render_skeleton(comp, skel_sources).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
@@ -2588,6 +2679,8 @@ class PrismMCPServer:
             fm_signals
             or halo_counts["hop1"]
             or halo_counts["hop2"]
+            or deess_info["deessed_events"]
+            or deess_info["gated_events"]
             or unmask_info["notched_events"]
             or aa_info["oversampled"]
             or sk_info["active"]
@@ -2597,6 +2690,8 @@ class PrismMCPServer:
                 "reverb_halo": halo_counts,
                 "phaser_ordered": True,
             }
+            if deess_info["deessed_events"] or deess_info["gated_events"]:
+                fx_meta["deesser_gate"] = deess_info
             if unmask_info["notched_events"]:
                 fx_meta["unmask"] = unmask_info
             if aa_info["oversampled"] or aa_info["nyquist_hotspots"]:

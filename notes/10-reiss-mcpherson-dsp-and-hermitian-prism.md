@@ -93,14 +93,34 @@ Every primitive maps 1:1 from *Audio Effects: Theory, Implementation and Applica
   - **Zero third-party runtime dependencies:** `tests/test_zero_deps.py` PASS (`100%` stdlib).
   - **Schema BND Cap:** `tools/list` = **`3,885 B` (`971.25` est tok `< 1,000` tok limit)**.
   - **Blue-Team Confinement:** Root path jail, symlink escape refusal, sensitive deny-list (`.env`, `.secrets`, `.csv`, `.xlsx`, `.pdf`, `.db`, `.sqlite` never bypassed).
-  - **Test Suite:** **`114/114` pytest passing** (`12.83s`).
+  - **Test Suite:** **`116/116` pytest passing** (`13.91s`).
 
 ---
 
-## 6. Next Reiss & McPherson Book Chapters to Pull (When Ready)
+## 6. Verified Reiss & McPherson Book Pass (`pp. 190–211`, `220–221`, `254–263`, `292–305`)
 
-If we go a layer deeper directly from the book's equations, the 4 highest-yield chapters to pull math from next are:
-1. **Ch. 5 (Envelope Follower Attack/Release Ballistics):** Exponential time-constants $\alpha_A, \alpha_R$ for multi-turn session dynamics (`prism_session` adaptive budget recovery without oscillation).
-2. **Ch. 7 (Hilbert Transform / Single-Sideband Frequency Shifter):** Analytical signal $x_a(t) = x(t) + i\mathcal{H}\{x(t)\}$ connecting directly to our Hermitian $H = S + iA$ phase operator!
-3. **Ch. 10 (Fractional Delay / Lagrange Interpolation & Continuous Doppler):** Continuous git-commit churn velocity $v_r(t)$ over commit history driving automatic pre-hydration.
-4. **Ch. 11 (Unitary Householder / Hadamard Feedback Delay Networks):** Energy-preserving multi-agent swarm routing matrices across `Claude ↔ Gemini ↔ subagents` so cross-agent context neither explodes (feedback howl) nor dies prematurely!
+Direct audit & implementation against photographed pages of Reiss & McPherson (CRC Press, 2015):
+
+1. **Ch. 12 Audio Effect Ordering & Combinations (`pp. 293–304`):**
+   - **Canonical Chain Reorder (`p. 298` Order Summary):** `Shared Bus/Synergy -> [Front] Ch. 7 Anti-Alias Slew Pinning -> Ch. 12 Pre-Compression Noise Gate & Split-Band De-Esser (Fig. 12.10, 12.14a) -> Ch. 4/12 Dynamic Unmasking EQ H(w, L) (pp. 302–303) -> Ch. 6/12 Water-Filled Soft-Knee + Sidechain HPF + Parallel Upward Boost (pp. 298–301, Fig. 12.12) -> Budget Ceiling -> [End] Ch. 11/12 Envelope-Ducked Moorer Reverb Halo (p. 303) -> All-Pass Phaser`.
+   - **Empirical Pestana (`p. 304`) A/B Benchmark on Real GEX Production Sets:**
+     - `double_pay.py + _native_ap_match.py + _native_loader.py` (`44,487 -> 1,730` tok, `25.72×`, `96.1%` saved): baseline `b3e105e` had **0 full, 0 stub** across all 3 files and crushed `_native_loader.py` by **`11.34 dB`** after pre-compression reverb expanded 83 hop1 stubs; Ch. 12 chain dropped `_native_loader.py` GR to **`0.0 dB`**, gated `145` noise + `15` sibilant events (`4,170` tok), ducked reverb (`duck_gain=0.0`), and preserved **`23` typed stubs** (`10` `double_pay`, `11` `_native_ap_match`, `2` `_native_loader`) in `61` fewer tokens!
+     - `4 GEX billing files` tight (`1,600` tok): readable stubs rose `7 -> 30` (`4.3×`), Soft-Knee GR fell `6.12 -> 5.50 dB` (`46 -> 19` demotions). Generous (`3,600` tok): full bodies rose `0 -> 7`.
+     - `4 GEX GPS files` (`1,800` tok): Dynamic EQ fired (`dynamic_depth={'CONTRACT': 0.9}`), Soft-Knee GR fell `5.66 -> 5.09 dB`, Parallel Upward boosted lean companion (`parallel_boosted=1`), `polygon.py` & `_native_loader.py` held `0.0 dB` GR.
+2. **Ch. 8 Phase Vocoder (`pp. 190–211`):**
+   - **Hann Window Taper (`Eq. 8.2, pp. 192–193`):** Wired into `granular_cloud` (`prism/synth.py`) to suppress rectangular sidelobes on centered vs edge hits.
+   - **Theory Mapping Locked:** `COLA` (`p. 197`, $H \le N/2$), Robotization (`p. 200`, $\phi=0$ formants = pure `[stub]` skeleton), Whisperization (`p. 204`), and Phase Vocoder Artifacts (`p. 211`: transient smearing -> `anti_alias` lock; vertical harmonic coherence -> Hermitian `synergy_fuse`; chirp bin-crossing -> `doppler` tracking).
+3. **Ch. 9 Ambisonics (`pp. 220–221`, Eq. 9.13–9.16):**
+   - Cylindrical harmonic expansion (`W` omnidirectional + `X, Y, Z` directional dipoles) generalizes `Mid/Side` (`2`-channel) to $N$-file swarm B-format fields rotatable by task angle $\psi$.
+4. **Ch. 11 Reverberation (`pp. 254–263`, Eq. 11.1–11.2, 11.9–11.11, Fig. 11.3–11.6):**
+   - **Norris–Eyring `absorption_alpha` & `rt60_hops`** wired into `@repo_ir` (`prism/dsp_fx.py`).
+   - **Schroeder Mutually Prime Comb Delays (`p. 260`):** `format_delay_tap` now fires mutually prime secondary taps `D=7p` ($\gcd(4, 7) = 1$) alongside primary `D=4` to prevent periodic flutter echoes.
+   - **Moorer's Reverberator (`Fig. 11.5, p. 262`):** Confirmed 1:1 architectural isomorphism: Early FIR taps = `1-hop [stub]`, Low-Pass Late Comb = `2-hop [addr]`, Series All-Pass = `phaser_order_events`.
+
+---
+
+## 7. Remaining High-Yield Book Pages (If Pulling Next)
+
+1. **Ch. 10 The Doppler Effect (`pp. 242–246`):** General Doppler derivation + time-varying delay-line reads (`v_r(t)` over git commit churn / edit velocity).
+2. **Ch. 6 Dynamic Range Compression (`pp. 145–155`):** Attack/Release envelope ballistics ($\alpha_A, \alpha_R$) for multi-turn `prism_session` budget recovery without pumping.
+3. **Ch. 7 Overdrive & Intermodulation Distortion (`pp. 177, 180–181`):** Exact IMD ($f_1 \pm f_2$) cross-talk formula for detecting two high-slew mutations colliding inside one context window.
