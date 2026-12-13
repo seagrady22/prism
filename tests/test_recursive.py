@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 
 from prism.mcp_server import PrismMCPServer
-from prism.recursive import clear_recursive_cache, recursive_prism
+from prism.recursive import (
+    analyze_batch_synergy,
+    clear_recursive_cache,
+    compute_file_12x12_matrix,
+    hermitian_purity,
+    recursive_prism,
+)
 
 
 def test_recursive_12x12_splits_fat_bins_stops_at_atomic_floor_and_memoizes() -> None:
@@ -80,3 +86,71 @@ def test_mcp_prism_spectrum_depth_2_and_validation(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="depth"):
         srv.tool_prism_spectrum({"paths": ["guards.py"], "depth": 3})
+
+
+def test_stdlib_hermitian_jacobi_dipole_and_batch_synergy_auto_fuse_duck(tmp_path: Path) -> None:
+    clear_recursive_cache()
+    # 1. Exact rank-2 Hermitian dipole check (pure MAG->ORD -> 100.0% top3 & dipole purity, 70.7% chirality!)
+    M_dipole = [[0.0] * 12 for _ in range(12)]
+    M_dipole[9][8] = 1000.0  # MAG -> ORD
+    pur = hermitian_purity(M_dipole)
+    assert pur["top3_pct"] == 100.0
+    assert pur["dipole_pct"] == 100.0
+    assert abs(pur["chirality_pct"] - 70.7) <= 0.2
+    assert pur["cells"] == 1
+
+    # 2. Live prism_packet synergy test: anchor + orthogonal anti-synergy sibling auto-ducks!
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    # File A (anchor): pure BND <-> SEP + BND <-> TRU (confinement/contract wall)
+    file_a = repo / "schema_wall.py"
+    file_a.write_text(
+        "\n\n".join(
+            [
+                f"def validate_wall_{i}(scope: str) -> bool:\n"
+                f"    '''Must never refuse rule wall guard contract isolate confine deny split.'''\n"
+                f"    return bool(scope) and {i} >= 0\n"
+                for i in range(18)
+            ]
+        ),
+        encoding="utf-8",
+    )
+    # File B (orthogonal): disjoint poles MAG <-> ORD + TRN <-> END (timeline math + teardown)
+    file_b = repo / "timeline_math.py"
+    file_b.write_text(
+        "\n\n".join(
+            [
+                f"def compute_series_{i}(step: int, total: float) -> float:\n"
+                f"    '''Time sequence schedule order date rate cost sum ratio budget.'''\n"
+                f"    return (total + step * {i + 1}) * 0.5\n"
+                for i in range(9)
+            ]
+            + [
+                f"def drain_stream_{i}(item: int) -> None:\n"
+                f"    '''Transform shift convert encode stop close drop remove kill teardown.'''\n"
+                f"    return None\n"
+                for i in range(9)
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    pkt = srv.tool_prism_packet(
+        {"paths": ["schema_wall.py", "timeline_math.py"], "task": "validate rule wall guard contract confine"}
+    )
+    assert pkt["ok"] is True
+    assert "synergy" in pkt
+    syn = pkt["synergy"]
+    assert syn["anchor"] == "schema_wall.py"
+    assert len(syn["ducked_orthogonal"]) == 1
+    assert syn["ducked_orthogonal"][0]["file"] == "timeline_math.py"
+    assert syn["ducked_orthogonal"][0]["delta_avg_pct"] < -5.0
+    # Verify direct analyze_batch_synergy agrees on pure stdlib matrices
+    direct = analyze_batch_synergy(
+        {"a": file_a.read_text(encoding="utf-8"), "b": file_b.read_text(encoding="utf-8")},
+        {},
+        "a",
+    )
+    assert direct["anchor"] == "a"
+    assert len(compute_file_12x12_matrix(file_a.read_text(encoding="utf-8"))) == 12

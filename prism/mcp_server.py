@@ -49,7 +49,7 @@ from prism.keys import (
     is_process_or_contract_doc,
 )
 from prism.log_filter import compress_log
-from prism.recursive import recursive_prism
+from prism.recursive import analyze_batch_synergy, recursive_prism
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -807,6 +807,103 @@ def _compress_with_shared_bus(
     return comp
 
 
+def _apply_synergy_bus(
+    comp: CompressedSkeleton,
+    skel_events: Sequence[SkeletonEvent],
+    skel_sources: Mapping[str, str],
+    *,
+    task: str = "",
+    explicit_keys: Sequence[str] = (),
+) -> tuple[CompressedSkeleton, dict[str, Any] | None]:
+    """Apply Hermitian cross-file Synergy auto-fusion and auto-ducking on multi-file batches.
+
+    - Positive synergy (`delta_max > +0.5%`, split prime `4 + 9 = 13`): promotes the sibling's
+      top substantive symbol to `[stub]` (or `[full]` if small & task-matched) so both halves
+      of a split prime stay visible together.
+    - Strong anti-synergy (`delta_avg < -5.0%`, orthogonal concern): ducks off-task, non-key
+      entries down to `[addr]` so orthogonal imports never pollute the anchor's spectrum.
+    """
+    ev_paths = list(skel_sources.keys())
+    if len(ev_paths) < 2:
+        return comp, None
+
+    events_by_p: dict[str, list[SkeletonEvent]] = {}
+    for ev in skel_events:
+        events_by_p.setdefault(ev.path, []).append(ev)
+    if len(events_by_p) < 2:
+        return comp, None
+
+    # Pick anchor file: explicit key's file > highest task-relevance file > first path
+    anchor_path = ev_paths[0]
+    if explicit_keys:
+        ev_map = {ev.event_id: ev.path for ev in skel_events}
+        for k in explicit_keys:
+            if k in ev_map and ev_map[k] in skel_sources:
+                anchor_path = ev_map[k]
+                break
+    elif task.strip():
+        rel_scores = score_task_relevance(skel_events, task, include_path_terms=True)
+        best_by_p: dict[str, float] = {}
+        for ev, sc in zip(skel_events, rel_scores):
+            if sc > best_by_p.get(ev.path, -1.0):
+                best_by_p[ev.path] = sc
+        if best_by_p:
+            top_p = max(ev_paths, key=lambda p: best_by_p.get(p, 0.0))
+            if best_by_p.get(top_p, 0.0) > 0.0:
+                anchor_path = top_p
+
+    synergy = analyze_batch_synergy(skel_sources, events_by_p, anchor_path)
+    fused_files = {r["file"] for r in synergy["fused_primes"]}
+    ducked_files = {r["file"] for r in synergy["ducked_orthogonal"]}
+    if not fused_files and not ducked_files:
+        return comp, synergy
+
+    rel_by_id: dict[str, float] = {}
+    if task.strip():
+        for ev, sc in zip(skel_events, score_task_relevance(skel_events, task, include_path_terms=True)):
+            rel_by_id[ev.event_id] = sc
+
+    protected_reasons = frozenset({"sidechain_key", "focus", "neighbor_guard", "task", "bus_hub"})
+    items = list(comp.events)
+    changed = False
+
+    # 1. Auto-Fuse: ensure every positive-synergy split-prime sibling exposes its top substantive entry
+    for fpath in fused_files:
+        file_idxs = [i for i, ce in enumerate(items) if ce.event.path == fpath]
+        if not file_idxs:
+            continue
+        has_visible = any(items[i].mode in ("full", "stub") and items[i].event.kind in _BUS_SUBSTANTIVE_KINDS for i in file_idxs)
+        if not has_visible:
+            cands = [
+                i for i in file_idxs
+                if items[i].event.kind in _BUS_SUBSTANTIVE_KINDS
+                and not ((items[i].event.kind == "class" or items[i].event.container_end_line > items[i].event.end_line) and items[i].event.raw_tokens > LARGE_CONTAINER_TOKENS)
+            ]
+            if cands:
+                best_i = max(cands, key=lambda i: (rel_by_id.get(items[i].event.event_id, 0.0), items[i].event.novelty_crest))
+                ev = items[best_i].event
+                if rel_by_id.get(ev.event_id, 0.0) > 0.0 and ev.full_tokens <= 600:
+                    items[best_i] = CompressedEvent(ev, "full", ev.full_tokens, "synergy_fuse")
+                else:
+                    items[best_i] = CompressedEvent(ev, "stub", ev.stub_tokens, "synergy_fuse")
+                changed = True
+
+    # 2. Auto-Duck: collapse off-task, non-key events in orthogonal anti-synergy siblings down to [addr]
+    for dpath in ducked_files:
+        for i, ce in enumerate(items):
+            if ce.event.path != dpath:
+                continue
+            if ce.reason in protected_reasons:
+                continue
+            if ce.mode != "addr" and rel_by_id.get(ce.event.event_id, 0.0) <= 0.0:
+                items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "synergy_duck")
+                changed = True
+
+    if changed:
+        comp = _rebuild_compressed(comp, items)
+    return comp, synergy
+
+
 def _demote_compressed_to_budget(
     comp: CompressedSkeleton,
     sources_by_path: Mapping[str, str],
@@ -831,10 +928,13 @@ def _demote_compressed_to_budget(
         "sidechain_key": 5,
         "focus": 4,
         "neighbor_guard": 3,
+        "synergy_fuse": 3,
         "task": 2,
+        "bus_hub": 2,
         "multiband_fit": 1,
         "multiband_limit": 0,
         "sidechain_ducked": 0,
+        "synergy_duck": 0,
     }
     kind_rank = {"func": 2, "async_func": 2, "method": 2, "class": 2, "heading": 2, "block": 1, "doc": 1, "const": 0, "imports": 0}
 
@@ -1435,6 +1535,15 @@ class PrismMCPServer:
             task=task,
             enable_bus_task_ducking=multi_file_bus_duck,
         )
+        synergy_summary: dict[str, Any] | None = None
+        if multi_file_bus_duck:
+            comp, synergy_summary = _apply_synergy_bus(
+                comp,
+                skel_events,
+                skel_sources,
+                task=task,
+                explicit_keys=resolved_keys,
+            )
 
         # Large Markdown (>10k raw tok) with no task/sidechain/EQ -> compact headings-only TOC!
         large_md_ev_paths = {
@@ -1499,6 +1608,8 @@ class PrismMCPServer:
         }
         if notes:
             result["note"] = " ".join(notes)
+        if synergy_summary is not None:
+            result["synergy"] = synergy_summary
         if include_event_ids:
             result["event_ids"] = [ce.event.event_id for ce in comp.events]
         return result
@@ -2129,6 +2240,7 @@ class PrismMCPServer:
         truncated = False
         included_ids: list[str] = []
         shared_bus_active = False
+        synergy_summary_pkt: dict[str, Any] | None = None
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
 
         if skel_events:
@@ -2142,6 +2254,14 @@ class PrismMCPServer:
                 task=task,
                 enable_bus_task_ducking=multi_file_bus_duck,
             )
+            if multi_file_bus_duck:
+                comp, synergy_summary_pkt = _apply_synergy_bus(
+                    comp,
+                    skel_events,
+                    skel_sources,
+                    task=task,
+                    explicit_keys=resolved_keys,
+                )
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
             comp, omitted_ids, truncated = _demote_compressed_to_budget(
                 comp,
@@ -2215,6 +2335,8 @@ class PrismMCPServer:
         }
         if len(omitted_ids) > 50:
             result["omitted_event_ids_truncated"] = True
+        if synergy_summary_pkt is not None:
+            result["synergy"] = synergy_summary_pkt
         if include_event_ids:
             result["event_ids"] = included_ids
         if mode != "raw_passthrough":

@@ -19,7 +19,7 @@ import hashlib
 import math
 import re
 import threading
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from prism.skeleton import SkeletonEvent, estimate_tokens
 
@@ -31,6 +31,9 @@ __all__ = [
     "MAX_MEMO_ENTRIES",
     "classify_pole",
     "recursive_prism",
+    "compute_file_12x12_matrix",
+    "hermitian_purity",
+    "analyze_batch_synergy",
     "clear_recursive_cache",
 ]
 
@@ -158,11 +161,13 @@ _PUNCT_POLE: dict[str, str] = {
 
 _MEMO_LOCK = threading.RLock()
 _RECURSIVE_MEMO: OrderedDict[tuple[str, int, int, float], dict[str, Any]] = OrderedDict()
+_MATRIX_MEMO: OrderedDict[str, list[list[float]]] = OrderedDict()
 
 
 def clear_recursive_cache() -> None:
     with _MEMO_LOCK:
         _RECURSIVE_MEMO.clear()
+        _MATRIX_MEMO.clear()
 
 
 def classify_pole(tok: str) -> str:
@@ -426,3 +431,224 @@ def recursive_prism(
             _RECURSIVE_MEMO.popitem(last=False)
 
     return dict(result)
+
+
+# ---------------------------------------------------------------------------
+# Pure-Stdlib 12x12 Hermitian Eigenvalues & Cross-File Synergy Engine
+# ---------------------------------------------------------------------------
+
+_POLE_INDEX: dict[str, int] = {p: i for i, p in enumerate(POLES_12)}
+
+
+def _hermitian_eigenvalues_12(
+    S: list[list[float]],
+    A: list[list[float]],
+    *,
+    max_sweeps: int = 12,
+) -> list[float]:
+    """Compute exact real eigenvalues of 12x12 Hermitian H = S + iA (zero numpy).
+
+    Embeds H isometrically into the 24x24 real symmetric matrix R = [[S, -A], [A, S]],
+    diagonalizes via classical cyclic Jacobi sweeps (converging < 1e-9 in ~5 sweeps),
+    and collapses the exact multiplicity-2 spectrum back to 12 eigenvalues sorted by |λ|.
+    """
+    n = 24
+    R = [[0.0] * n for _ in range(n)]
+    for i in range(12):
+        si = S[i]
+        ai = A[i]
+        r_top = R[i]
+        r_bot = R[i + 12]
+        for j in range(12):
+            v_s = si[j]
+            v_a = ai[j]
+            r_top[j] = v_s
+            r_top[j + 12] = -v_a
+            r_bot[j] = v_a
+            r_bot[j + 12] = v_s
+
+    for _ in range(max_sweeps):
+        max_off = 0.0
+        for p in range(n - 1):
+            rp = R[p]
+            for q in range(p + 1, n):
+                apq = rp[q]
+                abs_apq = abs(apq)
+                if abs_apq > max_off:
+                    max_off = abs_apq
+                if abs_apq <= 1e-11:
+                    continue
+                app = rp[p]
+                rq = R[q]
+                aqq = rq[q]
+                tau = (aqq - app) / (2.0 * apq)
+                t = (1.0 / (tau + math.sqrt(1.0 + tau * tau))) if tau >= 0.0 else (-1.0 / (-tau + math.sqrt(1.0 + tau * tau)))
+                c = 1.0 / math.sqrt(1.0 + t * t)
+                s = t * c
+                rp[p] = app - t * apq
+                rq[q] = aqq + t * apq
+                rp[q] = 0.0
+                rq[p] = 0.0
+                for k in range(n):
+                    if k == p or k == q:
+                        continue
+                    rk = R[k]
+                    rkp = rk[p]
+                    rkq = rk[q]
+                    new_p = c * rkp - s * rkq
+                    new_q = s * rkp + c * rkq
+                    rk[p] = new_p
+                    rp[k] = new_p
+                    rk[q] = new_q
+                    rq[k] = new_q
+        if max_off <= 1e-9:
+            break
+
+    diag = sorted(R[i][i] for i in range(n))
+    # Every Hermitian eigenvalue appears twice in R; average adjacent pairs for 12 exact roots
+    evals = [0.5 * (diag[2 * i] + diag[2 * i + 1]) for i in range(12)]
+    evals.sort(key=lambda x: -abs(x))
+    return evals
+
+
+def compute_file_12x12_matrix(
+    text: str,
+    *,
+    events: Sequence[SkeletonEvent] | None = None,
+) -> list[list[float]]:
+    """Compute (and LRU-memoize) a file's directed 12x12 relational token matrix M[i][j]."""
+    ev_sig = "" if not events else f"|ev:{len(events)}:{events[0].event_id}:{events[-1].event_id}"
+    key = hashlib.sha256((text + ev_sig).encode("utf-8", errors="replace")).hexdigest()[:24]
+    with _MEMO_LOCK:
+        cached = _MATRIX_MEMO.get(key)
+        if cached is not None:
+            _MATRIX_MEMO.move_to_end(key)
+            return cached
+
+    M = [[0.0] * 12 for _ in range(12)]
+    for u in _split_units(text, events=events):
+        pcounts = _score_unit_poles(u["text"])
+        p1 = _dominant_primary_pole(pcounts)
+        rel = Counter({k: v for k, v in pcounts.items() if k != p1 and k != "ENT"})
+        if rel:
+            p2 = sorted(rel.items(), key=lambda kv: (-kv[1], _POLE_INDEX[kv[0]]))[0][0]
+        elif pcounts.get("ENT", 0) > 0 and p1 != "ENT":
+            p2 = "ENT"
+        else:
+            p2 = p1
+        M[_POLE_INDEX[p1]][_POLE_INDEX[p2]] += float(u["tokens"])
+
+    with _MEMO_LOCK:
+        _MATRIX_MEMO[key] = M
+        while len(_MATRIX_MEMO) > MAX_MEMO_ENTRIES:
+            _MATRIX_MEMO.popitem(last=False)
+    return M
+
+
+def hermitian_purity(M: Sequence[Sequence[float]]) -> dict[str, Any]:
+    """Compute Hermitian top-3 prime energy, dipole purity, active cells, and chirality."""
+    tot = sum(sum(row) for row in M)
+    if tot <= 0.0:
+        return {"top3_pct": 100.0, "dipole_pct": 100.0, "cells": 0, "chirality_pct": 0.0}
+
+    scale = 100.0 / tot
+    S = [[0.0] * 12 for _ in range(12)]
+    A = [[0.0] * 12 for _ in range(12)]
+    cells = 0
+    norm_s2 = 0.0
+    norm_a2 = 0.0
+    for i in range(12):
+        for j in range(12):
+            if M[i][j] > 0.0:
+                cells += 1
+            s_ij = 0.5 * (M[i][j] + M[j][i]) * scale
+            a_ij = 0.5 * (M[i][j] - M[j][i]) * scale
+            S[i][j] = s_ij
+            A[i][j] = a_ij
+            norm_s2 += s_ij * s_ij
+            norm_a2 += a_ij * a_ij
+
+    evals = _hermitian_eigenvalues_12(S, A)
+    abs_e = [abs(x) for x in evals]
+    e_sum = sum(abs_e) or 1.0
+    top3 = round(100.0 * sum(abs_e[:3]) / e_sum, 1)
+    dipole = round(100.0 * sum(abs_e[:2]) / e_sum, 1)
+    chiral = round(100.0 * math.sqrt(norm_a2 / max(1e-12, norm_s2 + norm_a2)), 1)
+    return {
+        "top3_pct": top3,
+        "dipole_pct": dipole,
+        "cells": cells,
+        "chirality_pct": chiral,
+    }
+
+
+def _add_matrices(A: Sequence[Sequence[float]], B: Sequence[Sequence[float]]) -> list[list[float]]:
+    return [[A[i][j] + B[i][j] for j in range(12)] for i in range(12)]
+
+
+def analyze_batch_synergy(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    anchor_path: str,
+    *,
+    fuse_threshold_pct: float = 0.5,
+    duck_threshold_pct: float = -5.0,
+) -> dict[str, Any]:
+    """Classify batch siblings against ``anchor_path`` into split primes (FUSE) vs orthogonal (DUCK).
+
+    - **FUSE (`delta_max_pct > +0.5%`):** Fusing ``anchor + sibling`` raises Hermitian prime purity
+      above BOTH individual files (`4 + 9 = 13` split prime) -> keep pinned together on the shared bus.
+    - **DUCK (`delta_avg_pct < -5.0%`):** Fusing ``anchor + sibling`` drops purity > 5% below their
+      average (orthogonal concerns) -> aggressively duck sibling non-key symbols to ``[addr]``.
+    - **NEUTRAL:** Standard multiband + task ranking.
+    """
+    paths = list(sources_by_path.keys())
+    if len(paths) < 2 or anchor_path not in sources_by_path:
+        return {
+            "anchor": anchor_path,
+            "anchor_purity_pct": 100.0,
+            "fused_primes": [],
+            "ducked_orthogonal": [],
+            "neutral": [],
+        }
+
+    mats = {p: compute_file_12x12_matrix(sources_by_path[p], events=events_by_path.get(p)) for p in paths}
+    purities = {p: hermitian_purity(mats[p]) for p in paths}
+    m_anchor = mats[anchor_path]
+    p_anchor = purities[anchor_path]["top3_pct"]
+
+    fused: list[dict[str, Any]] = []
+    ducked: list[dict[str, Any]] = []
+    neutral: list[dict[str, Any]] = []
+
+    for p in paths:
+        if p == anchor_path:
+            continue
+        p_sib = purities[p]["top3_pct"]
+        joint = hermitian_purity(_add_matrices(m_anchor, mats[p]))
+        p_ab = joint["top3_pct"]
+        delta_max = round(p_ab - max(p_anchor, p_sib), 1)
+        delta_avg = round(p_ab - 0.5 * (p_anchor + p_sib), 1)
+        rec = {
+            "file": p,
+            "file_purity_pct": p_sib,
+            "joint_purity_pct": p_ab,
+            "delta_max_pct": delta_max,
+            "delta_avg_pct": delta_avg,
+        }
+        if delta_max > fuse_threshold_pct:
+            fused.append(rec)
+        elif delta_avg < duck_threshold_pct:
+            ducked.append(rec)
+        else:
+            neutral.append(rec)
+
+    fused.sort(key=lambda r: -r["delta_max_pct"])
+    ducked.sort(key=lambda r: r["delta_avg_pct"])
+    return {
+        "anchor": anchor_path,
+        "anchor_purity_pct": p_anchor,
+        "fused_primes": fused,
+        "ducked_orthogonal": ducked,
+        "neutral": neutral,
+    }
