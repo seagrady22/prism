@@ -59,14 +59,17 @@ from prism.dsp_fx import (
     build_repo_ir,
     comb_notch_note,
     compute_frame_stats,
+    compute_token_ledger,
     doppler_trajectory_shift,
     measure_event_slew,
     measure_imd_crosstalk,
     mid_side_encode,
     select_knob_preset,
+    should_passthrough_cost_based,
     update_session_envelope,
     vocoder_cross_synth,
 )
+from prism.v3_cache import SingleFlightCoalescer, TypoCorrector
 from prism.keys import (
     LEDGER_SUFFIXES,
     extract_ledger_skeleton,
@@ -122,7 +125,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.4.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -1285,6 +1288,9 @@ class PrismMCPServer:
         self._mem_event_cache: OrderedDict[tuple[str, str], tuple[SkeletonEvent, ...]] = OrderedDict()
         self._last_node_ids: dict[str, str] = {}
 
+        self._typo_corrector = TypoCorrector()
+        self._single_flight = SingleFlightCoalescer()
+
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "prism_skeleton": self.tool_prism_skeleton,
             "prism_hydrate": self.tool_prism_hydrate,
@@ -1308,9 +1314,9 @@ class PrismMCPServer:
                 self._mem_event_cache.move_to_end(mkey)
                 return cached
         if self._summary_cache is not None:
-            evs, _ = self._summary_cache.get_or_extract(source, label)
+            evs = self._single_flight.do(mkey, lambda: self._summary_cache.get_or_extract(source, label)[0])
         else:
-            evs = _extract_file_events(source, label)
+            evs = self._single_flight.do(mkey, lambda: _extract_file_events(source, label))
         with self._lock:
             self._mem_event_cache[mkey] = evs
             while len(self._mem_event_cache) > 256:
@@ -1601,6 +1607,10 @@ class PrismMCPServer:
         if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
             raise ValueError("'window' must be an integer between 0 and 12.")
 
+        position_independent = arguments.get("position_independent", False)
+        if not isinstance(position_independent, bool):
+            raise ValueError("'position_independent' must be a boolean.")
+
         (
             files,
             event_labels,
@@ -1836,7 +1846,10 @@ class PrismMCPServer:
             task=task,
         )
 
-        rendered_skel = render_skeleton(comp, skel_sources)
+        position_independent = arguments.get("position_independent", False)
+        if not isinstance(position_independent, bool):
+            raise ValueError("'position_independent' must be a boolean.")
+        rendered_skel = render_skeleton(comp, skel_sources, position_independent=position_independent)
         rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n" if pt_text else rendered_skel
         skel_tokens = estimate_tokens(rendered)
         ratio = round(raw_total / max(1, skel_tokens), 2) if raw_total else 1.0
@@ -1917,8 +1930,27 @@ class PrismMCPServer:
         resolved_ids: list[str] = []
         missing_ids: list[str] = []
         ambiguous_ids: dict[str, list[str]] = {}
+        auto_corrected: dict[str, str] = {}
         if raw_ids:
             resolved_ids, missing_ids, ambiguous_ids = _resolve_event_ids(raw_ids, events)
+            # Clang Sema TypoCorrector: self-heal unique close event_id typos (never guesses on ties)
+            if missing_ids and events:
+                full_ids = [ev.event_id for ev in events]
+                still_missing: list[str] = []
+                seen_r = set(resolved_ids)
+                for mid in missing_ids:
+                    if mid in ambiguous_ids:
+                        still_missing.append(mid)
+                        continue
+                    healed, _ = self._typo_corrector.suggest(mid, full_ids, scope=compact_label)
+                    if healed is not None and healed in ev_by_id:
+                        auto_corrected[mid] = healed
+                        if healed not in seen_r:
+                            resolved_ids.append(healed)
+                            seen_r.add(healed)
+                    else:
+                        still_missing.append(mid)
+                missing_ids = still_missing
 
         if include_constants:
             seen_r = set(resolved_ids)
@@ -2035,6 +2067,9 @@ class PrismMCPServer:
             "total_tokens": sum(int(sp["tokens"]) for sp in span_dicts),
         }
         notes: list[str] = []
+        if auto_corrected:
+            result["auto_corrected"] = auto_corrected
+            notes.append(f"Auto-corrected {len(auto_corrected)} event_id typo(s) via Clang-style unique-best lookup.")
         if ambiguous_ids:
             result["ambiguous_ids"] = ambiguous_ids
         if partial:
@@ -2457,6 +2492,10 @@ class PrismMCPServer:
         if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
             raise ValueError("'window' must be an integer between 0 and 12.")
 
+        position_independent = arguments.get("position_independent", False)
+        if not isinstance(position_independent, bool):
+            raise ValueError("'position_independent' must be a boolean.")
+
         (
             files,
             event_labels,
@@ -2644,6 +2683,12 @@ class PrismMCPServer:
         gut_info: dict[str, Any] | None = None
         node_delta_info: dict[str, Any] | None = None
         frame_stats: dict[str, Any] | None = None
+        token_ledger: dict[str, Any] | None = None
+        cost_passthrough_info: dict[str, Any] | None = None
+        if len(files) == 1 and events_by_canonical[files[0]]:
+            _single_skel_est = sum(ev.stub_tokens for ev in events_by_canonical[files[0]])
+            _prefer_raw, _cost_meta = should_passthrough_cost_based(raw_total, _single_skel_est)
+            cost_passthrough_info = {"prefer_raw": _prefer_raw, **_cost_meta}
         req_preset = str(arguments.get("preset", "") or "").strip().upper()
         if req_preset in KNOB_PRESETS:
             preset_name, preset_cfg = req_preset, dict(KNOB_PRESETS[req_preset])
@@ -2693,13 +2738,14 @@ class PrismMCPServer:
                 addr_floor_cap_min=int(preset_cfg["addr_floor_cap_min"]),
             )
 
-            # [3] Chain C Step 2 — Lookahead Soft-Knee Compressor with S/M/L full-promote cap
+            # [3] Chain C Step 2 — Lookahead Soft-Knee Compressor with S/M/L full-promote cap + OpenMC 5% hysteresis
             if multi_file_bus_duck or comp.compressed_total_tokens > skel_body_budget:
                 comp, sk_info = apply_lookahead_soft_knee(
                     comp,
                     skel_body_budget,
                     task=task,
                     full_promote_raw_cap=int(preset_cfg["full_promote_raw_cap"]),
+                    hysteresis_margin=0.05,
                 )
 
             # [4] Chain C Step 3 — Cross-Adaptive Dynamic Unmasking EQ with S/M/L collision floor
@@ -2801,6 +2847,43 @@ class PrismMCPServer:
                         sidechain_active=comp.sidechain_active,
                     )
 
+            # [8b] Anchor Full-Body Guarantee: on large C/C++ corpora (L preset), ensure at least
+            # 1-2 top task-matched functions fit as `full` when headroom permits (eliminates Full=0 blind spots).
+            if comp.events and not any(ce.mode == "full" for ce in comp.events) and skel_body_budget >= 400:
+                ce_list_f = list(comp.events)
+                rel_f = score_task_relevance([ce.event for ce in ce_list_f], task, include_path_terms=True) if task.strip() else [0.0] * len(ce_list_f)
+                eff_set = set(effective_keys)
+                max_anchor_raw = min(380, max(int(preset_cfg["full_promote_raw_cap"]), skel_body_budget // 4))
+                cand_f = [
+                    idx for idx, ce in enumerate(ce_list_f)
+                    if ce.event.kind in ("func", "method")
+                    and ce.event.raw_tokens <= max_anchor_raw
+                    and (ce.event.event_id in eff_set or rel_f[idx] > 0.0)
+                ]
+                cand_f.sort(key=lambda idx: (-(1 if ce_list_f[idx].event.event_id in eff_set else 0), -rel_f[idx], ce_list_f[idx].event.raw_tokens))
+                used_f = estimate_tokens(render_skeleton(comp, skel_sources, position_independent=position_independent))
+                promoted_f = 0
+                for idx in cand_f:
+                    ev = ce_list_f[idx].event
+                    delta_f = max(0, ev.full_tokens - ce_list_f[idx].tokens_used)
+                    if used_f + delta_f <= skel_body_budget:
+                        used_f += delta_f
+                        ce_list_f[idx] = CompressedEvent(ev, "full", ev.full_tokens, "anchor_full_floor")
+                        promoted_f += 1
+                    if promoted_f >= 2:
+                        break
+                if promoted_f > 0:
+                    comp_tok_f = sum(ce.tokens_used for ce in ce_list_f)
+                    comp = CompressedSkeleton(
+                        events=tuple(ce_list_f),
+                        raw_total_tokens=comp.raw_total_tokens,
+                        compressed_total_tokens=comp_tok_f,
+                        compression_ratio=round(comp.raw_total_tokens / max(1, comp_tok_f), 2),
+                        per_band_raw=comp.per_band_raw,
+                        per_band_compressed=comp.per_band_compressed,
+                        sidechain_active=comp.sidechain_active,
+                    )
+
             # [9] Ch. 4 All-Pass Phaser + Tracktion `nodeID` state delta + Audacity `FrameStats`
             comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
             if multi_file_bus_duck:
@@ -2830,6 +2913,20 @@ class PrismMCPServer:
                 anchor_ids=effective_keys,
             )
 
+            # SQL-Ledger zero-sum token ledger (every raw token accounted for: sum == 0)
+            full_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "full") + sum(
+                per_file_raw_tok[lbl] for lbl in passthrough_files
+            )
+            stub_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "stub")
+            addr_tok_sum = sum(ce.tokens_used for ce in comp.events if ce.mode == "addr")
+            token_ledger = compute_token_ledger(
+                raw_total,
+                full_tokens=full_tok_sum,
+                stub_tokens=stub_tok_sum,
+                addr_tokens=addr_tok_sum,
+                unparsed_tokens=unparsed_tok,
+            )
+
             # Render with libembroidery / Audacity `-N` jump-run gap collapse when truncated or M/L corpus
             # AND at least 1 stub/full event survives (never collapse an entire packet into gap markers).
             ev_by_skel_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
@@ -2840,14 +2937,47 @@ class PrismMCPServer:
                 skel_sources,
                 collapse_gaps=use_gap_collapse,
                 all_events_by_path=ev_by_skel_lbl,
+                position_independent=position_independent,
             ).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
         elif pt_text:
             body = pt_text
             included_ids = [ev.event_id for ev in all_events]
+            token_ledger = compute_token_ledger(
+                raw_total,
+                full_tokens=raw_total,
+                stub_tokens=0,
+                addr_tokens=0,
+                unparsed_tokens=0,
+            )
         else:
             body = "(No supported skeleton entries found in the provided files.)"
+            # Honest all-unparsed FrameStats & SQL-Ledger: NEVER claim fake 386x on unparsed files!
+            empty_comp = CompressedSkeleton(
+                events=(),
+                raw_total_tokens=raw_total,
+                compressed_total_tokens=0,
+                compression_ratio=0.0,
+                per_band_raw={},
+                per_band_compressed={},
+                sidechain_active=False,
+            )
+            frame_stats = compute_frame_stats(
+                empty_comp,
+                skel_sources,
+                gated_count=0,
+                unparsed_raw_tokens=raw_total,
+                parsed_paths=[],
+                anchor_ids=effective_keys,
+            )
+            token_ledger = compute_token_ledger(
+                raw_total,
+                full_tokens=0,
+                stub_tokens=0,
+                addr_tokens=0,
+                unparsed_tokens=raw_total,
+            )
 
         # Final hard safety clip if a single huge pinned entry still pushed past budget
         max_body_chars = max(256, body_budget * 4)
@@ -2863,13 +2993,14 @@ class PrismMCPServer:
             body = "\n".join(lines_clipped) + "\n... [clipped to budget]"
             truncated = True
 
+        all_unparsed = bool(raw_total > 0 and not skel_events and not pt_text)
         # Settle exact packet token count in the explicit truncation/ratio footer
         omitted_count = len(omitted_ids)
         pkt_tokens = estimate_tokens(header + "\n" + body) + 40
         packet = ""
         for _ in range(6):
-            ratio = round(raw_total / max(1, pkt_tokens), 2) if raw_total else 1.0
-            savings_pct = round(100.0 * (1.0 - pkt_tokens / max(1, raw_total)), 1) if raw_total else 0.0
+            ratio = 0.0 if all_unparsed else (round(raw_total / max(1, pkt_tokens), 2) if raw_total else 1.0)
+            savings_pct = 0.0 if all_unparsed else (round(100.0 * (1.0 - pkt_tokens / max(1, raw_total)), 1) if raw_total else 0.0)
             footer = (
                 f"\n# PRISM PACKET FOOTER | raw={raw_total:,} tok -> packet={pkt_tokens:,} tok "
                 f"({ratio:.2f}x, {savings_pct:.1f}% saved) | budget={budget_tokens:,} tok "
@@ -2882,9 +3013,9 @@ class PrismMCPServer:
                 break
             pkt_tokens = counted
 
-        ratio = round(raw_total / max(1, pkt_tokens), 2) if raw_total else 1.0
-        savings_pct = round(100.0 * (1.0 - pkt_tokens / max(1, raw_total)), 1) if raw_total else 0.0
-        mode = "raw_passthrough" if (passthrough_files and not skeleton_files) else ("mixed" if passthrough_files else "skeleton")
+        ratio = 0.0 if all_unparsed else (round(raw_total / max(1, pkt_tokens), 2) if raw_total else 1.0)
+        savings_pct = 0.0 if all_unparsed else (round(100.0 * (1.0 - pkt_tokens / max(1, raw_total)), 1) if raw_total else 0.0)
+        mode = "unparsed" if all_unparsed else ("raw_passthrough" if (passthrough_files and not skeleton_files) else ("mixed" if passthrough_files else "skeleton"))
         result: dict[str, Any] = {
             "ok": True,
             "mode": mode,
@@ -2906,6 +3037,12 @@ class PrismMCPServer:
         }
         if frame_stats is not None:
             result["frame_stats"] = frame_stats
+        if token_ledger is not None:
+            result["token_ledger"] = token_ledger
+        if cost_passthrough_info is not None:
+            result["cost_passthrough"] = cost_passthrough_info
+        if position_independent:
+            result["position_independent"] = True
         if demand_info is not None:
             result["demand"] = demand_info
         if gut_info is not None:
@@ -3221,6 +3358,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "mode": {"type": "string", "enum": ["skeleton", "granular", "mid_side", "vocoder", "ambisonic"]},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
+                "position_independent": {"type": "boolean"},
             },
             "required": ["paths", "task"],
             "additionalProperties": False,

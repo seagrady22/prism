@@ -199,3 +199,66 @@ def test_llvm_invalidation_ollama_prefix_slots_and_pytorch_guards() -> None:
     ok2, fail2 = fg.check("hot")
     assert not ok2 and fail2 == "g_hot"
     assert fg.sort_count == 1  # no re-sort when guard 0 caught it!
+
+
+def test_v3_mcp_wiring_honest_unparsed_typo_heal_bcj_ledger_and_anchor_full(tmp_path) -> None:
+    from prism.mcp_server import PrismMCPServer
+
+    # 1. All-unparsed .m file (Spinach regression): honest 0.0x + balanced ledger
+    mat = tmp_path / "spinach_kernel.m"
+    mat.write_text("% MATLAB simulation\n" + "H = sparse(N, N);\n" * 400, encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    res_unp = srv.tool_prism_packet({"paths": [str(mat)], "task": "hamiltonian spin coupling", "passthrough_below_tokens": 0})
+    assert res_unp["ok"] is True
+    assert res_unp["mode"] == "unparsed"
+    assert res_unp["compression_ratio"] == 0.0
+    assert res_unp["frame_stats"]["effective_compression_ratio"] == 0.0
+    assert res_unp["frame_stats"]["unparsed_raw_tokens"] == res_unp["raw_tokens"]
+    assert res_unp["token_ledger"]["balanced"] is True
+    assert res_unp["token_ledger"]["sum_signed_tokens"] == 0
+
+    # 2. Clang Sema TypoCorrector self-healing in prism_hydrate
+    pyf = tmp_path / "engine.py"
+    pyf.write_text(
+        "def parse_config(raw: str) -> dict:\n    return {'ok': bool(raw)}\n\n"
+        "def build_cache_a(n: int) -> int:\n    return n + 1\n\n"
+        "def build_cache_b(n: int) -> int:\n    return n + 2\n",
+        encoding="utf-8",
+    )
+    res_heal = srv.tool_prism_hydrate({"path": str(pyf), "event_ids": ["parse_confg"]})
+    assert res_heal["ok"] is True
+    assert res_heal["missing_ids"] == []
+    assert res_heal["auto_corrected"] == {"parse_confg": "engine.py::parse_config"}
+    assert "def parse_config" in res_heal["spans"][0]["source"]
+
+    # Ambiguous typo refuses to guess
+    res_tie = srv.tool_prism_hydrate({"path": str(pyf), "event_ids": ["build_cache_c"]})
+    assert res_tie["ok"] is False
+    assert res_tie["missing_ids"] == ["build_cache_c"]
+
+    # 3. 7-Zip BCJ position_independent=True keeps packet stub lines byte-identical after top-of-file edits
+    big_py = tmp_path / "pipeline.py"
+    base_src = "".join(
+        f"def stage_{i}(payload: int, scale: int = {i}) -> int:\n"
+        f"    '''Stage {i} transform.'''\n"
+        f"    val = payload * scale + {i}\n"
+        f"    return val ^ (val >> 1)\n\n"
+        for i in range(40)
+    )
+    big_py.write_text(base_src, encoding="utf-8")
+    p1 = srv.tool_prism_packet(
+        {"paths": [str(big_py)], "task": "stage_7 transform", "budget_tokens": 2200, "position_independent": True}
+    )
+    assert p1["ok"] is True and p1["position_independent"] is True
+    assert p1["token_ledger"]["balanced"] is True
+    stub_lines_1 = [ln for ln in p1["packet"].splitlines() if ":stub]" in ln or ":addr]" in ln]
+    assert stub_lines_1 and all("(L" not in ln for ln in stub_lines_1)
+
+    big_py.write_text("# header comment\n" * 15 + base_src, encoding="utf-8")
+    p2 = srv.tool_prism_packet(
+        {"paths": [str(big_py)], "task": "stage_7 transform", "budget_tokens": 2200, "position_independent": True}
+    )
+    stub_lines_2 = [ln for ln in p2["packet"].splitlines() if ":stub]" in ln or ":addr]" in ln]
+    assert stub_lines_1 == stub_lines_2
+    assert p2["frame_stats"]["full_kept"] >= 1
+
