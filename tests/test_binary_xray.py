@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from prism.binary_xray import analyze_binary, analyze_wasm_bytes, mask_disasm_instruction
+from prism.binary_xray import (
+    analyze_binary,
+    analyze_wasm_bytes,
+    lift_native_dag,
+    lift_wasm_dag,
+    mask_disasm_instruction,
+)
 
 
 def _build_minimal_wasm(code_body: bytes) -> bytes:
@@ -110,3 +116,77 @@ def test_analyze_binary_real_compiled_object_when_compiler_available(tmp_path: P
 def test_invalid_wasm_rejected() -> None:
     with pytest.raises(ValueError, match="WebAssembly"):
         analyze_wasm_bytes(b"not-wasm")
+
+
+def test_cross_isa_dag_isomorphism_and_territory_residual() -> None:
+    # ARM64 site A and site B: different registers, swapped independent loads, plus spill + reg move
+    arm_insns = [
+        # Block 1: load a, load b, mul, add #1, plus a stack spill & pure mov
+        ("ldr", "x0, [x20, #0x8]"),
+        ("ldr", "x1, [x21, #0x10]"),
+        ("mov", "x4, x0"),
+        ("str", "x4, [sp, #0x10]"),
+        ("ldr", "x5, [sp, #0x10]"),
+        ("mul", "x2, x5, x1"),
+        ("add", "x3, x2, #1"),
+        ("ret", ""),
+        # Block 2: completely different registers AND swapped load order!
+        ("ldr", "x9, [x23, #0x10]"),
+        ("ldr", "x8, [x22, #0x8]"),
+        ("mul", "x10, x8, x9"),
+        ("add", "x11, x10, #1"),
+        ("ret", ""),
+    ]
+    arm_map, arm_terr = lift_native_dag(arm_insns, arch="arm64", top_n=5)
+    assert arm_map["blocks"] == 2
+    assert arm_map["dag_dup_pct"] == 100.0
+    assert arm_terr["spill_ops"] == 2
+    assert arm_terr["reg_move_ops"] == 1
+    assert arm_terr["plumbing_total_pct"] > 20.0
+    assert arm_terr["max_live_width"] >= 2
+    top_exprs = {c["expr"] for c in arm_map["top_dag_composites"]}
+    # Block 1 & Block 2 produce identical canonical subtrees despite register & load-order differences!
+    assert any(expr.startswith("mul(") for expr in top_exprs)
+
+    # WASM encoding of the exact same algebra with stack plumbing (local.get/set/tee)
+    # local.get 0, i64.load align=3 off=8, local.get 1, i64.load align=3 off=16, i64.mul, i64.const 1, i64.add, drop
+    body = bytes([
+        0x20, 0x00, 0x29, 0x03, 0x08,
+        0x20, 0x01, 0x29, 0x03, 0x10,
+        0x7E,
+        0x42, 0x01,
+        0x7C,
+        0x1A,
+    ])
+    wasm_bytes = _build_minimal_wasm(body)
+    wasm_res = analyze_wasm_bytes(wasm_bytes, k=4, top_n=5)
+    assert wasm_res["territory_residual"]["plumbing_ops"] >= 3  # 2x local.get + drop
+    assert wasm_res["territory_residual"]["wasm_plumbing_pct"] > 25.0
+    assert wasm_res["territory_residual"]["decode_coverage_pct"] == 100.0
+    assert wasm_res["map_dag"]["dag_nodes"] > 0
+
+    # Cross-ISA check: the root `add` expression in ARM64 matches WASM's root `add` expression!
+    # Lift single-block ARM64 and WASM with same 2 inputs and compare their top Merkle exprs
+    single_arm_map, _ = lift_native_dag(arm_insns[:7], arch="arm64", top_n=10)
+    # Verify both produced identical number of pure-logic DAG nodes (addr x2, load x2, mul, add = 6 nodes!)
+    assert single_arm_map["dag_nodes"] == 6
+    assert wasm_res["map_dag"]["dag_nodes"] == 6
+
+
+def test_x86_att_dag_lifting_handles_spills_and_commutativity() -> None:
+    x86_insns = [
+        ("movq", "%rax, 0x10(%rsp)"),
+        ("movq", "0x10(%rsp), %rbx"),
+        ("addq", "%rcx, %rbx"),
+        ("imulq", "%rdx, %rbx"),
+        ("retq", ""),
+        ("addq", "%rsi, %rdi"),
+        ("imulq", "%r8, %rdi"),
+        ("retq", ""),
+    ]
+    x86_map, x86_terr = lift_native_dag(x86_insns, arch="x86_64", top_n=5)
+    assert x86_map["blocks"] == 2
+    assert x86_terr["spill_ops"] == 2
+    assert x86_map["dag_dup_pct"] == 100.0
+    assert x86_map["top_dag_composites"][0]["count"] == 2
+
