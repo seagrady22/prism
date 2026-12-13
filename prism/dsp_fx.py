@@ -61,6 +61,7 @@ __all__ = [
     "apply_split_band_deesser",
     "apply_cross_adaptive_unmask",
     "apply_lookahead_soft_knee",
+    "update_session_envelope",
     "mid_side_encode",
     "solve_vbap_3d",
     "ambisonic_bformat_encode",
@@ -605,7 +606,7 @@ def _return_to_threshold_excess_db(x: float, threshold: float = 1.0) -> float:
 
 
 def _soft_knee_gain(x: float, threshold: float = 1.0, ratio: float = 4.0, knee: float = 0.25) -> float:
-    """Reiss & McPherson Ch. 6 soft-knee transfer curve (output / input) with Eq. 6.18 threshold bias."""
+    """Reiss & McPherson Ch. 6 (p. 146 Eq. 6.4) soft-knee transfer curve with Eq. 6.18 threshold bias."""
     if x <= 0.0:
         return 1.0
     half_w = knee / 2.0
@@ -617,6 +618,66 @@ def _soft_knee_gain(x: float, threshold: float = 1.0, ratio: float = 4.0, knee: 
         diff = x - threshold + half_w
         y = x + ((1.0 / ratio) - 1.0) * (diff * diff) / (2.0 * max(1e-6, knee))
     return max(0.05, min(1.0, y / x))
+
+
+def update_session_envelope(
+    state: dict[str, Any],
+    delta_tokens: int,
+    *,
+    turn_budget_tokens: int = 320,
+    tau_attack_turns: float = 1.0,
+    tau_release_fast: float = 3.0,
+    tau_release_slow: float = 6.0,
+    ratio: float = 4.0,
+    knee: float = 0.25,
+) -> dict[str, Any]:
+    """Ch. 6 (pp. 146-155, Eq. 6.4, 6.7, 6.14, 6.16, 6.18) Branching Envelope Follower.
+
+    Tracks per-turn session token pressure `x_L = delta_tokens / turn_budget_tokens`:
+      - Step-invariant coefficients (Eq. 6.7): `alpha = exp(-1 / tau)` (click-free!).
+      - Level-corrected branching peak detector (Eq. 6.14): fast attack when `x_L > y_prev`,
+        smooth release when `x_L <= y_prev`.
+      - SSL-style dual auto-release (p. 149): lengthens `tau_R` from `tau_release_fast` to
+        `tau_release_slow` during sustained multi-turn bloat (`sustained_hot >= 2`), preventing
+        oscillation/pumping.
+      - Feedforward soft-knee gain reduction (Eq. 6.4 & 6.16) returns `recommended_budget_scale`
+        in `[0.25, 1.0]` without ever mutating the frozen prefix.
+    """
+    x_l = max(0.0, float(delta_tokens) / max(1.0, float(turn_budget_tokens)))
+    y_prev = float(state.get("level", 0.0))
+    sustained_hot = int(state.get("sustained_hot", 0))
+
+    if x_l > 1.0:
+        sustained_hot += 1
+    else:
+        sustained_hot = max(0, sustained_hot - 1)
+
+    alpha_a = math.exp(-1.0 / max(0.1, tau_attack_turns))
+    tau_r = tau_release_slow if sustained_hot >= 2 else tau_release_fast
+    alpha_r = math.exp(-1.0 / max(0.1, tau_r))
+
+    if x_l > y_prev:
+        y_l = alpha_a * y_prev + (1.0 - alpha_a) * x_l
+        phase = "attack"
+    elif x_l < y_prev:
+        y_l = alpha_r * y_prev + (1.0 - alpha_r) * x_l
+        phase = "release"
+    else:
+        y_l = y_prev
+        phase = "steady"
+
+    gain = _soft_knee_gain(y_l, threshold=1.0, ratio=ratio, knee=knee)
+    excess_db = _return_to_threshold_excess_db(y_l, threshold=1.0)
+    gr_db = round(max(0.0, -20.0 * math.log10(max(1e-3, gain))), 2)
+
+    state["level"] = round(y_l, 4)
+    state["sustained_hot"] = sustained_hot
+    state["phase"] = phase
+    state["tau_release_turns"] = tau_r
+    state["excess_db"] = excess_db
+    state["gain_reduction_db"] = gr_db
+    state["recommended_budget_scale"] = round(max(0.25, min(1.0, gain)), 3)
+    return dict(state)
 
 
 def apply_lookahead_soft_knee(

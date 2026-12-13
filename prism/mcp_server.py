@@ -54,6 +54,7 @@ from prism.dsp_fx import (
     measure_event_slew,
     measure_imd_crosstalk,
     mid_side_encode,
+    update_session_envelope,
     vocoder_cross_synth,
 )
 from prism.keys import (
@@ -1220,6 +1221,7 @@ class _SessionRecord:
     seen_note_lines: set[str] = field(default_factory=set)
     event_last_turn: dict[str, int] = field(default_factory=dict)
     last_band_ref: list[str] = field(default_factory=list)
+    envelope_state: dict[str, Any] = field(default_factory=dict)
 
 
 class PrismMCPServer:
@@ -2103,6 +2105,8 @@ class PrismMCPServer:
                     "active_sessions": len(self._sessions),
                     "max_sessions": self.max_sessions,
                 }
+                if rec.envelope_state:
+                    status_out["envelope"] = dict(rec.envelope_state)
                 if stale_files:
                     status_out["stale_warning"] = (
                         f"Disk changes detected in {', '.join(stale_files)}; "
@@ -2187,6 +2191,9 @@ class PrismMCPServer:
                 stale_paths=stale_files,
             )
 
+            delta_tok_total = turn.appended_delta_tokens + (estimate_tokens(delay_tap) if delay_tap else 0)
+            envelope_info = update_session_envelope(rec.envelope_state, delta_tok_total)
+
         delta_out: dict[str, Any] = {
             "ok": True,
             "op": "delta",
@@ -2195,13 +2202,14 @@ class PrismMCPServer:
             "prefix_sha256": turn.prefix_sha256,
             "prefix_intact": turn.prefix_intact,
             "cached_prefix_tokens": turn.cached_prefix_tokens,
-            "appended_delta_tokens": turn.appended_delta_tokens + (estimate_tokens(delay_tap) if delay_tap else 0),
+            "appended_delta_tokens": delta_tok_total,
             "total_prompt_tokens": turn.total_prompt_tokens,
             "stale": bool(stale_files),
             "stale_files": stale_files,
             "missing_ids": missing_hyd + missing_cues,
             "delay_tap_fired": bool(delay_tap),
             "comb_cancelled_lines": comb_cancelled,
+            "envelope": envelope_info,
             "delta_text": delta_text,
         }
         if doppler_info["blue_shifted"] or doppler_info["red_shifted"]:

@@ -6,10 +6,15 @@ from pathlib import Path
 import sys
 import pytest
 
-from prism.dsp_fx import doppler_trajectory_shift
+from prism.dsp_fx import doppler_trajectory_shift, update_session_envelope
 from prism.mcp_server import SecurityError
-from prism.swarm import (
+from prism.tag_team import (
+    build_claude_argv,
+    build_prism_mcp_config,
+    build_relay_baton,
+    inspect_tag_team_status,
     main as swarm_main,
+    parse_claude_json_output,
     plan_swarm,
     run_swarm,
     validate_worktree_base,
@@ -197,3 +202,98 @@ def test_ch10_general_vector_doppler_moving_source_collision() -> None:
     assert col["shift_factor"] > 3.0
     assert col["delay_growth_rate"] < -1.0
     assert res["blue_shifted"][0]["action"] == "rehydrate_conflict"
+
+
+def test_tag_team_claude_mcp_config_telemetry_relay_and_status(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text(CORE_A, encoding="utf-8")
+    (repo / "test_a.py").write_text(TEST_ORACLE, encoding="utf-8")
+
+    # 1. Hardened per-worker prism-mcp JSON config & exact Claude CLI argv
+    cfg = build_prism_mcp_config([repo])
+    srv_cfg = cfg["mcpServers"]["prism"]
+    assert "-m" in srv_cfg["args"] and "prism.mcp_server" in srv_cfg["args"]
+    assert str(repo.resolve()) in srv_cfg["args"]
+    assert "PYTHONPATH" in srv_cfg["env"]
+
+    argv = build_claude_argv(
+        mcp_config_path="/tmp/fake.mcp.json",
+        strict_mcp=True,
+        session_name="tagteam:w1",
+        model="sonnet",
+        effort="high",
+        permission_mode="acceptEdits",
+        max_budget_usd=1.5,
+    )
+    assert "--mcp-config" in argv and "--strict-mcp-config" in argv
+    assert "--exclude-dynamic-system-prompt-sections" in argv
+    assert "--output-format" in argv and "json" in argv
+    assert "--model" in argv and "sonnet" in argv
+
+    # 2. Parse structured Claude JSON telemetry (session_id, cache hit %, cost, result)
+    fake_claude_json = json.dumps(
+        {
+            "type": "result",
+            "session_id": "sess-abc-123",
+            "is_error": False,
+            "num_turns": 2,
+            "total_cost_usd": 0.0425,
+            "usage": {
+                "input_tokens": 200,
+                "cache_read_input_tokens": 1800,
+                "cache_creation_input_tokens": 0,
+                "output_tokens": 150,
+            },
+            "result": "HOLDS: verified compute_billing_rate via prism_hydrate.",
+        }
+    )
+    parsed = parse_claude_json_output(fake_claude_json)
+    assert parsed is not None
+    assert parsed["session_id"] == "sess-abc-123"
+    assert parsed["cache_hit_pct"] == 90.0
+    assert parsed["total_cost_usd"] == 0.0425
+    assert "HOLDS:" in parsed["result_text"]
+
+    # 3. Relay baton + status inspector + mcp-config CLI subcommand
+    plan = plan_swarm(root=repo, targets=["a.py", "test_a.py"], task="audit rate", workers=2, budget_per_worker=1000)
+    state_dir = tmp_path / "tt_state"
+    cmd = f"{sys.executable} -c \"import sys; _ = sys.stdin.read(); print('VERDICT: HOLDS')\""
+    executed = run_swarm(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=state_dir)
+    assert executed["ok"] is True
+    assert Path(executed["baton_path"]).is_file()
+
+    baton = build_relay_baton(state_dir)
+    assert baton["ok"] is True
+    assert baton["overlapping_writes"] == {}
+    assert baton["baton_tokens"] < 600
+    assert "CH.10 DISJOINT CHECK: CLEAN" in baton["baton_md"]
+
+    st = inspect_tag_team_status(state_dir)
+    assert st["finished"] is True and st["all_ok"] is True
+    assert len(st["workers"]) == 2
+
+    cfg_out = tmp_path / "prism.mcp.json"
+    assert swarm_main(["mcp-config", "--root", str(repo), "--out", str(cfg_out)]) == 0
+    assert "prism" in json.loads(cfg_out.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_ch6_branching_envelope_follower_and_ssl_dual_release() -> None:
+    state: dict = {}
+    # Sudden attack transient (960 tok vs 320 turn budget => x_L = 3.0)
+    e1 = update_session_envelope(state, delta_tokens=960, turn_budget_tokens=320)
+    assert e1["phase"] == "attack"
+    assert e1["level"] > 1.5
+    assert e1["gain_reduction_db"] > 0.0
+    assert e1["recommended_budget_scale"] < 1.0
+    assert e1["tau_release_turns"] == 3.0
+
+    # Sustained hot turn -> SSL auto-release lengthens tau_R from 3.0 -> 6.0 turns!
+    e2 = update_session_envelope(state, delta_tokens=960, turn_budget_tokens=320)
+    assert e2["tau_release_turns"] == 6.0
+    assert e2["sustained_hot"] == 2
+
+    # Quiet turn -> smooth release without jumping instantaneously to 0!
+    e3 = update_session_envelope(state, delta_tokens=40, turn_budget_tokens=320)
+    assert e3["phase"] == "release"
+    assert 0.5 < e3["level"] < e2["level"]

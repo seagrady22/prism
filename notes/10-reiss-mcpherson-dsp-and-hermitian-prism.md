@@ -93,7 +93,7 @@ Every primitive maps 1:1 from *Audio Effects: Theory, Implementation and Applica
   - **Zero third-party runtime dependencies:** `tests/test_zero_deps.py` PASS (`100%` stdlib).
   - **Schema BND Cap:** `tools/list` = **`3,860 B` (`965.0` est tok `< 1,000` tok limit)**.
   - **Blue-Team Confinement:** Root path jail, symlink escape refusal, sensitive deny-list (`.env`, `.secrets`, `.csv`, `.xlsx`, `.pdf`, `.db`, `.sqlite` never bypassed).
-  - **Test Suite:** **`122/122` pytest passing** (`14s`).
+  - **Test Suite:** **`124/124` pytest passing** (`14.06s`).
 
 ---
 
@@ -120,10 +120,12 @@ Direct audit & implementation against photographed pages of Reiss & McPherson (C
    - **Ch. 7 Intermodulation Distortion Guard (`pp. 176–177, 180–181`, Eq. 7.12–7.15, Fig. 7.9):** Implemented `measure_imd_crosstalk` flagging non-harmonic cross-file high-slew pairs ($f_1 \pm f_2$ rule bleed) in `prism_spectrum(closure=True)` & `prism_packet`; live GEX check on `hours.py + route.py + double_pay.py` surfaced **`high` IMD risk (`8.465`, `11` pairs)** led by `double_pay::_first_paid × route::encode (1.227)`.
    - **Ch. 6 Return-to-Threshold Detector (`pp. 154–155`, Eq. 6.18, Fig. 6.9b):** Wired threshold-biased log-domain detector (`_return_to_threshold_excess_db`, `detector_mode="return_to_threshold_eq6_18"`).
    - **Ch. 8 Complete (`100%`, `pp. 190–211`):** `pp. 198–199` Complex Baseband Filterbank (`Eq. 8.12`) & Conjugate Symmetry (`Eq. 8.15–8.16`) documented as the mathematical basis for Prism's 4-Key unified baseband architecture.
-   - **Ch. 10 General Vector Doppler & `prism-swarm` CLI (`pp. 242–247`, Eq. 10.12–10.25, Fig. 10.3):**
-     - Upgraded `doppler_trajectory_shift` with full moving-listener + moving-source equation $\omega_l/\omega_s = (c + v_{ls})/(c - v_{sl})$ (`Eq. 10.16`), delay growth rate $dD/dt = -(v_{ls} + v_{sl})/(c - v_{sl})$ (`Eq. 10.25`), and `sonic_boom_collisions` guard when an active symbol's file mutates on disk.
-     - Shipped zero-dep **`prism/swarm.py`** (`prism-swarm plan|brief|run` CLI, `pyproject.toml` entry point) combining Ch. 9 Ambisonics/VBAP sharding + Ch. 7 IMD auto-isolation + Ch. 10 `p. 247` $\min(M, N)$ disjoint delay-line worktrees (hard-refusing `/tmp/`) + `prism.log_filter` output compression + append-only `board.jsonl`.
-     - **Live 8-File GEX Swarm Benchmark:** `62,971 raw -> 6,259 brief` (**`10.06×`**, `90.1%` saved across 5 workers; `w1-core-domain` `40,858 -> 1,308` = **`31.24×`**; `2` automatic IMD isolation splits; `delay_lines = min(8, 5) = 5`).
+   - **Ch. 6 Complete Dynamics (`pp. 145–155`, Eq. 6.1–6.18, Fig. 6.4–6.9):** Implemented `update_session_envelope` (`Eq. 6.7` step-invariant $\alpha=e^{-1/\tau}$, `Eq. 6.14` level-corrected branching peak detector, `p. 149` SSL dual auto-release `3.0 -> 6.0` turns, `Eq. 6.4/6.16/6.18` threshold-biased feedforward soft-knee) live in `prism_session(op="delta"|"status")`.
+   - **Tag-Team CLI (`prism/tag_team.py`, `bin/tag-team`, `tag-team` / `prism-tag-team` entry points):**
+     - Coordinates Gemini ↔ Claude Tag-Team workflows over **`prism-mcp`** (`--mcp-config <worker.mcp.json> --strict-mcp-config --output-format json --exclude-dynamic-system-prompt-sections`).
+     - Subcommands: `plan` (Ambisonics/VBAP + IMD isolation + `min(M, N)` delay lines), `brief`, `run` (dry-run default; `--exec` captures live Claude `session_id`, token usage, cache hit %, cost, compressed `prism_log` output into `board.jsonl`), `relay` (`<600`-tok `baton.md` + Ch. 10 disjoint-write check), `status`, and `mcp-config`.
+     - `prism/swarm.py` kept as a thin one-home re-export shim to `prism.tag_team`.
+     - **Live 8-File GEX Tag-Team Benchmark:** `62,971 raw -> 6,259 brief` (**`10.06×`**, `90.1%` saved across 5 workers; `w1-core-domain` `40,858 -> 1,308` = **`31.24×`**; `2` automatic IMD isolation splits; `delay_lines = min(8, 5) = 5`).
    - **Ch. 8 `p. 211` Chirp Bin-Crossing Tracker** wired into `doppler_trajectory_shift` + `prism_session(op="delta")` (`chirp_crossing` flags cross-band focus shifts).
 4. **Ch. 11 Reverberation (`pp. 254–263`, Eq. 11.1–11.2, 11.9–11.11, Fig. 11.3–11.6):**
    - **Norris–Eyring `absorption_alpha` & `rt60_hops`** wired into `@repo_ir` (`prism/dsp_fx.py`).
