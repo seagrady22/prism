@@ -863,7 +863,7 @@ def _apply_synergy_bus(
         for ev, sc in zip(skel_events, score_task_relevance(skel_events, task, include_path_terms=True)):
             rel_by_id[ev.event_id] = sc
 
-    protected_reasons = frozenset({"sidechain_key", "focus", "neighbor_guard", "task", "bus_hub"})
+    hard_protected = frozenset({"sidechain_key", "focus"})
     items = list(comp.events)
     changed = False
 
@@ -872,30 +872,46 @@ def _apply_synergy_bus(
         file_idxs = [i for i, ce in enumerate(items) if ce.event.path == fpath]
         if not file_idxs:
             continue
-        has_visible = any(items[i].mode in ("full", "stub") and items[i].event.kind in _BUS_SUBSTANTIVE_KINDS for i in file_idxs)
-        if not has_visible:
-            cands = [
-                i for i in file_idxs
-                if items[i].event.kind in _BUS_SUBSTANTIVE_KINDS
-                and not ((items[i].event.kind == "class" or items[i].event.container_end_line > items[i].event.end_line) and items[i].event.raw_tokens > LARGE_CONTAINER_TOKENS)
-            ]
-            if cands:
-                best_i = max(cands, key=lambda i: (rel_by_id.get(items[i].event.event_id, 0.0), items[i].event.novelty_crest))
-                ev = items[best_i].event
+        cands = [
+            i for i in file_idxs
+            if items[i].event.kind in _BUS_SUBSTANTIVE_KINDS
+            and not ((items[i].event.kind == "class" or items[i].event.container_end_line > items[i].event.end_line) and items[i].event.raw_tokens > LARGE_CONTAINER_TOKENS)
+        ]
+        if cands:
+            best_i = max(cands, key=lambda i: (rel_by_id.get(items[i].event.event_id, 0.0), items[i].event.novelty_crest))
+            ev = items[best_i].event
+            if items[best_i].mode == "addr":
                 if rel_by_id.get(ev.event_id, 0.0) > 0.0 and ev.full_tokens <= 600:
                     items[best_i] = CompressedEvent(ev, "full", ev.full_tokens, "synergy_fuse")
                 else:
                     items[best_i] = CompressedEvent(ev, "stub", ev.stub_tokens, "synergy_fuse")
                 changed = True
+            elif items[best_i].reason not in hard_protected:
+                # Tag top fused-prime symbol with synergy_fuse priority so budget demotion protects it!
+                items[best_i] = CompressedEvent(ev, items[best_i].mode, items[best_i].tokens_used, "synergy_fuse")
+                changed = True
 
-    # 2. Auto-Duck: collapse off-task, non-key events in orthogonal anti-synergy siblings down to [addr]
+    # 2. Auto-Duck: compress orthogonal anti-synergy siblings (`delta_avg < -5%`)!
+    #    - Explicit user sidechain_key/focus stay untouched.
+    #    - Any [full] entry in an orthogonal file steps down to [stub] (never dump full orthogonal bodies!).
+    #    - Off-task/weak entries step down to [addr], keeping at most 1 top [stub] entry for orientation.
     for dpath in ducked_files:
-        for i, ce in enumerate(items):
-            if ce.event.path != dpath:
+        d_idxs = [i for i, ce in enumerate(items) if ce.event.path == dpath]
+        if not d_idxs:
+            continue
+        top_orth_i = max(d_idxs, key=lambda i: (rel_by_id.get(items[i].event.event_id, 0.0), items[i].event.novelty_crest))
+        for i in d_idxs:
+            ce = items[i]
+            if ce.reason in hard_protected:
                 continue
-            if ce.reason in protected_reasons:
-                continue
-            if ce.mode != "addr" and rel_by_id.get(ce.event.event_id, 0.0) <= 0.0:
+            if ce.mode == "full":
+                # Keep at most 1 [stub] if top entry had strong task relevance; duck rest to [addr]
+                if i == top_orth_i and rel_by_id.get(ce.event.event_id, 0.0) > 0.0:
+                    items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "synergy_duck")
+                else:
+                    items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "synergy_duck")
+                changed = True
+            elif ce.mode == "stub" and not (i == top_orth_i and rel_by_id.get(ce.event.event_id, 0.0) > 0.0):
                 items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "synergy_duck")
                 changed = True
 
@@ -944,9 +960,9 @@ def _demote_compressed_to_budget(
     orig_pri = [
         (
             1 if orig_reason[i] == "sidechain_key" else 0,
-            1 if orig_reason[i] == "focus" else 0,
-            1 if relevance[i] > 0.0 else 0,
-            round(relevance[i], 4),
+            1 if orig_reason[i] in ("focus", "synergy_fuse") else 0,
+            0 if orig_reason[i] == "synergy_duck" else (1 if relevance[i] > 0.0 else 0),
+            0.0 if orig_reason[i] == "synergy_duck" else round(relevance[i], 4),
             reason_rank.get(orig_reason[i], 0),
             kind_rank.get(items[i].event.kind, 1),
             tier_rank.get(items[i].event.relative_tier, 1),
@@ -959,7 +975,7 @@ def _demote_compressed_to_budget(
     # even if their band limiter pushed them down to `addr`, so irrelevant constants demote/drop first.
     if task.strip() and preserve_per_file:
         for i, ce in enumerate(items):
-            if ce.mode == "addr" and relevance[i] > 0.0:
+            if ce.mode == "addr" and relevance[i] > 0.0 and orig_reason[i] != "synergy_duck":
                 items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, ce.reason)
 
     def _drop_order(indices: Sequence[int]) -> list[int]:

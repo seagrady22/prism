@@ -161,13 +161,15 @@ _PUNCT_POLE: dict[str, str] = {
 
 _MEMO_LOCK = threading.RLock()
 _RECURSIVE_MEMO: OrderedDict[tuple[str, int, int, float], dict[str, Any]] = OrderedDict()
-_MATRIX_MEMO: OrderedDict[str, list[list[float]]] = OrderedDict()
+_MATRIX_MEMO: OrderedDict[str, tuple[str, list[list[float]]]] = OrderedDict()
+_PURITY_MEMO: OrderedDict[tuple[str, ...], dict[str, Any]] = OrderedDict()
 
 
 def clear_recursive_cache() -> None:
     with _MEMO_LOCK:
         _RECURSIVE_MEMO.clear()
         _MATRIX_MEMO.clear()
+        _PURITY_MEMO.clear()
 
 
 def classify_pole(tok: str) -> str:
@@ -511,12 +513,11 @@ def _hermitian_eigenvalues_12(
     return evals
 
 
-def compute_file_12x12_matrix(
+def _compute_file_12x12_with_key(
     text: str,
     *,
     events: Sequence[SkeletonEvent] | None = None,
-) -> list[list[float]]:
-    """Compute (and LRU-memoize) a file's directed 12x12 relational token matrix M[i][j]."""
+) -> tuple[str, list[list[float]]]:
     ev_sig = "" if not events else f"|ev:{len(events)}:{events[0].event_id}:{events[-1].event_id}"
     key = hashlib.sha256((text + ev_sig).encode("utf-8", errors="replace")).hexdigest()[:24]
     with _MEMO_LOCK:
@@ -538,11 +539,36 @@ def compute_file_12x12_matrix(
             p2 = p1
         M[_POLE_INDEX[p1]][_POLE_INDEX[p2]] += float(u["tokens"])
 
+    pair = (key, M)
     with _MEMO_LOCK:
-        _MATRIX_MEMO[key] = M
+        _MATRIX_MEMO[key] = pair
         while len(_MATRIX_MEMO) > MAX_MEMO_ENTRIES:
             _MATRIX_MEMO.popitem(last=False)
+    return pair
+
+
+def compute_file_12x12_matrix(
+    text: str,
+    *,
+    events: Sequence[SkeletonEvent] | None = None,
+) -> list[list[float]]:
+    """Compute (and LRU-memoize) a file's directed 12x12 relational token matrix M[i][j]."""
+    _, M = _compute_file_12x12_with_key(text, events=events)
     return M
+
+
+def _hermitian_purity_cached(cache_key: tuple[str, ...], M: Sequence[Sequence[float]]) -> dict[str, Any]:
+    with _MEMO_LOCK:
+        cached = _PURITY_MEMO.get(cache_key)
+        if cached is not None:
+            _PURITY_MEMO.move_to_end(cache_key)
+            return cached
+    res = hermitian_purity(M)
+    with _MEMO_LOCK:
+        _PURITY_MEMO[cache_key] = res
+        while len(_PURITY_MEMO) > MAX_MEMO_ENTRIES * 2:
+            _PURITY_MEMO.popitem(last=False)
+    return res
 
 
 def hermitian_purity(M: Sequence[Sequence[float]]) -> dict[str, Any]:
@@ -612,9 +638,9 @@ def analyze_batch_synergy(
             "neutral": [],
         }
 
-    mats = {p: compute_file_12x12_matrix(sources_by_path[p], events=events_by_path.get(p)) for p in paths}
-    purities = {p: hermitian_purity(mats[p]) for p in paths}
-    m_anchor = mats[anchor_path]
+    keyed = {p: _compute_file_12x12_with_key(sources_by_path[p], events=events_by_path.get(p)) for p in paths}
+    purities = {p: _hermitian_purity_cached((keyed[p][0],), keyed[p][1]) for p in paths}
+    k_anchor, m_anchor = keyed[anchor_path]
     p_anchor = purities[anchor_path]["top3_pct"]
 
     fused: list[dict[str, Any]] = []
@@ -624,8 +650,10 @@ def analyze_batch_synergy(
     for p in paths:
         if p == anchor_path:
             continue
+        k_sib, m_sib = keyed[p]
         p_sib = purities[p]["top3_pct"]
-        joint = hermitian_purity(_add_matrices(m_anchor, mats[p]))
+        pair_key = tuple(sorted((k_anchor, k_sib)))
+        joint = _hermitian_purity_cached(pair_key, _add_matrices(m_anchor, m_sib))
         p_ab = joint["top3_pct"]
         delta_max = round(p_ab - max(p_anchor, p_sib), 1)
         delta_avg = round(p_ab - 0.5 * (p_anchor + p_sib), 1)
