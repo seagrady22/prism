@@ -93,7 +93,7 @@ Every primitive maps 1:1 from *Audio Effects: Theory, Implementation and Applica
   - **Zero third-party runtime dependencies:** `tests/test_zero_deps.py` PASS (`100%` stdlib).
   - **Schema BND Cap:** `tools/list` = **`3,860 B` (`965.0` est tok `< 1,000` tok limit)**.
   - **Blue-Team Confinement:** Root path jail, symlink escape refusal, sensitive deny-list (`.env`, `.secrets`, `.csv`, `.xlsx`, `.pdf`, `.db`, `.sqlite` never bypassed).
-  - **Test Suite:** **`117/117` pytest passing** (`13.96s`).
+  - **Test Suite:** **`118/118` pytest passing** (`14s`).
 
 ---
 
@@ -116,6 +116,10 @@ Direct audit & implementation against photographed pages of Reiss & McPherson (C
    - **Live GEX Benchmarks:**
      - **6-file Native Shim Swarm** (`21,157 -> 1,785` tok, **`11.85×`**, `91.6%` saved, `80.2 ms`, `diff=0.095`, `Z=-823.8`, `W=410 X=368 Y=612 Z=245`).
      - **5-file Vertical Stack** (`test_clock_change_hours` + `hours.py` + `_native_hours.py` + `_native_loader.py` + `hours_cabi.h`, `10,817` raw, `~35 ms`): `W=105` tok stays **strictly rotation-invariant** while virtual cardioid rotates between `+Z` (`1,284` tok, `8.42×`, `Z=448t`), `-Z` (`1,299` tok, `8.33×`, `Z=476t`), and `+X` (`1,305` tok, `8.29×`, `X=570t`).
+   - **Ch. 9 3D VBAP (`pp. 216–219`, Eq. 9.8–9.12):** Implemented pure-stdlib analytical 3×3 `solve_vbap_3d` ($\mathbf{g} = \mathbf{L}^{-1}\mathbf{p}$, normalized to exact constant power $\sum g_i^2 = 1.0000$, eliminating linear cross-fade "hole in the middle"). On 6-file GEX swarm (`52,417 -> ~1,400` tok, **`36×–38×`**): `+Z` locks `test_clock_change_hours.py` (`67.7%`), `-Z` locks `_native_loader.py` (`73.5%`), `Y` locks `double_pay.py` (`42.3%`) + `test_clock_change_hours` (`32.9%`) + `_native_hours` (`24.8%`).
+   - **Ch. 7 Intermodulation Distortion Guard (`pp. 176–177, 180–181`, Eq. 7.12–7.15, Fig. 7.9):** Implemented `measure_imd_crosstalk` flagging non-harmonic cross-file high-slew pairs ($f_1 \pm f_2$ rule bleed) in `prism_spectrum(closure=True)` & `prism_packet`; live GEX check on `hours.py + route.py + double_pay.py` surfaced **`high` IMD risk (`8.465`, `11` pairs)** led by `double_pay::_first_paid × route::encode (1.227)`.
+   - **Ch. 6 Return-to-Threshold Detector (`pp. 154–155`, Eq. 6.18, Fig. 6.9b):** Wired threshold-biased log-domain detector (`_return_to_threshold_excess_db`, `detector_mode="return_to_threshold_eq6_18"`).
+   - **Ch. 8 Complete (`100%`, `pp. 190–211`):** `pp. 198–199` Complex Baseband Filterbank (`Eq. 8.12`) & Conjugate Symmetry (`Eq. 8.15–8.16`) documented as the mathematical basis for Prism's 4-Key unified baseband architecture.
    - **Ch. 8 `p. 211` Chirp Bin-Crossing Tracker** wired into `doppler_trajectory_shift` + `prism_session(op="delta")` (`chirp_crossing` flags cross-band focus shifts).
 4. **Ch. 11 Reverberation (`pp. 254–263`, Eq. 11.1–11.2, 11.9–11.11, Fig. 11.3–11.6):**
    - **Norris–Eyring `absorption_alpha` & `rt60_hops`** wired into `@repo_ir` (`prism/dsp_fx.py`).

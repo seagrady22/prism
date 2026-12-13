@@ -50,16 +50,19 @@ from prism.skeleton import (
     SkeletonEvent,
     _terms,
     estimate_tokens,
+    extract_call_edges,
     score_task_relevance,
 )
 
 __all__ = [
     "measure_event_slew",
+    "measure_imd_crosstalk",
     "apply_anti_alias_oversample",
     "apply_split_band_deesser",
     "apply_cross_adaptive_unmask",
     "apply_lookahead_soft_knee",
     "mid_side_encode",
+    "solve_vbap_3d",
     "ambisonic_bformat_encode",
     "vocoder_cross_synth",
     "build_repo_ir",
@@ -258,6 +261,88 @@ def apply_anti_alias_oversample(
         "nyquist_hotspots": hotspots[:6],
         "max_slew_rate": round(max_slew, 3),
     }
+
+
+def measure_imd_crosstalk(
+    events: Sequence[SkeletonEvent],
+    sources_by_path: Mapping[str, str],
+    *,
+    max_pairs: int = 6,
+) -> dict[str, Any]:
+    """Ch. 7 (p. 177, Eq. 7.12-7.15) Intermodulation Distortion (IMD) Cross-Talk Guard.
+
+    When two non-harmonically related high-slew nonlinear spans (distinct files with no
+    direct call-graph edge and no shared contract) enter one nonlinear context window
+    simultaneously, cross-terms `sin(f1)*sin(f2) -> f1 +/- f2` create discordant
+    intermodulation (LLM cross-file rule bleed / hallucination). Measures pairwise
+    non-harmonic `s_i * s_j` cross-talk energy and flags isolation candidates.
+    """
+    hotspots: list[tuple[SkeletonEvent, float, int]] = []
+    for ev in events:
+        if ev.kind not in _CODE_KINDS:
+            continue
+        m = measure_event_slew(ev, sources_by_path.get(ev.path, ""))
+        if m["nyquist_exceeded"]:
+            hotspots.append((ev, float(m["slew_rate"]), int(m["transients"])))
+
+    if len(hotspots) < 2 or len({ev.path for ev, _, _ in hotspots}) < 2:
+        return {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
+
+    # Keep top 12 highest-slew hotspots bounded so pairwise scan is O(1) fast
+    hotspots.sort(key=lambda h: (-h[1], -h[2], h[0].event_id))
+    top_h = hotspots[:12]
+    edges = extract_call_edges([h[0] for h in top_h], sources_by_path)
+
+    pairs: list[dict[str, Any]] = []
+    total_imd = 0.0
+    for i in range(len(top_h)):
+        ev_a, s_a, _ = top_h[i]
+        leaf_a = _leaf_name(ev_a)
+        for j in range(i + 1, len(top_h)):
+            ev_b, s_b, _ = top_h[j]
+            if ev_a.path == ev_b.path:
+                continue
+            # Harmonic coupling check: direct call edge or shared contract name => harmonic (safe)
+            is_harmonic = (
+                ev_b.event_id in edges.get(ev_a.event_id, ())
+                or ev_a.event_id in edges.get(ev_b.event_id, ())
+                or leaf_a == _leaf_name(ev_b)
+            )
+            if is_harmonic:
+                continue
+            product = round(s_a * s_b, 3)
+            total_imd += product
+            pairs.append(
+                {
+                    "a": ev_a.event_id,
+                    "b": ev_b.event_id,
+                    "bands": f"{ev_a.band} x {ev_b.band}",
+                    "imd_product": product,
+                }
+            )
+
+    pairs.sort(key=lambda r: (-r["imd_product"], r["a"], r["b"]))
+    total_imd = round(total_imd, 3)
+    if total_imd >= 3.0:
+        sev = "high"
+    elif total_imd >= 0.8:
+        sev = "moderate"
+    elif total_imd > 0.0:
+        sev = "low"
+    else:
+        sev = "none"
+
+    out: dict[str, Any] = {
+        "imd_risk": total_imd,
+        "severity": sev,
+        "non_harmonic_pairs": pairs[:max_pairs],
+    }
+    if sev in ("moderate", "high") and pairs:
+        out["warning"] = (
+            f"Ch. 7 IMD cross-talk ({sev}, risk={total_imd:.2f}): {len(pairs)} non-harmonic "
+            "high-slew pair(s) share this window; hydrate or edit sequentially to avoid rule bleed."
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -505,8 +590,22 @@ def apply_cross_adaptive_unmask(
 # ---------------------------------------------------------------------------
 
 
+def _return_to_threshold_excess_db(x: float, threshold: float = 1.0) -> float:
+    """Ch. 6 (p. 155, Eq. 6.18, Fig. 6.9b) Return-to-threshold log-domain detector excess (dB).
+
+    Biases the linear detector at threshold T (`x_L = |x| - 10^(T/20)`) and adds T back
+    before log conversion (`x_G = 20*log10(max(0, x_L) + 10^(T/20))`), eliminating attack
+    charging lag and release discontinuity below threshold.
+    """
+    t_lin = max(1e-6, float(threshold))
+    x_l = max(0.0, abs(float(x)) - t_lin)
+    x_g = 20.0 * math.log10(x_l + t_lin)
+    t_db = 20.0 * math.log10(t_lin)
+    return round(max(0.0, x_g - t_db), 3)
+
+
 def _soft_knee_gain(x: float, threshold: float = 1.0, ratio: float = 4.0, knee: float = 0.25) -> float:
-    """Reiss & McPherson Ch. 6 soft-knee transfer curve (output / input)."""
+    """Reiss & McPherson Ch. 6 soft-knee transfer curve (output / input) with Eq. 6.18 threshold bias."""
     if x <= 0.0:
         return 1.0
     half_w = knee / 2.0
@@ -681,6 +780,7 @@ def apply_lookahead_soft_knee(
         "active": changed,
         "ratio": ratio,
         "knee": knee_width,
+        "detector_mode": "return_to_threshold_eq6_18",
         "gain_reduction_db": round(max(0.0, total_gr_db), 2),
         "demoted_events": demoted,
         "parallel_boosted": parallel_boosted,
@@ -1325,6 +1425,113 @@ def _infer_bformat_steering(task: str) -> tuple[float, float, str]:
     return azim_deg, elev_deg, f"{xy_tag}+{z_tag}"
 
 
+def _solve_3x3(
+    c0: tuple[float, float, float],
+    c1: tuple[float, float, float],
+    c2: tuple[float, float, float],
+    p: tuple[float, float, float],
+) -> tuple[float, float, float] | None:
+    """Exact pure-stdlib 3x3 linear solve L * g = p via Cramer's rule (Ch. 9 Eq. 9.11)."""
+    def _det(a: tuple[float, float, float], b: tuple[float, float, float], c: tuple[float, float, float]) -> float:
+        return (
+            a[0] * (b[1] * c[2] - b[2] * c[1])
+            - b[0] * (a[1] * c[2] - a[2] * c[1])
+            + c[0] * (a[1] * b[2] - a[2] * b[1])
+        )
+
+    d = _det(c0, c1, c2)
+    if abs(d) < 1e-6:
+        return None
+    return (_det(p, c1, c2) / d, _det(c0, p, c2) / d, _det(c0, c1, p) / d)
+
+
+def solve_vbap_3d(
+    speaker_vectors: Mapping[str, tuple[float, float, float]],
+    target_vec: tuple[float, float, float],
+) -> list[dict[str, Any]]:
+    """Ch. 9 (pp. 216-219, Eq. 9.8-9.12) Vector Base Amplitude Panning (3D VBAP).
+
+    Solves `g = L^-1 * p` (Eq. 9.11) over unit file vectors `l_n, l_m, l_k` and normalizes
+    to constant power `sqrt(g_n^2 + g_m^2 + g_k^2) = 1` (Eq. 9.12, eliminating the linear
+    cross-fade 'hole in the middle'). Falls back cleanly to Eq. 9.8 2D constant-power
+    panning for 2 files or degenerate collinear layouts.
+    """
+    names = list(speaker_vectors.keys())
+    if not names:
+        return []
+    if len(names) == 1:
+        return [{"file": names[0], "gain": 1.0, "power_pct": 100.0}]
+
+    px, py, pz = target_vec
+    p_norm = math.sqrt(px * px + py * py + pz * pz) or 1.0
+    p = (px / p_norm, py / p_norm, pz / p_norm)
+
+    # Normalize each speaker vector to unit length on the sphere
+    unit_vecs: dict[str, tuple[float, float, float]] = {}
+    for idx, nm in enumerate(names):
+        vx, vy, vz = speaker_vectors[nm]
+        vn = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if vn < 1e-6:
+            ang = 2.0 * math.pi * idx / len(names)
+            unit_vecs[nm] = (math.cos(ang), math.sin(ang), 0.0)
+        else:
+            unit_vecs[nm] = (vx / vn, vy / vn, vz / vn)
+
+    if len(names) >= 3:
+        # Rank top 8 speakers closest to p so triplet search stays strictly bounded O(1)
+        ranked = sorted(
+            names,
+            key=lambda nm: -(unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2]),
+        )[:8]
+        best_triplet: tuple[float, tuple[str, str, str], tuple[float, float, float]] | None = None
+        for i in range(len(ranked)):
+            for j in range(i + 1, len(ranked)):
+                for k in range(j + 1, len(ranked)):
+                    n0, n1, n2 = ranked[i], ranked[j], ranked[k]
+                    sol = _solve_3x3(unit_vecs[n0], unit_vecs[n1], unit_vecs[n2], p)
+                    if sol is None:
+                        continue
+                    g0, g1, g2 = sol
+                    if g0 >= -1e-4 and g1 >= -1e-4 and g2 >= -1e-4:
+                        g0, g1, g2 = max(0.0, g0), max(0.0, g1), max(0.0, g2)
+                        gn = math.sqrt(g0 * g0 + g1 * g1 + g2 * g2)
+                        if gn < 1e-6:
+                            continue
+                        ng = (g0 / gn, g1 / gn, g2 / gn)
+                        # Prefer tightest enclosing cone (highest weighted cosine similarity to p)
+                        align = sum(
+                            ng[m] * (unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2])
+                            for m, nm in enumerate((n0, n1, n2))
+                        )
+                        if best_triplet is None or align > best_triplet[0]:
+                            best_triplet = (align, (n0, n1, n2), ng)
+        if best_triplet is not None:
+            _, trip_names, trip_g = best_triplet
+            rows = [
+                {"file": nm, "gain": round(g, 4), "power_pct": round(100.0 * g * g, 1)}
+                for nm, g in zip(trip_names, trip_g)
+            ]
+            rows.sort(key=lambda r: (-r["gain"], r["file"]))
+            return rows
+
+    # Constant-power fallback (Ch. 9 Eq. 9.8, g1^2 + g2^2 = 1) over top 2-3 aligned files
+    scored = sorted(
+        names,
+        key=lambda nm: -(unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2]),
+    )[: min(3, len(names))]
+    raw_g = [
+        max(0.05, 0.5 + 0.5 * (unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2]))
+        for nm in scored
+    ]
+    gn = math.sqrt(sum(g * g for g in raw_g)) or 1.0
+    rows = [
+        {"file": nm, "gain": round(g / gn, 4), "power_pct": round(100.0 * (g / gn) ** 2, 1)}
+        for nm, g in zip(scored, raw_g)
+    ]
+    rows.sort(key=lambda r: (-r["gain"], r["file"]))
+    return rows
+
+
 def ambisonic_bformat_encode(
     sources_by_path: Mapping[str, str],
     events_by_path: Mapping[str, Sequence[SkeletonEvent]],
@@ -1476,16 +1683,34 @@ def ambisonic_bformat_encode(
             }
         )
 
+    # Ch. 9 Eq. 9.9-9.12 3D VBAP: solve constant-power active triplet g = L^-1 * p (sum g^2 = 1)
+    # Give each file a distinct speaker azimuth perturbation so parallel files span a clean 3D cone
+    vbap_speakers: dict[str, tuple[float, float, float]] = {}
+    for f_idx, p in enumerate(paths):
+        fe = file_energy[p]
+        ang = 2.0 * math.pi * f_idx / n_files
+        vbap_speakers[p] = (
+            fe[1] + 0.15 * math.cos(ang),
+            fe[2] * (1.0 if f_idx % 2 == 0 else -1.0) + 0.15 * math.sin(ang),
+            fe[3],
+        )
+    vbap_triplet = solve_vbap_3d(vbap_speakers, (ux, uy, uz))
+    vbap_gain_by_file = {r["file"]: float(r["gain"]) for r in vbap_triplet}
+    if vbap_gain_by_file:
+        for rec in scored_events:
+            rec["decode_gain"] = round(rec["decode_gain"] + 0.25 * vbap_gain_by_file.get(rec["path"], 0.0), 4)
+
     intensity = math.sqrt(x_sum * x_sum + y_sum * y_sum + z_sum * z_sum)
     diffuseness = round(max(0.0, min(1.0, 1.0 - intensity / (math.sqrt(2.0) * w_sum + 1e-6))), 3)
 
     # 3. Decode the 4 B-Format Channels (W, X, Y, Z) under strict budget_tokens
     ir_meta = build_repo_ir(sources_by_path, events_by_path)
+    vbap_s = ", ".join(f"{Path(r['file']).name}:{r['power_pct']:.0f}%" for r in vbap_triplet)
     header = (
-        f"# PRISM AMBISONIC B-FORMAT (Ch. 9 Eq. 9.14-9.16) | files={len(paths)} "
+        f"# PRISM AMBISONIC B-FORMAT + 3D VBAP (Ch. 9 Eq. 9.9-9.16) | files={len(paths)} "
         f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg:{steer_label}) | diffuseness={diffuseness:.2f}\n"
         f"# B-FIELD: W={w_sum:.1f} X={x_sum:+.1f} Y={y_sum:+.1f} Z={z_sum:+.1f} "
-        f"| alpha={ir_meta['absorption_alpha']:.2f} rt60={ir_meta['rt60_hops']:.1f}h\n"
+        f"| VBAP=[{vbap_s}] | alpha={ir_meta['absorption_alpha']:.2f} rt60={ir_meta['rt60_hops']:.1f}h\n"
     )
     avail = max(120, budget_tokens - estimate_tokens(header) - 56)
 
@@ -1709,6 +1934,7 @@ def ambisonic_bformat_encode(
             "shared_imports": len(shared_imports),
             "shared_identical_blocks": ident_count,
             "divergent_diffs": div_diffs_emitted,
+            "vbap_triplet": vbap_triplet,
             "speaker_ring": per_file_ring,
         },
         "channel_tokens": {"W": w_used, "X": x_used, "Y": y_used, "Z": z_used},

@@ -52,6 +52,7 @@ from prism.dsp_fx import (
     comb_notch_note,
     doppler_trajectory_shift,
     measure_event_slew,
+    measure_imd_crosstalk,
     mid_side_encode,
     vocoder_cross_synth,
 )
@@ -2337,6 +2338,8 @@ class PrismMCPServer:
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             out_spec["additive_duality"] = analyze_additive_duality(sources_by_ev, ev_by_ev_lbl)
             out_spec["repo_ir"] = build_repo_ir(sources_by_ev, ev_by_ev_lbl, additive_duality=out_spec["additive_duality"])
+            if len(files) >= 2:
+                out_spec["imd_crosstalk"] = measure_imd_crosstalk(all_events, sources_by_ev)
         return out_spec
 
     # -----------------------------------------------------------------------
@@ -2561,6 +2564,7 @@ class PrismMCPServer:
         deess_info: dict[str, Any] = {"deessed_events": 0, "gated_events": 0, "tokens_saved": 0}
         unmask_info: dict[str, Any] = {"notched_events": 0, "colliding_bands": [], "tokens_unmasked": 0}
         aa_info: dict[str, Any] = {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
+        imd_info: dict[str, Any] = {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
 
@@ -2643,6 +2647,10 @@ class PrismMCPServer:
 
             # [8] Ch. 4 All-Pass Phaser: causal attention phase alignment at zero extra token cost
             comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
+            # Ch. 7 (p. 177, Eq. 7.12-7.15) IMD cross-talk check over active multi-file non-addr events
+            if multi_file_bus_duck:
+                active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
+                imd_info = measure_imd_crosstalk(active_evs, skel_sources)
             skel_body = render_skeleton(comp, skel_sources).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
@@ -2718,6 +2726,7 @@ class PrismMCPServer:
             or deess_info["gated_events"]
             or unmask_info["notched_events"]
             or aa_info["oversampled"]
+            or imd_info["non_harmonic_pairs"]
             or sk_info["active"]
         ):
             fx_meta: dict[str, Any] = {
@@ -2731,6 +2740,8 @@ class PrismMCPServer:
                 fx_meta["unmask"] = unmask_info
             if aa_info["oversampled"] or aa_info["nyquist_hotspots"]:
                 fx_meta["anti_alias"] = aa_info
+            if imd_info["non_harmonic_pairs"]:
+                fx_meta["imd_crosstalk"] = imd_info
             if sk_info["active"]:
                 fx_meta["soft_knee"] = sk_info
             result["fx"] = fx_meta

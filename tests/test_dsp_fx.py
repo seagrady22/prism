@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from prism.dsp_fx import (
+    _return_to_threshold_excess_db,
     _soft_knee_gain,
     apply_anti_alias_oversample,
     apply_cross_adaptive_unmask,
@@ -13,6 +14,8 @@ from prism.dsp_fx import (
     comb_notch_note,
     doppler_trajectory_shift,
     measure_event_slew,
+    measure_imd_crosstalk,
+    solve_vbap_3d,
 )
 from prism.mcp_server import PrismMCPServer
 from prism.skeleton import CompressedEvent, CompressedSkeleton, compress_skeleton, extract_skeleton
@@ -538,3 +541,53 @@ def test_ch9_ambisonic_bformat_wxyz_and_steering(tmp_path: Path) -> None:
     assert "chirp_crossing" not in d1
     d2 = doppler_trajectory_shift(3, ["b::fn2"], state, event_bands=ev_bands, last_band_ref=band_ref)
     assert d2["chirp_crossing"] == {"from_band": "TESTS", "to_band": "FFI", "phase_reset_guard": True}
+
+    # 4. Ch. 9 Eq. 9.9-9.12 3D VBAP constant-power invariant (sum g^2 == 1.0)
+    trip = bf["vbap_triplet"]
+    assert 1 <= len(trip) <= 3
+    power_sum = sum(r["gain"] ** 2 for r in trip)
+    assert abs(power_sum - 1.0) < 1e-2
+    assert "VBAP=[" in res_ffi["packet"]
+
+    exact_vbap = solve_vbap_3d(
+        {"x_spk": (1.0, 0.0, 0.0), "y_spk": (0.0, 1.0, 0.0), "z_spk": (0.0, 0.0, 1.0)},
+        (0.6, 0.8, 0.0),
+    )
+    gains = {r["file"]: r["gain"] for r in exact_vbap}
+    assert abs(gains["x_spk"] - 0.6) < 1e-3
+    assert abs(gains["y_spk"] - 0.8) < 1e-3
+    assert abs(sum(r["gain"] ** 2 for r in exact_vbap) - 1.0) < 1e-3
+
+
+def test_ch7_imd_crosstalk_and_ch6_return_to_threshold(tmp_path: Path) -> None:
+    # Ch. 6 Eq. 6.18 Return-to-threshold detector: zero below T, exact dB excess above T
+    assert _return_to_threshold_excess_db(0.5, threshold=1.0) == 0.0
+    assert _return_to_threshold_excess_db(1.0, threshold=1.0) == 0.0
+    assert abs(_return_to_threshold_excess_db(2.0, threshold=1.0) - 6.021) < 0.01
+
+    # Ch. 7 Eq. 7.12-7.15 IMD Cross-Talk: two UNRELATED high-slew files collide non-harmonically
+    p1 = tmp_path / "billing_commit.py"
+    p2 = tmp_path / "gps_flush.py"
+    p1.write_text(HIGH_SLEW_PY, encoding="utf-8")
+    p2.write_text(CARRIER_IMPL_PY, encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    spec = srv.tool_prism_spectrum({"paths": [str(p1), str(p2)], "closure": True})
+    imd = spec["imd_crosstalk"]
+    assert imd["imd_risk"] > 0.0
+    assert imd["non_harmonic_pairs"]
+
+    # Harmonic pair (direct call edge between dangerous_ffi_commit -> untested_rollback_guard)
+    # eliminates that pair from non-harmonic IMD and strictly lowers total imd_risk!
+    assert any(
+        "dangerous_ffi_commit" in (p["a"] + p["b"]) and "untested_rollback_guard" in (p["a"] + p["b"])
+        for p in imd["non_harmonic_pairs"]
+    )
+    caller_src = HIGH_SLEW_PY.replace("return committed", "return untested_rollback_guard('TX01')")
+    evs_h = [*extract_skeleton(caller_src, "a.py"), *extract_skeleton(CARRIER_IMPL_PY, "b.py")]
+    imd_harm = measure_imd_crosstalk(evs_h, {"a.py": caller_src, "b.py": CARRIER_IMPL_PY})
+    assert imd_harm["imd_risk"] < imd["imd_risk"]
+    assert not any(
+        "dangerous_ffi_commit" in (p["a"] + p["b"]) and "untested_rollback_guard" in (p["a"] + p["b"])
+        for p in imd_harm["non_harmonic_pairs"]
+    )

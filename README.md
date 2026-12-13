@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](tests/test_zero_deps.py)
-[![Tests](https://img.shields.io/badge/Tests-117%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-118%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
 [![Contributions: PR Approval Required](https://img.shields.io/badge/Contributions-Approved%20PRs%20Only-orange.svg)](CONTRIBUTING.md)
 
 > **Looking for a practical, open-source way to cut unnecessary LLM context bloat?**
