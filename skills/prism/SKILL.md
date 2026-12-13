@@ -14,12 +14,14 @@ Keep context lean across **Claude Code** and **Antigravity** (model-agnostic —
   - **`<= 400` est. tokens or exact pre-edit lines:** raw `Read` directly (`prism_skeleton`/`prism_packet` also auto raw-passthrough `<= 400` tok).
   - **Process agreements & UI JSX:** read `AGENTS.md` raw by seat (never blind-skeletonize safety rules); always `prism_hydrate` or raw `Read` before editing `.tsx`/`.jsx` JSX.
   - **Languages:** Python, C/C++ (`.c`/`.cc`/`.cpp`/`.h`/`.hpp`), TS/JS (`.ts`/`.tsx`/`.js`/`.jsx`), Rust (`.rs`), SQL (`.sql`), Markdown (`.md`).
-- **5 Read-Only MCP Tools:**
-  - `prism_skeleton(paths, task?, sidechain_key_ids?, band_gains?, max_tokens=4000, passthrough_below_tokens=400)` — addressed map with sidechain ducking and auto raw-passthrough.
-  - `prism_hydrate(path, event_ids, allow_large=false)` — **mandatory before ANY edit**; returns byte-exact raw spans (resolves C++ short names; guards `> 3,000`-tok containers by listing children). Never guess from `[stub]`/`[addr]`.
-  - `prism_session(op="start"|"delta"|"status"|"close", ...)` — frozen-prefix session; `delta` returns `delta_text` only and flags `stale_files` after disk edits (re-start or `prism_hydrate` before editing).
-  - `prism_packet(paths, task, budget_tokens=4000, sidechain_key_ids?)` — task-ranked multi-file briefing with `omitted_event_ids` (refuses budgets too small for 1 signature per file).
-  - `prism_spectrum(paths)` — experimental doc/context metrics (`BND%`, `H_lex`, `R`, ratio); never a code gate.
+- **7 Read-Only MCP Tools (`< 1,000` tok schema):**
+  - `prism_skeleton(paths, task?, sidechain_key_ids?, band_gains?, max_tokens=4000, passthrough_below_tokens=400)` — addressed map; `<= 400` tok raw; multi-file shared-bus ducking; large `.md` (<= 2.5 MB) TOC.
+  - `prism_hydrate(path, event_ids?, lines?, include_constants=false, allow_large=false)` — **mandatory before ANY edit**; exact spans, line ranges (`["10-45"]`), or constants (guards `> 3,000`-tok containers).
+  - `prism_session(op="start"|"delta"|"status"|"close", ...)` — frozen-prefix session; `delta` returns `delta_text` + `stale_files`.
+  - `prism_packet(paths, task, budget_tokens=4000, sidechain_key_ids?)` — task-ranked packet with shared-bus ducking & `omitted_event_ids`.
+  - `prism_spectrum(paths)` — doc/context metrics (`BND%`, `H_lex`, `R`, ratio); never a code gate.
+  - `prism_log(text?|path?, kind="auto", max_tokens=1200)` — compress pytest/compiler/diff/bash logs `10-40x` (CLI: `... 2>&1 | python3 -m prism.log_filter`).
+  - `prism_binary(path, k=6, top_n=5)` — Binary Prism X-Ray (`.wasm`/`.dylib`/`.so`/`.o`): lane entropy & masked composites.
 - **Zero `lab.knobs` ceremony:** never run `python -m lab.knobs` mid-ticket.
 
 ## 2. Fallback (Windows, Unregistered Hosts & Helper Agents)

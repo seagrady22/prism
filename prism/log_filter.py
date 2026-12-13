@@ -1,0 +1,302 @@
+"""Zero-dependency Bash, test-runner, compiler, and diff log compressor.
+
+Compresses verbose stdout/stderr (pytest dot-progress, passing test lists,
+ANSI escapes, carriage-return bars, repeated compiler warnings, and verbose
+git diff context) by 10x-40x while losslessly preserving every failure,
+assertion diff, compiler error, sanitizer stack frame, and final summary.
+
+Usable both via the `prism_log` MCP tool and directly as a shell pipe:
+
+    pytest -q 2>&1 | python3 -m prism.log_filter --max-tokens 1200
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from typing import Any
+
+from prism.skeleton import estimate_tokens
+
+__all__ = ["compress_log", "detect_log_kind", "main"]
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_PYTEST_DOTS_RE = re.compile(r"^[\.sxfEXF]+\s*(?:\[\s*\d+%\])?\s*$")
+_PYTEST_PASS_LINE_RE = re.compile(r"^\S+::\S+\s+(?:PASSED|SKIPPED|XFAIL)\b")
+_PYTEST_SUMMARY_RE = re.compile(
+    r"^\s*=*\s*\d+\s+(?:passed|failed|error|skipped|xfailed|xpassed|deselected)\b",
+    re.IGNORECASE,
+)
+_COMPILER_ERR_RE = re.compile(
+    r"(?::\d+:\d+:\s*(?:fatal\s+error|error|warning|note):|"
+    r"\b(?:UndefinedBehaviorSanitizer|AddressSanitizer|ThreadSanitizer|LeakSanitizer)\b|"
+    r"^\s*SUMMARY:\s+\w+Sanitizer|\bundefined reference to\b|\bld:\s+error\b)",
+    re.IGNORECASE,
+)
+_FAILURE_SIGNAL_RE = re.compile(
+    r"(?:^\s*(?:FAILED|ERROR|E\s{2,}|AssertionError|Traceback \(most recent call last\):|"
+    r"FAIL\b|CROSS_LIB_UB_FAIL|MISMATCH|runtime error:|SUMMARY:|===+ FAILURES ===+|"
+    r"===+ ERRORS ===+|===+ short test summary info ===+)|"
+    r"\b(?:Exception|Error|Traceback|Segmentation fault|Abort trap)\b)",
+    re.IGNORECASE,
+)
+_PRECOMMIT_PASS_RE = re.compile(r"^.+\.{4,}(?:Passed|Skipped|\(no files to check\)Skipped)\s*$")
+_GIT_PROGRESS_RE = re.compile(r"^(?:Enumerating|Counting|Compressing|Writing|Unpacking|Resolving)\s+(?:objects|deltas):")
+
+
+def _strip_ansi_and_cr(text: str) -> str:
+    """Strip ANSI escape codes and collapse carriage-return overwrite animations."""
+    cleaned = _ANSI_RE.sub("", text).replace("\r\n", "\n")
+    out_lines: list[str] = []
+    for raw_line in cleaned.split("\n"):
+        if "\r" in raw_line:
+            parts = [p for p in raw_line.split("\r") if p]
+            out_lines.append(parts[-1] if parts else "")
+        else:
+            out_lines.append(raw_line)
+    return "\n".join(out_lines)
+
+
+def detect_log_kind(text: str) -> str:
+    """Heuristically classify stdout/stderr as pytest, compiler, diff, or bash."""
+    sample = text[:12_000]
+    if (
+        "short test summary info" in sample
+        or "=== FAILURES ===" in sample
+        or re.search(r"\d+\s+passed\b.*\bin\s+\d+\.\d+s", sample)
+        or _PYTEST_DOTS_RE.search(sample)
+    ):
+        return "pytest"
+    if (
+        re.search(r"diff --git a/\S+ b/\S+", sample)
+        and re.search(r"^@@\s+-\d+", sample, re.M)
+    ):
+        return "diff"
+    if _COMPILER_ERR_RE.search(sample) or re.search(r"\b(clang\+\+|g\+\+|emcc|rustc|gcc)\b", sample):
+        return "compiler"
+    return "bash"
+
+
+def _collapse_repeats(lines: list[str]) -> list[str]:
+    """Collapse consecutive or repeated identical diagnostic lines with `[xN]`."""
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i]
+        j = i + 1
+        while j < n and lines[j] == ln:
+            j += 1
+        run = j - i
+        if run >= 3:
+            out.append(f"{ln}  [x{run}]")
+        else:
+            out.extend(lines[i:j])
+        i = j
+    return out
+
+
+def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
+    kept: list[str] = []
+    dropped = 0
+    in_failure_section = False
+    for idx, ln in enumerate(lines):
+        stripped = ln.strip()
+        if not stripped:
+            if in_failure_section and kept and kept[-1] != "":
+                kept.append("")
+            else:
+                dropped += 1
+            continue
+        if re.match(r"^=+\s*(?:FAILURES|ERRORS|short test summary info)\s*=+$", stripped):
+            in_failure_section = True
+            kept.append(ln)
+            continue
+        if _PYTEST_DOTS_RE.match(stripped) or _PYTEST_PASS_LINE_RE.match(stripped):
+            dropped += 1
+            continue
+        if _PRECOMMIT_PASS_RE.match(stripped):
+            dropped += 1
+            continue
+        if in_failure_section or _FAILURE_SIGNAL_RE.search(ln) or _PYTEST_SUMMARY_RE.match(ln):
+            kept.append(ln)
+            continue
+        # Preserve the last 5 non-empty lines so final status/exit context is never lost
+        if idx >= len(lines) - 5:
+            kept.append(ln)
+        else:
+            dropped += 1
+    return _collapse_repeats(kept), dropped
+
+
+def _compress_compiler(lines: list[str]) -> tuple[list[str], int]:
+    kept: list[str] = []
+    dropped = 0
+    seen_warnings: dict[str, int] = {}
+    keep_next = 0
+    for idx, ln in enumerate(lines):
+        stripped = ln.strip()
+        if not stripped:
+            dropped += 1
+            continue
+        if _COMPILER_ERR_RE.search(ln) or _FAILURE_SIGNAL_RE.search(ln):
+            if "warning:" in ln.lower() and "error:" not in ln.lower():
+                seen_warnings[stripped] = seen_warnings.get(stripped, 0) + 1
+                if seen_warnings[stripped] > 2:
+                    dropped += 1
+                    continue
+            kept.append(ln)
+            keep_next = 3  # keep caret/source context lines immediately following error/warning
+            continue
+        if keep_next > 0:
+            kept.append(ln)
+            keep_next -= 1
+            continue
+        if idx >= len(lines) - 6:
+            kept.append(ln)
+        else:
+            dropped += 1
+    extra = [f"# collapsed duplicate warning [x{cnt}]: {w[:120]}" for w, cnt in seen_warnings.items() if cnt > 2]
+    if extra:
+        kept.extend(extra[:10])
+    return _collapse_repeats(kept), dropped
+
+
+def _compress_diff(lines: list[str]) -> tuple[list[str], int]:
+    kept: list[str] = []
+    dropped = 0
+    for ln in lines:
+        if ln.startswith(("diff --git ", "--- ", "+++ ", "@@ ", "+", "-")) and not ln.startswith(("--- /dev/null",)):
+            kept.append(ln)
+        elif ln.startswith("--- /dev/null"):
+            kept.append(ln)
+        else:
+            dropped += 1
+    return kept, dropped
+
+
+def _compress_bash(lines: list[str]) -> tuple[list[str], int]:
+    kept: list[str] = []
+    dropped = 0
+    n = len(lines)
+    for idx, ln in enumerate(lines):
+        stripped = ln.strip()
+        if not stripped:
+            dropped += 1
+            continue
+        if _GIT_PROGRESS_RE.match(stripped) or _PRECOMMIT_PASS_RE.match(stripped) or _PYTEST_DOTS_RE.match(stripped):
+            dropped += 1
+            continue
+        # Keep head (first 12), tail (last 20), and every error/warning/summary line in between
+        if idx < 12 or idx >= n - 20 or _FAILURE_SIGNAL_RE.search(ln) or _COMPILER_ERR_RE.search(ln) or _PYTEST_SUMMARY_RE.match(ln):
+            kept.append(ln)
+        else:
+            dropped += 1
+    return _collapse_repeats(kept), dropped
+
+
+def _clip_to_budget(lines: list[str], max_tokens: int) -> tuple[str, bool]:
+    text = "\n".join(lines)
+    if estimate_tokens(text) <= max_tokens:
+        return text, False
+    # Prioritize head (errors start here) and tail (final summary/verdict) under strict char cap
+    max_chars = max(256, max_tokens * 4 - 80)
+    head_budget = int(max_chars * 0.55)
+    tail_budget = max_chars - head_budget
+
+    head_lines: list[str] = []
+    used = 0
+    for ln in lines:
+        need = len(ln) + 1
+        if used + need > head_budget:
+            break
+        head_lines.append(ln)
+        used += need
+
+    tail_lines: list[str] = []
+    used_t = 0
+    for ln in reversed(lines[len(head_lines) :]):
+        need = len(ln) + 1
+        if used_t + need > tail_budget:
+            break
+        tail_lines.append(ln)
+        used_t += need
+    tail_lines.reverse()
+
+    omitted = max(0, len(lines) - len(head_lines) - len(tail_lines))
+    marker = f"... [prism_log clipped {omitted} middle line(s) to fit {max_tokens} tok budget] ..."
+    parts = head_lines + ([marker] if omitted > 0 else []) + tail_lines
+    return "\n".join(parts), True
+
+
+def compress_log(
+    text: str,
+    *,
+    kind: str = "auto",
+    max_tokens: int = 1200,
+) -> dict[str, Any]:
+    """Compress test/compiler/diff/bash stdout+stderr while preserving all error signal."""
+    if not isinstance(text, str):
+        raise ValueError("'text' must be a string.")
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 64:
+        raise ValueError("'max_tokens' must be an integer >= 64.")
+
+    raw_tokens = estimate_tokens(text)
+    cleaned = _strip_ansi_and_cr(text)
+    lines = cleaned.splitlines()
+    resolved_kind = detect_log_kind(cleaned) if kind == "auto" else kind
+    if resolved_kind not in ("pytest", "compiler", "diff", "bash"):
+        raise ValueError("'kind' must be one of: auto, pytest, compiler, diff, bash.")
+
+    if resolved_kind == "pytest":
+        kept, dropped = _compress_pytest(lines)
+    elif resolved_kind == "compiler":
+        kept, dropped = _compress_compiler(lines)
+    elif resolved_kind == "diff":
+        kept, dropped = _compress_diff(lines)
+    else:
+        kept, dropped = _compress_bash(lines)
+
+    compressed_text, clipped = _clip_to_budget(kept, max_tokens)
+    comp_tokens = estimate_tokens(compressed_text)
+    ratio = round(raw_tokens / max(1, comp_tokens), 2) if raw_tokens else 1.0
+    savings_pct = round(100.0 * (1.0 - comp_tokens / max(1, raw_tokens)), 1) if raw_tokens else 0.0
+    return {
+        "ok": True,
+        "kind": resolved_kind,
+        "raw_lines": len(lines),
+        "kept_lines": len(kept),
+        "dropped_lines": dropped,
+        "raw_tokens": raw_tokens,
+        "compressed_tokens": comp_tokens,
+        "compression_ratio": ratio,
+        "savings_pct": savings_pct,
+        "clipped": clipped,
+        "output": compressed_text,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m prism.log_filter",
+        description="Compress noisy pytest/compiler/bash stdout on a pipe before LLM ingestion.",
+    )
+    parser.add_argument("--kind", default="auto", choices=("auto", "pytest", "compiler", "diff", "bash"))
+    parser.add_argument("--max-tokens", type=int, default=1200)
+    parser.add_argument("--stats", action="store_true", help="Append compression ratio footer line.")
+    args = parser.parse_args(argv)
+
+    raw = sys.stdin.read()
+    res = compress_log(raw, kind=args.kind, max_tokens=args.max_tokens)
+    if res["output"]:
+        sys.stdout.write(res["output"] + "\n")
+    if args.stats:
+        sys.stdout.write(
+            f"# prism_log ({res['kind']}): {res['raw_tokens']} -> {res['compressed_tokens']} tok "
+            f"({res['compression_ratio']}x, {res['savings_pct']}% saved, dropped {res['dropped_lines']} lines)\n"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

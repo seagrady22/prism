@@ -187,8 +187,10 @@ def test_tools_list_schema_stays_under_1000_tokens(tmp_path: Path) -> None:
         "prism_session",
         "prism_spectrum",
         "prism_packet",
+        "prism_log",
+        "prism_binary",
     ]
-    assert len(TOOL_DEFINITIONS) == 5
+    assert len(TOOL_DEFINITIONS) == 7
 
 
 # ---------------------------------------------------------------------------
@@ -1262,7 +1264,7 @@ def test_security_multi_root_symlink_escape_and_peek_data_denylist_and_pathsep(
         with pytest.raises(SecurityError, match="Access denied"):
             srv._resolve_allowed_file(bad_link)
 
-    # 2. All raw data/spreadsheet/PDF extensions refused across ALL 5 tools
+    # 2. All raw data/spreadsheet/PDF extensions refused across ALL 7 tools
     for bad_data in (*peek_blocked, "innocent_csv_link.txt"):
         for tool_name, args in (
             ("prism_skeleton", {"paths": [bad_data]}),
@@ -1270,6 +1272,8 @@ def test_security_multi_root_symlink_escape_and_peek_data_denylist_and_pathsep(
             ("prism_spectrum", {"paths": [bad_data]}),
             ("prism_packet", {"paths": [bad_data], "task": "probe"}),
             ("prism_session", {"op": "start", "paths": [bad_data]}),
+            ("prism_log", {"path": bad_data}),
+            ("prism_binary", {"path": bad_data}),
         ):
             resp = srv.handle_message(
                 {"jsonrpc": "2.0", "id": 55, "method": "tools/call", "params": {"name": tool_name, "arguments": args}}
@@ -1333,3 +1337,103 @@ def test_canonical_prism_skill_contract() -> None:
     assert not re.search(r"\b(?:opus|sonnet|haiku)\s*\d+\.\d+", text, re.IGNORECASE)
     assert "claude-opus-" not in text.lower()
     assert "claude-sonnet-" not in text.lower()
+
+
+def test_v030_hydrate_lines_constants_log_binary_large_md_and_crossfile_bus(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "build").mkdir(parents=True)
+
+    # 1. prism_hydrate: line ranges + include_constants=True (replaces `sed -n` bypasses)
+    const_py = repo / "pkg" / "rates.py"
+    const_py.write_text(
+        "TAX_RATE = 0.095\n"
+        "OVERTIME_MULT = 1.5\n"
+        "ZONE_TABLE = {'A': 10, 'B': 20, 'C': 30}\n\n"
+        "def apply_rate(hours: float, zone: str) -> float:\n"
+        "    base = ZONE_TABLE.get(zone, 0)\n"
+        "    return round(hours * base * (1.0 + TAX_RATE), 2)\n",
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+
+    hyd_lines = srv.tool_prism_hydrate({"path": "pkg/rates.py", "lines": ["1-3", "5-7"]})
+    assert hyd_lines["ok"] is True
+    assert len(hyd_lines["spans"]) == 2
+    assert hyd_lines["spans"][0]["start_line"] == 1 and hyd_lines["spans"][0]["end_line"] == 3
+    assert "TAX_RATE = 0.095" in hyd_lines["spans"][0]["source"]
+    assert "def apply_rate" in hyd_lines["spans"][1]["source"]
+
+    hyd_consts = srv.tool_prism_hydrate({"path": "pkg/rates.py", "include_constants": True})
+    assert hyd_consts["ok"] is True
+    const_sources = "\n".join(sp["source"] for sp in hyd_consts["spans"])
+    assert "TAX_RATE = 0.095" in const_sources
+    assert "ZONE_TABLE" in const_sources
+    assert "def apply_rate" not in const_sources
+
+    # 2. prism_log: inline text + allowed path + deny-list enforcement
+    noisy_pytest = ("." * 80 + "\n") * 25 + "FAILED tests/t.py::test_a - AssertionError\n1 failed, 99 passed in 1.10s\n"
+    log_inline = srv.tool_prism_log({"text": noisy_pytest})
+    assert log_inline["ok"] is True and log_inline["kind"] == "pytest"
+    assert log_inline["compression_ratio"] >= 4.0
+    assert "FAILED tests/t.py::test_a" in log_inline["output"]
+
+    log_file = repo / "build" / "pytest.log"
+    log_file.write_text(noisy_pytest, encoding="utf-8")
+    log_path_res = srv.tool_prism_log({"path": "build/pytest.log", "max_tokens": 300})
+    assert log_path_res["ok"] is True and log_path_res["path"] == "build/pytest.log"
+
+    # 3. prism_binary: valid WASM + extension check + confinement refusal
+    motif = bytes([0x41, 0x01, 0x41, 0x02, 0x6A, 0x1A, 0x41, 0x03])
+    body = b"\x00" + motif * 5 + b"\x0b"
+    wasm = b"\x00asm\x01\x00\x00\x00" + bytes([1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, ord("f"), 0, 0, 10, len(body) + 2, 1, len(body)]) + body
+    wasm_path = repo / "build" / "core.wasm"
+    wasm_path.write_bytes(wasm)
+    bin_res = srv.tool_prism_binary({"path": "build/core.wasm", "k": 6})
+    assert bin_res["ok"] is True
+    assert bin_res["path"] == "build/core.wasm"
+    assert bin_res["format"] == "wasm"
+    assert bin_res["imports"] == 0
+    assert bin_res["raw_kgram_dup_pct"] > 70.0
+
+    with pytest.raises(ValueError, match="Unsupported binary extension"):
+        srv.tool_prism_binary({"path": "pkg/rates.py"})
+
+    # 4. Large Markdown (> 1 MB, e.g. docs/BACKLOG.md) loads cleanly into headings-only TOC!
+    big_md = repo / "BACKLOG.md"
+    sec_pad = "Row data detail with cost risk and timeline notes.\n" * 600
+    big_md.write_text("\n".join([f"## Section {i}\n{sec_pad}" for i in range(40)]), encoding="utf-8")
+    assert big_md.stat().st_size > 1_000_000
+    md_skel = srv.tool_prism_skeleton({"paths": ["BACKLOG.md"]})
+    assert md_skel["ok"] is True
+    assert md_skel["compression_ratio"] > 20.0
+    assert "headings-only TOC" in md_skel.get("note", "")
+
+    # 5. Multi-file shared-bus cross-file hub ducking activates EVEN WITHOUT `task=`
+    hub_a = repo / "pkg" / "core_a.py"
+    hub_b = repo / "pkg" / "core_b.py"
+    filler_a = "\n\n".join(
+        [f"def helper_a_{i}(x: float) -> float:\n    val = x * {i + 1}.5\n    return round(val + 1.0, 4)" for i in range(18)]
+    )
+    filler_b = "\n\n".join(
+        [f"def helper_b_{i}(y: float) -> float:\n    val = y * {i + 2}.5\n    return round(val + 2.0, 4)" for i in range(18)]
+    )
+    hub_a.write_text(
+        "def shared_hub_compute(v: float) -> float:\n"
+        "    return v * 2.0 + 1.0\n\n"
+        f"{filler_a}\n",
+        encoding="utf-8",
+    )
+    hub_b.write_text(
+        "from pkg.core_a import shared_hub_compute\n\n"
+        "def caller_entry(v: float) -> float:\n"
+        "    return shared_hub_compute(v) + shared_hub_compute(v * 0.5)\n\n"
+        f"{filler_b}\n",
+        encoding="utf-8",
+    )
+    bus_no_task = srv.tool_prism_skeleton({"paths": ["pkg/core_a.py", "pkg/core_b.py"]})
+    assert bus_no_task["ok"] is True
+    assert bus_no_task["sidechain_active"] is True
+    assert bus_no_task["shared_bus_active"] is True
+    assert "pkg/core_a.py::shared_hub_compute" in bus_no_task["skeleton"]
+    assert bus_no_task["events_summary"]["addr"] >= 10

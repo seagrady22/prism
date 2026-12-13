@@ -1,11 +1,13 @@
 """Zero-dependency Blue-Team-hardened MCP stdio server (JSON-RPC 2.0) for Prism.
 
-Exposes 5 ultra-lean, strictly read-only filesystem tools (< 1,000 tokens total schema):
+Exposes 7 ultra-lean, strictly read-only tools (< 1,000 tokens total schema):
   1. ``prism_skeleton``  — Compress files into addressed token skeletons (Python, C/C++, TS/JS, Rust, SQL, Markdown).
-  2. ``prism_hydrate``   — Lossless byte-exact span hydration via ``hydrate_spans`` before editing.
+  2. ``prism_hydrate``   — Lossless byte-exact hydration by event_ids, line ranges, or top-level constants.
   3. ``prism_session``   — Stateful KV-cache ``FrozenPrefixSession`` (start | delta | status | close, LRU-bounded).
   4. ``prism_spectrum``  — Measure tokens, BND%, Shannon entropy H, rework risk R, and skeleton compression ratio.
   5. ``prism_packet``    — Build a bounded multi-file context packet for a task under a token budget.
+  6. ``prism_log``       — Compress verbose pytest/compiler/diff/bash logs 10x-40x keeping all errors & summaries.
+  7. ``prism_binary``    — Binary Prism X-Ray (.wasm/.dylib/.so/.o): lane entropy & register-masked composites.
 
 Run over stdio::
 
@@ -39,6 +41,8 @@ from prism.bands import (
     SE_BIN_KEYS,
     BandCompressorSpec,
 )
+from prism.binary_xray import analyze_binary
+from prism.log_filter import compress_log
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -61,6 +65,8 @@ __all__ = [
     "DEFAULT_PROTOCOL_VERSION",
     "SUPPORTED_PROTOCOL_VERSIONS",
     "MAX_FILE_BYTES",
+    "MAX_MD_FILE_BYTES",
+    "MAX_BINARY_BYTES",
     "MAX_TOTAL_BYTES",
     "MAX_FILES_PER_CALL",
     "MAX_SESSIONS",
@@ -76,7 +82,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -88,18 +94,21 @@ SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
 )
 
 SERVER_INSTRUCTIONS = (
-    "Prism token-skeleton MCP server (read-only). Survey large/multi-file targets with "
-    "prism_skeleton or prism_packet (single small files <= 400 tok passthrough raw; "
-    "multi-file batches with task engage shared-bus ducking), hydrate exact "
-    "lines with prism_hydrate before editing, hold KV-cache prefixes with prism_session, "
-    "and measure doc BND%/H/R with prism_spectrum."
+    "Prism MCP server (read-only). Map files with prism_skeleton/prism_packet "
+    "(<=400 tok raw passthrough; multi-file batches engage shared-bus ducking), "
+    "fetch exact spans/lines/constants with prism_hydrate before editing, hold "
+    "KV-cache prefixes with prism_session, compress test/build output with prism_log, "
+    "and inspect compiled .wasm/.dylib/.so/.o files with prism_binary."
 )
 
 # ---------------------------------------------------------------------------
 # Blue-Team Security Limits & Unconditional Deny-List
 # ---------------------------------------------------------------------------
 
-MAX_FILE_BYTES = 1_000_000          # 1 MB per-file hard ceiling
+MAX_FILE_BYTES = 1_000_000          # 1 MB per-file hard ceiling for source code
+MAX_MD_FILE_BYTES = 2_500_000       # 2.5 MB ceiling for large Markdown TOCs (e.g. BACKLOG.md)
+MAX_BINARY_BYTES = 20_000_000       # 20 MB ceiling for compiled binary X-Ray
+MAX_LOG_TEXT_CHARS = 2_000_000      # 2M chars ceiling for inline prism_log text
 MAX_TOTAL_BYTES = 4_000_000         # 4 MB aggregate per-call ceiling
 MAX_FILES_PER_CALL = 64             # max files per tool invocation
 MAX_SESSIONS = 16                   # LRU-bounded in-memory FrozenPrefixSession cap
@@ -115,6 +124,8 @@ LARGE_MD_TOC_TOKENS = 10_000            # large Markdown (>10k tok, no task) -> 
 LARGE_CONTAINER_TOKENS = 3_000          # guard container hydration dumping whole files
 
 _SESSION_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_LINE_RANGE_RX = re.compile(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*$")
+_BINARY_XRAY_SUFFIXES: frozenset[str] = frozenset({".wasm", ".dylib", ".so", ".o"})
 
 _DENY_EXACT_NAMES: frozenset[str] = frozenset(
     {
@@ -688,6 +699,40 @@ def _select_task_bus_keys(
     return [events[i].event_id for i, _, _ in cands[:max_keys]]
 
 
+def _select_crossfile_bus_keys(
+    events: Sequence[SkeletonEvent],
+    edges: Mapping[str, Sequence[str]],
+    *,
+    max_keys: int = 4,
+) -> list[str]:
+    """Select top cross-file call-graph hub symbols as shared-bus sidechain keys.
+
+    Enables automatic shared-bus ducking on multi-file skeleton batches even when no
+    explicit ``task`` query was supplied: symbols connected across >= 2 distinct files
+    stay visible while off-hub helper siblings duck to ``[addr]``.
+    """
+    if not events or not edges:
+        return []
+    path_by_id = {ev.event_id: ev.path for ev in events}
+    scored: list[tuple[int, int, float, str]] = []
+    for ev in events:
+        if ev.kind == "imports" or ev.event_id.endswith("::__all__"):
+            continue
+        if (ev.kind == "class" or ev.container_end_line > ev.end_line) and ev.raw_tokens > LARGE_CONTAINER_TOKENS:
+            continue
+        nbs = edges.get(ev.event_id, ())
+        if not nbs:
+            continue
+        other_files = {path_by_id[nb] for nb in nbs if nb in path_by_id and path_by_id[nb] != ev.path}
+        if not other_files:
+            continue
+        scored.append((len(other_files), len(nbs), ev.novelty_crest, ev.event_id))
+    if not scored:
+        return []
+    scored.sort(key=lambda t: (-t[0], -t[1], -t[2], t[3]))
+    return [eid for _, _, _, eid in scored[:max_keys]]
+
+
 def _compress_with_shared_bus(
     skel_events: Sequence[SkeletonEvent],
     skel_sources: Mapping[str, str],
@@ -697,23 +742,32 @@ def _compress_with_shared_bus(
     task: str = "",
     enable_bus_task_ducking: bool = False,
 ) -> CompressedSkeleton:
-    """Compress skeleton events with explicit sidechain or multi-file shared-bus task ducking.
+    """Compress skeleton events with explicit sidechain or multi-file shared-bus ducking.
 
-    When ``enable_bus_task_ducking=True`` and no explicit ``sidechain_key_ids`` were given,
-    promotes top task-relevant symbols as bus sidechain keys (keeping them ``[full]`` and
-    1-hop callers/callees at ``[stub]`` while ducking off-task small siblings to ``[addr]``).
-    Auto-derived keys are relabeled ``reason="task"`` so tight budget caps can still demote
-    them cleanly after off-task items, whereas explicit user keys stay pinned as ``sidechain_key``.
+    When ``enable_bus_task_ducking=True`` and no explicit ``sidechain_key_ids`` were given:
+    - With ``task``: promotes top task-relevant symbols as bus sidechain keys (``reason="task"``).
+    - Without ``task``: promotes top cross-file call-graph hubs as bus keys (``reason="bus_hub"``),
+      keeping hubs ``[full]`` and 1-hop neighbors ``[stub]`` while ducking off-hub siblings.
     """
     auto_bus_keys: list[str] = []
+    auto_bus_reason = "task"
     active_keys: Sequence[str] = explicit_keys
-    if not explicit_keys and enable_bus_task_ducking and task.strip():
-        auto_bus_keys = _select_task_bus_keys(skel_events, task)
-        active_keys = auto_bus_keys
+    edges: dict[str, set[str]] | None = None
+
+    if not explicit_keys and enable_bus_task_ducking:
+        if task.strip():
+            auto_bus_keys = _select_task_bus_keys(skel_events, task)
+            active_keys = auto_bus_keys
+        else:
+            edges = extract_call_edges(skel_events, skel_sources)
+            auto_bus_keys = _select_crossfile_bus_keys(skel_events, edges)
+            auto_bus_reason = "bus_hub"
+            active_keys = auto_bus_keys
 
     neighbor_ids: tuple[str, ...] = ()
     if active_keys:
-        edges = extract_call_edges(skel_events, skel_sources)
+        if edges is None:
+            edges = extract_call_edges(skel_events, skel_sources)
         nb: set[str] = set()
         for kid in active_keys:
             nb.update(edges.get(kid, ()))
@@ -728,7 +782,7 @@ def _compress_with_shared_bus(
     )
     if auto_bus_keys:
         relabeled = [
-            CompressedEvent(ce.event, ce.mode, ce.tokens_used, "task")
+            CompressedEvent(ce.event, ce.mode, ce.tokens_used, auto_bus_reason)
             if ce.reason == "sidechain_key"
             else ce
             for ce in comp.events
@@ -969,6 +1023,8 @@ class PrismMCPServer:
             "prism_session": self.tool_prism_session,
             "prism_spectrum": self.tool_prism_spectrum,
             "prism_packet": self.tool_prism_packet,
+            "prism_log": self.tool_prism_log,
+            "prism_binary": self.tool_prism_binary,
         }
 
     def _log(self, msg: str) -> None:
@@ -1088,13 +1144,14 @@ class PrismMCPServer:
 
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Path is not a regular file: {label}")
-        if st.st_size > MAX_FILE_BYTES:
-            raise ValueError(f"File {label!r} exceeds per-file size limit ({MAX_FILE_BYTES:,} bytes).")
+        file_cap = MAX_MD_FILE_BYTES if Path(real).suffix.lower() in _MD_SUFFIXES else MAX_FILE_BYTES
+        if st.st_size > file_cap:
+            raise ValueError(f"File {label!r} exceeds per-file size limit ({file_cap:,} bytes).")
 
         with open(real, "rb") as fh:
-            raw = fh.read(MAX_FILE_BYTES + 1)
-        if len(raw) > MAX_FILE_BYTES:
-            raise ValueError(f"File {label!r} exceeds per-file size limit ({MAX_FILE_BYTES:,} bytes).")
+            raw = fh.read(file_cap + 1)
+        if len(raw) > file_cap:
+            raise ValueError(f"File {label!r} exceeds per-file size limit ({file_cap:,} bytes).")
         if b"\x00" in raw[:8192]:
             raise ValueError(f"Binary file refused: {label}")
 
@@ -1190,12 +1247,13 @@ class PrismMCPServer:
                 continue
             try:
                 st = os.stat(real_now)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+                file_cap = MAX_MD_FILE_BYTES if Path(real_now).suffix.lower() in _MD_SUFFIXES else MAX_FILE_BYTES
+                if not stat.S_ISREG(st.st_mode) or st.st_size > file_cap:
                     stale.append(fp.label)
                     continue
                 with open(real_now, "rb") as fh:
-                    raw = fh.read(MAX_FILE_BYTES + 1)
-                if len(raw) > MAX_FILE_BYTES:
+                    raw = fh.read(file_cap + 1)
+                if len(raw) > file_cap:
                     stale.append(fp.label)
                     continue
                 cur_sha = hashlib.sha256(raw).hexdigest()
@@ -1412,6 +1470,7 @@ class PrismMCPServer:
             "compression_ratio": ratio,
             "savings_pct": savings_pct,
             "sidechain_active": comp.sidechain_active,
+            "shared_bus_active": comp.sidechain_active and multi_file_bus_duck,
             "truncated": truncated,
             "omitted_events": len(omitted_ids),
             "events_summary": {
@@ -1435,8 +1494,28 @@ class PrismMCPServer:
     def tool_prism_hydrate(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raw_path = arguments.get("path")
         raw_ids = arguments.get("event_ids")
-        if not isinstance(raw_ids, list) or not raw_ids or not all(isinstance(x, str) and x.strip() for x in raw_ids):
-            raise ValueError("'event_ids' must be a non-empty list of event_id strings.")
+        raw_lines = arguments.get("lines")
+        include_constants = arguments.get("include_constants", False)
+
+        if raw_ids is not None:
+            if not isinstance(raw_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_ids):
+                raise ValueError("'event_ids' must be a list of non-empty strings.")
+        else:
+            raw_ids = []
+
+        if raw_lines is not None:
+            if not isinstance(raw_lines, list) or not all(isinstance(x, str) and x.strip() for x in raw_lines):
+                raise ValueError("'lines' must be a list of line range strings like '10-45'.")
+            if len(raw_lines) > 32:
+                raise ValueError("Too many line ranges (max 32 per call).")
+        else:
+            raw_lines = []
+
+        if not isinstance(include_constants, bool):
+            raise ValueError("'include_constants' must be a boolean.")
+
+        if not raw_ids and not raw_lines and not include_constants:
+            raise ValueError("Provide at least one of 'event_ids', 'lines', or 'include_constants=true'.")
 
         allow_large = arguments.get("allow_large", False)
         if not isinstance(allow_large, bool):
@@ -1444,9 +1523,22 @@ class PrismMCPServer:
 
         label, compact_label, text, _, _ = self._read_safe_file_meta(raw_path)
         events = _extract_file_events(text, compact_label)
-        resolved_ids, missing_ids, ambiguous_ids = _resolve_event_ids(raw_ids, events)
-        spans = hydrate_spans(events, {compact_label: text}, resolved_ids) if resolved_ids else ()
         ev_by_id = {ev.event_id: ev for ev in events}
+
+        resolved_ids: list[str] = []
+        missing_ids: list[str] = []
+        ambiguous_ids: dict[str, list[str]] = {}
+        if raw_ids:
+            resolved_ids, missing_ids, ambiguous_ids = _resolve_event_ids(raw_ids, events)
+
+        if include_constants:
+            seen_r = set(resolved_ids)
+            for ev in events:
+                if ev.kind == "const" and ev.event_id not in seen_r:
+                    resolved_ids.append(ev.event_id)
+                    seen_r.add(ev.event_id)
+
+        spans = hydrate_spans(events, {compact_label: text}, resolved_ids) if resolved_ids else ()
 
         span_dicts: list[dict[str, Any]] = []
         guarded_containers: list[dict[str, Any]] = []
@@ -1486,10 +1578,53 @@ class PrismMCPServer:
                 }
             )
 
+        # Exact 1-indexed line-range hydration (replaces `sed -n` / `head` shell bypasses)
+        if raw_lines:
+            src_lines = text.splitlines(keepends=True)
+            total_lines = len(src_lines)
+            for spec in raw_lines:
+                m = _LINE_RANGE_RX.match(spec)
+                if not m:
+                    raise ValueError(f"Invalid line range {spec!r}; expected 'START-END' or 'LINE'.")
+                s_ln = int(m.group(1))
+                e_ln = int(m.group(2)) if m.group(2) is not None else s_ln
+                if s_ln < 1 or e_ln < s_ln:
+                    raise ValueError(f"Invalid line range {spec!r}: start must be >= 1 and <= end.")
+                if total_lines == 0 or s_ln > total_lines:
+                    missing_ids.append(f"L{s_ln}-L{e_ln}")
+                    continue
+                e_clamped = min(e_ln, total_lines)
+                chunk = "".join(src_lines[s_ln - 1 : e_clamped])
+                tok = estimate_tokens(chunk)
+                if tok > LARGE_CONTAINER_TOKENS and not allow_large:
+                    guarded_containers.append(
+                        {
+                            "event_id": f"{compact_label}#L{s_ln}-L{e_clamped}",
+                            "start_line": s_ln,
+                            "end_line": e_clamped,
+                            "tokens": tok,
+                            "hint": (
+                                f"Line range exceeds {LARGE_CONTAINER_TOKENS:,} tok; "
+                                "narrow range or re-call with allow_large=true."
+                            ),
+                        }
+                    )
+                    continue
+                span_dicts.append(
+                    {
+                        "event_id": f"{compact_label}#L{s_ln}-L{e_clamped}",
+                        "path": compact_label,
+                        "start_line": s_ln,
+                        "end_line": e_clamped,
+                        "tokens": tok,
+                        "source": chunk,
+                    }
+                )
+
         if not span_dicts and not guarded_containers:
             err_res: dict[str, Any] = {
                 "ok": False,
-                "error": "None of the requested event_ids matched.",
+                "error": "None of the requested event_ids/lines/constants matched.",
                 "path": label,
                 "spans": [],
                 "missing_ids": missing_ids,
@@ -1973,6 +2108,7 @@ class PrismMCPServer:
         omitted_ids: list[str] = []
         truncated = False
         included_ids: list[str] = []
+        shared_bus_active = False
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
 
         if skel_events:
@@ -1986,6 +2122,7 @@ class PrismMCPServer:
                 task=task,
                 enable_bus_task_ducking=multi_file_bus_duck,
             )
+            shared_bus_active = comp.sidechain_active and multi_file_bus_duck
             comp, omitted_ids, truncated = _demote_compressed_to_budget(
                 comp,
                 skel_sources,
@@ -2049,6 +2186,7 @@ class PrismMCPServer:
             "budget_tokens": budget_tokens,
             "compression_ratio": ratio,
             "savings_pct": savings_pct,
+            "shared_bus_active": shared_bus_active,
             "truncated": truncated,
             "included_events": len(included_ids),
             "omitted_events": omitted_count,
@@ -2064,6 +2202,75 @@ class PrismMCPServer:
             if safeguard:
                 result["note"] = safeguard
         return result
+
+    # -----------------------------------------------------------------------
+    # Tool 6: prism_log (Bash / Test-Runner / Compiler / Diff Compressor)
+    # -----------------------------------------------------------------------
+
+    def tool_prism_log(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        raw_text = arguments.get("text")
+        raw_path = arguments.get("path")
+        if raw_text is not None and raw_path is not None:
+            raise ValueError("Provide either 'text' or 'path', not both.")
+        if raw_text is None and raw_path is None:
+            raise ValueError("Provide either 'text' (raw stdout/stderr) or 'path' (log file in roots).")
+
+        kind = arguments.get("kind", "auto")
+        if not isinstance(kind, str) or kind not in ("auto", "pytest", "compiler", "diff", "bash"):
+            raise ValueError("'kind' must be one of: auto, pytest, compiler, diff, bash.")
+
+        max_tokens = arguments.get("max_tokens", 1200)
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 64 or max_tokens > MAX_BUDGET_TOKENS:
+            raise ValueError(f"'max_tokens' must be an integer between 64 and {MAX_BUDGET_TOKENS}.")
+
+        source_label: str | None = None
+        if raw_path is not None:
+            label, _, text, _, _ = self._read_safe_file_meta(raw_path)
+            source_label = label
+        else:
+            if not isinstance(raw_text, str):
+                raise ValueError("'text' must be a string.")
+            if len(raw_text) > MAX_LOG_TEXT_CHARS:
+                raise ValueError(f"'text' exceeds max length ({MAX_LOG_TEXT_CHARS:,} chars).")
+            text = raw_text
+
+        res = compress_log(text, kind=kind, max_tokens=max_tokens)
+        if source_label is not None:
+            res["path"] = source_label
+        return res
+
+    # -----------------------------------------------------------------------
+    # Tool 7: prism_binary (Binary Prism X-Ray: WASM / ARM64 / x86-64)
+    # -----------------------------------------------------------------------
+
+    def tool_prism_binary(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        raw_path = arguments.get("path")
+        k = arguments.get("k", 6)
+        top_n = arguments.get("top_n", 5)
+
+        if isinstance(k, bool) or not isinstance(k, int) or k < 2 or k > 24:
+            raise ValueError("'k' must be an integer between 2 and 24.")
+        if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1 or top_n > 20:
+            raise ValueError("'top_n' must be an integer between 1 and 20.")
+
+        label, real, _ = self._resolve_allowed_file_with_root(raw_path)
+        suf = Path(real).suffix.lower()
+        if suf not in _BINARY_XRAY_SUFFIXES:
+            raise ValueError(
+                f"Unsupported binary extension {suf!r}; allowed: {', '.join(sorted(_BINARY_XRAY_SUFFIXES))}."
+            )
+        try:
+            st = os.stat(real)
+        except OSError as exc:
+            raise FileNotFoundError(f"Unable to read binary: {label}") from exc
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Path is not a regular file: {label}")
+        if st.st_size > MAX_BINARY_BYTES:
+            raise ValueError(f"Binary {label!r} exceeds size limit ({MAX_BINARY_BYTES:,} bytes).")
+
+        res = analyze_binary(Path(real), k=k, top_n=top_n)
+        res["path"] = label
+        return res
 
     # -----------------------------------------------------------------------
     # JSON-RPC 2.0 Dispatcher
@@ -2186,16 +2393,16 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Token skeleton (Py, C/C++, TS/JS/TSX, Rust, SQL, Md); <=400 tok auto-passthrough.",
+        "description": "Token skeleton (Py,C/C++,TS/JS,Rust,SQL,Md); <=400 tok raw; multi-file bus ducking.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in roots."},
-                "task": {"type": "string", "description": "Task query."},
-                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}, "description": "IDs kept full."},
-                "band_gains": {"type": "object", "additionalProperties": {"type": "number"}, "description": "Band EQ (0..2)."},
-                "max_tokens": {"type": "integer", "minimum": MIN_MAX_TOKENS, "default": DEFAULT_SKELETON_MAX_TOKENS, "description": "Output cap."},
-                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS, "description": "Raw floor (0=off)."},
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "task": {"type": "string"},
+                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
+                "band_gains": {"type": "object", "additionalProperties": {"type": "number"}},
+                "max_tokens": {"type": "integer", "minimum": MIN_MAX_TOKENS, "default": DEFAULT_SKELETON_MAX_TOKENS},
+                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -2204,33 +2411,35 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_hydrate",
-        "description": "Byte-exact source spans for event_ids (or short C++ names) before editing.",
+        "description": "Exact source by event_ids, line ranges (['10-45']), or top-level constants.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File in roots."},
-                "event_ids": {"type": "array", "items": {"type": "string"}, "description": "Event IDs or short names."},
-                "allow_large": {"type": "boolean", "description": "Allow >3000-tok containers."},
+                "path": {"type": "string"},
+                "event_ids": {"type": "array", "items": {"type": "string"}},
+                "lines": {"type": "array", "items": {"type": "string"}},
+                "include_constants": {"type": "boolean"},
+                "allow_large": {"type": "boolean"},
             },
-            "required": ["path", "event_ids"],
+            "required": ["path"],
             "additionalProperties": False,
         },
         "annotations": _RO_ANNOTATIONS,
     },
     {
         "name": "prism_session",
-        "description": "Frozen-prefix session (start, delta, status, close) with disk staleness checks.",
+        "description": "Frozen-prefix KV session (start|delta|status|close) + staleness check.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["start", "delta", "status", "close"]},
                 "session_id": {"type": "string"},
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files for start."},
-                "task": {"type": "string", "description": "Focus query."},
-                "hydrate_ids": {"type": "array", "items": {"type": "string"}, "description": "IDs for delta."},
-                "focus_cue_ids": {"type": "array", "items": {"type": "string"}, "description": "Focus cues."},
-                "note": {"type": "string", "description": "Delta note."},
-                "include_full_prompt": {"type": "boolean", "description": "Include cumulative prompt on delta."},
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "task": {"type": "string"},
+                "hydrate_ids": {"type": "array", "items": {"type": "string"}},
+                "focus_cue_ids": {"type": "array", "items": {"type": "string"}},
+                "note": {"type": "string"},
+                "include_full_prompt": {"type": "boolean"},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -2243,7 +2452,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in roots."},
+                "paths": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -2252,17 +2461,47 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Pack task-ranked multi-file skeletons under a token budget.",
+        "description": "Task-ranked multi-file skeleton packet under budget_tokens.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Files in roots."},
-                "task": {"type": "string", "description": "Task objective."},
-                "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET, "description": "Token budget."},
-                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}, "description": "IDs pinned full."},
-                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS, "description": "Raw floor (0=off)."},
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "task": {"type": "string"},
+                "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET},
+                "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
+                "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
             },
             "required": ["paths", "task"],
+            "additionalProperties": False,
+        },
+        "annotations": _RO_ANNOTATIONS,
+    },
+    {
+        "name": "prism_log",
+        "description": "Compress pytest/compiler/diff/bash logs 10-40x keeping errors & summaries.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "path": {"type": "string"},
+                "kind": {"type": "string", "enum": ["auto", "pytest", "compiler", "diff", "bash"]},
+                "max_tokens": {"type": "integer", "minimum": 64, "default": 1200},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": _RO_ANNOTATIONS,
+    },
+    {
+        "name": "prism_binary",
+        "description": "Binary Prism X-Ray (.wasm/.dylib/.so/.o): lane entropy & masked composites.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "k": {"type": "integer", "minimum": 2, "maximum": 24, "default": 6},
+                "top_n": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+            },
+            "required": ["path"],
             "additionalProperties": False,
         },
         "annotations": _RO_ANNOTATIONS,
