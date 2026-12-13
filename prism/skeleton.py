@@ -222,9 +222,16 @@ def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
 # ------------------------------------------------------------------ extraction
 
 
-def _render_head(ev: SkeletonEvent, mode: str) -> str:
-    """The line an entry renders as in `mode`, without the source of a full entry."""
-    head = f"[{ev.band}:{mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
+def _render_head(ev: SkeletonEvent, mode: str, position_independent: bool = False) -> str:
+    """The line an entry renders as in `mode`, without the source of a full entry.
+
+    `position_independent` (7-Zip BCJ style): a `stub` / `addr` line drops its `(Lstart-Lend)`, so it
+    is anchored by its symbol alone and stays byte-identical when lines move above it.
+    """
+    if position_independent and mode in ("stub", "addr"):
+        head = f"[{ev.band}:{mode}] {ev.event_id}"
+    else:
+        head = f"[{ev.band}:{mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
     return f"{head}: {ev.signature}" if mode == "stub" and ev.signature else head
 
 
@@ -998,15 +1005,146 @@ _RUST_DECL_RX = re.compile(
     r"(fn|struct|enum|trait|impl|const|static|mod)\s+"
     r"([A-Za-z_][A-Za-z0-9_<>:,\s]*?)(?:[(<{=;]|$)"
 )
+_RUST_VIS = r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+_RUST_FN_RX = re.compile(
+    r"^\s*" + _RUST_VIS + r"((?:(?:default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+_RUST_CONST_RX = re.compile(r"^" + _RUST_VIS + r"(const|static)\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:")
+_RUST_IMPL_RX = re.compile(r"^(?:unsafe\s+)?impl\b")
+_RUST_RAW_STR_RX = re.compile(r'b?r(#*)"')
+_RUST_CHAR_RX = re.compile(r"b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\\'])'")
+
+
+def _rust_item_end(lines: Sequence[str], start_idx: int, *, need_semi: bool = False) -> int:
+    """1-based inclusive end line of the Rust item starting at 0-based `start_idx`.
+
+    The item ends at its `;` outside every bracket, or (unless `need_semi`, for `const` / `static`
+    tables) at the `}` that closes its block. Strings, raw strings, char literals and comments are
+    skipped, so a `{` or `;` inside them never moves the end.
+    """
+    depth = 0
+    block_comment = 0
+    in_str = False
+    raw_hashes = -1
+    for idx in range(start_idx, len(lines)):
+        ln = lines[idx]
+        n = len(ln)
+        c = 0
+        while c < n:
+            ch = ln[c]
+            if block_comment:
+                if ln.startswith("*/", c):
+                    block_comment -= 1
+                    c += 2
+                elif ln.startswith("/*", c):
+                    block_comment += 1
+                    c += 2
+                else:
+                    c += 1
+                continue
+            if raw_hashes >= 0:
+                if ch == '"' and ln.startswith("#" * raw_hashes, c + 1):
+                    c += 1 + raw_hashes
+                    raw_hashes = -1
+                else:
+                    c += 1
+                continue
+            if in_str:
+                if ch == "\\":
+                    c += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+                c += 1
+                continue
+            if ln.startswith("//", c):
+                break
+            if ln.startswith("/*", c):
+                block_comment = 1
+                c += 2
+                continue
+            prev_ident = c > 0 and (ln[c - 1].isalnum() or ln[c - 1] == "_")
+            if ch in "rb" and not prev_ident:
+                m_raw = _RUST_RAW_STR_RX.match(ln, c)
+                if m_raw:
+                    raw_hashes = len(m_raw.group(1))
+                    c = m_raw.end()
+                    continue
+            if ch == '"':
+                in_str = True
+                c += 1
+                continue
+            if ch == "'" or (ch == "b" and not prev_ident and ln.startswith("'", c + 1)):
+                m_chr = _RUST_CHAR_RX.match(ln, c)
+                c = m_chr.end() if m_chr else c + 1  # else a lifetime `'a`
+                continue
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+                if ch == "}" and depth <= 0 and not need_semi:
+                    return idx + 1
+            elif ch == ";" and depth <= 0:
+                return idx + 1
+            c += 1
+    return len(lines)
+
+
+def _rust_impl_header(lines: Sequence[str], start_idx: int) -> tuple[int, str, str]:
+    """`(0-based line of the opening brace, one-line header, clean name)` of an `impl` block.
+
+    The header may run over many lines (`impl<\\n  T: Trait,\\n> SomeTrait for Foo<T>\\nwhere ...\\n{`).
+    """
+    open_idx = start_idx
+    parts: list[str] = []
+    for idx in range(start_idx, min(len(lines), start_idx + 64)):
+        code = lines[idx].split("//", 1)[0]
+        open_idx = idx
+        if "{" in code or code.rstrip().endswith(";"):
+            parts.append(code.split("{", 1)[0])
+            break
+        parts.append(code)
+    header = " ".join(" ".join(parts).split())
+    rest = header.split("impl", 1)[1] if "impl" in header else header
+    # Drop every balanced `<...>` group (the impl's own generics and the type arguments); `->` is not a bracket
+    out: list[str] = []
+    angle = 0
+    for pos, ch in enumerate(rest):
+        if ch == "<":
+            angle += 1
+        elif ch == ">" and angle > 0 and (pos == 0 or rest[pos - 1] != "-"):
+            angle -= 1
+        elif angle == 0:
+            out.append(ch)
+    name_src = re.split(r"\bwhere\b", "".join(out), maxsplit=1)[0]
+    clean = re.sub(r"[^A-Za-z0-9_:]+", "_", name_src).strip("_")
+    return open_idx, header, clean
 
 
 def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    """Extract top-level Rust functions, structs, enums, traits, impls & constants (stdlib only)."""
+    """Extract top-level Rust functions, structs, enums, traits, impls (with their methods) & constants."""
     lines = source.splitlines()
     if not lines:
         return ()
     events: list[SkeletonEvent] = []
     seen: set[str] = set()
+
+    def unique(eid: str, start: int) -> str:
+        if eid in seen:
+            eid = f"{eid}@L{start}"
+        seen.add(eid)
+        return eid
+
+    def attr_start_of(idx: int, lo: int) -> int:
+        while idx > lo and lines[idx - 1].lstrip().startswith(("#[", "///")):
+            idx -= 1
+        return idx
+
+    def sig_of(head: str, first: int, decl: int) -> str:
+        sig = head.strip().rstrip("{").strip()
+        docs = [lines[k].strip()[3:].strip() for k in range(first, decl) if lines[k].lstrip().startswith("///")]
+        return _clip(f"{sig}  // {docs[0]}" if docs else sig)
+
     floor = 0
     i = 0
     while i < len(lines):
@@ -1014,29 +1152,76 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
         if not raw_ln or raw_ln[0].isspace():
             i += 1
             continue
+        attr_start = attr_start_of(i, floor)
+        start = attr_start + 1
+
+        # `pub const NAME: Type = ...;` / `pub static NAME: Type = &[ ...many lines... ];`
+        m_const = _RUST_CONST_RX.match(raw_ln)
+        if m_const:
+            end = _rust_item_end(lines, i, need_semi=True)
+            eid = unique(f"{path}::{m_const.group(2)}", start)
+            head = raw_ln.strip() + (" ..." if end > i + 1 else "")
+            events.append(_make_event(path, eid, "const", start, end, sig_of(head, attr_start, i), lines, band))
+            floor = end
+            i = max(i + 1, end)
+            continue
+
+        # Free function, with any of `const` / `async` / `unsafe` / `extern "C"` before `fn`
+        m_fn = _RUST_FN_RX.match(raw_ln)
+        if m_fn:
+            end = _rust_item_end(lines, i)
+            eid = unique(f"{path}::{m_fn.group(2)}", start)
+            kind = "async_func" if "async" in m_fn.group(1).split() else "func"
+            events.append(_make_event(path, eid, kind, start, end, sig_of(raw_ln, attr_start, i), lines, band))
+            floor = end
+            i = max(i + 1, end)
+            continue
+
+        # `impl` block: single- or multi-line generic header, then its methods
+        if _RUST_IMPL_RX.match(raw_ln):
+            open_idx, header, clean_name = _rust_impl_header(lines, i)
+            end = _rust_item_end(lines, i)
+            impl_eid = unique(f"{path}::{clean_name or f'impl@L{i + 1}'}", start)
+            methods: list[tuple[int, int, int, re.Match[str]]] = []
+            k = open_idx + 1
+            while k < end - 1:
+                m_meth = _RUST_FN_RX.match(lines[k])
+                if not m_meth:
+                    k += 1
+                    continue
+                m_end = min(_rust_item_end(lines, k), end - 1)
+                methods.append((attr_start_of(k, open_idx + 1), k, m_end, m_meth))
+                k = max(k + 1, m_end)
+            if not methods:
+                events.append(_make_event(path, impl_eid, "class", start, end, sig_of(header, attr_start, i), lines, band))
+            else:
+                head_end = methods[0][0]
+                while head_end > open_idx + 1 and not lines[head_end - 1].strip():
+                    head_end -= 1
+                events.append(
+                    _make_event(path, impl_eid, "class", start, head_end, sig_of(header, attr_start, i), lines, band, container_end_line=end)
+                )
+                for m_first, m_decl, m_end, m_meth in methods:
+                    m_eid = unique(f"{impl_eid}.{m_meth.group(2)}", m_first + 1)
+                    events.append(
+                        _make_event(path, m_eid, "method", m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
+                    )
+            floor = end
+            i = max(i + 1, end)
+            continue
+
         m = _RUST_DECL_RX.match(raw_ln)
         if not m:
             i += 1
             continue
-        attr_start = i
-        while attr_start > floor and lines[attr_start - 1].lstrip().startswith(("#[", "///")):
-            attr_start -= 1
-        is_async, kw, raw_name = m.group(1), m.group(2), m.group(3).strip()
+        kw, raw_name = m.group(2), m.group(3).strip()
         clean_name = re.sub(r"\s+", "_", raw_name.split("<", 1)[0].strip()) or f"{kw}@L{i + 1}"
-        start = attr_start + 1
-        end = _find_brace_block_end(lines, i)
+        end = _rust_item_end(lines, i)
         floor = end
-        eid = f"{path}::{clean_name}"
-        if eid in seen:
-            eid = f"{eid}@L{start}"
-        seen.add(eid)
-        kind = "class" if kw in ("struct", "enum", "trait", "impl") else "const" if kw in ("const", "static", "mod") else ("async_func" if is_async else "func")
+        eid = unique(f"{path}::{clean_name}", start)
+        kind = "class" if kw in ("struct", "enum", "trait") else "const"
         ev_band = band or ("TYPES" if kw in ("struct", "enum", "trait") else None)
-        doc_lines = [lines[k].strip()[3:].strip() for k in range(attr_start, i) if lines[k].lstrip().startswith("///")]
-        sig = raw_ln.strip().rstrip("{").strip()
-        if doc_lines:
-            sig = f"{sig}  // {doc_lines[0]}"
-        events.append(_make_event(path, eid, kind, start, end, _clip(sig), lines, ev_band))
+        events.append(_make_event(path, eid, kind, start, end, sig_of(raw_ln, attr_start, i), lines, ev_band))
         i = max(i + 1, end)
     return tuple(events)
 
@@ -1092,6 +1277,16 @@ _CPP_CAPS_MACRO_RX = re.compile(r"[A-Z_][A-Z0-9_]{2,}\Z")
 _CPP_SUFFIXES = frozenset({".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl"})
 _CPP_ATTR_KW = frozenset({"alignas", "__attribute__", "__declspec", "decltype", "noexcept", "sizeof", "alignof"})
 _CPP_QUAL_KW = frozenset({"const", "volatile", "noexcept", "override", "final", "mutable", "throw"})
+# `__`-prefixed identifiers that are types / keywords / expressions, never a Linux/GCC/Sparse attribute macro
+_CPP_DUNDER_NON_ATTR = frozenset({
+    "__attribute__", "__declspec", "__asm__", "__asm", "__typeof__", "__typeof", "__extension__",
+    "__int8", "__int16", "__int32", "__int64", "__int128", "__inline", "__inline__", "__restrict",
+    "__restrict__", "__const", "__const__", "__volatile__", "__signed__", "__alignof__",
+    "__builtin_va_list", "__func__", "__FUNCTION__",
+})
+# A struct/union at least this many lines long keeps its function-pointer fields as member events
+# (a C vtable such as Csound's `struct CSOUND_`), instead of one event for hundreds of lines.
+_CPP_FNPTR_SPLIT_MIN_LINES = 60
 _CPP_NON_FUNC_NAMES = frozenset({
     "if", "else", "for", "while", "switch", "catch", "return", "sizeof",
     "alignof", "alignas", "decltype", "noexcept", "static_assert", "_Static_assert",
@@ -1364,6 +1559,34 @@ def _cpp_skip_attributes(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
     return k
 
 
+def _cpp_leading_dunder_attr_end(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
+    """Index after `__attr(...)` at `idx` when it is an attribute before a return type, else -1.
+
+    `__printf(2, 3) int log(...)` / `__realloc_size(2) void *grow(...)` are attributes: a type name
+    follows the `)`. `void __fn(int a) __acquires(x) {` is a function named `__fn`: only attribute
+    macros and qualifiers follow up to its `{` / `;`.
+    """
+    tok = toks[idx]
+    if not (tok.kind == "IDENT" and tok.text.startswith("__") and tok.text not in _CPP_DUNDER_NON_ATTR):
+        return -1
+    if not (idx + 1 < limit and toks[idx + 1].text == "("):
+        return -1
+    close = _cpp_match_balanced(toks, idx + 1, "(", ")", limit)
+    j = close + 1
+    while j < limit:
+        t = toks[j]
+        if t.kind == "PREPROC" or (t.kind == "IDENT" and t.text in _CPP_QUAL_KW):
+            j += 1
+            continue
+        if t.kind == "IDENT" and t.text.startswith("__") and t.text not in _CPP_DUNDER_NON_ATTR:
+            j += 1
+            if j < limit and toks[j].text == "(":
+                j = _cpp_match_balanced(toks, j, "(", ")", limit) + 1
+            continue
+        return close + 1 if t.kind == "IDENT" else -1
+    return -1
+
+
 def _cpp_skip_requires_clause(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
     """Skip a C++20 `requires <constraint>` clause starting at `toks[idx].text == 'requires'`."""
     k = idx + 1
@@ -1602,6 +1825,17 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
     type_band = band or ("TYPES" if default_band == "MODEL" else default_band)
     events: list[SkeletonEvent] = []
     seen: set[str] = set()
+    fnptr_ids: set[str] = set()  # function-pointer field events of the tag body being parsed
+
+    def settle_fnptr_fields(before_len: int, keep: bool) -> bool:
+        """Keep (big vtable struct) or drop (small struct) the function-pointer fields since `before_len`."""
+        mine = {m.event_id for m in events[before_len:] if m.event_id in fnptr_ids}
+        fnptr_ids.difference_update(mine)
+        if mine and not keep:
+            events[before_len:] = [m for m in events[before_len:] if m.event_id not in mine]
+            seen.difference_update(mine)
+            return False
+        return bool(mine)
 
     def add_ev(
         name: str,
@@ -1947,6 +2181,42 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
                         hdr_end_l = code_toks[open_b].start_line if open_b != -1 else end_l
                         sig = _cpp_sig_text(lines, code_toks[decl_start].start_line, hdr_end_l, doc)
+                        td_eid = f"{path}::{prefix}{name}"
+                        if (
+                            open_b != -1
+                            and not kw.startswith("enum")
+                            and end_l - s_line + 1 >= _CPP_FNPTR_SPLIT_MIN_LINES
+                            and td_eid not in seen
+                        ):
+                            # Big `typedef struct { ret (*fn)(...); ... } Vtable;`: header + one event per function pointer
+                            before_len = len(events)
+                            parse_scope(open_b + 1, close_b, prefix=f"{prefix}{name}.", in_class=True, floor=hdr_end_l)
+                            if settle_fnptr_fields(before_len, True) and td_eid not in seen:
+                                head_end = events[before_len].start_line - 1
+                                while head_end > s_line and not lines[head_end - 1].strip():
+                                    head_end -= 1
+                                seen.add(td_eid)
+                                events.insert(
+                                    before_len,
+                                    _make_event(path, td_eid, "class", s_line, max(s_line, head_end), sig, lines, type_band, container_end_line=end_l),
+                                )
+                                last_m_end = max(m.end_line for m in events[before_len + 1 :])
+                                tail_toks = [
+                                    tok for tok in code_toks[open_b + 1 : close_b]
+                                    if tok.start_line > last_m_end and tok.kind != "PREPROC"
+                                ]
+                                if tail_toks:
+                                    tail_start = tail_toks[0].start_line
+                                    tail_sig = _cpp_sig_text(lines, tail_start, tail_start)
+                                    if end_l > tail_start and not tail_sig.endswith("..."):
+                                        tail_sig = _clip(tail_sig + " ...")
+                                    add_ev(f"{prefix}{name}._fields", "const", tail_start, end_l, tail_sig, ev_band=default_band)
+                                floor = max(floor, end_l)
+                                idx = semi + 1
+                                continue
+                            for m in events[before_len:]:
+                                seen.discard(m.event_id)
+                            del events[before_len:]
                         add_ev(f"{prefix}{name}", "class" if open_b != -1 else "const", s_line, end_l, sig, ev_band=type_band, container_end_line=end_l)
                         floor = max(floor, end_l)
                         idx = semi + 1
@@ -2017,6 +2287,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     # Temporarily collect member events by parsing body
                     child_prefix = f"{prefix}{name}."
                     parse_scope(open_b + 1, close_b, prefix=child_prefix, in_class=True, floor=hdr_end_l)
+                    settle_fnptr_fields(before_len, end_l - s_line + 1 >= _CPP_FNPTR_SPLIT_MIN_LINES)
                     member_evs = events[before_len:]
                     has_rich_members = any(m.kind in ("method", "class") for m in member_evs)
 
@@ -2114,6 +2385,12 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 if tk.kind == "IDENT" and tk.text in _CPP_ATTR_KW and k + 1 < hi and code_toks[k + 1].text == "(":
                     k = _cpp_match_balanced(code_toks, k + 1, "(", ")", hi) + 1
                     continue
+                if tk.kind == "IDENT" and tk.text.startswith("__"):
+                    # Leading Linux attribute-with-parens (`__printf(2, 3) int fn(...)`): not the parameter list
+                    attr_end = _cpp_leading_dunder_attr_end(code_toks, k, hi)
+                    if attr_end != -1:
+                        k = attr_end
+                        continue
                 if tk.kind == "IDENT" and tk.text == "operator":
                     op_name, k = _cpp_skip_operator_name(code_toks, k, hi)
                     continue
@@ -2153,6 +2430,24 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     break
                 k += 1
 
+            # Function-pointer declarator `ret (*name)(params)` / `ret (CONV *name[N])(params)`
+            fnptr_name = ""
+            if (
+                paren_idx != -1
+                and not eq_before_paren
+                and not wrapped_name
+                and paren_close + 1 < hi
+                and code_toks[paren_close + 1].text == "("
+            ):
+                j = paren_idx + 1
+                while j < paren_close and (code_toks[j].kind == "IDENT" or code_toks[j].text == "::"):
+                    j += 1
+                if j < paren_close and code_toks[j].text in ("*", "^"):
+                    while j < paren_close and code_toks[j].text in ("*", "^", "const", "volatile"):
+                        j += 1
+                    if j < paren_close and code_toks[j].kind == "IDENT":
+                        fnptr_name = code_toks[j].text
+
             is_func = False
             func_end_idx = k
             func_sig_end_line = code_toks[min(k, hi - 1)].end_line
@@ -2178,6 +2473,13 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     if at.kind == "IDENT" and at.text in _CPP_ATTR_KW and after + 1 < hi and code_toks[after + 1].text == "(":
                         # Trailing `__attribute__((noreturn))` / `__declspec(...)` after the parameter list
                         after = _cpp_match_balanced(code_toks, after + 1, "(", ")", hi) + 1
+                        continue
+                    if at.kind == "IDENT" and at.text.startswith("__") and len(at.text) > 2:
+                        # Trailing Linux / GCC / Sparse attribute macro, with or without arguments:
+                        # `__acquires(ctx->lock)`, `__releases(...)`, `__must_hold(...)`, `__cold`, `__latent_entropy`
+                        after += 1
+                        if after < hi and code_toks[after].text == "(":
+                            after = _cpp_match_balanced(code_toks, after, "(", ")", hi) + 1
                         continue
                     if (
                         at.kind == "IDENT"
@@ -2368,6 +2670,15 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
             end_idx = min(scan, hi - 1)
             end_l = code_toks[end_idx].end_line
 
+            if fnptr_name and in_class:
+                # Function-pointer field: a member event (kept only for big vtable structs, see the tag branches)
+                decl_l = code_toks[decl_start].start_line
+                s_line, doc = attached_doc(decl_l, floor)
+                fnptr_ids.add(add_ev(f"{prefix}{fnptr_name}", "method", s_line, end_l, _cpp_sig_text(lines, decl_l, end_l, doc)))
+                floor = max(floor, end_l)
+                idx = scan + 1
+                continue
+
             # Emit constants/globals at file or namespace scope (and static constexpr inside classes)
             decl_slice = code_toks[cur : min(k + 1, hi)]
             is_static_const = any(tk.text in ("constexpr", "consteval", "constinit") for tk in decl_slice) and any(
@@ -2375,9 +2686,9 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
             )
             if not in_class or is_static_const:
                 # Variable name is the last IDENT before `=`, `[`, `{`, `(`, or `;`
-                var_name = ""
+                var_name = fnptr_name
                 j = k - 1
-                while j >= cur:
+                while j >= cur and not var_name:
                     tj = code_toks[j]
                     if tj.text == "]":
                         # Skip array bounds `[N]`
@@ -2678,12 +2989,12 @@ def compress_skeleton(
 # ------------------------------------------------------------------ rendering, hydration & KV-cache prefix
 
 
-def _render_entry(ce: CompressedEvent, sources_by_path: Mapping[str, str]) -> str:
+def _render_entry(ce: CompressedEvent, sources_by_path: Mapping[str, str], position_independent: bool = False) -> str:
     ev = ce.event
     if ce.mode == "full" and ev.path in sources_by_path:
         body = "\n".join(sources_by_path[ev.path].splitlines()[ev.start_line - 1 : ev.end_line])
         return f"\n{_render_head(ev, 'full')}\n{body}"
-    return _render_head(ev, ce.mode)
+    return _render_head(ev, ce.mode, position_independent)
 
 
 def collapse_elided_gap_runs(
@@ -2737,6 +3048,7 @@ def _render_collapsed_body(
     collapse_gaps: bool,
     suppress_repeat_headers: bool,
     all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None,
+    position_independent: bool = False,
 ) -> str:
     """Body lines for the opt-in compact rendering (gap markers and/or one path header per file run)."""
     by_path: dict[str, list[CompressedEvent]] = {}
@@ -2805,9 +3117,12 @@ def _render_collapsed_body(
         if ev.path not in led:
             led.add(ev.path)
             out.extend(tag(m, ev.path) for m in lead.get(ev.path, ()))
-        entry = _render_entry(ce, sources_by_path)
+        entry = _render_entry(ce, sources_by_path, position_independent)
         if suppress_repeat_headers and ev.event_id.startswith(ev.path):
-            entry = entry.replace(f"] {ev.event_id} (L", f"] {ev.event_id[len(ev.path):]} (L", 1)
+            if position_independent and ce.mode in ("stub", "addr"):
+                entry = entry.replace(f"] {ev.event_id}", f"] {ev.event_id[len(ev.path):]}", 1)
+            else:
+                entry = entry.replace(f"] {ev.event_id} (L", f"] {ev.event_id[len(ev.path):]} (L", 1)
         out.append(entry)
         out.extend(tag(m, ev.path) for m in trail.get(ev.event_id, ()))
     for p, markers in orphan:
@@ -2823,8 +3138,13 @@ def render_skeleton(
     collapse_gaps: bool = False,
     suppress_repeat_headers: bool = False,
     all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None = None,
+    position_independent: bool = False,
 ) -> str:
     """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
+
+    `position_independent` (off by default; 7-Zip BCJ style): `[BAND:stub]` / `[BAND:addr]` lines omit
+    their volatile `(Lstart-Lend)`, so inserting lines near the top of a file leaves the rendered line
+    of every untouched symbol below byte-identical. `full` entries keep their line range.
 
     Opt-in compaction (both off by default, so the default text is unchanged):
     - `collapse_gaps`: each contiguous run of elided entries (two or more `addr` entries, plus any
@@ -2840,9 +3160,10 @@ def render_skeleton(
             collapse_gaps=collapse_gaps,
             suppress_repeat_headers=suppress_repeat_headers,
             all_events_by_path=all_events_by_path,
+            position_independent=position_independent,
         )
     else:
-        body = "\n".join(_render_entry(ce, sources_by_path) for ce in compressed.events)
+        body = "\n".join(_render_entry(ce, sources_by_path, position_independent) for ce in compressed.events)
     paths = dict.fromkeys(ce.event.path for ce in compressed.events)
     raw = sum(estimate_tokens(sources_by_path[p]) for p in paths if p in sources_by_path) or compressed.raw_total_tokens
     shown = estimate_tokens(body)
