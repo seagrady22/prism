@@ -53,6 +53,13 @@ from prism.mcp_server import PrismMCPServer, SecurityError, _matches_deny_list
 from prism.skeleton import estimate_tokens
 
 __all__ = [
+    "CL_MEM_READ_ONLY",
+    "CL_MEM_WRITE_ONLY",
+    "CL_MEM_HOST_NO_ACCESS",
+    "WorkerKernelContract",
+    "WorktreeTransactionScope",
+    "validate_resource_hazards",
+    "read_new_board_events",
     "TagTeamWorkerPlan",
     "TagTeamPlan",
     "SwarmWorkerPlan",
@@ -71,6 +78,142 @@ __all__ = [
     "inspect_tag_team_status",
     "main",
 ]
+
+# OpenCL-inspired explicit memory-tier access flags (PoCL `clCreateBuffer.c:71-100`)
+CL_MEM_READ_ONLY = "CL_MEM_READ_ONLY"
+CL_MEM_WRITE_ONLY = "CL_MEM_WRITE_ONLY"
+CL_MEM_HOST_NO_ACCESS = "CL_MEM_HOST_NO_ACCESS"
+
+
+@dataclass(frozen=True)
+class WorkerKernelContract:
+    """Stateless OpenCL-style kernel argument & memory-tier binding for a worker."""
+
+    worker_id: str
+    stage: int
+    read_only_paths: tuple[str, ...] = ()      # CL_MEM_READ_ONLY (__constant / parallel-safe)
+    write_only_paths: tuple[str, ...] = ()     # CL_MEM_WRITE_ONLY (exclusive write slice)
+    host_no_access_globs: tuple[str, ...] = ("*.raw.log", "test_*.log")  # stays worker-local
+
+
+def validate_resource_hazards(
+    contracts: Sequence[WorkerKernelContract],
+) -> dict[str, Any]:
+    """Godot `RenderingDeviceGraph::ResourceTracker`-style read/write hazard check.
+
+    - Multiple `CL_MEM_READ_ONLY` slices on the same stage are parallel-safe (0 barriers).
+    - Overlapping `CL_MEM_WRITE_ONLY` on the same stage is a write-write (WAW) hazard.
+    - A `CL_MEM_WRITE_ONLY` overlapping a peer's `CL_MEM_READ_ONLY` on the same stage
+      is a read/write (RAW/WAR) hazard requiring a stage transition barrier.
+    """
+    by_stage: dict[int, list[WorkerKernelContract]] = {}
+    for c in contracts:
+        by_stage.setdefault(c.stage, []).append(c)
+
+    waw_hazards: list[dict[str, Any]] = []
+    raw_war_hazards: list[dict[str, Any]] = []
+    for stage, group in sorted(by_stage.items()):
+        writers: dict[str, list[str]] = {}
+        readers: dict[str, list[str]] = {}
+        for c in group:
+            for p in c.write_only_paths:
+                norm = p.replace("\\", "/").lstrip("./")
+                writers.setdefault(norm, []).append(c.worker_id)
+            for p in c.read_only_paths:
+                norm = p.replace("\\", "/").lstrip("./")
+                readers.setdefault(norm, []).append(c.worker_id)
+        for p, ws in sorted(writers.items()):
+            if len(ws) >= 2:
+                waw_hazards.append({"stage": stage, "path": p, "workers": sorted(ws), "kind": "WAW"})
+            peer_readers = [r for r in readers.get(p, ()) if any(w != r for w in ws)]
+            if peer_readers:
+                raw_war_hazards.append(
+                    {"stage": stage, "path": p, "writers": sorted(ws), "readers": sorted(peer_readers), "kind": "RAW_WAR"}
+                )
+
+    return {
+        "ok": not waw_hazards and not raw_war_hazards,
+        "waw_hazards": waw_hazards,
+        "raw_war_hazards": raw_war_hazards,
+        "barriers_required": len(waw_hazards) + len(raw_war_hazards),
+    }
+
+
+class WorktreeTransactionScope:
+    """Audacity `TransactionScope.h`-style RAII rollback-by-default worktree guard.
+
+    Records ``base_sha`` on enter. Unless ``commit()`` is explicitly called before
+    exit, automatically restores the worktree to ``base_sha`` (`git reset --hard`
+    + `git clean -fd`) on failure/timeout so half-edited trees never leak.
+    """
+
+    def __init__(self, worktree_path: str | Path, *, base_sha: str = "", enabled: bool = True) -> None:
+        self.worktree_path = Path(worktree_path)
+        self.base_sha = base_sha
+        self.enabled = enabled
+        self.committed = False
+        self.rolled_back = False
+
+    def __enter__(self) -> "WorktreeTransactionScope":
+        if self.enabled and not self.base_sha and self.worktree_path.is_dir():
+            p = subprocess.run(
+                ["git", "-C", str(self.worktree_path), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if p.returncode == 0:
+                self.base_sha = p.stdout.strip()
+        return self
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> bool:
+        if not self.enabled or not self.worktree_path.is_dir():
+            return False
+        target = self.base_sha or "HEAD"
+        r1 = subprocess.run(
+            ["git", "-C", str(self.worktree_path), "reset", "--hard", target],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        r2 = subprocess.run(
+            ["git", "-C", str(self.worktree_path), "clean", "-fd"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.rolled_back = r1.returncode == 0 and r2.returncode == 0
+        return self.rolled_back
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.enabled and not self.committed:
+            self.rollback()
+
+
+def read_new_board_events(
+    state_dir: str | Path,
+    *,
+    since_seq: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Audacity `DynamicRangeProcessorHistory::GetViewOnNewPackets` cursor reader.
+
+    Returns ``(new_events, next_seq)`` reading only board lines after ``since_seq``
+    so the coordinator never re-ingests old board entries.
+    """
+    board_path = Path(state_dir) / "board.jsonl"
+    if not board_path.is_file():
+        return [], since_seq
+    lines = [ln for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    start = max(0, int(since_seq))
+    new_evs: list[dict[str, Any]] = []
+    for idx in range(start, len(lines)):
+        rec = json.loads(lines[idx])
+        rec["_seq"] = idx + 1
+        new_evs.append(rec)
+    return new_evs, len(lines)
 
 _PRISM_PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
 
@@ -449,16 +592,24 @@ def render_worker_brief(
     max_rounds: int = 2,
     imd_note: str = "",
 ) -> str:
-    """Build a compact, self-contained, zero-bloat Tag-Team brief with prism-mcp workflow."""
+    """Build a shared-first (`__constant` KV-cache-warm) stateless kernel Tag-Team brief.
+
+    Places the immutable shared task/MCP/repo-IR prefix FIRST (identical across sibling
+    workers so prompt caching hits on byte 0 — OpenGL `GL_MAP_PERSISTENT_BIT` / OpenCL
+    `__constant`), followed by the worker-specific kernel arguments (`CL_MEM_WRITE_ONLY`
+    slice + `CL_MEM_HOST_NO_ACCESS` raw-log rule).
+    """
     dep_line = f" | depends_on={','.join(depends_on)}" if depends_on else ""
     owned_s = ", ".join(owned_paths)
     imd_line = f"\n# IMD GUARD: {imd_note}" if imd_note else ""
     return (
-        f"# PRISM TAG-TEAM BRIEF | id={worker_id} | role={role} | stage={stage}{dep_line}\n"
+        f"# PRISM TAG-TEAM SHARED PREFIX (__constant | CL_MEM_READ_ONLY)\n"
         f"# TASK: {task}\n"
-        f"# OWNED FILES (exclusive write scope): {owned_s}\n"
         f"# PRISM-MCP: use mcp__prism__prism_hydrate / prism_packet / prism_log before raw reads | max_rounds={max_rounds}\n"
-        f"{repo_ir_prompt}{imd_line}\n\n"
+        f"# MEMORY TIER (CL_MEM_HOST_NO_ACCESS): keep verbose test/compiler logs worker-local; return compact handoff only\n"
+        f"{repo_ir_prompt}\n\n"
+        f"# WORKER KERNEL ARGS | id={worker_id} | role={role} | stage={stage}{dep_line}\n"
+        f"# OWNED FILES (exclusive write scope): {owned_s}{imd_line}\n\n"
         f"{packet_text.rstrip()}\n\n"
         f"# TAG-TEAM HANDOFF (report ONCE when landed/held/stuck):\n"
         f"# return: branch, head_sha, diff_stat, oracle_cmd+exit, unchecked, verdict(HOLDS|FAULT)\n"
@@ -826,15 +977,36 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
 
     events = [json.loads(ln) for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     plan_ev = next((e for e in events if e.get("event") == "plan"), {})
-    done_evs = [e for e in events if e.get("event") == "worker_done"]
+    raw_done_evs = [e for e in events if e.get("event") == "worker_done"]
 
-    file_writers: dict[str, list[str]] = {}
-    out_of_scope: dict[str, list[str]] = {}
+    # Audacity `UndoPush::CONSOLIDATE`: sum telemetry across all attempts while folding
+    # consecutive retry events for the same `worker_id` into one latest net baton row.
     tot_in = 0
     tot_cache_read = 0
     tot_cache_create = 0
     tot_out = 0
     tot_cost = 0.0
+    attempts_by_wid: dict[str, int] = {}
+    latest_done_by_wid: dict[str, dict[str, Any]] = {}
+    wid_order: list[str] = []
+    for ev in raw_done_evs:
+        wid = str(ev.get("worker_id", ""))
+        if wid not in latest_done_by_wid:
+            wid_order.append(wid)
+        attempts_by_wid[wid] = attempts_by_wid.get(wid, 0) + 1
+        latest_done_by_wid[wid] = ev
+        c_tel = ev.get("claude_telemetry") if isinstance(ev.get("claude_telemetry"), dict) else {}
+        tot_in += int(c_tel.get("input_tokens", 0) or 0)
+        tot_cache_read += int(c_tel.get("cache_read_tokens", 0) or 0)
+        tot_cache_create += int(c_tel.get("cache_creation_tokens", 0) or 0)
+        tot_out += int(c_tel.get("output_tokens", 0) or 0)
+        tot_cost += float(c_tel.get("total_cost_usd", 0.0) or 0.0)
+
+    done_evs = [latest_done_by_wid[w] for w in wid_order]
+    consolidated_retries = sum(max(0, c - 1) for c in attempts_by_wid.values())
+
+    file_writers: dict[str, list[str]] = {}
+    out_of_scope: dict[str, list[str]] = {}
     worker_rows: list[dict[str, Any]] = []
 
     for ev in done_evs:
@@ -851,14 +1023,10 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
             if owned and f not in owned:
                 out_of_scope.setdefault(wid, []).append(f)
         c_tel = ev.get("claude_telemetry") if isinstance(ev.get("claude_telemetry"), dict) else {}
-        tot_in += int(c_tel.get("input_tokens", 0) or 0)
-        tot_cache_read += int(c_tel.get("cache_read_tokens", 0) or 0)
-        tot_cache_create += int(c_tel.get("cache_creation_tokens", 0) or 0)
-        tot_out += int(c_tel.get("output_tokens", 0) or 0)
-        tot_cost += float(c_tel.get("total_cost_usd", 0.0) or 0.0)
         worker_rows.append(
             {
                 "worker_id": wid,
+                "attempts": attempts_by_wid.get(wid, 1),
                 "ok": bool(ev.get("ok", False)),
                 "exit_code": int(ev.get("exit_code", -1)),
                 "duration_s": float(ev.get("duration_s", 0.0)),
@@ -894,6 +1062,7 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
         "ok": all(r["ok"] for r in worker_rows) and not overlaps and not out_of_scope,
         "run_id": plan_ev.get("run_id", sdir.name),
         "workers": worker_rows,
+        "consolidated_retries": consolidated_retries,
         "overlapping_writes": overlaps,
         "out_of_scope_writes": out_of_scope,
         "telemetry": {
@@ -960,6 +1129,7 @@ def run_tag_team(
     permission_mode: str | None = None,
     max_budget_usd: float | None = None,
     strict_mcp: bool = True,
+    rollback_on_fail: bool = False,
 ) -> dict[str, Any]:
     """Execute (or dry-run) a `TagTeamPlan` with auto-wired `prism-mcp` + live Claude telemetry.
 
@@ -1037,6 +1207,9 @@ def run_tag_team(
         summary_excerpt = ""
 
         def _finish(res_dict: dict[str, Any]) -> dict[str, Any]:
+            if rollback_on_fail and not res_dict.get("ok") and wt_path is not None and wt_path.is_dir():
+                tx = WorktreeTransactionScope(wt_path, base_sha=base_sha, enabled=True)
+                res_dict["rolled_back"] = tx.rollback()
             board_rec: dict[str, Any] = {
                 "ts": time.time(),
                 "event": "worker_done",
@@ -1047,6 +1220,7 @@ def run_tag_team(
                 "exit_code": res_dict["exit_code"],
                 "duration_s": res_dict["duration_s"],
                 "worktree": res_dict.get("worktree"),
+                "rolled_back": bool(res_dict.get("rolled_back", False)),
                 "summary_excerpt": summary_excerpt,
             }
             if claude_tel is not None:
