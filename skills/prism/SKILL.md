@@ -13,7 +13,7 @@ Keep context lean across **Claude Code** and **Antigravity** (model-agnostic —
   - **`> 150` lines (`> 400` tok), `>= 3` files, or `docs/codebase/*.md`:** call `prism_skeleton` (`4,000`-tok default cap; `> 10k`-tok `.md` defaults to headings TOC) or `prism_packet` first.
   - **`<= 400` est. tokens or exact pre-edit lines:** raw `Read` directly (`prism_skeleton`/`prism_packet` also auto raw-passthrough `<= 400` tok).
   - **Process agreements & UI JSX:** read `AGENTS.md` raw by seat (never blind-skeletonize safety rules); always `prism_hydrate` or raw `Read` before editing `.tsx`/`.jsx` JSX.
-  - **Languages:** Python, C/C++ (`.c`/`.cc`/`.cpp`/`.h`/`.hpp`), TS/JS (`.ts`/`.tsx`/`.js`/`.jsx`), Rust (`.rs`), SQL (`.sql`), Markdown (`.md`).
+  - **Keys / Formats:** Code (Python, C/C++, TS/JS/TSX, Rust, SQL), Process/Contract (`.md` rules/clauses), Ledger/Ops (`.jsonl`/`.json`/`.ledger` conservation + anomalies), Silicon (`prism_binary`).
 - **7 Read-Only MCP Tools (`< 1,000` tok schema):**
   - `prism_skeleton(paths, task?, sidechain_key_ids?, band_gains?, max_tokens=4000, passthrough_below_tokens=400)` — addressed map; `<= 400` tok raw; multi-file shared-bus ducking; large `.md` (<= 2.5 MB) TOC.
   - `prism_hydrate(path, event_ids?, lines?, include_constants=false, allow_large=false)` — **mandatory before ANY edit**; exact spans, line ranges (`["10-45"]`), or constants (guards `> 3,000`-tok containers).

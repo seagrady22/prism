@@ -42,6 +42,12 @@ from prism.bands import (
     BandCompressorSpec,
 )
 from prism.binary_xray import analyze_binary
+from prism.keys import (
+    LEDGER_SUFFIXES,
+    extract_ledger_skeleton,
+    extract_process_skeleton,
+    is_process_or_contract_doc,
+)
 from prism.log_filter import compress_log
 from prism.skeleton import (
     CompressedEvent,
@@ -549,11 +555,20 @@ def _build_gain_rack(
 
 
 def _extract_file_events(source: str, label: str) -> tuple[SkeletonEvent, ...]:
-    """Extract skeleton events for any supported file (including extra C/C++ suffixes)."""
+    """Extract skeleton events across Code, Process/Contract, and Ledger/Ops keys."""
+    suf = Path(label).suffix.lower()
+    if suf in LEDGER_SUFFIXES:
+        ledger_evs = extract_ledger_skeleton(source, label)
+        if ledger_evs:
+            return ledger_evs
+    if suf in _MD_SUFFIXES and is_process_or_contract_doc(source, label):
+        proc_evs = extract_process_skeleton(source, label)
+        if proc_evs:
+            return proc_evs
     events = extract_skeleton(source, label)
     if events:
         return events
-    if Path(label).suffix.lower() in _EXTRA_CPP_SUFFIXES:
+    if suf in _EXTRA_CPP_SUFFIXES:
         return extract_cpp_skeleton(source, label)
     return ()
 
