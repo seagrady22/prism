@@ -64,12 +64,16 @@ __all__ = [
     "score_task_relevance",
     "compress_skeleton",
     "render_skeleton",
+    "collapse_elided_gap_runs",
     "hydrate_spans",
     "main",
 ]
 
 SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
-    {".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sql", ".h", ".hpp", ".cpp", ".cc"}
+    {
+        ".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sql",
+        ".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl",
+    }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
 _SENSITIVE_NAMES = frozenset({".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"})
@@ -1083,6 +1087,9 @@ _CPP_MULTI_PUNCT = (
     "...", "::", "->*", "->", "<=>", "<=", ">=", "==", "!=",
     "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--",
 )
+# ALL-CAPS function-like macro names (`G_DEFINE_TYPE_WITH_CODE`, `GDCLASS`, `UCLASS`, `CL_API_SUFFIX__VERSION_1_0`)
+_CPP_CAPS_MACRO_RX = re.compile(r"[A-Z_][A-Z0-9_]{2,}\Z")
+_CPP_SUFFIXES = frozenset({".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl"})
 _CPP_ATTR_KW = frozenset({"alignas", "__attribute__", "__declspec", "decltype", "noexcept", "sizeof", "alignof"})
 _CPP_QUAL_KW = frozenset({"const", "volatile", "noexcept", "override", "final", "mutable", "throw"})
 _CPP_NON_FUNC_NAMES = frozenset({
@@ -2094,6 +2101,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
             paren_close = -1
             eq_before_paren = False
             op_name: str | None = None
+            wrapped_name = ""
             seen_brace_init = False
             while k < hi:
                 tk = code_toks[k]
@@ -2127,6 +2135,21 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 if tk.text == "(":
                     paren_idx = k
                     paren_close = _cpp_match_balanced(code_toks, k, "(", ")", hi)
+                    # Macro-wrapped / parenthesized function name: `POname(clFoo)(cl_kernel k) {` or `int (fn)(int)`
+                    nxt = paren_close + 1
+                    while nxt < hi and code_toks[nxt].kind == "PREPROC":
+                        nxt += 1
+                    if (
+                        paren_close == paren_idx + 2
+                        and code_toks[paren_idx + 1].kind == "IDENT"
+                        and paren_idx - 1 >= cur
+                        and code_toks[paren_idx - 1].kind == "IDENT"
+                        and nxt < hi
+                        and code_toks[nxt].text == "("
+                    ):
+                        wrapped_name = code_toks[paren_idx + 1].text
+                        paren_idx = nxt
+                        paren_close = _cpp_match_balanced(code_toks, nxt, "(", ")", hi)
                     break
                 k += 1
 
@@ -2151,6 +2174,19 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         after += 1
                         if at.text in ("noexcept", "throw") and after < hi and code_toks[after].text == "(":
                             after = _cpp_match_balanced(code_toks, after, "(", ")", hi) + 1
+                        continue
+                    if at.kind == "IDENT" and at.text in _CPP_ATTR_KW and after + 1 < hi and code_toks[after + 1].text == "(":
+                        # Trailing `__attribute__((noreturn))` / `__declspec(...)` after the parameter list
+                        after = _cpp_match_balanced(code_toks, after + 1, "(", ")", hi) + 1
+                        continue
+                    if (
+                        at.kind == "IDENT"
+                        and _CPP_CAPS_MACRO_RX.match(at.text)
+                        and after + 1 < hi
+                        and code_toks[after + 1].text in ("{", ";")
+                    ):
+                        # Bare ALL-CAPS suffix macro: `fn(...) CL_API_SUFFIX__VERSION_1_0 {` / `fn(...) NOEXCEPT_MACRO;`
+                        after += 1
                         continue
                     if at.text in ("&", "&&"):
                         saw_func_qual = True
@@ -2227,6 +2263,35 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         func_end_idx = after
                         func_sig_end_line = code_toks[after].end_line
 
+            if not is_func and paren_idx != -1 and not eq_before_paren and paren_idx - 1 >= cur:
+                # Semicolon-free declaration macro (`G_DEFINE_TYPE_WITH_CODE (...)`, `GDCLASS(A, B)`, `UCLASS(...)`,
+                # `Q_DECLARE_METATYPE(T)`): close it at its own `)` instead of scanning to the next far-away `;`
+                # (which swallowed every following definition into one giant `const`).
+                macro_tok = code_toks[paren_idx - 1]
+                nxt = paren_close + 1
+                while nxt < hi and code_toks[nxt].kind == "PREPROC":
+                    nxt += 1
+                nxt_text = code_toks[nxt].text if nxt < hi else ""
+                if (
+                    macro_tok.kind == "IDENT"
+                    and not wrapped_name
+                    and _CPP_CAPS_MACRO_RX.match(macro_tok.text)
+                    and any(ch.isalpha() for ch in macro_tok.text)
+                    and paren_close < hi
+                    and code_toks[paren_close].text == ")"
+                    and nxt_text not in (";", "{", "=", "->", ":", "&", "&&", ",", "[", "(", ".")
+                    and nxt_text not in _CPP_QUAL_KW
+                    and nxt_text != "requires"
+                ):
+                    end_l = code_toks[paren_close].end_line
+                    if not in_class:
+                        s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                        sig = _cpp_sig_text(lines, code_toks[decl_start].start_line, end_l, doc)
+                        add_ev(f"{prefix}{macro_tok.text}", "const", s_line, end_l, sig)
+                    floor = max(floor, end_l)
+                    idx = paren_close + 1
+                    continue
+
             if is_func:
                 # Determine function / method name right before `paren_idx`
                 def _back_qual(start_q: int) -> list[str]:
@@ -2269,7 +2334,9 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                             elif code_toks[q].text == "<":
                                 depth -= 1
                             q -= 1
-                    if q >= cur and code_toks[q].kind == "IDENT":
+                    if wrapped_name and q >= cur and code_toks[q].text == ")":
+                        fn_name = wrapped_name
+                    elif q >= cur and code_toks[q].kind == "IDENT":
                         base = code_toks[q].text
                         q -= 1
                         if q >= cur and code_toks[q].text == "~":
@@ -2362,7 +2429,7 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_rust_skeleton(source, path, band=band)
     if suf == ".sql":
         return extract_sql_skeleton(source, path, band=band)
-    if suf in (".h", ".hpp", ".cpp", ".cc"):
+    if suf in _CPP_SUFFIXES:
         return extract_cpp_skeleton(source, path, band=band)
     return ()
 
@@ -2619,9 +2686,163 @@ def _render_entry(ce: CompressedEvent, sources_by_path: Mapping[str, str]) -> st
     return _render_head(ev, ce.mode)
 
 
-def render_skeleton(compressed: CompressedSkeleton, sources_by_path: Mapping[str, str]) -> str:
-    """The skeleton as text. Its header gives the files' tokens and the tokens of this text."""
-    body = "\n".join(_render_entry(ce, sources_by_path) for ce in compressed.events)
+def collapse_elided_gap_runs(
+    events: Sequence[SkeletonEvent | CompressedEvent],
+    all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]],
+) -> dict[str, list[tuple[int, int, int]]]:
+    """Contiguous runs of elided entries per file, as `(start_line, end_line, count)` in line order.
+
+    `events` are the entries that stay visible; every entry of `all_events_by_path` that is not
+    among them (by `event_id`) is elided. Neighbouring elided entries with no visible entry
+    starting between them form one run. Files without elided entries are left out.
+    """
+    kept_ids = {(e.event if isinstance(e, CompressedEvent) else e).event_id for e in events}
+    runs: dict[str, list[tuple[int, int, int]]] = {}
+    for path, all_evs in all_events_by_path.items():
+        plain = [e.event if isinstance(e, CompressedEvent) else e for e in all_evs]
+        plain.sort(key=lambda e: (e.start_line, e.end_line))
+        out: list[tuple[int, int, int]] = []
+        cur: list[int] | None = None
+        seen: set[str] = set()
+        for ev in plain:
+            if ev.event_id in seen:
+                continue
+            seen.add(ev.event_id)
+            if ev.event_id in kept_ids:
+                if cur is not None:
+                    out.append((cur[0], cur[1], cur[2]))
+                    cur = None
+                continue
+            if cur is None:
+                cur = [ev.start_line, ev.end_line, 1]
+            else:
+                cur[1] = max(cur[1], ev.end_line)
+                cur[2] += 1
+        if cur is not None:
+            out.append((cur[0], cur[1], cur[2]))
+        if out:
+            runs[path] = out
+    return runs
+
+
+def _gap_marker(run: tuple[int, int, int]) -> str:
+    start, end, count = run
+    return f"# [-{max(1, end - start + 1)}L: L{start}-L{end}, {count} elided]"
+
+
+def _render_collapsed_body(
+    compressed: CompressedSkeleton,
+    sources_by_path: Mapping[str, str],
+    *,
+    collapse_gaps: bool,
+    suppress_repeat_headers: bool,
+    all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None,
+) -> str:
+    """Body lines for the opt-in compact rendering (gap markers and/or one path header per file run)."""
+    by_path: dict[str, list[CompressedEvent]] = {}
+    for ce in compressed.events:
+        by_path.setdefault(ce.event.path, []).append(ce)
+
+    # What stays a visible entry: everything, unless gaps collapse -- then `addr` entries are elided
+    # (a lone `addr` between visible entries is cheaper than its marker and stays as it is).
+    visible: set[str] = {ce.event.event_id for ce in compressed.events}
+    lead: dict[str, list[str]] = {}            # path -> markers before its first rendered entry
+    trail: dict[str, list[str]] = {}           # event_id -> markers right after that entry
+    orphan: list[tuple[str, list[str]]] = []   # files with nothing left but markers
+    if collapse_gaps:
+        universe: dict[str, list[SkeletonEvent | CompressedEvent]] = {p: list(v) for p, v in by_path.items()}
+        for p, evs in (all_events_by_path or {}).items():
+            universe.setdefault(p, []).extend(evs)
+        present_addr = {ce.event.event_id: ce for ce in compressed.events if ce.mode == "addr"}
+        kept = [ce for ce in compressed.events if ce.mode != "addr"]
+        runs = collapse_elided_gap_runs(kept, universe)
+        for p, p_runs in runs.items():
+            plain = {(e.event if isinstance(e, CompressedEvent) else e).event_id: (e.event if isinstance(e, CompressedEvent) else e) for e in universe[p]}
+            kept_p = sorted((ce.event for ce in kept if ce.event.path == p), key=lambda e: (e.start_line, e.end_line))
+            markers: list[tuple[int, str]] = []
+            for run in p_runs:
+                if run[2] == 1:
+                    lone = next(
+                        (e for e in plain.values() if e.event_id in present_addr and (e.start_line, e.end_line) == run[:2]),
+                        None,
+                    )
+                    if lone is not None:
+                        continue  # stays a plain `[addr]` line
+                markers.append((run[0], _gap_marker(run)))
+                for e in plain.values():
+                    if e.event_id in present_addr and run[0] <= e.start_line and e.end_line <= run[1]:
+                        visible.discard(e.event_id)
+            for start, marker in markers:
+                before = [e for e in kept_p if e.start_line <= start]
+                still_shown = [ce for ce in by_path.get(p, []) if ce.event.event_id in visible]
+                if before:
+                    trail.setdefault(before[-1].event_id, []).append(marker)
+                elif still_shown:
+                    lead.setdefault(p, []).append(marker)
+                else:
+                    if not orphan or orphan[-1][0] != p:
+                        orphan.append((p, []))
+                    orphan[-1][1].append(marker)
+
+    out: list[str] = []
+    last_path: str | None = None
+
+    def head_for(path: str) -> None:
+        nonlocal last_path
+        if suppress_repeat_headers and path != last_path:
+            out.append(f"## {path}")
+        last_path = path
+
+    def tag(marker: str, path: str) -> str:
+        return marker if suppress_repeat_headers else f"{marker} {path}"
+
+    led: set[str] = set()
+    for ce in compressed.events:
+        ev = ce.event
+        if ev.event_id not in visible:
+            continue
+        head_for(ev.path)
+        if ev.path not in led:
+            led.add(ev.path)
+            out.extend(tag(m, ev.path) for m in lead.get(ev.path, ()))
+        entry = _render_entry(ce, sources_by_path)
+        if suppress_repeat_headers and ev.event_id.startswith(ev.path):
+            entry = entry.replace(f"] {ev.event_id} (L", f"] {ev.event_id[len(ev.path):]} (L", 1)
+        out.append(entry)
+        out.extend(tag(m, ev.path) for m in trail.get(ev.event_id, ()))
+    for p, markers in orphan:
+        head_for(p)
+        out.extend(tag(m, p) for m in markers)
+    return "\n".join(out)
+
+
+def render_skeleton(
+    compressed: CompressedSkeleton,
+    sources_by_path: Mapping[str, str],
+    *,
+    collapse_gaps: bool = False,
+    suppress_repeat_headers: bool = False,
+    all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None = None,
+) -> str:
+    """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
+
+    Opt-in compaction (both off by default, so the default text is unchanged):
+    - `collapse_gaps`: each contiguous run of elided entries (two or more `addr` entries, plus any
+      entry of `all_events_by_path` that was gated out of `compressed`) becomes one marker
+      `# [-{n_lines}L: L{s}-L{e}, {count} elided]`; the lines stay reachable by line range.
+    - `suppress_repeat_headers`: a `## path` line opens each run of entries of one file and the
+      entries under it drop the repeated path (`::Class.method` instead of `path::Class.method`).
+    """
+    if collapse_gaps or suppress_repeat_headers:
+        body = _render_collapsed_body(
+            compressed,
+            sources_by_path,
+            collapse_gaps=collapse_gaps,
+            suppress_repeat_headers=suppress_repeat_headers,
+            all_events_by_path=all_events_by_path,
+        )
+    else:
+        body = "\n".join(_render_entry(ce, sources_by_path) for ce in compressed.events)
     paths = dict.fromkeys(ce.event.path for ce in compressed.events)
     raw = sum(estimate_tokens(sources_by_path[p]) for p in paths if p in sources_by_path) or compressed.raw_total_tokens
     shown = estimate_tokens(body)

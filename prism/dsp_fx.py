@@ -69,6 +69,9 @@ __all__ = [
     "build_repo_ir",
     "comb_notch_note",
     "doppler_trajectory_shift",
+    "KNOB_PRESETS",
+    "select_knob_preset",
+    "compute_frame_stats",
 ]
 
 # ---------------------------------------------------------------------------
@@ -385,8 +388,14 @@ def apply_split_band_deesser(
     budget_tokens: int,
     *,
     task: str = "",
+    addr_floor_cap_ratio: float = 0.45,
+    addr_floor_cap_min: int = 240,
 ) -> tuple[CompressedSkeleton, list[str], dict[str, Any]]:
     """Ch. 12 Fig. 12.10 & Fig. 12.14a: Split-Band De-Esser + Pre-Compression Noise Gate.
+
+    `addr_floor_cap_ratio` / `addr_floor_cap_min` are live knobs (see `KNOB_PRESETS`): the `[addr]`
+    floor may take at most `max(addr_floor_cap_min, addr_floor_cap_ratio * budget_tokens)` tokens
+    before the gate starts dropping the lowest-relevance tail.
 
     Runs BEFORE Dynamic EQ and Soft-Knee Compression (Order Summary #2, p. 298):
       1. Split-Band De-Esser (Fig. 12.14a, p. 300): isolates sibilant structural chatter
@@ -436,7 +445,7 @@ def apply_split_band_deesser(
     gated_ids: list[str] = []
     addr_floor_tok = sum(ce.event.addr_tokens for ce in items)
     noise_ceiling = max(240, int(0.35 * budget_tokens))
-    addr_floor_cap = max(240, int(0.45 * budget_tokens))
+    addr_floor_cap = max(int(addr_floor_cap_min), int(addr_floor_cap_ratio * budget_tokens))
     _signal_reasons = frozenset({"synergy_fuse", "reverb_1hop", "neighbor_guard", "task", "bus_hub", "parallel_upward"})
 
     # Tier-A candidates: below adaptive gate threshold T_gate (room hiss)
@@ -716,8 +725,13 @@ def apply_lookahead_soft_knee(
     task: str = "",
     ratio: float = 4.0,
     knee_width: float = 0.25,
+    full_promote_raw_cap: int = 220,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
-    """Ch. 6 Lookahead Soft-Knee + Ch. 12 Sidechain HPF (p. 301) & Parallel Upward Boost (pp. 298-299)."""
+    """Ch. 6 Lookahead Soft-Knee + Ch. 12 Sidechain HPF (p. 301) & Parallel Upward Boost (pp. 298-299).
+
+    `full_promote_raw_cap` is a live knob (see `KNOB_PRESETS`): the parallel upward boost lifts a
+    `stub` to `full` only when its source is at most that many tokens.
+    """
     paths = list(dict.fromkeys(ce.event.path for ce in comp.events))
     if len(paths) < 2:
         return comp, {"active": False, "ratio": ratio, "knee": knee_width, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
@@ -851,7 +865,7 @@ def apply_lookahead_soft_knee(
             cands.sort(key=lambda i: (-rel[i], -items[i].event.novelty_crest))
             for i in cands[:2]:
                 ev = items[i].event
-                target_mode = "full" if (items[i].mode == "stub" and ev.raw_tokens <= 220) else ("stub" if items[i].mode == "addr" else None)
+                target_mode = "full" if (items[i].mode == "stub" and ev.raw_tokens <= full_promote_raw_cap) else ("stub" if items[i].mode == "addr" else None)
                 if target_mode is None:
                     continue
                 target_tok = ev.raw_tokens if target_mode == "full" else ev.stub_tokens
@@ -2177,3 +2191,113 @@ def doppler_trajectory_shift(
         out["chirp_crossing"] = chirp_crossing
     return out
 
+
+# ---------------------------------------------------------------------------
+# Live knob presets (S / M / L by raw input size) + Audacity-style FrameStats
+# ---------------------------------------------------------------------------
+
+KNOB_PRESETS: dict[str, dict[str, float | int]] = {
+    # "S": < 10k raw tokens -- small slices can afford a generous addr floor and big full promotions
+    "S": {
+        "addr_floor_cap_ratio": 0.55,
+        "addr_floor_cap_min": 240,
+        "aa_min_headroom": 0,
+        "collision_floor_tokens": 60,
+        "full_promote_raw_cap": 320,
+        "reverb_reserve_ratio": 0.05,
+    },
+    # "M": 10k-50k raw tokens -- the historical hard-coded defaults
+    "M": {
+        "addr_floor_cap_ratio": 0.45,
+        "addr_floor_cap_min": 240,
+        "aa_min_headroom": 120,
+        "collision_floor_tokens": 100,
+        "full_promote_raw_cap": 220,
+        "reverb_reserve_ratio": 0.08,
+    },
+    # "L": > 50k raw tokens -- monoliths: tight addr floor, small promotions, larger reserves
+    "L": {
+        "addr_floor_cap_ratio": 0.30,
+        "addr_floor_cap_min": 160,
+        "aa_min_headroom": 180,
+        "collision_floor_tokens": 160,
+        "full_promote_raw_cap": 140,
+        "reverb_reserve_ratio": 0.10,
+    },
+}
+_KNOB_S_MAX_RAW = 10_000
+_KNOB_M_MAX_RAW = 50_000
+
+
+def select_knob_preset(raw_tokens: int) -> tuple[str, dict[str, float | int]]:
+    """The preset for an input of `raw_tokens`: `"S"` under 10k, `"M"` for 10k-50k, `"L"` above 50k.
+
+    Returns `(name, knobs)`; `knobs` is a copy, so callers may override single values.
+    """
+    raw = max(0, int(raw_tokens))
+    name = "S" if raw < _KNOB_S_MAX_RAW else ("M" if raw <= _KNOB_M_MAX_RAW else "L")
+    return name, dict(KNOB_PRESETS[name])
+
+
+def compute_frame_stats(
+    comp: CompressedSkeleton,
+    sources_by_path: Mapping[str, str],
+    *,
+    gated_count: int = 0,
+    unparsed_raw_tokens: int = 0,
+    anchor_ids: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Audacity-style `FrameStats` of one compressed frame: what was kept, dropped, and how honestly.
+
+    - `full_kept` / `stub_kept` / `addr_kept`: entries per mode; `gated_count`: entries gated out.
+    - `parsed_raw_tokens`: tokens of the files that produced at least one entry (their whole source
+      when it is in `sources_by_path`, else the entries' own source tokens).
+    - `unparsed_raw_tokens`: tokens of files that produced no entry at all. Pass it explicitly, or
+      leave it 0 to count the `sources_by_path` files that have no entry in `comp`.
+    - `effective_compression_ratio`: `parsed_raw_tokens / compressed tokens`. Unparsed tokens are
+      NEVER in it: a file the parser dropped silently saved nothing and must not inflate the ratio.
+    - `peak_slew`: highest `measure_event_slew` rate among the kept code entries.
+    - `anchors_preserved`: every id of `anchor_ids` (or a member of it, for a class id) is still in
+      the frame. True when there are no anchors.
+    """
+    modes = Counter(ce.mode for ce in comp.events)
+    by_path_raw: dict[str, int] = defaultdict(int)
+    for ce in comp.events:
+        by_path_raw[ce.event.path] += ce.event.raw_tokens
+
+    parsed_raw = 0
+    for path, ev_raw in by_path_raw.items():
+        src = sources_by_path.get(path)
+        parsed_raw += estimate_tokens(src) if src else ev_raw
+    auto_unparsed = sum(
+        estimate_tokens(src) for path, src in sources_by_path.items() if path not in by_path_raw and src and src.strip()
+    )
+    unparsed = int(unparsed_raw_tokens) if unparsed_raw_tokens > 0 else auto_unparsed
+
+    compressed_tokens = sum(ce.tokens_used for ce in comp.events)
+    ratio = round(parsed_raw / compressed_tokens, 2) if compressed_tokens > 0 and parsed_raw > 0 else 0.0
+
+    peak_slew = 0.0
+    for ce in comp.events:
+        src = sources_by_path.get(ce.event.path)
+        if src and ce.event.kind in _CODE_KINDS:
+            peak_slew = max(peak_slew, float(measure_event_slew(ce.event, src)["slew_rate"]))
+
+    kept_ids = {ce.event.event_id for ce in comp.events}
+    anchors = [a for a in anchor_ids if a]
+    anchors_preserved = all(
+        a in kept_ids or any(k.startswith(a + ".") or k.startswith(a + "@") for k in kept_ids) for a in anchors
+    )
+
+    return {
+        "full_kept": modes.get("full", 0),
+        "stub_kept": modes.get("stub", 0),
+        "addr_kept": modes.get("addr", 0),
+        "gated_count": max(0, int(gated_count)),
+        "unparsed_raw_tokens": unparsed,
+        "parsed_raw_tokens": parsed_raw,
+        "compressed_tokens": compressed_tokens,
+        "effective_compression_ratio": ratio,
+        "peak_slew": round(peak_slew, 3),
+        "anchors_preserved": anchors_preserved,
+    }
