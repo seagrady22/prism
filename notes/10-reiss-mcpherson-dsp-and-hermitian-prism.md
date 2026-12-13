@@ -1,7 +1,7 @@
 # Note 10 — Reiss & McPherson DSP Signal Chain, 4-Key Transposition, Binary SSA DAG & Hermitian Synergy
 
 **Date:** 2026-12-13  
-**Scope:** Complete engineering ledger of the `prism-mcp` v0.3.0 → v0.4.0 architecture (`feat/prism-mcp`, 100% pure Python stdlib, `114/114` pytest passing, `< 1,000` est-token MCP schema) and the verified GEX production benchmarks that falsified or confirmed each primitive.
+**Scope:** Complete engineering ledger of the `prism-mcp` v0.3.0 → v0.4.0 architecture (`feat/prism-mcp`, 100% pure Python stdlib, `129/129` pytest passing, `< 1,000` est-token MCP schema) and the verified GEX production benchmarks that falsified or confirmed each primitive.
 
 > **Book Reference:** Joshua D. Reiss & Andrew P. McPherson, *Audio Effects: Theory, Implementation and Application* (CRC Press / Taylor & Francis Group, 2015).
 
@@ -93,7 +93,7 @@ Every primitive maps 1:1 from *Audio Effects: Theory, Implementation and Applica
   - **Zero third-party runtime dependencies:** `tests/test_zero_deps.py` PASS (`100%` stdlib).
   - **Schema BND Cap:** `tools/list` = **`3,860 B` (`965.0` est tok `< 1,000` tok limit)**.
   - **Blue-Team Confinement:** Root path jail, symlink escape refusal, sensitive deny-list (`.env`, `.secrets`, `.csv`, `.xlsx`, `.pdf`, `.db`, `.sqlite` never bypassed).
-  - **Test Suite:** **`124/124` pytest passing** (`14.06s`).
+  - **Test Suite:** **`129/129` pytest passing**.
 
 ---
 
@@ -134,8 +134,20 @@ Direct audit & implementation against photographed pages of Reiss & McPherson (C
 
 ---
 
-## 7. Remaining High-Yield Book Pages (If Pulling Next)
+## 7. Live 6-Worker Claude Tag-Team Peer Audit & Hardening (`review-20261213`)
 
-1. **Ch. 10 The Doppler Effect (`pp. 242–246`):** General Doppler derivation + time-varying delay-line reads (`v_r(t)` over git commit churn / edit velocity).
-2. **Ch. 6 Dynamic Range Compression (`pp. 145–155`):** Attack/Release envelope ballistics ($\alpha_A, \alpha_R$) for multi-turn `prism_session` budget recovery without pumping.
-3. **Ch. 7 Overdrive & Intermodulation Distortion (`pp. 177, 180–181`):** Exact IMD ($f_1 \pm f_2$) cross-talk formula for detecting two high-slew mutations colliding inside one context window.
+First end-to-end live `--exec` Tag-Team run (`Gemini ↔ 6 parallel Claude Sonnet workers` via `bin/tag-team` over `prism-mcp --strict-mcp-config`):
+- **Brief Compression:** `89,845 raw -> 9,848 brief tok` (**`9.12×`**, **`89.0%`** saved), `3` automatic Ch. 7 IMD Stage-2 splits (`0` high-IMD shards), `delay_lines = min(7, 6) = 6`.
+- **Live Claude Telemetry:** `6/6 ok=True exit=0` in **`1m 49s`**, `in=46`, `cache_create=158,652`, `cache_read=654,113` (**`80.5%`** true weighted cache hit), `out=31,410`, total **`\$1.0142`**, **`0` P0s**, **`14` P1 findings triaged and fixed** (+ `5` regression tests added, including fixing a real phantom self-declaration edge bug in `prism/skeleton.py::extract_call_edges` caught by the new IMD generic-leaf test):
+  - `prism/dsp_fx.py`: Per-file top-4 IMD hotspot selection (prevents single-file domination), generic leaf stoplist (`main`, `run`, `get`, …), explicit `fallback` flag & NaN/zero guard in `solve_vbap_3d`, `threshold > 0` / `c_turns > 0` validation, exact test-file elevation match, normalized full-path Doppler stale match + history pruning.
+  - `prism/skeleton.py`: Strip an event's own declared symbol name from its declaration line inside `extract_call_edges` so unrelated same-named functions (`def main()`) never fabricate phantom cross-file edges.
+  - `prism/synth.py`: Tiered FM modulator priority (`file:line` > `file::fn` > `fn()` > `err:`), strict `duck_gain <= 0.0` mute & unified blocklist in `apply_reverb_halo`, `delay_turns <= 0` guard in `format_delay_tap`, newline sanitization + strict first-grain budget clipping in `granular_cloud`.
+  - `prism/mcp_server.py`: Hardened `serve_stdio` (`MAX_STDIO_LINE_BYTES = 4 MB`, `RecursionError`/`ValueError` -> `-32700`, `BrokenPipeError`, guarded `handle_message`) + expanded Blue-Team deny-list (`.envrc`, `.env-*`, `.env_*`, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `credentials.json`, `secrets.json`, `.aws/credentials`, `.ssh/config`, `.git/config`, `.claude/settings.local.json`, `.jks`/`.keystore`/`.ppk`/`.p8`/`.gpg`/`.asc`).
+  - `prism/tag_team.py`: Headless `--permission-prompts none` + `--allowedTools` + `_ALLOWED_PERMISSION_MODES` (refuses `bypassPermissions`), `max_budget_usd` floor `0.01`, `validate_worktree_base` repo-nesting refusal, symlink-safe `discover_target_paths`, NUL-safe `_git_worktree_changed_files`, true weighted `cache_hit_pct` (including `cache_creation_tokens`), post-run `out_of_scope_writes` check, locked `git worktree add` + `board.jsonl`, `start_new_session=True` + `os.killpg` timeout cleanup, and Stage `N+1` fail-fast gating.
+
+---
+
+## 8. Remaining Unseen Book Spreads (Optional)
+
+1. **Ch. 9 Ambisonics Decoding & VBAP Bridge (`pp. 222–224, 232–234`):** Multi-speaker Ambisonics decode matrix & Ambisonics↔VBAP synthesis.
+2. **Ch. 11 Critical Distance & Convolutional Reverb (`pp. 256–257, 267–269`):** Critical distance $D_c$ (direct-to-reverberant crossover) & FFT-partitioned convolutional IR.

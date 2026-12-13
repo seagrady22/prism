@@ -160,17 +160,32 @@ _BINARY_XRAY_SUFFIXES: frozenset[str] = frozenset({".wasm", ".dylib", ".so", ".o
 _DENY_EXACT_NAMES: frozenset[str] = frozenset(
     {
         ".env",
+        ".envrc",
         ".secrets",
         ".claude.json",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".htpasswd",
+        "credentials.json",
+        "secrets.json",
+        "authorized_keys",
+        "known_hosts",
     }
 )
 _ALLOW_ENV_EXCEPTIONS: frozenset[str] = frozenset({".env.example"})
 _DENY_SUFFIXES: tuple[str, ...] = (
-    # Private keys / certificates
+    # Private keys / certificates / keystores
     ".pem",
     ".key",
     ".p12",
     ".pfx",
+    ".jks",
+    ".keystore",
+    ".ppk",
+    ".p8",
+    ".gpg",
+    ".asc",
     # SQLite databases & journals
     ".db",
     ".db-wal",
@@ -198,6 +213,15 @@ _DENY_KEY_PREFIXES: tuple[str, ...] = (
     "id_ecdsa",
     "id_dsa",
 )
+_DENY_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        (".claude", "projects"),
+        (".claude", "settings.local.json"),
+        (".aws", "credentials"),
+        (".ssh", "config"),
+        (".git", "config"),
+    }
+)
 _EXTRA_CPP_SUFFIXES: frozenset[str] = frozenset({".c", ".cxx", ".hh", ".hxx"})
 _JSX_SUFFIXES: frozenset[str] = frozenset({".tsx", ".jsx"})
 _MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown"})
@@ -218,9 +242,9 @@ def _matches_deny_list(raw_path: str) -> bool:
     if not parts:
         return False
 
-    # Block .claude/projects anywhere in path (case-insensitive)
+    # Block sensitive path pairs anywhere in path (case-insensitive)
     for idx in range(len(parts) - 1):
-        if parts[idx] == ".claude" and parts[idx + 1] == "projects":
+        if (parts[idx], parts[idx + 1]) in _DENY_PATH_PAIRS:
             return True
 
     # Block any directory or file segment matching .secrets*, .claude.json, or .env* (except .env.example)
@@ -229,7 +253,11 @@ def _matches_deny_list(raw_path: str) -> bool:
             return True
         if part == ".claude.json":
             return True
-        if part == ".env" or (part.startswith(".env.") and part not in _ALLOW_ENV_EXCEPTIONS):
+        if (
+            part == ".env"
+            or part == ".envrc"
+            or (part.startswith((".env.", ".env-", ".env_")) and part not in _ALLOW_ENV_EXCEPTIONS)
+        ):
             return True
 
     base = parts[-1]
@@ -3099,6 +3127,9 @@ def _tool_text_response(payload: dict[str, Any], *, is_error: bool = False) -> d
     }
 
 
+MAX_STDIO_LINE_BYTES = 4_000_000
+
+
 def serve_stdio(
     server: PrismMCPServer | None = None,
     *,
@@ -3110,29 +3141,53 @@ def serve_stdio(
     in_stream = stdin if stdin is not None else sys.stdin
     out_stream = stdout if stdout is not None else sys.stdout
 
-    for raw_line in in_stream:
+    def _emit(payload: dict[str, Any]) -> bool:
+        try:
+            out_stream.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n")
+            out_stream.flush()
+            return True
+        except BrokenPipeError:
+            return False
+
+    while True:
+        raw_line = in_stream.readline(MAX_STDIO_LINE_BYTES + 1)
+        if not raw_line:
+            break
+        if len(raw_line) > MAX_STDIO_LINE_BYTES and not raw_line.endswith("\n"):
+            # Drain remainder of oversized line safely and return JSON-RPC error
+            while True:
+                chunk = in_stream.readline(65536)
+                if not chunk or chunk.endswith("\n"):
+                    break
+            if not _emit(_jsonrpc_error(None, -32600, "Invalid Request: frame exceeds max line size")):
+                break
+            continue
+
         line = raw_line.strip()
         if not line:
             continue
 
         try:
             decoded = json.loads(line)
-        except json.JSONDecodeError as exc:
-            err_resp = _jsonrpc_error(None, -32700, f"Parse error: {exc.msg}")
-            out_stream.write(json.dumps(err_resp, separators=(",", ":"), ensure_ascii=False) + "\n")
-            out_stream.flush()
+        except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+            msg = exc.msg if isinstance(exc, json.JSONDecodeError) else type(exc).__name__
+            if not _emit(_jsonrpc_error(None, -32700, f"Parse error: {msg}")):
+                break
             continue
 
         if not isinstance(decoded, dict):
-            err_resp = _jsonrpc_error(None, -32600, "Invalid Request: expected JSON object")
-            out_stream.write(json.dumps(err_resp, separators=(",", ":"), ensure_ascii=False) + "\n")
-            out_stream.flush()
+            if not _emit(_jsonrpc_error(None, -32600, "Invalid Request: expected JSON object")):
+                break
             continue
 
-        response = srv.handle_message(decoded)
+        try:
+            response = srv.handle_message(decoded)
+        except Exception:
+            req_id = decoded.get("id") if "id" in decoded else None
+            response = _jsonrpc_error(req_id, -32603, "Internal server error") if req_id is not None else None
         if response is not None:
-            out_stream.write(json.dumps(response, separators=(",", ":"), ensure_ascii=False) + "\n")
-            out_stream.flush()
+            if not _emit(response):
+                break
 
     return 0
 

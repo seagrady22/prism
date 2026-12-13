@@ -218,16 +218,29 @@ def granular_cloud(
             unique_grains.append(g)
 
     # Pass 3: Select highest-density grains under strict budget_tokens
-    header = f"# PRISM GRANULAR CLOUD | query: {query[:160]} | window=+/-{window}L | files_scanned={len(all_lines_by_path)}\n"
-    avail_budget = max(64, budget_tokens - estimate_tokens(header) - 52)
+    safe_query = " ".join(query.split())[:160]
+    header = f"# PRISM GRANULAR CLOUD | query: {safe_query} | window=+/-{window}L | files_scanned={len(all_lines_by_path)}\n"
+    avail_budget = max(32, budget_tokens - estimate_tokens(header) - 52)
     selected: list[dict[str, Any]] = []
     used_tok = 0
     omitted = 0
+    clipped_first = False
     for g in unique_grains:
         if len(selected) >= max_grains:
             omitted += 1
             continue
-        if used_tok + g["tokens"] > avail_budget and selected:
+        if used_tok + g["tokens"] > avail_budget:
+            if not selected:
+                # Strictly clip an oversized first grain to budget instead of blowing budget silently
+                max_chars = max(64, (avail_budget - 16) * 4)
+                if len(g["body"]) > max_chars:
+                    g = dict(g)
+                    g["body"] = g["body"][:max_chars].rstrip() + "\n... [clipped to budget]"
+                    g["tokens"] = estimate_tokens(g["body"]) + 12
+                    clipped_first = True
+                selected.append(g)
+                used_tok += g["tokens"]
+                continue
             omitted += 1
             continue
         selected.append(g)
@@ -276,7 +289,7 @@ def granular_cloud(
         "cloud_tokens": cloud_tok,
         "compression_ratio": ratio,
         "savings_pct": saved,
-        "truncated": omitted > 0,
+        "truncated": omitted > 0 or clipped_first,
         "cloud": cloud,
     }
 
@@ -316,18 +329,27 @@ def extract_fm_modulator(task: str, events: Sequence[SkeletonEvent]) -> tuple[li
             matched.append(eid)
             signals.append(sig)
 
+    # Tiered priority: [0] exact file:line frames -> [1] file::fn frames -> [2] fn() calls -> [3] err body terms
+    # Ensures common error terms never crowd out exact traceback frame hits!
+    tiered: list[tuple[int, str, str]] = []
     for ev in events:
         ev_base = Path(ev.path).name.lower()
         leaf = ev.event_id.split("::", 1)[-1].split(".")[-1].lower()
         for fname, lineno, fn_name in file_line_hits:
             if ev_base == fname and ev.start_line <= lineno <= ev.end_line:
-                _add(ev.event_id, f"{fname}:{lineno}")
+                tiered.append((0, ev.event_id, f"{fname}:{lineno}"))
             elif fn_name and ev_base == fname and leaf == fn_name:
-                _add(ev.event_id, f"{fname}::{fn_name}")
+                tiered.append((1, ev.event_id, f"{fname}::{fn_name}"))
         if leaf in func_mentions:
-            _add(ev.event_id, f"fn:{leaf}()")
+            tiered.append((2, ev.event_id, f"fn:{leaf}()"))
         if err_mentions and any(em in ev.body_terms for em in err_mentions):
-            _add(ev.event_id, f"err:{ev.event_id}")
+            tiered.append((3, ev.event_id, f"err:{ev.event_id}"))
+
+    tiered.sort(key=lambda t: t[0])
+    for _, eid, sig in tiered:
+        _add(eid, sig)
+        if len(matched) >= 6:
+            break
 
     return matched[:6], signals[:6]
 
@@ -346,8 +368,9 @@ def apply_reverb_halo(
     Ch. 12 pp. 298 & 303: runs AFTER EQ/compression/budget-limiting so tails decay naturally,
     and respects envelope-driven pre-reverb ducking (`max_added_tokens`, `duck_gain` in [0, 1]).
     """
+    clamped_duck = round(max(0.0, min(1.0, float(duck_gain))), 3)
     if not seed_ids or not comp.events:
-        return comp, {"hop0": 0, "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": round(duck_gain, 3)}
+        return comp, {"hop0": 0, "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": clamped_duck}
 
     edges = extract_call_edges(skel_events, skel_sources)
     hop0 = set(seed_ids)
@@ -363,24 +386,28 @@ def apply_reverb_halo(
     hop2 -= hop1
 
     if not hop1 and not hop2:
-        return comp, {"hop0": len(hop0), "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": round(duck_gain, 3)}
+        return comp, {"hop0": len(hop0), "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": clamped_duck}
 
     items = list(comp.events)
     changed = False
     promoted_hop1 = 0
     added_tok = 0
 
+    # Ch. 12 p. 303: duck_gain == 0.0 strictly mutes 1-hop expansion even when called directly
+    eff_max_added = 0 if clamped_duck <= 0.0 else max_added_tokens
+    _blocked_reverb = frozenset({"synergy_duck", "deess_notch", "unmask_notch", "sidechain_key"})
+
     # Promote highest-crest 1-hop reflections first within ducked headroom cap
     hop1_cands = [
         i
         for i, ce in enumerate(items)
-        if ce.event.event_id in hop1 and ce.mode == "addr" and ce.reason not in ("synergy_duck", "deess_notch")
+        if ce.event.event_id in hop1 and ce.mode == "addr" and ce.reason not in _blocked_reverb
     ]
     hop1_cands.sort(key=lambda i: (-items[i].event.novelty_crest, items[i].event.stub_tokens))
     for i in hop1_cands:
         ce = items[i]
         delta = max(0, ce.event.stub_tokens - ce.tokens_used)
-        if max_added_tokens is not None and (added_tok + delta) > max_added_tokens:
+        if eff_max_added is not None and (added_tok + delta) > eff_max_added:
             continue
         items[i] = CompressedEvent(ce.event, "stub", ce.event.stub_tokens, "reverb_1hop")
         added_tok += delta
@@ -390,7 +417,7 @@ def apply_reverb_halo(
     # 2-hop addr tagging is 0 extra tokens (pure phase label for Phaser ordering)
     for i, ce in enumerate(items):
         eid = ce.event.event_id
-        if eid in hop2 and ce.mode == "addr" and ce.reason not in ("synergy_duck", "deess_notch", "sidechain_key"):
+        if eid in hop2 and ce.mode == "addr" and ce.reason not in _blocked_reverb:
             items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "reverb_2hop")
             changed = True
 
@@ -399,7 +426,7 @@ def apply_reverb_halo(
         "hop1": len(hop1),
         "hop2": len(hop2),
         "promoted_hop1": promoted_hop1,
-        "duck_gain": round(max(0.0, min(1.0, duck_gain)), 3),
+        "duck_gain": clamped_duck,
     }
     if not changed:
         return comp, meta
@@ -520,8 +547,14 @@ def format_delay_tap(
     Primary tap fires every ``delay_turns`` (default D=4); mutually-prime secondary tap
     (D_prime=7, gcd(4,7)=1) staggers long-session refreshes to prevent periodic flutter echoes.
     """
-    if turn_index >= delay_turns and (turn_index % delay_turns) == 0:
+    if delay_turns > 0 and turn_index >= delay_turns and (turn_index % delay_turns) == 0:
         return f"@delay_tap[D={delay_turns}, turn={turn_index}, prefix={prefix_sha256[:8]}] :: {digest}"
-    if prime_delay_turns > 1 and math.gcd(delay_turns, prime_delay_turns) == 1 and turn_index >= prime_delay_turns and (turn_index % prime_delay_turns) == 0:
+    if (
+        delay_turns > 0
+        and prime_delay_turns > 1
+        and math.gcd(delay_turns, prime_delay_turns) == 1
+        and turn_index >= prime_delay_turns
+        and (turn_index % prime_delay_turns) == 0
+    ):
         return f"@delay_tap[D={prime_delay_turns}p, turn={turn_index}, prefix={prefix_sha256[:8]}] :: {digest}"
     return None

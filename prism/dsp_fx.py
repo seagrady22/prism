@@ -264,6 +264,15 @@ def apply_anti_alias_oversample(
     }
 
 
+_GENERIC_HARMONIC_LEAVES: frozenset[str] = frozenset(
+    {
+        "main", "run", "init", "__init__", "get", "set", "handle", "process",
+        "execute", "build", "parse", "load", "save", "read", "write", "update",
+        "check", "validate", "render", "format", "helper", "wrapper", "close",
+    }
+)
+
+
 def measure_imd_crosstalk(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -278,20 +287,31 @@ def measure_imd_crosstalk(
     intermodulation (LLM cross-file rule bleed / hallucination). Measures pairwise
     non-harmonic `s_i * s_j` cross-talk energy and flags isolation candidates.
     """
-    hotspots: list[tuple[SkeletonEvent, float, int]] = []
+    hotspots_by_path: dict[str, list[tuple[SkeletonEvent, float, int]]] = defaultdict(list)
     for ev in events:
         if ev.kind not in _CODE_KINDS:
             continue
         m = measure_event_slew(ev, sources_by_path.get(ev.path, ""))
         if m["nyquist_exceeded"]:
-            hotspots.append((ev, float(m["slew_rate"]), int(m["transients"])))
+            hotspots_by_path[ev.path].append((ev, float(m["slew_rate"]), int(m["transients"])))
 
-    if len(hotspots) < 2 or len({ev.path for ev, _, _ in hotspots}) < 2:
+    if len(hotspots_by_path) < 2:
         return {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
 
-    # Keep top 12 highest-slew hotspots bounded so pairwise scan is O(1) fast
-    hotspots.sort(key=lambda h: (-h[1], -h[2], h[0].event_id))
-    top_h = hotspots[:12]
+    # Keep top-4 hotspots PER FILE (capped at 16 total) so one noisy monolith never starves cross-file pairs
+    per_file_top: list[tuple[SkeletonEvent, float, int]] = []
+    for plist in hotspots_by_path.values():
+        plist.sort(key=lambda h: (-h[1], -h[2], h[0].event_id))
+        per_file_top.extend(plist[:4])
+    per_file_top.sort(key=lambda h: (-h[1], -h[2], h[0].event_id))
+    top_h = per_file_top[:16]
+    # Guarantee >= 2 distinct files survive the global 16-item cap
+    if len({h[0].path for h in top_h}) < 2:
+        first_p = top_h[0][0].path
+        other = next((h for h in per_file_top if h[0].path != first_p), None)
+        if other is not None:
+            top_h[-1] = other
+
     edges = extract_call_edges([h[0] for h in top_h], sources_by_path)
 
     pairs: list[dict[str, Any]] = []
@@ -303,11 +323,17 @@ def measure_imd_crosstalk(
             ev_b, s_b, _ = top_h[j]
             if ev_a.path == ev_b.path:
                 continue
-            # Harmonic coupling check: direct call edge or shared contract name => harmonic (safe)
+            # Harmonic coupling check: direct call edge OR non-generic shared contract name
+            leaf_b = _leaf_name(ev_b)
+            shared_contract = (
+                leaf_a == leaf_b
+                and leaf_a.lower() not in _GENERIC_HARMONIC_LEAVES
+                and len(leaf_a) >= 5
+            )
             is_harmonic = (
                 ev_b.event_id in edges.get(ev_a.event_id, ())
                 or ev_a.event_id in edges.get(ev_b.event_id, ())
-                or leaf_a == _leaf_name(ev_b)
+                or shared_contract
             )
             if is_harmonic:
                 continue
@@ -594,11 +620,14 @@ def apply_cross_adaptive_unmask(
 def _return_to_threshold_excess_db(x: float, threshold: float = 1.0) -> float:
     """Ch. 6 (p. 155, Eq. 6.18, Fig. 6.9b) Return-to-threshold log-domain detector excess (dB).
 
-    Biases the linear detector at threshold T (`x_L = |x| - 10^(T/20)`) and adds T back
-    before log conversion (`x_G = 20*log10(max(0, x_L) + 10^(T/20))`), eliminating attack
-    charging lag and release discontinuity below threshold.
+    `threshold` is linear amplitude T_lin > 0 (corresponding to 10^(T_dB/20) in Eq. 6.18).
+    Biases the detector at T_lin (`x_L = max(0, |x| - T_lin)`) and adds T_lin back before
+    log conversion (`20*log10(x_L + T_lin) - 20*log10(T_lin)`), giving 0 dB below threshold
+    with zero attack charging lag and smooth release.
     """
-    t_lin = max(1e-6, float(threshold))
+    t_lin = float(threshold)
+    if t_lin <= 0.0:
+        raise ValueError("'threshold' must be > 0 (linear amplitude).")
     x_l = max(0.0, abs(float(x)) - t_lin)
     x_g = 20.0 * math.log10(x_l + t_lin)
     t_db = 20.0 * math.log10(t_lin)
@@ -1450,10 +1479,16 @@ def _event_elevation_z(ev: SkeletonEvent, body: str) -> float:
     if ev.kind == "doc":
         return -0.45
     base_z = _BAND_ELEVATION.get(ev.band, 0.0)
-    low_p = ev.path.lower()
-    if "test" in Path(low_p).name:
+    low_p = ev.path.replace("\\", "/").lower()
+    base_name = Path(low_p).name
+    is_test_file = (
+        base_name.startswith("test_")
+        or base_name.endswith(("_test.py", "_test.ts", "_test.js", ".test.ts", ".test.js", "_test.cpp"))
+        or "/tests/" in f"/{low_p}"
+    )
+    if is_test_file:
         return max(base_z, 0.65)
-    if "_native" in Path(low_p).name or low_p.endswith((".c", ".cc", ".cpp", ".h", ".hpp")):
+    if base_name.startswith("_native") or low_p.endswith((".c", ".cc", ".cpp", ".h", ".hpp")):
         return min(base_z, -0.85)
     if _MUTATION_RX.search(body):
         return min(base_z, -0.75)
@@ -1521,24 +1556,30 @@ def solve_vbap_3d(
     if not names:
         return []
     if len(names) == 1:
-        return [{"file": names[0], "gain": 1.0, "power_pct": 100.0}]
+        return [{"file": names[0], "gain": 1.0, "power_pct": 100.0, "fallback": False}]
 
     px, py, pz = target_vec
-    p_norm = math.sqrt(px * px + py * py + pz * pz) or 1.0
-    p = (px / p_norm, py / p_norm, pz / p_norm)
+    if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
+        px, py, pz = 1.0, 0.0, 0.0
+    p_norm = math.sqrt(px * px + py * py + pz * pz)
+    degenerate_target = p_norm < 1e-9
+    p = (1.0, 0.0, 0.0) if degenerate_target else (px / p_norm, py / p_norm, pz / p_norm)
 
     # Normalize each speaker vector to unit length on the sphere
     unit_vecs: dict[str, tuple[float, float, float]] = {}
     for idx, nm in enumerate(names):
         vx, vy, vz = speaker_vectors[nm]
-        vn = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+            vn = 0.0
+        else:
+            vn = math.sqrt(vx * vx + vy * vy + vz * vz)
         if vn < 1e-6:
             ang = 2.0 * math.pi * idx / len(names)
             unit_vecs[nm] = (math.cos(ang), math.sin(ang), 0.0)
         else:
             unit_vecs[nm] = (vx / vn, vy / vn, vz / vn)
 
-    if len(names) >= 3:
+    if len(names) >= 3 and not degenerate_target:
         # Rank top 8 speakers closest to p so triplet search stays strictly bounded O(1)
         ranked = sorted(
             names,
@@ -1569,13 +1610,13 @@ def solve_vbap_3d(
         if best_triplet is not None:
             _, trip_names, trip_g = best_triplet
             rows = [
-                {"file": nm, "gain": round(g, 4), "power_pct": round(100.0 * g * g, 1)}
+                {"file": nm, "gain": round(g, 4), "power_pct": round(100.0 * g * g, 1), "fallback": False}
                 for nm, g in zip(trip_names, trip_g)
             ]
             rows.sort(key=lambda r: (-r["gain"], r["file"]))
             return rows
 
-    # Constant-power fallback (Ch. 9 Eq. 9.8, g1^2 + g2^2 = 1) over top 2-3 aligned files
+    # Constant-power cosine-similarity fallback (sum g^2 == 1, explicitly flagged fallback=True)
     scored = sorted(
         names,
         key=lambda nm: -(unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2]),
@@ -1586,7 +1627,7 @@ def solve_vbap_3d(
     ]
     gn = math.sqrt(sum(g * g for g in raw_g)) or 1.0
     rows = [
-        {"file": nm, "gain": round(g / gn, 4), "power_pct": round(100.0 * (g / gn) ** 2, 1)}
+        {"file": nm, "gain": round(g / gn, 4), "power_pct": round(100.0 * (g / gn) ** 2, 1), "fallback": True}
         for nm, g in zip(scored, raw_g)
     ]
     rows.sort(key=lambda r: (-r["gain"], r["file"]))
@@ -2030,8 +2071,11 @@ def doppler_trajectory_shift(
       - **Sonic-Boom Collision (`v_sl -> c` while `v_ls > 0`)**: active symbol's source file
         mutated on disk while agent approaches -> immediate re-hydrate / conflict guard!
     """
+    if c_turns <= 0.0:
+        raise ValueError("'c_turns' must be > 0.")
+
     active_set = set(active_ids)
-    stale_set = set(stale_paths)
+    stale_norm = {sp.replace("\\", "/").lstrip("./") for sp in stale_paths}
     blue_shifted: list[dict[str, Any]] = []
     red_shifted: list[dict[str, Any]] = []
     collisions: list[dict[str, Any]] = []
@@ -2044,14 +2088,14 @@ def doppler_trajectory_shift(
             dt = max(1, turn_index - prev_t)
             v_ls = min(0.60 * c_turns, c_turns / (dt + 1.0))
 
-        # Source velocity v_sl from explicit churn map or stale-on-disk mutation detection
-        ev_path = eid.split("::", 1)[0]
+        # Source velocity v_sl from explicit churn map or normalized full-path stale match
+        ev_path = eid.split("::", 1)[0].replace("\\", "/").lstrip("./")
         v_sl = 0.0
         if source_velocities and eid in source_velocities:
             v_sl = float(source_velocities[eid])
         elif source_velocities and ev_path in source_velocities:
             v_sl = float(source_velocities[ev_path])
-        elif stale_set and any(ev_path == sp or sp.endswith("/" + ev_path) or ev_path.endswith("/" + sp) for sp in stale_set):
+        elif stale_norm and ev_path in stale_norm:
             v_sl = 0.75 * c_turns
 
         v_sl_clamped = max(-0.85 * c_turns, min(0.85 * c_turns, v_sl))
@@ -2064,7 +2108,7 @@ def doppler_trajectory_shift(
             "event_id": eid,
             "shift_factor": factor,
             "delay_growth_rate": dd_dt,
-            "action": "rehydrate_conflict" if v_sl_clamped >= 0.5 * c_turns else "oversample",
+            "action": "rehydrate_conflict" if v_sl_clamped >= 0.5 * c_turns else ("oversample" if factor >= 1.0 else "decay_horizon"),
         }
         blue_shifted.append(row)
         if v_sl_clamped >= 0.5 * c_turns:
@@ -2078,10 +2122,15 @@ def doppler_trajectory_shift(
             )
         event_last_turn[eid] = turn_index
 
+    # Evict very old untouched symbols (> 8 * c_turns) to keep history O(bounded)
+    prune_age = max(16, int(round(8.0 * c_turns)))
     for eid, last_t in list(event_last_turn.items()):
         if eid in active_set:
             continue
         age = turn_index - last_t
+        if age > prune_age:
+            del event_last_turn[eid]
+            continue
         if age >= 2:
             # Receding listener (v_ls < 0 => dD/dt > 0, factor < 1.0)
             factor = round(1.0 / (1.0 + age / c_turns), 3)

@@ -2393,8 +2393,20 @@ def extract_call_edges(
         src = sources_by_path.get(ev.path)
         if not src:
             continue
-        body = "\n".join(src.splitlines()[ev.start_line - 1 : ev.end_line])
-        for tok in set(_WORD_RX.findall(body)):
+        own_raw = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0] if "::" in ev.event_id else ""
+        own_short = own_raw.rsplit(".", 1)[-1]
+        own_syms = {s for s in (own_raw, own_short) if s}
+        ev_lines = src.splitlines()[ev.start_line - 1 : ev.end_line]
+        # Strip own declared symbol from its declaration line(s) so two unrelated `def main()`
+        # functions across different files never fabricate a phantom call edge to each other.
+        decl_rx = re.compile(rf"^\s*(?:(?:export\s+|pub\s+|async\s+|static\s+|inline\s+)*)(?:def|class|function|fn|struct)\s+{re.escape(own_short)}\b") if own_short else None
+        tokens: set[str] = set()
+        for ln in ev_lines:
+            ln_toks = set(_WORD_RX.findall(ln))
+            if decl_rx is not None and decl_rx.match(ln):
+                ln_toks -= own_syms
+            tokens |= ln_toks
+        for tok in tokens:
             targets = sym_to_ids.get(tok)
             if not targets:
                 continue

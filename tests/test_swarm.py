@@ -115,7 +115,10 @@ def test_swarm_plan_spatial_sharding_disjoint_ownership_and_imd_split(tmp_path: 
     roles = {w.role for w in plan.workers}
     assert "contracts-tests" in roles
     assert "ffi-native" in roles
-    # Ch. 7 IMD Guard isolated high-slew non-harmonic pair (core_a x core_b) into Stage 2 or separate shards!
+    # Ch. 7 IMD Guard isolated high-slew non-harmonic pair (core_a x core_b) into separate shards!
+    owner_a = next(w.worker_id for w in plan.workers if "pkg/core_a.py" in w.owned_paths)
+    owner_b = next(w.worker_id for w in plan.workers if "pkg/core_b.py" in w.owned_paths)
+    assert owner_a != owner_b
     for w in plan.workers:
         assert w.imd_severity != "high"
         assert "# OWNED FILES (exclusive write scope):" in w.brief_text
@@ -297,3 +300,91 @@ def test_ch6_branching_envelope_follower_and_ssl_dual_release() -> None:
     e3 = update_session_envelope(state, delta_tokens=40, turn_budget_tokens=320)
     assert e3["phase"] == "release"
     assert 0.5 < e3["level"] < e2["level"]
+
+
+def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "core_a.py").write_text(CORE_A, encoding="utf-8")
+    (repo / "pkg" / "core_b.py").write_text(CORE_B, encoding="utf-8")
+
+    # 1. build_claude_argv rejects bypassPermissions & verifies adjacent flag/value pairs + budget floor
+    with pytest.raises(SecurityError, match="permission_mode"):
+        build_claude_argv(permission_mode="bypassPermissions")
+
+    argv = build_claude_argv(permission_mode="plan", max_budget_usd=0.001, model="sonnet")
+    assert argv[argv.index("--output-format") + 1] == "json"
+    assert argv[argv.index("--permission-prompts") + 1] == "none"
+    assert argv[argv.index("--max-budget-usd") + 1] == "0.01"
+    allowed_val = argv[argv.index("--allowedTools") + 1]
+    assert "mcp__prism__prism_skeleton" in allowed_val and "Edit" not in allowed_val
+
+    # 2. validate_worktree_base refuses /var/tmp and nested repo_root paths (use non-temp path for nesting check)
+    with pytest.raises(SecurityError, match="volatile worktree base"):
+        validate_worktree_base("/var/tmp/prism-wt")
+    non_temp_repo = Path.home() / ".prism_test_nonexistent_repo"
+    with pytest.raises(SecurityError, match="nested inside repo root"):
+        validate_worktree_base(non_temp_repo / "wt_inside", repo_root=non_temp_repo)
+
+    # 3. build_relay_baton computes true weighted cache_hit_pct (incl. cache_creation_tokens) + out_of_scope_writes
+    sdir = tmp_path / "fake_board"
+    sdir.mkdir()
+    board_lines = [
+        {"event": "plan", "run_id": "r1", "raw_tokens": 2000, "brief_tokens": 200},
+        {
+            "event": "worker_done",
+            "worker_id": "w1",
+            "owned_paths": ["pkg/core_a.py"],
+            "changed_files": ["pkg/core_a.py", "pkg/core_b.py"],
+            "ok": True,
+            "duration_s": 1.2,
+            "summary_excerpt": "done",
+            "claude_telemetry": {
+                "session_id": "sess-1",
+                "input_tokens": 50,
+                "cache_creation_tokens": 150,
+                "cache_read_tokens": 800,
+                "output_tokens": 100,
+                "total_cost_usd": 0.05,
+            },
+        },
+        {
+            "event": "worker_done",
+            "worker_id": "w2",
+            "owned_paths": ["pkg/core_b.py"],
+            "changed_files": ["pkg/core_b.py"],
+            "ok": True,
+            "duration_s": 1.0,
+            "summary_excerpt": "done",
+        },
+    ]
+    (sdir / "board.jsonl").write_text("\n".join(json.dumps(x) for x in board_lines) + "\n", encoding="utf-8")
+    baton = build_relay_baton(sdir)
+    assert baton["telemetry"]["cache_creation_tokens"] == 150
+    assert baton["telemetry"]["cache_hit_pct"] == 80.0
+    assert baton["overlapping_writes"] == {"pkg/core_b.py": ["w1", "w2"]}
+    assert baton["out_of_scope_writes"] == {"w1": ["pkg/core_b.py"]}
+    assert baton["ok"] is False
+    assert "OWNERSHIP SCOPE VIOLATION" in baton["baton_md"]
+
+    # 4. Stage gating: Stage 1 failure halts Stage 2 (enforcing depends_on) and writes summary + baton
+    hot_a = CORE_A + "\n" + CORE_A.replace("commit_billing_rows", "reconcile_billing_ledger")
+    hot_b = CORE_B + "\n" + CORE_B.replace("flush_gps_cache", "purge_gps_staging")
+    (repo / "pkg" / "core_a.py").write_text(hot_a, encoding="utf-8")
+    (repo / "pkg" / "core_b.py").write_text(hot_b, encoding="utf-8")
+    plan = plan_swarm(
+        root=repo,
+        targets=["pkg/core_a.py", "pkg/core_b.py"],
+        task="audit both high-slew modules",
+        workers=1,
+        budget_per_worker=1000,
+    )
+    assert plan.imd_splits_applied >= 1
+    assert any(w.stage == 2 for w in plan.workers)
+    gate_dir = tmp_path / "gate_state"
+    fail_cmd = f"{sys.executable} -c \"import sys; sys.stdin.read(); sys.exit(2)\""
+    res = run_swarm(plan, runner="cmd", cmd_template=fail_cmd, execute=True, state_dir=gate_dir)
+    assert res["ok"] is False
+    assert res["halted_stage"] == 1
+    assert all(r["stage"] == 1 for r in res["results"])
+    assert Path(res["baton_path"]).is_file()

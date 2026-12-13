@@ -1437,3 +1437,51 @@ def test_v030_hydrate_lines_constants_log_binary_large_md_and_crossfile_bus(tmp_
     assert bus_no_task["shared_bus_active"] is True
     assert "pkg/core_a.py::shared_hub_compute" in bus_no_task["skeleton"]
     assert bus_no_task["events_summary"]["addr"] >= 10
+
+
+def test_serve_stdio_deep_nesting_and_expanded_blue_team_denylist(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "ok.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+
+    # 1. Expanded Blue-Team credential / keystore / config deny-list
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    new_forbidden = [
+        ".envrc",
+        ".env-prod",
+        ".env_secret",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".htpasswd",
+        "credentials.json",
+        "secrets.json",
+        ".aws/credentials",
+        ".ssh/config",
+        ".git/config",
+        ".claude/settings.local.json",
+        "store.jks",
+        "vault.keystore",
+        "key.ppk",
+        "AuthKey.p8",
+        "msg.gpg",
+        "sig.asc",
+    ]
+    for bad in new_forbidden:
+        resp = srv.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "prism_skeleton", "arguments": {"paths": [bad]}}}
+        )
+        assert resp is not None
+        payload, is_err = _tool_payload(resp)
+        assert is_err is True and "Access denied" in payload["error"], f"Failed to deny {bad!r}"
+
+    # 2. serve_stdio survives deeply nested JSON (RecursionError -> JSON-RPC -32700) and stays alive
+    deep_json = "[" * 50000 + "]" * 50000
+    resps, _, rc = _run_stdio_session(
+        [deep_json, {"jsonrpc": "2.0", "id": 2, "method": "ping"}],
+        roots=[str(repo)],
+    )
+    assert rc == 0
+    assert len(resps) == 2
+    assert resps[0]["error"]["code"] == -32700
+    assert resps[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from prism.dsp_fx import (
+    _event_elevation_z,
     _return_to_threshold_excess_db,
     _soft_knee_gain,
     apply_anti_alias_oversample,
@@ -17,7 +18,7 @@ from prism.dsp_fx import (
     measure_imd_crosstalk,
     solve_vbap_3d,
 )
-from prism.mcp_server import PrismMCPServer
+from prism.mcp_server import PrismMCPServer, SecurityError
 from prism.skeleton import CompressedEvent, CompressedSkeleton, compress_skeleton, extract_skeleton
 from prism.synth import format_delay_tap
 
@@ -591,3 +592,70 @@ def test_ch7_imd_crosstalk_and_ch6_return_to_threshold(tmp_path: Path) -> None:
         "dangerous_ffi_commit" in (p["a"] + p["b"]) and "untested_rollback_guard" in (p["a"] + p["b"])
         for p in imd_harm["non_harmonic_pairs"]
     )
+
+
+def test_imd_single_file_domination_and_generic_leaf_stoplist() -> None:
+    def _hot_fn(name: str, extra: int = 0) -> str:
+        guards = "\n".join(f"    if x == {k}: raise ValueError('bad {k}')" for k in range(4 + extra))
+        return f"def {name}(x: int, h: object) -> int:\n{guards}\n    assert h is not None\n    # UPDATE COMMIT\n    return x\n"
+
+    # File A has 14 very hot functions; File B has 1 moderately hot function -> must NOT be starved!
+    src_a = "\n\n".join(_hot_fn(f"mono_hot_{i}", extra=3) for i in range(14))
+    src_b = _hot_fn("companion_commit", extra=0)
+    evs = [*extract_skeleton(src_a, "monolith.py"), *extract_skeleton(src_b, "companion.py")]
+    imd = measure_imd_crosstalk(evs, {"monolith.py": src_a, "companion.py": src_b})
+    assert imd["imd_risk"] > 0.0
+    assert any("companion_commit" in (p["a"] + p["b"]) for p in imd["non_harmonic_pairs"])
+
+    # Generic leaf name `main` in two unrelated files must NOT be treated as a shared harmonic contract!
+    src_m1 = _hot_fn("main", extra=1)
+    src_m2 = _hot_fn("main", extra=1)
+    evs_m = [*extract_skeleton(src_m1, "svc_a.py"), *extract_skeleton(src_m2, "svc_b.py")]
+    imd_m = measure_imd_crosstalk(evs_m, {"svc_a.py": src_m1, "svc_b.py": src_m2})
+    assert imd_m["imd_risk"] > 0.0
+    assert any("svc_a.py::main" in (p["a"], p["b"]) and "svc_b.py::main" in (p["a"], p["b"]) for p in imd_m["non_harmonic_pairs"])
+
+
+def test_vbap_degenerate_inputs_and_threshold_doppler_guards(tmp_path: Path) -> None:
+    # Exact VBAP flags fallback=False with tight constant-power sum(g^2)==1
+    exact = solve_vbap_3d(
+        {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)},
+        (0.6, 0.8, 0.0),
+    )
+    assert all(r["fallback"] is False for r in exact)
+    assert abs(sum(r["gain"] ** 2 for r in exact) - 1.0) < 1e-3
+
+    # Coplanar speakers, zero target, and NaN target all trigger explicit fallback=True with constant power
+    coplanar = {"a": (1.0, 0.0, 0.0), "b": (0.0, 1.0, 0.0), "c": (-1.0, 0.0, 0.0)}
+    for tgt in ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0), (float("nan"), 1.0, 0.0)):
+        fb = solve_vbap_3d(coplanar, tgt)
+        assert fb and all(r["fallback"] is True for r in fb)
+        assert abs(sum(r["gain"] ** 2 for r in fb) - 1.0) < 1e-3
+
+    # Invalid threshold <= 0 and c_turns <= 0 raise ValueError
+    with pytest.raises(ValueError, match="threshold"):
+        _return_to_threshold_excess_db(2.0, threshold=0.0)
+    with pytest.raises(ValueError, match="threshold"):
+        _return_to_threshold_excess_db(2.0, threshold=-0.5)
+    with pytest.raises(ValueError, match="c_turns"):
+        doppler_trajectory_shift(2, ["a.py::fn"], {}, c_turns=0.0)
+
+    # Filename `latest.py` must NOT be misclassified as a +Z test file
+    latest_evs = extract_skeleton("def compute_latest(x: int) -> int:\n    return x + 1\n", "pkg/latest.py")
+    assert _event_elevation_z(latest_evs[0], "def compute_latest(x: int) -> int:\n    return x + 1\n") < 0.65
+
+    # Stale path matching requires normalized full-path match (no blind suffix collision)
+    dop = doppler_trajectory_shift(
+        2,
+        ["pkg/hours.py::paid_hours"],
+        {"pkg/hours.py::paid_hours": 1},
+        stale_paths=["other/hours.py"],
+    )
+    assert "sonic_boom_collisions" not in dop
+
+    # Ambisonic mode strictly enforces Blue-Team deny-list and root confinement
+    (tmp_path / "ok.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+    (tmp_path / ".envrc").write_text("export SECRET=1\n", encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    with pytest.raises(SecurityError):
+        srv.tool_prism_packet({"paths": [str(tmp_path / "ok.py"), str(tmp_path / ".envrc")], "task": "audit", "mode": "ambisonic"})

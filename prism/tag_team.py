@@ -35,9 +35,11 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Mapping, Sequence
 
@@ -203,6 +205,20 @@ def build_prism_mcp_config(
     }
 
 
+_PRISM_MCP_READONLY_TOOLS: str = (
+    "mcp__prism__prism_skeleton,"
+    "mcp__prism__prism_hydrate,"
+    "mcp__prism__prism_session,"
+    "mcp__prism__prism_spectrum,"
+    "mcp__prism__prism_packet,"
+    "mcp__prism__prism_log,"
+    "mcp__prism__prism_binary"
+)
+
+
+_ALLOWED_PERMISSION_MODES: frozenset[str] = frozenset({"plan", "acceptEdits", "auto", "dontAsk"})
+
+
 def build_claude_argv(
     *,
     mcp_config_path: str | Path | None = None,
@@ -216,11 +232,22 @@ def build_claude_argv(
     append_system_prompt: str = _TAG_TEAM_SYSTEM_PROMPT,
 ) -> list[str]:
     """Construct exact `claude -p` argv wired to `prism-mcp` with prompt-cache & telemetry flags."""
+    if permission_mode not in _ALLOWED_PERMISSION_MODES:
+        raise SecurityError(
+            f"Refusing unsupported/unsafe permission_mode {permission_mode!r}; "
+            f"allowed: {', '.join(sorted(_ALLOWED_PERMISSION_MODES))}."
+        )
+    if permission_mode == "plan":
+        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob"
+    else:
+        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,Bash"
     argv: list[str] = [
         "claude",
         "-p",
         "--output-format", output_format,
         "--permission-mode", permission_mode,
+        "--permission-prompts", "none",
+        "--allowedTools", allowed,
         "--exclude-dynamic-system-prompt-sections",
     ]
     if session_name:
@@ -230,7 +257,7 @@ def build_claude_argv(
     if effort:
         argv.extend(["--effort", effort])
     if max_budget_usd is not None and max_budget_usd > 0:
-        argv.extend(["--max-budget-usd", f"{max_budget_usd:.2f}"])
+        argv.extend(["--max-budget-usd", f"{max(0.01, float(max_budget_usd)):.2f}"])
     if mcp_config_path is not None:
         argv.extend(["--mcp-config", str(mcp_config_path)])
         if strict_mcp:
@@ -291,8 +318,12 @@ def parse_claude_json_output(raw_stdout: str) -> dict[str, Any] | None:
     }
 
 
-def validate_worktree_base(worktree_base: str | Path) -> Path:
-    """Refuse volatile temporary directories (`/tmp`, `/var/tmp`, system tempdir) for persistent worktrees."""
+def validate_worktree_base(
+    worktree_base: str | Path,
+    *,
+    repo_root: str | Path | None = None,
+) -> Path:
+    """Refuse volatile temporary directories (`/tmp`, `/var/tmp`) and paths nested inside `repo_root`."""
     resolved = Path(os.path.realpath(os.path.expanduser(str(worktree_base))))
     volatile_roots = {
         Path("/tmp"),
@@ -302,14 +333,18 @@ def validate_worktree_base(worktree_base: str | Path) -> Path:
         Path(os.path.realpath(tempfile.gettempdir())),
     }
     for vroot in volatile_roots:
-        try:
-            if resolved == vroot or vroot in resolved.parents:
-                raise SecurityError(
-                    f"Refusing volatile worktree base {str(resolved)!r}: "
-                    "use a persistent sibling directory (never /tmp or system tempdir)."
-                )
-        except OSError:
-            continue
+        if resolved == vroot or vroot in resolved.parents:
+            raise SecurityError(
+                f"Refusing volatile worktree base {str(resolved)!r}: "
+                "use a persistent sibling directory (never /tmp or system tempdir)."
+            )
+    if repo_root is not None:
+        real_repo = Path(os.path.realpath(os.path.expanduser(str(repo_root))))
+        if resolved == real_repo or real_repo in resolved.parents:
+            raise SecurityError(
+                f"Refusing worktree base nested inside repo root {str(real_repo)!r}: "
+                "use a persistent sibling directory outside the repository."
+            )
     return resolved
 
 
@@ -362,13 +397,21 @@ def discover_target_paths(
             _add_file(real_c)
         elif os.path.isdir(real_c):
             for dirpath, dirnames, filenames in os.walk(real_c):
+                if len(found) >= max_files:
+                    break
                 dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_NAMES and not d.startswith("."))
                 for fn in sorted(filenames):
                     if len(found) >= max_files:
                         break
                     if Path(fn).suffix.lower() not in _CODE_EXTS:
                         continue
-                    _add_file(os.path.realpath(os.path.join(dirpath, fn)))
+                    real_fn = os.path.realpath(os.path.join(dirpath, fn))
+                    try:
+                        if os.path.commonpath([real_fn, real_root]) != real_root:
+                            continue
+                    except ValueError:
+                        continue
+                    _add_file(real_fn)
         else:
             raise FileNotFoundError(f"Target path not found within root: {cleaned!r}")
 
@@ -709,38 +752,72 @@ def _resolve_runner_argv(
     raise ValueError(f"Unsupported runner {runner!r}; choose from: claude, gemini, codex, cmd.")
 
 
+_BOARD_LOCK = threading.Lock()
+_GIT_WORKTREE_LOCK = threading.Lock()
+
+
 def _append_board(board_path: Path, event: Mapping[str, Any]) -> None:
-    board_path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(dict(event), separators=(",", ":"), ensure_ascii=False) + "\n"
-    with open(board_path, "a", encoding="utf-8") as fh:
-        fh.write(line)
+    with _BOARD_LOCK:
+        board_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(board_path, "a", encoding="utf-8") as fh:
+            fh.write(line)
 
 
-def _git_worktree_changed_files(cwd: str) -> list[str]:
-    """Return uncommitted or last-commit changed files inside a git worktree (best effort)."""
+def _git_worktree_changed_files(cwd: str, *, base_ref: str = "") -> list[str]:
+    """Return uncommitted (porcelain v1 -z) and optional branch-committed changed files."""
+    changed: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p: str) -> None:
+        norm = p.replace("\\", "/").lstrip("./")
+        if norm and norm not in seen:
+            seen.add(norm)
+            changed.append(norm)
+
     try:
         p1 = subprocess.run(
-            ["git", "-C", cwd, "status", "--porcelain"],
+            ["git", "-C", cwd, "status", "--porcelain=v1", "-z"],
             capture_output=True,
-            text=True,
+            text=False,
             timeout=10,
         )
-        if p1.returncode != 0:
-            return []
-        changed: list[str] = []
-        for ln in p1.stdout.splitlines():
-            if len(ln) >= 4:
-                changed.append(ln[3:].strip())
-        return changed
+        if p1.returncode == 0 and p1.stdout:
+            tokens = p1.stdout.split(b"\x00")
+            i = 0
+            while i < len(tokens):
+                rec = tokens[i]
+                if len(rec) >= 4:
+                    xy = rec[:2].decode("ascii", errors="replace")
+                    path_str = rec[3:].decode("utf-8", errors="replace")
+                    _add(path_str)
+                    # Renames/copies emit an extra NUL-terminated source path right after
+                    if ("R" in xy or "C" in xy) and (i + 1) < len(tokens):
+                        _add(tokens[i + 1].decode("utf-8", errors="replace"))
+                        i += 1
+                i += 1
+        if base_ref:
+            p2 = subprocess.run(
+                ["git", "-C", cwd, "diff", "--name-only", "-z", f"{base_ref}..HEAD"],
+                capture_output=True,
+                text=False,
+                timeout=10,
+            )
+            if p2.returncode == 0 and p2.stdout:
+                for raw_p in p2.stdout.split(b"\x00"):
+                    if raw_p:
+                        _add(raw_p.decode("utf-8", errors="replace"))
     except (OSError, subprocess.SubprocessError):
-        return []
+        return changed
+    return changed
 
 
 def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     """Aggregate a Tag-Team run's `board.jsonl` into a compact `<600`-tok handoff baton.
 
-    Checks Ch. 10 disjoint write integrity across workers, sums live Claude token/cache/cost
-    telemetry, and writes `baton.md` + `baton.json` inside `state_dir`.
+    Checks Ch. 10 disjoint write integrity AND post-run write-scope compliance against each
+    worker's `owned_paths`, sums live Claude token/cache/cost telemetry accurately (including
+    `cache_creation_tokens` in denominator), and writes `baton.md` + `baton.json`.
     """
     sdir = Path(state_dir)
     board_path = sdir / "board.jsonl"
@@ -751,10 +828,11 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     plan_ev = next((e for e in events if e.get("event") == "plan"), {})
     done_evs = [e for e in events if e.get("event") == "worker_done"]
 
-    # Check Ch. 10 disjoint write integrity across worker reported edits
     file_writers: dict[str, list[str]] = {}
+    out_of_scope: dict[str, list[str]] = {}
     tot_in = 0
     tot_cache_read = 0
+    tot_cache_create = 0
     tot_out = 0
     tot_cost = 0.0
     worker_rows: list[dict[str, Any]] = []
@@ -762,12 +840,20 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     for ev in done_evs:
         wid = str(ev.get("worker_id", ""))
         wt = ev.get("worktree")
-        dirty = _git_worktree_changed_files(wt) if (wt and os.path.isdir(wt)) else []
+        base_sha = str(ev.get("base_sha", ""))
+        owned = {str(p).replace("\\", "/").lstrip("./") for p in (ev.get("owned_paths") or ())}
+        if "changed_files" in ev and isinstance(ev["changed_files"], list):
+            dirty = [str(p).replace("\\", "/").lstrip("./") for p in ev["changed_files"]]
+        else:
+            dirty = _git_worktree_changed_files(wt, base_ref=base_sha) if (wt and os.path.isdir(wt)) else []
         for f in dirty:
             file_writers.setdefault(f, []).append(wid)
+            if owned and f not in owned:
+                out_of_scope.setdefault(wid, []).append(f)
         c_tel = ev.get("claude_telemetry") if isinstance(ev.get("claude_telemetry"), dict) else {}
         tot_in += int(c_tel.get("input_tokens", 0) or 0)
         tot_cache_read += int(c_tel.get("cache_read_tokens", 0) or 0)
+        tot_cache_create += int(c_tel.get("cache_creation_tokens", 0) or 0)
         tot_out += int(c_tel.get("output_tokens", 0) or 0)
         tot_cost += float(c_tel.get("total_cost_usd", 0.0) or 0.0)
         worker_rows.append(
@@ -786,29 +872,33 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
         )
 
     overlaps = {f: ws for f, ws in file_writers.items() if len(ws) >= 2}
-    denom = tot_in + tot_cache_read
+    denom = tot_in + tot_cache_read + tot_cache_create
     agg_cache_pct = round(100.0 * tot_cache_read / denom, 1) if denom > 0 else 0.0
 
     lines = [
         f"# PRISM TAG-TEAM RELAY BATON | run={plan_ev.get('run_id', sdir.name)} | workers={len(worker_rows)}",
         f"# BRIEF COMPRESSION: {plan_ev.get('raw_tokens', 0):,} raw -> {plan_ev.get('brief_tokens', 0):,} brief",
-        f"# CLAUDE TELEMETRY: in={tot_in:,} cache_read={tot_cache_read:,} ({agg_cache_pct:.1f}% hit) out={tot_out:,} cost=${tot_cost:.4f}",
+        f"# CLAUDE TELEMETRY: in={tot_in:,} cache_create={tot_cache_create:,} cache_read={tot_cache_read:,} ({agg_cache_pct:.1f}% hit) out={tot_out:,} cost=${tot_cost:.4f}",
         f"# CH.10 DISJOINT CHECK: {'CLEAN (0 overlaps)' if not overlaps else f'COLLISION on {sorted(overlaps)}'}",
     ]
+    if out_of_scope:
+        lines.append(f"# OWNERSHIP SCOPE VIOLATION: {out_of_scope}")
     for r in worker_rows:
         sid_s = f" resume={r['session_id'][:12]}" if r["session_id"] else ""
         dirty_s = f" dirty={len(r['dirty_files'])}" if r["dirty_files"] else ""
         lines.append(
-            f"- [{ 'OK' if r['ok'] else 'FAIL' }] {r['worker_id']} ({r['duration_s']}s{sid_s}{dirty_s}): {r['summary']}"
+            f"- [{'OK' if r['ok'] else 'FAIL'}] {r['worker_id']} ({r['duration_s']}s{sid_s}{dirty_s}): {r['summary']}"
         )
     baton_md = "\n".join(lines) + "\n"
     baton_obj: dict[str, Any] = {
-        "ok": all(r["ok"] for r in worker_rows) and not overlaps,
+        "ok": all(r["ok"] for r in worker_rows) and not overlaps and not out_of_scope,
         "run_id": plan_ev.get("run_id", sdir.name),
         "workers": worker_rows,
         "overlapping_writes": overlaps,
+        "out_of_scope_writes": out_of_scope,
         "telemetry": {
             "input_tokens": tot_in,
+            "cache_creation_tokens": tot_cache_create,
             "cache_read_tokens": tot_cache_read,
             "output_tokens": tot_out,
             "cache_hit_pct": agg_cache_pct,
@@ -877,7 +967,7 @@ def run_tag_team(
     When `runner="claude"`, automatically wires `--mcp-config <worker.mcp.json> --strict-mcp-config`
     so Claude only loads the lean `3,860 B` `prism-mcp` schema confined to that worker's root!
     """
-    wt_root: Path | None = validate_worktree_base(worktree_base) if worktree_base is not None else None
+    wt_root: Path | None = validate_worktree_base(worktree_base, repo_root=plan.root) if worktree_base is not None else None
     eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "plan")
 
     sample_mcp_cfg = build_prism_mcp_config([plan.root])
@@ -942,25 +1032,69 @@ def run_tag_team(
         t0 = time.perf_counter()
         cwd = plan.root
         wt_path: Path | None = None
+        base_sha = ""
+        claude_tel: dict[str, Any] | None = None
+        summary_excerpt = ""
+
+        def _finish(res_dict: dict[str, Any]) -> dict[str, Any]:
+            board_rec: dict[str, Any] = {
+                "ts": time.time(),
+                "event": "worker_done",
+                "worker_id": w.worker_id,
+                "owned_paths": w.owned_paths,
+                "base_sha": base_sha,
+                "ok": res_dict["ok"],
+                "exit_code": res_dict["exit_code"],
+                "duration_s": res_dict["duration_s"],
+                "worktree": res_dict.get("worktree"),
+                "summary_excerpt": summary_excerpt,
+            }
+            if claude_tel is not None:
+                board_rec["claude_telemetry"] = {k: v for k, v in claude_tel.items() if k != "result_text"}
+            _append_board(board_path, board_rec)
+            return res_dict
+
         if wt_root is not None:
-            wt_root.mkdir(parents=True, exist_ok=True)
-            wt_path = wt_root / f"{plan.run_id}-{w.worker_id}"
-            branch = f"tag-team/{plan.run_id}/{w.worker_id}"
-            wt_proc = subprocess.run(
-                ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(wt_path), "HEAD"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if wt_proc.returncode != 0:
-                return {
+            try:
+                with _GIT_WORKTREE_LOCK:
+                    wt_root.mkdir(parents=True, exist_ok=True)
+                    wt_path = wt_root / f"{plan.run_id}-{w.worker_id}"
+                    branch = f"tag-team/{plan.run_id}/{w.worker_id}"
+                    sha_p = subprocess.run(["git", "-C", plan.root, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+                    if sha_p.returncode == 0:
+                        base_sha = sha_p.stdout.strip()
+                    wt_proc = subprocess.run(
+                        ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(wt_path), "HEAD"],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+            except Exception as exc:
+                summary_excerpt = f"worktree add error: {type(exc).__name__}: {exc}"[:240]
+                return _finish({
                     "worker_id": w.worker_id,
                     "stage": w.stage,
+                    "role": w.role,
+                    "owned_paths": w.owned_paths,
+                    "worktree": None,
+                    "ok": False,
+                    "exit_code": 1,
+                    "error": summary_excerpt,
+                    "duration_s": round(time.perf_counter() - t0, 2),
+                })
+            if wt_proc.returncode != 0:
+                summary_excerpt = f"worktree add failed: {(wt_proc.stderr or wt_proc.stdout).strip()[:240]}"
+                return _finish({
+                    "worker_id": w.worker_id,
+                    "stage": w.stage,
+                    "role": w.role,
+                    "owned_paths": w.owned_paths,
+                    "worktree": None,
                     "ok": False,
                     "exit_code": wt_proc.returncode,
-                    "error": f"worktree add failed: {(wt_proc.stderr or wt_proc.stdout).strip()[:240]}",
+                    "error": summary_excerpt,
                     "duration_s": round(time.perf_counter() - t0, 2),
-                }
+                })
             cwd = str(wt_path)
 
         mcp_cfg_path: Path | None = None
@@ -984,26 +1118,54 @@ def run_tag_team(
         (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
         _append_board(board_path, {"ts": time.time(), "event": "worker_start", "worker_id": w.worker_id, "cwd": cwd})
 
-        claude_tel: dict[str, Any] | None = None
-        summary_excerpt = ""
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 worker_argv,
-                input=w.brief_text,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 cwd=cwd,
-                capture_output=True,
                 text=True,
-                timeout=timeout_seconds,
+                start_new_session=True,
             )
+            try:
+                stdout_txt, stderr_txt = proc.communicate(input=w.brief_text, timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                # Kill entire process group so prism-mcp grandchild never holds pipes open
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                try:
+                    part_out, part_err = proc.communicate(timeout=5)
+                except Exception:
+                    part_out, part_err = "", ""
+                (base_state / f"{w.worker_id}.raw.log").write_text(
+                    (part_out or "") + ("\n--- STDERR ---\n" + part_err if part_err else ""),
+                    encoding="utf-8",
+                )
+                summary_excerpt = f"Timed out after {timeout_seconds}s"
+                return _finish({
+                    "worker_id": w.worker_id,
+                    "stage": w.stage,
+                    "role": w.role,
+                    "owned_paths": w.owned_paths,
+                    "worktree": str(wt_path) if wt_path else None,
+                    "ok": False,
+                    "exit_code": 124,
+                    "error": summary_excerpt,
+                    "duration_s": round(time.perf_counter() - t0, 2),
+                })
+
             if runner == "claude":
-                claude_tel = parse_claude_json_output(proc.stdout or "")
+                claude_tel = parse_claude_json_output(stdout_txt or "")
             raw_out = (
                 claude_tel["result_text"]
                 if (claude_tel and claude_tel.get("result_text"))
-                else ((proc.stdout or "") + ("\n--- STDERR ---\n" + proc.stderr if proc.stderr else ""))
+                else ((stdout_txt or "") + ("\n--- STDERR ---\n" + stderr_txt if stderr_txt else ""))
             )
             (base_state / f"{w.worker_id}.raw.log").write_text(
-                (proc.stdout or "") + ("\n--- STDERR ---\n" + proc.stderr if proc.stderr else ""),
+                (stdout_txt or "") + ("\n--- STDERR ---\n" + stderr_txt if stderr_txt else ""),
                 encoding="utf-8",
             )
             comp_log = compress_log(raw_out, kind="auto", max_tokens=600)
@@ -1025,22 +1187,10 @@ def run_tag_team(
             }
             if claude_tel is not None:
                 res["claude_telemetry"] = {k: v for k, v in claude_tel.items() if k != "result_text"}
-        except subprocess.TimeoutExpired:
-            summary_excerpt = f"Timed out after {timeout_seconds}s"
-            res = {
-                "worker_id": w.worker_id,
-                "stage": w.stage,
-                "role": w.role,
-                "owned_paths": w.owned_paths,
-                "worktree": str(wt_path) if wt_path else None,
-                "ok": False,
-                "exit_code": 124,
-                "error": summary_excerpt,
-                "duration_s": round(time.perf_counter() - t0, 2),
-            }
+            return _finish(res)
         except FileNotFoundError:
             summary_excerpt = f"Runner executable not found: {worker_argv[0]!r}"
-            res = {
+            return _finish({
                 "worker_id": w.worker_id,
                 "stage": w.stage,
                 "role": w.role,
@@ -1050,36 +1200,44 @@ def run_tag_team(
                 "exit_code": 127,
                 "error": summary_excerpt,
                 "duration_s": round(time.perf_counter() - t0, 2),
-            }
-
-        board_rec: dict[str, Any] = {
-            "ts": time.time(),
-            "event": "worker_done",
-            "worker_id": w.worker_id,
-            "ok": res["ok"],
-            "exit_code": res["exit_code"],
-            "duration_s": res["duration_s"],
-            "worktree": res.get("worktree"),
-            "summary_excerpt": summary_excerpt,
-        }
-        if claude_tel is not None:
-            board_rec["claude_telemetry"] = {k: v for k, v in claude_tel.items() if k != "result_text"}
-        _append_board(board_path, board_rec)
-        return res
+            })
+        except Exception as exc:
+            summary_excerpt = f"Worker exception: {type(exc).__name__}: {exc}"[:240]
+            return _finish({
+                "worker_id": w.worker_id,
+                "stage": w.stage,
+                "role": w.role,
+                "owned_paths": w.owned_paths,
+                "worktree": str(wt_path) if wt_path else None,
+                "ok": False,
+                "exit_code": 1,
+                "error": summary_excerpt,
+                "duration_s": round(time.perf_counter() - t0, 2),
+            })
 
     results: list[dict[str, Any]] = []
     stages = sorted({w.stage for w in plan.workers})
     max_par = max(1, min(8, concurrency))
+    halted_stage: int | None = None
     for st in stages:
         stage_workers = [w for w in plan.workers if w.stage == st]
+        stage_res: list[dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
             futs = [pool.submit(_run_one, w) for w in stage_workers]
             for fut in as_completed(futs):
-                results.append(fut.result())
+                stage_res.append(fut.result())
+        results.extend(stage_res)
+        # Gate Stage N+1 on Stage N succeeding (enforces depends_on!)
+        if not all(r["ok"] for r in stage_res):
+            halted_stage = st
+            break
 
     results.sort(key=lambda r: (r["stage"], r["worker_id"]))
-    all_ok = all(r["ok"] for r in results)
-    _append_board(board_path, {"ts": time.time(), "event": "summary", "ok": all_ok, "completed": len(results)})
+    all_ok = (len(results) == len(plan.workers)) and all(r["ok"] for r in results)
+    _append_board(
+        board_path,
+        {"ts": time.time(), "event": "summary", "ok": all_ok, "completed": len(results), "halted_stage": halted_stage},
+    )
     baton = build_relay_baton(base_state)
     return {
         "ok": all_ok and baton["ok"],
@@ -1087,6 +1245,7 @@ def run_tag_team(
         "run_id": plan.run_id,
         "board_path": str(board_path),
         "baton_path": str(base_state / "baton.md"),
+        "halted_stage": halted_stage,
         "delay_lines_required": plan.delay_lines_required,
         "raw_tokens_total": plan.raw_tokens_total,
         "brief_tokens_total": plan.brief_tokens_total,
@@ -1094,6 +1253,7 @@ def run_tag_team(
         "savings_pct": plan.savings_pct,
         "telemetry": baton["telemetry"],
         "overlapping_writes": baton["overlapping_writes"],
+        "out_of_scope_writes": baton["out_of_scope_writes"],
         "results": results,
     }
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from prism.mcp_server import PrismMCPServer
+from prism.skeleton import compress_skeleton, extract_skeleton
+from prism.synth import apply_reverb_halo, extract_fm_modulator, format_delay_tap, granular_cloud
 
 
 def test_granular_cloud_slices_dedupes_and_packs_across_many_files(tmp_path: Path) -> None:
@@ -106,3 +108,51 @@ def test_session_delay_tap_line_fires_every_4_turns_without_busting_prefix(tmp_p
     assert d4["delay_tap_fired"] is True
     assert "@delay_tap[D=4, turn=4," in d4["delta_text"]
     assert "enforce -ffp-contract=off" in d4["delta_text"]
+
+
+def test_fm_priority_reverb_duck_zero_delay_zero_and_granular_budget_clip() -> None:
+    # 1. FM modulator: exact file:line frame must NOT be crowded out by >6 generic err: body matches
+    err_fns = "\n\n".join(
+        f"def noisy_err_{i}(x: int) -> int:\n    if x < 0:\n        raise ZeroDivisionError('n{i}')\n    return x\n"
+        for i in range(8)
+    )
+    src = err_fns + "\n\ndef real_target(x: int) -> float:\n    return 1.0 / x\n"
+    evs = extract_skeleton(src, "src/leaf.py")
+    target_ev = next(e for e in evs if e.event_id.endswith("::real_target"))
+    tb = f'Traceback: File "src/leaf.py", line {target_ev.start_line}, in real_target -> ZeroDivisionError'
+    matched, signals = extract_fm_modulator(tb, evs)
+    assert matched[0] == target_ev.event_id
+    assert signals[0].startswith("leaf.py:")
+
+    # 2. Reverb duck_gain=0.0 strictly blocks 1-hop expansion even when max_added_tokens=None
+    caller_src = "def callee_fn(x: int) -> int:\n    return x + 1\n\ndef caller_fn(x: int) -> int:\n    return callee_fn(x)\n"
+    c_evs = extract_skeleton(caller_src, "mod.py")
+    comp = compress_skeleton(c_evs, sidechain_key_ids=("mod.py::caller_fn",))
+    _, meta0 = apply_reverb_halo(
+        comp,
+        c_evs,
+        {"mod.py": caller_src},
+        seed_ids=("mod.py::caller_fn",),
+        duck_gain=0.0,
+        max_added_tokens=None,
+    )
+    assert meta0["promoted_hop1"] == 0
+    assert meta0["duck_gain"] == 0.0
+
+    # 3. format_delay_tap guards delay_turns <= 0 without ZeroDivisionError
+    assert format_delay_tap(4, "abcdef12", "digest", delay_turns=0) is None
+    assert format_delay_tap(4, "abcdef12", "digest", delay_turns=-2) is None
+
+    # 4. granular_cloud sanitizes embedded newlines in query & clips oversized first grain under tight budget
+    huge_fn = "def target_match():\n" + "\n".join(f"    v_{i} = 'payload_value_{i}' * 8" for i in range(40)) + "\n"
+    gc = granular_cloud(
+        {"big.py": huge_fn},
+        query="target_match\n# INJECTED HEADER LINE",
+        budget_tokens=110,
+        window=15,
+    )
+    first_line = gc["cloud"].splitlines()[0]
+    assert "# PRISM GRANULAR CLOUD |" in first_line
+    assert "INJECTED HEADER LINE" in first_line
+    assert gc["truncated"] is True
+    assert "[clipped to budget]" in gc["cloud"]
