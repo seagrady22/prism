@@ -60,6 +60,7 @@ __all__ = [
     "apply_cross_adaptive_unmask",
     "apply_lookahead_soft_knee",
     "mid_side_encode",
+    "ambisonic_bformat_encode",
     "vocoder_cross_synth",
     "build_repo_ir",
     "comb_notch_note",
@@ -1185,6 +1186,8 @@ def build_repo_ir(
         rec_fx = "granular"
     elif has_tests and has_impl and len(sources_by_path) >= 2:
         rec_fx = "vocoder"
+    elif len(sources_by_path) >= 4 and shared_sym_ratio >= 0.12:
+        rec_fx = "ambisonic"
     elif shared_sym_ratio >= 0.20:
         rec_fx = "mid_side"
     else:
@@ -1241,7 +1244,480 @@ def comb_notch_note(
 
 
 # ---------------------------------------------------------------------------
-# Ch. 10: Doppler Trajectory Shift (Variable Delay Velocity f' = f / (1 - v/c))
+# Ch. 9 (pp. 220-221, Eq. 9.13-9.16, Fig. 9.5): First-Order Ambisonics B-Format (W, X, Y, Z)
+# ---------------------------------------------------------------------------
+
+_ELEVATION_UP_RX = re.compile(
+    r"\b(?:contract|schema|type|types|invariant|guard|test|tests|spec|rule|rules|assert|verify|oracle|interface|protocol|api)\b",
+    re.IGNORECASE,
+)
+_ELEVATION_DOWN_RX = re.compile(
+    r"\b(?:ffi|ctypes|cdll|native|wasm|cpp|c\+\+|abi|sql|db|storage|loader|memory|malloc|unsafe|slew|binary|asm|register)\b",
+    re.IGNORECASE,
+)
+_LATERAL_DIFF_RX = re.compile(
+    r"\b(?:diff|compare|comparison|drift|diverge|divergence|parity|vs|versus|across|migrate|migration|port|normalize|sibling|siblings)\b",
+    re.IGNORECASE,
+)
+_BAND_ELEVATION: dict[str, float] = {
+    "CONTRACT": 1.0,
+    "TYPES": 0.95,
+    "PROCESS": 0.90,
+    "TESTS": 0.65,
+    "LEDGER": 0.60,
+    "BUSINESS": 0.0,
+    "MODEL": 0.05,
+    "MODELS": 0.05,
+    "ROUTING": 0.10,
+    "UI": 0.15,
+    "CORE": 0.0,
+    "DATA": -0.55,
+    "STORAGE": -0.65,
+    "DOCS": -0.45,
+    "BUILD": -0.75,
+    "FFI": -1.0,
+    "NATIVE": -1.0,
+    "BOILERPLATE": -0.85,
+    "IMPORTS": -0.90,
+}
+
+
+def _event_elevation_z(ev: SkeletonEvent, body: str) -> float:
+    """Map an event to vertical abstraction elevation z = sin(theta) in [-1.0, +1.0]."""
+    if ev.kind in ("imports",):
+        return -0.90
+    if ev.kind == "doc":
+        return -0.45
+    base_z = _BAND_ELEVATION.get(ev.band, 0.0)
+    low_p = ev.path.lower()
+    if "test" in Path(low_p).name:
+        return max(base_z, 0.65)
+    if "_native" in Path(low_p).name or low_p.endswith((".c", ".cc", ".cpp", ".h", ".hpp")):
+        return min(base_z, -0.85)
+    if _MUTATION_RX.search(body):
+        return min(base_z, -0.75)
+    return base_z
+
+
+def _infer_bformat_steering(task: str) -> tuple[float, float, str]:
+    """Derive Ambisonic virtual-microphone steering (azimuth_deg psi, elevation_deg theta, label)."""
+    up_hits = len(_ELEVATION_UP_RX.findall(task))
+    down_hits = len(_ELEVATION_DOWN_RX.findall(task))
+    lat_hits = len(_LATERAL_DIFF_RX.findall(task))
+
+    if up_hits > down_hits and up_hits > 0:
+        elev_deg = 45.0
+        z_tag = "+Z(contracts/tests)"
+    elif down_hits > up_hits and down_hits > 0:
+        elev_deg = -45.0
+        z_tag = "-Z(ffi/native)"
+    else:
+        elev_deg = 0.0
+        z_tag = "0Z(domain)"
+
+    if lat_hits > 0:
+        azim_deg = 60.0
+        xy_tag = "Y(lateral-diff)"
+    else:
+        azim_deg = 0.0
+        xy_tag = "+X(front-focus)"
+
+    return azim_deg, elev_deg, f"{xy_tag}+{z_tag}"
+
+
+def ambisonic_bformat_encode(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    *,
+    task: str = "",
+    budget_tokens: int = 2_000,
+    steer_azimuth_deg: float | None = None,
+    steer_elevation_deg: float | None = None,
+) -> dict[str, Any]:
+    """Ch. 9 (pp. 220-221, Eq. 9.13-9.16) First-Order 3D Ambisonics B-Format (W, X, Y, Z).
+
+    Generalizes 2-channel Mid/Side to arbitrary N-file swarms by encoding the codebase into
+    a rotation-invariant omnidirectional core (W) + 3 directional dipoles (X front focus,
+    Y lateral cross-file divergence, Z vertical abstraction layer) and decoding through a
+    steered virtual cardioid microphone M(psi, theta) under `budget_tokens`.
+    """
+    paths = list(sources_by_path.keys())
+    if not paths:
+        raise ValueError("mode='ambisonic' requires at least 1 path.")
+    raw_total = sum(estimate_tokens(t) for t in sources_by_path.values())
+
+    auto_az, auto_el, steer_label = _infer_bformat_steering(task)
+    az_deg = auto_az if steer_azimuth_deg is None else max(-180.0, min(180.0, float(steer_azimuth_deg)))
+    el_deg = auto_el if steer_elevation_deg is None else max(-90.0, min(90.0, float(steer_elevation_deg)))
+    psi = math.radians(az_deg)
+    theta = math.radians(el_deg)
+
+    # Unit steering vector u = (cos(theta)cos(psi), cos(theta)sin(psi), sin(theta))
+    ux = math.cos(theta) * math.cos(psi)
+    uy = math.cos(theta) * math.sin(psi)
+    uz = math.sin(theta)
+
+    # 1. Shared Imports & Event Grouping for W (Omnidirectional) vs Y (Lateral Divergence)
+    import_counts: Counter[str] = Counter()
+    for p in paths:
+        seen_p: set[str] = set()
+        for ln in sources_by_path[p].splitlines():
+            if _IMPORT_LINE_RX.match(ln):
+                norm = " ".join(ln.strip().split())
+                if norm not in seen_p:
+                    seen_p.add(norm)
+                    import_counts[norm] += 1
+    shared_imports = sorted(ln for ln, c in import_counts.items() if c >= 2)
+
+    by_hash: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
+    by_leaf: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
+    all_recs: list[tuple[int, str, SkeletonEvent, str, str]] = []
+    for f_idx, p in enumerate(paths):
+        src = sources_by_path[p]
+        for ev in events_by_path.get(p, ()):
+            if ev.kind == "imports":
+                continue
+            body = _slice_event_body(ev, src)
+            h = _norm_body_hash(body)
+            by_hash[h].append((p, ev, body))
+            by_leaf[_leaf_name(ev)].append((p, ev, body))
+            all_recs.append((f_idx, p, ev, body, h))
+
+    all_evs = [r[2] for r in all_recs]
+    rel_list = score_task_relevance(all_evs, task, include_path_terms=True) if (task.strip() and all_evs) else [0.0] * len(all_evs)
+    peak_rel = max(rel_list, default=1.0) or 1.0
+
+    # Identify identical multi-file hashes (pure W) and divergent shared code contracts (W signature + Y diffs)
+    identical_hashes = {h for h, grp in by_hash.items() if len({p for p, _, _ in grp}) >= 2}
+    divergent_leaves = {
+        leaf
+        for leaf, grp in by_leaf.items()
+        if leaf != "__doc__"
+        and any(ev.kind in _CODE_KINDS for _, ev, _ in grp)
+        and len({p for p, _, _ in grp}) >= 2
+        and len({_norm_body_hash(b) for _, _, b in grp}) >= 2
+    }
+
+    # 2. Project every event onto the 3D B-Format Sphere (Eq. 9.14-9.16) & accumulate (W, X, Y, Z)
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    w_sum = 0.0
+    x_sum = 0.0
+    y_sum = 0.0
+    z_sum = 0.0
+    n_files = max(1, len(paths))
+    scored_events: list[dict[str, Any]] = []
+    per_file_ring: list[dict[str, Any]] = []
+    file_energy: dict[str, list[float]] = {p: [0.0, 0.0, 0.0, 0.0] for p in paths}
+
+    for idx, (f_idx, p, ev, body, h) in enumerate(all_recs):
+        mass = math.log2(2.0 + max(1, ev.raw_tokens))
+        norm_rel = rel_list[idx] / peak_rel if peak_rel > 0.0 else 0.0
+        slew = measure_event_slew(ev, sources_by_path[p]) if ev.kind in _CODE_KINDS else {"slew_rate": 0.0, "nyquist_exceeded": False}
+        slew_boost = 0.35 if slew["nyquist_exceeded"] else 0.0
+
+        z_val = _event_elevation_z(ev, body)
+        horiz = math.sqrt(max(0.0, 1.0 - z_val * z_val))
+        is_identical = h in identical_hashes
+        is_divergent = _leaf_name(ev) in divergent_leaves
+
+        # Speaker-ring angle phi_n = 2*pi*n/N (Ch. 9 Eq. 9.15-9.16) modulated by task focus & divergence
+        ring_sign = 1.0 if (f_idx % 2 == 0) else -1.0
+        x_raw = min(1.0, norm_rel + slew_boost) if not is_identical else 0.15 * norm_rel
+        y_raw = (0.95 if is_divergent else (0.0 if is_identical else 0.45)) * ring_sign
+        xy_norm = math.hypot(x_raw, y_raw) or 1.0
+        x_val = horiz * (x_raw / xy_norm)
+        y_val = horiz * (y_raw / xy_norm)
+
+        w_sum += inv_sqrt2 * mass
+        x_sum += mass * x_val
+        y_sum += mass * y_val
+        z_sum += mass * z_val
+
+        fe = file_energy[p]
+        fe[0] += inv_sqrt2 * mass
+        fe[1] += mass * x_val
+        fe[2] += mass * abs(y_val)
+        fe[3] += mass * z_val
+
+        # Virtual cardioid decode gain: M(psi, theta) = 0.35 * W + 0.65 * (u . v)
+        # Note: Y uses |y_val| * sin(psi) so lateral steering elevates both left & right divergent siblings!
+        cardioid = 0.35 * inv_sqrt2 + 0.65 * (x_val * ux + abs(y_val) * abs(uy) + z_val * uz)
+        # Ch. 8 p. 211 Transient Phase Lock: high-slew hotspots retain cardioid priority
+        decode_gain = cardioid + (0.28 if slew["nyquist_exceeded"] else 0.0) + 0.40 * norm_rel
+
+        scored_events.append(
+            {
+                "path": p,
+                "ev": ev,
+                "body": body,
+                "hash": h,
+                "rel": norm_rel,
+                "slew": slew,
+                "x": x_val,
+                "y": y_val,
+                "z": z_val,
+                "is_identical": is_identical,
+                "is_divergent": is_divergent,
+                "decode_gain": round(decode_gain, 4),
+            }
+        )
+
+    for f_idx, p in enumerate(paths):
+        fe = file_energy[p]
+        phi_deg = round((360.0 * f_idx) / n_files, 1)
+        per_file_ring.append(
+            {
+                "file": p,
+                "ring_azimuth_deg": phi_deg,
+                "W": round(fe[0], 2),
+                "X": round(fe[1], 2),
+                "Y": round(fe[2], 2),
+                "Z": round(fe[3], 2),
+            }
+        )
+
+    intensity = math.sqrt(x_sum * x_sum + y_sum * y_sum + z_sum * z_sum)
+    diffuseness = round(max(0.0, min(1.0, 1.0 - intensity / (math.sqrt(2.0) * w_sum + 1e-6))), 3)
+
+    # 3. Decode the 4 B-Format Channels (W, X, Y, Z) under strict budget_tokens
+    ir_meta = build_repo_ir(sources_by_path, events_by_path)
+    header = (
+        f"# PRISM AMBISONIC B-FORMAT (Ch. 9 Eq. 9.14-9.16) | files={len(paths)} "
+        f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg:{steer_label}) | diffuseness={diffuseness:.2f}\n"
+        f"# B-FIELD: W={w_sum:.1f} X={x_sum:+.1f} Y={y_sum:+.1f} Z={z_sum:+.1f} "
+        f"| alpha={ir_meta['absorption_alpha']:.2f} rt60={ir_meta['rt60_hops']:.1f}h\n"
+    )
+    avail = max(120, budget_tokens - estimate_tokens(header) - 56)
+
+    # Allocate channel shares dynamically from steering vector (psi, theta)
+    w_share = 0.25 if len(paths) >= 2 else 0.10
+    if abs(az_deg) >= 35.0:
+        x_share, y_share, z_share = 0.22, 0.38, 0.15
+    elif abs(el_deg) >= 25.0:
+        x_share, y_share, z_share = 0.25, 0.18, 0.32
+    else:
+        x_share, y_share, z_share = 0.40, 0.20, 0.15
+
+    w_cap = max(48, int(avail * w_share))
+    x_cap = max(64, int(avail * x_share))
+    y_cap = max(48, int(avail * y_share))
+    z_cap = max(48, int(avail * z_share))
+
+    emitted_ids: set[str] = set()
+    truncated = False
+
+    # --- Channel W: Omnidirectional Shared Core (Imports, Identical Blocks, Shared Contract Formants) ---
+    w_blocks: list[str] = []
+    w_used = 0
+    if shared_imports:
+        imp_blk = "## W · Shared Imports (" + str(len(shared_imports)) + ")\n" + "\n".join(shared_imports[:12])
+        if len(shared_imports) > 12:
+            imp_blk += f"\n# (+{len(shared_imports) - 12} more)"
+        t = estimate_tokens(imp_blk)
+        if w_used + t <= w_cap or not w_blocks:
+            w_blocks.append(imp_blk)
+            w_used += t
+
+    ident_count = 0
+    for h in sorted(identical_hashes, key=lambda hh: -len(by_hash[hh])):
+        grp = by_hash[h]
+        p0, ev0, body0 = grp[0]
+        hosts = ", ".join(sorted({p for p, _, _ in grp}))
+        blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{ev0.signature}"
+        if ev0.raw_tokens <= 80 and w_used + estimate_tokens(body0) + 12 <= w_cap:
+            blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{body0}"
+        t = estimate_tokens(blk)
+        if w_used + t > w_cap and w_blocks:
+            truncated = True
+            break
+        w_blocks.append(blk)
+        w_used += t
+        ident_count += 1
+        for _, ev_m, _ in grp:
+            emitted_ids.add(ev_m.event_id)
+
+    div_formant_lines: list[str] = []
+    for leaf in sorted(divergent_leaves):
+        grp = by_leaf[leaf]
+        p0, ev0, _ = grp[0]
+        hosts = ", ".join(sorted({Path(p).name for p, _, _ in grp}))
+        div_formant_lines.append(f"- `{leaf}` ({hosts}): {ev0.signature.splitlines()[0][:100]}")
+    if div_formant_lines:
+        f_blk = "## W · Shared Contract Formants (" + str(len(div_formant_lines)) + ")\n" + "\n".join(div_formant_lines[:10])
+        t = estimate_tokens(f_blk)
+        if w_used + t <= w_cap + 40 or not w_blocks:
+            w_blocks.append(f_blk)
+            w_used += t
+
+    # --- Channel X: Front Focus Lobe (Steered Direct Signal + Transient Phase-Locked Hotspots) ---
+    x_blocks: list[str] = []
+    x_used = 0
+    x_cands = [
+        r for r in scored_events
+        if r["ev"].event_id not in emitted_ids and r["ev"].kind in _CODE_KINDS
+    ]
+    x_cands.sort(key=lambda r: (-r["decode_gain"], -r["rel"], -r["slew"]["slew_rate"], r["ev"].event_id))
+    for r in x_cands:
+        ev = r["ev"]
+        slew_tag = f" slew={r['slew']['slew_rate']:.2f}!" if r["slew"]["nyquist_exceeded"] else ""
+        # Full body when compact and fits X lobe; else crisp signature stub
+        full_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag})\n{r['body']}"
+        stub_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag}) [stub]\n{ev.signature}"
+        t_full = estimate_tokens(full_blk)
+        t_stub = estimate_tokens(stub_blk)
+        if ev.raw_tokens <= 280 and x_used + t_full <= x_cap:
+            x_blocks.append(full_blk)
+            x_used += t_full
+            emitted_ids.add(ev.event_id)
+        elif x_used + t_stub <= x_cap:
+            x_blocks.append(stub_blk)
+            x_used += t_stub
+            emitted_ids.add(ev.event_id)
+        elif x_blocks:
+            truncated = True
+            break
+
+    # --- Channel Y: Lateral Divergence Lobe (Cross-File Diffs & Unique Sibling Deltas) ---
+    y_blocks: list[str] = []
+    y_used = 0
+    div_diffs_emitted = 0
+    for leaf in sorted(divergent_leaves, key=lambda lf: -max(r["decode_gain"] for r in scored_events if _leaf_name(r["ev"]) == lf)):
+        grp = by_leaf[leaf]
+        p0, ev0, body0 = grp[0]
+        diff_parts: list[str] = []
+        for p_k, ev_k, body_k in grp[1:]:
+            ud = list(
+                difflib.unified_diff(
+                    body0.splitlines(),
+                    body_k.splitlines(),
+                    fromfile=Path(p0).name,
+                    tofile=Path(p_k).name,
+                    n=1,
+                    lineterm="",
+                )
+            )
+            if ud:
+                diff_parts.append("\n".join(ud[:24]))
+        if not diff_parts:
+            continue
+        blk = f"### Y · Divergent `{leaf}`\n" + "\n".join(diff_parts)
+        rem_y = max(32, y_cap - y_used)
+        if estimate_tokens(blk) > rem_y:
+            if y_blocks:
+                truncated = True
+                break
+            max_chars = max(96, rem_y * 4 - 24)
+            blk = blk[:max_chars].rstrip() + "\n... [diff clipped to Y budget]"
+            truncated = True
+        t = estimate_tokens(blk)
+        y_blocks.append(blk)
+        y_used += t
+        div_diffs_emitted += 1
+
+    # Add top unique per-file sibling signatures to Y if headroom remains
+    y_cands = [
+        r for r in scored_events
+        if r["ev"].event_id not in emitted_ids and r["ev"].kind in _CODE_KINDS and not r["is_identical"]
+    ]
+    y_cands.sort(key=lambda r: (-abs(r["y"]), -r["decode_gain"], r["ev"].event_id))
+    for r in y_cands:
+        ev = r["ev"]
+        blk = f"- `Y` {ev.event_id} (L{ev.start_line}-L{ev.end_line}, y={r['y']:+.2f}): {ev.signature.splitlines()[0][:110]}"
+        t = estimate_tokens(blk)
+        if y_used + t > y_cap:
+            truncated = True
+            break
+        y_blocks.append(blk)
+        y_used += t
+        emitted_ids.add(ev.event_id)
+
+    # --- Channel Z: Vertical Abstraction Lobe (+Z Contracts/Tests or -Z FFI/Native Boundaries) ---
+    z_blocks: list[str] = []
+    z_used = 0
+    z_dir = 1.0 if el_deg >= 0.0 else -1.0
+    z_cands = [
+        r for r in scored_events
+        if r["ev"].event_id not in emitted_ids and abs(r["z"]) >= 0.45 and r["ev"].kind in _CODE_KINDS
+    ]
+    # Prefer elevation-aligned boundaries (or highest |z| extremes when horizontal)
+    z_cands.sort(
+        key=lambda r: (
+            -(r["z"] * z_dir) if abs(el_deg) >= 15.0 else -abs(r["z"]),
+            -r["decode_gain"],
+            r["ev"].event_id,
+        )
+    )
+    for r in z_cands:
+        ev = r["ev"]
+        layer = "+Z" if r["z"] > 0 else "-Z"
+        if abs(el_deg) >= 25.0 and (r["z"] * z_dir) > 0.4 and ev.raw_tokens <= 180 and z_used + ev.raw_tokens + 16 <= z_cap:
+            blk = f"### {layer} · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f})\n{r['body']}"
+        else:
+            blk = f"- `{layer}` [{ev.band}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f}): {ev.signature.splitlines()[0][:100]}"
+        t = estimate_tokens(blk)
+        if z_used + t > z_cap:
+            truncated = True
+            break
+        z_blocks.append(blk)
+        z_used += t
+        emitted_ids.add(ev.event_id)
+
+    sections: list[str] = []
+    if w_blocks:
+        sections.append("\n\n".join(w_blocks))
+    if x_blocks:
+        sections.append("## X · Front Focus Lobe (Direct Steered Signal)\n" + "\n\n".join(x_blocks))
+    if y_blocks:
+        sections.append("## Y · Lateral Divergence Lobe (Cross-File Diffs & Siblings)\n" + "\n".join(y_blocks))
+    if z_blocks:
+        sections.append("## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)\n" + "\n".join(z_blocks))
+
+    body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
+    pkt_tok = estimate_tokens(header + "\n" + body_txt) + 40
+    packet = ""
+    for _ in range(5):
+        ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+        saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+        footer = (
+            f"\n# PRISM AMBISONIC FOOTER | raw={raw_total:,} tok -> packet={pkt_tok:,} tok "
+            f"({ratio:.2f}x, {saved:.1f}% saved) | W={w_used}t X={x_used}t Y={y_used}t Z={z_used}t "
+            f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg) | diff={diffuseness:.2f} | hydrate via prism_hydrate"
+        )
+        packet = f"{header}\n{body_txt}\n{footer}\n"
+        counted = estimate_tokens(packet)
+        if counted == pkt_tok:
+            break
+        pkt_tok = counted
+
+    ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+    saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+    return {
+        "raw_tokens": raw_total,
+        "packet_tokens": pkt_tok,
+        "compression_ratio": ratio,
+        "savings_pct": saved,
+        "truncated": truncated,
+        "bformat": {
+            "W": round(w_sum, 2),
+            "X": round(x_sum, 2),
+            "Y": round(y_sum, 2),
+            "Z": round(z_sum, 2),
+            "diffuseness": diffuseness,
+            "steer_azimuth_deg": az_deg,
+            "steer_elevation_deg": el_deg,
+            "steer_mode": steer_label,
+            "shared_imports": len(shared_imports),
+            "shared_identical_blocks": ident_count,
+            "divergent_diffs": div_diffs_emitted,
+            "speaker_ring": per_file_ring,
+        },
+        "channel_tokens": {"W": w_used, "X": x_used, "Y": y_used, "Z": z_used},
+        "packet": packet,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch. 10: Doppler Trajectory Shift + Ch. 8 (p. 211) Chirp Bin-Crossing Tracker
 # ---------------------------------------------------------------------------
 
 
@@ -1251,8 +1727,10 @@ def doppler_trajectory_shift(
     event_last_turn: dict[str, int],
     *,
     c_turns: float = 4.0,
+    event_bands: Mapping[str, str] | None = None,
+    last_band_ref: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Ch. 10 Spatial Doppler Shift across multi-turn agent trajectories.
+    """Ch. 10 Spatial Doppler Shift + Ch. 8 (p. 211) Chirp Bin-Crossing Tracker.
 
     Reiss & McPherson Ch. 10: variable delay velocity `v_r = d(proximity)/dt` shifts
     apparent frequency by `f' / f = 1 / (1 - v_r / c)`:
@@ -1260,6 +1738,8 @@ def doppler_trajectory_shift(
         -> elevate sampling resolution (hydrate/keep sharp in working memory).
       - **Red-shift (`factor < 1.0`)**: symbols untouched for >= 2 turns as focus moves away
         -> decay resolution smoothly toward horizon without mutating the frozen prefix.
+    Reiss & McPherson Ch. 8 (p. 211): detects when focus crosses from one SE frequency bin
+    into another (`chirp_crossing`) so agents track band transitions without phase loss.
     """
     active_set = set(active_ids)
     blue_shifted: list[dict[str, Any]] = []
@@ -1268,11 +1748,9 @@ def doppler_trajectory_shift(
     for eid in active_ids:
         prev_t = event_last_turn.get(eid)
         if prev_t is None:
-            # Newly approached symbol: positive approach velocity v_r = +0.5 * c_turns -> factor ~ 1.5x
             v_r = 0.50 * c_turns * 0.65
         else:
             dt = max(1, turn_index - prev_t)
-            # Faster re-touch => higher approach velocity (clamped safely below c_turns)
             v_r = min(0.60 * c_turns, c_turns / (dt + 1.0))
         factor = round(1.0 / max(0.25, 1.0 - (v_r / c_turns)), 3)
         blue_shifted.append({"event_id": eid, "shift_factor": factor, "action": "oversample"})
@@ -1283,16 +1761,36 @@ def doppler_trajectory_shift(
             continue
         age = turn_index - last_t
         if age >= 2:
-            # Receding velocity v_r < 0 => f' / f = 1 / (1 + age / c_turns) < 1.0
             factor = round(1.0 / (1.0 + age / c_turns), 3)
             red_shifted.append({"event_id": eid, "age_turns": age, "shift_factor": factor, "action": "decay_horizon"})
 
     blue_shifted.sort(key=lambda r: (-r["shift_factor"], r["event_id"]))
     red_shifted.sort(key=lambda r: (r["shift_factor"], r["event_id"]))
-    return {
+
+    chirp_crossing: dict[str, Any] | None = None
+    if event_bands and active_ids and last_band_ref is not None:
+        cur_bands = [event_bands[eid] for eid in active_ids if eid in event_bands]
+        if cur_bands:
+            dom_band = Counter(cur_bands).most_common(1)[0][0]
+            prev_band = last_band_ref[0] if last_band_ref else ""
+            if prev_band and dom_band != prev_band:
+                chirp_crossing = {
+                    "from_band": prev_band,
+                    "to_band": dom_band,
+                    "phase_reset_guard": True,
+                }
+            if last_band_ref:
+                last_band_ref[0] = dom_band
+            else:
+                last_band_ref.append(dom_band)
+
+    out: dict[str, Any] = {
         "turn_index": turn_index,
         "c_turns": c_turns,
         "blue_shifted": blue_shifted[:8],
         "red_shifted": red_shifted[:8],
     }
+    if chirp_crossing is not None:
+        out["chirp_crossing"] = chirp_crossing
+    return out
 

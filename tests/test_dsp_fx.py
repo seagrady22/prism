@@ -477,3 +477,64 @@ def test_ch12_dynamic_eq_schroeder_prime_tap_and_norris_eyring_rt60(tmp_path: Pa
     assert meta["tokens_saved"] >= 0
     assert isinstance(gated, list)
     assert rebuilt.compressed_total_tokens <= comp.compressed_total_tokens
+
+
+def test_ch9_ambisonic_bformat_wxyz_and_steering(tmp_path: Path) -> None:
+    p_a = tmp_path / "mod_a.py"
+    p_b = tmp_path / "mod_b.py"
+    p_ffi = tmp_path / "_native_mod.py"
+    p_test = tmp_path / "test_mod.py"
+    p_a.write_text(SIBLING_A_PY, encoding="utf-8")
+    p_b.write_text(SIBLING_B_PY, encoding="utf-8")
+    p_ffi.write_text(HIGH_SLEW_PY, encoding="utf-8")
+    p_test.write_text(TEST_MODULATOR_PY, encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    all_paths = [str(p_a), str(p_b), str(p_ffi), str(p_test)]
+
+    # 1. Lateral diff steering (Y lobe) + FFI downward elevation (-Z lobe)
+    res_ffi = srv.tool_prism_packet(
+        {
+            "paths": all_paths,
+            "task": "compare compute_rate drift across siblings and audit ctypes FFI native memory",
+            "mode": "ambisonic",
+            "budget_tokens": 1400,
+        }
+    )
+    assert res_ffi["ok"] is True
+    assert res_ffi["mode"] == "ambisonic"
+    assert res_ffi["packet_tokens"] <= 1450
+    bf = res_ffi["bformat"]
+    assert bf["W"] > 0.0
+    assert 0.0 <= bf["diffuseness"] <= 1.0
+    assert bf["steer_azimuth_deg"] == 60.0
+    assert bf["steer_elevation_deg"] == -45.0
+    assert bf["shared_identical_blocks"] >= 1
+    assert bf["divergent_diffs"] >= 1
+    assert len(bf["speaker_ring"]) == 4
+    assert "## W · Shared Imports" in res_ffi["packet"]
+    assert "## Y · Lateral Divergence Lobe" in res_ffi["packet"]
+    assert "### Y · Divergent `compute_rate`" in res_ffi["packet"]
+
+    # 2. Upward elevation steering (+Z contracts/tests lobe)
+    res_up = srv.tool_prism_packet(
+        {
+            "paths": all_paths,
+            "task": "verify test oracle contract invariant for overtime",
+            "mode": "ambisonic",
+            "budget_tokens": 1400,
+        }
+    )
+    assert res_up["ok"] is True
+    assert res_up["bformat"]["steer_azimuth_deg"] == 0.0
+    assert res_up["bformat"]["steer_elevation_deg"] == 45.0
+    assert "+Z(contracts/tests)" in res_up["bformat"]["steer_mode"]
+
+    # 3. Ch. 8 p. 211 Chirp bin-crossing tracker in doppler_trajectory_shift
+    state: dict[str, int] = {}
+    band_ref: list[str] = []
+    ev_bands = {"a::fn1": "TESTS", "b::fn2": "FFI"}
+    d1 = doppler_trajectory_shift(2, ["a::fn1"], state, event_bands=ev_bands, last_band_ref=band_ref)
+    assert "chirp_crossing" not in d1
+    d2 = doppler_trajectory_shift(3, ["b::fn2"], state, event_bands=ev_bands, last_band_ref=band_ref)
+    assert d2["chirp_crossing"] == {"from_band": "TESTS", "to_band": "FFI", "phase_reset_guard": True}

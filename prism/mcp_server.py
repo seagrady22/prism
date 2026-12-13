@@ -43,6 +43,7 @@ from prism.bands import (
 )
 from prism.binary_xray import analyze_binary
 from prism.dsp_fx import (
+    ambisonic_bformat_encode,
     apply_anti_alias_oversample,
     apply_cross_adaptive_unmask,
     apply_lookahead_soft_knee,
@@ -1217,6 +1218,7 @@ class _SessionRecord:
     tap_digest: str = ""
     seen_note_lines: set[str] = field(default_factory=set)
     event_last_turn: dict[str, int] = field(default_factory=dict)
+    last_band_ref: list[str] = field(default_factory=list)
 
 
 class PrismMCPServer:
@@ -1524,8 +1526,8 @@ class PrismMCPServer:
             raise ValueError("'include_event_ids' must be a boolean.")
 
         packet_mode = arguments.get("mode", "skeleton")
-        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular", "mid_side", "vocoder"):
-            raise ValueError("'mode' must be one of: skeleton, granular, mid_side, vocoder.")
+        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular", "mid_side", "vocoder", "ambisonic"):
+            raise ValueError("'mode' must be one of: skeleton, granular, mid_side, vocoder, ambisonic.")
 
         window = arguments.get("window", 3)
         if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
@@ -1573,6 +1575,19 @@ class PrismMCPServer:
                 "files": files,
                 "budget_tokens": max_tokens,
                 **ms,
+            }
+
+        # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode
+        if packet_mode == "ambisonic":
+            ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
+            amb = ambisonic_bformat_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens)
+            return {
+                "ok": True,
+                "mode": "ambisonic",
+                "task": task,
+                "files": files,
+                "budget_tokens": max_tokens,
+                **amb,
             }
 
         # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
@@ -2161,7 +2176,14 @@ class PrismMCPServer:
             if delay_tap:
                 delta_text = f"{delta_text.rstrip()}\n{delay_tap}\n"
             active_turn_ids = list(dict.fromkeys([*hyd_ids, *cue_ids]))
-            doppler_info = doppler_trajectory_shift(turn.turn_index, active_turn_ids, rec.event_last_turn)
+            ev_bands = {ev.event_id: ev.band for ev in rec.session.events}
+            doppler_info = doppler_trajectory_shift(
+                turn.turn_index,
+                active_turn_ids,
+                rec.event_last_turn,
+                event_bands=ev_bands,
+                last_band_ref=rec.last_band_ref,
+            )
 
         delta_out: dict[str, Any] = {
             "ok": True,
@@ -2351,8 +2373,8 @@ class PrismMCPServer:
             raise ValueError("'include_event_ids' must be a boolean.")
 
         packet_mode = arguments.get("mode", "skeleton")
-        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular", "mid_side", "vocoder"):
-            raise ValueError("'mode' must be one of: skeleton, granular, mid_side, vocoder.")
+        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular", "mid_side", "vocoder", "ambisonic"):
+            raise ValueError("'mode' must be one of: skeleton, granular, mid_side, vocoder, ambisonic.")
 
         window = arguments.get("window", 3)
         if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
@@ -2400,6 +2422,19 @@ class PrismMCPServer:
                 "files": files,
                 "budget_tokens": budget_tokens,
                 **ms,
+            }
+
+        # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode: N-file rotatable sound field
+        if packet_mode == "ambisonic":
+            ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
+            amb = ambisonic_bformat_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
+            return {
+                "ok": True,
+                "mode": "ambisonic",
+                "task": task,
+                "files": files,
+                "budget_tokens": budget_tokens,
+                **amb,
             }
 
         # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
@@ -2967,14 +3002,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Task packet: skeleton|granular|mid_side|vocoder under budget.",
+        "description": "Task packet: skeleton|granular|mid_side|vocoder|ambisonic.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "task": {"type": "string"},
                 "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET},
-                "mode": {"type": "string", "enum": ["skeleton", "granular", "mid_side", "vocoder"]},
+                "mode": {"type": "string", "enum": ["skeleton", "granular", "mid_side", "vocoder", "ambisonic"]},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
             },

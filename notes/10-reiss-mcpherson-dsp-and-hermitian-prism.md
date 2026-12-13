@@ -91,9 +91,9 @@ Every primitive maps 1:1 from *Audio Effects: Theory, Implementation and Applica
   7. `prism_binary` — Binary Prism X-Ray (`.wasm`/`.dylib`/`.so`/`.o`): SSA Merkle DAG + `territory_residual` + composites.
 - **Hard Guardrails (All CI-Tested):**
   - **Zero third-party runtime dependencies:** `tests/test_zero_deps.py` PASS (`100%` stdlib).
-  - **Schema BND Cap:** `tools/list` = **`3,885 B` (`971.25` est tok `< 1,000` tok limit)**.
+  - **Schema BND Cap:** `tools/list` = **`3,860 B` (`965.0` est tok `< 1,000` tok limit)**.
   - **Blue-Team Confinement:** Root path jail, symlink escape refusal, sensitive deny-list (`.env`, `.secrets`, `.csv`, `.xlsx`, `.pdf`, `.db`, `.sqlite` never bypassed).
-  - **Test Suite:** **`116/116` pytest passing** (`13.91s`).
+  - **Test Suite:** **`117/117` pytest passing** (`13.96s`).
 
 ---
 
@@ -110,8 +110,13 @@ Direct audit & implementation against photographed pages of Reiss & McPherson (C
 2. **Ch. 8 Phase Vocoder (`pp. 190–211`):**
    - **Hann Window Taper (`Eq. 8.2, pp. 192–193`):** Wired into `granular_cloud` (`prism/synth.py`) to suppress rectangular sidelobes on centered vs edge hits.
    - **Theory Mapping Locked:** `COLA` (`p. 197`, $H \le N/2$), Robotization (`p. 200`, $\phi=0$ formants = pure `[stub]` skeleton), Whisperization (`p. 204`), and Phase Vocoder Artifacts (`p. 211`: transient smearing -> `anti_alias` lock; vertical harmonic coherence -> Hermitian `synergy_fuse`; chirp bin-crossing -> `doppler` tracking).
-3. **Ch. 9 Ambisonics (`pp. 220–221`, Eq. 9.13–9.16):**
-   - Cylindrical harmonic expansion (`W` omnidirectional + `X, Y, Z` directional dipoles) generalizes `Mid/Side` (`2`-channel) to $N$-file swarm B-format fields rotatable by task angle $\psi$.
+3. **Ch. 9 Ambisonics B-Format (`pp. 220–221`, Eq. 9.13–9.16, `mode="ambisonic"`):**
+   - Implemented `ambisonic_bformat_encode` in `prism/dsp_fx.py` + wired into `prism_packet(mode="ambisonic")` (`tools/list` shrank to `3,860 B` = `965.0` est tok!).
+   - Encodes arbitrary $N$-file swarms into Order-0 omnidirectional `W` (rotation-invariant shared imports, identical blocks, shared contract formants) + Order-1 3D dipoles `X` (front task focus), `Y` (lateral cross-file diffs/siblings), `Z` (vertical abstraction: `+Z` contracts/tests vs `-Z` FFI/C++/storage) with acoustic diffuseness $D$ and automatic virtual-cardioid steering $(\psi, \theta)$.
+   - **Live GEX Benchmarks:**
+     - **6-file Native Shim Swarm** (`21,157 -> 1,785` tok, **`11.85×`**, `91.6%` saved, `80.2 ms`, `diff=0.095`, `Z=-823.8`, `W=410 X=368 Y=612 Z=245`).
+     - **5-file Vertical Stack** (`test_clock_change_hours` + `hours.py` + `_native_hours.py` + `_native_loader.py` + `hours_cabi.h`, `10,817` raw, `~35 ms`): `W=105` tok stays **strictly rotation-invariant** while virtual cardioid rotates between `+Z` (`1,284` tok, `8.42×`, `Z=448t`), `-Z` (`1,299` tok, `8.33×`, `Z=476t`), and `+X` (`1,305` tok, `8.29×`, `X=570t`).
+   - **Ch. 8 `p. 211` Chirp Bin-Crossing Tracker** wired into `doppler_trajectory_shift` + `prism_session(op="delta")` (`chirp_crossing` flags cross-band focus shifts).
 4. **Ch. 11 Reverberation (`pp. 254–263`, Eq. 11.1–11.2, 11.9–11.11, Fig. 11.3–11.6):**
    - **Norris–Eyring `absorption_alpha` & `rt60_hops`** wired into `@repo_ir` (`prism/dsp_fx.py`).
    - **Schroeder Mutually Prime Comb Delays (`p. 260`):** `format_delay_tap` now fires mutually prime secondary taps `D=7p` ($\gcd(4, 7) = 1$) alongside primary `D=4` to prevent periodic flutter echoes.
