@@ -21,7 +21,8 @@ import re
 import threading
 from typing import Any, Mapping, Sequence
 
-from prism.skeleton import SkeletonEvent, estimate_tokens
+from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS
+from prism.skeleton import SkeletonEvent, estimate_tokens, infer_se_band
 
 __all__ = [
     "POLES_12",
@@ -34,6 +35,7 @@ __all__ = [
     "compute_file_12x12_matrix",
     "hermitian_purity",
     "analyze_batch_synergy",
+    "analyze_additive_duality",
     "clear_recursive_cache",
 ]
 
@@ -679,4 +681,108 @@ def analyze_batch_synergy(
         "fused_primes": fused,
         "ducked_orthogonal": ducked,
         "neutral": neutral,
+    }
+
+
+def analyze_additive_duality(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    *,
+    min_func_tokens: int = 100,
+    thin_ratio: float = 0.05,
+    top_seams: int = 5,
+) -> dict[str, Any]:
+    """Additive Prism Synthesis: 12-band Major<->Minor closure + intra-file orthogonal bleed seams.
+
+    Complements Subtractive Synergy (which ducks orthogonal siblings):
+      1. **12-Band Closure:** Sums tokens across all 12 SE bands to detect missing/thin
+         Major<->Minor harmonic complements (what still needs to be built/finished).
+      2. **Intra-File Extraction Seams:** Leave-one-out Hermitian purity across functions
+         inside each file reveals orthogonal functions whose extraction raises file purity.
+    """
+    band_tokens: Counter[str] = Counter()
+    band_files: Counter[str] = Counter()
+    for p, text in sources_by_path.items():
+        b = infer_se_band(p)
+        band_tokens[b] += estimate_tokens(text)
+        band_files[b] += 1
+
+    closed_pairs: list[dict[str, Any]] = []
+    open_gaps: list[dict[str, Any]] = []
+    active_pairs = 0
+
+    for maj, _, mn, _ in SE_MAJOR_MINOR_PAIRS:
+        tm = int(band_tokens[maj])
+        tmin = int(band_tokens[mn])
+        if tm == 0 and tmin == 0:
+            continue
+        active_pairs += 1
+        if tm > 0 and tmin > 0:
+            ratio = round(tmin / max(1, tm), 3)
+            if ratio < thin_ratio:
+                open_gaps.append(
+                    {"pair": f"{maj}<->{mn}", "kind": "thin_minor", "missing": mn, "major_tokens": tm, "minor_tokens": tmin, "ratio": ratio}
+                )
+            elif ratio > (1.0 / max(1e-6, thin_ratio)):
+                open_gaps.append(
+                    {"pair": f"{maj}<->{mn}", "kind": "thin_major", "missing": maj, "major_tokens": tm, "minor_tokens": tmin, "ratio": ratio}
+                )
+            else:
+                closed_pairs.append({"pair": f"{maj}<->{mn}", "major_tokens": tm, "minor_tokens": tmin, "ratio": ratio})
+        elif tm > 0:
+            open_gaps.append({"pair": f"{maj}<->{mn}", "kind": "missing_minor", "missing": mn, "major_tokens": tm, "minor_tokens": 0, "ratio": 0.0})
+        else:
+            open_gaps.append({"pair": f"{maj}<->{mn}", "kind": "orphan_minor", "missing": maj, "major_tokens": 0, "minor_tokens": tmin, "ratio": 0.0})
+
+    # Intra-file orthogonal bleed: leave-one-out Hermitian purity over substantive functions
+    extraction_seams: dict[str, dict[str, Any]] = {}
+    for p, text in sources_by_path.items():
+        evs = [
+            e for e in events_by_path.get(p, ())
+            if e.kind in ("func", "async_func", "method", "class") and e.raw_tokens >= min_func_tokens
+        ]
+        if len(evs) < 4:
+            continue
+        lines = text.splitlines()
+        fn_entries: list[tuple[str, int, int, int, str, list[list[float]], float]] = []
+        m_all = [[0.0] * 12 for _ in range(12)]
+        for ev in evs:
+            body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
+            fk, m_fn = _compute_file_12x12_with_key(body)
+            p_self = _hermitian_purity_cached((fk,), m_fn)["top3_pct"]
+            fn_entries.append((ev.event_id, ev.start_line, ev.end_line, ev.raw_tokens, fk, m_fn, p_self))
+            m_all = _add_matrices(m_all, m_fn)
+
+        all_key = ("all", *(e[4] for e in fn_entries))
+        core_p = _hermitian_purity_cached(all_key, m_all)["top3_pct"]
+        seams: list[dict[str, Any]] = []
+        for eid, s_ln, e_ln, rtok, fk, m_fn, p_self in fn_entries:
+            m_wo = [[m_all[i][j] - m_fn[i][j] for j in range(12)] for i in range(12)]
+            p_wo = hermitian_purity(m_wo)["top3_pct"]
+            gain = round(p_wo - core_p, 2)
+            if gain > 0.0:
+                seams.append(
+                    {
+                        "event_id": eid,
+                        "lines": f"L{s_ln}-L{e_ln}",
+                        "tokens": rtok,
+                        "self_purity_pct": p_self,
+                        "file_purity_gain_pct": gain,
+                    }
+                )
+        if seams:
+            seams.sort(key=lambda r: (-r["file_purity_gain_pct"], -r["tokens"]))
+            extraction_seams[p] = {
+                "core_purity_pct": core_p,
+                "candidate_funcs": len(fn_entries),
+                "top_seams": seams[:top_seams],
+            }
+
+    return {
+        "active_bands": sum(1 for k in SE_BIN_KEYS if band_tokens[k] > 0),
+        "band_tokens": {k: int(band_tokens[k]) for k in SE_BIN_KEYS if band_tokens[k] > 0},
+        "closed_pairs": closed_pairs,
+        "open_gaps": open_gaps,
+        "closure_pct": round(100.0 * len(closed_pairs) / max(1, active_pairs), 1) if active_pairs else 100.0,
+        "extraction_seams": extraction_seams,
     }

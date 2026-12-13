@@ -49,7 +49,7 @@ from prism.keys import (
     is_process_or_contract_doc,
 )
 from prism.log_filter import compress_log
-from prism.recursive import analyze_batch_synergy, recursive_prism
+from prism.recursive import analyze_additive_duality, analyze_batch_synergy, recursive_prism
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -2026,6 +2026,9 @@ class PrismMCPServer:
         depth = arguments.get("depth", 1)
         if isinstance(depth, bool) or not isinstance(depth, int) or depth not in (1, 2):
             raise ValueError("'depth' must be 1 or 2.")
+        closure = arguments.get("closure", False)
+        if not isinstance(closure, bool):
+            raise ValueError("'closure' must be a boolean.")
         files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
             self._load_paths_detailed(raw_paths)
         )
@@ -2122,12 +2125,16 @@ class PrismMCPServer:
                 "savings_pct": round(100.0 * (1.0 - agg_skel_tok / max(1, total_est_tokens)), 1) if total_est_tokens else 0.0,
             }
 
-        return {
+        out_spec: dict[str, Any] = {
             "ok": True,
             "engine": engine_used,
             "totals": totals,
             "files": per_file,
         }
+        if closure:
+            ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
+            out_spec["additive_duality"] = analyze_additive_duality(sources_by_ev, ev_by_ev_lbl)
+        return out_spec
 
     # -----------------------------------------------------------------------
     # Tool 5: prism_packet
@@ -2606,12 +2613,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Measure tokens, BND%, H_lex, rework risk R, skeleton ratio, and optional depth=2 12x12 recursion.",
+        "description": "Tokens, BND%, H_lex, risk R, ratio; depth=2 (12x12) & closure=true (additive gaps + seams).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
+                "closure": {"type": "boolean"},
             },
             "required": ["paths"],
             "additionalProperties": False,

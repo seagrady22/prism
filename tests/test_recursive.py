@@ -7,6 +7,7 @@ import pytest
 
 from prism.mcp_server import PrismMCPServer
 from prism.recursive import (
+    analyze_additive_duality,
     analyze_batch_synergy,
     clear_recursive_cache,
     compute_file_12x12_matrix,
@@ -154,3 +155,42 @@ def test_stdlib_hermitian_jacobi_dipole_and_batch_synergy_auto_fuse_duck(tmp_pat
     )
     assert direct["anchor"] == "a"
     assert len(compute_file_12x12_matrix(file_a.read_text(encoding="utf-8"))) == 12
+
+
+def test_additive_duality_closure_gaps_and_intra_file_extraction_seams(tmp_path: Path) -> None:
+    clear_recursive_cache()
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+
+    # Monolith mixing 4 pure BND/SEP guard funcs + 1 orthogonal MAG/ORD timeline func (>100 tok each)
+    guard_pad = "    # must never refuse rule threshold wall guard contract isolate confine deny\n" * 6
+    math_pad = "    # time date sequence order schedule step rate cost sum total debit credit\n" * 6
+    mono = repo / "src" / "engine.py"
+    mono.write_text(
+        "\n\n".join(
+            [
+                f"def guard_rule_{i}(scope: str) -> bool:\n{guard_pad}    return bool(scope) and {i} >= 0\n"
+                for i in range(4)
+            ]
+            + [
+                f"def orthogonal_ledger_sum(step: int, total: float) -> float:\n{math_pad}    return total + step * 1.5\n"
+            ]
+        ),
+        encoding="utf-8",
+    )
+    # Add a unit test file (UNIT) but NO TYPES or INTEGRATION -> expect open gaps!
+    (repo / "tests" / "test_engine.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    spec = srv.tool_prism_spectrum({"paths": ["src/engine.py", "tests/test_engine.py"], "closure": True})
+    assert spec["ok"] is True
+    ad = spec["additive_duality"]
+    gap_missing = {g["missing"] for g in ad["open_gaps"]}
+    assert "TYPES" in gap_missing
+    assert "INTEGRATION" in gap_missing
+    assert "src/engine.py" in ad["extraction_seams"]
+    top_seam = ad["extraction_seams"]["src/engine.py"]["top_seams"][0]
+    assert "orthogonal_ledger_sum" in top_seam["event_id"]
+    assert top_seam["file_purity_gain_pct"] > 0.0
+    assert isinstance(analyze_additive_duality({}, {}), dict)
