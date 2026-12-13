@@ -72,6 +72,8 @@ __all__ = [
     "KNOB_PRESETS",
     "select_knob_preset",
     "compute_frame_stats",
+    "should_passthrough_cost_based",
+    "compute_token_ledger",
 ]
 
 # ---------------------------------------------------------------------------
@@ -726,8 +728,13 @@ def apply_lookahead_soft_knee(
     ratio: float = 4.0,
     knee_width: float = 0.25,
     full_promote_raw_cap: int = 220,
+    hysteresis_margin: float = 0.0,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Ch. 6 Lookahead Soft-Knee + Ch. 12 Sidechain HPF (p. 301) & Parallel Upward Boost (pp. 298-299).
+
+    `hysteresis_margin` (OpenMC-style dead-band, off at `0.0`): when the frame is over budget by at
+    most `budget_tokens * hysteresis_margin` tokens, nothing is demoted, so a one-token edit near the
+    budget line cannot flip tiers (and bust a KV cache) from one turn to the next.
 
     `full_promote_raw_cap` is a live knob (see `KNOB_PRESETS`): the parallel upward boost lifts a
     `stub` to `full` only when its source is at most that many tokens.
@@ -780,7 +787,9 @@ def apply_lookahead_soft_knee(
     # Downward Soft-Knee Pass (when total exceeds budget)
     # Ch. 12 p. 301 Water-Filling Anti-Punching: lean files already <= fair_share stay UNTOUCHED
     # (0.0 dB GR); only bloated over-share files absorb the remaining budget compression!
-    if comp.compressed_total_tokens > budget_tokens:
+    overage = comp.compressed_total_tokens - budget_tokens
+    in_dead_band = hysteresis_margin > 0 and 0 < overage <= budget_tokens * hysteresis_margin
+    if overage > 0 and not in_dead_band:
         under_paths = [p for p in paths if file_tok[p] <= fair_shares[p]]
         over_paths = [p for p in paths if file_tok[p] > fair_shares[p]]
         locked_tok = sum(file_tok[p] for p in under_paths)
@@ -2303,4 +2312,76 @@ def compute_frame_stats(
         "effective_compression_ratio": ratio,
         "peak_slew": round(peak_slew, 3),
         "anchors_preserved": anchors_preserved,
+    }
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL-style cost-based passthrough + SQL-Ledger zero-sum token ledger
+# ---------------------------------------------------------------------------
+
+
+def should_passthrough_cost_based(
+    raw_tokens: int,
+    skel_tokens: int,
+    *,
+    expected_hydrate_fraction: float = 0.35,
+    roundtrip_overhead_tokens: int = 180,
+) -> tuple[bool, dict[str, Any]]:
+    """Whether to send a file raw, like a planner choosing a sequential scan over an index scan.
+
+    - `seq_cost`: the raw file, read once (`raw_tokens`).
+    - `index_cost`: the skeleton, plus the share of the file expected to be hydrated afterwards
+      (`raw_tokens * expected_hydrate_fraction`), plus the fixed cost of that extra round trip.
+
+    Returns `(seq_cost <= index_cost, costs)`; `savings_if_indexed` is `seq_cost - index_cost`
+    (negative when the skeleton route costs more).
+    """
+    seq_cost = max(0, int(raw_tokens))
+    index_cost = max(0, int(skel_tokens)) + int(round(seq_cost * expected_hydrate_fraction)) + int(roundtrip_overhead_tokens)
+    return seq_cost <= index_cost, {
+        "seq_cost": seq_cost,
+        "index_cost": index_cost,
+        "savings_if_indexed": seq_cost - index_cost,
+    }
+
+
+def compute_token_ledger(
+    raw_tokens: int,
+    *,
+    full_tokens: int,
+    stub_tokens: int,
+    addr_tokens: int,
+    unparsed_tokens: int = 0,
+) -> dict[str, Any]:
+    """Double-entry token ledger of one frame: every raw token is accounted for, so the rows sum to 0.
+
+    Rows are signed: `+raw` (what came in), then `-full`, `-stub`, `-addr`, `-unparsed` (where it
+    went) and `-elided` (the rest: tokens left out). When the outputs exceed `raw` (headers and
+    stub lines cost tokens the source did not have), `elided` is 0 and a positive `overflow` row
+    books the excess, so `sum(entry["signed_tokens"]) == 0` always holds (`balanced`).
+    """
+    raw = max(0, int(raw_tokens))
+    spent = {
+        "full": max(0, int(full_tokens)),
+        "stub": max(0, int(stub_tokens)),
+        "addr": max(0, int(addr_tokens)),
+        "unparsed": max(0, int(unparsed_tokens)),
+    }
+    accounted = sum(spent.values())
+    elided = max(0, raw - accounted)
+    overflow = max(0, accounted - raw)
+    entries: list[dict[str, Any]] = [{"account": "raw", "signed_tokens": raw}]
+    entries.extend({"account": name, "signed_tokens": -tok} for name, tok in spent.items())
+    entries.append({"account": "elided", "signed_tokens": -elided})
+    if overflow:
+        entries.append({"account": "overflow", "signed_tokens": overflow})
+    total = sum(e["signed_tokens"] for e in entries)
+    return {
+        "entries": entries,
+        "raw_tokens": raw,
+        "accounted_tokens": accounted,
+        "elided_tokens": elided,
+        "overflow_tokens": overflow,
+        "sum_signed_tokens": total,
+        "balanced": total == 0,
     }
