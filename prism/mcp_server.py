@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import importlib
 import json
@@ -42,6 +42,17 @@ from prism.bands import (
     BandCompressorSpec,
 )
 from prism.binary_xray import analyze_binary
+from prism.dsp_fx import (
+    apply_anti_alias_oversample,
+    apply_cross_adaptive_unmask,
+    apply_lookahead_soft_knee,
+    build_repo_ir,
+    comb_notch_note,
+    doppler_trajectory_shift,
+    measure_event_slew,
+    mid_side_encode,
+    vocoder_cross_synth,
+)
 from prism.keys import (
     LEDGER_SUFFIXES,
     extract_ledger_skeleton,
@@ -952,6 +963,7 @@ def _demote_compressed_to_budget(
         "sidechain_key": 5,
         "fm_modulator": 5,
         "focus": 4,
+        "anti_alias": 4,
         "neighbor_guard": 3,
         "reverb_1hop": 3,
         "synergy_fuse": 3,
@@ -959,6 +971,7 @@ def _demote_compressed_to_budget(
         "bus_hub": 2,
         "reverb_2hop": 1,
         "multiband_fit": 1,
+        "unmask_notch": 0,
         "multiband_limit": 0,
         "sidechain_ducked": 0,
         "synergy_duck": 0,
@@ -1141,6 +1154,8 @@ class _SessionRecord:
     task: str
     fingerprints: tuple[_FileFingerprint, ...] = ()
     tap_digest: str = ""
+    seen_note_lines: set[str] = field(default_factory=set)
+    event_last_turn: dict[str, int] = field(default_factory=dict)
 
 
 class PrismMCPServer:
@@ -1448,8 +1463,8 @@ class PrismMCPServer:
             raise ValueError("'include_event_ids' must be a boolean.")
 
         packet_mode = arguments.get("mode", "skeleton")
-        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular"):
-            raise ValueError("'mode' must be 'skeleton' or 'granular'.")
+        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular", "mid_side", "vocoder"):
+            raise ValueError("'mode' must be one of: skeleton, granular, mid_side, vocoder.")
 
         window = arguments.get("window", 3)
         if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
@@ -1484,6 +1499,52 @@ class PrismMCPServer:
                 "grains_included": gc["grains_included"],
                 "deduped_grains": gc["deduped_grains"],
                 "packet": gc["cloud"],
+            }
+
+        # Ch. 10 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
+        if packet_mode == "mid_side":
+            ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
+            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
+            return {
+                "ok": True,
+                "mode": "mid_side",
+                "task": task,
+                "files": files,
+                "budget_tokens": budget_tokens,
+                **ms,
+            }
+
+        # Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
+        if packet_mode == "vocoder":
+            if len(files) >= 2:
+                mod_lbl = files[0]
+                mod_ev_lbl = event_labels[mod_lbl]
+                mod_txt = sources_by_canonical[mod_lbl]
+                mod_evs = events_by_canonical[mod_lbl]
+                carr_sources = {event_labels[lbl]: sources_by_canonical[lbl] for lbl in files[1:]}
+                carr_evs = [ev for lbl in files[1:] for ev in events_by_canonical[lbl]]
+            else:
+                mod_ev_lbl = "task_envelope"
+                mod_txt = task
+                mod_evs = []
+                carr_sources = dict(sources_by_ev)
+                carr_evs = list(all_events)
+            voc = vocoder_cross_synth(
+                mod_ev_lbl,
+                mod_txt,
+                mod_evs,
+                carr_sources,
+                carr_evs,
+                task=task,
+                budget_tokens=budget_tokens,
+            )
+            return {
+                "ok": True,
+                "mode": "vocoder",
+                "task": task,
+                "files": files,
+                "budget_tokens": budget_tokens,
+                **voc,
             }
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
@@ -2027,16 +2088,19 @@ class PrismMCPServer:
             stale_files = self._check_session_staleness(rec)
             hyd_ids, missing_hyd, _ = _resolve_event_ids(raw_hyd, rec.session.events) if raw_hyd else ([], [], {})
             cue_ids, missing_cues, _ = _resolve_event_ids(raw_cues, rec.session.events) if raw_cues else ([], [], {})
+            filtered_note, comb_cancelled = comb_notch_note(note, rec.seen_note_lines) if note.strip() else (note, 0)
             prior_len = len(rec.session.frozen_prefix) + sum(len(d) for d in rec.session._deltas)
             turn = rec.session.append_delta(
                 hydrate_ids=hyd_ids,
                 focus_cue_ids=cue_ids,
-                note=note,
+                note=filtered_note,
             )
             delta_text = turn.prompt_text[prior_len:]
             delay_tap = format_delay_tap(turn.turn_index, turn.prefix_sha256, rec.tap_digest)
             if delay_tap:
                 delta_text = f"{delta_text.rstrip()}\n{delay_tap}\n"
+            active_turn_ids = list(dict.fromkeys([*hyd_ids, *cue_ids]))
+            doppler_info = doppler_trajectory_shift(turn.turn_index, active_turn_ids, rec.event_last_turn)
 
         delta_out: dict[str, Any] = {
             "ok": True,
@@ -2052,8 +2116,11 @@ class PrismMCPServer:
             "stale_files": stale_files,
             "missing_ids": missing_hyd + missing_cues,
             "delay_tap_fired": bool(delay_tap),
+            "comb_cancelled_lines": comb_cancelled,
             "delta_text": delta_text,
         }
+        if doppler_info["blue_shifted"] or doppler_info["red_shifted"]:
+            delta_out["doppler"] = doppler_info
         if delay_tap:
             delta_out["delay_tap"] = delay_tap
         if stale_files:
@@ -2131,6 +2198,10 @@ class PrismMCPServer:
                 "savings_pct": savings_pct,
                 "pole_shares": spec["pole_shares"],
             }
+            if depth == 2 or closure:
+                slew_stats = [measure_event_slew(ev, text) for ev in file_events if ev.kind in ("func", "async_func", "method", "class")]
+                file_entry["max_slew_rate"] = round(max((s["slew_rate"] for s in slew_stats), default=0.0), 3)
+                file_entry["nyquist_hotspots"] = sum(1 for s in slew_stats if s["nyquist_exceeded"])
             if depth == 2:
                 file_entry["recursive_12x12"] = recursive_prism(text, events=file_events, max_depth=2)
             per_file.append(file_entry)
@@ -2182,6 +2253,7 @@ class PrismMCPServer:
         if closure:
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             out_spec["additive_duality"] = analyze_additive_duality(sources_by_ev, ev_by_ev_lbl)
+            out_spec["repo_ir"] = build_repo_ir(sources_by_ev, ev_by_ev_lbl, additive_duality=out_spec["additive_duality"])
         return out_spec
 
     # -----------------------------------------------------------------------
@@ -2218,8 +2290,8 @@ class PrismMCPServer:
             raise ValueError("'include_event_ids' must be a boolean.")
 
         packet_mode = arguments.get("mode", "skeleton")
-        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular"):
-            raise ValueError("'mode' must be 'skeleton' or 'granular'.")
+        if not isinstance(packet_mode, str) or packet_mode not in ("skeleton", "granular", "mid_side", "vocoder"):
+            raise ValueError("'mode' must be one of: skeleton, granular, mid_side, vocoder.")
 
         window = arguments.get("window", 3)
         if isinstance(window, bool) or not isinstance(window, int) or window < 0 or window > 12:
@@ -2254,6 +2326,52 @@ class PrismMCPServer:
                 "grains_included": gc["grains_included"],
                 "deduped_grains": gc["deduped_grains"],
                 "packet": gc["cloud"],
+            }
+
+        # Ch. 10 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
+        if packet_mode == "mid_side":
+            ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
+            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
+            return {
+                "ok": True,
+                "mode": "mid_side",
+                "task": task,
+                "files": files,
+                "budget_tokens": budget_tokens,
+                **ms,
+            }
+
+        # Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
+        if packet_mode == "vocoder":
+            if len(files) >= 2:
+                mod_lbl = files[0]
+                mod_ev_lbl = event_labels[mod_lbl]
+                mod_txt = sources_by_canonical[mod_lbl]
+                mod_evs = events_by_canonical[mod_lbl]
+                carr_sources = {event_labels[lbl]: sources_by_canonical[lbl] for lbl in files[1:]}
+                carr_evs = [ev for lbl in files[1:] for ev in events_by_canonical[lbl]]
+            else:
+                mod_ev_lbl = "task_envelope"
+                mod_txt = task
+                mod_evs = []
+                carr_sources = dict(sources_by_ev)
+                carr_evs = list(all_events)
+            voc = vocoder_cross_synth(
+                mod_ev_lbl,
+                mod_txt,
+                mod_evs,
+                carr_sources,
+                carr_evs,
+                task=task,
+                budget_tokens=budget_tokens,
+            )
+            return {
+                "ok": True,
+                "mode": "vocoder",
+                "task": task,
+                "files": files,
+                "budget_tokens": budget_tokens,
+                **voc,
             }
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
@@ -2344,6 +2462,9 @@ class PrismMCPServer:
         shared_bus_active = False
         synergy_summary_pkt: dict[str, Any] | None = None
         halo_counts: dict[str, int] = {"hop0": 0, "hop1": 0, "hop2": 0}
+        unmask_info: dict[str, Any] = {"notched_events": 0, "colliding_bands": [], "tokens_unmasked": 0}
+        aa_info: dict[str, Any] = {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
+        sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0}
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
 
         if skel_events:
@@ -2369,6 +2490,23 @@ class PrismMCPServer:
             seed_ids = effective_keys or [ce.event.event_id for ce in comp.events if ce.mode == "full"][:4]
             if seed_ids:
                 comp, halo_counts = apply_reverb_halo(comp, skel_events, skel_sources, seed_ids=seed_ids)
+            anchor_p = synergy_summary_pkt["anchor"] if synergy_summary_pkt else (event_labels[skeleton_files[0]] if skeleton_files else "")
+            fused_p = [r["file"] for r in synergy_summary_pkt["fused_primes"]] if synergy_summary_pkt else []
+            # Ch. 4 Cross-Adaptive Unmasking EQ on multi-file band collisions
+            if multi_file_bus_duck:
+                comp, unmask_info = apply_cross_adaptive_unmask(comp, anchor_path=anchor_p, task=task)
+            # Ch. 6 Anti-Aliasing Oversampling Filter on Nyquist-exceeding high-slew spans
+            aa_headroom = max(180, skel_body_budget - comp.compressed_total_tokens) if skel_body_budget >= 320 else 0
+            if aa_headroom > 0:
+                comp, aa_info = apply_anti_alias_oversample(
+                    comp,
+                    skel_sources,
+                    task=task,
+                    headroom_tokens=aa_headroom,
+                )
+            # Ch. 5 Lookahead Soft-Knee Compressor before hard global budget ceiling
+            if multi_file_bus_duck and comp.compressed_total_tokens > skel_body_budget:
+                comp, sk_info = apply_lookahead_soft_knee(comp, skel_body_budget, task=task)
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
             comp, omitted_ids, truncated = _demote_compressed_to_budget(
                 comp,
@@ -2378,8 +2516,6 @@ class PrismMCPServer:
                 preserve_per_file=True,
             )
             # All-pass Phaser: causal attention ordering at zero extra token cost
-            anchor_p = synergy_summary_pkt["anchor"] if synergy_summary_pkt else (event_labels[skeleton_files[0]] if skeleton_files else "")
-            fused_p = [r["file"] for r in synergy_summary_pkt["fused_primes"]] if synergy_summary_pkt else []
             comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
             skel_body = render_skeleton(comp, skel_sources).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
@@ -2448,8 +2584,26 @@ class PrismMCPServer:
             result["omitted_event_ids_truncated"] = True
         if synergy_summary_pkt is not None:
             result["synergy"] = synergy_summary_pkt
-        if fm_signals or halo_counts["hop1"] or halo_counts["hop2"]:
-            result["fx"] = {"fm_signals": fm_signals, "reverb_halo": halo_counts, "phaser_ordered": True}
+        if (
+            fm_signals
+            or halo_counts["hop1"]
+            or halo_counts["hop2"]
+            or unmask_info["notched_events"]
+            or aa_info["oversampled"]
+            or sk_info["active"]
+        ):
+            fx_meta: dict[str, Any] = {
+                "fm_signals": fm_signals,
+                "reverb_halo": halo_counts,
+                "phaser_ordered": True,
+            }
+            if unmask_info["notched_events"]:
+                fx_meta["unmask"] = unmask_info
+            if aa_info["oversampled"] or aa_info["nyquist_hotspots"]:
+                fx_meta["anti_alias"] = aa_info
+            if sk_info["active"]:
+                fx_meta["soft_knee"] = sk_info
+            result["fx"] = fx_meta
         if include_event_ids:
             result["event_ids"] = included_ids
         if mode != "raw_passthrough":
@@ -2718,14 +2872,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Task-ranked skeleton or granular micro-span cloud under budget.",
+        "description": "Task packet: skeleton|granular|mid_side|vocoder under budget.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "task": {"type": "string"},
                 "budget_tokens": {"type": "integer", "minimum": MIN_BUDGET_TOKENS, "default": DEFAULT_PACKET_BUDGET},
-                "mode": {"type": "string", "enum": ["skeleton", "granular"]},
+                "mode": {"type": "string", "enum": ["skeleton", "granular", "mid_side", "vocoder"]},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
             },

@@ -407,17 +407,19 @@ def phaser_order_events(
         p = ce.event.path
         if r in ("sidechain_key", "fm_modulator", "focus"):
             tier = 0
+        elif r == "anti_alias" and m == "full":
+            tier = 1
         elif m == "full" and (p == anchor_path or p in fused_set or r == "synergy_fuse"):
             tier = 1
         elif m == "full":
             tier = 2
-        elif m == "stub" and (p == anchor_path or p in fused_set or r in ("synergy_fuse", "reverb_1hop", "neighbor_guard", "task")):
+        elif m == "stub" and (p == anchor_path or p in fused_set or r in ("anti_alias", "synergy_fuse", "reverb_1hop", "neighbor_guard", "task")):
             tier = 3
         elif m == "stub":
             tier = 4
         elif r == "reverb_2hop":
             tier = 5
-        elif r == "synergy_duck":
+        elif r in ("synergy_duck", "unmask_notch"):
             tier = 7
         else:
             tier = 6

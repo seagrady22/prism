@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](tests/test_zero_deps.py)
-[![Tests](https://img.shields.io/badge/Tests-93%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-114%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
 [![Contributions: PR Approval Required](https://img.shields.io/badge/Contributions-Approved%20PRs%20Only-orange.svg)](CONTRIBUTING.md)
 
 > **Looking for a practical, open-source way to cut unnecessary LLM context bloat?**
@@ -68,10 +68,11 @@ We intentionally split Prism into a **zero-dependency product core (`prism/`)** 
 ```mermaid
 flowchart TD
     subgraph CORE["prism/ — Zero-Dependency Product Core (Python Stdlib Only)"]
-        BN["prism/bands.py<br/>12-Band SE Spectrum & Multiband Rack"]
-        SK["prism/skeleton.py & __main__.py<br/>Polyglot Skeleton, Call Guards & FrozenPrefixSession"]
-        HB["prism/hub.py<br/>Hardened Local HTTP Broker + Hyper/tmux Deck"]
-        BN --> SK --> HB
+        BN["prism/bands.py · keys.py<br/>12-Band SE Rack & 4-Key Transposition (Code/Process/Ledger/Silicon)"]
+        SK["prism/skeleton.py · recursive.py<br/>Polyglot Skeleton, Depth-2 Hermitian Synergy & FrozenPrefixSession"]
+        FX["prism/synth.py · dsp_fx.py<br/>Reiss–McPherson FX (Anti-Alias, Soft-Knee, Unmask, M/S, Vocoder, Granular, Doppler, IR)"]
+        IO["prism/mcp_server.py · hub.py · log_filter.py · binary_xray.py<br/>7-Tool Blue-Team MCP Server (<1k tok schema), Log Compressor & SSA Binary X-Ray"]
+        BN --> SK --> FX --> IO
     end
 
     subgraph LAB["lab/ — Optional Research Sandbox (NumPy / Optional WordNet)"]
@@ -101,6 +102,7 @@ flowchart TD
 | **Live Agent Knob Deck & U-Curve Routing** | [`lab/knobs.py`](lab/knobs.py), [`skills/prism/SKILL.md`](skills/prism/SKILL.md) | Lets Claude & Antigravity adjust 12-band EQ, route `high → fast → high` (cross-family skeptic), detect gate-verified `OVER_COMP_TAX`, and rank sessions by Problem/Solution/Human-Intuition. |
 | **4 / 7 / 12-Band ASCII Fluid Lab** | [`lab/fluid.py`](lab/fluid.py) | Live truecolor terminal fluid physics rendering 4-band Optical, 7-band ROYGBIV, and 12-Pole Prime Chambers (`p2..p37`), multiband pistons, and sidechain ducking. |
 | **Visual Cueing & Bounded Improv Notes** | [Note 08](notes/08-synthesthesia-and-bidirectional-visual-cueing.md), [Note 09](notes/09-improv-and-tempo.md) | Bias-free spatial attention pointers (*"point here, don't prime a hypothesis"*) and musical tempo/improv (*Minor seams = fixed form; Major code = solo space; anti-rush governor*). |
+| **7-Tool MCP Server, 4 Keys, Hermitian Synergy & Reiss–McPherson FX** | [`prism/mcp_server.py`](prism/mcp_server.py), [`prism/dsp_fx.py`](prism/dsp_fx.py), [Note 10](notes/10-reiss-mcpherson-dsp-and-hermitian-prism.md) | Zero-dep `<1,000`-tok MCP server (`prism_skeleton`, `prism_hydrate`, `prism_session`, `prism_spectrum`, `prism_packet`, `prism_log`, `prism_binary`), 4-Key transposition, pure-stdlib `24×24` Hermitian Jacobi Synergy, Additive Duality, and the full Reiss & McPherson DSP FX chain (`Anti-Alias`, `Unmask EQ`, `Lookahead Soft-Knee`, `Mid/Side`, `Vocoder + Ring-Diff`, `Granular`, `Doppler`, `Comb Notch`, `Repo IR`). |
 
 ---
 
@@ -181,7 +183,7 @@ python3 -m lab.fluid --repo . --scene prism --bands 12
 
 - [**How Prism Works (Visual Guide & Math Links)**](docs/how-prism-works.md) — Simple, high-level walkthrough with diagrams and outbound links to formal math (Wiener–Khinchin, FFT, Dynamic Range/Sidechain Compression, ADSR, Cosine/JS Divergence, Graph Laplacian, Orthogonal Procrustes, Stern–Brocot Trees, Continued Fractions).
 - [**Research Lab (`lab/README.md`)**](lab/README.md) — Guide to the experimental NumPy/WordNet modules (spectroscopy, rework risk, live knob deck, fluid visualizer, Prism-12, prime rationals).
-- [**Working Notes (`notes/00`–`09`)**](notes/README.md) — Chronological engineering logs, honest negative results, and falsifiable hypotheses (through Note 08 Visual Cueing & Note 09 Improv/Tempo).
+- [**Working Notes (`notes/00`–`10`)**](notes/README.md) — Chronological engineering logs, honest negative results, and falsifiable hypotheses (through [Note 10 — Reiss & McPherson DSP, 4-Key Transposition, Binary SSA DAG & Hermitian Synergy](notes/10-reiss-mcpherson-dsp-and-hermitian-prism.md)).
 - [**Open Roadmap (`docs/ROADMAP.md`)**](docs/ROADMAP.md) — Self-contained tickets (`PRISM-001` 2-pane ASCII Monitor, `PRISM-003` Reverse-Prism `POST /cue`, and archived `PRISM-002` rationale).
 
 ---
