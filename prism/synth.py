@@ -373,7 +373,12 @@ def extract_fm_modulator(task: str, events: Sequence[SkeletonEvent]) -> tuple[li
             tiered.append((3, ev.event_id, f"err:{ev.event_id}"))
 
     tiered.sort(key=lambda t: t[0])
-    for _, eid, sig in tiered:
+    # If exact qualified/traceback hits exist (tier <= 2.1), never dilute them with giant class containers from bare `ident:` hits
+    has_exact_hit = any(t[0] <= 2.1 for t in tiered)
+    ev_kind_by_id = {ev.event_id: ev.kind for ev in events}
+    for pri, eid, sig in tiered:
+        if has_exact_hit and pri >= 2.2 and ev_kind_by_id.get(eid) in ("class", "struct", "interface", "enum"):
+            continue
         _add(eid, sig)
         if len(matched) >= 6:
             break

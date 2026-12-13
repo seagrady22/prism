@@ -261,3 +261,64 @@ def test_audacity_transaction_scope_rollback_and_consolidate_baton(tmp_path: Pat
     assert len(baton["workers"]) == 1
     assert baton["workers"][0]["attempts"] == 2
     assert baton["telemetry"]["total_cost_usd"] == pytest.approx(0.15)
+
+
+def test_mcp_server_chain_c_frame_stats_demand_and_sqlite_cache(tmp_path: Path) -> None:
+    from prism.mcp_server import PrismMCPServer
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    c_lines = [
+        "#include <stdint.h>",
+        "G_DEFINE_TYPE_WITH_CODE (MyNode, my_node, G_TYPE_OBJECT, G_ADD_PRIVATE (MyNode))",
+    ]
+    for i in range(18):
+        c_lines.extend(
+            [
+                f"CL_API_ENTRY int CL_API_CALL helper_{i}(int x)",
+                "{",
+                f"    if (x < {i}) return -1;",
+                f"    return x + {i};",
+                "}",
+            ]
+        )
+    c_lines.extend(
+        [
+            "int target_entry(int x)",
+            "{",
+            "    assert(x >= 0);",
+            "    return helper_0(x) + helper_1(x);",
+            "}",
+        ]
+    )
+    (repo / "engine.c").write_text("\n".join(c_lines) + "\n")
+    (repo / "other.py").write_text(_sample_cycle_source())
+
+    cache_db = tmp_path / "cache.sqlite3"
+    srv = PrismMCPServer([str(repo)], env={"PRISM_SUMMARY_CACHE_DB": str(cache_db)})
+    pkt1 = srv.tool_prism_packet(
+        {
+            "paths": ["engine.c", "other.py"],
+            "task": "audit target_entry and live_sink",
+            "budget_tokens": 900,
+        }
+    )
+    assert pkt1["ok"] is True
+    assert pkt1["preset"] in ("S", "M", "L")
+    assert pkt1["frame_stats"]["unparsed_raw_tokens"] == 0
+    assert pkt1["frame_stats"]["full_kept"] >= 1
+    assert pkt1["demand"]["live_count"] >= 1
+    assert pkt1["gut_feeling"]["switch_on"] is True
+    assert pkt1.get("node_delta") is None  # first call establishes baseline
+
+    # Second call hits SQLite/mem cache + emits Tracktion node_delta with warm_hit_ratio == 1.0!
+    pkt2 = srv.tool_prism_packet(
+        {
+            "paths": ["engine.c", "other.py"],
+            "task": "audit target_entry and live_sink",
+            "budget_tokens": 900,
+        }
+    )
+    assert pkt2["node_delta"]["warm_hit_ratio"] == pytest.approx(1.0)
+    assert cache_db.is_file()
+

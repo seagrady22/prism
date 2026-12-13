@@ -42,7 +42,15 @@ from prism.bands import (
     BandCompressorSpec,
 )
 from prism.binary_xray import analyze_binary
+from prism.demand_cache import (
+    SummaryBlockCache,
+    backward_demand_pass,
+    compute_node_ids,
+    diff_node_states,
+    evaluate_gut_feeling,
+)
 from prism.dsp_fx import (
+    KNOB_PRESETS,
     ambisonic_bformat_encode,
     apply_anti_alias_oversample,
     apply_cross_adaptive_unmask,
@@ -50,10 +58,12 @@ from prism.dsp_fx import (
     apply_split_band_deesser,
     build_repo_ir,
     comb_notch_note,
+    compute_frame_stats,
     doppler_trajectory_shift,
     measure_event_slew,
     measure_imd_crosstalk,
     mid_side_encode,
+    select_knob_preset,
     update_session_envelope,
     vocoder_cross_synth,
 )
@@ -1269,6 +1279,11 @@ class PrismMCPServer:
         self.debug = bool(debug)
         self._lock = threading.RLock()
         self._sessions: OrderedDict[str, _SessionRecord] = OrderedDict()
+        env_src = env if env is not None else os.environ
+        cache_db_env = env_src.get("PRISM_SUMMARY_CACHE_DB", "").strip()
+        self._summary_cache: SummaryBlockCache | None = SummaryBlockCache(cache_db_env) if cache_db_env else None
+        self._mem_event_cache: OrderedDict[tuple[str, str], tuple[SkeletonEvent, ...]] = OrderedDict()
+        self._last_node_ids: dict[str, str] = {}
 
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "prism_skeleton": self.tool_prism_skeleton,
@@ -1279,6 +1294,28 @@ class PrismMCPServer:
             "prism_log": self.tool_prism_log,
             "prism_binary": self.tool_prism_binary,
         }
+
+    def _extract_cached_events(self, source: str, label: str) -> tuple[SkeletonEvent, ...]:
+        """PoCL SHA-256 + Audacity MinMaxRMS cached event extraction for code files."""
+        suf = Path(label).suffix.lower()
+        if suf in LEDGER_SUFFIXES or suf in _MD_SUFFIXES:
+            return _extract_file_events(source, label)
+        sha = hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest()
+        mkey = (sha, label)
+        with self._lock:
+            cached = self._mem_event_cache.get(mkey)
+            if cached is not None:
+                self._mem_event_cache.move_to_end(mkey)
+                return cached
+        if self._summary_cache is not None:
+            evs, _ = self._summary_cache.get_or_extract(source, label)
+        else:
+            evs = _extract_file_events(source, label)
+        with self._lock:
+            self._mem_event_cache[mkey] = evs
+            while len(self._mem_event_cache) > 256:
+                self._mem_event_cache.popitem(last=False)
+        return evs
 
     def _log(self, msg: str) -> None:
         if self.debug:
@@ -1472,7 +1509,7 @@ class PrismMCPServer:
             event_labels[label] = ev_label
             sources_by_canonical[label] = text
             sources_by_event_label[ev_label] = text
-            file_events = list(_extract_file_events(text, ev_label))
+            file_events = list(self._extract_cached_events(text, ev_label))
             events_by_canonical[label] = file_events
             all_events.extend(file_events)
             fingerprints.append(fp)
@@ -1874,7 +1911,7 @@ class PrismMCPServer:
             raise ValueError("'allow_large' must be a boolean.")
 
         label, compact_label, text, _, _ = self._read_safe_file_meta(raw_path)
-        events = _extract_file_events(text, compact_label)
+        events = self._extract_cached_events(text, compact_label)
         ev_by_id = {ev.event_id: ev for ev in events}
 
         resolved_ids: list[str] = []
@@ -2603,12 +2640,31 @@ class PrismMCPServer:
         aa_info: dict[str, Any] = {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
         imd_info: dict[str, Any] = {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
+        demand_info: dict[str, Any] | None = None
+        gut_info: dict[str, Any] | None = None
+        node_delta_info: dict[str, Any] | None = None
+        frame_stats: dict[str, Any] | None = None
+        req_preset = str(arguments.get("preset", "") or "").strip().upper()
+        if req_preset in KNOB_PRESETS:
+            preset_name, preset_cfg = req_preset, dict(KNOB_PRESETS[req_preset])
+        else:
+            preset_name, preset_cfg = select_knob_preset(raw_total)
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
 
         if skel_events:
             pt_tok = estimate_tokens(pt_text) + 4 if pt_text else 0
             skel_body_budget = max(64, body_budget - pt_tok)
             multi_file_bus_duck = (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
+
+            # [0] Mesa NIR + GEGL + Blender Backward Demand Pass (eliminates dead A<->B mutual cycles)
+            demand_res = backward_demand_pass(
+                skel_events,
+                skel_sources,
+                anchor_ids=effective_keys,
+                task=task,
+            )
+            demand_info = demand_res.to_dict()
+
             # [1] Primary Routing: Shared Bus Multiband + Hermitian Synergy Fuse/Duck (Ch. 12 Fig. 12.13)
             comp = _compress_with_shared_bus(
                 skel_events,
@@ -2628,8 +2684,36 @@ class PrismMCPServer:
             anchor_p = synergy_summary_pkt["anchor"] if synergy_summary_pkt else (event_labels[skeleton_files[0]] if skeleton_files else "")
             fused_p = [r["file"] for r in synergy_summary_pkt["fused_primes"]] if synergy_summary_pkt else []
 
-            # [2] Ch. 7 & Ch. 12 p. 298 #1: Nonlinear Anti-Aliasing Slew Pinning AT FRONT of FX chain
-            aa_headroom = max(180, skel_body_budget - comp.compressed_total_tokens) if skel_body_budget >= 320 else 0
+            # [2] Chain C Step 1 — Pre-Compression Gate & Split-Band De-Esser FIRST (Reiss & McPherson Ch. 12 p. 293)
+            comp, gated_ids, deess_info = apply_split_band_deesser(
+                comp,
+                skel_body_budget,
+                task=task,
+                addr_floor_cap_ratio=float(preset_cfg["addr_floor_cap_ratio"]),
+                addr_floor_cap_min=int(preset_cfg["addr_floor_cap_min"]),
+            )
+
+            # [3] Chain C Step 2 — Lookahead Soft-Knee Compressor with S/M/L full-promote cap
+            if multi_file_bus_duck or comp.compressed_total_tokens > skel_body_budget:
+                comp, sk_info = apply_lookahead_soft_knee(
+                    comp,
+                    skel_body_budget,
+                    task=task,
+                    full_promote_raw_cap=int(preset_cfg["full_promote_raw_cap"]),
+                )
+
+            # [4] Chain C Step 3 — Cross-Adaptive Dynamic Unmasking EQ with S/M/L collision floor
+            if multi_file_bus_duck:
+                comp, unmask_info = apply_cross_adaptive_unmask(
+                    comp,
+                    anchor_path=anchor_p,
+                    task=task,
+                    collision_floor_tokens=int(preset_cfg["collision_floor_tokens"]),
+                )
+
+            # [5] Chain C Step 4 — Anti-Alias Slew Oversampling AFTER Gate/Soft-Knee/Unmask (protects Nyquist invariants!)
+            aa_min_h = int(preset_cfg["aa_min_headroom"])
+            aa_headroom = max(aa_min_h, skel_body_budget - comp.compressed_total_tokens) if skel_body_budget >= 320 else 0
             if aa_headroom > 0:
                 comp, aa_info = apply_anti_alias_oversample(
                     comp,
@@ -2638,33 +2722,33 @@ class PrismMCPServer:
                     headroom_tokens=aa_headroom,
                 )
 
-            # [3] Ch. 12 pp. 294-295, 298 #2, 300-301 (Fig. 12.10 & 12.14a): Pre-Compression Gate & Split-Band De-Esser
-            comp, gated_ids, deess_info = apply_split_band_deesser(comp, skel_body_budget, task=task)
-
-            # [4] Ch. 4 & Ch. 12 pp. 295, 302-303: Dynamic Unmasking EQ H(w, L) BEFORE Compression
-            if multi_file_bus_duck:
-                comp, unmask_info = apply_cross_adaptive_unmask(comp, anchor_path=anchor_p, task=task)
-
-            # [5] Ch. 6 & Ch. 12 pp. 298-301 (Fig. 12.12): Lookahead Soft-Knee + Sidechain HPF + Parallel Upward Boost
-            if multi_file_bus_duck:
-                comp, sk_info = apply_lookahead_soft_knee(comp, skel_body_budget, task=task)
-
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
 
-            # [6] Final Budget Ceiling Limiter
+            # [6] Final Budget Ceiling Limiter — hold back S/M/L reverb reserve so Halo isn't starved to 0!
+            reverb_reserve = int(skel_body_budget * float(preset_cfg["reverb_reserve_ratio"])) if skel_body_budget >= 400 else 0
+            limiter_budget = max(64, skel_body_budget - reverb_reserve)
             comp, demote_omitted, demote_trunc = _demote_compressed_to_budget(
                 comp,
                 skel_sources,
-                skel_body_budget,
+                limiter_budget,
                 task=task,
                 preserve_per_file=True,
             )
             omitted_ids = [*gated_ids, *demote_omitted]
             truncated = bool(gated_ids) or demote_trunc
 
-            # [7] Ch. 11 & Ch. 12 pp. 298 #3, 303: Ducked 2-Hop Reverb Halo AT END of chain
-            # Envelope detector on direct signal ducks pre-reverb send when dense and blooms when sparse!
-            seed_ids = effective_keys or [ce.event.event_id for ce in comp.events if ce.mode == "full"][:4]
+            # [7] Pure Data `switch~`/`bang` Gut Feeling + Ducked 2-Hop Reverb Halo AT END of chain
+            full_ids_now = [ce.event.event_id for ce in comp.events if ce.mode == "full"]
+            gut_enabled = bool(arguments.get("gut_feeling", True))
+            gut_res = evaluate_gut_feeling(
+                skel_events,
+                skel_sources,
+                full_ids=full_ids_now,
+                elided_ids=omitted_ids,
+                enabled=gut_enabled,
+            )
+            gut_info = gut_res.to_dict()
+            seed_ids = list(effective_keys) if effective_keys else full_ids_now[:4]
             if not seed_ids:
                 seed_ids = [ce.event.event_id for ce in comp.events if ce.mode == "stub"][:4]
             if seed_ids:
@@ -2682,13 +2766,81 @@ class PrismMCPServer:
                     duck_gain=duck_gain,
                 )
 
-            # [8] Ch. 4 All-Pass Phaser: causal attention phase alignment at zero extra token cost
+            # [8] Anti-starvation floor (Blender conservative fallback / NIR assert_not_starved):
+            # If the budget limiter demoted every event to `addr`, promote top task-ranked events
+            # to `stub`/`full` within budget so we NEVER emit a signature-free all-gap packet!
+            if comp.events and not any(ce.mode in ("full", "stub") for ce in comp.events):
+                ce_list = list(comp.events)
+                rel_scores = score_task_relevance([ce.event for ce in ce_list], task, include_path_terms=True) if task.strip() else [0.0] * len(ce_list)
+                order_idx = sorted(
+                    range(len(ce_list)),
+                    key=lambda idx: (-rel_scores[idx], ce_list[idx].event.stub_tokens),
+                )
+                used_tok = sum(ce.tokens_used for ce in ce_list)
+                promoted_n = 0
+                for idx in order_idx:
+                    ev = ce_list[idx].event
+                    if promoted_n < 2 and ev.raw_tokens <= int(preset_cfg["full_promote_raw_cap"]) and (used_tok - ce_list[idx].tokens_used + ev.full_tokens) <= skel_body_budget:
+                        used_tok = used_tok - ce_list[idx].tokens_used + ev.full_tokens
+                        ce_list[idx] = CompressedEvent(ev, "full", ev.full_tokens, "anti_starve_full")
+                        promoted_n += 1
+                    elif (used_tok - ce_list[idx].tokens_used + ev.stub_tokens) <= skel_body_budget:
+                        used_tok = used_tok - ce_list[idx].tokens_used + ev.stub_tokens
+                        ce_list[idx] = CompressedEvent(ev, "stub", ev.stub_tokens, "anti_starve_stub")
+                        promoted_n += 1
+                    if promoted_n >= 8:
+                        break
+                if promoted_n > 0:
+                    comp = CompressedSkeleton(
+                        events=tuple(ce_list),
+                        raw_total_tokens=comp.raw_total_tokens,
+                        compressed_total_tokens=used_tok,
+                        compression_ratio=round(comp.raw_total_tokens / max(1, used_tok), 2),
+                        per_band_raw=comp.per_band_raw,
+                        per_band_compressed=comp.per_band_compressed,
+                        sidechain_active=comp.sidechain_active,
+                    )
+
+            # [9] Ch. 4 All-Pass Phaser + Tracktion `nodeID` state delta + Audacity `FrameStats`
             comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
-            # Ch. 7 (p. 177, Eq. 7.12-7.15) IMD cross-talk check over active multi-file non-addr events
             if multi_file_bus_duck:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
-            skel_body = render_skeleton(comp, skel_sources).rstrip("\n")
+
+            # Tracktion `nodeID` delta against previous packet reads in this server
+            curr_nids, _ = compute_node_ids(skel_events, skel_sources)
+            with self._lock:
+                prev_sub = {k: v for k, v in self._last_node_ids.items() if k in curr_nids}
+                node_delta_info = diff_node_states(prev_sub, curr_nids).to_dict() if prev_sub else None
+                self._last_node_ids.update(curr_nids)
+
+            # Audacity `FrameStats` (excludes unparsed 0-event files from effective ratio!)
+            unparsed_tok = sum(
+                per_file_raw_tok[lbl]
+                for lbl in skeleton_files
+                if not events_by_canonical[lbl]
+            )
+            parsed_ev_labels = [event_labels[lbl] for lbl in skeleton_files if events_by_canonical[lbl]]
+            frame_stats = compute_frame_stats(
+                comp,
+                skel_sources,
+                gated_count=len(gated_ids),
+                unparsed_raw_tokens=unparsed_tok,
+                parsed_paths=parsed_ev_labels,
+                anchor_ids=effective_keys,
+            )
+
+            # Render with libembroidery / Audacity `-N` jump-run gap collapse when truncated or M/L corpus
+            # AND at least 1 stub/full event survives (never collapse an entire packet into gap markers).
+            ev_by_skel_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in skeleton_files}
+            has_visible_sig = (frame_stats["full_kept"] + frame_stats["stub_kept"]) > 0
+            use_gap_collapse = bool(arguments.get("collapse_gaps", (truncated or preset_name in ("M", "L")) and has_visible_sig))
+            skel_body = render_skeleton(
+                comp,
+                skel_sources,
+                collapse_gaps=use_gap_collapse,
+                all_events_by_path=ev_by_skel_lbl,
+            ).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
         elif pt_text:
@@ -2736,6 +2888,7 @@ class PrismMCPServer:
         result: dict[str, Any] = {
             "ok": True,
             "mode": mode,
+            "preset": preset_name,
             "task": task,
             "files": files,
             "raw_passthrough_files": passthrough_files,
@@ -2751,6 +2904,14 @@ class PrismMCPServer:
             "omitted_event_ids": omitted_ids[:50],
             "packet": packet,
         }
+        if frame_stats is not None:
+            result["frame_stats"] = frame_stats
+        if demand_info is not None:
+            result["demand"] = demand_info
+        if gut_info is not None:
+            result["gut_feeling"] = gut_info
+        if node_delta_info is not None:
+            result["node_delta"] = node_delta_info
         if len(omitted_ids) > 50:
             result["omitted_event_ids_truncated"] = True
         if synergy_summary_pkt is not None:

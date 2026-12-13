@@ -2244,7 +2244,8 @@ def compute_frame_stats(
     sources_by_path: Mapping[str, str],
     *,
     gated_count: int = 0,
-    unparsed_raw_tokens: int = 0,
+    unparsed_raw_tokens: int | None = None,
+    parsed_paths: Sequence[str] | None = None,
     anchor_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Audacity-style `FrameStats` of one compressed frame: what was kept, dropped, and how honestly.
@@ -2252,8 +2253,9 @@ def compute_frame_stats(
     - `full_kept` / `stub_kept` / `addr_kept`: entries per mode; `gated_count`: entries gated out.
     - `parsed_raw_tokens`: tokens of the files that produced at least one entry (their whole source
       when it is in `sources_by_path`, else the entries' own source tokens).
-    - `unparsed_raw_tokens`: tokens of files that produced no entry at all. Pass it explicitly, or
-      leave it 0 to count the `sources_by_path` files that have no entry in `comp`.
+    - `unparsed_raw_tokens`: tokens of files that produced no entry at all. Pass an explicit int
+      (including `0` when all files parsed cleanly even if some were later gated/demoted), or leave
+      `None` to auto-count `sources_by_path` files absent from `comp`.
     - `effective_compression_ratio`: `parsed_raw_tokens / compressed tokens`. Unparsed tokens are
       NEVER in it: a file the parser dropped silently saved nothing and must not inflate the ratio.
     - `peak_slew`: highest `measure_event_slew` rate among the kept code entries.
@@ -2265,14 +2267,15 @@ def compute_frame_stats(
     for ce in comp.events:
         by_path_raw[ce.event.path] += ce.event.raw_tokens
 
+    known_parsed = set(parsed_paths) if parsed_paths is not None else set(by_path_raw.keys())
     parsed_raw = 0
-    for path, ev_raw in by_path_raw.items():
+    for path in known_parsed:
         src = sources_by_path.get(path)
-        parsed_raw += estimate_tokens(src) if src else ev_raw
+        parsed_raw += estimate_tokens(src) if src else by_path_raw.get(path, 0)
     auto_unparsed = sum(
-        estimate_tokens(src) for path, src in sources_by_path.items() if path not in by_path_raw and src and src.strip()
+        estimate_tokens(src) for path, src in sources_by_path.items() if path not in known_parsed and src and src.strip()
     )
-    unparsed = int(unparsed_raw_tokens) if unparsed_raw_tokens > 0 else auto_unparsed
+    unparsed = auto_unparsed if unparsed_raw_tokens is None else max(0, int(unparsed_raw_tokens))
 
     compressed_tokens = sum(ce.tokens_used for ce in comp.events)
     ratio = round(parsed_raw / compressed_tokens, 2) if compressed_tokens > 0 and parsed_raw > 0 else 0.0
