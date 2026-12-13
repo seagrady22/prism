@@ -56,6 +56,10 @@ _WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{1,63}")
 _PY_FRAME_RX = re.compile(r'File\s+"([^"]+)",\s+line\s+(\d+)(?:,\s+in\s+([A-Za-z_][A-Za-z0-9_]*))?')
 _PATH_LINE_RX = re.compile(r"([A-Za-z0-9_./\-]+\.(?:py|hpp|cpp|cc|c|h|ts|tsx|js|jsx|rs|sql|md)):(\d+)")
 _FUNC_CALL_RX = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,48})\(\)")
+# C++/Rust qualified symbols: `Class::method`, `ns::Class::fn`, `Type::~Type`
+_QUALIFIED_SYM_RX = re.compile(r"(?<![\w:])([A-Za-z_]\w*(?:::~?[A-Za-z_]\w*)+)")
+# Explicit identifier mentions: >= 8 chars and visibly an identifier (snake_case or internal uppercase)
+_IDENT_MENTION_RX = re.compile(r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]{7,63})(?![\w(])")
 _ERROR_SYM_RX = re.compile(r"\b([A-Z][A-Za-z0-9]+(?:Error|Exception|Warning|Fault|Failure))\b")
 _CODE_STRUCT_RX = re.compile(r"^\s*(?:def |async def |class |if |elif |except |raise |assert |return |SELECT |UPDATE |DELETE |INSERT |extern |template )")
 
@@ -316,7 +320,18 @@ def extract_fm_modulator(task: str, events: Sequence[SkeletonEvent]) -> tuple[li
     func_mentions = {m.group(1).lower() for m in _FUNC_CALL_RX.finditer(task)}
     err_mentions = {m.group(1).lower() for m in _ERROR_SYM_RX.finditer(task)}
 
-    if not file_line_hits and not func_mentions and not err_mentions:
+    # C++/Rust `Class::method` / `ns::Class::fn` -> dotted, lowercased (`class.method`), as event ids spell it
+    qualified_mentions: dict[str, str] = {}
+    for m in _QUALIFIED_SYM_RX.finditer(task):
+        parts = [p.lstrip("~") for p in m.group(1).split("::")]
+        qualified_mentions.setdefault(".".join(parts).lower(), m.group(1))
+    ident_mentions = {
+        m.group(1).lower()
+        for m in _IDENT_MENTION_RX.finditer(task)
+        if "_" in m.group(1).strip("_") or any(c.isupper() for c in m.group(1)[1:]) and not m.group(1).isupper()
+    }
+
+    if not file_line_hits and not func_mentions and not err_mentions and not qualified_mentions and not ident_mentions:
         return [], []
 
     matched: list[str] = []
@@ -329,19 +344,31 @@ def extract_fm_modulator(task: str, events: Sequence[SkeletonEvent]) -> tuple[li
             matched.append(eid)
             signals.append(sig)
 
-    # Tiered priority: [0] exact file:line frames -> [1] file::fn frames -> [2] fn() calls -> [3] err body terms
-    # Ensures common error terms never crowd out exact traceback frame hits!
-    tiered: list[tuple[int, str, str]] = []
+    # Tiered priority: [0] exact file:line frames -> [1] file::fn frames -> [2] symbols named in the task
+    # (`Class::method` exact, then `fn()` calls, then a qualified symbol's leaf, then bare identifiers)
+    # -> [3] err body terms. Ensures common error terms never crowd out exact traceback frame hits!
+    tiered: list[tuple[float, str, str]] = []
     for ev in events:
         ev_base = Path(ev.path).name.lower()
-        leaf = ev.event_id.split("::", 1)[-1].split(".")[-1].lower()
+        # Symbol part of the id, split on BOTH `.` and `::` (`Class.method`, `Type::method`), without `@L12` suffixes
+        sym = ev.event_id.split("::", 1)[-1].split("@", 1)[0].replace("::", ".").lower() if "::" in ev.event_id else ""
+        leaf = ev.event_id.split("::", 1)[-1].replace("::", ".").split(".")[-1].lower()
+        sym_leaf = sym.rsplit(".", 1)[-1].lstrip("~")
+        if sym:
+            for q_norm, q_raw in qualified_mentions.items():
+                if sym == q_norm or q_norm.endswith("." + sym) and "." in sym or sym.endswith("." + q_norm):
+                    tiered.append((2.0, ev.event_id, f"sym:{q_raw}"))
+                elif sym_leaf == q_norm.rsplit(".", 1)[-1] and len(sym_leaf) >= 3:
+                    tiered.append((2.2, ev.event_id, f"sym-leaf:{q_raw}"))
+            if sym_leaf in ident_mentions:
+                tiered.append((2.3, ev.event_id, f"ident:{sym_leaf}"))
         for fname, lineno, fn_name in file_line_hits:
             if ev_base == fname and ev.start_line <= lineno <= ev.end_line:
                 tiered.append((0, ev.event_id, f"{fname}:{lineno}"))
             elif fn_name and ev_base == fname and leaf == fn_name:
                 tiered.append((1, ev.event_id, f"{fname}::{fn_name}"))
         if leaf in func_mentions:
-            tiered.append((2, ev.event_id, f"fn:{leaf}()"))
+            tiered.append((2.1, ev.event_id, f"fn:{leaf}()"))
         if err_mentions and any(em in ev.body_terms for em in err_mentions):
             tiered.append((3, ev.event_id, f"err:{ev.event_id}"))
 
