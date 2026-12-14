@@ -1243,15 +1243,20 @@ def compute_graph_spectrum(
     active_graph = file_graph
     active_eido = file_eido
 
-    # A 2-node file LCC (K2) always has trivial normalized Laplacian eigenvalue lambda_1=2.0;
-    # fall back to the intra-corpus symbol call graph whenever file LCC has <= 2 nodes.
-    if file_eido["lcc_size"] <= 2 and events_by_path:
+    # Always compute symbol-graph spectrum when events exist so cross-repo Fiedler values
+    # have an apples-to-apples basis even when sparse file counts differ (2 files vs 5 files).
+    sym_graph: CodeGraph | None = None
+    sym_eido: dict[str, Any] | None = None
+    if events_by_path:
         sym_graph = _build_symbol_graph(sources_by_path, events_by_path)
         sym_eido = sweep_eidophone(sym_graph, max_modes=max_modes)
-        if sym_eido["lcc_size"] >= 3:
-            graph_basis = "symbols"
-            active_graph = sym_graph
-            active_eido = sym_eido
+
+    # A 2-node file LCC (K2) always has trivial normalized Laplacian eigenvalue lambda_1=2.0;
+    # fall back to the intra-corpus symbol call graph whenever file LCC has <= 2 nodes.
+    if file_eido["lcc_size"] <= 2 and sym_graph is not None and sym_eido is not None and sym_eido["lcc_size"] >= 3:
+        graph_basis = "symbols"
+        active_graph = sym_graph
+        active_eido = sym_eido
 
     # Compute per-file degree centrality + test reachability on the file graph
     file_deg: dict[str, int] = {
@@ -1301,6 +1306,7 @@ def compute_graph_spectrum(
         else None
     )
 
+    sym_freqs = sym_eido.get("resonant_frequencies", []) if sym_eido else []
     out: dict[str, Any] = {
         "graph_basis": graph_basis,
         "nodes_count": active_eido.get("nodes_count", 0),
@@ -1311,6 +1317,9 @@ def compute_graph_spectrum(
         "fiedler_lambda_1": fiedler,
         "eigengap_k": active_eido.get("eigengap_k", 1),
         "eigengap_delta": active_eido.get("eigengap_delta", 0.0),
+        "symbol_fiedler_lambda_1": sym_freqs[0] if sym_freqs else 0.0,
+        "symbol_eigengap_k": sym_eido.get("eigengap_k", 1) if sym_eido else 1,
+        "symbol_lcc_size": sym_eido.get("lcc_size", 0) if sym_eido else 0,
         "resonant_frequencies": freqs[:5],
         "dependency_cycles_count": cycles_raw.get("cycle_count", len(cycles_compact)),
         "dependency_cycles": cycles_compact,

@@ -151,7 +151,7 @@ _ARCH_MOTIF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("rwlock_generation", re.compile(r"\b(?:RLock|RUnlock|shared_lock|unique_lock|rwlock|genid|generation|epoch|seq_?lock|version_?check)\b")),
     ("event_loop_poll", re.compile(r"\b(?:epoll|kqueue|io_uring|aeProcessEvents|uv__io|poll|selector|event_?loop|wakeup|async_?cb)\b")),
     ("timer_deadline", re.compile(r"\b(?:timer|deadline|timeout|earliest_?timer|monotonic|steady_clock|elapsed|backoff|jitter)\b", re.IGNORECASE)),
-    ("ring_buffer_queue", re.compile(r"\b(?:ring_?buf|circular_?buf|mpsc|spsc|fifo|queue_?push|dequeue|work_?queue|backlog)\b", re.IGNORECASE)),
+    ("ring_buffer_queue", re.compile(r"\b(?:ring_?buff?(?:er)?|circular_?buff?(?:er)?|mpsc|spsc|fifo|queue_?push|dequeue|work_?queue|backlog|sequence_?barrier|gating_?seq)\b", re.IGNORECASE)),
     ("eviction_cache_sweep", re.compile(r"\b(?:evict(?:ion)?|lru|lfu|sweep|cache_?count|maxmemory|expire|ttl|reclaim)\b", re.IGNORECASE)),
     ("state_machine_reset", re.compile(r"\b(?:reset|become(?:Leader|Follower|Candidate)|transition|step_?down|term|quorum|election|unwind)\b|catch\s*\(\s*\.\.\.\s*\)")),
     ("arena_pool_alloc", re.compile(r"\b(?:arena|slab|freelist|bump_?alloc|pool_?alloc|refcount|rc_inc|rc_dec|mmap)\b", re.IGNORECASE)),
@@ -161,6 +161,11 @@ _ARCH_MOTIF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("capability_confinement", re.compile(r"\b(?:sandbox|confin|capability|allowlist|denylist|bounds_?check|mprotect|pledge|unveil)\b", re.IGNORECASE)),
     ("backpressure_flow_control", re.compile(r"\b(?:backpressure|flow_?control|credit|window_?size|high_?water|low_?water|congestion|cwnd|offer_?failed|wait_for_capacity)\b", re.IGNORECASE)),
     ("epoch_reclamation", re.compile(r"\b(?:epoch|quiescent|rcu|hazard_?ptr|retire|reclaim|defer_?free|gc_?step)\b", re.IGNORECASE)),
+)
+
+
+_NOT_IMPL_STUB_RX = re.compile(
+    r"\b(?:NotImplemented(?:Exception|Error)|UnsupportedOperationException|unimplemented!|todo!|NotImplementedError)\b"
 )
 
 
@@ -1360,10 +1365,13 @@ def vocoder_cross_synth(
 
         excitation = round(band_gain * sym_res, 3)
         slew = measure_event_slew(ev, src)
-        # Slew energy weights branchiness by real function complexity so 3-line leaf helpers don't drown state machines
+        # Slew energy weights branchiness by real function complexity so 3-line leaf helpers
+        # and throw-NotImplemented abstract stubs don't drown real state machines.
         size_factor = 0.35 if ev.raw_tokens < 30 else 1.0
+        ev_body_preview = _slice_event_body(ev, src) if ev.raw_tokens <= 90 else ""
+        stub_factor = 0.15 if (ev_body_preview and _NOT_IMPL_STUB_RX.search(ev_body_preview)) else 1.0
         slew_energy = round(
-            slew["slew_rate"] * math.log1p(slew["transients"]) * math.log1p(max(1, ev.raw_tokens)) * size_factor,
+            slew["slew_rate"] * math.log1p(slew["transients"]) * math.log1p(max(1, ev.raw_tokens)) * size_factor * stub_factor,
             3,
         )
         # Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator): high-slew carrier code unreferenced by modulator
