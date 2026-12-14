@@ -145,3 +145,54 @@ def test_scanner_fp_hardening_ui_updates_tx_ctx_and_scalar_blocked_constants() -
     assert scan_non_atomic_writes(sources, events) == []
     assert scan_policy_scars(sources) == []
 
+
+def test_scanner_fp_hardening_run_transaction_on_commit_and_ml_config_updates() -> None:
+    """Regression test for multi-repo OSS false positives across GameSentenceMiner, AudioMuse-AI, FastVideo, sglang-omni, LoongForge."""
+    from prism.autocomplete import scan_non_atomic_writes
+    from prism.skeleton import extract_skeleton
+
+    sources = {
+        # 1. `db.run_transaction(apply)` wraps multi-statement SQLite mutations (GameSentenceMiner FP)
+        "sync/store.py": (
+            "class RelayStore:\n"
+            "    def accept(self, rows):\n"
+            "        def apply(conn):\n"
+            "            conn.execute('DELETE FROM items WHERE id = 1')\n"
+            "            conn.execute('INSERT INTO items VALUES (?)', rows)\n"
+            "        return self.db.run_transaction(apply)\n"
+        ),
+        # 2. PostgreSQL `ON COMMIT DROP` temp tables are transaction-scoped (AudioMuse-AI FP)
+        "tasks/merge.py": (
+            "def _merge_duplicate_rows(cur):\n"
+            "    cur.execute('CREATE TEMP TABLE dup_map (old_id TEXT) ON COMMIT DROP')\n"
+            "    cur.execute('DELETE FROM track_map WHERE item_id IN (SELECT old_id FROM dup_map)')\n"
+            "    cur.execute('INSERT INTO track_map VALUES (1)')\n"
+        ),
+        # 3. Non-DB ML/config/UI update_* calls (FastVideo, sglang-omni, LoongForge, modal-client FPs)
+        "engine/runner.py": (
+            "class Runner:\n"
+            "    def configure(self):\n"
+            "        self.update_config()\n"
+            "        self.update_pipeline_config()\n"
+            "        self.update_running_batch()\n"
+            "        self.update_teacher_ema()\n"
+            "        self.update_autoscaler()\n"
+        ),
+    }
+    events = {p: extract_skeleton(s, p) for p, s in sources.items()}
+    assert scan_non_atomic_writes(sources, events) == []
+
+    # True positive guard: genuine unguarded multi-write DB mutation must still be flagged
+    tp_src = {
+        "billing/ledger.py": (
+            "def transfer(cur, src, dst, amt):\n"
+            "    cur.execute('UPDATE accounts SET balance = balance - ? WHERE id = ?', (amt, src))\n"
+            "    cur.execute('INSERT INTO transfers VALUES (?, ?, ?)', (src, dst, amt))\n"
+        )
+    }
+    tp_events = {p: extract_skeleton(s, p) for p, s in tp_src.items()}
+    tp_findings = scan_non_atomic_writes(tp_src, tp_events)
+    assert len(tp_findings) == 1
+    assert tp_findings[0]["scar_type"] == "non_atomic_multi_write"
+
+
