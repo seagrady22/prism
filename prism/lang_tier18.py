@@ -563,7 +563,7 @@ def extract_starlark_skeleton(source: str, path: str, *, band: str | None = None
 
     try:
         tree = ast.parse(source, filename=path)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         # Clean regex fallback if a Starlark file uses non-Python edge syntax
         floor = 0
         i = 0

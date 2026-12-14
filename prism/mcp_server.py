@@ -1543,6 +1543,16 @@ class PrismMCPServer:
                 file_cap = MAX_MD_FILE_BYTES if Path(real_f).suffix.lower() in _MD_SUFFIXES else MAX_FILE_BYTES
                 if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > file_cap:
                     continue
+                try:
+                    with open(real_f, "rb") as _fh:
+                        _head = _fh.read(8192)
+                except OSError:
+                    continue
+                if b"\x00" in _head and not (
+                    _head.startswith((b"\xff\xfe", b"\xfe\xff"))
+                    and not _head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"))
+                ):
+                    continue
                 found.append(real_f)
                 if len(found) >= max_count:
                     return found

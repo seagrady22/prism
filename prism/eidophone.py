@@ -141,7 +141,7 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
     directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`."""
     try:
         tree = ast.parse(txt)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return []
     cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
     out: list[tuple[str, tuple[str, ...]]] = []

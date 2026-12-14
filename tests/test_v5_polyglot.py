@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v64"
+    assert PARSER_CACHE_VERSION == "prism-skel-v66"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3311,6 +3311,51 @@ def test_tier39_handlebars_haml_liquid_ejs_jinja_extractors() -> None:
     jevs = extract_skeleton(j2, "page.j2")
     _assert_disjoint_invariants(jevs, len(j2.splitlines()))
     assert jevs[0].kind == "imports" and any("row" in e.event_id for e in jevs)
+
+
+def test_tier40_erb_rpmspec_kdl_why3_mermaid_extractors() -> None:
+    # 1. ERB (.erb)
+    erb = "<%= render 'nav' %>\n<% items.each do |it| %>\n  <li><%= it %></li>\n<% end %>\n"
+    eevs = extract_skeleton(erb, "idx.erb")
+    _assert_disjoint_invariants(eevs, len(erb.splitlines()))
+    assert eevs[0].kind == "imports" and len(eevs) == 2
+
+    # 2. RPM Spec (.spec)
+    sp = "%global commit abc\nName: demo\n%build\n%cmake_build\n%files\n%{_bindir}/demo\n"
+    sevs = extract_skeleton(sp, "demo.spec")
+    _assert_disjoint_invariants(sevs, len(sp.splitlines()))
+    assert any("build" in e.event_id for e in sevs) and any("files" in e.event_id for e in sevs)
+
+    # 3. KDL (.kdl)
+    kdl = 'layout {\n  pane size=1 {\n    plugin location="bar"\n  }\n}\ntheme "nord"\n'
+    kevs = extract_skeleton(kdl, "cfg.kdl")
+    _assert_disjoint_invariants(kevs, len(kdl.splitlines()))
+    assert any(e.event_id.endswith("::layout.pane") for e in kevs)
+
+    # 4. Why3 (.mlw)
+    mlw = "module Sort\n  use int.Int\n  let sort (a: int) = a\nend\n"
+    wevs = extract_skeleton(mlw, "sort.mlw")
+    _assert_disjoint_invariants(wevs, len(mlw.splitlines()))
+    assert any(e.event_id.endswith("::Sort.sort") for e in wevs)
+
+    # 5. Mermaid (.mmd)
+    mmd = "flowchart TD\n  subgraph Core\n    A --> B\n  end\n"
+    mevs = extract_skeleton(mmd, "arch.mmd")
+    _assert_disjoint_invariants(mevs, len(mmd.splitlines()))
+    assert mevs[0].kind == "imports" and any("Core" in e.event_id for e in mevs)
+
+    # Wave 46 real-OSS regressions: Python NUL-byte file no-crash guard & Why3 `val function (*)`
+    py_nul = "x = 1\x00\ny = 2\n"
+    pne = extract_skeleton(py_nul, "corrupt.py")
+    _assert_disjoint_invariants(pne, len(py_nul.splitlines()))
+    assert len(pne) == 1 and "not parsed" in pne[0].signature
+
+    mlw_mul = "module Int\n  let constant zero : int = 0\n  val function (*) int int : int\n  val function (+) int int : int\nend\n"
+    mme = extract_skeleton(mlw_mul, "int.mlw")
+    _assert_disjoint_invariants(mme, len(mlw_mul.splitlines()))
+    assert len(mme) >= 4
+
+
 
 
 

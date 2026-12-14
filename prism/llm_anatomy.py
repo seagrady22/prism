@@ -621,7 +621,7 @@ def _scan_py_unsafe_exec(src: str) -> tuple[str, int, str] | None:
     """
     try:
         tree = ast.parse(src)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return None
 
     shadowed: set[str] = set()
@@ -662,7 +662,7 @@ def _py_docstring_lines(src: str) -> set[int]:
     doc_lines: set[int] = set()
     try:
         tree = ast.parse(src)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return doc_lines
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):

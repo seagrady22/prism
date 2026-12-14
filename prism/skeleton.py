@@ -233,6 +233,11 @@ __all__ = [
     "extract_liquid_skeleton",
     "extract_ejs_skeleton",
     "extract_jinja_skeleton",
+    "extract_erb_skeleton",
+    "extract_rpmspec_skeleton",
+    "extract_kdl_skeleton",
+    "extract_why3_skeleton",
+    "extract_mermaid_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -295,6 +300,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".bb", ".bbclass", ".asn", ".asn1", ".styl", ".pug", ".jade", ".twig", ".njk",
         ".qasm", ".dl", ".mzn", ".dzn", ".osl", ".ld", ".lds",
         ".hbs", ".mustache", ".haml", ".liquid", ".ejs", ".j2", ".jinja", ".jinja2",
+        ".erb", ".spec", ".kdl", ".mlw", ".mmd",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -640,8 +646,10 @@ def extract_python_skeleton(source: str, path: str, *, band: str | None = None) 
         return ()
     try:
         tree = ast.parse(source)
-    except SyntaxError as exc:
-        sig = f"(not parsed: {exc.msg} at line {exc.lineno})"
+    except (SyntaxError, ValueError) as exc:
+        msg = getattr(exc, "msg", None) or str(exc)
+        lineno = getattr(exc, "lineno", None)
+        sig = f"(not parsed: {msg} at line {lineno})" if lineno else f"(not parsed: {msg})"
         return (_make_event(path, f"{path}::__file__", "file", 1, len(lines), sig, lines, band),)
     evs = tuple(_statement_events(tree.body, path, lines, band))
     if not evs:
@@ -4802,6 +4810,36 @@ def extract_jinja_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_erb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_erb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rpmspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_rpmspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_kdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_why3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_why3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mermaid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_mermaid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5171,6 +5209,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ejs_skeleton(source, path, band=band)
     if suf in (".j2", ".jinja", ".jinja2"):
         return extract_jinja_skeleton(source, path, band=band)
+    if suf == ".erb":
+        return extract_erb_skeleton(source, path, band=band)
+    if suf == ".spec":
+        return extract_rpmspec_skeleton(source, path, band=band)
+    if suf == ".kdl":
+        return extract_kdl_skeleton(source, path, band=band)
+    if suf == ".mlw":
+        return extract_why3_skeleton(source, path, band=band)
+    if suf == ".mmd":
+        return extract_mermaid_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
