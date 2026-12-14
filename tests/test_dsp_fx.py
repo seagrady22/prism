@@ -744,6 +744,9 @@ def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
     assert voc["ring_diff_untested"]
     assert "complexSublistMatch" in voc["ring_diff_untested"][0]["event_id"]
     assert voc["ring_diff_untested"][0]["slew_energy"] > 0.0
+    # License/doc headers & imports must be gated out of vocoder resonance
+    assert "__doc__" not in voc["packet"]
+    assert "::imports" not in voc["packet"]
 
     # 3. prism_spectrum(audit="xray") emits graph_spectrum with Fiedler lambda_1, eigengap K*, cycles, primary_oscillator
     go_a = tmp_path / "raft.go"

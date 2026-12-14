@@ -130,6 +130,9 @@ _MOD_STOP: frozenset[str] = frozenset(
         "handle", "context", "config", "options", "params", "args", "out", "src", "dst",
         "key", "keys", "msg", "req", "resp", "file", "line", "lines", "char", "bytes",
         "ok", "done", "ready", "valid", "empty", "full", "first", "last", "cur", "curr",
+        "tostring", "hashcode", "equals", "clone", "display", "debug", "format", "fmt",
+        "println", "printf", "fprintf", "snprintf", "assert_eq", "expect", "unwrap",
+        "strcmp", "strlen", "memcpy", "memset", "memmove",
     }
 )
 
@@ -152,6 +155,11 @@ _ARCH_MOTIF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("state_machine_reset", re.compile(r"\b(?:reset|become(?:Leader|Follower|Candidate)|transition|step_?down|term|quorum|election)\b")),
     ("arena_pool_alloc", re.compile(r"\b(?:arena|slab|freelist|bump_?alloc|pool_?alloc|refcount|rc_inc|rc_dec|mmap)\b", re.IGNORECASE)),
     ("trie_radix_btree", re.compile(r"\b(?:trie|radix|btree|b_?tree|prefix_?match|sublist|wildcard|dag|toposort|edge_?ready)\b", re.IGNORECASE)),
+    ("zero_alloc_hotpath", re.compile(r"\b(?:noexcept|static_assert|stack_?alloc|fixed_?cap|prealloc|realtime|audio_?thread|no_?alloc)\b", re.IGNORECASE)),
+    ("fail_closed_invariant", re.compile(r"\b(?:abort|panic|unreachable|invariant|fail_?closed|sodium_misuse|ORT_ENFORCE|debug_assert)\b")),
+    ("capability_confinement", re.compile(r"\b(?:sandbox|confin|capability|allowlist|denylist|bounds_?check|mprotect|pledge|unveil)\b", re.IGNORECASE)),
+    ("backpressure_flow_control", re.compile(r"\b(?:backpressure|flow_?control|credit|window_?size|high_?water|low_?water|congestion|cwnd|offer_?failed)\b", re.IGNORECASE)),
+    ("epoch_reclamation", re.compile(r"\b(?:epoch|quiescent|rcu|hazard_?ptr|retire|reclaim|defer_?free|gc_?step)\b", re.IGNORECASE)),
 )
 
 
@@ -1311,10 +1319,16 @@ def vocoder_cross_synth(
     scored: list[dict[str, Any]] = []
     ring_diff_strict: list[dict[str, Any]] = []
     non_direct_code_rows: list[dict[str, Any]] = []
+    gated_boilerplate = 0
 
     for ev in carrier_events:
+        # Gate license/doc banners & import blocks out of vocoder resonance (non-behavioral boilerplate)
+        leaf_raw = _leaf_name(ev)
+        if ev.kind in ("doc", "imports") or leaf_raw in ("__doc__", "imports"):
+            gated_boilerplate += 1
+            continue
         src = carrier_sources.get(ev.path, "")
-        leaf = _leaf_name(ev).split(".")[-1].lower()
+        leaf = leaf_raw.split(".")[-1].lower()
         # Cross-band harmonic coupling: direct symbol resonance isn't crushed when
         # modulator is TEST/DOCS and carrier is BUSINESS/API/DB; matching band boosts it further.
         band_gain = 0.65 + 0.55 * envelope.get(ev.band, 0.0)
@@ -1408,15 +1422,16 @@ def vocoder_cross_synth(
     used = 0
     included_full = 0
     included_stub = 0
-    gated_count = 0
+    gated_count = gated_boilerplate
     truncated = False
 
     for row in scored:
         ev = row["event"]
         exc = row["excitation"]
         src = carrier_sources.get(ev.path, "")
+        promote_full = exc >= 1.25 or (ev.kind in _CODE_KINDS and included_full < 2 and exc >= 0.75)
         if (
-            exc >= 1.25
+            promote_full
             and ev.raw_tokens <= max_single_full_tok
             and (used + ev.raw_tokens + 16 <= full_budget_cap or not blocks)
         ):
