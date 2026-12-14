@@ -488,6 +488,11 @@ __all__ = [
     "extract_gltf_off_kicadpro_skeleton",
     "extract_jags_mata_codon_coco_skeleton",
     "extract_nq_trig_xproc_ion_skeleton",
+    "extract_kml_gpx_geojson_skeleton",
+    "extract_re2c_sexp_skylark_skeleton",
+    "extract_manpage_troff_skeleton",
+    "extract_systemd_dbginit_skeleton",
+    "extract_mumps_pli_jai_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -624,6 +629,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gltf", ".off", ".kicad_pro",
         ".jags", ".bugs", ".mata", ".codon", ".coco",
         ".nq", ".trig", ".xproc", ".xpl", ".ion",
+        ".kml", ".gpx", ".geojson", ".topojson",
+        ".re2c", ".sexp", ".skylark",
+        ".troff", ".1", ".3", ".5",
+        ".mount", ".target", ".gdbinit", ".lldbinit",
+        ".mumps", ".pli", ".jai", ".flx", ".eff",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2390,11 +2400,33 @@ def _cpp_preproc_kind(tok: _CppTok) -> str:
 
 
 def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_ch: str, limit: int) -> int:
-    """Return index of matching `close_ch` for `toks[idx].text == open_ch` (skipping PREPROC)."""
+    """Return index of matching `close_ch` for `toks[idx].text == open_ch` (skipping outer #else/#elif branches)."""
     depth = 0
-    for k in range(idx, limit):
+    pp_nested = 0
+    k = idx
+    while k < limit:
         t = toks[k]
         if t.kind == "PREPROC":
+            pk = _cpp_preproc_kind(t)
+            if pk in ("if", "ifdef", "ifndef"):
+                pp_nested += 1
+            elif pk == "endif":
+                if pp_nested > 0:
+                    pp_nested -= 1
+            elif pk in ("else", "elif") and pp_nested == 0 and depth > 0:
+                # An `#if` started BEFORE `open_ch`; skip its alternative `#else`/`#elif` branch to `#endif`
+                skip_d = 1
+                k += 1
+                while k < limit and skip_d > 0:
+                    if toks[k].kind == "PREPROC":
+                        spk = _cpp_preproc_kind(toks[k])
+                        if spk in ("if", "ifdef", "ifndef"):
+                            skip_d += 1
+                        elif spk == "endif":
+                            skip_d -= 1
+                    k += 1
+                continue
+            k += 1
             continue
         if t.text == open_ch:
             depth += 1
@@ -2402,6 +2434,7 @@ def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_c
             depth -= 1
             if depth <= 0:
                 return k
+        k += 1
     return limit - 1
 
 
@@ -3424,19 +3457,29 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 if tk.text == "(":
                     paren_idx = k
                     paren_close = _cpp_match_balanced(code_toks, k, "(", ")", hi)
-                    # Macro-wrapped / parenthesized function name: `POname(clFoo)(cl_kernel k) {` or `int (fn)(int)`
+                    # Macro-wrapped / parenthesized function name: `POname(clFoo)(cl_kernel k) {`
+                    # or multi-arg `int WDECL(__vf, printf_unlocked_l)(FILE *fp, ...) {`
                     nxt = paren_close + 1
                     while nxt < hi and code_toks[nxt].kind == "PREPROC":
                         nxt += 1
+                    inner_idents = [
+                        code_toks[m].text
+                        for m in range(paren_idx + 1, paren_close)
+                        if code_toks[m].kind == "IDENT"
+                    ]
                     if (
-                        paren_close == paren_idx + 2
-                        and code_toks[paren_idx + 1].kind == "IDENT"
+                        inner_idents
+                        and len(inner_idents) <= 4
+                        and all(
+                            code_toks[m].kind == "IDENT" or code_toks[m].text == ","
+                            for m in range(paren_idx + 1, paren_close)
+                        )
                         and paren_idx - 1 >= cur
                         and code_toks[paren_idx - 1].kind == "IDENT"
                         and nxt < hi
                         and code_toks[nxt].text == "("
                     ):
-                        wrapped_name = code_toks[paren_idx + 1].text
+                        wrapped_name = inner_idents[-1]
                         paren_idx = nxt
                         paren_close = _cpp_match_balanced(code_toks, nxt, "(", ")", hi)
                     break
@@ -6770,6 +6813,36 @@ def extract_nq_trig_xproc_ion_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_kml_gpx_geojson_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_re2c_sexp_skylark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_re2c_sexp_skylark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_manpage_troff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_manpage_troff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemd_dbginit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_systemd_dbginit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mumps_pli_jai_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_mumps_pli_jai_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7649,6 +7722,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_jags_mata_codon_coco_skeleton(source, path, band=band)
     if suf in (".nq", ".trig", ".xproc", ".xpl", ".ion"):
         return extract_nq_trig_xproc_ion_skeleton(source, path, band=band)
+    if suf in (".kml", ".gpx", ".geojson", ".topojson"):
+        return extract_kml_gpx_geojson_skeleton(source, path, band=band)
+    if suf in (".re2c", ".sexp", ".skylark"):
+        return extract_re2c_sexp_skylark_skeleton(source, path, band=band)
+    if suf in (".troff", ".1", ".3", ".5"):
+        return extract_manpage_troff_skeleton(source, path, band=band)
+    if suf in (".mount", ".target", ".gdbinit", ".lldbinit"):
+        return extract_systemd_dbginit_skeleton(source, path, band=band)
+    if suf in (".mumps", ".pli", ".jai", ".flx", ".eff"):
+        return extract_mumps_pli_jai_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

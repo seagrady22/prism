@@ -989,12 +989,21 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
                         tail_end = close_idx + 1  # exclusive 0-based (close_idx inclusive)
                         exec_lines = sum(1 for k in range(tail_start, tail_end) if cleaned[k].strip())
                         if exec_lines >= 10:
+                            while tail_end > tail_start and not lines[tail_end - 1].strip():
+                                tail_end -= 1
                             cur, part = tail_start, 1
                             while cur < tail_end:
+                                while cur < tail_end and not lines[cur].strip():
+                                    cur += 1
+                                if cur >= tail_end:
+                                    break
                                 ce = min(tail_end, cur + 140)
-                                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), lines[cur])
+                                while ce > cur and not lines[ce - 1].strip():
+                                    ce -= 1
+                                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""))
+                                sig = _sig_from_line(sig_ln) or f"{mname} body p{part}"
                                 events.append(
-                                    _ev(path, unique(f"{mname}.body_p{part}", cur + 1), "block", cur + 1, ce, _sig_from_line(sig_ln), lines, b)
+                                    _ev(path, unique(f"{mname}.body_p{part}", cur + 1), "block", cur + 1, ce, sig, lines, b)
                                 )
                                 cur = ce
                                 part += 1
@@ -1042,21 +1051,37 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
     if not events and any(ln.strip() for ln in lines):
         cur, part = 0, 1
         while cur < n:
+            while cur < n and not lines[cur].strip():
+                cur += 1
+            if cur >= n:
+                break
             ce = min(n, cur + 140)
-            sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), lines[cur]))
-            events.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, _sig_from_line(sig_ln), lines, b))
+            while ce > cur and not lines[ce - 1].strip():
+                ce -= 1
+            sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""))
+            sig = _sig_from_line(sig_ln) or f"fortran_main p{part}"
+            events.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, sig, lines, b))
             cur = ce
             part += 1
     elif events and events[0].start_line > 1:
         lead_end = events[0].start_line - 1  # 0-based exclusive end
+        while lead_end > 0 and not lines[lead_end - 1].strip():
+            lead_end -= 1
         exec_lead = sum(1 for k in range(0, lead_end) if cleaned[k].strip())
         if exec_lead >= 10:
             lead_evs: list[SkeletonEvent] = []
             cur, part = 0, 1
             while cur < lead_end:
+                while cur < lead_end and not lines[cur].strip():
+                    cur += 1
+                if cur >= lead_end:
+                    break
                 ce = min(lead_end, cur + 140)
-                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), lines[cur])
-                lead_evs.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, _sig_from_line(sig_ln), lines, b))
+                while ce > cur and not lines[ce - 1].strip():
+                    ce -= 1
+                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""))
+                sig = _sig_from_line(sig_ln) or f"fortran_main p{part}"
+                lead_evs.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, sig, lines, b))
                 cur = ce
                 part += 1
             events = lead_evs + events

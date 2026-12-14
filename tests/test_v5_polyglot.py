@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v146"
+    assert PARSER_CACHE_VERSION == "prism-skel-v148"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5192,6 +5192,67 @@ def test_tier90_musicxml_pact_gltf_jags_xproc_extractors() -> None:
     xevs = extract_skeleton(xpl, "pipe.xpl")
     _assert_disjoint_invariants(xevs, len(xpl.splitlines()))
     assert any("declare-step_main" in e.event_id for e in xevs)
+
+
+def test_tier91_geo_sexp_man_systemd_jai_extractors() -> None:
+    # 1. KML/GPX/GeoJSON/TopoJSON (#437)
+    gpx = '<gpx version="1.1">\n  <metadata><name>Trail</name></metadata>\n  <trk><name>Run1</name></trk>\n</gpx>\n'
+    gevs = extract_skeleton(gpx, "trail.gpx")
+    _assert_disjoint_invariants(gevs, len(gpx.splitlines()))
+    assert any("geo:trk" in e.event_id for e in gevs)
+
+    # 2. re2c/Sexp/Skylark (#438)
+    sexp = "(library\n  (name core))\n(executable\n  (name main))\n"
+    sevs = extract_skeleton(sexp, "dune.sexp")
+    _assert_disjoint_invariants(sevs, len(sexp.splitlines()))
+    assert any("sexp:library" in e.event_id for e in sevs)
+
+    # 3. UNIX Troff/Manpage (#439)
+    man = ".TH LS 1\n.SH NAME\nls - list\n.SH SYNOPSIS\nls [OPT]\n"
+    mevs = extract_skeleton(man, "ls.1")
+    _assert_disjoint_invariants(mevs, len(man.splitlines()))
+    assert any("man:SH_NAME" in e.event_id for e in mevs)
+
+    # 4. Systemd/Debugger (#440)
+    unit = "[Unit]\nDescription=Data\n[Mount]\nWhat=/dev/sda1\n[Install]\nWantedBy=multi-user.target\n"
+    uevs = extract_skeleton(unit, "data.mount")
+    _assert_disjoint_invariants(uevs, len(unit.splitlines()))
+    assert any("unit:Mount" in e.event_id for e in uevs)
+
+    # 5. MUMPS/PLI/Jai/Felix/Eff (#441)
+    jai = '#import "Basic";\nVec2 :: struct { x: float; }\nmain :: () { print("hi"); }\n'
+    jevs = extract_skeleton(jai, "vec.jai")
+    _assert_disjoint_invariants(jevs, len(jai.splitlines()))
+    assert any("jai:Vec2" in e.event_id for e in jevs) and any("jai:main" in e.event_id for e in jevs)
+
+
+def test_wave97_fortran_blank_chunk_and_c_macro_pp_heals() -> None:
+    # 1. Fortran leading implicit main followed by blank lines before subroutine must never emit empty-sig chunk
+    ftn = "\n".join([f"  x = {i}.0" for i in range(1, 141)] + ["", "", "subroutine foo()", "  return", "end subroutine foo"]) + "\n"
+    fevs = extract_skeleton(ftn, "rtimesx.f90")
+    _assert_disjoint_invariants(fevs, len(ftn.splitlines()))
+    assert all(e.signature.strip() for e in fevs) and any("foo" in e.event_id for e in fevs)
+
+    # 2. C `#if ... fn(a,\n#else ... fn(a,\n#endif b) { ... }` split param list must parse as func
+    c_pp = (
+        "#if MHD_VER >= 1\n"
+        "static enum MHD_Result answer_conn(void *cls,\n"
+        "#else\n"
+        "static int answer_conn(void *cls,\n"
+        "#endif\n"
+        "                       const char *url) {\n"
+        "  return 0;\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(c_pp, "net.c")
+    _assert_disjoint_invariants(cevs, len(c_pp.splitlines()))
+    assert any(e.kind == "func" and "answer_conn" in e.event_id for e in cevs)
+
+    # 3. C multi-arg macro-wrapped function name `int WDECL(__vf, printf_l)(int x) { ... }`
+    c_mac = "int WDECL(__vf, printf_l)(int x) {\n  return x;\n}\n"
+    mevs = extract_skeleton(c_mac, "vfwprintf.h")
+    _assert_disjoint_invariants(mevs, len(c_mac.splitlines()))
+    assert any(e.kind == "func" and "printf_l" in e.event_id for e in mevs)
 
 
 
