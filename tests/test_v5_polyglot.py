@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v38"
+    assert PARSER_CACHE_VERSION == "prism-skel-v40"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -40,6 +40,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".gd", ".qml", ".res", ".resi", ".fst", ".fsti", ".p4",
         ".mojo", ".chpl", ".mo", ".nu", ".sml", ".sig",
         ".als", ".pml", ".fish", ".nut", ".cl",
+        ".metal", ".janet", ".wren", ".as", ".factor",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2587,3 +2588,69 @@ def test_tier26_alloy_promela_fish_squirrel_opencl_extractors() -> None:
     assert jr[0].kind == "imports"
     assert any(e.event_id.endswith("::shaka.Drm") and e.kind == "class" for e in jr)
     assert any("iife" in e.event_id for e in jr)
+
+
+def test_tier27_metal_janet_wren_actionscript_factor_extractors() -> None:
+    # 1. Metal Shading Language (.metal)
+    mtl = (
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct Uniforms { float scale; };\n"
+        "kernel void saxpy(device float* y [[buffer(0)]], uint id [[thread_position_in_grid]]) {\n"
+        "  y[id] *= 2.0f;\n"
+        "}\n"
+    )
+    mevs = extract_skeleton(mtl, "saxpy.metal")
+    _assert_disjoint_invariants(mevs, len(mtl.splitlines()))
+    assert mevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::saxpy") and e.kind == "func" for e in mevs)
+
+    # 2. Janet (.janet)
+    jnt = "(import spork/http)\n# Route\n(defn handle-req [req]\n  {:status 200})\n(def max-conns 64)\n"
+    jevs = extract_skeleton(jnt, "srv.janet")
+    _assert_disjoint_invariants(jevs, len(jnt.splitlines()))
+    assert jevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::handle-req") and e.kind == "func" and e.start_line == 2 for e in jevs)
+
+    # 3. Wren (.wren)
+    wrn = 'import "io" for File\nclass Vec2 {\n  construct new(x, y) {\n    _x = x\n  }\n}\n'
+    wevs = extract_skeleton(wrn, "vec.wren")
+    _assert_disjoint_invariants(wevs, len(wrn.splitlines()))
+    assert wevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Vec2.new") and e.kind == "method" for e in wevs)
+
+    # 4. ActionScript 3 (.as)
+    as3 = (
+        "package starling.display {\n"
+        "  import flash.geom.Matrix;\n"
+        "  public class Sprite {\n"
+        "    public function get alpha():Number {\n      return 1.0;\n    }\n"
+        "  }\n"
+        "}\n"
+    )
+    aevs = extract_skeleton(as3, "Sprite.as")
+    _assert_disjoint_invariants(aevs, len(as3.splitlines()))
+    assert aevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Sprite.get_alpha") and e.kind == "method" for e in aevs)
+
+    # 5. Factor (.factor)
+    fac = "USING: kernel math ;\nIN: stats\nTUPLE: bucket count sum ;\n: mean ( seq -- n )\n  [ sum ] [ length ] bi / ;\n"
+    fevs = extract_skeleton(fac, "stats.factor")
+    _assert_disjoint_invariants(fevs, len(fac.splitlines()))
+    assert fevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::bucket") and e.kind == "class" for e in fevs)
+    assert any(e.event_id.endswith("::mean") and e.kind == "func" for e in fevs)
+
+    # 6. Wave 33 real-OSS regressions:
+    # (a) Metal anonymous `typedef struct { ... } Alias;` (`gpuimage3_metal`)
+    mtl_anon = "typedef struct {\n  float x;\n} HalfToneUniform;\n"
+    mae = extract_skeleton(mtl_anon, "HalfTone.metal")
+    _assert_disjoint_invariants(mae, len(mtl_anon.splitlines()))
+    assert mae[0].event_id.endswith("::HalfToneUniform") and mae[0].end_line == 3
+
+    # (b) Factor multi-line `CONSTANT: NAME { ... }` & `{ ... } [ ... ] unit-test` (`re_factor_factor`)
+    fac_reg = 'CONSTANT: NAMES {\n  "a" "b"\n}\n{ t } [\n  1 1 =\n] unit-test\n'
+    fre = extract_skeleton(fac_reg, "tests.factor")
+    _assert_disjoint_invariants(fre, len(fac_reg.splitlines()))
+    assert any(e.event_id.endswith("::NAMES") and e.end_line == 3 for e in fre)
+    assert any(e.kind == "block" and e.start_line == 4 and e.end_line == 6 for e in fre)
