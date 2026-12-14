@@ -814,8 +814,9 @@ def analyze_wasm_bytes(data: bytes, *, k: int = 6, top_n: int = 5) -> dict[str, 
 def _extract_macho_text_bytes(path: Path) -> bytes:
     if not shutil.which("otool"):
         return b""
+    resolved = str(path.resolve())
     proc = subprocess.run(
-        ["otool", "-s", "__TEXT", "__text", str(path)],
+        ["otool", "-s", "__TEXT", "__text", resolved],
         capture_output=True,
         text=True,
         timeout=20,
@@ -837,13 +838,14 @@ def _extract_macho_text_bytes(path: Path) -> bytes:
 
 def _disassemble_native(path: Path, fmt: str) -> tuple[str, list[tuple[str, str]]]:
     """Disassemble native binary using otool (macOS) or llvm-objdump/objdump (Linux)."""
+    resolved = str(path.resolve())
     cmd: list[str] | None = None
     if fmt == "macho" and shutil.which("otool"):
-        cmd = ["otool", "-tv", str(path)]
+        cmd = ["otool", "-tv", resolved]
     elif shutil.which("llvm-objdump"):
-        cmd = ["llvm-objdump", "-d", "--no-show-raw-insn", str(path)]
+        cmd = ["llvm-objdump", "-d", "--no-show-raw-insn", "--", resolved]
     elif shutil.which("objdump"):
-        cmd = ["objdump", "-d", "--no-show-raw-insn", str(path)]
+        cmd = ["objdump", "-d", "--no-show-raw-insn", "--", resolved]
     if not cmd:
         return "unknown", []
 

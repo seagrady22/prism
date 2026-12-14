@@ -1,0 +1,542 @@
+"""Regression tests for Prism Stage-1 Python AST defect scanner, Security Spectrum Posture, and Python 12-Band SE EQ."""
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from prism.cli import format_xray_report, run_repo_xray
+from prism.defects import DEFENSIVE_RECIPES, assess_security_posture, scan_python_defects
+from prism.skeleton import infer_se_band
+
+PRISM_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_python_12_band_se_eq_enrichment() -> None:
+    """Python package layouts illuminate ARCH, CONTROLLER, DEVOPS, TYPES, and single-file tests.py."""
+    assert infer_se_band("tests.py") == "UNIT"
+    assert infer_se_band("pkg/conftest.py") == "UNIT"
+    assert infer_se_band("contest.py") == "MODEL"
+    assert infer_se_band("pkg/security/sandbox.py") == "ARCH"
+    assert infer_se_band("jwt/api_jwt.py") == "MODEL"
+    assert infer_se_band("authlib/jose/jwt.py") == "ARCH"
+    assert infer_se_band("pkg/auth/oauth.py") == "ARCH"
+    assert infer_se_band("pkg/cli.py") == "CONTROLLER"
+    assert infer_se_band("pkg/commands/audit.py") == "CONTROLLER"
+    assert infer_se_band("scripts/release.py") == "DEVOPS"
+    assert infer_se_band("setup.py") == "DEVOPS"
+    assert infer_se_band("pkg/models.py", signature="class User(TypedDict):") == "TYPES"
+
+
+def test_scan_python_defects_catches_all_proven_oss_bug_classes() -> None:
+    """Every graduated AST rule must fire cleanly on the real defect patterns observed across 155 OSS repos."""
+    buggy_sources = {
+        "app/bugs.py": "\n".join(
+            [
+                "import os, re, tarfile, yaml",
+                "def dtype_pick(dtype):",
+                "    if dtype == 'fp16' or 'float16':",
+                "        return 16",
+                "    return 32",
+                "def check_mode(mode):",
+                "    if mode not in ('breadth_first, depth_first'):",
+                "        raise ValueError(mode)",
+                "def check_shape(h, w):",
+                "    assert (h == w, 'must match')",
+                "def edge_adjust(pos, rect):",
+                "    if pos == 1:",
+                "        rect['top'] += 1",
+                "    elif pos == 1:",
+                "        rect['left'] += 1",
+                "def atomic_bad(fd, path, dst):",
+                "    try:",
+                "        os.close(fd)",
+                "        os.rename(path, dst)",
+                "    except Exception:",
+                "        os.close(fd)",
+                "        raise",
+                "def mutate_loop(state_dict):",
+                "    for k, v in state_dict.items():",
+                "        state_dict['p.' + k] = v",
+                "        state_dict.pop(k)",
+                "def bare_raise_bad(x):",
+                "    if not x:",
+                "        raise",
+                "def regex_bugs(s):",
+                "    a = re.sub('foo', 'bar', s, re.IGNORECASE)",
+                "    b = re.split(',', s, re.IGNORECASE)",
+                "    c = re.search('\\bword\\b', s)",
+                "    return a, b, c",
+                "def strip_prefix(name):",
+                "    return name.lstrip('models/')",
+                "def extract_tar(tar_fp, dest):",
+                "    with tarfile.open(tar_fp) as tar:",
+                "        tar.extractall(dest)",
+                "def load_cfg(text):",
+                "    return yaml.load(text)",
+            ]
+        )
+        + "\n"
+    }
+    findings = scan_python_defects(buggy_sources, max_findings=50)
+    found_types = {f["scar_type"] for f in findings}
+    expected = {
+        "if_or_nonempty_str_always_true",
+        "in_parenthesized_str_not_tuple",
+        "assert_nonempty_tuple_always_true",
+        "duplicate_if_elif_condition",
+        "double_os_close_in_except",
+        "mutate_dict_during_iteration",
+        "bare_raise_outside_except",
+        "re_sub_flags_as_count_bug",
+        "re_split_flags_as_maxsplit_bug",
+        "nonraw_regex_backspace_escape",
+        "str_lstrip_charset_bug",
+        "tarfile_extractall_no_filter",
+        "unsafe_yaml_load",
+    }
+    assert expected.issubset(found_types), f"Missing: {expected - found_types}"
+    for f in findings:
+        assert f["recipe_id"] in DEFENSIVE_RECIPES
+
+
+def test_scan_python_defects_false_positive_guards() -> None:
+    """Hardened FP guards distilled from mitmproxy, biopython, LangAlpha, reForge, MOSS-TTS, and AiSOC."""
+    clean_sources = {
+        "app/clean.py": "\n".join(
+            [
+                "import os, re, tarfile",
+                "import ruamel.yaml",
+                "def parse_ruamel(text):",
+                "    yaml = ruamel.yaml.YAML(typ='safe', pure=True)",
+                "    return yaml.load(text)",
+                "def safe_tar(fp, dest):",
+                "    with tarfile.open(fp) as tar:",
+                "        if hasattr(tarfile, 'data_filter'):",
+                "            tar.extractall(dest, filter='data')",
+                "        else:",
+                "            tar.extractall(dest)",
+                "def del_then_break(mapping):",
+                "    for k in mapping:",
+                "        if k == 'target':",
+                "            del mapping[k]",
+                "            break",
+                "def close_then_return(fd, path):",
+                "    try:",
+                "        if not path:",
+                "            os.close(fd)",
+                "            return None",
+                "    except OSError:",
+                "        os.close(fd)",
+                "        return None",
+                "def identical_elif(x):",
+                "    if x == 1:",
+                "        return 'a'",
+                "    elif x == 1:",
+                "        return 'a'",
+                "def explicit_backspace_regex(s):",
+                "    return re.sub('\\u0008', '', s)",
+                "def punctuation_charset_rstrip(s):",
+                "    return s.rstrip('.:—–-')",
+                "def valid_tuple_and_reraise(mode):",
+                "    try:",
+                "        if mode not in ('breadth_first', 'depth_first'):",
+                "            raise ValueError(mode)",
+                "    except ValueError:",
+                "        raise",
+            ]
+        )
+        + "\n",
+        # Test files must be skipped by scan_python_defects
+        "tests/test_bad.py": "import yaml\ndef test_x(): yaml.load('a: 1')\n",
+    }
+    assert scan_python_defects(clean_sources) == []
+
+
+def test_assess_security_posture_ranks_security_repo_above_hotspot_repo() -> None:
+    """High-boundary, test-backed code scores strictly higher than high-pressure, untested code."""
+    hardened_repo = {
+        "pkg/security/policy.py": (
+            "ALLOWED = frozenset({'safe'})\n"
+            "def validate_input(value: str, limit: int = 100) -> bool:\n"
+            "    if not isinstance(value, str) or len(value) > limit:\n"
+            "        raise ValueError('invalid length')\n"
+            "    if value not in ALLOWED:\n"
+            "        raise PermissionError('blocked value')\n"
+            "    return True\n"
+        )
+        * 4,
+        "tests/test_policy.py": (
+            "def test_rejects_invalid():\n"
+            "    assert True\n"
+        )
+        * 20,
+    }
+    unhardened_repo = {
+        "pkg/pipeline.py": (
+            "def run_steps(items, cache, out):\n"
+            "    for i in range(len(items)):\n"
+            "        first = items[i]\n"
+            "        second = items[i - 1]\n"
+            "        next_val = first + second\n"
+            "        prev_val = next_val * 2\n"
+            "        step_1 = prev_val + 1\n"
+            "        step_2 = step_1 + 2\n"
+            "        step_3 = step_2 + 3\n"
+            "        final_step = step_3 + 4\n"
+            "        out.append((first, second, next_val, prev_val, final_step))\n"
+            "    return out\n"
+        )
+        * 8,
+        "pkg/helper.py": "def noop(x):\n    return x\n",
+    }
+    p_sec = assess_security_posture(hardened_repo)
+    p_bad = assess_security_posture(unhardened_repo)
+    assert p_sec["posture_score"] > p_bad["posture_score"]
+    assert p_sec["unit_band_pct"] > p_bad["unit_band_pct"]
+    assert p_sec["se_band_pcts"]["ARCH"] > 0.0
+    assert len(p_bad["hotspots"]) >= 1
+    assert p_bad["hotspots"][0]["file"] == "pkg/pipeline.py"
+
+
+def test_xray_includes_ast_defects_and_security_posture_zero_deps(tmp_path: Path) -> None:
+    """`run_repo_xray` and `format_xray_report` expose ast_defect_scars + security_posture cleanly."""
+    pkg = tmp_path / "mini_app"
+    pkg.mkdir()
+    (pkg / "config.py").write_text(
+        "def pick(mode):\n"
+        "    if mode not in ('alpha, beta'):\n"
+        "        raise ValueError(mode)\n"
+        "    return mode\n",
+        encoding="utf-8",
+    )
+    rep = run_repo_xray(tmp_path, include_llm=False)
+    assert "security_posture" in rep
+    assert "ast_defect_scars" in rep["scars"]
+    assert any(s["scar_type"] == "in_parenthesized_str_not_tuple" for s in rep["scars"]["ast_defect_scars"])
+
+    txt = format_xray_report(rep)
+    assert "WHITE-LIGHT SECURITY SPECTRUM POSTURE" in txt
+    assert "Trust-Boundary" in txt
+    assert "Structural/Parser" in txt
+    assert "Chromatic Pairs" in txt
+    assert "in_parenthesized_str_not_tuple" in txt
+
+    # Verify zero external dependencies for prism.defects too
+    code = (
+        "import sys\n"
+        "class _Block:\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname.split('.')[0] in ('numpy', 'scipy', 'pypdf', 'yaml'):\n"
+        "            raise ImportError('blocked')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _Block())\n"
+        "from prism import DEFENSIVE_RECIPES, scan_python_defects, assess_security_posture\n"
+        "assert len(DEFENSIVE_RECIPES) == 7\n"
+        "print('DEFECTS_ZERO_DEP_OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=PRISM_ROOT, capture_output=True, text=True, check=True)
+    assert "DEFECTS_ZERO_DEP_OK" in proc.stdout
+
+
+def test_redos_nested_quantifier_detector_tp_and_fp_guards() -> None:
+    """AST+regex ReDoS scanner catches catastrophic nested quantifiers without flagging safe regexes."""
+    bad = {
+        "parsers/lexer.py": (
+            "import re\n"
+            "BAD1 = re.compile(r'^(a+)+$')\n"
+            "BAD2 = re.compile(r'(\\w+\\s*)+')\n"
+            "BAD3 = re.search(r'(.+)*end', 'x')\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(bad) if f["scar_type"] == "redos_nested_quantifier"]
+    assert len(hits) == 3
+
+    safe = {
+        "parsers/safe_lexer.py": (
+            "import re\n"
+            "OK1 = re.compile(r'^[a-z0-9_]+$')\n"
+            "OK2 = re.compile(r'\\(a+\\)+')\n"
+            "OK3 = re.compile(r'(?>a+)+')\n"
+            "OK4 = re.compile(r'(a++)+')\n"
+            "OK5 = re.compile(r'[a+b*]+')\n"
+            "OK6 = re.compile(r'^(?:\\.\\d+)*$')\n"
+            "OK7 = re.compile(r'^(?:(?:public|private)\\s+)*fn$')\n"
+            "OK8 = re.compile(r'([a-z]+-)+[0-9]+')\n"
+        )
+    }
+    assert [f for f in scan_python_defects(safe) if f["scar_type"] == "redos_nested_quantifier"] == []
+
+    # Literal hyphen at edge of charclass IS ambiguous and must still be flagged
+    bad_hyphen = {"parsers/region.py": "import re\nBAD = re.compile(r'([a-z-]+-)+[0-9]+')\n"}
+    assert len([f for f in scan_python_defects(bad_hyphen) if f["scar_type"] == "redos_nested_quantifier"]) == 1
+
+    # Verify the 7 real O(2^n) ReDoS bugs fixed in Prism's own parsers stay strictly linear (<50ms on 5k chars)
+    import time
+    from prism.lang_polyglot_ext import _JL_FUNC_RX, _ML_AND_RX, _ML_LET_RX, _ML_MOD_RX, _ML_TYPE_RX, _ML_VAL_RX
+    from prism.lang_tier9 import _SV_PARAM_RX
+
+    t0 = time.perf_counter()
+    assert _JL_FUNC_RX.match("." * 5000 + "!") is None
+    for rx, kw in (
+        (_ML_MOD_RX, "module"),
+        (_ML_TYPE_RX, "type"),
+        (_ML_LET_RX, "let"),
+        (_ML_AND_RX, "and"),
+        (_ML_VAL_RX, "val"),
+    ):
+        assert rx.match(kw + " " * 5000 + "!") is None
+    assert _SV_PARAM_RX.match("parameter " + "0" * 5000 + "!") is None
+    assert (time.perf_counter() - t0) < 0.1, "Fixed parser regexes must execute linearly on adversarial input"
+
+    # Valid Julia / OCaml / SystemVerilog inputs must still match cleanly
+    assert _JL_FUNC_RX.match("Base.Iterators.function foo(x)") is not None
+    assert _ML_LET_RX.match("let[@inline] rec f x = x") is not None
+    assert _ML_LET_RX.match("let [@inline] [@specialise] f x = x") is not None
+    assert _ML_MOD_RX.match("module M = struct end") is not None
+    assert _SV_PARAM_RX.match("parameter logic [7:0] WIDTH = 8;") is not None
+    assert _SV_PARAM_RX.match("localparam int unsigned DEPTH = 16;") is not None
+
+
+def test_hybrid_ast_and_polyglot_policy_and_marker_guards() -> None:
+    """Python uses AST (zero multiline-string / regex-definition FPs); JS/TS keeps polyglot detection."""
+    from prism.autocomplete import scan_policy_scars
+    from prism.llm_anatomy import scan_dataset_pipeline_scars
+
+    py_fp_sources = {
+        # Multiline parenthesized error string (LangAlpha FP) — NOT a deny-list collection
+        "middleware/protected.py": (
+            "BLOCKED_RESPONSE = (\n"
+            "    'Access denied. Protected directory.'\n"
+            "    ' Please contact admin.'\n"
+            ")\n"
+        ),
+        # Python scanner regex definition itself — NOT a Node.js req.on('data') stream handler
+        "scanners/policy.py": (
+            "import re\n"
+            "_ON_DATA_RX = re.compile(r\"\\.on\\(\\s*['\\\"]data['\\\"]\")\n"
+            "MSG = 'payload too large'\n"
+        ),
+        # Python hint-marker constant tuple — NOT an untracked synthetic training pipeline
+        "scanners/cli.py": (
+            "_LLM_HINT_MARKERS = ('grpo', 'synthetic_data', 'rlhf')\n"
+        ),
+    }
+    assert scan_policy_scars(py_fp_sources) == []
+    assert [
+        s for s in scan_dataset_pipeline_scars(py_fp_sources)
+        if s["scar_type"] == "untracked_synthetic_feedback_loop"
+    ] == []
+
+    # True positives across BOTH Python (AST) and TypeScript (polyglot) must still fire
+    mixed_tp = {
+        "auth/filter.py": "BLOCKED_USERS = {'mallory', 'eve'}\n",
+        "api/upload.ts": (
+            "export function handle(req, reject) {\n"
+            "  req.on('data', (c) => { if (c.length > 64000) reject(new Error('too large')); });\n"
+            "}\n"
+        ),
+    }
+    scar_types = {s["scar_type"] for s in scan_policy_scars(mixed_tp)}
+    assert "deny_list_without_allow_list" in scar_types
+    assert "unhalted_oversize_stream" in scar_types
+
+
+def test_white_light_posture_uses_native_6_major_minor_chromatic_pairs() -> None:
+    """White-Light refraction uses Prism's native 6 Major<->Minor pairs and enforces weakest-link fusion."""
+    lopsided = {
+        "pkg/security/auth.py": (
+            "import hmac, secrets\n"
+            "ALLOWED_ALGS = frozenset({'HS256'})\n"
+            "def verify(alg: str, tok: str, expected: str) -> bool:\n"
+            "    if alg not in ALLOWED_ALGS:\n"
+            "        raise ValueError('invalid algorithm')\n"
+            "    if not hmac.compare_digest(tok, expected):\n"
+            "        raise PermissionError('blocked token mismatch')\n"
+            "    return True\n"
+        ) * 3,
+        "pkg/parser.py": (
+            "def parse(items):\n"
+            "    out = []\n"
+            "    for i in range(len(items)):\n"
+            "        a = items[i]\n"
+            "        b = items[i - 1]\n"
+            "        c = a + b\n"
+            "        d = c + 1\n"
+            "        e = d + 2\n"
+            "        out.append((a, b, c, d, e))\n"
+            "    return out\n"
+        ) * 8,
+    }
+    posture = assess_security_posture(lopsided, dependency_cycles=2)
+    assert set(posture["chromatic_pairs"].keys()) == {
+        "MODEL/TYPES",
+        "CONTROLLER/CONTRACT",
+        "VIEW/INTERACTION",
+        "INTEGRATION/UNIT",
+        "DOMAIN/ARCH",
+        "PROCESS/DEVOPS",
+    }
+    assert posture["chromatic_pairs"]["MODEL/TYPES"]["status"] == "open_major_only"
+    assert posture["chromatic_pairs"]["DOMAIN/ARCH"]["status"] == "minor_only"
+    assert posture["chromatic_pairs"]["INTEGRATION/UNIT"]["status"] == "dark"
+    assert posture["trust_boundary_files"] >= 1
+    assert posture["trust_boundary_score"] > posture["structural_integrity_score"]
+    assert posture["white_light_score"] < posture["trust_boundary_score"]
+
+
+def test_binary_xray_resolves_dash_prefixed_paths_against_arg_injection(monkeypatch, tmp_path: Path) -> None:
+    """CWE-88 guard: dash-prefixed relative paths must be resolved before passing to otool/objdump."""
+    from prism import binary_xray
+
+    seen_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        returncode = 0
+        stdout = ""
+
+    def fake_run(cmd, **kw):
+        seen_cmds.append(list(cmd))
+        return _FakeProc()
+
+    monkeypatch.setattr(binary_xray.subprocess, "run", fake_run)
+    monkeypatch.setattr(binary_xray.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "objdump" else None)
+
+    dash_file = tmp_path / "--malicious-flag.bin"
+    dash_file.write_bytes(b"\x7fELF")
+    monkeypatch.chdir(tmp_path)
+    binary_xray._disassemble_native(Path("--malicious-flag.bin"), "elf")
+
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "--" in cmd
+    arg_after_sep = cmd[cmd.index("--") + 1]
+    assert not arg_after_sep.startswith("-")
+    assert Path(arg_after_sep) == dash_file.resolve()
+
+
+def test_unsafe_yaml_load_allows_local_safeloader_subclass() -> None:
+    """Same-file subclasses of yaml.SafeLoader/BaseLoader (e.g., FastMCP _FrontmatterLoader) are safe."""
+    src = {
+        "skills/frontmatter.py": (
+            "import yaml\n"
+            "class _StrictLoader(yaml.SafeLoader):\n"
+            "    pass\n"
+            "class _SubStrictLoader(_StrictLoader):\n"
+            "    pass\n"
+            "def ok1(s): return yaml.load(s, Loader=_StrictLoader)\n"
+            "def ok2(s): return yaml.load(s, Loader=_SubStrictLoader)\n"
+            "def bad(s): return yaml.load(s, Loader=yaml.FullLoader)\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(src) if f["scar_type"] == "unsafe_yaml_load"]
+    assert len(hits) == 1
+    assert hits[0]["line"] == 8
+
+    # Aliased CSafeLoader import (notebooklm-py) and default ruamel.yaml YAML() (VideoLingo/LangBot) are safe
+    safe_aliases = {
+        "scripts/scrub.py": (
+            "import yaml\n"
+            "from yaml import CSafeLoader as Loader\n"
+            "def f(raw): return yaml.load(raw, Loader=Loader)\n"
+        ),
+        "core/cfg.py": (
+            "from ruamel.yaml import YAML\n"
+            "yaml = YAML()\n"
+            "def g(fp): return yaml.load(fp)\n"
+        ),
+        "algo/utils.py": (
+            "import yaml\n"
+            "_YAML_C_SAFE_LOADER = getattr(yaml, 'CSafeLoader', None)\n"
+            "def h(txt): return yaml.load(txt, Loader=_YAML_C_SAFE_LOADER)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(safe_aliases) if f["scar_type"] == "unsafe_yaml_load"] == []
+
+
+def test_tarfile_extractall_tracks_short_ast_binding_even_beside_zipfile() -> None:
+    """AST dataflow tracks `with tarfile.open(...) as t: t.extractall(...)` even with 1-letter var near zipfile."""
+    src = {
+        "installer/extract.py": (
+            "import tarfile, zipfile\n"
+            "def unpack(arc, dst):\n"
+            "    if arc.endswith('.zip'):\n"
+            "        with zipfile.ZipFile(arc) as z:\n"
+            "            z.extractall(dst)\n"
+            "    else:\n"
+            "        with tarfile.open(arc) as t:\n"
+            "            t.extractall(dst)\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(src) if f["scar_type"] == "tarfile_extractall_no_filter"]
+    assert len(hits) == 1
+    assert hits[0]["line"] == 8
+
+    # Hand-validated member loop before extractall() (e.g., ouroboros install.py) is safe
+    guarded = {
+        "installer/safe_unpack.py": (
+            "import tarfile\nfrom pathlib import Path\n"
+            "def safe_unpack(arc, dst):\n"
+            "    with tarfile.open(arc) as handle:\n"
+            "        for m in handle.getmembers():\n"
+            "            if Path(m.name).is_absolute() or not (m.isdir() or m.isfile()):\n"
+            "                raise ValueError(m.name)\n"
+            "        handle.extractall(dst)\n"
+        )
+    }
+    assert [f for f in scan_python_defects(guarded) if f["scar_type"] == "tarfile_extractall_no_filter"] == []
+
+    # TarSafe.open() (e.g. Rasa) and stateful fuzzer calls (e.g. ONNX fdp.ConsumeBool()) are not FPs
+    safe_misc = {
+        "storage/model.py": (
+            "def extract(p, dst):\n"
+            "    with TarSafe.open(p) as tar:\n"
+            "        tar.extractall(dst)\n"
+            "def fuzz(fdp):\n"
+            "    if fdp.ConsumeBool():\n"
+            "        return 1\n"
+            "    elif fdp.ConsumeBool():\n"
+            "        return 2\n"
+        )
+    }
+    assert scan_python_defects(safe_misc) == []
+
+
+def test_bare_raise_allows_except_only_helpers_and_rmtree_onerror() -> None:
+    """Helpers only called inside `except`, `shutil.rmtree` `onerror(..., exc_info)`, and linter suppressions are not FPs."""
+    src = {
+        "client/recovery.py": (
+            "def _handle_err(err):\n"
+            "    if not err:\n"
+            "        return None\n"
+            "    raise\n"
+            "def run():\n"
+            "    try:\n"
+            "        work()\n"
+            "    except ValueError as e:\n"
+            "        return _handle_err(e)\n"
+            "def rmtree_handler(func, path, exc_info):\n"
+            "    if exc_info[0] is FileNotFoundError:\n"
+            "        return\n"
+            "    raise\n"
+            "def _clear_ro(func, path, _):\n"
+            "    raise\n"
+            "def rm(p):\n"
+            "    shutil.rmtree(p, onexc=_clear_ro)\n"
+            "def suppressed():\n"
+            "    raise  # pylint: disable=misplaced-bare-raise\n"
+            "def real_bug(flag):\n"
+            "    if flag:\n"
+            "        raise\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(src) if f["scar_type"] == "bare_raise_outside_except"]
+    assert len(hits) == 1
+    assert hits[0]["line"] == 22
+
+
+
+
+

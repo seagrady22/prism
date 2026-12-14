@@ -92,6 +92,13 @@ __all__ = [
     "scan_triad_gaps",
     "measure_compression_density",
     "audit_triad_repo_spectral",
+    "DEFENSIVE_RECIPES",
+    "scan_python_defects",
+    "assess_security_posture",
+    "assess_patch_quality",
+    "format_timelapse_report",
+    "trace_commit_timelapses",
+    "trace_security_timelapse",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -116,6 +123,17 @@ _LLM_ANATOMY_EXPORTS = frozenset({
     "measure_compression_density",
     "audit_triad_repo_spectral",
 })
+_DEFECTS_EXPORTS = frozenset({
+    "DEFENSIVE_RECIPES",
+    "scan_python_defects",
+    "assess_security_posture",
+})
+_TIMELAPSE_EXPORTS = frozenset({
+    "assess_patch_quality",
+    "format_timelapse_report",
+    "trace_commit_timelapses",
+    "trace_security_timelapse",
+})
 
 
 def __getattr__(name: str):
@@ -128,4 +146,10 @@ def __getattr__(name: str):
     if name in _LLM_ANATOMY_EXPORTS:
         from prism import llm_anatomy
         return getattr(llm_anatomy, name)
+    if name in _DEFECTS_EXPORTS:
+        from prism import defects
+        return getattr(defects, name)
+    if name in _TIMELAPSE_EXPORTS:
+        from prism import timelapse
+        return getattr(timelapse, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

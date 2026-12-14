@@ -721,7 +721,7 @@ _JL_MOD_RX = re.compile(r"^\s*(?:bare)?module\s+([A-Za-z_][A-Za-z0-9_!]*)\b")
 _JL_TYPE_RX = re.compile(r"^\s*(?:(?:mutable\s+)?struct|(?:abstract|primitive)\s+type)\s+([A-Za-z_][A-Za-z0-9_!]*)\b")
 _JL_LEAD_MACRO_RX = re.compile(r"^(?:(?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!.]*(?:\([^)]*\))?\s+)+")
 _JL_FUNC_RX = re.compile(
-    r"^\s*(?:[\w.]+\.)*function\s+"
+    r"^\s*(?:\w+\.)*function\s+"
     r"(?:([^\s(\[{,;:#\"'`=]+)\s*(?:\{[^}]*\})?\s*(?:\(|$|\s+end\b)"
     r"|(?:\(\s*[^:)]*::\s*([^\s(\[{,;:#\"'`=)]+)[^)]*\)\s*(?:\{[^}]*\})?\s*\()"
     r"|(?:\(\s*[^)]*\)\s*::\s*([^\s(\[{,;:#\"'`=]+)))"
@@ -1633,11 +1633,11 @@ _ML_CHAR_RX = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|[0-9]{3}|.)|[^'\\\n])'")
 _ML_QUOTED_OPEN_RX = re.compile(r"\{([a-z_]*)\|")
 _ML_IMP_RX = re.compile(r"^\s*(?:open|include)!?\b")
 _ML_ANON_STRUCT_RX = re.compile(r"^\s*(open|include)!?\s+(?:struct|sig)\b")
-_ML_MOD_RX = re.compile(r"^\s*module(?:\[@[^\]]*\]\s*|\s+)+(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
-_ML_TYPE_RX = re.compile(r"^\s*type(?:\[@[^\]]*\]\s*|\s+)+(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
-_ML_LET_RX = re.compile(r"^\s*let(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
-_ML_AND_RX = re.compile(r"^\s*and(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
-_ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:\[@[^\]]*\]\s*|\s+)+(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_MOD_RX = re.compile(r"^\s*module(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
+_ML_TYPE_RX = re.compile(r"^\s*type(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
+_ML_LET_RX = re.compile(r"^\s*let(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_AND_RX = re.compile(r"^\s*and(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
 _ML_EXC_RX = re.compile(r"^\s*exception\s+([A-Z][A-Za-z0-9_']*)")
 _ML_CLS_RX = re.compile(r"^\s*class\s+(?:virtual\s+)?(?:type\s+)?(?:\[[^\]]+\]\s+)?([a-z_][A-Za-z0-9_']*)")
 _ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object|begin)\b")

@@ -100,3 +100,119 @@ def test_2stage_structural_scar_scanners_detect_real_scars_without_homonym_noise
     assert "unhalted_oversize_stream" in scar_types
     assert "open_decision" in scar_types
     assert res["py_to_cpp_primes"] is not None
+
+
+def test_scanner_fp_hardening_ui_updates_tx_ctx_and_scalar_blocked_constants() -> None:
+    """Regression test for multi-repo OSS false positives observed across inspect_ai, langgraph, pydantic-ai, litellm."""
+    from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+    from prism.skeleton import extract_skeleton
+
+    sources = {
+        # 1. Textual/UI display update_* calls are NOT DB writes (inspect_ai FP)
+        "ui/display.py": (
+            "class TaskScreen:\n"
+            "    def update_display(self):\n"
+            "        self.update_title()\n"
+            "        self.update_tasks()\n"
+            "        self.update_samples()\n"
+            "        self.update_footer()\n"
+        ),
+        # 2. SQLite/psycopg `with self._conn:` and `connection.commit()` ARE transaction boundaries (langgraph/pydantic-ai FP)
+        "store/sqlite_saver.py": (
+            "class SqliteSaver:\n"
+            "    def delete_thread(self, tid):\n"
+            "        with self._conn:\n"
+            "            self._conn.execute('DELETE FROM checkpoints WHERE thread_id = ?', (tid,))\n"
+            "            self._conn.execute('DELETE FROM writes WHERE thread_id = ?', (tid,))\n"
+            "    def set_items(self, rows):\n"
+            "        conn = self._connect()\n"
+            "        conn.execute('DELETE FROM items WHERE session = ?', ('s',))\n"
+            "        conn.executemany('INSERT INTO items VALUES (?)', rows)\n"
+            "        conn.commit()\n"
+            "    def save_tx(self, rows):\n"
+            "        with self.transaction() as db:\n"
+            "            db.execute('DELETE FROM items WHERE id = 1')\n"
+            "            db.execute('INSERT INTO items VALUES (?)', rows)\n"
+        ),
+        # 3. Scalar JSON/string error constants named BLOCKED_* are NOT deny-lists (litellm/pydantic-ai FP)
+        "proxy/guardrails.py": (
+            "import json\n"
+            "BLOCKED_TOOL_OUTPUT = json.dumps({'error': 'Tool output blocked by content policy'})\n"
+            "BLOCKED_CALL_ARGS = 'blocked'\n"
+        ),
+    }
+    events = {p: extract_skeleton(s, p) for p, s in sources.items()}
+    assert scan_non_atomic_writes(sources, events) == []
+    assert scan_policy_scars(sources) == []
+
+
+def test_scanner_fp_hardening_run_transaction_on_commit_and_ml_config_updates() -> None:
+    """Regression test for multi-repo OSS false positives across GameSentenceMiner, AudioMuse-AI, FastVideo, sglang-omni, LoongForge."""
+    from prism.autocomplete import scan_non_atomic_writes
+    from prism.skeleton import extract_skeleton
+
+    sources = {
+        # 1. `db.run_transaction(apply)` wraps multi-statement SQLite mutations (GameSentenceMiner FP)
+        "sync/store.py": (
+            "class RelayStore:\n"
+            "    def accept(self, rows):\n"
+            "        def apply(conn):\n"
+            "            conn.execute('DELETE FROM items WHERE id = 1')\n"
+            "            conn.execute('INSERT INTO items VALUES (?)', rows)\n"
+            "        return self.db.run_transaction(apply)\n"
+        ),
+        # 2. PostgreSQL `ON COMMIT DROP` temp tables are transaction-scoped (AudioMuse-AI FP)
+        "tasks/merge.py": (
+            "def _merge_duplicate_rows(cur):\n"
+            "    cur.execute('CREATE TEMP TABLE dup_map (old_id TEXT) ON COMMIT DROP')\n"
+            "    cur.execute('DELETE FROM track_map WHERE item_id IN (SELECT old_id FROM dup_map)')\n"
+            "    cur.execute('INSERT INTO track_map VALUES (1)')\n"
+        ),
+        # 3. Non-DB ML/config/UI update_* calls (FastVideo, sglang-omni, LoongForge, modal-client FPs)
+        "engine/runner.py": (
+            "class Runner:\n"
+            "    def configure(self):\n"
+            "        self.update_config()\n"
+            "        self.update_pipeline_config()\n"
+            "        self.update_running_batch()\n"
+            "        self.update_teacher_ema()\n"
+            "        self.update_autoscaler()\n"
+        ),
+    }
+    events = {p: extract_skeleton(s, p) for p, s in sources.items()}
+    assert scan_non_atomic_writes(sources, events) == []
+
+    # True positive guard: genuine unguarded multi-write DB mutation must still be flagged
+    tp_src = {
+        "billing/ledger.py": (
+            "def transfer(cur, src, dst, amt):\n"
+            "    cur.execute('UPDATE accounts SET balance = balance - ? WHERE id = ?', (amt, src))\n"
+            "    cur.execute('INSERT INTO transfers VALUES (?, ?, ?)', (src, dst, amt))\n"
+        )
+    }
+    tp_events = {p: extract_skeleton(s, p) for p, s in tp_src.items()}
+    tp_findings = scan_non_atomic_writes(tp_src, tp_events)
+    assert len(tp_findings) == 1
+    assert tp_findings[0]["scar_type"] == "non_atomic_multi_write"
+
+
+def test_policy_and_open_decision_scanners_skip_unit_and_integration_tests() -> None:
+    """`infer_se_band` returns UNIT/INTEGRATION (not TEST), so test fixtures must be skipped cleanly."""
+    from prism.autocomplete import scan_open_decisions, scan_policy_scars
+
+    test_only = {
+        "tests/test_security_fixture.py": (
+            "# TODO: synthetic fixture\n"
+            "FORBIDDEN_SIBLINGS = {'evil'}\n"
+            "def f(req):\n"
+            "    req.on('data', lambda c: reject(Error('too large')))\n"
+        ),
+        "tests/integration/test_smoke.py": (
+            "# FIXME: smoke fixture\n"
+            "BLOCKED_HOSTS = ['127.0.0.1']\n"
+        ),
+    }
+    assert scan_policy_scars(test_only) == []
+    assert scan_open_decisions(test_only) == []
+
+
