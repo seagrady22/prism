@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v144"
+    assert PARSER_CACHE_VERSION == "prism-skel-v145"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5128,6 +5128,38 @@ def test_tier88_pyi_hip_why_gams_edif_extractors() -> None:
     eevs = extract_skeleton(edif, "top.edif")
     _assert_disjoint_invariants(eevs, len(edif.splitlines()))
     assert any("edif:cell_inv" in e.event_id for e in eevs)
+
+
+def test_tier89_sage_curry_step_fasta_uplugin_extractors() -> None:
+    # 1. GAP / Sage / Maxima (.gap/.sage/.wxm/.mac, #427)
+    sage = "from sage.all import GF\ndef poly_mod(p):\n    return p\n"
+    sevs = extract_skeleton(sage, "alg.sage")
+    _assert_disjoint_invariants(sevs, len(sage.splitlines()))
+    assert any("def:poly_mod" in e.event_id for e in sevs)
+
+    # 2. Curry / Mercury / Clingo (.curry/.mercury/.clingo, #428)
+    clingo = "#const k = 3.\ncolor(X, C) :- node(X), col(C).\n#show color/2.\n"
+    cevs = extract_skeleton(clingo, "solve.clingo")
+    _assert_disjoint_invariants(cevs, len(clingo.splitlines()))
+    assert any("rule:color" in e.event_id for e in cevs)
+
+    # 3. STEP / IGES / DXF (.step/.iges/.igs/.dxf, #429)
+    step = 'ISO-10303-21;\nHEADER;\nFILE_SCHEMA(("AP214"));\nENDSEC;\nDATA;\n#1=PRODUCT("Gear","Gear","",(#2));\nENDSEC;\n'
+    st_evs = extract_skeleton(step, "gear.step")
+    _assert_disjoint_invariants(st_evs, len(step.splitlines()))
+    assert any("ent:PRODUCT_1" in e.event_id for e in st_evs)
+
+    # 4. FASTA / BED / XYZ / MOL (.fasta/.bed/.xyz/.mol, #430)
+    fa = ">chr1_geneA\nACGTACGT\n>chr2_geneB\nTTGGCCAA\n"
+    fevs = extract_skeleton(fa, "seq.fasta")
+    _assert_disjoint_invariants(fevs, len(fa.splitlines()))
+    assert len(fevs) == 2
+
+    # 5. PostCSS / ECR / Unreal (.pcss/.postcss/.ecr/.uproject/.uplugin, #431)
+    up = '{\n  "FileVersion": 3,\n  "FriendlyName": "Voxel",\n  "Modules": []\n}\n'
+    uevs = extract_skeleton(up, "Voxel.uplugin")
+    _assert_disjoint_invariants(uevs, len(up.splitlines()))
+    assert any("ue:FriendlyName" in e.event_id for e in uevs)
 
 
 

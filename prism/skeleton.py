@@ -478,6 +478,11 @@ __all__ = [
     "extract_why_boogie_smt_skeleton",
     "extract_gams_ampl_zpl_skeleton",
     "extract_firrtl_edif_aag_skeleton",
+    "extract_gap_sage_maxima_skeleton",
+    "extract_curry_mercury_clingo_skeleton",
+    "extract_step_iges_dxf_skeleton",
+    "extract_fasta_bed_xyz_mol_skeleton",
+    "extract_pcss_ecr_unreal_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -604,6 +609,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pyi", ".mts", ".cts", ".hip", ".sycl",
         ".why", ".boogie", ".smt", ".gms", ".ampl", ".zpl",
         ".firrtl", ".edif", ".aag",
+        ".gap", ".sage", ".wxm", ".mac",
+        ".curry", ".mercury", ".clingo",
+        ".step", ".iges", ".igs", ".dxf",
+        ".fasta", ".bed", ".xyz", ".mol",
+        ".pcss", ".postcss", ".ecr", ".uproject", ".uplugin",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6690,6 +6700,36 @@ def extract_firrtl_edif_aag_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_gap_sage_maxima_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_gap_sage_maxima_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_curry_mercury_clingo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_curry_mercury_clingo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_step_iges_dxf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_step_iges_dxf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fasta_bed_xyz_mol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_fasta_bed_xyz_mol_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pcss_ecr_unreal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_pcss_ecr_unreal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7549,6 +7589,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gams_ampl_zpl_skeleton(source, path, band=band)
     if suf in (".firrtl", ".edif", ".aag"):
         return extract_firrtl_edif_aag_skeleton(source, path, band=band)
+    if suf in (".gap", ".sage", ".wxm", ".mac"):
+        return extract_gap_sage_maxima_skeleton(source, path, band=band)
+    if suf in (".curry", ".mercury", ".clingo"):
+        return extract_curry_mercury_clingo_skeleton(source, path, band=band)
+    if suf in (".step", ".iges", ".igs", ".dxf"):
+        return extract_step_iges_dxf_skeleton(source, path, band=band)
+    if suf in (".fasta", ".bed", ".xyz", ".mol"):
+        return extract_fasta_bed_xyz_mol_skeleton(source, path, band=band)
+    if suf in (".pcss", ".postcss", ".ecr", ".uproject", ".uplugin"):
+        return extract_pcss_ecr_unreal_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
