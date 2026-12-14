@@ -39,6 +39,11 @@ _WORD_RX = re.compile(r"[a-z_][a-z0-9_]{3,}")
 _PATH_RX = re.compile(
     r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8})\b"
 )
+_PROGRESS_TOOL_RECEIPT_RX = re.compile(
+    r"^(?:the file .+ has been updated successfully|file created successfully|"
+    r"successfully wrote|edited |updated )",
+    re.IGNORECASE,
+)
 _STOP: frozenset[str] = frozenset(
     {
         "the", "and", "that", "this", "with", "from", "have", "been", "were", "what",
@@ -168,15 +173,19 @@ class TrajectoryWatchdog:
                 self._last_asst_snippet = first_line[:160]
         elif norm_role in ("tool", "tool_result", "observation"):
             self._tool_turns += 1
+            stripped = (text or "").strip()
+            # Short Edit/Write success receipts are forward progress, never stuck error loops
+            is_progress_receipt = len(stripped) < 280 and bool(_PROGRESS_TOOL_RECEIPT_RX.match(stripped))
             ws = _content_words(text)
-            if self._prev_tool_words and ws:
-                tool_jac = round(_jaccard(self._prev_tool_words, ws), 3)
-                if tool_jac >= self.config.stuck_tool_jaccard:
-                    self._stuck_loops += 1
-                    stuck_hit = True
-            self._prev_tool_words = ws
+            if not is_progress_receipt:
+                if self._prev_tool_words and ws:
+                    tool_jac = round(_jaccard(self._prev_tool_words, ws), 3)
+                    if tool_jac >= self.config.stuck_tool_jaccard:
+                        self._stuck_loops += 1
+                        stuck_hit = True
+                self._prev_tool_words = ws
             # Keep the last non-empty error/result line for the state packet
-            lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+            lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
             if lines:
                 self._last_tool_snippet = lines[-1][:160]
         elif norm_role in ("user", "human") and not self.goal and text.strip():

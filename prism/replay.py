@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from dataclasses import dataclass
@@ -240,11 +241,56 @@ def _gold_files(repo: Path, gold_commit: str) -> set[str]:
         return set()
 
 
+def _materialize_hermetic_snapshot(
+    repo: Path,
+    base_commit: str,
+    dest: Path,
+    *,
+    strip_paths: Sequence[str] = (".claude/settings.json", ".claude/settings.local.json"),
+) -> None:
+    """Create a hermetic 1-commit git snapshot at `base_commit` with ZERO future git history.
+
+    Using `git archive` + fresh `git init` physically eliminates git-history leakage
+    (agents cannot run `git log`/`git show`/`git restore` against future branches or
+    gold commits in the parent repo's object store).
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    tar_path = dest.parent / "snapshot.tar"
+    subprocess.run(
+        ["git", "-C", str(repo), "archive", "--format=tar", "-o", str(tar_path), base_commit],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    with tarfile.open(tar_path, "r") as tf:
+        tf.extractall(dest)
+    tar_path.unlink(missing_ok=True)
+
+    for sp in strip_paths:
+        target = (dest / sp).resolve()
+        try:
+            target.relative_to(dest.resolve())
+        except ValueError:
+            continue
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        elif target.exists():
+            target.unlink(missing_ok=True)
+
+    subprocess.run(["git", "-C", str(dest), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(dest), "config", "user.email", "replay@prism.local"], check=True)
+    subprocess.run(["git", "-C", str(dest), "config", "user.name", "Prism Replay"], check=True)
+    subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(dest), "commit", "-q", "--no-verify", "-m", "prism replay base"], check=True)
+
+
 def _parse_claude_stream_line(
     line: str,
     wd: TrajectoryWatchdog,
     arm_name: str,
     usage_out: dict[str, Any],
+    seen_msg_ids: set[str],
     *,
     verbose: bool,
 ) -> tuple[bool, str]:
@@ -260,6 +306,7 @@ def _parse_claude_stream_line(
     etype = ev.get("type")
     if etype == "assistant":
         msg = ev.get("message") or {}
+        mid = str(msg.get("id") or "")
         content = msg.get("content") or []
         texts = []
         tools = []
@@ -272,9 +319,16 @@ def _parse_claude_stream_line(
             elif bt == "tool_use":
                 tname = str(blk.get("name") or "tool")
                 inp = blk.get("input") or {}
-                hint = str(inp.get("file_path") or inp.get("path") or inp.get("command") or "")[:45]
+                hint = str(inp.get("file_path") or inp.get("path") or inp.get("command") or "")[:48]
                 tools.append(f"{tname}({hint})" if hint else tname)
         body = "\n".join(texts) + (("\n[tools: " + ", ".join(tools) + "]") if tools else "")
+        # Deduplicate repeated stream-json chunks sharing the same Anthropic message.id
+        if mid and mid in seen_msg_ids:
+            if verbose and tools:
+                print(f"    [{arm_name} | cont] {', '.join(tools[:2])}", flush=True)
+            return False, ""
+        if mid:
+            seen_msg_ids.add(mid)
         v = wd.observe("assistant", body)
         if verbose:
             tag = ", ".join(tools[:2]) if tools else (texts[0].replace("\n", " ")[:48] if texts else "...")
@@ -327,6 +381,8 @@ def run_replay_arm(
     *,
     verify_cmd: str = "",
     gold_commit: str = "",
+    gold_test_files: Sequence[str] = (),
+    strip_paths: Sequence[str] = (".claude/settings.json", ".claude/settings.local.json"),
     agent_backend: str = "claude",
     custom_agent_cmd: Sequence[str] | None = None,
     dry_run: bool = False,
@@ -334,7 +390,7 @@ def run_replay_arm(
     timeout_seconds: int = 300,
     verbose: bool = True,
 ) -> ReplayResult:
-    """Execute one isolated counterfactual prompt arm and return measured telemetry."""
+    """Execute one isolated counterfactual prompt arm in a hermetic 1-commit git snapshot."""
     repo = repo.resolve()
     lint_res = lint_prompt(arm.prompt)
     prompt_tok = lint_res["tokens"]
@@ -345,13 +401,7 @@ def run_replay_arm(
     t0 = time.monotonic()
 
     try:
-        subprocess.run(
-            ["git", "-C", str(repo), "worktree", "add", "--detach", str(wt_dir), base_commit],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        _materialize_hermetic_snapshot(repo, base_commit, wt_dir, strip_paths=strip_paths)
 
         # Optionally inject Prism pre-compressed skeleton block on Turn 1
         effective_prompt = arm.prompt
@@ -371,11 +421,12 @@ def run_replay_arm(
         )
         wd.observe("user", effective_prompt)
         usage_out: dict[str, Any] = dict(prism_meta)
+        seen_msg_ids: set[str] = set()
         aborted = False
 
         if verbose:
             print(
-                f"\n=== REPLAY ARM `{arm.name}` | base={base_commit[:10]} | "
+                f"\n=== REPLAY ARM `{arm.name}` | base={base_commit[:10]} (hermetic) | "
                 f"prompt={prompt_tok}t (eff={eff_tok}t) | lint={lint_res['grade']}({lint_res['score']}) "
                 f"| prism={arm.use_prism} | dry_run={dry_run} ===",
                 flush=True,
@@ -394,7 +445,7 @@ def run_replay_arm(
                 )
                 assert proc.stdout is not None
                 for ln in proc.stdout:
-                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, verbose=verbose)
+                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, seen_msg_ids, verbose=verbose)
                     if not ln.strip().startswith("{") and ln.strip():
                         wd.observe("assistant", ln.strip())
                     if tripped and arm.watchdog_abort:
@@ -433,7 +484,7 @@ def run_replay_arm(
                 assert proc.stdout is not None
                 deadline = time.monotonic() + timeout_seconds
                 for ln in proc.stdout:
-                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, verbose=verbose)
+                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, seen_msg_ids, verbose=verbose)
                     if tripped and arm.watchdog_abort:
                         aborted = True
                         proc.terminate()
@@ -450,8 +501,20 @@ def run_replay_arm(
             else:
                 raise ValueError(f"Unsupported agent_backend: {agent_backend!r}")
 
-        # Inspect diff produced by the arm
+        # Inspect diff produced by the arm (before injecting held-out gold test files!)
         diff_txt, diff_files, ins, dels = _git_diff_stats(wt_dir)
+
+        # Inject held-out gold test files from parent repo ONLY AFTER the agent finishes
+        if gold_commit and gold_test_files:
+            for tfp in gold_test_files:
+                content = subprocess.check_output(
+                    ["git", "-C", str(repo), "show", f"{gold_commit}:{tfp}"],
+                    text=True,
+                    errors="replace",
+                )
+                out_p = wt_dir / tfp
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(content, encoding="utf-8")
 
         # Gold commit file overlap
         gold_j: float | None = None
@@ -532,11 +595,6 @@ def run_replay_arm(
         )
     finally:
         if not keep_worktree:
-            subprocess.run(
-                ["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_dir)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
             shutil.rmtree(tmp_root, ignore_errors=True)
 
 
@@ -547,6 +605,8 @@ def run_replay_suite(
     *,
     verify_cmd: str = "",
     gold_commit: str = "",
+    gold_test_files: Sequence[str] = (),
+    strip_paths: Sequence[str] = (".claude/settings.json", ".claude/settings.local.json"),
     agent_backend: str = "claude",
     custom_agent_cmd: Sequence[str] | None = None,
     dry_run: bool = False,
@@ -561,6 +621,8 @@ def run_replay_suite(
             arm,
             verify_cmd=verify_cmd,
             gold_commit=gold_commit,
+            gold_test_files=gold_test_files,
+            strip_paths=strip_paths,
             agent_backend=agent_backend,
             custom_agent_cmd=custom_agent_cmd,
             dry_run=dry_run,
@@ -622,6 +684,8 @@ def main(argv: list[str] | None = None) -> int:
         arms,
         verify_cmd=spec.get("verify_cmd", ""),
         gold_commit=spec.get("gold_commit", ""),
+        gold_test_files=tuple(spec.get("gold_test_files", ())),
+        strip_paths=tuple(spec.get("strip_paths", (".claude/settings.json", ".claude/settings.local.json"))),
         agent_backend=spec.get("agent_backend", "claude"),
         dry_run=args.dry_run,
         keep_worktrees=args.keep_worktrees,

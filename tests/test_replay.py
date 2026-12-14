@@ -107,3 +107,30 @@ def test_replay_suite_mock_agent_and_prism_injection(tmp_path: Path) -> None:
 
     # Parent repo HEAD must still be untouched at gold_sha
     assert subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip() == gold_sha
+
+
+def test_replay_hermetic_snapshot_blocks_future_git_leak(tmp_path: Path) -> None:
+    repo, base_sha, gold_sha = _init_mini_repo(tmp_path)
+    # Agent tries to cheat by running `git show <gold_sha>:calc.py` inside the sandbox
+    cheater = tmp_path / "cheater.py"
+    cheater.write_text(
+        "import json, subprocess, sys\n"
+        f"rc = subprocess.run(['git', 'show', '{gold_sha}:calc.py'], capture_output=True).returncode\n"
+        "assert rc != 0, 'HERMETIC LEAK: future gold_sha was visible inside replay sandbox!'\n"
+        "print(json.dumps({'type':'assistant','message':{'id':'m1','content':[{'type':'text','text':'Cannot cheat'}]}}))\n"
+        "print(json.dumps({'type':'assistant','message':{'id':'m1','content':[{'type':'text','text':'Duplicate chunk same id'}]}}))\n",
+        encoding="utf-8",
+    )
+    results = run_replay_suite(
+        repo,
+        base_sha,
+        [ReplayArm(name="cheat_probe", prompt="fix calc.py")],
+        verify_cmd=f"{sys.executable} -c 'from calc import add_fee; assert add_fee(10) == 12'",
+        gold_commit=gold_sha,
+        gold_test_files=("test_calc.py",),
+        custom_agent_cmd=[sys.executable, str(cheater)],
+        verbose=False,
+    )
+    assert results[0].verify_passed is False
+    # Duplicate stream-json chunks with same message.id must count as 1 turn, not 2
+    assert results[0].assistant_turns == 1

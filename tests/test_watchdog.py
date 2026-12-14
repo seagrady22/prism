@@ -82,3 +82,16 @@ def test_watchdog_trips_on_novelty_collapse_and_computes_saved_tokens(tmp_path: 
     assert rc == 2
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["tripped"] is True
+
+
+def test_watchdog_ignores_edit_success_receipts() -> None:
+    wd = TrajectoryWatchdog(WatchdogConfig(max_stuck_tool_loops=2))
+    wd.observe("user", "Apply multi-hunk refactor across module.py")
+    for i in range(6):
+        wd.observe("assistant", f"Applying distinct refactor step_{i} change_{i} in module.py")
+        v = wd.observe(
+            "tool",
+            f"The file /tmp/wt/pkg/module.py has been updated successfully.",
+        )
+        assert v.stuck_tool_loops == 0
+        assert v.status == "ok"
