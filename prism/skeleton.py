@@ -283,6 +283,11 @@ __all__ = [
     "extract_vcl_skeleton",
     "extract_gn_skeleton",
     "extract_boogie_skeleton",
+    "extract_cadence_skeleton",
+    "extract_renpy_skeleton",
+    "extract_pddl_skeleton",
+    "extract_bpftrace_skeleton",
+    "extract_sail_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -355,6 +360,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vbs", ".au3", ".leo", ".huff", ".ebnf", ".abnf",
         ".re", ".rei", ".gcode", ".ngc", ".sed", ".texi", ".bc",
         ".ispc", ".fut", ".vcl", ".gn", ".gni", ".bpl",
+        ".cdc", ".rpy", ".pddl", ".bt", ".sail",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5191,6 +5197,36 @@ def extract_boogie_skeleton(source: str, path: str, *, band: str | None = None) 
     return _fn(source, path, band=band)
 
 
+def extract_cadence_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_cadence_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_renpy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_renpy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pddl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_pddl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bpftrace_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_bpftrace_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sail_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_sail_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5660,6 +5696,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gn_skeleton(source, path, band=band)
     if suf == ".bpl":
         return extract_boogie_skeleton(source, path, band=band)
+    if suf == ".cdc":
+        return extract_cadence_skeleton(source, path, band=band)
+    if suf == ".rpy":
+        return extract_renpy_skeleton(source, path, band=band)
+    if suf == ".pddl":
+        return extract_pddl_skeleton(source, path, band=band)
+    if suf == ".bt":
+        return extract_bpftrace_skeleton(source, path, band=band)
+    if suf == ".sail":
+        return extract_sail_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

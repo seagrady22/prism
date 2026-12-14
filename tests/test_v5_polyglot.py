@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v81"
+    assert PARSER_CACHE_VERSION == "prism-skel-v83"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3725,6 +3725,39 @@ def test_tier49_ispc_futhark_vcl_gn_boogie_extractors() -> None:
     tsevs = extract_skeleton(ts_scr, "run.ts")
     _assert_disjoint_invariants(tsevs, len(ts_scr.splitlines()))
     assert tsevs and tsevs[0].event_id.endswith("__script__")
+
+
+def test_tier50_cadence_renpy_pddl_bpftrace_sail_extractors() -> None:
+    # 1. Cadence / Flow (.cdc)
+    cdc = "import FT from 0x01\naccess(all) contract App {\n  access(all) fun ping(): Int { return 1 }\n}\n"
+    cevs = extract_skeleton(cdc, "App.cdc")
+    _assert_disjoint_invariants(cevs, len(cdc.splitlines()))
+    assert cevs[0].kind == "imports" and any("App.ping" in e.event_id for e in cevs)
+
+    # 2. Ren'Py (.rpy)
+    rpy = 'define e = Character("E")\ninit python:\n    def boost(x):\n        return x + 1\nlabel start:\n    e "hi"\n'
+    revs = extract_skeleton(rpy, "s.rpy")
+    _assert_disjoint_invariants(revs, len(rpy.splitlines()))
+    assert any("init_python.boost" in e.event_id for e in revs) and any("label:start" in e.event_id for e in revs)
+
+    # 3. PDDL (.pddl)
+    pddl = "(define (domain d)\n  (:requirements :strips)\n  (:action go\n    :parameters (?x)\n    :effect (at ?x)\n  )\n)\n"
+    pevs = extract_skeleton(pddl, "d.pddl")
+    _assert_disjoint_invariants(pevs, len(pddl.splitlines()))
+    assert any("action:go" in e.event_id for e in pevs)
+
+    # 4. bpftrace (.bt)
+    bt = '#include <linux/sched.h>\nBEGIN { printf("go"); }\nkprobe:do_sys_open { @c = count(); }\n'
+    bevs = extract_skeleton(bt, "t.bt")
+    _assert_disjoint_invariants(bevs, len(bt.splitlines()))
+    assert bevs[0].kind == "imports" and any("kprobe:do_sys_open" in e.event_id for e in bevs)
+
+    # 5. Sail ISA (.sail) — including `private function` (`sail_riscv_isa_sail`)
+    sail = "default Order dec\ntype xlen = bits(64)\nval add : (xlen, xlen) -> xlen\nprivate function add(a, b) = {\n  let t = a + b;\n  t\n}\nunion clause ast = ADDI : bits(12)\n"
+    sevs = extract_skeleton(sail, "isa.sail")
+    _assert_disjoint_invariants(sevs, len(sail.splitlines()))
+    assert sevs[0].kind == "imports" and any("add" in e.event_id for e in sevs) and any("ast" in e.event_id for e in sevs)
+    assert not any("::t" in e.event_id for e in sevs)
 
 
 
