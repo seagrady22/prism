@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v156"
+    assert PARSER_CACHE_VERSION == "prism-skel-v158"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5451,6 +5451,45 @@ def test_tier96_wig_rss_ibis_wkt_chordpro_extractors() -> None:
     ftevs = extract_skeleton(f_tbl, "tab.f90")
     _assert_disjoint_invariants(ftevs, len(f_tbl.splitlines()))
     assert any("tab.body_p1" in e.event_id and e.kind == "const" for e in ftevs) and any("tab.bar" in e.event_id for e in ftevs)
+
+
+def test_tier97_urdf_slint_pest_csound_ipdl_extractors() -> None:
+    # 1. ROS URDF/Xacro/MJCF (.urdf/.xacro/.mjcf/.launch/.world, #467)
+    urdf = '<robot name="arm">\n  <link name="base"/>\n  <joint name="j1" type="revolute"/>\n</robot>\n'
+    uevs = extract_skeleton(urdf, "arm.urdf")
+    _assert_disjoint_invariants(uevs, len(urdf.splitlines()))
+    assert any("rob:robot:arm" in e.event_id for e in uevs)
+
+    # 2. Slint GUI (.slint, #468)
+    sl = 'import { Button } from "std-widgets.slint";\nexport component App inherits Window {\n  callback clicked();\n}\n'
+    sevs = extract_skeleton(sl, "ui.slint")
+    _assert_disjoint_invariants(sevs, len(sl.splitlines()))
+    assert any("slint:App" in e.event_id and e.kind == "class" for e in sevs)
+
+    # 3. Pest / Lark PEG (.pest/.lark, #469)
+    pest = 'num = @{ ASCII_DIGIT+ }\nexpr = { num ~ ("+" ~ num)* }\n'
+    pevs = extract_skeleton(pest, "calc.pest")
+    _assert_disjoint_invariants(pevs, len(pest.splitlines()))
+    assert any("pest:num" in e.event_id for e in pevs) and any("pest:expr" in e.event_id for e in pevs)
+
+    # 4. Csound / ChucK / SFZ (.csd/.orc/.sco/.ck/.sfz, #470)
+    csd = "<CsInstruments>\ninstr 1\n  out oscili(0.5, 440)\nendin\n</CsInstruments>\n"
+    cevs = extract_skeleton(csd, "synth.csd")
+    _assert_disjoint_invariants(cevs, len(csd.splitlines()))
+    assert any("csd:instr:1" in e.event_id and e.kind == "func" for e in cevs)
+
+    # 5. Mozilla IPDL / XDR (.ipdl/.xdr, #471)
+    ipdl = "include protocol PBrowser;\nasync protocol PContent {\n  async LoadURL(nsCString url);\n};\n"
+    ievs = extract_skeleton(ipdl, "PContent.ipdl")
+    _assert_disjoint_invariants(ievs, len(ipdl.splitlines()))
+    assert any("ipc:PContent" in e.event_id for e in ievs) and any("ipc:LoadURL" in e.event_id for e in ievs)
+
+    # 6. Wave 103 real-OSS regression: Go multiline raw-string `const` (`graphik_go/gql/template.go`)
+    go_raw = "package gql\n\nconst tmpl = `<!DOCTYPE html>\n<html>\n</html>\n`\n"
+    gevs = extract_skeleton(go_raw, "template.go")
+    _assert_disjoint_invariants(gevs, len(go_raw.splitlines()))
+    assert any(e.event_id.endswith("::tmpl") and e.start_line == 3 and e.end_line == 6 for e in gevs)
+
 
 
 

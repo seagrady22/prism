@@ -518,6 +518,11 @@ __all__ = [
     "extract_eda_pdc_ibis_skeleton",
     "extract_geo_wkt_qgs_skeleton",
     "extract_chordpro_board_skeleton",
+    "extract_urdf_xacro_mjcf_skeleton",
+    "extract_slint_skeleton",
+    "extract_pest_lark_skeleton",
+    "extract_csound_chuck_sfz_skeleton",
+    "extract_ipdl_xdr_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -673,6 +678,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".wig", ".bedgraph", ".maf", ".phy", ".rss", ".atom",
         ".pdc", ".ibs", ".cpf", ".dsn", ".ses",
         ".wkt", ".prj", ".qgs", ".osm", ".cho", ".chopro", ".crd", ".fen", ".kif",
+        ".urdf", ".xacro", ".mjcf", ".launch", ".world", ".slint",
+        ".pest", ".lark", ".csd", ".orc", ".sco", ".ck", ".sfz", ".ipdl", ".xdr",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3985,6 +3992,12 @@ def _mask_code(lines: Sequence[str], token_rx: re.Pattern[str]) -> list[str]:
         elif tok == "`":
             e = source.find("`", s + 1)
             e = n if e < 0 else e + 1
+            if e - s >= 2 and source[e - 1] == "`":
+                out.append("`" + _MASK_NON_NL_RX.sub(" ", source[s + 1 : e - 1]) + "`")
+            else:
+                out.append("`" + _MASK_NON_NL_RX.sub(" ", source[s + 1 : e]))
+            pos = e
+            continue
         elif tok == '"':
             e = _MASK_DQ_END_RX.match(source, s + 1).end()  # type: ignore[union-attr]
         else:
@@ -4021,10 +4034,13 @@ def _go_item_end(mlines: Sequence[str], start_idx: int) -> int:
     (a trailing operator or comma).
     """
     depth = 0
+    in_raw = False
     for idx in range(start_idx, len(mlines)):
         ml = mlines[idx]
         depth += _bracket_delta(ml)
-        if depth <= 0 and not ml.rstrip().endswith(_GO_CONT_TAILS):
+        if ml.count("`") % 2 == 1:
+            in_raw = not in_raw
+        if depth <= 0 and not in_raw and not ml.rstrip().endswith(_GO_CONT_TAILS):
             return idx + 1
     return len(mlines)
 
@@ -7068,6 +7084,36 @@ def extract_chordpro_board_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_urdf_xacro_mjcf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_urdf_xacro_mjcf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_slint_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_slint_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pest_lark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_pest_lark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csound_chuck_sfz_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_csound_chuck_sfz_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ipdl_xdr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_ipdl_xdr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8007,6 +8053,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_geo_wkt_qgs_skeleton(source, path, band=band)
     if suf in (".cho", ".chopro", ".crd", ".fen", ".kif"):
         return extract_chordpro_board_skeleton(source, path, band=band)
+    if suf in (".urdf", ".xacro", ".mjcf", ".launch", ".world"):
+        return extract_urdf_xacro_mjcf_skeleton(source, path, band=band)
+    if suf == ".slint":
+        return extract_slint_skeleton(source, path, band=band)
+    if suf in (".pest", ".lark"):
+        return extract_pest_lark_skeleton(source, path, band=band)
+    if suf in (".csd", ".orc", ".sco", ".ck", ".sfz"):
+        return extract_csound_chuck_sfz_skeleton(source, path, band=band)
+    if suf in (".ipdl", ".xdr"):
+        return extract_ipdl_xdr_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
