@@ -106,6 +106,11 @@ __all__ = [
     "extract_vyper_skeleton",
     "extract_move_skeleton",
     "extract_cairo_skeleton",
+    "extract_awk_skeleton",
+    "extract_tcl_skeleton",
+    "extract_makefile_skeleton",
+    "extract_sfc_skeleton",
+    "extract_pascal_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -133,7 +138,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-14 (Whitepaper..Cairo = 55 universal OSS languages!)
+        # Tier 8-15 (Whitepaper..Pascal = 60 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -143,6 +148,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
         ".proto", ".ps1", ".psm1", ".lean", ".cmake",
         ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
+        ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -2296,8 +2302,9 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     before_len = len(events)
                     hdr_idx = len(events)
                     add_ev(f"{prefix}{ns_name}", "block", s_line, open_line, sig, container_end_line=close_line)
+                    hdr_added = len(events) > before_len
                     parse_scope(open_b + 1, close_b, prefix=child_prefix, in_class=False, floor=open_line)
-                    if len(events) == before_len + 1:
+                    if hdr_added and len(events) == before_len + 1:
                         ev = events[hdr_idx]
                         events[hdr_idx] = _make_event(path, ev.event_id, "block", s_line, close_line, sig, lines, default_band, container_end_line=close_line)
                     floor = max(floor, close_line)
@@ -3678,6 +3685,36 @@ def extract_cairo_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_awk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_awk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_tcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_makefile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_makefile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sfc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_sfc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pascal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_pascal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3793,6 +3830,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_move_skeleton(source, path, band=band)
     if suf == ".cairo":
         return extract_cairo_skeleton(source, path, band=band)
+    if suf == ".awk":
+        return extract_awk_skeleton(source, path, band=band)
+    if suf == ".tcl":
+        return extract_tcl_skeleton(source, path, band=band)
+    if suf == ".mk" or Path(path).name in ("Makefile", "GNUmakefile", "makefile"):
+        return extract_makefile_skeleton(source, path, band=band)
+    if suf in (".svelte", ".vue"):
+        return extract_sfc_skeleton(source, path, band=band)
+    if suf in (".pas", ".pp"):
+        return extract_pascal_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

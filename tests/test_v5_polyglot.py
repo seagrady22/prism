@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v16"
+    assert PARSER_CACHE_VERSION == "prism-skel-v17"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -28,6 +28,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
         ".proto", ".ps1", ".psm1", ".lean", ".cmake",
         ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
+        ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1310,3 +1311,99 @@ def test_tier14_graphql_typst_vyper_move_cairo_extractors() -> None:
     assert [e.kind for e in w20_evs] == ["func", "func"]
     assert w20_evs[0].event_id.endswith("::format_log1")
     assert w20_evs[1].event_id.endswith("::vbf_stp_mkbereq")
+
+
+def test_tier15_awk_tcl_make_sfc_pascal_extractors() -> None:
+    # 1. AWK (.awk)
+    awk_src = (
+        "BEGIN { total = 0 }\n\n"
+        "function clamp(x, lo, hi) {\n"
+        "  return x < lo ? lo : (x > hi ? hi : x)\n"
+        "}\n\n"
+        "/^ERROR/ { total += clamp($2, 0, 10) }\n"
+    )
+    aevs = extract_skeleton(awk_src, "parse.awk")
+    _assert_disjoint_invariants(aevs, len(awk_src.splitlines()))
+    assert any(e.event_id.endswith("::BEGIN") and e.kind == "func" for e in aevs)
+    assert any(e.event_id.endswith("::clamp") and e.kind == "func" for e in aevs)
+
+    # 2. Tcl (.tcl)
+    tcl_src = (
+        "package require Tcl 8.6\n\n"
+        "namespace eval ::sta {\n"
+        "  proc report_checks { args } {\n"
+        "    return $args\n"
+        "  }\n"
+        "}\n"
+    )
+    tevs = extract_skeleton(tcl_src, "sta.tcl")
+    _assert_disjoint_invariants(tevs, len(tcl_src.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::sta.report_checks") and e.kind == "method" for e in tevs)
+
+    # 3. Makefile (.mk)
+    mk_src = (
+        "include rules.mk\n\n"
+        "CC := gcc\n\n"
+        "define BUILD_PKG\n"
+        "\t$(CC) -O2 $(1)\n"
+        "endef\n\n"
+        "all: main.o\n"
+        "\t$(CC) -o app main.o\n"
+    )
+    mevs = extract_skeleton(mk_src, "pkg.mk")
+    _assert_disjoint_invariants(mevs, len(mk_src.splitlines()))
+    assert mevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::BUILD_PKG") and e.kind == "func" for e in mevs)
+    assert any(e.event_id.endswith("::all") and e.kind == "func" for e in mevs)
+
+    # 4. Svelte/Vue SFC (.vue)
+    vue_src = (
+        "<script lang=\"ts\">\n"
+        "import { ref } from 'vue'\n"
+        "function increment(n: number): number {\n"
+        "  return n + 1\n"
+        "}\n"
+        "</script>\n"
+        "<template>\n"
+        "  <button @click=\"increment\">+</button>\n"
+        "</template>\n"
+        "<style scoped>\n"
+        ".btn { color: red; }\n"
+        "</style>\n"
+    )
+    sevs = extract_skeleton(vue_src, "Counter.vue")
+    _assert_disjoint_invariants(sevs, len(vue_src.splitlines()))
+    assert any(e.event_id.endswith("::increment") and e.kind == "func" and e.start_line == 3 for e in sevs)
+    assert any(e.event_id.endswith("::template") and e.kind == "heading" for e in sevs)
+
+    # 5. Object Pascal (.pas)
+    pas_src = (
+        "unit MeshCore;\n"
+        "interface\n"
+        "uses SysUtils;\n"
+        "type\n"
+        "  TMesh = class\n"
+        "    procedure Draw;\n"
+        "  end;\n"
+        "implementation\n"
+        "procedure TMesh.Draw;\n"
+        "begin\n"
+        "  Exit;\n"
+        "end;\n"
+        "end.\n"
+    )
+    pevs = extract_skeleton(pas_src, "MeshCore.pas")
+    _assert_disjoint_invariants(pevs, len(pas_src.splitlines()))
+    assert any(e.event_id.endswith("::TMesh") and e.kind == "class" for e in pevs)
+    assert any(e.event_id.endswith("::TMesh.Draw") and e.kind == "method" and e.start_line == 9 for e in pevs)
+
+    # 6. Wave 21 C++ regression: same-line nested `namespace a { namespace b {` (`freecad_cpp` Application.cpp)
+    cpp_ns = (
+        "namespace boost { namespace program_options {\n"
+        "  const unsigned m_default_line_length = 80;\n"
+        "} }\n"
+    )
+    ns_evs = extract_skeleton(cpp_ns, "Application.cpp")
+    _assert_disjoint_invariants(ns_evs, len(cpp_ns.splitlines()))
+    assert any(e.event_id.endswith("m_default_line_length") and e.start_line == 2 for e in ns_evs)
