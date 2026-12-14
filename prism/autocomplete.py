@@ -400,11 +400,11 @@ _OPEN_DECISION_RX = re.compile(
     re.IGNORECASE,
 )
 _DB_WRITE_CALL_RX = re.compile(
-    r"(?:\b(?:insert|update|delete|upsert)_[a-z0-9_]+\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_][a-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b)",
+    r"(?:\b(?!insert_or_assign\b)(?:insert|update|delete|upsert)_[a-z0-9_]+\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_][a-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b)",
     re.IGNORECASE,
 )
 _TX_GUARD_RX = re.compile(
-    r"\b(?:begin\s*\(|BEGIN\s+TRANSACTION|tx\.commit|commit_tx|transaction\s*\(|atomic\s*\(|with\s+\w*conn\b|FOR\s+UPDATE|SAVEPOINT)\b",
+    r"\b(?:begin\s*\(|BEGIN\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED|TRANSACTION)|tx\.commit|commit_tx|transaction\s*\(|atomic\s*\(|with\s+\w*conn\b|FOR\s+UPDATE|SAVEPOINT)\b",
     re.IGNORECASE,
 )
 _DENY_LIST_DEF_RX = re.compile(r"\b(?:FORBIDDEN|DENY|BLOCKED|BLACKLIST)_[A-Z0-9_]+\b")
@@ -452,7 +452,7 @@ def scan_non_atomic_writes(
     """Stage-1 Semantic Scar Scanner: flag functions issuing >=2 DB/state writes without a transaction boundary."""
     findings: list[dict[str, Any]] = []
     for path, evs in sorted(events_by_path.items()):
-        if infer_se_band(path) == "TEST":
+        if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
             continue
         src = sources_by_path.get(path, "")
         if not src:
