@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pull open-access LLM, Dataset Pipeline, and Eval Harness repos + arXiv technical reports.
 
-Stores downloaded artifacts OUTSIDE git (default: `/Users/seangrady/Documents/codex/llm_prism_corpus/`)
+Stores downloaded artifacts OUTSIDE git (default: `$PRISM_LLM_CORPUS` or `~/llm_prism_corpus/`)
 with a reproducible `manifest.json`. Strictly pulls unauthenticated public repos/papers and skips any
 gated, unreachable, or anti-bot origin cleanly.
 
@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-DEFAULT_OUT_DIR = Path("/Users/seangrady/Documents/codex/llm_prism_corpus")
+DEFAULT_OUT_DIR = Path(os.environ.get("PRISM_LLM_CORPUS", str(Path.home() / "llm_prism_corpus")))
 
 REPOS: tuple[tuple[str, str, str], ...] = (
     # (vertex, slug, github_repo)

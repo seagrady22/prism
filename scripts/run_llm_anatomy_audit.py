@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Run the full Prism LLM Anatomy empirical audit over `/Users/seangrady/Documents/codex/llm_prism_corpus/`.
+"""Run the full Prism LLM Anatomy empirical audit over a fetched LLM corpus directory.
 
 Produces:
-  - `/Users/seangrady/Documents/codex/llm_prism_corpus/audit_results.json` (all exact measurements)
+  - `<corpus_root>/audit_results.json` (all exact measurements)
 
 Executes 5 reproducible experiments using zero-dep `prism.llm_anatomy`:
   A. Compression & Information-Density Experiment (`dolma`, `llm.c`, `OLMo`, `lm-evaluation-harness`, + 20 arXiv papers)
@@ -13,9 +13,11 @@ Executes 5 reproducible experiments using zero-dep `prism.llm_anatomy`:
 """
 from __future__ import annotations
 
+import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -36,7 +38,7 @@ from prism.llm_anatomy import (
     scan_triad_gaps,
 )
 
-CORPUS_ROOT = Path("/Users/seangrady/Documents/codex/llm_prism_corpus")
+CORPUS_ROOT = Path(os.environ.get("PRISM_LLM_CORPUS", str(Path.home() / "llm_prism_corpus")))
 
 _SKIP_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build",
@@ -128,7 +130,13 @@ def _verify_disjoint_all(sources: dict[str, str], vertex_hint: str) -> dict[str,
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    global CORPUS_ROOT
+    ap = argparse.ArgumentParser(description="Run full Prism LLM Anatomy empirical audit.")
+    ap.add_argument("--corpus", type=Path, default=CORPUS_ROOT, help="Path to fetched corpus directory")
+    args = ap.parse_args(argv)
+    CORPUS_ROOT = args.corpus.resolve()
+
     t0 = time.monotonic()
     manifest_path = CORPUS_ROOT / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
