@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v167"
+    assert PARSER_CACHE_VERSION == "prism-skel-v168"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5737,6 +5737,39 @@ def test_tier103_historic_501_languages_extractors() -> None:
     jpev = extract_skeleton(jl_pre, "precompile.jl")
     _assert_disjoint_invariants(jpev, len(jl_pre.splitlines()))
     assert len(jpev) >= 1
+
+
+def test_tier104_cangjie_phtml_ddl_fpga_cad_extractors() -> None:
+    # 1. Cangjie/Modula-2/Ada/Self (.cj/.mod/.ada/.self, #502)
+    cj = "package demo\nimport std.io\npublic class Pt { var x: Int64 }\nfunc norm(p: Pt): Int64 { return p.x }\n"
+    cevs = extract_skeleton(cj, "pt.cj")
+    _assert_disjoint_invariants(cevs, len(cj.splitlines()))
+    assert any("cj:norm" in e.event_id for e in cevs)
+
+    # 2. PHTML/JSPX/VBHTML/Eta (.phtml/.jspx/.vbhtml/.eta, #503)
+    ph = '<?php namespace App;\n<section id="main"><form action="/go"/></section>\n'
+    pevs = extract_skeleton(ph, "view.phtml")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert len(pevs) >= 1
+
+    # 3. Oracle/NoSQL DDL/PLSQL/N1QL (.ddl/.dml/.pks/.pkb/.trg/.vw/.prc/.fnc/.n1ql/.cyp, #504)
+    ddl = "CREATE TABLE accts (id INT PRIMARY KEY);\nCREATE VIEW v_accts AS SELECT * FROM accts;\n"
+    devs = extract_skeleton(ddl, "schema.ddl")
+    _assert_disjoint_invariants(devs, len(ddl.splitlines()))
+    assert any("sql:table:accts" in e.event_id for e in devs)
+
+    # 4. FPGA Memory COE/MIF/MEM/SREC/SAIF (.coe/.mif/.mem/.srec/.saif/.qpf/.ccf, #505)
+    coe = "memory_initialization_radix=16;\nmemory_initialization_vector=\n00, 01, 02;\n"
+    fevs = extract_skeleton(coe, "rom.coe")
+    _assert_disjoint_invariants(fevs, len(coe.splitlines()))
+    assert len(fevs) >= 2
+
+    # 5. CAD/Plotter 3MF/AMF/HPGL/CSG (.3mf/.amf/.hpgl/.plt/.csg/.openscad/.brep, #506)
+    csg = "group() {\n  difference() {\n    cube([10, 10, 10]);\n  }\n}\n"
+    gevs = extract_skeleton(csg, "part.csg")
+    _assert_disjoint_invariants(gevs, len(csg.splitlines()))
+    assert any("csg:difference" in e.event_id for e in gevs)
+
 
 
 

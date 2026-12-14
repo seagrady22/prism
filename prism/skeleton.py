@@ -553,6 +553,11 @@ __all__ = [
     "extract_genbank_embl_msf_skeleton",
     "extract_dns_zone_squid_skeleton",
     "extract_fountain_nyquist_tidal_skeleton",
+    "extract_cangjie_modula_self_skeleton",
+    "extract_phtml_jspx_eta_skeleton",
+    "extract_db_ddl_plsql_n1ql_skeleton",
+    "extract_fpga_mem_srec_skeleton",
+    "extract_cad_hpgl_csg_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -738,6 +743,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gb", ".gbk", ".embl", ".msf", ".pir",
         ".zone", ".rpz", ".squid", ".htpasswd",
         ".fountain", ".fdx", ".smil", ".sbv", ".ny", ".tidal",
+        ".cj", ".mod", ".ada", ".self",
+        ".phtml", ".jspx", ".vbhtml", ".eta",
+        ".ddl", ".dml", ".pks", ".pkb", ".trg", ".vw", ".prc", ".fnc", ".n1ql", ".cyp",
+        ".coe", ".mif", ".mem", ".srec", ".saif", ".qpf", ".ccf",
+        ".3mf", ".amf", ".hpgl", ".plt", ".csg", ".openscad", ".brep",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7354,6 +7364,36 @@ def extract_fountain_nyquist_tidal_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_cangjie_modula_self_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_cangjie_modula_self_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_phtml_jspx_eta_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_phtml_jspx_eta_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_db_ddl_plsql_n1ql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_db_ddl_plsql_n1ql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fpga_mem_srec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_fpga_mem_srec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cad_hpgl_csg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_cad_hpgl_csg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8363,6 +8403,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_dns_zone_squid_skeleton(source, path, band=band)
     if suf in (".fountain", ".fdx", ".smil", ".sbv", ".ny", ".tidal"):
         return extract_fountain_nyquist_tidal_skeleton(source, path, band=band)
+    if suf in (".cj", ".mod", ".ada", ".self"):
+        return extract_cangjie_modula_self_skeleton(source, path, band=band)
+    if suf in (".phtml", ".jspx", ".vbhtml", ".eta"):
+        return extract_phtml_jspx_eta_skeleton(source, path, band=band)
+    if suf in (".ddl", ".dml", ".pks", ".pkb", ".trg", ".vw", ".prc", ".fnc", ".n1ql", ".cyp"):
+        return extract_db_ddl_plsql_n1ql_skeleton(source, path, band=band)
+    if suf in (".coe", ".mif", ".mem", ".srec", ".saif", ".qpf", ".ccf"):
+        return extract_fpga_mem_srec_skeleton(source, path, band=band)
+    if suf in (".3mf", ".amf", ".hpgl", ".plt", ".csg", ".openscad", ".brep"):
+        return extract_cad_hpgl_csg_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
