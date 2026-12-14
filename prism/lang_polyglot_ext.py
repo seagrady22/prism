@@ -941,6 +941,8 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                         j += 1
                     elif _JL_IMP_RX.match(_JL_LEAD_MACRO_RX.sub("", mj)):
                         j += 1
+                        while j < end_lim and masked[j - 1].rstrip().endswith(","):
+                            j += 1
                     else:
                         break
                 end_inc = j - 1

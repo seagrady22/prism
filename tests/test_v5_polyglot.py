@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v172"
+    assert PARSER_CACHE_VERSION == "prism-skel-v174"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5902,6 +5902,64 @@ def test_python_unicode_line_sep_and_scala3_indent_regressions() -> None:
     read_ev = [e for e in sevs if e.event_id.endswith("LilaOut.read")][0]
     assert read_ev.start_line == 2 and read_ev.end_line == 7
     assert any("Suite.in" in e.event_id for e in sevs)
+
+
+def test_tier108_dts_kconfig_gmsh_veriloga_vtc_extractors() -> None:
+    # 1. Linux Device Tree (.dts/.dtsi/.dtso/.its, #522)
+    dts = '/dts-v1/;\n#include "soc.dtsi"\n&uart0 {\n  status = "okay";\n};\n'
+    devs = extract_skeleton(dts, "board.dts")
+    _assert_disjoint_invariants(devs, len(dts.splitlines()))
+    assert any("dts:uart0" in e.event_id for e in devs)
+
+    # 2. Linux Kconfig / Yocto bbappend (.kconfig/.defconfig/.bbappend/.scc, #523)
+    bb = 'FILESEXTRAPATHS:prepend := "${THISDIR}/files:"\nSRC_URI += "file://fix.patch"\n'
+    bevs = extract_skeleton(bb, "linux.bbappend")
+    _assert_disjoint_invariants(bevs, len(bb.splitlines()))
+    assert any("bb:FILESEXTRAPATHS" in e.event_id for e in bevs)
+
+    # 3. VTK / XDMF / Gmsh (.vtk/.vtu/.vtp/.vti/.vtr/.vts/.pvd/.xdmf/.xmf/.geo/.msh, #524)
+    geo = 'Point(1) = {0, 0, 0, 1.0};\nLine(1) = {1, 2};\nPhysical Surface("wall") = {1};\n'
+    gevs = extract_skeleton(geo, "wing.geo")
+    _assert_disjoint_invariants(gevs, len(geo.splitlines()))
+    assert any("mesh:" in e.event_id for e in gevs)
+
+    # 4. Verilog-A / AMS (.va/.vams/.ckt, #525)
+    va = '`include "disciplines.vams"\nmodule res(p, n);\n  analog V(p, n) <+ I(p, n) * 1000;\nendmodule\n'
+    vevs = extract_skeleton(va, "res.va")
+    _assert_disjoint_invariants(vevs, len(va.splitlines()))
+    assert any("va:module:res" in e.event_id for e in vevs)
+
+    # 5. SELinux CIL / Varnish VTC (.cil/.if/.policy/.pkla/.vtc/.ferm, #526)
+    vtc = 'varnishtest "Cache hit"\nserver s1 { rxreq; txresp }\nclient c1 { txreq; rxresp }\n'
+    sevs = extract_skeleton(vtc, "hit.vtc")
+    _assert_disjoint_invariants(sevs, len(vtc.splitlines()))
+    assert any("sec:s1" in e.event_id for e in sevs)
+
+
+def test_julia_multiline_export_and_ts_decorator_regressions() -> None:
+    # Wave 114 real-OSS heal 1: Julia multi-line comma-continued export list (ThinkDSP.jl)
+    jl_src = "module M\nusing DSP\nexport Foo,\n    Bar,\n    Baz\nf(x) = x + 1\nend\n"
+    jevs = extract_skeleton(jl_src, "M.jl")
+    _assert_disjoint_invariants(jevs, len(jl_src.splitlines()))
+    imp_ev = [e for e in jevs if e.kind == "imports"][0]
+    assert imp_ev.start_line == 2 and imp_ev.end_line == 5
+
+    # Wave 114 real-OSS heal 2: TypeScript multi-line @Component({...}) decorator before export class (digi_cloak_ts)
+    ts_src = (
+        "import { Component } from '@angular/core';\n"
+        "/** Icon widget */\n"
+        "@Component({\n"
+        "  selector: 'app-icon',\n"
+        "  template: `<svg><path d=\"M0 0\"/></svg>`,\n"
+        "})\n"
+        "export class Icon {\n"
+        "  readonly size = 16;\n"
+        "}\n"
+    )
+    tevs = extract_skeleton(ts_src, "icon.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    cls_ev = [e for e in tevs if e.event_id.endswith("::Icon")][0]
+    assert cls_ev.start_line == 2 and cls_ev.end_line == 9
 
 
 

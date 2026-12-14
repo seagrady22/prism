@@ -573,6 +573,11 @@ __all__ = [
     "extract_pcb_cam_bom_skeleton",
     "extract_phylo_medline_skeleton",
     "extract_raku_rack_fsx_fzn_skeleton",
+    "extract_devicetree_dts_skeleton",
+    "extract_kconfig_bbappend_skeleton",
+    "extract_vtk_xdmf_gmsh_skeleton",
+    "extract_veriloga_ams_skeleton",
+    "extract_selinux_cil_vtc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -778,6 +783,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".bom", ".cpl", ".pos", ".ncd", ".gerber", ".gto", ".gbo", ".gko", ".gm1",
         ".newick", ".nexus", ".tre", ".tree", ".broadpeak", ".sth", ".genbank", ".nbib", ".medline", ".endnote",
         ".p6", ".pm6", ".ru", ".tk", ".itcl", ".expect", ".ltx", ".fsx", ".lidr", ".fzn",
+        ".dts", ".dtsi", ".dtso", ".its",
+        ".kconfig", ".defconfig", ".bbappend", ".scc",
+        ".vtk", ".vtu", ".vtp", ".vti", ".vtr", ".vts", ".pvd", ".xdmf", ".xmf", ".geo", ".msh",
+        ".va", ".vams", ".ckt",
+        ".cil", ".if", ".policy", ".pkla", ".vtc", ".ferm",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1441,6 +1451,23 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
             pos += 1
 
 
+def _ts_decorator_end(lines: Sequence[str], start_idx: int) -> int:
+    """Return 1-based inclusive end line of a top-level TS decorator (`@Dec` or `@Dec(...)`)."""
+    depth = 0
+    seen_open = False
+    for li, tok in _ts_scan_tokens(lines, start_idx):
+        if not seen_open and li > start_idx:
+            return start_idx + 1
+        if tok == "(":
+            seen_open = True
+            depth += 1
+        elif tok == ")" and seen_open:
+            depth -= 1
+            if depth <= 0:
+                return li + 1
+    return start_idx + 1
+
+
 def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
     """Find 1-based inclusive end line for a top-level TS/TSX/JS/JSX declaration."""
     tok_iter = _ts_scan_tokens(lines, start_idx)
@@ -1658,6 +1685,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
     seen: set[str] = set()
     floor = 0
     seen_code_decl = False
+    pending_dec_start: int | None = None
     i = 0
 
     def _add(name: str, kind: str, start: int, end: int, sig: str, ev_band: str | None = None) -> None:
@@ -1759,8 +1787,16 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             i += 1
             continue
 
+        # Top-level TS/Angular/NestJS decorator (`@Component({...})`, `@Injectable()`, `@sealed`) before a declaration
+        if re.match(r"^@[A-Za-z_$][\w$.]*", raw_ln):
+            if pending_dec_start is None:
+                pending_dec_start = i
+            i = max(i + 1, _ts_decorator_end(lines, i))
+            continue
+
         m = _TS_DECL_RX.match(raw_ln)
         if not m:
+            pending_dec_start = None
             if _TS_ANON_DEFAULT_RX.match(raw_ln):
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
@@ -1827,7 +1863,9 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 continue
 
         seen_code_decl = True
-        start, doc = _attached_comment_start(i, floor)
+        anchor_idx = pending_dec_start if pending_dec_start is not None else i
+        pending_dec_start = None
+        start, doc = _attached_comment_start(anchor_idx, floor)
         end = _ts_find_decl_end(lines, i, kw)
         if kw in ("class", "namespace"):
             kind = "class"
@@ -7525,6 +7563,36 @@ def extract_raku_rack_fsx_fzn_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_devicetree_dts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_devicetree_dts_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kconfig_bbappend_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_kconfig_bbappend_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vtk_xdmf_gmsh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_vtk_xdmf_gmsh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_veriloga_ams_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_veriloga_ams_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_selinux_cil_vtc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_selinux_cil_vtc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8574,6 +8642,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_phylo_medline_skeleton(source, path, band=band)
     if suf in (".p6", ".pm6", ".ru", ".tk", ".itcl", ".expect", ".ltx", ".fsx", ".lidr", ".fzn"):
         return extract_raku_rack_fsx_fzn_skeleton(source, path, band=band)
+    if suf in (".dts", ".dtsi", ".dtso", ".its"):
+        return extract_devicetree_dts_skeleton(source, path, band=band)
+    if suf in (".kconfig", ".defconfig", ".bbappend", ".scc"):
+        return extract_kconfig_bbappend_skeleton(source, path, band=band)
+    if suf in (".vtk", ".vtu", ".vtp", ".vti", ".vtr", ".vts", ".pvd", ".xdmf", ".xmf", ".geo", ".msh"):
+        return extract_vtk_xdmf_gmsh_skeleton(source, path, band=band)
+    if suf in (".va", ".vams", ".ckt"):
+        return extract_veriloga_ams_skeleton(source, path, band=band)
+    if suf in (".cil", ".if", ".policy", ".pkla", ".vtc", ".ferm"):
+        return extract_selinux_cil_vtc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
