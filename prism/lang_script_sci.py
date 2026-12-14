@@ -982,6 +982,22 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
                         b,
                         container_end_line=close_idx + 1,
                     )
+                    # Imperative `program` bodies (e.g. `use ...` followed by hundreds of
+                    # executable lines and no `contains` procedures) must stay covered.
+                    if kw.lower() == "program":
+                        tail_start = events[-1].end_line  # 0-based start after last child
+                        tail_end = close_idx + 1  # exclusive 0-based (close_idx inclusive)
+                        exec_lines = sum(1 for k in range(tail_start, tail_end) if cleaned[k].strip())
+                        if exec_lines >= 10:
+                            cur, part = tail_start, 1
+                            while cur < tail_end:
+                                ce = min(tail_end, cur + 140)
+                                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), lines[cur])
+                                events.append(
+                                    _ev(path, unique(f"{mname}.body_p{part}", cur + 1), "block", cur + 1, ce, _sig_from_line(sig_ln), lines, b)
+                                )
+                                cur = ce
+                                part += 1
                 floor = close_idx + 1
                 i = close_idx + 1
                 continue
@@ -1023,6 +1039,27 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
             i += 1
 
     _walk(0, n, "")
+    if not events and any(ln.strip() for ln in lines):
+        cur, part = 0, 1
+        while cur < n:
+            ce = min(n, cur + 140)
+            sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), lines[cur]))
+            events.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, _sig_from_line(sig_ln), lines, b))
+            cur = ce
+            part += 1
+    elif events and events[0].start_line > 1:
+        lead_end = events[0].start_line - 1  # 0-based exclusive end
+        exec_lead = sum(1 for k in range(0, lead_end) if cleaned[k].strip())
+        if exec_lead >= 10:
+            lead_evs: list[SkeletonEvent] = []
+            cur, part = 0, 1
+            while cur < lead_end:
+                ce = min(lead_end, cur + 140)
+                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), lines[cur])
+                lead_evs.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, _sig_from_line(sig_ln), lines, b))
+                cur = ce
+                part += 1
+            events = lead_evs + events
     return tuple(events)
 
 

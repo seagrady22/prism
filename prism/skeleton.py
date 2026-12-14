@@ -463,6 +463,11 @@ __all__ = [
     "extract_aspectj_xtend_skeleton",
     "extract_cel_polar_skeleton",
     "extract_mcfunc_yarn_skeleton",
+    "extract_lfe_unison_skeleton",
+    "extract_roc_mint_skeleton",
+    "extract_lhs_hsc_skeleton",
+    "extract_di_nimble_skeleton",
+    "extract_mxml_vapi_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -580,6 +585,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sld", ".mlb", ".xsh", ".elv", ".xcstrings",
         ".bond", ".bebop", ".il", ".aj", ".xtend",
         ".cel", ".polar", ".mcfunction", ".yarn", ".twee",
+        ".lfe", ".u", ".roc", ".mint", ".lhs", ".hsc", ".chs",
+        ".di", ".nimble", ".mxml", ".vapi",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1171,6 +1178,8 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
                     pos = found_end + 1
                     while pos < n and ln[pos].isalpha():
                         pos += 1
+                    if not tpl_brace_stack:
+                        yield li, "REGEX"
                     prev_tok = "/"
                     continue
 
@@ -1206,6 +1215,17 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
                 yield li, word
                 prev_tok = word
                 pos = end_id
+                continue
+
+            # Numeric literals (0, 1.5, 0xff, 1_000n) — yield so ASI sees a value after `|`/`=`/`+`
+            if ch.isdigit():
+                end_num = pos + 1
+                while end_num < n and (ln[end_num].isalnum() or ln[end_num] in ("_", ".")):
+                    end_num += 1
+                if not tpl_brace_stack:
+                    yield li, "NUM"
+                prev_tok = "NUM"
+                pos = end_num
                 continue
 
             # Single-char structural punctuation
@@ -4081,6 +4101,14 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = end
             continue
 
+        if re.match(r"^comptime\s*\{", ml):
+            end = _zig_item_end(mlines, i, block_ends=True)
+            eid = unique(f"comptime@L{i + 1}", start)
+            events.append(_make_event(path, eid, "block", start, end, _slash_sig(lines, first, i), lines, band))
+            floor = end
+            i = end
+            continue
+
         m_decl = _ZIG_DECL_RX.match(ml)
         if not m_decl:
             i += 1
@@ -6555,6 +6583,36 @@ def extract_mcfunc_yarn_skeleton(source: str, path: str, *, band: str | None = N
     return _fn(source, path, band=band)
 
 
+def extract_lfe_unison_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_lfe_unison_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_roc_mint_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_roc_mint_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lhs_hsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_lhs_hsc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_di_nimble_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_di_nimble_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mxml_vapi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_mxml_vapi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7384,6 +7442,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cel_polar_skeleton(source, path, band=band)
     if suf in (".mcfunction", ".yarn", ".twee"):
         return extract_mcfunc_yarn_skeleton(source, path, band=band)
+    if suf in (".lfe", ".u"):
+        return extract_lfe_unison_skeleton(source, path, band=band)
+    if suf in (".roc", ".mint"):
+        return extract_roc_mint_skeleton(source, path, band=band)
+    if suf in (".lhs", ".hsc", ".chs"):
+        return extract_lhs_hsc_skeleton(source, path, band=band)
+    if suf in (".di", ".nimble"):
+        return extract_di_nimble_skeleton(source, path, band=band)
+    if suf in (".mxml", ".vapi"):
+        return extract_mxml_vapi_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

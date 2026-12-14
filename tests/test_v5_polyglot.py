@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v139"
+    assert PARSER_CACHE_VERSION == "prism-skel-v141"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4972,6 +4972,64 @@ def test_tier85_bond_msil_aspectj_polar_mcfunc_extractors() -> None:
     yevs = extract_skeleton(yarn, "dlg.yarn")
     _assert_disjoint_invariants(yevs, len(yarn.splitlines()))
     assert len(yevs) == 2
+
+
+def test_tier86_lfe_roc_lhs_nimble_vapi_extractors() -> None:
+    # 1. LFE / Unison (.lfe/.u, #412)
+    lfe = "(defmodule calc (export (add 2)))\n(defun add (a b)\n  (+ a b))\n"
+    levs = extract_skeleton(lfe, "calc.lfe")
+    _assert_disjoint_invariants(levs, len(lfe.splitlines()))
+    assert any("defmodule:calc" in e.event_id for e in levs) and any("defun:add" in e.event_id for e in levs)
+
+    # 2. Roc / Mint (.roc/.mint, #413)
+    roc = 'app [main]\n    { pf: platform "basic-cli" }\nColor : [Red, Blue]\nmain = 42\n'
+    revs = extract_skeleton(roc, "App.roc")
+    _assert_disjoint_invariants(revs, len(roc.splitlines()))
+    assert any("roc:Color" in e.event_id for e in revs) and any("roc:main" in e.event_id for e in revs)
+
+    # 3. Literate Haskell / HSC2HS / C2HS (.lhs/.hsc/.chs, #414)
+    lhs = "Prose.\n\n> module Demo where\n> data Tree = Leaf\n> f :: Int -> Int\n> f x = x + 1\n"
+    hevs = extract_skeleton(lhs, "Demo.lhs")
+    _assert_disjoint_invariants(hevs, len(lhs.splitlines()))
+    assert any("data:Tree" in e.event_id for e in hevs) and any("fn:f" in e.event_id for e in hevs)
+
+    # 4. D Interface / Nimble (.di/.nimble, #415)
+    nim = 'version = "1.0.0"\nrequires "nim >= 2.0.0"\ntask test, "Run tests":\n  exec "nim c -r t.nim"\n'
+    nevs = extract_skeleton(nim, "pkg.nimble")
+    _assert_disjoint_invariants(nevs, len(nim.splitlines()))
+    assert any("task:test" in e.event_id for e in nevs)
+
+    # 5. Flex MXML / Vala VAPI (.mxml/.vapi, #416)
+    vapi = '[CCode (cheader_filename = "gtk.h")]\nnamespace Gtk {\n  public class Widget : Object {}\n}\n'
+    vevs = extract_skeleton(vapi, "gtk.vapi")
+    _assert_disjoint_invariants(vevs, len(vapi.splitlines()))
+    assert any("namespace:Gtk" in e.event_id for e in vevs) and any("class:Widget" in e.event_id for e in vevs)
+
+
+def test_wave92_ts_numeric_asi_zig_comptime_fortran_program_heals() -> None:
+    # 1. TS numeric-union ASI (`type ActivePlayer = 0 | 1 | 2` without semicolon) must not swallow class below
+    ts_src = "type ActivePlayer = 0 | 1 | 2\n\nexport class Container {\n  id: string\n}\n"
+    tevs = extract_skeleton(ts_src, "container.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    assert any("ActivePlayer" in e.event_id and e.end_line == 1 for e in tevs)
+    assert any(e.kind == "class" and "Container" in e.event_id for e in tevs)
+
+    # 2. Zig top-level `comptime { ... }` block
+    zig_src = 'const std = @import("std");\ncomptime {\n  @export(foo, .{ .name = "foo" });\n}\n'
+    zevs = extract_skeleton(zig_src, "main.zig")
+    _assert_disjoint_invariants(zevs, len(zig_src.splitlines()))
+    assert any("comptime" in e.event_id and e.end_line == 4 for e in zevs)
+
+    # 3. Fortran implicit main program & imperative `program` body after `use`
+    f_imp = "\n".join(["! optical pot"] + [f"  x{i} = {i}.0" for i in range(1, 15)] + ["  end"]) + "\n"
+    fevs = extract_skeleton(f_imp, "maslov.f90")
+    _assert_disjoint_invariants(fevs, len(f_imp.splitlines()))
+    assert len(fevs) >= 1 and fevs[-1].end_line == len(f_imp.splitlines())
+
+    f_prog = "program elk\nuse modmain\n" + "\n".join([f"  call step({i})" for i in range(1, 16)]) + "\nend program elk\n"
+    pevs = extract_skeleton(f_prog, "elk.f90")
+    _assert_disjoint_invariants(pevs, len(f_prog.splitlines()))
+    assert any("body_p1" in e.event_id for e in pevs) and pevs[-1].end_line == len(f_prog.splitlines())
 
 
 
