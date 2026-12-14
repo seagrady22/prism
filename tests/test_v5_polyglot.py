@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v119"
+    assert PARSER_CACHE_VERSION == "prism-skel-v121"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4458,6 +4458,41 @@ def test_tier70_properties_soong_ebuild_wavefront_nasm_extractors() -> None:
     nevs = extract_skeleton(nasm, "fast.nasm")
     _assert_disjoint_invariants(nevs, len(nasm.splitlines()))
     assert any("nasm_header" in e.event_id for e in nevs) and any("macro:ADD2" in e.event_id for e in nevs) and any("lbl:ASM_TAG(fast_fn)" in e.event_id for e in nevs)
+
+
+def test_tier71_gitrules_vba_scene3d_rfc_psd1_extractors() -> None:
+    # 1. Git / Docker Rules (.gitignore/.gitattributes/.dockerignore)
+    gi = "# Build\nbuild/\ndist/\n\n# IDE\n.vscode/\n"
+    gevs = extract_skeleton(gi, ".gitignore")
+    _assert_disjoint_invariants(gevs, len(gi.splitlines()))
+    assert gevs[0].kind == "imports" and len(gevs) == 2
+
+    # 2. VBA / VB6 (.vba/.frm/.ctl)
+    vba = "VERSION 5.00\nBegin VB.Form MainForm\n  Caption = \"Hi\"\nEnd\nOption Explicit\nPublic Function Add(a As Long) As Long\n  Add = a + 1\nEnd Function\n"
+    vevs = extract_skeleton(vba, "Main.frm")
+    _assert_disjoint_invariants(vevs, len(vba.splitlines()))
+    assert any("form:MainForm" in e.event_id for e in vevs) and any("function:Add" in e.event_id for e in vevs)
+
+    # 3. COLLADA / VRML / X3D (.dae/.wrl/.x3d)
+    dae = '<?xml version="1.0"?>\n<COLLADA>\n  <library_geometries>\n    <geometry id="Box"/>\n  </library_geometries>\n</COLLADA>\n'
+    devs = extract_skeleton(dae, "box.dae")
+    _assert_disjoint_invariants(devs, len(dae.splitlines()))
+    assert devs[0].kind == "imports" and any("geometry:Box" in e.event_id for e in devs)
+
+    # 4. RFC iCalendar / vCard / LDIF (.ics/.vcf/.ldif)
+    ics = "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nSUMMARY:Sync\nEND:VEVENT\nEND:VCALENDAR\n"
+    ievs = extract_skeleton(ics, "cal.ics")
+    _assert_disjoint_invariants(ievs, len(ics.splitlines()))
+    assert ievs[0].kind == "imports" and any("VEVENT:Sync" in e.event_id for e in ievs)
+
+    # 5. PowerShell Data Manifest (.psd1) + commented template stub attachment + Zig comment-only fallback
+    psd1 = "# Manifest\n@{\n\n# Commented template key\n# CompatiblePSEditions = @()\n\n# Root\nRootModule = 'Demo.psm1'\nModuleVersion = '1.0'\n}\n"
+    pevs = extract_skeleton(psd1, "Demo.psd1")
+    _assert_disjoint_invariants(pevs, len(psd1.splitlines()))
+    assert pevs[0].kind == "imports" and any("key:RootModule" in e.event_id and e.start_line <= 4 for e in pevs)
+    zevs = extract_skeleton("//! Module doc\n\n// pub fn disabled() {}\n", "Extensions.zig")
+    assert len(zevs) == 1 and zevs[0].kind == "doc"
+
 
 
 

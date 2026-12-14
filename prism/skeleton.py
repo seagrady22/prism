@@ -388,6 +388,11 @@ __all__ = [
     "extract_ebuild_pkgbuild_skeleton",
     "extract_wavefront_obj_skeleton",
     "extract_nasm_skeleton",
+    "extract_git_rules_skeleton",
+    "extract_vba_form_skeleton",
+    "extract_scene3d_skeleton",
+    "extract_rfc_pim_ldif_skeleton",
+    "extract_psd1_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -481,6 +486,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".aspx", ".asp", ".gsp", ".slim", ".inf", ".sfd", ".bdf",
         ".kicad_mod", ".kicad_sym", ".gbr", ".drl", ".vcd", ".arb", ".prg", ".ch",
         ".properties", ".bp", ".ebuild", ".obj", ".mtl", ".nasm",
+        ".gitignore", ".gitattributes", ".dockerignore", ".vba", ".frm", ".ctl",
+        ".dae", ".wrl", ".x3d", ".ics", ".vcf", ".ldif", ".psd1",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -491,6 +498,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         "justfile", "Justfile",
         ".editorconfig", ".htaccess",
         "PKGBUILD",
+        ".gitignore", ".gitattributes", ".dockerignore",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -3993,6 +4001,15 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 )
         floor = end
         i = end
+    if not events and any(ln.strip() for ln in lines):
+        cur, part = 0, 1
+        n_lines = len(lines)
+        while cur < n_lines:
+            ce = min(n_lines, cur + 140)
+            sig = next((lines[k].strip() for k in range(cur, ce) if lines[k].strip()), "zig_doc")
+            events.append(_make_event(path, unique(f"zig_doc_p{part}", cur + 1), "doc", cur + 1, ce, sig[:_SIG_MAX], lines, band))
+            cur = ce
+            part += 1
     return tuple(events)
 
 
@@ -5958,6 +5975,36 @@ def extract_nasm_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_git_rules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_git_rules_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vba_form_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_vba_form_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scene3d_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_scene3d_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rfc_pim_ldif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_rfc_pim_ldif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_psd1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_psd1_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6637,6 +6684,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_wavefront_obj_skeleton(source, path, band=band)
     if suf == ".nasm":
         return extract_nasm_skeleton(source, path, band=band)
+    if suf in (".gitignore", ".gitattributes", ".dockerignore") or Path(path).name.lower() in (".gitignore", ".gitattributes", ".dockerignore"):
+        return extract_git_rules_skeleton(source, path, band=band)
+    if suf in (".vba", ".frm", ".ctl"):
+        return extract_vba_form_skeleton(source, path, band=band)
+    if suf in (".dae", ".wrl", ".x3d"):
+        return extract_scene3d_skeleton(source, path, band=band)
+    if suf in (".ics", ".vcf", ".ldif"):
+        return extract_rfc_pim_ldif_skeleton(source, path, band=band)
+    if suf == ".psd1":
+        return extract_psd1_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
