@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v136"
+    assert PARSER_CACHE_VERSION == "prism-skel-v138"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4902,6 +4902,46 @@ def test_tier83_udev_rc_pdb_veryl_surql_401langs_extractors() -> None:
     sevs = extract_skeleton(surql, "schema.surql")
     _assert_disjoint_invariants(sevs, len(surql.splitlines()))
     assert sevs[0].kind == "imports" and any("define_table:user" in e.event_id for e in sevs)
+
+
+def test_tier84_aiken_hare_c3_delphi_r7rs_elvish_extractors() -> None:
+    # 1. Aiken Smart Contracts (.ak, #402)
+    ak = "use aiken/hash\nvalidator spend {\n  fn run() { True }\n}\n"
+    aevs = extract_skeleton(ak, "v.ak")
+    _assert_disjoint_invariants(aevs, len(ak.splitlines()))
+    assert aevs[0].kind == "imports" and any("validator:spend" in e.event_id for e in aevs)
+
+    # 2. Hare & C3 Systems Languages (.ha/.c3/.c3i, #403)
+    c3 = 'module demo;\nimport std::io;\nstruct Foo { int x; }\nfn void main() {\n  io::printn("hi");\n}\n'
+    cevs = extract_skeleton(c3, "main.c3")
+    _assert_disjoint_invariants(cevs, len(c3.splitlines()))
+    assert cevs[0].kind == "imports" and any("fn:main" in e.event_id for e in cevs)
+
+    # 3. Delphi / Lazarus Forms & Projects (.dpr/.lpr/.dfm/.lfm, #404)
+    dfm = "object MainForm: TForm\n  Caption = 'Hi'\n  object BtnOk: TButton\n  end\nend\n"
+    devs = extract_skeleton(dfm, "main.dfm")
+    _assert_disjoint_invariants(devs, len(dfm.splitlines()))
+    assert any("obj:MainForm" in e.event_id for e in devs)
+
+    # 4. Scheme R7RS & SML Basis (.sld/.mlb, #405)
+    sld = "(define-library (demo util)\n  (export add)\n  (import (scheme base))\n  (begin\n    (define (add a b) (+ a b))))\n"
+    sevs = extract_skeleton(sld, "util.sld")
+    _assert_disjoint_invariants(sevs, len(sld.splitlines()))
+    assert any("define:add" in e.event_id for e in sevs)
+
+    # 5. Xonsh / Elvish / XCStrings (.xsh/.elv/.xcstrings, #406)
+    elv = "use str\nfn greet {|x|\n  echo $x\n}\n"
+    eevs = extract_skeleton(elv, "lib.elv")
+    _assert_disjoint_invariants(eevs, len(elv.splitlines()))
+    assert eevs[0].kind == "imports" and any("fn:greet" in e.event_id for e in eevs)
+
+    # Wave 90 regression: stacked bare ALL-CAPS warning-push macros before `namespace` (elena_lang_cpp)
+    cpp_warn = "DISABLE_WARNING_PUSH\nDISABLE_WARNING_ADDRESS\nnamespace demo {\n  struct Node { int x; };\n}\nDISABLE_WARNING_POP\n"
+    wevs = extract_skeleton(cpp_warn, "lists.h")
+    _assert_disjoint_invariants(wevs, len(cpp_warn.splitlines()))
+    assert any(e.kind == "class" and "Node" in e.event_id for e in wevs)
+
+
 
 
 

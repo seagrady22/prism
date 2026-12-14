@@ -453,6 +453,11 @@ __all__ = [
     "extract_pdb_cif_skeleton",
     "extract_veryl_spade_skeleton",
     "extract_kcl_surql_skeleton",
+    "extract_aiken_skeleton",
+    "extract_hare_c3_skeleton",
+    "extract_delphi_form_skeleton",
+    "extract_r7rs_mlb_skeleton",
+    "extract_xonsh_elvish_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -566,6 +571,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".asd", ".gpr", ".gff", ".gff3", ".gtf", ".pgn", ".sgf", ".qmd", ".rmd",
         ".rules", ".vimrc", ".bashrc", ".zshrc", ".gitconfig",
         ".pdb", ".cif", ".veryl", ".spade", ".kcl", ".surql", ".esdl", ".edgeql",
+        ".ak", ".ha", ".c3", ".c3i", ".dpr", ".lpr", ".dfm", ".lfm",
+        ".sld", ".mlb", ".xsh", ".elv", ".xcstrings",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2880,7 +2887,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 idx = close_b + 1
                 continue
 
-            # Bare ALL-CAPS namespace/guard marker on its own line (`CUB_NAMESPACE_BEGIN`, `DEAL_II_NAMESPACE_OPEN`, `QT_BEGIN_NAMESPACE`)
+            # Bare ALL-CAPS namespace/guard/warning marker on its own line (`CUB_NAMESPACE_BEGIN`, `DISABLE_WARNING_PUSH`, `QT_BEGIN_NAMESPACE`)
             if (
                 not in_class
                 and t.kind == "IDENT"
@@ -2888,9 +2895,16 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 and (idx + 1 >= hi or code_toks[idx + 1].start_line > t.end_line)
             ):
                 nxt = idx + 1
-                while nxt < hi and code_toks[nxt].kind == "PREPROC":
+                while nxt < hi and (
+                    code_toks[nxt].kind == "PREPROC"
+                    or (
+                        code_toks[nxt].kind == "IDENT"
+                        and _CPP_CAPS_MACRO_RX.match(code_toks[nxt].text)
+                        and (nxt + 1 >= hi or code_toks[nxt + 1].start_line > code_toks[nxt].end_line)
+                    )
+                ):
                     nxt += 1
-                is_ns_marker = t.text.endswith(("_BEGIN", "_END", "_OPEN", "_CLOSE", "_NAMESPACE", "_NS")) or (
+                is_ns_marker = t.text.endswith(("_BEGIN", "_END", "_OPEN", "_CLOSE", "_NAMESPACE", "_NS", "_PUSH", "_POP")) or (
                     nxt >= hi
                     or (
                         code_toks[nxt].kind == "IDENT"
@@ -6474,6 +6488,36 @@ def extract_kcl_surql_skeleton(source: str, path: str, *, band: str | None = Non
     return _fn(source, path, band=band)
 
 
+def extract_aiken_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_aiken_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hare_c3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_hare_c3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_delphi_form_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_delphi_form_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_r7rs_mlb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_r7rs_mlb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xonsh_elvish_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_xonsh_elvish_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7283,6 +7327,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_veryl_spade_skeleton(source, path, band=band)
     if suf in (".kcl", ".surql", ".esdl", ".edgeql"):
         return extract_kcl_surql_skeleton(source, path, band=band)
+    if suf == ".ak":
+        return extract_aiken_skeleton(source, path, band=band)
+    if suf in (".ha", ".c3", ".c3i"):
+        return extract_hare_c3_skeleton(source, path, band=band)
+    if suf in (".dpr", ".lpr", ".dfm", ".lfm"):
+        return extract_delphi_form_skeleton(source, path, band=band)
+    if suf in (".sld", ".mlb"):
+        return extract_r7rs_mlb_skeleton(source, path, band=band)
+    if suf in (".xsh", ".elv", ".xcstrings"):
+        return extract_xonsh_elvish_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
