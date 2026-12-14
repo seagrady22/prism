@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v49"
+    assert PARSER_CACHE_VERSION == "prism-skel-v51"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -45,6 +45,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".ua", ".ijs", ".pike", ".pmod", ".e", ".io",
         ".fnl", ".bsv", ".bal", ".qs", ".hy",
         ".coffee", ".moon", ".xq", ".xqy", ".xquery", ".xqm", ".xql", ".dats", ".sats", ".ceylon",
+        ".slang", ".ncl", ".smithy", ".flix", ".astro",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2870,3 +2871,66 @@ def test_tier31_coffeescript_moonscript_xquery_ats_ceylon_extractors() -> None:
     ecevs = extract_skeleton(ex_cfg, "credo.ex")
     _assert_disjoint_invariants(ecevs, len(ex_cfg.splitlines()))
     assert len(ecevs) == 2 and ecevs[-1].end_line == 6
+
+
+def test_tier32_slang_nickel_smithy_flix_astro_extractors() -> None:
+    # 1. Slang (.slang)
+    sl = 'module matmul;\nimport common;\nstruct Tensor {\n  float data[64];\n  float get(int i) { return data[i]; }\n}\n[shader("compute")]\nvoid main(uint3 tid : SV_DispatchThreadID) {\n  // run\n}\n'
+    sevs = extract_skeleton(sl, "matmul.slang")
+    _assert_disjoint_invariants(sevs, len(sl.splitlines()))
+    assert sevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Tensor.get") and e.kind == "method" for e in sevs)
+    assert any(e.event_id.endswith("::main") and e.kind == "func" for e in sevs)
+
+    # 2. Nickel (.ncl)
+    ncl = '# Config\nlet utils = import "utils.ncl" in\nlet double = fun x => x * 2 in\n{\n  port | Number = 8080,\n  handler = fun req => req,\n}\n'
+    nevs = extract_skeleton(ncl, "app.ncl")
+    _assert_disjoint_invariants(nevs, len(ncl.splitlines()))
+    assert nevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::double") and e.kind == "func" for e in nevs)
+    assert any(e.event_id.endswith("::handler") and e.kind == "func" for e in nevs)
+
+    # 3. Smithy (.smithy)
+    sm = '$version: "2"\nnamespace com.example\nuse aws.protocols#restJson1\n@restJson1\nservice Weather {\n  version: "2024-01-01"\n}\noperation GetForecast {\n  input: ForecastInput\n}\n'
+    smevs = extract_skeleton(sm, "weather.smithy")
+    _assert_disjoint_invariants(smevs, len(sm.splitlines()))
+    assert smevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Weather") and e.kind == "class" for e in smevs)
+    assert any(e.event_id.endswith("::GetForecast") and e.kind == "func" for e in smevs)
+
+    # 4. Flix (.flix)
+    fx = "mod Math {\n  use Std.List\n  pub trait Ring[a] {\n    pub def zero(): a\n  }\n  pub def add(x: Int32, y: Int32): Int32 = x + y\n}\n"
+    fevs = extract_skeleton(fx, "Math.flix")
+    _assert_disjoint_invariants(fevs, len(fx.splitlines()))
+    assert any(e.event_id.endswith("::Math.Ring.zero") and e.kind == "method" for e in fevs)
+    assert any(e.event_id.endswith("::Math.add") and e.kind == "method" for e in fevs)
+
+    # 5. Astro (.astro)
+    ast = '---\nimport Layout from "../layouts/Layout.astro";\nfunction formatTitle(t: string) { return t.toUpperCase(); }\n---\n<Layout>\n  <h1>Hi</h1>\n</Layout>\n<style>\n  h1 { color: red; }\n</style>\n'
+    aevs = extract_skeleton(ast, "Index.astro")
+    _assert_disjoint_invariants(aevs, len(ast.splitlines()))
+    assert any(e.event_id.endswith("::formatTitle") and e.kind == "func" for e in aevs)
+    assert any(e.event_id.endswith("::template") for e in aevs)
+    assert any(e.event_id.endswith("::style") for e in aevs)
+
+    # Wave 38 real-OSS regressions: Flix effect-set braces in sig, Nickel bare-line field,
+    # Kotlin multi-line generic superclass `<`, and Julia top-level `@eval`/`for` metaprogramming.
+    fx_eff = "def main(): Unit \\ { IO, Chan } =\n  region rc {\n    println(1)\n  }\n"
+    fe2 = extract_skeleton(fx_eff, "Main.flix")
+    _assert_disjoint_invariants(fe2, len(fx_eff.splitlines()))
+    assert len(fe2) == 1 and fe2[0].start_line == 1 and fe2[0].end_line == 4
+
+    ncl_ml = '{\n  singleton\n    : forall a. a -> (Array a)\n    | doc m%"\n      Make array\n    "%\n    = fun x => [x],\n}\n'
+    ne2 = extract_skeleton(ncl_ml, "lists.ncl")
+    _assert_disjoint_invariants(ne2, len(ncl_ml.splitlines()))
+    assert any(e.event_id.endswith("::singleton") and e.start_line == 2 and e.end_line == 7 for e in ne2)
+
+    kt_gen = "class Adapter(\n  val x: Int\n) :\n  Base<\n    Item>(),\n  Filterable {\n  fun count(): Int = 1\n}\n"
+    ke2 = extract_skeleton(kt_gen, "Adapter.kt")
+    _assert_disjoint_invariants(ke2, len(kt_gen.splitlines()))
+    assert any(e.event_id.endswith("::Adapter.count") and e.kind == "method" for e in ke2)
+
+    jl_meta = "for f in (:+, :-)\n  @eval begin\n    function ($f)(a, b)\n      a + b\n    end\n  end\nend\n"
+    je2 = extract_skeleton(jl_meta, "ops.jl")
+    _assert_disjoint_invariants(je2, len(jl_meta.splitlines()))
+    assert len(je2) == 1 and je2[0].start_line == 1 and je2[0].end_line == 7

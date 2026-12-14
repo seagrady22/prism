@@ -988,6 +988,18 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = end_idx + 1
                 continue
 
+            # Top-level Julia metaprogramming / codegen blocks (`for ... @eval begin ... end`, `if ... end`, `@eval begin ... end`)
+            if re.match(r"^\s*(?:(?:for|if|let|begin|while|quote)\b|@eval\b)", s) and _JL_OPEN_RX.search(s):
+                first = _attach_julia_leading(lines, i, floor)
+                close_idx = _find_julia_end(masked, i, end_lim)
+                kw_m = re.match(r"^\s*(@?[A-Za-z_]\w*)", s)
+                bname = f"{kw_m.group(1)}_L{i + 1}" if kw_m else f"block_L{i + 1}"
+                full_name = f"{prefix}.{bname}" if prefix else bname
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
             i += 1
 
     _walk(0, n, "")

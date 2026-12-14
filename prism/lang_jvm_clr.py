@@ -226,7 +226,7 @@ _GENERIC_RX = re.compile(r"<[^<>]*>")
 _DOC_LEAD_RX = re.compile(r"^(?:/\*+|\*+(?!/)|//+!?)\s*")
 _DOC_TAIL_RX = re.compile(r"\s*\*+/$")
 _XML_TAG_RX = re.compile(r"</?[A-Za-z][^>]*>")
-_TAIL_RX = re.compile(r"(?:[=,+\-.:&|]|->|=>|\b(?:where|else|extends|with))$")
+_TAIL_RX = re.compile(r"(?:[=,+\-.:&|<]|->|=>|\b(?:where|else|extends|with))$")
 _KOTLIN_LEAD_RX = re.compile(
     r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|by)\b"
     r"|(?:(?:private|protected|internal|public)\s+)?(?:get|set)\b\s*(?:\(|$))"
