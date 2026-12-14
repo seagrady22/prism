@@ -203,6 +203,11 @@ __all__ = [
     "extract_gnuplot_skeleton",
     "extract_rexx_skeleton",
     "extract_d2_skeleton",
+    "extract_plantuml_skeleton",
+    "extract_shaderlab_skeleton",
+    "extract_logtalk_skeleton",
+    "extract_clean_skeleton",
+    "extract_imba_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -259,6 +264,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".coffee", ".moon", ".xq", ".xqy", ".xquery", ".xqm", ".xql", ".dats", ".sats", ".ceylon",
         ".slang", ".ncl", ".smithy", ".flix", ".astro",
         ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
+        ".puml", ".plantuml", ".shader", ".cginc", ".compute", ".lgt", ".logtalk", ".icl", ".dcl", ".imba",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2825,8 +2831,9 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     member_evs = events[before_len:]
                     has_rich_members = any(m.kind in ("method", "class") for m in member_evs)
 
-                    if not has_rich_members:
-                        # Pure POD data struct (no methods/nested classes) -> one whole TYPES event
+                    if not has_rich_members or member_evs[0].start_line <= s_line:
+                        # Pure POD data struct (no methods/nested classes) or single-line inline-member header
+                        # (`class Foo{public: int f(){`) -> one whole disjoint TYPES/class event
                         del events[before_len:]
                         # Clean seen set of any member IDs we dropped (e.g. inner static_assert)
                         for m in member_evs:
@@ -3151,6 +3158,26 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                             break
                         continue
                     break
+
+                # Classic K&R C function definitions: `int foo(a, b)\n int a;\n double b;\n { ... }`
+                if (
+                    not in_class
+                    and after < hi
+                    and code_toks[after].kind == "IDENT"
+                    and paren_close > paren_idx + 1
+                    and all(
+                        t.kind == "IDENT" or t.text == ","
+                        for t in code_toks[paren_idx + 1 : paren_close]
+                    )
+                ):
+                    kr = after
+                    saw_semi = False
+                    while kr < hi and code_toks[kr].text not in ("{", "=", "("):
+                        if code_toks[kr].text == ";":
+                            saw_semi = True
+                        kr += 1
+                    if saw_semi and kr < hi and code_toks[kr].text == "{":
+                        after = kr
 
                 if after < hi and code_toks[after].text == "{":
                     # Function / method definition!
@@ -4559,6 +4586,36 @@ def extract_d2_skeleton(source: str, path: str, *, band: str | None = None) -> t
     return _fn(source, path, band=band)
 
 
+def extract_plantuml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_plantuml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shaderlab_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_shaderlab_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_logtalk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_logtalk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clean_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_clean_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_imba_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_imba_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4868,6 +4925,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_rexx_skeleton(source, path, band=band)
     if suf == ".d2":
         return extract_d2_skeleton(source, path, band=band)
+    if suf in (".puml", ".plantuml"):
+        return extract_plantuml_skeleton(source, path, band=band)
+    if suf in (".shader", ".cginc", ".compute"):
+        return extract_shaderlab_skeleton(source, path, band=band)
+    if suf in (".lgt", ".logtalk"):
+        return extract_logtalk_skeleton(source, path, band=band)
+    if suf in (".icl", ".dcl"):
+        return extract_clean_skeleton(source, path, band=band)
+    if suf == ".imba":
+        return extract_imba_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

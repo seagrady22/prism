@@ -581,6 +581,9 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
     m = _SCALA_TYPE_RX.match(h)
     if m:
         return ("type", m.group(2).strip("`"), m.group(1))
+    m_ext = re.match(r"^extension\b(?:\s*\[[^\]]*\])?\s*\(\s*(?:[^:)]+:\s*)?([A-Za-z_][\w.]*)", h)
+    if m_ext and has_body:
+        return ("type", f"ext_{m_ext.group(1)}", "extension")
     m = _SCALA_DEF_RX.match(h)
     if m:
         return ("member", m.group(1).strip("`"), func_kind)

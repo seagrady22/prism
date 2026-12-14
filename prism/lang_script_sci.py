@@ -621,6 +621,36 @@ def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) ->
             i += 1
 
     _walk(0, n, "")
+    # Fallback for top-level Ruby DSL/config scripts (e.g. `Rails.application.configure do ... end`)
+    if not events:
+        floor = 0
+        i = 0
+        while i < n:
+            s = cleaned[i].strip()
+            if not s:
+                i += 1
+                continue
+            first = _attach_leading_comments(lines, i, floor, ("#",))
+            if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", s):
+                close_idx = _find_rb_end(cleaned, i, n)
+                m_nm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_.:]*)", s)
+                nm = re.sub(r"[^A-Za-z0-9_.]+", "_", m_nm.group(1)).strip("_") if m_nm else f"block_L{i + 1}"
+                events.append(_ev(path, unique(nm, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = floor
+                continue
+            end_i = i
+            j = i + 1
+            while j < n:
+                js = cleaned[j].strip()
+                if not js:
+                    j += 1; continue
+                if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", js):
+                    break
+                end_i = j; j += 1
+            events.append(_ev(path, unique(f"script_L{i + 1}", first + 1), "block", first + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_i + 1
+            i = floor
     return tuple(events)
 
 

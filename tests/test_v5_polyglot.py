@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v53"
+    assert PARSER_CACHE_VERSION == "prism-skel-v55"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -47,6 +47,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".coffee", ".moon", ".xq", ".xqy", ".xquery", ".xqm", ".xql", ".dats", ".sats", ".ceylon",
         ".slang", ".ncl", ".smithy", ".flix", ".astro",
         ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
+        ".puml", ".plantuml", ".shader", ".cginc", ".compute", ".lgt", ".logtalk", ".icl", ".dcl", ".imba",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2982,3 +2983,65 @@ def test_tier33_livescript_grain_gnuplot_rexx_d2_extractors() -> None:
     assert any(e.event_id.endswith("::Impl") and e.kind == "class" for e in zevs)
     assert any(e.event_id.endswith("::Impl.init") and e.kind == "method" for e in zevs)
     assert any(e.event_id.endswith("::Impl.deinit") and e.kind == "method" for e in zevs)
+
+
+def test_tier34_plantuml_shaderlab_logtalk_clean_imba_extractors() -> None:
+    # 1. PlantUML (.puml/.plantuml)
+    pu = "@startuml\n!include std.puml\n!procedure box($n)\n  rectangle $n\n!endprocedure\nclass Engine {\n  +run()\n}\n@enduml\n"
+    pevs = extract_skeleton(pu, "arch.puml")
+    _assert_disjoint_invariants(pevs, len(pu.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::box") and e.kind == "func" for e in pevs)
+    assert any(e.event_id.endswith("::Engine") and e.kind == "class" for e in pevs)
+
+    # 2. Unity ShaderLab (.shader/.cginc/.compute)
+    sh = 'Shader "Custom/Lit" {\n  Properties {\n    _Color ("Color", Color) = (1,1,1,1)\n  }\n  SubShader {\n    Pass {\n      CGPROGRAM\n      float4 frag(float2 uv : TEXCOORD0) : SV_Target {\n        return float4(uv, 0, 1);\n      }\n      ENDCG\n    }\n  }\n}\n'
+    sevs = extract_skeleton(sh, "Lit.shader")
+    _assert_disjoint_invariants(sevs, len(sh.splitlines()))
+    assert any(e.event_id.endswith("::Custom_Lit.SubShader.Pass.frag") and e.kind == "func" for e in sevs)
+
+    # 3. Logtalk (.lgt/.logtalk)
+    lg = ":- object(stack).\n  :- public(push/2).\n  push(X, S) :-\n    write(X).\n:- end_object.\n"
+    levs = extract_skeleton(lg, "stack.lgt")
+    _assert_disjoint_invariants(levs, len(lg.splitlines()))
+    assert any(e.event_id.endswith("::stack.push") and e.kind == "method" for e in levs)
+
+    # 4. Clean (.icl/.dcl)
+    cl = "implementation module Math\nimport StdEnv\n:: Vec = { x :: Real, y :: Real }\nadd :: Int Int -> Int\nadd a b = a + b\n"
+    cevs = extract_skeleton(cl, "Math.icl")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::add") and e.kind == "func" for e in cevs)
+
+    # 5. Imba (.imba)
+    im = 'import { store } from "./store"\ntag app-root\n\tprop count = 0\n\tdef inc\n\t\tcount += 1\ncss body bg:white\n'
+    ievs = extract_skeleton(im, "app.imba")
+    _assert_disjoint_invariants(ievs, len(im.splitlines()))
+    assert any(e.event_id.endswith("::app-root.inc") and e.kind == "method" for e in ievs)
+
+    # Wave 40 real-OSS regressions: C++ single-line inline-member class disjoint invariant,
+    # K&R C parameter declarations, Scala 3 extension blocks, Ruby DSL config, and SGML/MCU `.dcl`.
+    cpp_inline = "class Foo {public: int bar(int x) {\n  return x + 1;\n}\n};\n"
+    cfevs = extract_skeleton(cpp_inline, "foo.cpp")
+    _assert_disjoint_invariants(cfevs, len(cpp_inline.splitlines()))
+    assert len(cfevs) == 1 and cfevs[0].start_line == 1 and cfevs[0].end_line == 4
+
+    kr_c = "int eisinf(x)\nunsigned short x[];\n{\n  return x[0] == 0;\n}\n"
+    krevs = extract_skeleton(kr_c, "ieee.c")
+    _assert_disjoint_invariants(krevs, len(kr_c.splitlines()))
+    assert any(e.event_id.endswith("::eisinf") and e.kind == "func" and e.end_line == 5 for e in krevs)
+
+    sc_ext = "package demo\nextension (req: Request) {\n  def method: String = \"GET\"\n}\n"
+    scevs = extract_skeleton(sc_ext, "Request.scala")
+    _assert_disjoint_invariants(scevs, len(sc_ext.splitlines()))
+    assert any(e.event_id.endswith("::ext_Request.method") and e.kind == "method" for e in scevs)
+
+    rb_dsl = "Rails.application.configure do\n  config.eager_load = true\nend\n"
+    rbevs = extract_skeleton(rb_dsl, "production.rb")
+    _assert_disjoint_invariants(rbevs, len(rb_dsl.splitlines()))
+    assert len(rbevs) == 1 and rbevs[0].end_line == 3
+
+    sgml_dcl = '<!SGML "ISO 8879:1986"\n  CHARSET\n    BASESET "UCS"\n>\n'
+    dcle = extract_skeleton(sgml_dcl, "xml.dcl")
+    _assert_disjoint_invariants(dcle, len(sgml_dcl.splitlines()))
+    assert len(dcle) >= 1
