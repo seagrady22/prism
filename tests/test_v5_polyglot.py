@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v189"
+    assert PARSER_CACHE_VERSION == "prism-skel-v190"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6364,6 +6364,45 @@ def test_fortran2008_submodule_and_module_procedure_regression() -> None:
     ids = {e.event_id for e in fevs}
     assert "rd_exodus.f90::rd_exodus_impl" in ids
     assert "rd_exodus.f90::rd_exodus_impl.rd_exodus_mesh" in ids
+
+
+def test_tier118_yara_hmmer_cartocss_mtlx_inform7_and_eclass_id_heal() -> None:
+    # W123 W1 QA heal: Gentoo eclass long function names must not truncate at 28 chars
+    ec = "_distutils-r1_check_all_phase_mismatch() {\n  echo ok\n}\n"
+    eevs = extract_skeleton(ec, "distutils-r1.eclass")
+    _assert_disjoint_invariants(eevs, len(ec.splitlines()))
+    assert any("ec:_distutils-r1_check_all_phase_mismatch" in e.event_id for e in eevs)
+
+    # 1. YARA / Snort / Suricata / OVAL / XCCDF (.yar/.yara/.snort/.oval, #572)
+    yar = 'import "pe"\nrule SuspiciousDropper {\n  meta:\n    author = "prism"\n  condition:\n    true\n}\n'
+    yevs = extract_skeleton(yar, "mal.yar")
+    _assert_disjoint_invariants(yevs, len(yar.splitlines()))
+    assert any("yar:SuspiciousDropper" in e.event_id for e in yevs)
+
+    # 2. HMMER / MEME / JASPAR / UCSC Chain (.hmm/.meme/.jaspar/.chain, #573)
+    hmm = "HMMER3/f [3.3.2]\nNAME  Globin\nLENG  141\nHMM          A        C\n  1   2.3   1.1\n//\n"
+    hevs = extract_skeleton(hmm, "globin.hmm")
+    _assert_disjoint_invariants(hevs, len(hmm.splitlines()))
+    assert any("bio:HMM" in e.event_id for e in hevs)
+
+    # 3. CartoCSS / GDAL VRT / Nastran / LS-DYNA (.mss/.vrt/.nas/.dyn, #574)
+    mss = "#roads {\n  line-width: 2;\n}\n.highway {\n  line-color: #f00;\n}\n"
+    mevs = extract_skeleton(mss, "roads.mss")
+    _assert_disjoint_invariants(mevs, len(mss.splitlines()))
+    assert any("gis:roads" in e.event_id for e in mevs)
+
+    # 4. MaterialX / RenderMan SL / Valve FGD / MoCap (.mtlx/.sl/.fgd/.asf, #575)
+    mtlx = '<materialx version="1.38">\n  <standard_surface name="SR_gold"/>\n  <surfacematerial name="M_gold"/>\n</materialx>\n'
+    xevs = extract_skeleton(mtlx, "gold.mtlx")
+    _assert_disjoint_invariants(xevs, len(mtlx.splitlines()))
+    assert any("vfx:surfacematerial" in e.event_id for e in xevs)
+
+    # 5. Inform 7 / TADS / KiriKiri TJS & IBM i DDS (.i7x/.ni/.tjs/.dds, #576)
+    i7 = "Book 1 - Entrance\nChapter 1 - Hall\nTo greet the player:\n  say \"Welcome.\";\n"
+    ievs = extract_skeleton(i7, "story.i7x")
+    _assert_disjoint_invariants(ievs, len(i7.splitlines()))
+    assert any("if:To greet the player" in e.event_id for e in ievs)
+
 
 
 

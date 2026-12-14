@@ -163,11 +163,11 @@ def extract_eclass_systemd_aux_skeleton(source: str, path: str, *, band: str | N
         m = _SYS_RE.match(ln)
         if m and len(anchors) < 120:
             if m.group(1):
-                anchors.append((idx + 1, "class", f"unit:{m.group(1)[:26]}", ln.strip()))
+                anchors.append((idx + 1, "class", f"unit:{m.group(1)[:48]}", ln.strip()))
             elif m.group(2):
-                anchors.append((idx + 1, "func", f"ec:{m.group(2)[:28]}", ln.strip()))
+                anchors.append((idx + 1, "func", f"ec:{m.group(2)[:64]}", ln.strip()))
             elif m.group(3):
-                anchors.append((idx + 1, "doc", f"meta:{m.group(4)[:26]}", ln.strip()))
+                anchors.append((idx + 1, "doc", f"meta:{m.group(4)[:64]}", ln.strip()))
             else:
                 anchors.append((idx + 1, "imports", "ec:EXPORT_FUNCTIONS", ln.strip()))
     return tuple(_anchors_to_events(path, lines, anchors, "sysunit"))
