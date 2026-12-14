@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v106"
+    assert PARSER_CACHE_VERSION == "prism-skel-v108"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4186,6 +4186,38 @@ def test_tier62_owl_n3_ass_tmux_nuspec_extractors() -> None:
     uevs = extract_skeleton(nus, "demo.nuspec")
     _assert_disjoint_invariants(uevs, len(nus.splitlines()))
     assert any("metadata" in e.event_id for e in uevs) and any("files" in e.event_id for e in uevs)
+
+
+def test_tier63_historic_300_lang_extractors() -> None:
+    # 1. Terraform Vars (.tfvars) — #297
+    tfv = 'region = "us-west-2"\ncluster = {\n  nodes = 3\n}\n'
+    tevs = extract_skeleton(tfv, "prod.tfvars")
+    _assert_disjoint_invariants(tevs, len(tfv.splitlines()))
+    assert any("cluster" in e.event_id for e in tevs)
+
+    # 2. Apple Localizable Strings (.strings) — #298
+    strs = '/* Greeting */\n"hello" = "Hello";\n"bye" = "Goodbye";\n'
+    sevs = extract_skeleton(strs, "Localizable.strings")
+    _assert_disjoint_invariants(sevs, len(strs.splitlines()))
+    assert len(sevs) >= 1
+
+    # 3. VS Native Project XML (.vcxproj/.fsproj/.vbproj) — #299
+    vcx = '<Project>\n  <PropertyGroup Label="Globals">\n    <RootNamespace>App</RootNamespace>\n  </PropertyGroup>\n  <ItemGroup>\n    <ClCompile Include="main.cpp" />\n  </ItemGroup>\n</Project>\n'
+    vevs = extract_skeleton(vcx, "app.vcxproj")
+    _assert_disjoint_invariants(vevs, len(vcx.splitlines()))
+    assert any("PropertyGroup" in e.event_id for e in vevs) and any("ItemGroup" in e.event_id for e in vevs)
+
+    # 4. PlantUML Include (.iuml) — HISTORIC #300! (procedures + Allman-brace enum + diagram body)
+    iuml = '!include "s.iuml"\nagent a\n!procedure $Person($alias, $label)\n  rectangle $label as $alias\n!endprocedure\nenum Chan\n{\n  Stable\n}\n'
+    ievs = extract_skeleton(iuml, "C4.iuml")
+    _assert_disjoint_invariants(ievs, len(iuml.splitlines()))
+    assert any("Person" in e.event_id for e in ievs) and any("enum:Chan" in e.event_id for e in ievs) and any("diagram_body" in e.event_id for e in ievs)
+
+    # 5. Yacc / Lex / BNF (.yacc/.lex/.bnf) — #301!
+    bnf = "expr ::= term '+' expr | term\nterm ::= IDENT\n"
+    bevs = extract_skeleton(bnf, "lang.bnf")
+    _assert_disjoint_invariants(bevs, len(bnf.splitlines()))
+    assert any("expr" in e.event_id for e in bevs)
 
 
 
