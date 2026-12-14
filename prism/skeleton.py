@@ -328,6 +328,11 @@ __all__ = [
     "extract_bazel_skeleton",
     "extract_hxml_skeleton",
     "extract_msbuild_skeleton",
+    "extract_svg_skeleton",
+    "extract_diff_patch_skeleton",
+    "extract_vs_sln_skeleton",
+    "extract_csh_ksh_skeleton",
+    "extract_qmake_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -409,6 +414,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vim", ".prisma", ".pkl", ".am", ".usda",
         ".po", ".pot", ".ftl", ".ini", ".cfg", ".plist", ".pbxproj", ".nginx",
         ".desktop", ".reg", ".bazel", ".hxml", ".csproj", ".props", ".targets",
+        ".svg", ".patch", ".diff", ".sln", ".csh", ".tcsh", ".ksh", ".pri", ".qmake",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5524,6 +5530,36 @@ def extract_msbuild_skeleton(source: str, path: str, *, band: str | None = None)
     return _fn(source, path, band=band)
 
 
+def extract_svg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_svg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_diff_patch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_diff_patch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vs_sln_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_vs_sln_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csh_ksh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_csh_ksh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qmake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_qmake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6083,6 +6119,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_hxml_skeleton(source, path, band=band)
     if suf in (".csproj", ".props", ".targets"):
         return extract_msbuild_skeleton(source, path, band=band)
+    if suf == ".svg":
+        return extract_svg_skeleton(source, path, band=band)
+    if suf in (".patch", ".diff"):
+        return extract_diff_patch_skeleton(source, path, band=band)
+    if suf == ".sln":
+        return extract_vs_sln_skeleton(source, path, band=band)
+    if suf in (".csh", ".tcsh", ".ksh"):
+        return extract_csh_ksh_skeleton(source, path, band=band)
+    if suf in (".pri", ".qmake"):
+        return extract_qmake_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

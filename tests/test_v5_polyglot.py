@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v99"
+    assert PARSER_CACHE_VERSION == "prism-skel-v100"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4058,6 +4058,38 @@ def test_tier58_desktop_winreg_bazel_hxml_msbuild_extractors() -> None:
     jfe = extract_skeleton(jl_functor, "callable.jl")
     _assert_disjoint_invariants(jfe, len(jl_functor.splitlines()))
     assert len(jfe) == 1 and "ImplicitFunction" in jfe[0].event_id
+
+
+def test_tier59_svg_patch_sln_csh_qmake_extractors() -> None:
+    # 1. SVG (.svg)
+    svg = '<svg>\n  <defs>\n    <linearGradient id="g"/>\n  </defs>\n  <g id="main">\n    <path d="M0 0"/>\n  </g>\n</svg>\n'
+    sevs = extract_skeleton(svg, "icon.svg")
+    _assert_disjoint_invariants(sevs, len(svg.splitlines()))
+    assert any("defs" in e.event_id for e in sevs) and any("g:main" in e.event_id for e in sevs)
+
+    # 2. Unified Diff / Patch (.patch/.diff)
+    pat = "From 1\ndiff --git a/a.c b/a.c\n@@ -1 +1 @@\n-old\n+new\n"
+    pevs = extract_skeleton(pat, "fix.patch")
+    _assert_disjoint_invariants(pevs, len(pat.splitlines()))
+    assert any("diff:a.c" in e.event_id for e in pevs)
+
+    # 3. Visual Studio Solution (.sln)
+    sln = 'Microsoft Visual Studio Solution File\nProject("{1}") = "Core", "Core.csproj", "{2}"\nEndProject\nGlobalSection(Cfg) = pre\nEndGlobalSection\n'
+    levs = extract_skeleton(sln, "App.sln")
+    _assert_disjoint_invariants(levs, len(sln.splitlines()))
+    assert any("Project:Core" in e.event_id for e in levs)
+
+    # 4. C-Shell / KornShell (.csh/.tcsh/.ksh)
+    ksh = 'source env.ksh\nfunction run {\n  echo ok\n}\nalias ll "ls -la"\n'
+    kevs = extract_skeleton(ksh, "run.ksh")
+    _assert_disjoint_invariants(kevs, len(ksh.splitlines()))
+    assert kevs[0].kind == "imports" and any("run" in e.event_id for e in kevs)
+
+    # 5. Qt QMake (.pri/.qmake)
+    pri = "include(base.pri)\nSOURCES += a.cpp\ndefineTest(chk) {\n  return(true)\n}\nunix {\n  LIBS += -lm\n}\n"
+    qevs = extract_skeleton(pri, "core.pri")
+    _assert_disjoint_invariants(qevs, len(pri.splitlines()))
+    assert qevs[0].kind == "imports" and any("chk" in e.event_id for e in qevs)
 
 
 
