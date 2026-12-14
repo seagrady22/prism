@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v174"
+    assert PARSER_CACHE_VERSION == "prism-skel-v176"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5960,6 +5960,59 @@ def test_julia_multiline_export_and_ts_decorator_regressions() -> None:
     _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
     cls_ev = [e for e in tevs if e.event_id.endswith("::Icon")][0]
     assert cls_ev.start_line == 2 and cls_ev.end_line == 9
+
+
+def test_tier109_gfa_pig_vkmesh_sct_mf_extractors() -> None:
+    # 1. Bio GFA / PAF / XVG (.gfa/.gfa2/.paf/.gvcf/.bedpe/.xvg/.ndx, #527)
+    gfa = "H\tVN:Z:1.0\nS\t1\tACGT\nL\t1\t+\t2\t+\t0M\n"
+    gevs = extract_skeleton(gfa, "graph.gfa")
+    _assert_disjoint_invariants(gevs, len(gfa.splitlines()))
+    assert any("gfa:S:1" in e.event_id for e in gevs)
+
+    # 2. Query / Semantic Pig / AQL / SHACL (.pig/.aql/.gremlin/.shacl/.shex/.nt/.rdfs, #528)
+    pig = "REGISTER piggybank.jar;\nraw = LOAD 'events' USING PigStorage();\nfiltered = FILTER raw BY x > 0;\n"
+    pevs = extract_skeleton(pig, "etl.pig")
+    _assert_disjoint_invariants(pevs, len(pig.splitlines()))
+    assert any("pig:filtered" in e.event_id for e in pevs)
+
+    # 3. Vulkan Mesh / Task Shaders (.mesh/.task/.rint/.rcall, #529)
+    vk = "#version 460\n#extension GL_EXT_mesh_shader : require\nstruct Payload { uint id; };\nvoid main() {}\n"
+    vevs = extract_skeleton(vk, "cull.mesh")
+    _assert_disjoint_invariants(vevs, len(vk.splitlines()))
+    assert any("vk:main" in e.event_id for e in vevs)
+
+    # 4. Embedded Scatter / IAR / HEX (.sct/.icf/.lkr/.s28/.s37/.ihx/.hex, #530)
+    sct = "LR_IROM1 0x08000000 0x00020000 {\n  ER_IROM1 0x08000000 {\n    *.o (RESET, +First)\n  }\n}\n"
+    sevs = extract_skeleton(sct, "stm32.sct")
+    _assert_disjoint_invariants(sevs, len(sct.splitlines()))
+    assert any("ld:LR_IROM1" in e.event_id for e in sevs)
+
+    # 5. MuseScore / Metafont (.mscx/.epd/.ki2/.mf/.mom, #531)
+    mf = "mode_def ljfour = enddef;\nbeginchar(\"A\", 10pt#, 10pt#, 0);\n  draw (0,0)--(w,h);\nendchar;\n"
+    mevs = extract_skeleton(mf, "cmr.mf")
+    _assert_disjoint_invariants(mevs, len(mf.splitlines()))
+    assert any("mf:ljfour" in e.event_id for e in mevs)
+
+
+def test_rust_included_indented_fragment_regression() -> None:
+    # Wave 115 real-OSS heal: Rust include!() fragment with indented top-level methods (lineiform_rs/tangle/src/oper.rs)
+    rs_src = (
+        "const W: u8 = 8;\n\n"
+        + "    pub fn f1(&mut self, x: u32) -> u32 {\n"
+        + "        let a = x + 1;\n" * 10
+        + "        a\n"
+        + "    }\n\n"
+        + "    pub fn f2(&mut self, y: u32) -> u32 {\n"
+        + "        let b = y + 2;\n" * 10
+        + "        b\n"
+        + "    }\n"
+    )
+    revs = extract_skeleton(rs_src, "oper.rs")
+    _assert_disjoint_invariants(revs, len(rs_src.splitlines()))
+    ids = [e.event_id for e in revs]
+    assert any(i.endswith("::W") for i in ids)
+    assert any(i.endswith("::f1") for i in ids)
+    assert any(i.endswith("::f2") for i in ids)
 
 
 

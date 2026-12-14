@@ -578,6 +578,11 @@ __all__ = [
     "extract_vtk_xdmf_gmsh_skeleton",
     "extract_veriloga_ams_skeleton",
     "extract_selinux_cil_vtc_skeleton",
+    "extract_bio_gfa_xvg_skeleton",
+    "extract_pig_aql_shacl_skeleton",
+    "extract_vk_mesh_task_shader_skeleton",
+    "extract_embed_scatter_hex_skeleton",
+    "extract_musescore_metafont_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -788,6 +793,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vtk", ".vtu", ".vtp", ".vti", ".vtr", ".vts", ".pvd", ".xdmf", ".xmf", ".geo", ".msh",
         ".va", ".vams", ".ckt",
         ".cil", ".if", ".policy", ".pkla", ".vtc", ".ferm",
+        ".gfa", ".gfa2", ".paf", ".gvcf", ".bedpe", ".xvg", ".ndx",
+        ".pig", ".aql", ".gremlin", ".shacl", ".shex", ".nt", ".rdfs",
+        ".mesh", ".task", ".rint", ".rcall",
+        ".sct", ".icf", ".lkr", ".s28", ".s37", ".ihx", ".hex",
+        ".mscx", ".epd", ".ki2", ".mf", ".mom",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2291,6 +2301,30 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             events.append(_make_event(path, eid, kind, start, end, sig_of(raw_ln, attr_start, i), lines, ev_band))
             i = max(i + 1, end)
     scan(0, len(lines), "", 0)
+    # Rust `include!("file.rs")` fragment: indented top-level methods/items without an enclosing `impl { ... }`
+    cov_lines = sum(ev.end_line - ev.start_line + 1 for ev in events)
+    if len(lines) >= 20 and cov_lines < len(lines) * 0.35:
+        covered: set[int] = set()
+        for ev in events:
+            covered.update(range(ev.start_line - 1, ev.end_line))
+        g_start = 0
+        while g_start < len(lines):
+            if g_start in covered:
+                g_start += 1
+                continue
+            g_end = g_start
+            while g_end < len(lines) and g_end not in covered:
+                g_end += 1
+            if g_end - g_start >= 10:
+                indents = [
+                    len(lines[k]) - len(lines[k].lstrip())
+                    for k in range(g_start, g_end)
+                    if lines[k].strip() and (len(lines[k]) - len(lines[k].lstrip())) > 0 and _RUST_FN_RX.match(lines[k])
+                ]
+                if indents:
+                    scan(g_start, g_end, "", min(indents))
+            g_start = g_end
+        events.sort(key=lambda ev: ev.start_line)
     if not events:
         first_code = next(
             (idx for idx, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith(("//", "/*", "*"))),
@@ -7593,6 +7627,36 @@ def extract_selinux_cil_vtc_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_bio_gfa_xvg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_bio_gfa_xvg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pig_aql_shacl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_pig_aql_shacl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vk_mesh_task_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_vk_mesh_task_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_embed_scatter_hex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_embed_scatter_hex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_musescore_metafont_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_musescore_metafont_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8652,6 +8716,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_veriloga_ams_skeleton(source, path, band=band)
     if suf in (".cil", ".if", ".policy", ".pkla", ".vtc", ".ferm"):
         return extract_selinux_cil_vtc_skeleton(source, path, band=band)
+    if suf in (".gfa", ".gfa2", ".paf", ".gvcf", ".bedpe", ".xvg", ".ndx"):
+        return extract_bio_gfa_xvg_skeleton(source, path, band=band)
+    if suf in (".pig", ".aql", ".gremlin", ".shacl", ".shex", ".nt", ".rdfs"):
+        return extract_pig_aql_shacl_skeleton(source, path, band=band)
+    if suf in (".mesh", ".task", ".rint", ".rcall"):
+        return extract_vk_mesh_task_shader_skeleton(source, path, band=band)
+    if suf in (".sct", ".icf", ".lkr", ".s28", ".s37", ".ihx", ".hex"):
+        return extract_embed_scatter_hex_skeleton(source, path, band=band)
+    if suf in (".mscx", ".epd", ".ki2", ".mf", ".mom"):
+        return extract_musescore_metafont_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
