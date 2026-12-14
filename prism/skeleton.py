@@ -403,6 +403,11 @@ __all__ = [
     "extract_cedar_skeleton",
     "extract_wix_skeleton",
     "extract_nomad_skeleton",
+    "extract_fx_shader_skeleton",
+    "extract_wsdl_wadl_skeleton",
+    "extract_gdb_lldb_skeleton",
+    "extract_ohm_grammar_skeleton",
+    "extract_raml_apib_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -500,6 +505,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dae", ".wrl", ".x3d", ".ics", ".vcf", ".ldif", ".psd1",
         ".xlf", ".tmx", ".latte", ".rhtml", ".ply", ".stl", ".m3u", ".m3u8", ".pls", ".cnf",
         ".xsd", ".dtd", ".rng", ".mib", ".cedar", ".wxs", ".wxi", ".nomad",
+        ".fx", ".cg", ".wsdl", ".wadl", ".gdb", ".lldb", ".ohm", ".raml", ".apib",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6077,6 +6083,36 @@ def extract_nomad_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_fx_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_fx_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wsdl_wadl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_wsdl_wadl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gdb_lldb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_gdb_lldb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ohm_grammar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_ohm_grammar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_raml_apib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_raml_apib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6786,6 +6822,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_wix_skeleton(source, path, band=band)
     if suf == ".nomad":
         return extract_nomad_skeleton(source, path, band=band)
+    if suf in (".fx", ".cg"):
+        return extract_fx_shader_skeleton(source, path, band=band)
+    if suf in (".wsdl", ".wadl"):
+        return extract_wsdl_wadl_skeleton(source, path, band=band)
+    if suf in (".gdb", ".lldb"):
+        return extract_gdb_lldb_skeleton(source, path, band=band)
+    if suf == ".ohm":
+        return extract_ohm_grammar_skeleton(source, path, band=band)
+    if suf in (".raml", ".apib"):
+        return extract_raml_apib_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

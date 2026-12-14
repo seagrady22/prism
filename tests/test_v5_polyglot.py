@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v124"
+    assert PARSER_CACHE_VERSION == "prism-skel-v125"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4560,6 +4560,39 @@ def test_tier73_xsd_mib_cedar_wix_nomad_extractors() -> None:
     nevs = extract_skeleton(nomad, "api.nomad")
     _assert_disjoint_invariants(nevs, len(nomad.splitlines()))
     assert any("job:api" in e.event_id for e in nevs) and any("task:srv" in e.event_id for e in nevs)
+
+
+def test_tier74_fx_wsdl_gdb_ohm_raml_extractors() -> None:
+    # 1. DirectX / Cg Effect Shaders (.fx/.cg)
+    fx = '#include "common.fxh"\ncbuffer G { float4x4 mvp; };\nfloat4 PS(float2 uv : TEXCOORD) : SV_Target {\n  return float4(uv, 0, 1);\n}\ntechnique11 Basic { pass P0 {} }\n'
+    fevs = extract_skeleton(fx, "basic.fx")
+    _assert_disjoint_invariants(fevs, len(fx.splitlines()))
+    assert fevs[0].kind == "imports" and any("fn:PS" in e.event_id for e in fevs) and any("technique11:Basic" in e.event_id for e in fevs)
+
+    # 2. WSDL / WADL (.wsdl/.wadl)
+    wsdl = '<?xml version="1.0"?>\n<definitions name="S">\n  <portType name="P"/>\n  <service name="Svc"/>\n</definitions>\n'
+    wevs = extract_skeleton(wsdl, "s.wsdl")
+    _assert_disjoint_invariants(wevs, len(wsdl.splitlines()))
+    assert wevs[0].kind == "imports" and any("portType:P" in e.event_id for e in wevs)
+
+    # 3. GDB / LLDB (.gdb/.lldb)
+    gdb = "set pagination off\ndefine regs\n  info registers\nend\n"
+    gevs = extract_skeleton(gdb, "dbg.gdb")
+    _assert_disjoint_invariants(gevs, len(gdb.splitlines()))
+    assert gevs[0].kind == "imports" and any("define:regs" in e.event_id for e in gevs)
+
+    # 4. Ohm PEG Grammar (.ohm)
+    ohm = "Arith {\n  Exp = Add\n  Add = Add \"+\" Mul\n}\n"
+    oevs = extract_skeleton(ohm, "arith.ohm")
+    _assert_disjoint_invariants(oevs, len(ohm.splitlines()))
+    assert any("grammar:Arith" in e.event_id for e in oevs) and any("rule:Exp" in e.event_id for e in oevs)
+
+    # 5. RAML / API Blueprint (.raml/.apib)
+    raml = "#%RAML 1.0\ntitle: Demo\ntypes:\n  User: object\n/users:\n  get:\n    description: List\n"
+    revs = extract_skeleton(raml, "api.raml")
+    _assert_disjoint_invariants(revs, len(raml.splitlines()))
+    assert revs[0].kind == "imports" and any("/users" in e.event_id for e in revs)
+
 
 
 
