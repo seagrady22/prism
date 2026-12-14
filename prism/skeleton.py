@@ -448,6 +448,11 @@ __all__ = [
     "extract_gff_gtf_skeleton",
     "extract_pgn_sgf_skeleton",
     "extract_quarto_rmd_skeleton",
+    "extract_udev_rules_skeleton",
+    "extract_shell_vim_rc_skeleton",
+    "extract_pdb_cif_skeleton",
+    "extract_veryl_spade_skeleton",
+    "extract_kcl_surql_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -559,6 +564,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".tsp", ".cadl", ".tscn", ".tres", ".rtlil", ".blif", ".bench", ".rc", ".manifest",
         ".mll", ".mly", ".flex", ".bison",
         ".asd", ".gpr", ".gff", ".gff3", ".gtf", ".pgn", ".sgf", ".qmd", ".rmd",
+        ".rules", ".vimrc", ".bashrc", ".zshrc", ".gitconfig",
+        ".pdb", ".cif", ".veryl", ".spade", ".kcl", ".surql", ".esdl", ".edgeql",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -574,6 +581,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
         ".eslintrc", ".prettierrc", ".babelrc", ".coveragerc",
+        ".vimrc", ".bashrc", ".zshrc", ".gitconfig",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -6436,6 +6444,36 @@ def extract_quarto_rmd_skeleton(source: str, path: str, *, band: str | None = No
     return _fn(source, path, band=band)
 
 
+def extract_udev_rules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_udev_rules_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shell_vim_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_shell_vim_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pdb_cif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_pdb_cif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_veryl_spade_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_veryl_spade_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kcl_surql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_kcl_surql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7235,6 +7273,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_pgn_sgf_skeleton(source, path, band=band)
     if suf in (".qmd", ".rmd"):
         return extract_quarto_rmd_skeleton(source, path, band=band)
+    if suf == ".rules":
+        return extract_udev_rules_skeleton(source, path, band=band)
+    if suf in (".vimrc", ".bashrc", ".zshrc", ".gitconfig") or Path(path).name.lower() in (".vimrc", ".bashrc", ".zshrc", ".gitconfig"):
+        return extract_shell_vim_rc_skeleton(source, path, band=band)
+    if suf in (".pdb", ".cif"):
+        return extract_pdb_cif_skeleton(source, path, band=band)
+    if suf in (".veryl", ".spade"):
+        return extract_veryl_spade_skeleton(source, path, band=band)
+    if suf in (".kcl", ".surql", ".esdl", ".edgeql"):
+        return extract_kcl_surql_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

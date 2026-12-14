@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v135"
+    assert PARSER_CACHE_VERSION == "prism-skel-v136"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4870,6 +4870,39 @@ def test_tier82_asdf_gpr_gff_pgn_quarto_extractors() -> None:
     mevs = extract_skeleton(cpp_mtry, "capi.cpp")
     _assert_disjoint_invariants(mevs, len(cpp_mtry.splitlines()))
     assert [e.kind for e in mevs] == ["func", "func"]
+
+
+def test_tier83_udev_rc_pdb_veryl_surql_401langs_extractors() -> None:
+    # 1. Linux udev & Polkit rules (.rules, #397)
+    udev = '# USB\nSUBSYSTEM=="usb", MODE="0666"\n\nLABEL="end"\n'
+    uevs = extract_skeleton(udev, "99-usb.rules")
+    _assert_disjoint_invariants(uevs, len(udev.splitlines()))
+    assert any("rule:SUBSYSTEM" in e.event_id for e in uevs) and any("label:end" in e.event_id for e in uevs)
+
+    # 2. Vim / Shell / Git Init RC (.vimrc/.bashrc/.zshrc/.gitconfig, #398)
+    rc = "[user]\n  name = Demo\n[core]\n  editor = vim\n"
+    revs = extract_skeleton(rc, ".gitconfig")
+    _assert_disjoint_invariants(revs, len(rc.splitlines()))
+    assert len(revs) == 2
+
+    # 3. Protein & Crystal Structures (.pdb/.cif, #399)
+    pdb = "HEADER    TEST\nTITLE     DEMO\nATOM      1  N   ALA A   1\nATOM      2  CA  ALA A   1\n"
+    pevs = extract_skeleton(pdb, "1abc.pdb")
+    _assert_disjoint_invariants(pevs, len(pdb.splitlines()))
+    assert pevs[0].kind == "imports" and any("pdb:ATOM" in e.event_id for e in pevs)
+
+    # 4. Veryl & Spade HDLs (.veryl/.spade, LANGUAGE #400!)
+    veryl = "import foo::*;\nmodule Counter (\n  clk: input clock,\n) {\n  function step() -> logic {}\n}\n"
+    vevs = extract_skeleton(veryl, "cnt.veryl")
+    _assert_disjoint_invariants(vevs, len(veryl.splitlines()))
+    assert vevs[0].kind == "imports" and any("module:Counter" in e.event_id for e in vevs)
+
+    # 5. KCL / SurrealQL / EdgeQL (.kcl/.surql/.esdl/.edgeql, LANGUAGE #401!)
+    surql = "USE NS test;\nDEFINE TABLE user SCHEMAFULL;\nDEFINE FIELD name ON user TYPE string;\n"
+    sevs = extract_skeleton(surql, "schema.surql")
+    _assert_disjoint_invariants(sevs, len(surql.splitlines()))
+    assert sevs[0].kind == "imports" and any("define_table:user" in e.event_id for e in sevs)
+
 
 
 
