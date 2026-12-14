@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v179"
+    assert PARSER_CACHE_VERSION == "prism-skel-v180"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6097,6 +6097,38 @@ def test_java_jpms_module_info_regression() -> None:
     evs = extract_skeleton(src, "module-info.java")
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any(e.event_id.endswith("::jakarta.data") and e.start_line == 1 and e.end_line == 5 for e in evs)
+
+
+def test_tier112_mdtop_glif_jam_gotmpl_objj_extractors() -> None:
+    # 1. MD / LAMMPS / GROMACS (.top/.lmp/.lammps/.pw/.zmat/.car/.mdf/.amber/.charmm/.namd, #542)
+    top = "#include \"amber99.ff/forcefield.itp\"\n[ system ]\nWater Box\n[ molecules ]\nSOL 1000\n"
+    tevs = extract_skeleton(top, "water.top")
+    _assert_disjoint_invariants(tevs, len(top.splitlines()))
+    assert any("md:molecules" in e.event_id for e in tevs)
+
+    # 2. Font Design GLIF / UFO / AFM / VPL (.glif/.ufo/.afm/.vpl, #543)
+    glif = "<glyph name=\"A\" format=\"2\">\n  <advance width=\"600\"/>\n  <outline>\n    <contour><point x=\"0\" y=\"0\"/></contour>\n  </outline>\n</glyph>\n"
+    gevs = extract_skeleton(glif, "A_.glif")
+    _assert_disjoint_invariants(gevs, len(glif.splitlines()))
+    assert any("font:glyph" in e.event_id for e in gevs)
+
+    # 3. FPGA Waveform / Boost.Jam / SlackBuild (.gtkw/.flist/.bluespec/.jam/.slackbuild, #544)
+    jam = "import testing ;\nrule build-app ( name )\n{\n  exe $(name) : main.cpp ;\n}\n"
+    jevs = extract_skeleton(jam, "Jamfile.jam")
+    _assert_disjoint_invariants(jevs, len(jam.splitlines()))
+    assert any("bld:build-app" in e.event_id for e in jevs)
+
+    # 4. Go text/template / SugarSS / Avro (.tmpl/.sss/.avro, #545)
+    tmpl = "{{- define \"app.name\" -}}\n{{ .Chart.Name }}\n{{- end -}}\n"
+    mevs = extract_skeleton(tmpl, "deploy.tmpl")
+    _assert_disjoint_invariants(mevs, len(tmpl.splitlines()))
+    assert any("tpl:app.name" in e.event_id for e in mevs)
+
+    # 5. Objective-J / B / Esoteric (.j/.b/.bf, #546)
+    objj = "@import <Foundation/CPObject.j>\n@implementation App : CPObject\n- (void)init {\n  return self;\n}\n@end\n"
+    oevs = extract_skeleton(objj, "App.j")
+    _assert_disjoint_invariants(oevs, len(objj.splitlines()))
+    assert any("objj:App" in e.event_id for e in oevs)
 
 
 
