@@ -208,6 +208,11 @@ __all__ = [
     "extract_logtalk_skeleton",
     "extract_clean_skeleton",
     "extract_imba_skeleton",
+    "extract_ahk_skeleton",
+    "extract_clarity_skeleton",
+    "extract_abap_skeleton",
+    "extract_ptx_skeleton",
+    "extract_xslt_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -265,6 +270,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".slang", ".ncl", ".smithy", ".flix", ".astro",
         ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
         ".puml", ".plantuml", ".shader", ".cginc", ".compute", ".lgt", ".logtalk", ".icl", ".dcl", ".imba",
+        ".ahk", ".clar", ".abap", ".ptx", ".xsl", ".xslt",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1930,21 +1936,27 @@ def _cpp_tokenize(source: str) -> tuple[list[_CppTok], list[_CppTok]]:
             at_line_start = False
             continue
 
-        # Numeric literal (matched before single quote so 1'000 stays one NUMBER)
-        if ch.isdigit() or (ch == "." and pos + 1 < n and source[pos + 1].isdigit()):
+        # Numeric literal (matched before single quote so 1'000 stays one NUMBER; ASCII digits only so Unicode superscripts like '²' never crash)
+        if ("0" <= ch <= "9") or (ch == "." and pos + 1 < n and "0" <= source[pos + 1] <= "9"):
             m = _CPP_NUM_RX.match(source, pos)
-            assert m is not None
-            code_toks.append(_CppTok("NUMBER", m.group(0), line, line))
-            pos = m.end()
-            at_line_start = False
-            continue
+            if m is not None:
+                code_toks.append(_CppTok("NUMBER", m.group(0), line, line))
+                pos = m.end()
+                at_line_start = False
+                continue
 
-        # Identifier
+        # Identifier (ASCII or Unicode letter — never crash on non-ASCII letters like 'é' or CJK)
         if ch.isalpha() or ch == "_":
             m = _CPP_IDENT_RX.match(source, pos)
-            assert m is not None
-            code_toks.append(_CppTok("IDENT", m.group(0), line, line))
-            pos = m.end()
+            if m is not None:
+                code_toks.append(_CppTok("IDENT", m.group(0), line, line))
+                pos = m.end()
+            else:
+                j = pos + 1
+                while j < n and (source[j].isalnum() or source[j] == "_"):
+                    j += 1
+                code_toks.append(_CppTok("IDENT", source[pos:j], line, line))
+                pos = j
             at_line_start = False
             continue
 
@@ -4616,6 +4628,36 @@ def extract_imba_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_ahk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_ahk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clarity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_clarity_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_abap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_abap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ptx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_ptx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xslt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_xslt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4935,6 +4977,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_clean_skeleton(source, path, band=band)
     if suf == ".imba":
         return extract_imba_skeleton(source, path, band=band)
+    if suf == ".ahk":
+        return extract_ahk_skeleton(source, path, band=band)
+    if suf == ".clar":
+        return extract_clarity_skeleton(source, path, band=band)
+    if suf == ".abap":
+        return extract_abap_skeleton(source, path, band=band)
+    if suf == ".ptx":
+        return extract_ptx_skeleton(source, path, band=band)
+    if suf in (".xsl", ".xslt"):
+        return extract_xslt_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

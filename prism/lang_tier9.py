@@ -742,6 +742,17 @@ def extract_nim_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = end_idx + 1
             continue
 
+        # Top-level Nim macro/DSL block (e.g. Jester `routes:`, `test "...":`)
+        m_dsl = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\b.*:\s*$", ms)
+        if m_dsl and not lines[i][0].isspace():
+            first = _attach_leading_comments(lines, i, floor, ("#",))
+            end_idx = _nim_indented_end(lines, masked, i, n, 0)
+            if end_idx > i:
+                events.append(_ev(path, unique(m_dsl.group(1), first + 1), "block", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+
         i += 1
 
     return tuple(events)

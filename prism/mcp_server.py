@@ -1480,10 +1480,17 @@ class PrismMCPServer:
             raw = fh.read(file_cap + 1)
         if len(raw) > file_cap:
             raise ValueError(f"File {label!r} exceeds per-file size limit ({file_cap:,} bytes).")
-        if b"\x00" in raw[:8192]:
-            raise ValueError(f"Binary file refused: {label}")
-
-        text = raw.decode("utf-8", errors="replace")
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")) and not raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            try:
+                text = raw.decode("utf-16")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Binary file refused: {label}") from exc
+            if "\x00" in text[:4096]:
+                raise ValueError(f"Binary file refused: {label}")
+        else:
+            if b"\x00" in raw[:8192]:
+                raise ValueError(f"Binary file refused: {label}")
+            text = raw.decode("utf-8", errors="replace")
         compact = self._compact_event_label(real, matched_root)
         fp = _FileFingerprint(
             label=label,

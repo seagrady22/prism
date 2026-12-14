@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v55"
+    assert PARSER_CACHE_VERSION == "prism-skel-v57"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -48,6 +48,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".slang", ".ncl", ".smithy", ".flix", ".astro",
         ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
         ".puml", ".plantuml", ".shader", ".cginc", ".compute", ".lgt", ".logtalk", ".icl", ".dcl", ".imba",
+        ".ahk", ".clar", ".abap", ".ptx", ".xsl", ".xslt",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -3045,3 +3046,61 @@ def test_tier34_plantuml_shaderlab_logtalk_clean_imba_extractors() -> None:
     dcle = extract_skeleton(sgml_dcl, "xml.dcl")
     _assert_disjoint_invariants(dcle, len(sgml_dcl.splitlines()))
     assert len(dcle) >= 1
+
+
+def test_tier35_ahk_clarity_abap_ptx_xslt_extractors() -> None:
+    # 1. AutoHotkey (.ahk)
+    ahk = "#Requires AutoHotkey v2.0\n#Include Lib.ahk\nclass Window {\n  Focus() {\n    return 1\n  }\n}\n^!a:: {\n  MsgBox('hi')\n}\n"
+    aevs = extract_skeleton(ahk, "win.ahk")
+    _assert_disjoint_invariants(aevs, len(ahk.splitlines()))
+    assert aevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Window.Focus") and e.kind == "method" for e in aevs)
+
+    # 2. Clarity (.clar)
+    clar = "(use-trait ft-trait .sip-010)\n(define-data-var total uint u0)\n(define-public (transfer (amount uint))\n  (ok amount))\n"
+    cevs = extract_skeleton(clar, "token.clar")
+    _assert_disjoint_invariants(cevs, len(clar.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::transfer") and e.kind == "func" for e in cevs)
+
+    # 3. ABAP (.abap)
+    abap = "REPORT zdemo.\nCLASS lcl_calc IMPLEMENTATION.\n  METHOD add.\n    rv = iv_a + iv_b.\n  ENDMETHOD.\nENDCLASS.\n"
+    abevs = extract_skeleton(abap, "calc.abap")
+    _assert_disjoint_invariants(abevs, len(abap.splitlines()))
+    assert any(e.event_id.endswith("::lcl_calc_impl.add") and e.kind == "method" for e in abevs)
+
+    # 4. NVIDIA PTX (.ptx)
+    ptx = ".version 7.8\n.target sm_80\n.visible .entry vec_add(\n  .param .u64 a\n)\n{\n  ret;\n}\n"
+    pevs = extract_skeleton(ptx, "vec.ptx")
+    _assert_disjoint_invariants(pevs, len(ptx.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::vec_add") and e.kind == "func" for e in pevs)
+
+    # 5. XSLT (.xsl/.xslt)
+    xsl = '<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">\n  <xsl:import href="base.xsl"/>\n  <xsl:template match="root">\n    <out/>\n  </xsl:template>\n</xsl:stylesheet>\n'
+    xevs = extract_skeleton(xsl, "tr.xsl")
+    _assert_disjoint_invariants(xevs, len(xsl.splitlines()))
+    assert xevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::root") and e.kind == "func" for e in xevs)
+
+    # Wave 41 real-OSS regressions: C++ Unicode letter/digit tokenizer crash guard,
+    # PTX `.section .debug_info { ... }`, AHK inline hotkeys + `label:`, and Nim `routes:` DSL.
+    cpp_uni = "int café(int x) {\n  return x + 1;\n}\nint x² = 2;\n"
+    cuevs = extract_skeleton(cpp_uni, "uni.cpp")
+    _assert_disjoint_invariants(cuevs, len(cpp_uni.splitlines()))
+    assert any(e.kind == "func" for e in cuevs)
+
+    ptx_dbg = ".version 6.5\n.section .debug_info {\n  .b32 0\n}\n"
+    pdev = extract_skeleton(ptx_dbg, "dbg.ptx")
+    _assert_disjoint_invariants(pdev, len(ptx_dbg.splitlines()))
+    assert any(e.event_id.endswith("::section_.debug_info") for e in pdev)
+
+    ahk_cfg = "CapsLock & 1::switchDesktop(1)\nsettingsInit:\n  x := 1\n  return\n"
+    ahe = extract_skeleton(ahk_cfg, "cfg.ahk")
+    _assert_disjoint_invariants(ahe, len(ahk_cfg.splitlines()))
+    assert len(ahe) == 2 and ahe[1].event_id.endswith("::settingsInit")
+
+    nim_dsl = 'routes:\n  get "/":\n    resp "ok"\n'
+    ndev = extract_skeleton(nim_dsl, "routes.nim")
+    _assert_disjoint_invariants(ndev, len(nim_dsl.splitlines()))
+    assert len(ndev) == 1 and ndev[0].end_line == 3
