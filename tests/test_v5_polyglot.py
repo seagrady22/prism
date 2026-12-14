@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v68"
+    assert PARSER_CACHE_VERSION == "prism-skel-v70"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3417,6 +3417,60 @@ def test_tier41_spvasm_viper_oberon_dylan_lobster_extractors() -> None:
     clevs = extract_skeleton(clj_lit, "index.clj")
     _assert_disjoint_invariants(clevs, len(clj_lit.splitlines()))
     assert clevs[0].start_line == 1 and sum(1 for e in clevs if e.kind == "doc") >= 2
+
+
+def test_tier42_cython_circom_stan_faust_yang_extractors() -> None:
+    # 1. Cython (.pyx/.pxd/.pxi)
+    cy = "cimport cython\ncdef class Vec:\n    cdef double x\n    cpdef double norm(self):\n        return self.x\n"
+    cevs = extract_skeleton(cy, "vec.pyx")
+    _assert_disjoint_invariants(cevs, len(cy.splitlines()))
+    assert cevs[0].kind == "imports" and any("Vec.norm" in e.event_id for e in cevs)
+
+    # 2. Circom (.circom)
+    cir = 'pragma circom 2.0.0;\ninclude "poseidon.circom";\ntemplate Mul() {\n    signal input a;\n    signal output c;\n    c <== a * a;\n}\ncomponent main = Mul();\n'
+    xevs = extract_skeleton(cir, "mul.circom")
+    _assert_disjoint_invariants(xevs, len(cir.splitlines()))
+    assert xevs[0].kind == "imports" and any("Mul" in e.event_id for e in xevs)
+
+    # 3. Stan (.stan)
+    st = "functions {\n  real sq(real x) {\n    return x * x;\n  }\n}\ndata {\n  int N;\n}\nmodel {\n  target += 0;\n}\n"
+    sevs = extract_skeleton(st, "m.stan")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert any("functions.sq" in e.event_id for e in sevs) and any("model" in e.event_id for e in sevs)
+
+    # 4. FAUST DSP (.dsp)
+    dsp = 'declare name "Osc";\nimport("stdfaust.lib");\ngain(x) = x * 0.5;\nprocess = gain;\n'
+    fevs = extract_skeleton(dsp, "osc.dsp")
+    _assert_disjoint_invariants(fevs, len(dsp.splitlines()))
+    assert fevs[0].kind == "imports" and any("gain" in e.event_id for e in fevs)
+
+    # 5. YANG (.yang)
+    yg = 'module net-if {\n  import ietf-inet-types { prefix inet; }\n  container interfaces {\n    list interface {\n      key "name";\n    }\n  }\n}\n'
+    yevs = extract_skeleton(yg, "net.yang")
+    _assert_disjoint_invariants(yevs, len(yg.splitlines()))
+    assert any("interfaces" in e.event_id for e in yevs)
+
+    # Wave 48 real-OSS regressions:
+    # (a) Ada multi-param function with `;` inside `(...)` must find full `is ... end Name;` body (`gtkada_adb`)
+    ada_mp = (
+        "-- Copyright banner\n\nwith System;\npackage body P is\n"
+        "   function Foo\n     (A : Integer; B : Integer)\n     return Integer\n   is\n"
+        "   begin\n      return A + B;\n   end Foo;\nend P;\n"
+    )
+    aevs = extract_skeleton(ada_mp, "p.adb")
+    _assert_disjoint_invariants(aevs, len(ada_mp.splitlines()))
+    assert any(e.event_id.endswith("::P.Foo") and e.end_line == 11 for e in aevs)
+
+    # (b) Cython col-0 `#` banner inside `cdef extern from` + 12-line signature (`h5py_cython_pyx`, `pyql_pyx`)
+    cy_ext = 'cdef extern from "hdf5.h":\n  ctypedef int hid_t\n# === H5D ===\n  ctypedef int htri_t\n'
+    cx = extract_skeleton(cy_ext, "api.pxd")
+    _assert_disjoint_invariants(cx, len(cy_ext.splitlines()))
+    assert len(cx) == 1 and cx[0].end_line == 4
+
+    cy_long = "def make(\n" + "".join(f"    int a{k},\n" for k in range(12)) + "):\n    return 1\n"
+    cl = extract_skeleton(cy_long, "ctor.pyx")
+    _assert_disjoint_invariants(cl, len(cy_long.splitlines()))
+    assert len(cl) == 1 and cl[0].end_line == 15
 
 
 

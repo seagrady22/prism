@@ -483,6 +483,70 @@ def extract_ada_skeleton(source: str, path: str, *, band: str | None = None) -> 
     events: list[SkeletonEvent] = []
     n = len(lines)
 
+    def _attach_ada_doc(idx: int, cur_floor: int) -> int:
+        cur = idx
+        k = idx - 1
+        while k >= cur_floor:
+            s = lines[k].strip()
+            if not s:
+                k -= 1
+                continue
+            if s.startswith("--"):
+                cur = k
+                k -= 1
+                continue
+            break
+        return cur
+
+    def _find_ada_decl_term(start_idx: int, lim: int) -> tuple[bool, int]:
+        """Paren-aware scan of Ada subprogram header: returns (is_body, term_line_idx)."""
+        pdepth = 0
+        for k in range(start_idx, lim):
+            mk = masked[k]
+            # Track parens across the signature so parameter-list `;` never ends the decl
+            out_chars: list[str] = []
+            for ch in mk:
+                if ch == "(":
+                    pdepth += 1
+                    out_chars.append(" ")
+                elif ch == ")":
+                    pdepth = max(0, pdepth - 1)
+                    out_chars.append(" ")
+                elif pdepth == 0:
+                    out_chars.append(ch)
+                else:
+                    out_chars.append(" ")
+            top = "".join(out_chars)
+            if pdepth == 0:
+                if re.search(r"\bis\s+(?:separate|new|null|abstract)\b", top, re.I):
+                    return (False, _find_vhdl_semi(masked, k, lim))
+                if re.search(r"\bis\s*$", top, re.I) or re.search(r"\bis\s+(?!\()", top, re.I):
+                    # Expression function `is (...)` has `(` right after `is` (already spaces if parens opened)
+                    if "(" in mk[mk.lower().find("is") + 2 :]:
+                        return (False, _find_vhdl_semi(masked, k, lim))
+                    return (True, k)
+                if ";" in top:
+                    return (False, k)
+        return (False, min(start_idx, lim - 1))
+
+    def _attach_ada_trailing(close_idx: int, lim: int) -> int:
+        """Attach trailing Ada `.ads` doc comments (`-- ...`) and immediately bound `pragma` lines."""
+        en = close_idx
+        j = en + 1
+        while j < lim:
+            raw_s = lines[j].strip()
+            ms_j = masked[j].strip()
+            if raw_s.startswith("--"):
+                en = j
+                j += 1
+                continue
+            if re.match(r"^pragma\s+(?:Import|Export|Inline|Convention|Pure|Preelaborate|Obsolescent)\b", ms_j, re.I):
+                en = _find_vhdl_semi(masked, j, lim)
+                j = en + 1
+                continue
+            break
+        return en
+
     def _walk(start_i: int, end_lim: int, prefix: str) -> None:
         floor = start_i
         i = start_i
@@ -493,7 +557,7 @@ def extract_ada_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 continue
 
             if not prefix and _ADA_IMP_RX.match(ms):
-                st = _attach_leading_comments(lines, i, floor, ("--",))
+                st = _attach_ada_doc(i, floor)
                 end_idx = _find_vhdl_semi(masked, i, end_lim)
                 j = end_idx + 1
                 while j < end_lim:
@@ -515,7 +579,7 @@ def extract_ada_skeleton(source: str, path: str, *, band: str | None = None) -> 
             if m_pkg:
                 pname = m_pkg.group(1)
                 full_name = f"{prefix}.{pname}" if prefix else pname
-                first = _attach_leading_comments(lines, i, floor, ("--",))
+                first = _attach_ada_doc(i, floor)
                 end_rx = re.compile(rf"^\s*end\s+{re.escape(pname)}\s*;", re.I)
                 close_idx = _find_vhdl_end(masked, i, end_lim, end_rx)
                 hdr_idx = len(events)
@@ -534,21 +598,13 @@ def extract_ada_skeleton(source: str, path: str, *, band: str | None = None) -> 
             if m_sub:
                 sname = m_sub.group(2).strip('"')
                 full_name = f"{prefix}.{sname}" if prefix else sname
-                first = _attach_leading_comments(lines, i, floor, ("--",))
-                # Distinguish spec (`;`) / expression function (`is (...)`) from full body (`is ... end Name;`)
-                is_body = False
-                for k in range(i, min(i + 12, end_lim)):
-                    mk = masked[k]
-                    if re.search(r"\bis\s*$", mk, re.I) or re.search(r"\bis\s+(?:separate|new|null|abstract)\b", mk, re.I):
-                        is_body = bool(re.search(r"\bis\s*$", mk, re.I))
-                        break
-                    if ";" in mk:
-                        break
+                first = _attach_ada_doc(i, floor)
+                is_body, term_idx = _find_ada_decl_term(i, end_lim)
                 if is_body:
                     end_rx = re.compile(rf"^\s*end\s+{re.escape(sname)}\s*;", re.I)
-                    close_idx = _find_vhdl_end(masked, i, end_lim, end_rx)
+                    close_idx = _find_vhdl_end(masked, term_idx, end_lim, end_rx)
                 else:
-                    close_idx = _find_vhdl_semi(masked, i, end_lim)
+                    close_idx = _attach_ada_trailing(term_idx, end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "method" if prefix else "func", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -558,11 +614,11 @@ def extract_ada_skeleton(source: str, path: str, *, band: str | None = None) -> 
             if m_ty:
                 tname = m_ty.group(1)
                 full_name = f"{prefix}.{tname}" if prefix else tname
-                first = _attach_leading_comments(lines, i, floor, ("--",))
+                first = _attach_ada_doc(i, floor)
                 if re.search(r"\brecord\b", " ".join(masked[i : min(i + 3, end_lim)]), re.I) and not re.search(r"\bnull\s+record\b", ms, re.I):
                     close_idx = _find_vhdl_end(masked, i, end_lim, re.compile(r"^\s*end\s+record\s*;", re.I))
                 else:
-                    close_idx = _find_vhdl_semi(masked, i, end_lim)
+                    close_idx = _attach_ada_trailing(_find_vhdl_semi(masked, i, end_lim), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, band or "TYPES"))
                 floor = close_idx + 1
                 i = close_idx + 1
