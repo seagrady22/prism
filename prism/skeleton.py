@@ -398,6 +398,11 @@ __all__ = [
     "extract_ply_stl_skeleton",
     "extract_m3u_pls_skeleton",
     "extract_cnf_skeleton",
+    "extract_xsd_dtd_skeleton",
+    "extract_snmp_mib_skeleton",
+    "extract_cedar_skeleton",
+    "extract_wix_skeleton",
+    "extract_nomad_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -494,6 +499,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gitignore", ".gitattributes", ".dockerignore", ".vba", ".frm", ".ctl",
         ".dae", ".wrl", ".x3d", ".ics", ".vcf", ".ldif", ".psd1",
         ".xlf", ".tmx", ".latte", ".rhtml", ".ply", ".stl", ".m3u", ".m3u8", ".pls", ".cnf",
+        ".xsd", ".dtd", ".rng", ".mib", ".cedar", ".wxs", ".wxi", ".nomad",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6041,6 +6047,36 @@ def extract_cnf_skeleton(source: str, path: str, *, band: str | None = None) -> 
     return _fn(source, path, band=band)
 
 
+def extract_xsd_dtd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_xsd_dtd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_snmp_mib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_snmp_mib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cedar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_cedar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_wix_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nomad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_nomad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6740,6 +6776,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_m3u_pls_skeleton(source, path, band=band)
     if suf == ".cnf":
         return extract_cnf_skeleton(source, path, band=band)
+    if suf in (".xsd", ".dtd", ".rng"):
+        return extract_xsd_dtd_skeleton(source, path, band=band)
+    if suf == ".mib":
+        return extract_snmp_mib_skeleton(source, path, band=band)
+    if suf == ".cedar":
+        return extract_cedar_skeleton(source, path, band=band)
+    if suf in (".wxs", ".wxi"):
+        return extract_wix_skeleton(source, path, band=band)
+    if suf == ".nomad":
+        return extract_nomad_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

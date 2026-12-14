@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v123"
+    assert PARSER_CACHE_VERSION == "prism-skel-v124"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4528,6 +4528,39 @@ def test_tier72_xlf_latte_ply_m3u_cnf_extractors() -> None:
     cevs = extract_skeleton(ssl, "openssl.cnf")
     _assert_disjoint_invariants(cevs, len(ssl.splitlines()))
     assert any("cnf:dn" in e.event_id for e in cevs)
+
+
+def test_tier73_xsd_mib_cedar_wix_nomad_extractors() -> None:
+    # 1. W3C XSD / DTD (.xsd/.dtd/.rng)
+    xsd = '<?xml version="1.0"?>\n<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">\n  <xs:complexType name="Item"/>\n</xs:schema>\n'
+    xevs = extract_skeleton(xsd, "item.xsd")
+    _assert_disjoint_invariants(xevs, len(xsd.splitlines()))
+    assert xevs[0].kind == "imports" and any("complexType:Item" in e.event_id for e in xevs)
+
+    # 2. SNMP MIB (.mib)
+    mib = "-- Demo\nDEMO-MIB DEFINITIONS ::= BEGIN\nIMPORTS\n  OBJECT-TYPE FROM SNMPv2-SMI;\ndemoVal OBJECT-TYPE\n  SYNTAX INTEGER\nEND\n"
+    mevs = extract_skeleton(mib, "DEMO-MIB.mib")
+    _assert_disjoint_invariants(mevs, len(mib.splitlines()))
+    assert any("mib:DEMO-MIB" in e.event_id for e in mevs) and any("object-type:demoVal" in e.event_id for e in mevs)
+
+    # 3. AWS Cedar (.cedar)
+    cedar = '@id("r1")\npermit(principal, action, resource);\nforbid(principal, action, resource);\n'
+    cevs = extract_skeleton(cedar, "policy.cedar")
+    _assert_disjoint_invariants(cevs, len(cedar.splitlines()))
+    assert any("permit:r1" in e.event_id for e in cevs) and any("forbid_rule" in e.event_id for e in cevs)
+
+    # 4. WiX Installer XML (.wxs/.wxi)
+    wix = '<?xml version="1.0"?>\n<Wix>\n  <Package Name="App">\n    <Feature Id="Main"/>\n  </Package>\n</Wix>\n'
+    wevs = extract_skeleton(wix, "app.wxs")
+    _assert_disjoint_invariants(wevs, len(wix.splitlines()))
+    assert wevs[0].kind == "imports" and any("Feature:Main" in e.event_id for e in wevs)
+
+    # 5. HashiCorp Nomad (.nomad)
+    nomad = 'job "api" {\n  group "web" {\n    task "srv" {\n      driver = "docker"\n    }\n  }\n}\n'
+    nevs = extract_skeleton(nomad, "api.nomad")
+    _assert_disjoint_invariants(nevs, len(nomad.splitlines()))
+    assert any("job:api" in e.event_id for e in nevs) and any("task:srv" in e.event_id for e in nevs)
+
 
 
 
