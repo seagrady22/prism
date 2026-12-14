@@ -116,6 +116,11 @@ __all__ = [
     "extract_vala_skeleton",
     "extract_wat_skeleton",
     "extract_objcpp_skeleton",
+    "extract_rego_skeleton",
+    "extract_cue_skeleton",
+    "extract_fbs_skeleton",
+    "extract_thrift_skeleton",
+    "extract_purescript_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -143,7 +148,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-16 (Whitepaper..ObjC++ = 65 universal OSS languages!)
+        # Tier 8-17 (Whitepaper..PureScript = 70 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -155,6 +160,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
         ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
         ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
+        ".rego", ".cue", ".fbs", ".thrift", ".purs",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -1081,11 +1087,22 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
         seen_code_decl = True
         start, doc = _attached_comment_start(i, floor)
         end = _ts_find_decl_end(lines, i, kw)
-        kind = (
-            "class" if kw == "class"
-            else "const" if kw in ("interface", "type", "enum", "const", "let")
-            else ("async_func" if is_async else "func")
-        )
+        if kw == "class":
+            kind = "class"
+        elif kw in ("interface", "type", "enum"):
+            kind = "const"
+        elif kw in ("const", "let"):
+            hdr_txt = " ".join(lines[k].split("//", 1)[0] for k in range(i, min(end, i + 30)))
+            is_fn_val = bool(
+                re.search(r"=\s*(?:async\s+)?(?:function\b|\(|<[^>]*>\s*\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)", hdr_txt)
+                and ("=>" in hdr_txt or re.search(r"\bfunction\b", hdr_txt))
+            )
+            if is_fn_val:
+                kind = "async_func" if re.search(r"=\s*async\b", hdr_txt) else "func"
+            else:
+                kind = "const"
+        else:
+            kind = "async_func" if is_async else "func"
         ev_band = band or ("TYPES" if kw in ("interface", "type", "enum") else None)
         sig_head = raw_ln.strip()
         if doc and len(sig_head) < 72:
@@ -1096,13 +1113,15 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
     return tuple(events)
 
 
-_RUST_DECL_RX = re.compile(
-    r"^(?:pub(?:\([^)]*\))?\s+)?"
-    r"(?:(async)\s+)?"
-    r"(fn|struct|enum|trait|impl|const|static|mod)\s+"
-    r"([A-Za-z_][A-Za-z0-9_<>:,\s]*?)(?:[(<{=;]|$)"
-)
 _RUST_VIS = r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+_RUST_DECL_RX = re.compile(
+    r"^" + _RUST_VIS
+    + r"(?:(async|unsafe|auto)\s+)*"
+    + r"(fn|struct|enum|trait|impl|const|static|mod|type)\s+"
+    + r"([A-Za-z_][A-Za-z0-9_]*)"
+)
+_RUST_MACRO_RX = re.compile(r"^" + _RUST_VIS + r"(?:macro_rules!\s+|macro\s+)([A-Za-z_][A-Za-z0-9_]*)")
+_RUST_EXTERN_RX = re.compile(r"^(?:unsafe\s+)?extern(?:\s+\"([^\"]*)\")?\s*\{")
 _RUST_FN_RX = re.compile(
     r"^\s*" + _RUST_VIS + r"((?:(?:default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
@@ -1306,12 +1325,60 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                 i = max(i + 1, end)
                 continue
 
+            # `macro_rules! name { ... }` / `pub macro name(...) { ... }`
+            m_mac = _RUST_MACRO_RX.match(raw_ln)
+            if m_mac:
+                end = _rust_item_end(lines, i)
+                eid = unique(f"{path}::{prefix}{m_mac.group(1)}", start)
+                events.append(_make_event(path, eid, "func", start, end, sig_of(raw_ln, attr_start, i), lines, band))
+                floor = end
+                i = max(i + 1, end)
+                continue
+
+            # `extern "C" { ... }` / `extern "SQL" { ... }` FFI / macro-annotated declaration blocks
+            m_ext = _RUST_EXTERN_RX.match(raw_ln)
+            if m_ext:
+                end = _rust_item_end(lines, i)
+                abi = re.sub(r"[^A-Za-z0-9_]+", "_", m_ext.group(1) or "C").strip("_") or "C"
+                ext_eid = unique(f"{path}::{prefix}extern_{abi}", start)
+                methods: list[tuple[int, int, int, re.Match[str]]] = []
+                m_floor = i + 1
+                k = i + 1
+                while k < end - 1:
+                    m_meth = _RUST_FN_RX.match(lines[k])
+                    if not m_meth:
+                        k += 1
+                        continue
+                    m_end = min(_rust_item_end(lines, k), end - 1)
+                    m_first = attr_start_of(k, m_floor)
+                    methods.append((m_first, k, m_end, m_meth))
+                    m_floor = max(m_floor, m_end)
+                    k = max(k + 1, m_end)
+                if not methods:
+                    events.append(_make_event(path, ext_eid, "class", start, end, sig_of(raw_ln, attr_start, i), lines, band))
+                else:
+                    head_end = methods[0][0]
+                    while head_end > i + 1 and not lines[head_end - 1].strip():
+                        head_end -= 1
+                    events.append(
+                        _make_event(path, ext_eid, "class", start, head_end, sig_of(raw_ln, attr_start, i), lines, band, container_end_line=end)
+                    )
+                    for m_first, m_decl, m_end, m_meth in methods:
+                        m_eid = unique(f"{ext_eid}.{m_meth.group(2)}", m_first + 1)
+                        events.append(
+                            _make_event(path, m_eid, "method", m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
+                        )
+                floor = end
+                i = max(i + 1, end)
+                continue
+
             # `impl` block: single- or multi-line generic header, then its methods
             if _RUST_IMPL_RX.match(raw_ln):
                 open_idx, header, clean_name = _rust_impl_header(lines, i)
                 end = _rust_item_end(lines, i)
                 impl_eid = unique(f"{path}::{prefix}{clean_name or f'impl@L{i + 1}'}", start)
-                methods: list[tuple[int, int, int, re.Match[str]]] = []
+                methods = []
+                m_floor = open_idx + 1
                 k = open_idx + 1
                 while k < end - 1:
                     m_meth = _RUST_FN_RX.match(lines[k])
@@ -1319,7 +1386,9 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                         k += 1
                         continue
                     m_end = min(_rust_item_end(lines, k), end - 1)
-                    methods.append((attr_start_of(k, open_idx + 1), k, m_end, m_meth))
+                    m_first = attr_start_of(k, m_floor)
+                    methods.append((m_first, k, m_end, m_meth))
+                    m_floor = max(m_floor, m_end)
                     k = max(k + 1, m_end)
                 if not methods:
                     events.append(_make_event(path, impl_eid, "class", start, end, sig_of(header, attr_start, i), lines, band))
@@ -1348,6 +1417,41 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             end = _rust_item_end(lines, i)
             floor = end
             eid = unique(f"{path}::{prefix}{clean_name}", start)
+            if kw == "trait":
+                open_idx = i
+                for oi in range(i, min(end, i + 64)):
+                    open_idx = oi
+                    if "{" in lines[oi].split("//", 1)[0]:
+                        break
+                t_methods: list[tuple[int, int, int, re.Match[str]]] = []
+                m_floor = open_idx + 1
+                k = open_idx + 1
+                while k < end - 1:
+                    m_meth = _RUST_FN_RX.match(lines[k])
+                    if not m_meth:
+                        k += 1
+                        continue
+                    m_end = min(_rust_item_end(lines, k), end - 1)
+                    m_first = attr_start_of(k, m_floor)
+                    t_methods.append((m_first, k, m_end, m_meth))
+                    m_floor = max(m_floor, m_end)
+                    k = max(k + 1, m_end)
+                if not t_methods:
+                    events.append(_make_event(path, eid, "class", start, end, sig_of(raw_ln, attr_start, i), lines, band or "TYPES"))
+                else:
+                    head_end = t_methods[0][0]
+                    while head_end > open_idx + 1 and not lines[head_end - 1].strip():
+                        head_end -= 1
+                    events.append(
+                        _make_event(path, eid, "class", start, head_end, sig_of(raw_ln, attr_start, i), lines, band or "TYPES", container_end_line=end)
+                    )
+                    for m_first, m_decl, m_end, m_meth in t_methods:
+                        m_eid = unique(f"{eid}.{m_meth.group(2)}", m_first + 1)
+                        events.append(
+                            _make_event(path, m_eid, "method", m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
+                        )
+                i = max(i + 1, end)
+                continue
             if kw == "mod" and not raw_ln.split("//", 1)[0].rstrip().endswith(";"):
                 # Inline module (`#[cfg(test)] mod tests { ... }`): a container whose items are `tests.name`
                 child_indent = next(
@@ -3751,6 +3855,36 @@ def extract_objcpp_skeleton(source: str, path: str, *, band: str | None = None) 
     return _fn(source, path, band=band)
 
 
+def extract_rego_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_rego_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cue_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_cue_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fbs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_fbs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_thrift_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_thrift_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_purescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_purescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3886,6 +4020,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_wat_skeleton(source, path, band=band)
     if suf == ".mm":
         return extract_objcpp_skeleton(source, path, band=band)
+    if suf == ".rego":
+        return extract_rego_skeleton(source, path, band=band)
+    if suf == ".cue":
+        return extract_cue_skeleton(source, path, band=band)
+    if suf == ".fbs":
+        return extract_fbs_skeleton(source, path, band=band)
+    if suf == ".thrift":
+        return extract_thrift_skeleton(source, path, band=band)
+    if suf == ".purs":
+        return extract_purescript_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

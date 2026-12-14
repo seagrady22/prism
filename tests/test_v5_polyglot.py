@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v18"
+    assert PARSER_CACHE_VERSION == "prism-skel-v20"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -30,6 +30,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
         ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
         ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
+        ".rego", ".cue", ".fbs", ".thrift", ".purs",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1495,3 +1496,124 @@ def test_tier16_css_elm_vala_wat_objcpp_extractors() -> None:
     assert mevs[0].kind == "imports"
     assert any(e.event_id.endswith("::MPSStream.synchronize") and e.kind == "method" for e in mevs)
     assert any(e.event_id.endswith("run_kernel") and e.kind == "func" for e in mevs)
+
+
+def test_tier17_rego_cue_fbs_thrift_purescript_extractors() -> None:
+    # 1. Rego (.rego)
+    rego_src = (
+        "package authz.http\n"
+        "import rego.v1\n\n"
+        "default allow := false\n\n"
+        "# Allow admin requests.\n"
+        "allow if {\n"
+        '  input.role == "admin"\n'
+        "}\n"
+    )
+    revs = extract_skeleton(rego_src, "policy.rego")
+    _assert_disjoint_invariants(revs, len(rego_src.splitlines()))
+    assert revs[0].kind == "imports"
+    assert any(e.event_id.endswith("::default.allow") and e.kind == "const" for e in revs)
+    assert any(e.event_id.endswith("::allow") and e.kind == "func" and e.start_line == 6 for e in revs)
+
+    # 2. CUE (.cue)
+    cue_src = (
+        "package schema\n\n"
+        'import "strings"\n\n'
+        "// Service definition.\n"
+        "#Service: {\n"
+        "  name: string\n"
+        "  port: int | *8080\n"
+        "}\n\n"
+        "api: #Service & {\n"
+        '  name: strings.ToLower("API")\n'
+        "}\n"
+    )
+    cevs = extract_skeleton(cue_src, "service.cue")
+    _assert_disjoint_invariants(cevs, len(cue_src.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any("Service" in e.event_id and e.kind == "class" for e in cevs)
+    assert any(e.event_id.endswith("::api") for e in cevs)
+
+    # 3. FlatBuffers (.fbs)
+    fbs_src = (
+        'include "common.fbs";\n'
+        "namespace Game.Schema;\n\n"
+        "enum Color : byte { Red = 0, Green = 1 }\n\n"
+        "table Monster {\n"
+        "  hp: short = 100;\n"
+        "  name: string;\n"
+        "}\n"
+        "root_type Monster;\n"
+    )
+    fevs = extract_skeleton(fbs_src, "monster.fbs")
+    _assert_disjoint_invariants(fevs, len(fbs_src.splitlines()))
+    assert fevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Color") and e.kind == "class" for e in fevs)
+    assert any(e.event_id.endswith("::Monster") and e.kind == "class" for e in fevs)
+
+    # 4. Thrift IDL (.thrift)
+    th_src = (
+        "namespace cpp demo\n"
+        'include "shared.thrift"\n\n'
+        "struct Item {\n"
+        "  1: required i64 id,\n"
+        "  2: optional string name,\n"
+        "}\n\n"
+        "service Catalog {\n"
+        "  Item getItem(1: i64 id),\n"
+        "}\n"
+    )
+    tevs = extract_skeleton(th_src, "catalog.thrift")
+    _assert_disjoint_invariants(tevs, len(th_src.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Item") and e.kind == "class" for e in tevs)
+    assert any(e.event_id.endswith("::Catalog.getItem") and e.kind == "method" for e in tevs)
+
+    # 5. PureScript (.purs)
+    purs_src = (
+        "module Data.Maybe where\n"
+        "import Prelude\n\n"
+        "data Maybe a = Nothing | Just a\n\n"
+        "-- | Unwrap with default.\n"
+        "fromMaybe :: forall a. a -> Maybe a -> a\n"
+        "fromMaybe d Nothing = d\n"
+        "fromMaybe _ (Just x) = x\n"
+    )
+    pevs = extract_skeleton(purs_src, "Maybe.purs")
+    _assert_disjoint_invariants(pevs, len(purs_src.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Maybe") and e.kind == "class" for e in pevs)
+    assert any(e.event_id.endswith("::fromMaybe") and e.kind == "func" and e.start_line == 6 for e in pevs)
+
+    # 6. Wave 23 real-OSS regressions:
+    # (a) Rust `macro_rules!`, `extern "SQL" { fn ...; }`, and `pub trait Foo: Bar + Sized { fn ... }`
+    rs_reg = (
+        "#[macro_export]\n"
+        "macro_rules! select_internal {\n"
+        "  ($x:expr) => { $x };\n"
+        "}\n\n"
+        'extern "SQL" {\n'
+        "  fn abbrev(addr: Text) -> Text;\n"
+        "}\n\n"
+        "pub trait PgExpr: Expr + Sized {\n"
+        "  fn is_distinct(self) -> bool { true }\n"
+        "}\n"
+    )
+    rs_evs = extract_skeleton(rs_reg, "diesel_crossbeam.rs")
+    _assert_disjoint_invariants(rs_evs, len(rs_reg.splitlines()))
+    assert any(e.event_id.endswith("::select_internal") and e.kind == "func" and e.start_line == 1 for e in rs_evs)
+    assert any(e.event_id.endswith("::extern_SQL.abbrev") and e.kind == "method" for e in rs_evs)
+    assert any(e.event_id.endswith("::PgExpr.is_distinct") and e.kind == "method" for e in rs_evs)
+
+    # (b) TypeScript multi-line arrow function classified as `func` (not `const`)
+    ts_reg = (
+        "export const composeHandler = ({\n"
+        "  app,\n"
+        "  hooks,\n"
+        "}: { app: any; hooks: any }) => {\n"
+        "  return app;\n"
+        "}\n"
+    )
+    ts_evs = extract_skeleton(ts_reg, "compose.ts")
+    _assert_disjoint_invariants(ts_evs, len(ts_reg.splitlines()))
+    assert len(ts_evs) == 1 and ts_evs[0].kind == "func" and ts_evs[0].event_id.endswith("::composeHandler")
