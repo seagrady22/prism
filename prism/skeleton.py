@@ -333,6 +333,11 @@ __all__ = [
     "extract_vs_sln_skeleton",
     "extract_csh_ksh_skeleton",
     "extract_qmake_skeleton",
+    "extract_podspec_skeleton",
+    "extract_subtitles_skeleton",
+    "extract_perl_pod_skeleton",
+    "extract_latex_pkg_skeleton",
+    "extract_tptp_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -415,6 +420,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".po", ".pot", ".ftl", ".ini", ".cfg", ".plist", ".pbxproj", ".nginx",
         ".desktop", ".reg", ".bazel", ".hxml", ".csproj", ".props", ".targets",
         ".svg", ".patch", ".diff", ".sln", ".csh", ".tcsh", ".ksh", ".pri", ".qmake",
+        ".podspec", ".vtt", ".srt", ".pod", ".sty", ".cls", ".tptp", ".ax",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5560,6 +5566,36 @@ def extract_qmake_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_podspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_podspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_subtitles_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_subtitles_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_perl_pod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_perl_pod_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_latex_pkg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_latex_pkg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tptp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_tptp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6129,6 +6165,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_csh_ksh_skeleton(source, path, band=band)
     if suf in (".pri", ".qmake"):
         return extract_qmake_skeleton(source, path, band=band)
+    if suf == ".podspec":
+        return extract_podspec_skeleton(source, path, band=band)
+    if suf in (".vtt", ".srt"):
+        return extract_subtitles_skeleton(source, path, band=band)
+    if suf == ".pod":
+        return extract_perl_pod_skeleton(source, path, band=band)
+    if suf in (".sty", ".cls"):
+        return extract_latex_pkg_skeleton(source, path, band=band)
+    if suf in (".tptp", ".ax"):
+        return extract_tptp_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

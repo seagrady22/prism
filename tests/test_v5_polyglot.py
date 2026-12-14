@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v100"
+    assert PARSER_CACHE_VERSION == "prism-skel-v102"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4090,6 +4090,38 @@ def test_tier59_svg_patch_sln_csh_qmake_extractors() -> None:
     qevs = extract_skeleton(pri, "core.pri")
     _assert_disjoint_invariants(qevs, len(pri.splitlines()))
     assert qevs[0].kind == "imports" and any("chk" in e.event_id for e in qevs)
+
+
+def test_tier60_podspec_subtitles_pod_latex_tptp_extractors() -> None:
+    # 1. CocoaPods Podspec (.podspec)
+    ps = 'Pod::Spec.new do |s|\n  s.name = "Demo"\n  s.subspec "Core" do |ss|\n    ss.source_files = "Core/*"\n  end\nend\n'
+    pevs = extract_skeleton(ps, "Demo.podspec")
+    _assert_disjoint_invariants(pevs, len(ps.splitlines()))
+    assert any("PodSpec.subspec:Core" in e.event_id for e in pevs)
+
+    # 2. WebVTT / SubRip (.vtt/.srt)
+    vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHi\n"
+    vevs = extract_skeleton(vtt, "demo.vtt")
+    _assert_disjoint_invariants(vevs, len(vtt.splitlines()))
+    assert vevs[0].kind == "imports" and len(vevs) >= 2
+
+    # 3. Perl POD (.pod)
+    pod = "=head1 NAME\n\nPrism\n\n=head2 API\n\nrun()\n"
+    odevs = extract_skeleton(pod, "Doc.pod")
+    _assert_disjoint_invariants(odevs, len(pod.splitlines()))
+    assert any("NAME" in e.event_id for e in odevs) and any("API" in e.event_id for e in odevs)
+
+    # 4. LaTeX2e / LaTeX3 expl3 Package/Class (.sty/.cls)
+    sty = "\\ProvidesExplPackage{prism}{2026}{1.0}{demo}\n\\tl_new:N \\l_prism_tl\n\\cs_new_protected:Npn \\prism_run:\n  {\n    \\tl_use:N \\l_prism_tl\n  }\n\\newcommand{\\foo}[1]{#1}\n"
+    sevs = extract_skeleton(sty, "prism.sty")
+    _assert_disjoint_invariants(sevs, len(sty.splitlines()))
+    assert sevs[0].kind == "imports" and any("prism_run" in e.event_id and e.end_line == 6 for e in sevs) and any("foo" in e.event_id for e in sevs)
+
+    # 5. TPTP ATP (.tptp/.ax)
+    tptp = "include('grp.ax').\nfof(id, axiom, ![X]: f(X)=X).\nfof(g, conjecture, f(a)=a).\n"
+    tevs = extract_skeleton(tptp, "grp.tptp")
+    _assert_disjoint_invariants(tevs, len(tptp.splitlines()))
+    assert tevs[0].kind == "imports" and any("fof:g" in e.event_id for e in tevs)
 
 
 
