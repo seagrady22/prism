@@ -318,6 +318,11 @@ __all__ = [
     "extract_pkl_skeleton",
     "extract_automake_skeleton",
     "extract_usda_skeleton",
+    "extract_gettext_po_skeleton",
+    "extract_fluent_ftl_skeleton",
+    "extract_ini_cfg_skeleton",
+    "extract_plist_pbxproj_skeleton",
+    "extract_nginx_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -397,6 +402,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sls", ".kicad_sch", ".kicad_pcb", ".xcconfig", ".zon", ".mch", ".ref", ".imp",
         ".rq", ".sparql", ".ttl", ".cypher", ".cql", ".prql", ".service", ".timer", ".socket",
         ".vim", ".prisma", ".pkl", ".am", ".usda",
+        ".po", ".pot", ".ftl", ".ini", ".cfg", ".plist", ".pbxproj", ".nginx",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5443,6 +5449,36 @@ def extract_usda_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_gettext_po_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_gettext_po_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fluent_ftl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_fluent_ftl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ini_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_ini_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_plist_pbxproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_plist_pbxproj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nginx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_nginx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5982,6 +6018,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_automake_skeleton(source, path, band=band)
     if suf == ".usda":
         return extract_usda_skeleton(source, path, band=band)
+    if suf in (".po", ".pot"):
+        return extract_gettext_po_skeleton(source, path, band=band)
+    if suf == ".ftl":
+        return extract_fluent_ftl_skeleton(source, path, band=band)
+    if suf in (".ini", ".cfg"):
+        return extract_ini_cfg_skeleton(source, path, band=band)
+    if suf in (".plist", ".pbxproj"):
+        return extract_plist_pbxproj_skeleton(source, path, band=band)
+    if suf == ".nginx":
+        return extract_nginx_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

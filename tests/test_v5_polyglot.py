@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v95"
+    assert PARSER_CACHE_VERSION == "prism-skel-v97"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3979,6 +3979,42 @@ def test_tier56_vimscript_prisma_pkl_automake_usda_extractors() -> None:
     uevs = extract_skeleton(usda, "scene.usda")
     _assert_disjoint_invariants(uevs, len(usda.splitlines()))
     assert any("usda_layer" in e.event_id for e in uevs) and any("Xform_W" in e.event_id for e in uevs)
+
+
+def test_tier57_gettext_fluent_ini_plist_nginx_extractors() -> None:
+    # 1. GNU Gettext PO (.po/.pot)
+    po = '# hdr\nmsgid ""\nmsgstr "Language: en\\n"\n\nmsgid "Hi"\nmsgstr "Hi"\n'
+    pevs = extract_skeleton(po, "en.po")
+    _assert_disjoint_invariants(pevs, len(po.splitlines()))
+    assert pevs[0].kind == "imports" and len(pevs) >= 2
+
+    # 2. Mozilla Fluent (.ftl)
+    ftl = "-brand = Prism\nwelcome = Hello { -brand }\n    .tip = Go\n"
+    fevs = extract_skeleton(ftl, "app.ftl")
+    _assert_disjoint_invariants(fevs, len(ftl.splitlines()))
+    assert any("brand" in e.event_id for e in fevs) and any("welcome" in e.event_id for e in fevs)
+
+    # 3. INI / CFG (.ini/.cfg)
+    ini = "[metadata]\nname = prism\n\n[options]\nzip_safe = False\n"
+    ievs = extract_skeleton(ini, "setup.cfg")
+    _assert_disjoint_invariants(ievs, len(ini.splitlines()))
+    assert len(ievs) == 2 and any("metadata" in e.event_id for e in ievs)
+
+    # 4. Apple Plist / Xcode PBXProj (.plist/.pbxproj)
+    pl = '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n  <key>CFBundleName</key>\n  <string>Prism</string>\n</dict>\n</plist>\n'
+    plevs = extract_skeleton(pl, "Info.plist")
+    _assert_disjoint_invariants(plevs, len(pl.splitlines()))
+    assert any("CFBundleName" in e.event_id for e in plevs)
+    pbx = "// !$*UTF8*$!\n{\n/* Begin PBXBuildFile section */\n  A1 = {};\n/* End PBXBuildFile section */\n}\n"
+    pbevs = extract_skeleton(pbx, "project.pbxproj")
+    _assert_disjoint_invariants(pbevs, len(pbx.splitlines()))
+    assert any("PBXBuildFile" in e.event_id for e in pbevs)
+
+    # 5. Nginx (.nginx)
+    ngx = "worker_processes auto;\nhttp {\n  upstream api {\n    server 127.0.0.1:8080;\n  }\n  server {\n    listen 80;\n  }\n}\n"
+    nevs = extract_skeleton(ngx, "site.nginx")
+    _assert_disjoint_invariants(nevs, len(ngx.splitlines()))
+    assert any("http.upstream_api" in e.event_id for e in nevs) and any("http.server" in e.event_id for e in nevs)
 
 
 
