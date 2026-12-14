@@ -111,6 +111,11 @@ __all__ = [
     "extract_makefile_skeleton",
     "extract_sfc_skeleton",
     "extract_pascal_skeleton",
+    "extract_css_skeleton",
+    "extract_elm_skeleton",
+    "extract_vala_skeleton",
+    "extract_wat_skeleton",
+    "extract_objcpp_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -138,7 +143,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-15 (Whitepaper..Pascal = 60 universal OSS languages!)
+        # Tier 8-16 (Whitepaper..ObjC++ = 65 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -149,6 +154,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".proto", ".ps1", ".psm1", ".lean", ".cmake",
         ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
         ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
+        ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -3715,6 +3721,36 @@ def extract_pascal_skeleton(source: str, path: str, *, band: str | None = None) 
     return _fn(source, path, band=band)
 
 
+def extract_css_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_css_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_elm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_elm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vala_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_vala_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wat_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_wat_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_objcpp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_objcpp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3840,6 +3876,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_sfc_skeleton(source, path, band=band)
     if suf in (".pas", ".pp"):
         return extract_pascal_skeleton(source, path, band=band)
+    if suf in (".css", ".scss"):
+        return extract_css_skeleton(source, path, band=band)
+    if suf == ".elm":
+        return extract_elm_skeleton(source, path, band=band)
+    if suf == ".vala":
+        return extract_vala_skeleton(source, path, band=band)
+    if suf == ".wat":
+        return extract_wat_skeleton(source, path, band=band)
+    if suf == ".mm":
+        return extract_objcpp_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

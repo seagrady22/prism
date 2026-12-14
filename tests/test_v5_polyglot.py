@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v17"
+    assert PARSER_CACHE_VERSION == "prism-skel-v18"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -29,6 +29,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".proto", ".ps1", ".psm1", ".lean", ".cmake",
         ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
         ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
+        ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1407,3 +1408,90 @@ def test_tier15_awk_tcl_make_sfc_pascal_extractors() -> None:
     ns_evs = extract_skeleton(cpp_ns, "Application.cpp")
     _assert_disjoint_invariants(ns_evs, len(cpp_ns.splitlines()))
     assert any(e.event_id.endswith("m_default_line_length") and e.start_line == 2 for e in ns_evs)
+
+
+def test_tier16_css_elm_vala_wat_objcpp_extractors() -> None:
+    # 1. CSS/SCSS (.scss)
+    scss_src = (
+        '@use "variables";\n\n'
+        "$primary: #0d6efd;\n\n"
+        "@mixin button-variant($bg) {\n"
+        "  background: $bg;\n"
+        "}\n\n"
+        ".btn-primary {\n"
+        "  @include button-variant($primary);\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(scss_src, "buttons.scss")
+    _assert_disjoint_invariants(cevs, len(scss_src.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::button-variant") and e.kind == "func" for e in cevs)
+
+    # 2. Elm (.elm)
+    elm_src = (
+        "module List exposing (map)\n"
+        "import Basics exposing (..)\n\n"
+        "type Maybe a = Just a | Nothing\n\n"
+        "{-| Transform every element. -}\n"
+        "map : (a -> b) -> List a -> List b\n"
+        "map f xs =\n"
+        "    xs\n"
+    )
+    eevs = extract_skeleton(elm_src, "List.elm")
+    _assert_disjoint_invariants(eevs, len(elm_src.splitlines()))
+    assert eevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Maybe") and e.kind == "class" for e in eevs)
+    assert any(e.event_id.endswith("::map") and e.kind == "func" and e.start_line == 6 for e in eevs)
+
+    # 3. Vala (.vala)
+    vala_src = (
+        "using GLib;\n\n"
+        "namespace Vala {\n"
+        "  public class Parser {\n"
+        "    public void parse(string src) {\n"
+        "      return;\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    vevs = extract_skeleton(vala_src, "parser.vala")
+    _assert_disjoint_invariants(vevs, len(vala_src.splitlines()))
+    assert vevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Vala.Parser.parse") and e.kind == "method" for e in vevs)
+
+    # 4. WAT (.wat)
+    wat_src = (
+        "(module $calc\n"
+        '  (import "env" "log" (func $log (param i32)))\n'
+        "  (func $add (param i32 i32) (result i32)\n"
+        "    local.get 0\n"
+        "    local.get 1\n"
+        "    i32.add)\n"
+        ")\n"
+    )
+    wevs = extract_skeleton(wat_src, "calc.wat")
+    _assert_disjoint_invariants(wevs, len(wat_src.splitlines()))
+    assert any(e.event_id.endswith("::calc.add") and e.kind == "func" for e in wevs)
+
+    # 5. Objective-C++ (.mm)
+    mm_src = (
+        "#import <Metal/Metal.h>\n\n"
+        "@interface MPSStream : NSObject\n"
+        "- (void)synchronize;\n"
+        "@end\n\n"
+        "@implementation MPSStream\n"
+        "- (void)synchronize {\n"
+        "  return;\n"
+        "}\n"
+        "@end\n"
+        "namespace {\n"
+        "static void run_kernel(int n) {\n"
+        "  return;\n"
+        "}\n"
+        "}\n"
+    )
+    mevs = extract_skeleton(mm_src, "MPSStream.mm")
+    _assert_disjoint_invariants(mevs, len(mm_src.splitlines()))
+    assert mevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::MPSStream.synchronize") and e.kind == "method" for e in mevs)
+    assert any(e.event_id.endswith("run_kernel") and e.kind == "func" for e in mevs)
