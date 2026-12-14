@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v11"
+    assert PARSER_CACHE_VERSION == "prism-skel-v12"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -827,3 +827,76 @@ def test_tier9_solidity_systemverilog_and_nim_extractors() -> None:
     cevs = extract_skeleton(c_inline_macros, "codec.c")
     _assert_disjoint_invariants(cevs, len(c_inline_macros.splitlines()))
     assert len(cevs) == 4
+
+
+def test_tier10_lisp_groovy_fsharp_extractors() -> None:
+    # 1. Lisp / Emacs Lisp / Racket
+    el_src = (
+        "(require 'magit-section)\n\n"
+        ";; Refresh status\n"
+        "(defun magit-refresh (arg)\n"
+        "  (when (eq arg ?\\()\n"
+        "    t))\n\n"
+        "(defvar magit-status-hook nil)\n"
+    )
+    eevs = extract_skeleton(el_src, "magit-status.el")
+    _assert_disjoint_invariants(eevs, len(el_src.splitlines()))
+    assert eevs[0].kind == "imports"
+    fn_ev = [e for e in eevs if e.event_id.endswith("::magit-refresh")][0]
+    assert fn_ev.start_line == 3 and fn_ev.end_line == 6  # `?\(` char lit must not close S-exp early!
+    assert any(e.event_id.endswith("::magit-status-hook") and e.kind == "const" for e in eevs)
+
+    # 2. Groovy
+    grv_src = (
+        "package nextflow\n"
+        "import groovy.transform.CompileStatic\n\n"
+        "@CompileStatic\n"
+        "class Session {\n"
+        "    def start(int n) {\n"
+        "        return n + 1\n"
+        "    }\n"
+        "}\n"
+    )
+    gevs = extract_skeleton(grv_src, "Session.groovy")
+    _assert_disjoint_invariants(gevs, len(grv_src.splitlines()))
+    assert gevs[0].kind == "imports" and gevs[0].end_line == 2
+    assert any(e.event_id.endswith("::Session") and e.kind == "class" and e.container_end_line == 9 for e in gevs)
+    assert any(e.event_id.endswith("::Session.start") and e.kind == "method" for e in gevs)
+
+    # 3. F#
+    fs_src = (
+        "module FSharp.Compiler.Optimizer\n"
+        "open System.Collections.Generic\n\n"
+        "type OptEnv =\n"
+        "    { InlineLimit: int }\n\n"
+        "module Inner =\n"
+        "    let rec optimize env expr =\n"
+        "        expr\n"
+    )
+    fevs = extract_skeleton(fs_src, "Optimizer.fs")
+    _assert_disjoint_invariants(fevs, len(fs_src.splitlines()))
+    assert any(e.event_id.endswith("::OptEnv") and e.kind == "class" for e in fevs)
+    assert any(e.event_id.endswith("::Inner.optimize") and e.kind == "method" for e in fevs)
+
+    # 4. Wave 16 C/C++ regressions: MicroPython wrapped fn, TinyCC ElfW(Phdr), Nix ctor `#if` before `,`
+    c_w16 = (
+        "mp_vm_return_kind_t MICROPY_WRAP(mp_execute_bytecode)(int x) {\n"
+        "  return x;\n"
+        "}\n"
+        "static ElfW(Phdr) *fill_phdr(ElfW(Phdr) *ph) {\n"
+        "  return ph;\n"
+        "}\n"
+        "EvalState::EvalState(int a)\n"
+        "  : x{a}\n"
+        "#if USE_GC\n"
+        "  , y(a)\n"
+        "#endif\n"
+        "{\n"
+        "}\n"
+    )
+    wevs = extract_skeleton(c_w16, "eval.cc")
+    _assert_disjoint_invariants(wevs, len(c_w16.splitlines()))
+    assert [e.kind for e in wevs] == ["func", "func", "func"]
+    assert wevs[0].event_id.endswith("::mp_execute_bytecode")
+    assert wevs[1].event_id.endswith("::fill_phdr")
+    assert wevs[2].event_id.endswith("::EvalState.EvalState") and wevs[2].end_line == 13

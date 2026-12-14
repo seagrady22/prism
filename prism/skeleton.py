@@ -84,6 +84,9 @@ __all__ = [
     "extract_solidity_skeleton",
     "extract_systemverilog_skeleton",
     "extract_nim_skeleton",
+    "extract_lisp_skeleton",
+    "extract_groovy_skeleton",
+    "extract_fsharp_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -111,10 +114,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-9 (Whitepaper + Erlang + Clojure + Solidity + SystemVerilog + Nim = 33 universal languages!)
+        # Tier 8-10 (Whitepaper + Erlang + Clojure + Solidity + SystemVerilog + Nim + Lisp/Scheme/Elisp + Groovy + F# = 36 langs!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
+        ".lisp", ".scm", ".ss", ".el", ".rkt",
+        ".groovy", ".gradle", ".fs", ".fsi",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -2575,16 +2580,35 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     if attr_end != -1:
                         k = attr_end
                         continue
-                if tk.kind == "IDENT" and _CPP_CAPS_MACRO_RX.match(tk.text) and k + 1 < hi and code_toks[k + 1].text == "(":
-                    # Inline ALL-CAPS attribute/return-type/pack macro on same line (`METHODDEF(int) fn(...)`, `BROTLI_MODEL("small") uint32_t x`, `LZ4_PACK(...) T;`)
+                if tk.kind == "IDENT" and (_CPP_CAPS_MACRO_RX.match(tk.text) or tk.text[0].isupper()) and k + 1 < hi and code_toks[k + 1].text == "(":
+                    # Inline attribute/return-type/pack macro on same line (`METHODDEF(int) fn(...)`, `ElfW(Phdr) *fill(...)`, `BROTLI_MODEL("small") uint32_t x`)
+                    # Never swallow constructors (`Foo::Foo() = default`, `~Foo()`), or macro-wrapped fn names (`MICROPY_WRAP(fn)(args)`)!
+                    prev_t = code_toks[k - 1].text if k > cur else ""
                     end_p = _cpp_match_balanced(code_toks, k + 1, "(", ")", hi)
                     if (
-                        end_p + 1 < hi
+                        prev_t not in ("::", "~")
+                        and end_p + 1 < hi
                         and code_toks[end_p + 1].start_line == code_toks[end_p].end_line
-                        and code_toks[end_p + 1].text not in ("{", ";", ":", "->")
+                        and code_toks[end_p + 1].text not in ("{", ";", ":", "->", "(", "=")
                     ):
-                        k = end_p + 1
-                        continue
+                        if _CPP_CAPS_MACRO_RX.match(tk.text):
+                            k = end_p + 1
+                            continue
+                        # Mixed-case return-type wrapper (`ElfW(Word) elf_hash(...)`, `ElfW(Phdr) *fill_phdr(...)`):
+                        # must be followed on same line by optional `*`/`&` + non-keyword/non-CAPS ident + `(` before any `:`/`=`/`{`
+                        j = end_p + 1
+                        while j < hi and code_toks[j].start_line == code_toks[end_p].end_line and code_toks[j].text in ("*", "&", "const", "volatile"):
+                            j += 1
+                        if (
+                            j + 1 < hi
+                            and code_toks[j].start_line == code_toks[end_p].end_line
+                            and code_toks[j].kind == "IDENT"
+                            and code_toks[j].text not in _CPP_QUAL_KW
+                            and not _CPP_CAPS_MACRO_RX.match(code_toks[j].text)
+                            and code_toks[j + 1].text == "("
+                        ):
+                            k = end_p + 1
+                            continue
                 if tk.kind == "IDENT" and tk.text == "operator":
                     op_name, k = _cpp_skip_operator_name(code_toks, k, hi)
                     continue
@@ -2747,6 +2771,8 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                             elif after < hi and code_toks[after].text == "{":
                                 after = _cpp_match_balanced(code_toks, after, "{", "}", hi) + 1
                             if after < hi and code_toks[after].text == "...":
+                                after += 1
+                            while after < hi and code_toks[after].kind == "PREPROC":
                                 after += 1
                             if after < hi and code_toks[after].text == ",":
                                 after += 1
@@ -3453,6 +3479,24 @@ def extract_nim_skeleton(source: str, path: str, *, band: str | None = None) -> 
     return _fn(source, path, band=band)
 
 
+def extract_lisp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier9 import extract_lisp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_groovy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier9 import extract_groovy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fsharp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier9 import extract_fsharp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3524,6 +3568,12 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_systemverilog_skeleton(source, path, band=band)
     if suf in (".nim", ".nims"):
         return extract_nim_skeleton(source, path, band=band)
+    if suf in (".lisp", ".scm", ".ss", ".el", ".rkt"):
+        return extract_lisp_skeleton(source, path, band=band)
+    if suf in (".groovy", ".gradle"):
+        return extract_groovy_skeleton(source, path, band=band)
+    if suf in (".fs", ".fsi"):
+        return extract_fsharp_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
