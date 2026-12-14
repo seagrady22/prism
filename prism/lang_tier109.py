@@ -132,7 +132,10 @@ def extract_bio_gfa_xvg_skeleton(source: str, path: str, *, band: str | None = N
 
 
 # 2. Query / Semantic Pig / AQL / Gremlin / SHACL / ShEx (.pig, .aql, .gremlin, .shacl, .shex, .nt, .rdfs)
-_QSEM_RE = re.compile(r"^\s*(?:(REGISTER|DEFINE|IMPORT|PREFIX|@prefix)\s+(\S+)|([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:LOAD|FILTER|FOREACH|GROUP|JOIN|ORDER|UNION|DISTINCT)\b|(FOR|LET|RETURN|INSERT|UPDATE|UPSERT)\s+|([A-Za-z0-9_:-]+)\s+(?:a\s+sh:NodeShape|a\s+rdfs:Class|\{)|<(rdfs:Class|rdf:Property|owl:Class)\b)")
+_QSEM_RE = re.compile(
+    r"^\s*(?:(REGISTER|DEFINE|IMPORT|PREFIX|@prefix|SET|%default)\s+(\S+)|([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:LOAD|FILTER|FOREACH|GROUP|COGROUP|JOIN|ORDER|UNION|DISTINCT|LIMIT|SAMPLE|SPLIT|CROSS|STREAM)\b|(STORE|DUMP|FOR|LET|RETURN|INSERT|UPDATE|UPSERT)\s+([^\s;]+)|([A-Za-z0-9_:-]+)\s+(?:a\s+sh:NodeShape|a\s+rdfs:Class|\{)|<(rdfs:Class|rdf:Property|owl:Class)\b)",
+    re.IGNORECASE,
+)
 
 
 def extract_pig_aql_shacl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -142,13 +145,17 @@ def extract_pig_aql_shacl_skeleton(source: str, path: str, *, band: str | None =
         m = _QSEM_RE.match(ln)
         if m and len(anchors) < 120:
             if m.group(1):
-                anchors.append((idx + 1, "imports", f"q:{m.group(1).lower()}:{m.group(2)[:20]}", ln.strip()))
+                kw = m.group(1).lower().lstrip("%@")
+                nm = m.group(2).strip("'\";")[:20]
+                anchors.append((idx + 1, "imports", f"q:{kw}:{nm}", ln.strip()))
             elif m.group(3):
                 anchors.append((idx + 1, "func", f"pig:{m.group(3)[:26]}", ln.strip()))
             elif m.group(4):
-                anchors.append((idx + 1, "func", f"aql:{m.group(4).lower()}:L{idx+1}", ln.strip()))
+                kw = m.group(4).lower()
+                nm = (m.group(5) or f"L{idx+1}").strip("'\";")[:20]
+                anchors.append((idx + 1, "func", f"q:{kw}:{nm}", ln.strip()))
             else:
-                nm = m.group(5) or m.group(6) or f"L{idx+1}"
+                nm = m.group(6) or m.group(7) or f"L{idx+1}"
                 anchors.append((idx + 1, "class", f"sem:{nm[:26]}", ln.strip()))
     return tuple(_anchors_to_events(path, lines, anchors, "querysem"))
 

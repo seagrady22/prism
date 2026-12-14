@@ -583,6 +583,11 @@ __all__ = [
     "extract_vk_mesh_task_shader_skeleton",
     "extract_embed_scatter_hex_skeleton",
     "extract_musescore_metafont_skeleton",
+    "extract_zeek_bird_routing_skeleton",
+    "extract_orbital_astro_las_skeleton",
+    "extract_game_zscript_sqf_wml_skeleton",
+    "extract_graphml_gexf_pajek_skeleton",
+    "extract_pvs_mizar_twelf_hal_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -798,6 +803,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mesh", ".task", ".rint", ".rcall",
         ".sct", ".icf", ".lkr", ".s28", ".s37", ".ihx", ".hex",
         ".mscx", ".epd", ".ki2", ".mf", ".mom",
+        ".zeek", ".bro", ".bird", ".frr", ".ipf", ".unbound", ".acl",
+        ".tle", ".sp3", ".vot", ".ssc", ".stc", ".las",
+        ".sqf", ".pwn", ".zsc", ".acs", ".decorate", ".lsl", ".wml",
+        ".graphml", ".gexf", ".pajek", ".tgf", ".ncol", ".sif",
+        ".pvs", ".acl2", ".mizar", ".miz", ".lf", ".twelf", ".hal",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7657,6 +7667,36 @@ def extract_musescore_metafont_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_zeek_bird_routing_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_zeek_bird_routing_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_orbital_astro_las_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_orbital_astro_las_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_game_zscript_sqf_wml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_game_zscript_sqf_wml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_graphml_gexf_pajek_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_graphml_gexf_pajek_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pvs_mizar_twelf_hal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_pvs_mizar_twelf_hal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8726,6 +8766,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_embed_scatter_hex_skeleton(source, path, band=band)
     if suf in (".mscx", ".epd", ".ki2", ".mf", ".mom"):
         return extract_musescore_metafont_skeleton(source, path, band=band)
+    if suf in (".zeek", ".bro", ".bird", ".frr", ".ipf", ".unbound", ".acl"):
+        return extract_zeek_bird_routing_skeleton(source, path, band=band)
+    if suf in (".tle", ".sp3", ".vot", ".ssc", ".stc", ".las"):
+        return extract_orbital_astro_las_skeleton(source, path, band=band)
+    if suf in (".sqf", ".pwn", ".zsc", ".acs", ".decorate", ".lsl", ".wml"):
+        return extract_game_zscript_sqf_wml_skeleton(source, path, band=band)
+    if suf in (".graphml", ".gexf", ".pajek", ".tgf", ".ncol", ".sif"):
+        return extract_graphml_gexf_pajek_skeleton(source, path, band=band)
+    if suf in (".pvs", ".acl2", ".mizar", ".miz", ".lf", ".twelf", ".hal"):
+        return extract_pvs_mizar_twelf_hal_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

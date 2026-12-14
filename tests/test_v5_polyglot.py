@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v176"
+    assert PARSER_CACHE_VERSION == "prism-skel-v177"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6013,6 +6013,44 @@ def test_rust_included_indented_fragment_regression() -> None:
     assert any(i.endswith("::W") for i in ids)
     assert any(i.endswith("::f1") for i in ids)
     assert any(i.endswith("::f2") for i in ids)
+
+
+def test_tier110_zeek_las_zscript_graphml_pvs_and_pig_heal() -> None:
+    # Wave 115 W1 QA heal: lowercase Pig Latin (register, load, STORE, %default) in binarypig_pig
+    pig = "%default INPUT 'in.seq'\nregister 'pig.jar';\ndata = load '$INPUT';\nSTORE data INTO '$OUT';\n"
+    pigs = extract_skeleton(pig, "scan.pig")
+    _assert_disjoint_invariants(pigs, len(pig.splitlines()))
+    assert any("pig:data" in e.event_id for e in pigs) and any("q:store:data" in e.event_id for e in pigs)
+
+    # 1. Zeek/Bro NSM & Routing (.zeek/.bro/.bird/.frr/.ipf/.unbound/.acl, #532)
+    zk = "@load base/protocols/http\nmodule HTTPDetect;\nevent http_request(c: connection) {\n  print c$id;\n}\n"
+    zevs = extract_skeleton(zk, "detect.zeek")
+    _assert_disjoint_invariants(zevs, len(zk.splitlines()))
+    assert any("net:http_request" in e.event_id for e in zevs)
+
+    # 2. Geo/Orbital/Astronomy (.tle/.sp3/.vot/.ssc/.stc/.las, #533)
+    las = "~Version Information\n VERS. 2.0\n~Curve Information\n DEPT.M : Depth\n~Ascii\n 100.0 12.3\n"
+    levs = extract_skeleton(las, "well.las")
+    _assert_disjoint_invariants(levs, len(las.splitlines()))
+    assert any("astro:Version" in e.event_id for e in levs)
+
+    # 3. Game Modding & Scripting (.sqf/.pwn/.zsc/.acs/.decorate/.lsl/.wml, #534)
+    zsc = "class PlasmaBolt : Actor {\n  void Tick() {\n    Super.Tick();\n  }\n}\n"
+    gevs = extract_skeleton(zsc, "actor.zsc")
+    _assert_disjoint_invariants(gevs, len(zsc.splitlines()))
+    assert any("game:PlasmaBolt" in e.event_id for e in gevs)
+
+    # 4. Graph Exchange (.graphml/.gexf/.pajek/.tgf/.ncol/.sif, #535)
+    gml = "<graphml>\n  <key id=\"w\" for=\"edge\"/>\n  <graph id=\"G\">\n    <node id=\"n0\"/>\n  </graph>\n</graphml>\n"
+    mevs = extract_skeleton(gml, "net.graphml")
+    _assert_disjoint_invariants(mevs, len(gml.splitlines()))
+    assert any("graph:graph" in e.event_id for e in mevs)
+
+    # 5. Formal Proof Assistants PVS/ACL2/Mizar/Twelf & HAL (.pvs/.acl2/.mizar/.miz/.lf/.twelf/.hal, #536)
+    pvs = "arith : THEORY\nBEGIN\n  comm : LEMMA FORALL (x,y: nat): x + y = y + x\nEND arith\n"
+    fevs = extract_skeleton(pvs, "arith.pvs")
+    _assert_disjoint_invariants(fevs, len(pvs.splitlines()))
+    assert any("proof:comm" in e.event_id for e in fevs)
 
 
 
