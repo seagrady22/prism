@@ -163,6 +163,11 @@ __all__ = [
     "extract_modelica_skeleton",
     "extract_nushell_skeleton",
     "extract_sml_skeleton",
+    "extract_alloy_skeleton",
+    "extract_promela_skeleton",
+    "extract_fish_skeleton",
+    "extract_squirrel_skeleton",
+    "extract_opencl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -211,6 +216,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".wit", ".hlsl", ".hlsli", ".webidl", ".idl", ".pony", ".pro", ".prolog", ".thy",
         ".gd", ".qml", ".res", ".resi", ".fst", ".fsti", ".p4",
         ".mojo", ".chpl", ".mo", ".nu", ".sml", ".sig",
+        ".als", ".pml", ".fish", ".nut", ".cl",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -635,10 +641,14 @@ _TS_DECL_RX = re.compile(
     r"(function|class|interface|type|const\s+enum|enum|const|let|var)\s+"
     r"([A-Za-z_$][A-Za-z0-9_$]*)"
 )
-_TS_IMPORT_RX = re.compile(r"^import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])")
-_TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s*|import\s*)["']([^"']+)["']""")
+_TS_IMPORT_RX = re.compile(r"^(?:import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])|goog\.(?:provide|require|module)\s*\()")
+_TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s*|import\s*|goog\.(?:provide|require|module)\s*\(\s*)["']([^"']+)["']""")
 _TS_ANON_DEFAULT_RX = re.compile(r"^export\s+default\s*(?:[\{\[\(]|new\b|[A-Za-z_$])")
 _TS_SUITE_RX = re.compile(r"^(describe|suite|context|test|it)(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\(")
+_TS_NS_ASSIGN_RX = re.compile(
+    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(class|function)\b"
+)
+_TS_IIFE_OR_CALL_RX = re.compile(r"^(?:\(\s*(?:async\s+)?function\b|\(\s*\([^)]*\)\s*=>|angular\.module\s*\(|\$\s*\()")
 _TS_REGEX_PRECEDERS = frozenset({
     "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
     "+", "-", "*", "%", ">", "=>", "return", "case", "throw", "in", "of",
@@ -1151,6 +1161,30 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 lbl = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"L{i + 1}"
                 sig = f"{stripped}  // {doc}" if doc else stripped
                 _add(f"{ms.group(1)}_{lbl}", "block", start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
+            mns = _TS_NS_ASSIGN_RX.match(raw_ln)
+            if mns:
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                n_kw = mns.group(3)
+                end = _ts_find_decl_end(lines, i, n_kw)
+                n_kind = "class" if n_kw == "class" else ("async_func" if mns.group(2) else "func")
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add(mns.group(1), n_kind, start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
+            miife = _TS_IIFE_OR_CALL_RX.match(raw_ln)
+            if miife:
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                end = _ts_find_decl_end(lines, i, "const")
+                m_lbl = re.search(r"""["']([A-Za-z0-9_.-]{1,36})["']""", raw_ln)
+                lbl = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"iife_L{i + 1}"
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add(lbl, "block", start, end, _clip(sig), band)
                 floor = max(floor, end)
                 i = max(i + 1, end)
                 continue
@@ -4230,6 +4264,36 @@ def extract_sml_skeleton(source: str, path: str, *, band: str | None = None) -> 
     return _fn(source, path, band=band)
 
 
+def extract_alloy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_alloy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_promela_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_promela_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fish_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_fish_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_squirrel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_squirrel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opencl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_opencl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4459,6 +4523,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nushell_skeleton(source, path, band=band)
     if suf in (".sml", ".sig"):
         return extract_sml_skeleton(source, path, band=band)
+    if suf == ".als":
+        return extract_alloy_skeleton(source, path, band=band)
+    if suf == ".pml":
+        return extract_promela_skeleton(source, path, band=band)
+    if suf == ".fish":
+        return extract_fish_skeleton(source, path, band=band)
+    if suf == ".nut":
+        return extract_squirrel_skeleton(source, path, band=band)
+    if suf == ".cl":
+        return extract_opencl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

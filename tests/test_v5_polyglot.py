@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v36"
+    assert PARSER_CACHE_VERSION == "prism-skel-v38"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -34,6 +34,12 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
         ".idr", ".agda", ".dhall", ".hx", ".s", ".asm",
         ".dfy", ".kk", ".bicep", ".dockerfile", ".meson",
+        ".g4", ".scad", ".just", ".mlir", ".td",
+        ".y", ".yy", ".l", ".raku", ".rakumod", ".cob", ".cbl", ".cpy", ".st", ".fth", ".4th",
+        ".wit", ".hlsl", ".hlsli", ".webidl", ".idl", ".pony", ".pro", ".prolog", ".thy",
+        ".gd", ".qml", ".res", ".resi", ".fst", ".fsti", ".p4",
+        ".mojo", ".chpl", ".mo", ".nu", ".sml", ".sig",
+        ".als", ".pml", ".fish", ".nut", ".cl",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2455,3 +2461,129 @@ def test_tier25_mojo_chapel_modelica_nushell_sml_extractors() -> None:
     assert any(e.event_id.endswith("::Tilemap") for e in tre)
     assert any(e.event_id.endswith("::describe_Cache") and e.end_line == 7 for e in tre)
     assert any(e.event_id.endswith("::default") and e.end_line == 10 for e in tre)
+
+
+def test_tier26_alloy_promela_fish_squirrel_opencl_extractors() -> None:
+    # 1. Alloy (.als)
+    als = (
+        "module chord\n"
+        "open util/ordering[Time]\n"
+        "-- Node signature\n"
+        "sig Node {\n"
+        "  succ: Node\n"
+        "}\n"
+        "pred valid(n: Node) {\n"
+        "  some n.succ\n"
+        "}\n"
+    )
+    aevs = extract_skeleton(als, "chord.als")
+    _assert_disjoint_invariants(aevs, len(als.splitlines()))
+    assert aevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Node") and e.kind == "class" and e.start_line == 3 for e in aevs)
+    assert any(e.event_id.endswith("::valid") and e.kind == "func" for e in aevs)
+
+    # 2. Promela / Spin (.pml)
+    pml = (
+        "#define N 4\n"
+        "mtype = { REQ, ACK };\n"
+        "proctype Worker(byte id) {\n"
+        "  printf(\"id=%d\\n\", id);\n"
+        "}\n"
+        "init {\n"
+        "  run Worker(1);\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(pml, "proto.pml")
+    _assert_disjoint_invariants(pevs, len(pml.splitlines()))
+    assert any(e.event_id.endswith("::Worker") and e.kind == "func" for e in pevs)
+    assert any(e.event_id.endswith("::init") and e.kind == "func" for e in pevs)
+
+    # 3. Fish Shell (.fish)
+    fish = (
+        "set -g fish_color_normal normal\n"
+        "# Prompt helper\n"
+        "function fish_prompt\n"
+        "  if test -n \"$USER\"\n"
+        "    echo $USER\n"
+        "  end\n"
+        "end\n"
+    )
+    fevs = extract_skeleton(fish, "prompt.fish")
+    _assert_disjoint_invariants(fevs, len(fish.splitlines()))
+    assert any(e.event_id.endswith("::fish_prompt") and e.kind == "func" and e.start_line == 2 and e.end_line == 7 for e in fevs)
+
+    # 4. Squirrel (.nut)
+    nut = (
+        "class PathFinder {\n"
+        "  constructor(grid) {\n"
+        "    this.grid = grid;\n"
+        "  }\n"
+        "  function Find(start) {\n"
+        "    return start;\n"
+        "  }\n"
+        "}\n"
+    )
+    nevs = extract_skeleton(nut, "pathfinder.nut")
+    _assert_disjoint_invariants(nevs, len(nut.splitlines()))
+    assert any(e.event_id.endswith("::PathFinder.Find") and e.kind == "method" for e in nevs)
+
+    # 5. OpenCL C (.cl)
+    cl = (
+        "#include \"common.h\"\n"
+        "typedef struct { float r, g, b; } rgb_t;\n"
+        "__kernel void blur(__global float *out, int n) {\n"
+        "  int i = get_global_id(0);\n"
+        "  out[i] = 0.0f;\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cl, "blur.cl")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::blur") and e.kind == "func" for e in cevs)
+
+    # 6. Wave 32 real-OSS regressions:
+    # (a) OpenCL `_CL_OVERLOADABLE` macro qualifier + `static constant` lookup table (`pocl_opencl_cl`)
+    cl_reg = (
+        "static constant int T1[] = {\n  1, 2, 3,\n};\n"
+        "_CL_OVERLOADABLE half log10(half x) {\n  return T1[0];\n}\n"
+    )
+    clr = extract_skeleton(cl_reg, "log10f16.cl")
+    _assert_disjoint_invariants(clr, len(cl_reg.splitlines()))
+    assert any(e.event_id.endswith("::T1") for e in clr)
+    assert any(e.event_id.endswith("::log10") and e.kind == "func" for e in clr)
+
+    # (b) Squirrel `<-` slot method & slot const (`openttd_ai_nut`)
+    nut_reg = (
+        "GSWindow.WN_GAME <- 1;\n"
+        "AISign.GetMax <- function(x) {\n  return x;\n}\n"
+    )
+    nr = extract_skeleton(nut_reg, "compat.nut")
+    _assert_disjoint_invariants(nr, len(nut_reg.splitlines()))
+    assert any(e.event_id.endswith("::AISign.GetMax") and e.kind == "func" for e in nr)
+
+    # (c) Fish config/command lines & top-level `if ... end` (`tide_fish`)
+    fish_reg = "tide_color green\nif status is-interactive\n  echo hi\nend\n"
+    fr = extract_skeleton(fish_reg, "lean.fish")
+    _assert_disjoint_invariants(fr, len(fish_reg.splitlines()))
+    assert len(fr) == 2
+
+    # (d) PHP top-level `return [...]`, `$CONFIG = [...]`, and `Route::group(...)` (`moodle_php`, `nextcloud_php`, `firefly_iii_php`)
+    php_reg = "<?php\n$CONFIG = [\n  'a' => 1,\n];\nRoute::group(['x'], function() {\n  return 1;\n});\nreturn ['v' => 2];\n"
+    pr = extract_skeleton(php_reg, "routes.php")
+    _assert_disjoint_invariants(pr, len(php_reg.splitlines()))
+    assert any(e.event_id.endswith("::CONFIG") for e in pr)
+    assert any(e.event_id.endswith("::Route.group") for e in pr)
+    assert any(e.event_id.endswith("::return_config") for e in pr)
+
+    # (e) JS Google Closure `goog.provide` + `ns.Cls = class { ... }` + IIFE (`shaka_player_js`, `cytoscape_js`)
+    js_reg = (
+        "goog.provide('shaka.Drm');\n"
+        "goog.require('shaka.Log');\n"
+        "shaka.Drm = class {\n  init() { return 1; }\n};\n"
+        "(function(){\n  var x = 1;\n})();\n"
+    )
+    jr = extract_skeleton(js_reg, "drm.js")
+    _assert_disjoint_invariants(jr, len(js_reg.splitlines()))
+    assert jr[0].kind == "imports"
+    assert any(e.event_id.endswith("::shaka.Drm") and e.kind == "class" for e in jr)
+    assert any("iife" in e.event_id for e in jr)

@@ -226,6 +226,33 @@ def _find_brace_block(masked: Sequence[str], start_idx: int, limit_idx: int) -> 
     return open_idx, limit_idx - 1
 
 
+def _find_php_stmt_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> int:
+    """Return 0-based inclusive end line for a top-level PHP statement balanced across `{}`, `[]`, `()`."""
+    d_brace = d_brack = d_paren = 0
+    for j in range(start_idx, limit_idx):
+        for ch in masked[j]:
+            if ch == "{":
+                d_brace += 1
+            elif ch == "}" and d_brace > 0:
+                d_brace -= 1
+            elif ch == "[":
+                d_brack += 1
+            elif ch == "]" and d_brack > 0:
+                d_brack -= 1
+            elif ch == "(":
+                d_paren += 1
+            elif ch == ")" and d_paren > 0:
+                d_paren -= 1
+            elif ch == ";" and d_brace == 0 and d_brack == 0 and d_paren == 0:
+                return j
+    return limit_idx - 1
+
+
+_PHP_RETURN_RX = re.compile(r"^return\s*(?:\[|array\s*\(|new\b)")
+_PHP_TOP_VAR_RX = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_PHP_STATIC_CALL_RX = re.compile(r"^\\?([A-Za-z_][A-Za-z0-9_\\]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
 def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = source.splitlines()
     if not lines:
@@ -353,6 +380,33 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
             first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
             _, close_idx = _find_brace_block(masked, i, n)
             events.append(_ev(path, unique(cname, first + 1), "assign", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        if _PHP_RETURN_RX.match(s):
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            events.append(_ev(path, unique("return_config", first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        m_tvar = _PHP_TOP_VAR_RX.match(s)
+        if m_tvar and not lines[i][0].isspace():
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            events.append(_ev(path, unique(m_tvar.group(1), first + 1), "assign", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        m_scall = _PHP_STATIC_CALL_RX.match(s)
+        if m_scall and not lines[i][0].isspace():
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            cls_leaf = m_scall.group(1).rsplit("\\", 1)[-1]
+            events.append(_ev(path, unique(f"{cls_leaf}.{m_scall.group(2)}", first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
             floor = close_idx + 1
             i = close_idx + 1
             continue
