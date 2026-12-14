@@ -299,7 +299,7 @@ def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
 _EX_USE_RX = re.compile(r"^\s*(?:use|import|alias|require)\s+[A-Za-z_:]")
 _EX_MOD_RX = re.compile(r"^\s*(defmodule|defprotocol|defimpl)\s+([A-Za-z0-9_.,:\s]+?)(?:\s+for\s+([A-Za-z0-9_.,:\s]+?))?\s+do\b")
-_EX_DEF_RX = re.compile(r"^\s*(def|defp|defmacro|defmacrop|defguard|defguardp|defdelegate)\s+([A-Za-z_][A-Za-z0-9_?!]*|[^\s(a-zA-Z0-9_]+)")
+_EX_DEF_RX = re.compile(r"^\s*(def|defp|defn|defnp|defmacro|defmacrop|defguard|defguardp|defdelegate|deftransform|deftransformp)\s+([A-Za-z_][A-Za-z0-9_?!]*|[^\s(a-zA-Z0-9_]+)")
 _EX_STRUCT_RX = re.compile(r"^\s*(defstruct|defexception)\b")
 _EX_ATTR_RX = re.compile(r"^\s*@(?:doc|moduledoc|typedoc|spec|type|typep|opaque|callback|macrocallback|impl|behaviour|behavior|deprecated|compile|enforce_keys|derive|before_compile)\b")
 _EX_DO_OPEN_RX = re.compile(r"(?<!:)\b(?:do|fn)\b(?!:)")

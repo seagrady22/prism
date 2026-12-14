@@ -42,6 +42,7 @@ from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_co
 
 __all__ = [
     "SUPPORTED_SKELETON_SUFFIXES",
+    "SUPPORTED_SKELETON_FILENAMES",
     "MAX_SOURCE_BYTES",
     "SkeletonEvent",
     "CompressedEvent",
@@ -131,6 +132,11 @@ __all__ = [
     "extract_dhall_skeleton",
     "extract_haxe_skeleton",
     "extract_asm_skeleton",
+    "extract_dafny_skeleton",
+    "extract_koka_skeleton",
+    "extract_bicep_skeleton",
+    "extract_dockerfile_skeleton",
+    "extract_meson_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -158,7 +164,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-19 (Whitepaper..Assembly = 80 universal OSS languages!)
+        # Tier 8-20 (Whitepaper..Meson = 85 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -173,7 +179,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rego", ".cue", ".fbs", ".thrift", ".purs",
         ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
         ".idr", ".agda", ".dhall", ".hx", ".s", ".asm",
+        ".dfy", ".kk", ".bicep", ".dockerfile", ".meson",
     }
+)
+SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
+    {"Makefile", "GNUmakefile", "makefile", "Dockerfile", "Containerfile", "meson.build", "meson_options.txt"}
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
 _SENSITIVE_NAMES = frozenset({".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"})
@@ -2134,7 +2144,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
     if not lines:
         return ()
 
-    code_toks, comments = _cpp_tokenize(source)
+    code_toks, comments = _cpp_tokenize("\n".join(lines))
     code_lines: set[int] = set()
     for t in code_toks:
         for ln in range(t.start_line, t.end_line + 1):
@@ -3965,6 +3975,36 @@ def extract_asm_skeleton(source: str, path: str, *, band: str | None = None) -> 
     return _fn(source, path, band=band)
 
 
+def extract_dafny_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_dafny_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_koka_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_koka_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bicep_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_bicep_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dockerfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_dockerfile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_meson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_meson_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4130,6 +4170,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_haxe_skeleton(source, path, band=band)
     if suf in (".s", ".asm"):
         return extract_asm_skeleton(source, path, band=band)
+    if suf == ".dfy":
+        return extract_dafny_skeleton(source, path, band=band)
+    if suf == ".kk":
+        return extract_koka_skeleton(source, path, band=band)
+    if suf == ".bicep":
+        return extract_bicep_skeleton(source, path, band=band)
+    if suf == ".dockerfile" or Path(path).name in ("Dockerfile", "Containerfile"):
+        return extract_dockerfile_skeleton(source, path, band=band)
+    if suf == ".meson" or Path(path).name in ("meson.build", "meson_options.txt"):
+        return extract_meson_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
@@ -4805,7 +4855,7 @@ def _walk(path: Path) -> Iterator[Path]:
             continue
         if not p.is_file() or _is_sensitive_file(p):
             continue
-        if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES:
+        if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES and p.name not in SUPPORTED_SKELETON_FILENAMES:
             continue
         try:
             resolved = p.resolve()

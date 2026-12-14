@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v24"
+    assert PARSER_CACHE_VERSION == "prism-skel-v26"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -33,6 +33,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".rego", ".cue", ".fbs", ".thrift", ".purs",
         ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
         ".idr", ".agda", ".dhall", ".hx", ".s", ".asm",
+        ".dfy", ".kk", ".bicep", ".dockerfile", ".meson",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1836,3 +1837,112 @@ def test_tier19_idris_agda_dhall_haxe_asm_extractors() -> None:
     hmevs = extract_skeleton(hx_meta, "Stage.hx")
     _assert_disjoint_invariants(hmevs, len(hx_meta.splitlines()))
     assert any(e.event_id.endswith("::Stage.__onKey") and e.kind == "method" for e in hmevs)
+
+
+def test_tier20_dafny_koka_bicep_dockerfile_meson_extractors() -> None:
+    # 1. Dafny (.dfy)
+    dfy = (
+        'include "std.dfy"\n'
+        "module Crypto {\n"
+        "  datatype Result = Ok(val: int) | Err\n\n"
+        "  lemma Safety(x: int)\n"
+        "    requires x >= 0\n"
+        "  {\n"
+        "  }\n"
+        "}\n"
+    )
+    devs = extract_skeleton(dfy, "crypto.dfy")
+    _assert_disjoint_invariants(devs, len(dfy.splitlines()))
+    assert devs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Crypto.Result") and e.kind == "class" for e in devs)
+    assert any(e.event_id.endswith("::Crypto.Safety") and e.kind == "func" for e in devs)
+
+    # 2. Koka (.kk)
+    kk = (
+        "module std/core/list\n"
+        "import std/core/types\n\n"
+        "pub effect yield<a>\n"
+        "  ctl yield(x : a) : ()\n\n"
+        "pub fun map(xs : list<a>, f : a -> e b) : e list<b>\n"
+        "  Nil\n"
+    )
+    kevs = extract_skeleton(kk, "list.kk")
+    _assert_disjoint_invariants(kevs, len(kk.splitlines()))
+    assert kevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::yield") and e.kind == "class" for e in kevs)
+    assert any(e.event_id.endswith("::map") and e.kind == "func" for e in kevs)
+
+    # 3. Bicep (.bicep)
+    bicep = (
+        "targetScope = 'resourceGroup'\n\n"
+        "@description('Region')\n"
+        "param location string = 'westus'\n\n"
+        "resource stg 'Microsoft.Storage/storageAccounts@2023-01-01' = {\n"
+        "  name: 'demo'\n"
+        "}\n"
+    )
+    bevs = extract_skeleton(bicep, "main.bicep")
+    _assert_disjoint_invariants(bevs, len(bicep.splitlines()))
+    assert bevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::resource.stg") and e.kind == "class" for e in bevs)
+
+    # 4. Dockerfile (Dockerfile)
+    df = (
+        "FROM rust:1.82 AS builder\n"
+        "RUN cargo build \\\n"
+        "    --release\n\n"
+        "FROM gcr.io/distroless/cc AS runtime\n"
+        'ENTRYPOINT ["/app/bin"]\n'
+    )
+    dfevs = extract_skeleton(df, "Dockerfile")
+    _assert_disjoint_invariants(dfevs, len(df.splitlines()))
+    assert any(e.event_id.endswith("::stage.builder") and e.kind == "class" for e in dfevs)
+    assert any(e.event_id.endswith("::runtime.entrypoint") and e.kind == "func" for e in dfevs)
+
+    # 5. Meson (meson.build)
+    meson = (
+        "project('pipewire', 'c')\n\n"
+        "libpw = shared_library('pipewire',\n"
+        "  sources : ['src/core.c'],\n"
+        ")\n"
+    )
+    mevs = extract_skeleton(meson, "meson.build")
+    _assert_disjoint_invariants(mevs, len(meson.splitlines()))
+    assert mevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::libpw") and e.kind == "class" for e in mevs)
+
+    # 6. Wave 26 real-OSS regressions:
+    # (a) GNU C form-feed `^L` (`\f`) must stay aligned with `splitlines()` (`emacs_c`/`grub_c`)
+    gnu_c = "#include <stdio.h>\n\f\nint Vcoding_system;\nvoid init_coding(void) {\n  Vcoding_system = 1;\n}\n"
+    gce = extract_skeleton(gnu_c, "coding.c")
+    _assert_disjoint_invariants(gce, len(gnu_c.splitlines()))
+    assert any(e.event_id.endswith("::Vcoding_system") and "Vcoding_system" in e.signature for e in gce)
+
+    # (b) Elixir Nx/Axon `defn`/`defnp` functions (`axon_ex` layers.ex)
+    ex_nx = "defmodule Axon.Layers do\n  defnp dense_impl(x, w) do\n    x\n  end\n  defn dense(x, w) do\n    dense_impl(x, w)\n  end\nend\n"
+    exevs = extract_skeleton(ex_nx, "layers.ex")
+    _assert_disjoint_invariants(exevs, len(ex_nx.splitlines()))
+    assert any(e.event_id.endswith("::Axon.Layers.dense_impl") for e in exevs)
+    assert any(e.event_id.endswith("::Axon.Layers.dense") for e in exevs)
+
+    # (c) Dockerfile `#` comment inside backslash-continued RUN (`postgres_dockerfile`)
+    df_cmt = "FROM debian:slim\nRUN set -eux; \\\n# comment inside RUN\n  echo ok\n"
+    dfce = extract_skeleton(df_cmt, "Dockerfile")
+    _assert_disjoint_invariants(dfce, len(df_cmt.splitlines()))
+    assert any(e.kind == "func" and e.start_line == 2 and e.end_line == 4 for e in dfce)
+
+    # (d) Dafny `{:attr}` before method name + `predicate method` + semicolon-free `type` (`aws_crypto_dfy`)
+    dfy_reg = (
+        "module KMS {\n"
+        "  type AccountId = string\n"
+        "  predicate method Valid(x: int) { x > 0 }\n"
+        "  method {:vcs_split_on_every_assert} Encrypt(x: int)\n"
+        "  {\n"
+        "  }\n"
+        "}\n"
+    )
+    dr = extract_skeleton(dfy_reg, "keyring.dfy")
+    _assert_disjoint_invariants(dr, len(dfy_reg.splitlines()))
+    assert any(e.event_id.endswith("::KMS.AccountId") and e.end_line == 2 for e in dr)
+    assert any(e.event_id.endswith("::KMS.Valid") and e.kind == "func" for e in dr)
+    assert any(e.event_id.endswith("::KMS.Encrypt") and e.kind == "func" for e in dr)

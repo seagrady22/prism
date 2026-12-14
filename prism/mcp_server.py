@@ -94,6 +94,7 @@ from prism.synth import (
     phaser_order_events,
 )
 from prism.skeleton import (
+    SUPPORTED_SKELETON_FILENAMES,
     SUPPORTED_SKELETON_SUFFIXES,
     CompressedEvent,
     CompressedSkeleton,
@@ -1520,7 +1521,7 @@ class PrismMCPServer:
                 kept_dirs.append(d)
             dirnames[:] = kept_dirs
             for fn in sorted(filenames):
-                if Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES:
+                if Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES and fn not in SUPPORTED_SKELETON_FILENAMES:
                     continue
                 cand_f = os.path.join(dirpath, fn)
                 if os.path.islink(cand_f):
