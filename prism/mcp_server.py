@@ -78,6 +78,7 @@ from prism.keys import (
     is_process_or_contract_doc,
 )
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+from prism.eidophone import compute_graph_spectrum
 from prism.llm_anatomy import (
     measure_compression_density,
     scan_dataset_pipeline_scars,
@@ -2601,8 +2602,10 @@ class PrismMCPServer:
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             non_atomic = scan_non_atomic_writes(sources_by_ev, ev_by_ev_lbl, max_findings=10)
             policy = scan_policy_scars(sources_by_ev, max_findings=10)
+            graph_spec = compute_graph_spectrum(sources_by_ev, events_by_path=ev_by_ev_lbl, max_modes=6)
             audit_block: dict[str, Any] = {
                 "mode": audit_mode,
+                "graph_spectrum": graph_spec,
                 "non_atomic_writes": non_atomic,
                 "policy_scars": policy,
             }

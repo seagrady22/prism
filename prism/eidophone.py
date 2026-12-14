@@ -36,6 +36,8 @@ from typing import Any, Mapping, Sequence
 __all__ = [
     "CodeGraph",
     "build_code_graph",
+    "build_code_graph_from_sources",
+    "compute_graph_spectrum",
     "find_rootless_cycles",
     "solve_laplacian_modes",
     "sweep_eidophone",
@@ -949,3 +951,370 @@ def analyze_modal_mismatch(
         "commits_scanned": commits_scanned,
         "hidden_contracts": hidden[:top_n],
     }
+
+
+_SYM_WORD_RX = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{3,63}\b")
+_GENERIC_SYM_STOP: frozenset[str] = frozenset(
+    {
+        "main", "init", "close", "open", "read", "write", "reset", "clear", "copy", "free",
+        "size", "length", "count", "index", "start", "stop", "next", "prev", "head", "tail",
+        "data", "info", "type", "name", "value", "error", "status", "state", "mode", "flag",
+        "flags", "config", "options", "context", "handle", "buffer", "result", "return",
+        "true", "false", "null", "none", "self", "this", "super", "class", "struct", "func",
+        "string", "bytes", "append", "delete", "update", "create", "check", "parse", "format",
+        "load", "save", "send", "recv", "push", "pull", "lock", "unlock", "wait", "notify",
+        "imports", "__doc__", "__main__", "__file__", "__init__", "extern_c",
+        "anonymous_namespace", "_fields", "static_assert", "using",
+    }
+)
+
+
+def _finalize_code_graph(
+    root_label: str,
+    nodes: tuple[str, ...],
+    test_nodes: tuple[str, ...],
+    dir_weights: Mapping[tuple[int, int], float],
+    test_to_src: dict[str, tuple[str, ...]],
+) -> CodeGraph:
+    n = len(nodes)
+    undir_weights: dict[tuple[int, int], float] = defaultdict(float)
+    for (u, v), w in dir_weights.items():
+        if u == v or w <= 0.0:
+            continue
+        a, b = (u, v) if u < v else (v, u)
+        undir_weights[(a, b)] += w
+
+    directed_edges = tuple(sorted((u, v, w) for (u, v), w in dir_weights.items() if u != v and w > 0.0))
+    adj_lists: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    for (a, b), w in sorted(undir_weights.items()):
+        adj_lists[a].append((b, w))
+        adj_lists[b].append((a, w))
+    undirected_adj = tuple(tuple(row) for row in adj_lists)
+
+    visited = [False] * n
+    comps: list[tuple[int, ...]] = []
+    isolated: list[int] = []
+    for i in range(n):
+        if not adj_lists[i]:
+            isolated.append(i)
+            continue
+        if visited[i]:
+            continue
+        stack = [i]
+        visited[i] = True
+        comp: list[int] = []
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v, _ in adj_lists[u]:
+                if not visited[v]:
+                    visited[v] = True
+                    stack.append(v)
+        comps.append(tuple(sorted(comp)))
+    comps.sort(key=lambda c: (-len(c), c[0]))
+
+    return CodeGraph(
+        root=root_label,
+        nodes=nodes,
+        test_nodes=test_nodes,
+        directed_edges=directed_edges,
+        undirected_adj=undirected_adj,
+        test_to_src=test_to_src,
+        components=tuple(comps),
+        isolated_indices=tuple(isolated),
+    )
+
+
+def build_code_graph_from_sources(
+    sources_by_path: Mapping[str, str],
+    *,
+    events_by_path: Mapping[str, Sequence[Any]] | None = None,
+    root: str = "<memory>",
+) -> CodeGraph:
+    """Build directed + undirected dependency graph strictly from in-memory sources.
+
+    Combines static import/include edges (Python, JS/TS, C/C++, Rust) with directed
+    cross-file symbol-reference edges across any skeleton-supported language (Go, C/C++,
+    Rust, Java, Python, TS, etc.) without touching the filesystem outside ``sources_by_path``.
+    """
+    all_keys = sorted(sources_by_path.keys())
+    src_keys = [k for k in all_keys if not _is_test_rel(k)]
+    test_keys = [k for k in all_keys if _is_test_rel(k)]
+    if not src_keys and test_keys:
+        src_keys, test_keys = test_keys, []
+
+    nodes = tuple(src_keys)
+    test_nodes = tuple(test_keys)
+    n = len(nodes)
+    node_idx = {k: i for i, k in enumerate(nodes)}
+
+    mod_to_idx: dict[str, int] = {}
+    by_posix: dict[str, int] = {}
+    by_basename: dict[str, list[int]] = defaultdict(list)
+    rust_stem_to_idx: dict[str, int] = {}
+
+    for i, rel in enumerate(nodes):
+        pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
+        by_posix[pp.as_posix()] = i
+        by_basename[pp.name].append(i)
+        suf = pp.suffix.lower()
+        if suf == ".py":
+            mod = _py_mod_name(pp.as_posix())
+            if mod:
+                mod_to_idx[mod] = i
+        elif suf == ".rs":
+            rust_stem_to_idx[pp.stem] = i
+
+    # Build distinctive symbol -> defining file index map for cross-language directed edges
+    sym_owners: dict[str, set[int]] = defaultdict(set)
+    if events_by_path:
+        for i, rel in enumerate(nodes):
+            for ev in events_by_path.get(rel, ()):
+                kind = getattr(ev, "kind", "")
+                eid = getattr(ev, "event_id", "")
+                if kind in ("doc", "imports", "block") or "::" not in eid:
+                    continue
+                raw_sym = eid.rsplit("::", 1)[1].split("@", 1)[0]
+                short_sym = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+                for cand in (raw_sym, short_sym):
+                    if len(cand) >= 4 and cand.lower() not in _GENERIC_SYM_STOP and _SYM_WORD_RX.fullmatch(cand):
+                        sym_owners[cand].add(i)
+    # Only keep symbols uniquely (or cleanly) owned by 1-2 source files to avoid noise
+    unique_sym_owners: dict[str, tuple[int, ...]] = {
+        sym: tuple(sorted(owners))
+        for sym, owners in sym_owners.items()
+        if 1 <= len(owners) <= 2
+    }
+
+    def _find_targets_in_memory(rel: str, txt: str, self_idx: int | None) -> Counter[int]:
+        hits: Counter[int] = Counter()
+        pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
+        suf = pp.suffix.lower()
+        if suf == ".py":
+            for base, subs in _extract_py_imports(txt, pp.as_posix()):
+                if not subs:
+                    j = _resolve_py_target(base, mod_to_idx)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+                    continue
+                for sub in subs:
+                    j = mod_to_idx.get(sub)
+                    if j is None:
+                        j = _resolve_py_target(base, mod_to_idx)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+        elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
+            for m in _JS_IMPORT_RX.finditer(txt):
+                raw_imp = m.group(1)
+                cand_base = str(pp.parent.joinpath(raw_imp))
+                # Normalize simple ./ and ../ segments in POSIX space
+                norm_parts: list[str] = []
+                for part in cand_base.replace("\\", "/").split("/"):
+                    if not part or part == ".":
+                        continue
+                    if part == ".." and norm_parts:
+                        norm_parts.pop()
+                    else:
+                        norm_parts.append(part)
+                norm_base = "/".join(norm_parts)
+                for ext in ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.js"):
+                    j = by_posix.get(norm_base + ext)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+                        break
+        elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
+            for m in _CPP_INCLUDE_RX.finditer(txt):
+                inc = m.group(1)
+                bname = pathlib.PurePosixPath(inc).name
+                matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
+                if len(matches) == 1:
+                    hits[matches[0]] += 1
+        elif suf == ".rs":
+            for m in _RUST_MOD_RX.finditer(txt):
+                j = rust_stem_to_idx.get(m.group(1))
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+            for m in _RUST_USE_RX.finditer(txt):
+                top = m.group(1).split("::", 1)[0]
+                j = rust_stem_to_idx.get(top)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+
+        # Directed cross-file symbol references (covers Go, C/C++ across .c/.cc, Java, Rust, etc.)
+        if unique_sym_owners:
+            words = set(_SYM_WORD_RX.findall(txt))
+            for w in words:
+                owners = unique_sym_owners.get(w)
+                if not owners:
+                    continue
+                for j in owners:
+                    if j != self_idx:
+                        hits[j] += 1
+        return hits
+
+    dir_weights: dict[tuple[int, int], float] = defaultdict(float)
+    for i, rel in enumerate(nodes):
+        hits = _find_targets_in_memory(rel, sources_by_path[rel], i)
+        for j, cnt in hits.items():
+            # Cap per-pair symbol weight so one noisy pair doesn't drown import structure
+            dir_weights[(i, j)] += min(12.0, float(cnt))
+
+    test_to_src: dict[str, tuple[str, ...]] = {}
+    for trel in test_nodes:
+        hits = _find_targets_in_memory(trel, sources_by_path[trel], None)
+        if not hits:
+            stem = pathlib.PurePosixPath(trel).stem
+            for pref in ("test_",):
+                if stem.startswith(pref):
+                    stem = stem[len(pref):]
+            for suff in ("_test", ".test", ".spec"):
+                if stem.endswith(suff):
+                    stem = stem[: -len(suff)]
+            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".go", ".cpp", ".cc", ".c"):
+                cands = by_basename.get(stem + cand_ext, ())
+                if len(cands) == 1:
+                    hits[cands[0]] += 1
+                    break
+        test_to_src[trel] = tuple(sorted(nodes[j] for j in hits))
+
+    return _finalize_code_graph(root, nodes, test_nodes, dir_weights, test_to_src)
+
+
+def _build_symbol_graph(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[Any]],
+    *,
+    max_symbols: int = 80,
+) -> CodeGraph:
+    """Directed intra-corpus symbol call graph for single-file or disconnected sparse slices."""
+    code_evs: list[tuple[str, Any]] = []
+    for p in sorted(events_by_path.keys()):
+        for ev in events_by_path.get(p, ()):
+            if getattr(ev, "kind", "") in ("func", "async_func", "method", "class", "type") and "::" in getattr(ev, "event_id", ""):
+                code_evs.append((p, ev))
+    if len(code_evs) > max_symbols:
+        code_evs.sort(key=lambda pe: (-getattr(pe[1], "raw_tokens", 0), pe[1].event_id))
+        code_evs = sorted(code_evs[:max_symbols], key=lambda pe: (pe[0], pe[1].start_line))
+
+    nodes = tuple(ev.event_id for _, ev in code_evs)
+    sym_to_idxs: dict[str, list[int]] = defaultdict(list)
+    short_names: list[str] = []
+    for i, (_, ev) in enumerate(code_evs):
+        raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
+        short = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        short_names.append(short)
+        if len(short) >= 3 and short.lower() not in _GENERIC_SYM_STOP:
+            sym_to_idxs[short].append(i)
+
+    dir_weights: dict[tuple[int, int], float] = defaultdict(float)
+    lines_cache = {p: txt.splitlines() for p, txt in sources_by_path.items()}
+    for i, (p, ev) in enumerate(code_evs):
+        src_lines = lines_cache.get(p, ())
+        body = "\n".join(src_lines[max(0, ev.start_line - 1) : ev.end_line])
+        own = short_names[i]
+        for w in set(_SYM_WORD_RX.findall(body)):
+            if w == own:
+                continue
+            targets = sym_to_idxs.get(w)
+            if not targets or len(targets) > 3:
+                continue
+            for j in targets:
+                if j != i:
+                    dir_weights[(i, j)] += 1.0
+
+    return _finalize_code_graph("<symbols>", nodes, (), dir_weights, {})
+
+
+def compute_graph_spectrum(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[Any]] | None = None,
+    *,
+    max_modes: int = 6,
+) -> dict[str, Any]:
+    """Compute compact Eidophone graph spectrum (Fiedler lambda_1, eigengap K*, cycles, untested hubs).
+
+    Uses file-level dependency/call graph when ``lcc_size >= 2``; automatically falls back
+    to the intra-corpus symbol call graph (tagged ``graph_basis="symbols"``) for single-file
+    or disconnected sparse slices so Fiedler/eigengap metrics are never silently empty.
+    """
+    file_graph = build_code_graph_from_sources(sources_by_path, events_by_path=events_by_path)
+    file_eido = sweep_eidophone(file_graph, max_modes=max_modes)
+    graph_basis = "files"
+    active_graph = file_graph
+    active_eido = file_eido
+
+    if file_eido["lcc_size"] < 2 and events_by_path:
+        sym_graph = _build_symbol_graph(sources_by_path, events_by_path)
+        sym_eido = sweep_eidophone(sym_graph, max_modes=max_modes)
+        if sym_eido["lcc_size"] >= 2:
+            graph_basis = "symbols"
+            active_graph = sym_graph
+            active_eido = sym_eido
+
+    # Compute per-file degree centrality + test reachability on the file graph
+    file_deg: dict[str, int] = {
+        file_graph.nodes[i]: len(file_graph.undirected_adj[i])
+        for i in range(len(file_graph.nodes))
+    }
+    tested_files: set[str] = set()
+    for srcs in file_graph.test_to_src.values():
+        tested_files.update(srcs)
+
+    untested_hubs = [
+        {"file": fn, "degree": deg}
+        for fn, deg in sorted(file_deg.items(), key=lambda kv: (-kv[1], kv[0]))
+        if deg >= 2 and fn not in tested_files
+    ][:8]
+
+    freqs = active_eido.get("resonant_frequencies", [])
+    fiedler = freqs[0] if freqs else 0.0
+    cycles_raw = active_eido.get("rootless_cycles", {})
+    cycles_compact = [
+        {
+            "size": c.get("size", 0),
+            "members": c.get("members", [])[:6],
+            "weakest_cut": c.get("weakest_cut"),
+        }
+        for c in cycles_raw.get("cycles", [])[:5]
+    ]
+
+    # Pick primary oscillator file by (file_degree, symbol_degree_sum, est_chars)
+    sym_file_deg: Counter[str] = Counter()
+    if graph_basis == "symbols":
+        for i, eid in enumerate(active_graph.nodes):
+            fpath = eid.split("::", 1)[0]
+            sym_file_deg[fpath] += len(active_graph.undirected_adj[i])
+
+    osc_cands = sorted(
+        file_graph.nodes,
+        key=lambda fn: (-file_deg.get(fn, 0), -sym_file_deg.get(fn, 0), -len(sources_by_path.get(fn, "")), fn),
+    )
+    primary_osc = (
+        {
+            "path": osc_cands[0],
+            "file_degree": file_deg.get(osc_cands[0], 0),
+            "symbol_degree": sym_file_deg.get(osc_cands[0], 0),
+        }
+        if osc_cands
+        else None
+    )
+
+    out: dict[str, Any] = {
+        "graph_basis": graph_basis,
+        "nodes_count": active_eido.get("nodes_count", 0),
+        "file_nodes_count": len(file_graph.nodes),
+        "test_nodes_count": len(file_graph.test_nodes),
+        "lcc_size": active_eido.get("lcc_size", 0),
+        "isolated_islands_count": active_eido.get("isolated_islands_count", 0),
+        "fiedler_lambda_1": fiedler,
+        "eigengap_k": active_eido.get("eigengap_k", 1),
+        "eigengap_delta": active_eido.get("eigengap_delta", 0.0),
+        "resonant_frequencies": freqs[:5],
+        "dependency_cycles_count": cycles_raw.get("cycles_count", 0),
+        "dependency_cycles": cycles_compact,
+        "untested_hubs": untested_hubs,
+        "primary_oscillator": primary_osc,
+    }
+    if len(file_graph.test_nodes) == 0 and untested_hubs:
+        out["untested_hubs_note"] = "no test files were included in paths; hubs reflect degree >= 2 with 0 test coverage in slice"
+    return out

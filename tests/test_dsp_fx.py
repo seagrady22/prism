@@ -659,3 +659,116 @@ def test_vbap_degenerate_inputs_and_threshold_doppler_guards(tmp_path: Path) -> 
     srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
     with pytest.raises(SecurityError):
         srv.tool_prism_packet({"paths": [str(tmp_path / "ok.py"), str(tmp_path / ".envrc")], "task": "audit", "mode": "ambisonic"})
+
+
+def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
+    """Regression suite for cross-language Mid/Side, Vocoder ranking/ring_diff, and xray graph_spectrum."""
+    # 1. Comment/copyright banners & preprocessor-only blocks must NEVER falsely collide as identical Mid
+    cpp_a = tmp_path / "pacer.cpp"
+    c_b = tmp_path / "evict.c"
+    cpp_a.write_text(
+        "// Copyright (c) 2026 Example Corp. All rights reserved.\n"
+        "// SPDX-License-Identifier: BSD-3-Clause\n\n"
+        "int token_bucket_accumulate(int rate, int elapsed, int burst) {\n"
+        "    int tokens = rate * elapsed;\n"
+        "    if (tokens > burst) return burst;\n"
+        "    return tokens;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    c_b.write_text(
+        "/* Copyright (c) 2026 Another Project */\n"
+        "#define EVPOOL_SIZE 16\n"
+        "#define EVICTION_LIMIT_US 500\n\n"
+        "int perform_evictions(int tenacity, int used_mem, int max_mem) {\n"
+        "    if (used_mem <= max_mem) return 0;\n"
+        "    int limit = tenacity * 50;\n"
+        "    if (limit > EVICTION_LIMIT_US) limit = EVICTION_LIMIT_US;\n"
+        "    return limit;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    ms = srv.tool_prism_packet(
+        {
+            "paths": [str(cpp_a), str(c_b)],
+            "task": "shared core vs orthogonal sideband",
+            "mode": "mid_side",
+            "budget_tokens": 1500,
+        }
+    )
+    assert ms["shared_identical_blocks"] == 0
+    assert 0.0 <= ms["spectral_cosine"] <= 1.0
+    assert abs((1.0 - ms["spectral_cosine"]) - ms["spectral_distance"]) < 1e-3
+    assert "duty_cycle_pacing" in ms["shared_motifs"]
+    assert "Cross-Language Spectral & Motif Contrast" in ms["packet"]
+
+    # 2. Vocoder ring_diff_untested prefers real stateful functions over tiny 3-line branchy leaf helpers
+    go_carr = tmp_path / "sublist.go"
+    go_carr.write_text(
+        "package server\n\n"
+        "func tinyLeaf(a, b, c int) bool {\n"
+        "    if a > 0 && b > 0 || c < 0 { return true }\n"
+        "    return false\n"
+        "}\n\n"
+        "func complexSublistMatch(subject string, cache map[string]int, gen uint64, lock bool) int {\n"
+        "    if subject == \"\" { return -1 }\n"
+        "    if v, ok := cache[subject]; ok && gen > 0 {\n"
+        "        return v\n"
+        "    }\n"
+        "    acc := 0\n"
+        "    for i := 0; i < len(subject); i++ {\n"
+        "        if subject[i] == '.' {\n"
+        "            acc += 1\n"
+        "        } else if subject[i] == '*' {\n"
+        "            acc += 2\n"
+        "        } else if subject[i] == '>' {\n"
+        "            if lock { return acc + 10 }\n"
+        "            return acc + 5\n"
+        "        }\n"
+        "    }\n"
+        "    if lock && gen == 0 { return -2 }\n"
+        "    cache[subject] = acc\n"
+        "    return acc\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    voc = srv.tool_prism_packet(
+        {
+            "paths": [str(cpp_a), str(go_carr)],
+            "task": "cross-modulate pacer onto sublist",
+            "mode": "vocoder",
+            "budget_tokens": 1500,
+        }
+    )
+    assert voc["ring_diff_untested"]
+    assert "complexSublistMatch" in voc["ring_diff_untested"][0]["event_id"]
+    assert voc["ring_diff_untested"][0]["slew_energy"] > 0.0
+
+    # 3. prism_spectrum(audit="xray") emits graph_spectrum with Fiedler lambda_1, eigengap K*, cycles, primary_oscillator
+    go_a = tmp_path / "raft.go"
+    go_b = tmp_path / "log.go"
+    go_c = tmp_path / "node.go"
+    go_a.write_text(
+        "package raft\nfunc RaftStep(l *RaftLog) int {\n    return l.CommitWatermark()\n}\n",
+        encoding="utf-8",
+    )
+    go_b.write_text(
+        "package raft\ntype RaftLog struct { committed int }\nfunc (l *RaftLog) CommitWatermark() int {\n    return l.committed\n}\n",
+        encoding="utf-8",
+    )
+    go_c.write_text(
+        "package raft\nfunc NodeRun(l *RaftLog) int {\n    return RaftStep(l) + l.CommitWatermark()\n}\n",
+        encoding="utf-8",
+    )
+    sp = srv.tool_prism_spectrum(
+        {"paths": [str(go_a), str(go_b), str(go_c)], "depth": 1, "closure": True, "audit": "xray"}
+    )
+    gs = sp["audit"]["graph_spectrum"]
+    assert gs["graph_basis"] == "files"
+    assert gs["lcc_size"] == 3
+    assert gs["fiedler_lambda_1"] > 0.0
+    assert gs["eigengap_k"] >= 2
+    assert gs["primary_oscillator"] is not None
+    assert "untested_hubs" in gs
+
