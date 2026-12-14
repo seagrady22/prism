@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v150"
+    assert PARSER_CACHE_VERSION == "prism-skel-v152"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5319,6 +5319,55 @@ def test_tier93_sam_jsonl_xspf_wix_spss_extractors() -> None:
     spevs = extract_skeleton(sps, "analysis.sps")
     _assert_disjoint_invariants(spevs, len(sps.splitlines()))
     assert len(spevs) >= 1
+
+
+def test_tier94_snakemake_opam_asy_gromacs_csl_extractors() -> None:
+    # 1. Snakemake / WDL / CWL (.smk/.snakemake/.wdl/.cwl, #452)
+    smk = 'import os\nrule all:\n    input: "out.bam"\nrule align:\n    shell: "bwa mem"\n'
+    sevs = extract_skeleton(smk, "Snakefile.smk")
+    _assert_disjoint_invariants(sevs, len(smk.splitlines()))
+    assert any("smk:all" in e.event_id for e in sevs) and any("smk:align" in e.event_id for e in sevs)
+
+    # 2. OPAM / LuaRocks (.opam/.rockspec, #453)
+    op = 'opam-version: "2.0"\ndepends: [\n  "ocaml"\n]\nbuild: [\n  ["dune" "build"]\n]\n'
+    oevs = extract_skeleton(op, "demo.opam")
+    _assert_disjoint_invariants(oevs, len(op.splitlines()))
+    assert any("opam:depends" in e.event_id and e.kind == "imports" for e in oevs)
+
+    # 3. Asymptote / MetaPost (.asy/.mp, #454)
+    asy = "import graph;\nstruct Node { pair p; }\nvoid drawNode(Node n) {\n  draw(n.p);\n}\n"
+    aevs = extract_skeleton(asy, "fig.asy")
+    _assert_disjoint_invariants(aevs, len(asy.splitlines()))
+    assert any("asy:Node" in e.event_id and e.kind == "class" for e in aevs) and any("asy:drawNode" in e.event_id for e in aevs)
+
+    # 4. GROMACS / NEXUS / Newick (.mdp/.itp/.gro/.nex/.nwk, #455)
+    itp = '#include "ff.itp"\n[ moleculetype ]\nMOL 3\n[ atoms ]\n1 C 1 MOL C1 1\n'
+    ievs = extract_skeleton(itp, "mol.itp")
+    _assert_disjoint_invariants(ievs, len(itp.splitlines()))
+    assert any("itp:moleculetype" in e.event_id for e in ievs) and any("itp:atoms" in e.event_id for e in ievs)
+
+    # 5. CSL / Glade / GEDCOM / OPML (.csl/.glade/.ged/.opml, #456)
+    csl = '<style>\n  <macro name="author"><names/></macro>\n  <citation><layout/></citation>\n</style>\n'
+    cevs = extract_skeleton(csl, "apa.csl")
+    _assert_disjoint_invariants(cevs, len(csl.splitlines()))
+    assert any("csl:macro:author" in e.event_id and e.kind == "func" for e in cevs)
+
+    # 6. Wave 100 real-OSS regressions:
+    # (a) Pure-declaration Fortran MODULE + imperative program body before `contains`
+    f_mod = "MODULE vars\n  use mpi\n  implicit none\n" + "".join(f"  real*8 :: v{k} = {k}.0\n" for k in range(15)) + "END MODULE vars\n"
+    fmevs = extract_skeleton(f_mod, "vars.f90")
+    _assert_disjoint_invariants(fmevs, len(f_mod.splitlines()))
+    assert any(e.kind == "const" and "vars.body_p1" in e.event_id for e in fmevs)
+    f_prog = "program main\n  use foo\n" + "".join(f"  x = x + {k}\n" for k in range(15)) + "contains\n  subroutine helper()\n    return\n  end subroutine\nend program main\n"
+    fpevs = extract_skeleton(f_prog, "main.f90")
+    _assert_disjoint_invariants(fpevs, len(f_prog.splitlines()))
+    assert any(e.kind == "block" and "main.body_p1" in e.event_id for e in fpevs) and any("main.helper" in e.event_id for e in fpevs)
+    # (b) Rust macro invocations inside `impl` blocks (`tokay_rs` `tokay_method!`)
+    rs_mac = 'impl List {\n    pub fn len(&self) -> usize { 0 }\n    tokay_method!("push", {\n        Ok(1)\n    });\n}\n'
+    revs = extract_skeleton(rs_mac, "list.rs")
+    _assert_disjoint_invariants(revs, len(rs_mac.splitlines()))
+    assert any("List.tokay_method!" in e.event_id and e.kind == "block" for e in revs)
+
 
 
 

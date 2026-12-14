@@ -982,31 +982,55 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
                         b,
                         container_end_line=close_idx + 1,
                     )
-                    # Imperative `program` bodies (e.g. `use ...` followed by hundreds of
-                    # executable lines and no `contains` procedures) must stay covered.
-                    if kw.lower() == "program":
-                        tail_start = events[-1].end_line  # 0-based start after last child
-                        tail_end = close_idx + 1  # exclusive 0-based (close_idx inclusive)
-                        exec_lines = sum(1 for k in range(tail_start, tail_end) if cleaned[k].strip())
-                        if exec_lines >= 10:
-                            while tail_end > tail_start and not lines[tail_end - 1].strip():
-                                tail_end -= 1
-                            cur, part = tail_start, 1
-                            while cur < tail_end:
-                                while cur < tail_end and not lines[cur].strip():
+                    # Cover large uncovered module declaration blocks (pure-data `MODULE`)
+                    # and imperative `program` executable bodies (both with and without `contains`).
+                    if kw.lower() in ("program", "module"):
+                        # Find the last `imports` event inside this container and the first non-import child after it.
+                        last_imp_idx = hdr_idx
+                        first_nonimp_idx: int | None = None
+                        for ci in range(hdr_idx + 1, len(events)):
+                            if events[ci].kind == "imports":
+                                last_imp_idx = ci
+                            else:
+                                first_nonimp_idx = ci
+                                break
+                        gap_start = events[last_imp_idx].end_line  # 0-based start right after hdr/imports
+                        if first_nonimp_idx is not None:
+                            gap_end = events[first_nonimp_idx].start_line - 1  # 0-based exclusive end
+                            insert_at = first_nonimp_idx
+                        else:
+                            gap_end = close_idx + 1  # 0-based exclusive end (close_idx inclusive)
+                            insert_at = len(events)
+                        # Only chunk gaps with substantial code (>=10 non-comment lines); for modules, skip if
+                        # module already has procedures/types unless the pre-contains declaration gap is huge (>=40L).
+                        exec_lines = sum(1 for k in range(gap_start, gap_end) if cleaned[k].strip())
+                        thresh = 10 if (kw.lower() == "program" or first_nonimp_idx is None) else 40
+                        if exec_lines >= thresh:
+                            while gap_end > gap_start and not lines[gap_end - 1].strip():
+                                gap_end -= 1
+                            gap_kind = "block" if kw.lower() == "program" else "const"
+                            gap_evs: list[SkeletonEvent] = []
+                            cur, part = gap_start, 1
+                            while cur < gap_end:
+                                while cur < gap_end and not lines[cur].strip():
                                     cur += 1
-                                if cur >= tail_end:
+                                if cur >= gap_end:
                                     break
-                                ce = min(tail_end, cur + 140)
+                                ce = min(gap_end, cur + 140)
                                 while ce > cur and not lines[ce - 1].strip():
                                     ce -= 1
-                                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""))
+                                sig_ln = next(
+                                    (lines[k] for k in range(cur, ce) if cleaned[k].strip()),
+                                    next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""),
+                                )
                                 sig = _sig_from_line(sig_ln) or f"{mname} body p{part}"
-                                events.append(
-                                    _ev(path, unique(f"{mname}.body_p{part}", cur + 1), "block", cur + 1, ce, sig, lines, b)
+                                gap_evs.append(
+                                    _ev(path, unique(f"{mname}.body_p{part}", cur + 1), gap_kind, cur + 1, ce, sig, lines, b)
                                 )
                                 cur = ce
                                 part += 1
+                            if gap_evs:
+                                events[insert_at:insert_at] = gap_evs
                 floor = close_idx + 1
                 i = close_idx + 1
                 continue

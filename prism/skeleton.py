@@ -503,6 +503,11 @@ __all__ = [
     "extract_ssa_xspf_ical_skeleton",
     "extract_wixproj_vcproj_skeleton",
     "extract_spss_dc_joy_skeleton",
+    "extract_snakemake_wdl_cwl_skeleton",
+    "extract_opam_rockspec_skeleton",
+    "extract_asymptote_metapost_skeleton",
+    "extract_gromacs_nexus_skeleton",
+    "extract_csl_glade_ged_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -649,6 +654,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".spi", ".scs", ".ngspice", ".bvh", ".vrml",
         ".sam", ".fastq", ".fq", ".jsonl", ".ndjson", ".tfstate",
         ".ssa", ".xspf", ".ical", ".wixproj", ".vcproj", ".sps", ".dc", ".joy",
+        ".smk", ".snakemake", ".wdl", ".cwl", ".opam", ".rockspec",
+        ".asy", ".mp", ".mdp", ".itp", ".gro", ".nex", ".nwk",
+        ".csl", ".glade", ".ged", ".opml",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1968,19 +1976,39 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                 open_idx, header, clean_name = _rust_impl_header(lines, i)
                 end = _rust_item_end(lines, i)
                 impl_eid = unique(f"{path}::{prefix}{clean_name or f'impl@L{i + 1}'}", start)
-                methods = []
+                methods: list[tuple[int, int, int, str, str]] = []
                 m_floor = open_idx + 1
+                impl_item_indent = next(
+                    (
+                        len(lines[j]) - len(lines[j].lstrip())
+                        for j in range(open_idx + 1, end - 1)
+                        if lines[j].strip() and not lines[j].lstrip().startswith(("//", "/*", "*", "#["))
+                    ),
+                    indent + 4,
+                )
                 k = open_idx + 1
                 while k < end - 1:
                     m_meth = _RUST_FN_RX.match(lines[k])
-                    if not m_meth:
-                        k += 1
+                    if m_meth:
+                        m_end = min(_rust_item_end(lines, k), end - 1)
+                        m_first = attr_start_of(k, m_floor)
+                        methods.append((m_first, k, m_end, m_meth.group(2), "method"))
+                        m_floor = max(m_floor, m_end)
+                        k = max(k + 1, m_end)
                         continue
-                    m_end = min(_rust_item_end(lines, k), end - 1)
-                    m_first = attr_start_of(k, m_floor)
-                    methods.append((m_first, k, m_end, m_meth))
-                    m_floor = max(m_floor, m_end)
-                    k = max(k + 1, m_end)
+                    k_lstrip = lines[k].lstrip()
+                    k_ind = len(lines[k]) - len(k_lstrip)
+                    if k_ind == impl_item_indent:
+                        m_mac = _RUST_MACRO_CALL_RX.match(k_lstrip)
+                        if m_mac:
+                            need_semi = m_mac.group(2) != "{"
+                            m_end = min(_rust_item_end(lines, k, need_semi=need_semi), end - 1)
+                            m_first = attr_start_of(k, m_floor)
+                            methods.append((m_first, k, m_end, f"{m_mac.group(1)}!", "block"))
+                            m_floor = max(m_floor, m_end)
+                            k = max(k + 1, m_end)
+                            continue
+                    k += 1
                 if not methods:
                     events.append(_make_event(path, impl_eid, "class", start, end, sig_of(header, attr_start, i), lines, band))
                 else:
@@ -1990,10 +2018,10 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                     events.append(
                         _make_event(path, impl_eid, "class", start, head_end, sig_of(header, attr_start, i), lines, band, container_end_line=end)
                     )
-                    for m_first, m_decl, m_end, m_meth in methods:
-                        m_eid = unique(f"{impl_eid}.{m_meth.group(2)}", m_first + 1)
+                    for m_first, m_decl, m_end, m_name, m_kind in methods:
+                        m_eid = unique(f"{impl_eid}.{m_name}", m_first + 1)
                         events.append(
-                            _make_event(path, m_eid, "method", m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
+                            _make_event(path, m_eid, m_kind, m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
                         )
                 floor = end
                 i = max(i + 1, end)
@@ -6918,6 +6946,36 @@ def extract_spss_dc_joy_skeleton(source: str, path: str, *, band: str | None = N
     return _fn(source, path, band=band)
 
 
+def extract_snakemake_wdl_cwl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_snakemake_wdl_cwl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opam_rockspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_opam_rockspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asymptote_metapost_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_asymptote_metapost_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gromacs_nexus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_gromacs_nexus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csl_glade_ged_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_csl_glade_ged_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7827,6 +7885,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_wixproj_vcproj_skeleton(source, path, band=band)
     if suf in (".sps", ".dc", ".joy"):
         return extract_spss_dc_joy_skeleton(source, path, band=band)
+    if suf in (".smk", ".snakemake", ".wdl", ".cwl"):
+        return extract_snakemake_wdl_cwl_skeleton(source, path, band=band)
+    if suf in (".opam", ".rockspec"):
+        return extract_opam_rockspec_skeleton(source, path, band=band)
+    if suf in (".asy", ".mp"):
+        return extract_asymptote_metapost_skeleton(source, path, band=band)
+    if suf in (".mdp", ".itp", ".gro", ".nex", ".nwk"):
+        return extract_gromacs_nexus_skeleton(source, path, band=band)
+    if suf in (".csl", ".glade", ".ged", ".opml"):
+        return extract_csl_glade_ged_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
