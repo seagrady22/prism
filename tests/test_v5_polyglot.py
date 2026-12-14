@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v112"
+    assert PARSER_CACHE_VERSION == "prism-skel-v113"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4293,6 +4293,38 @@ def test_tier65_xaml_textproto_ragel_fea_vbnet_extractors() -> None:
     rb_doc = "# auto-index\n# item1\n# item2\n"
     r_doc = "#' pkg: docs\n#' @docType package\n\"_PACKAGE\"\n"
     assert len(extract_skeleton(rb_doc, "idx.rb")) == 1 and len(extract_skeleton(r_doc, "pkg.R")) == 1
+
+
+def test_tier66_q_apl_jcl_rpgle_qss_extractors() -> None:
+    # 1. Q / kdb+ (.q/.k)
+    q = "\\l util.q\n\\d .app\nvwap:{[p;v] (sum p*v) % sum v}\nN:100\n"
+    qevs = extract_skeleton(q, "tick.q")
+    _assert_disjoint_invariants(qevs, len(q.splitlines()))
+    assert qevs[0].kind == "imports" and any("vwap" in e.event_id for e in qevs)
+
+    # 2. APL / Dyalog (.apl/.dyalog)
+    apl = ":Namespace Math\n  mean←{(+/⍵)÷≢⍵}\n:EndNamespace\n"
+    aevs = extract_skeleton(apl, "math.dyalog")
+    _assert_disjoint_invariants(aevs, len(apl.splitlines()))
+    assert any("Namespace:Math" in e.event_id for e in aevs) and any("dfn:mean" in e.event_id for e in aevs)
+
+    # 3. IBM Mainframe JCL (.jcl)
+    jcl = "//MYJOB JOB (ACCT),CLASS=A\n//STEP1 EXEC PGM=IEFBR14\n//DD1 DD SYSOUT=*\n"
+    jevs = extract_skeleton(jcl, "batch.jcl")
+    _assert_disjoint_invariants(jevs, len(jcl.splitlines()))
+    assert any("JOB:MYJOB" in e.event_id for e in jevs) and any("EXEC:STEP1" in e.event_id for e in jevs)
+
+    # 4. IBM ILE RPG / RPGLE (.rpgle/.rpg)
+    rpg = "ctl-opt dftactgrp(*no);\ndcl-ds cust_t qualified template;\n  id int(10);\nend-ds;\ndcl-proc calcTax;\n  return 0;\nend-proc;\n"
+    revs = extract_skeleton(rpg, "tax.rpgle")
+    _assert_disjoint_invariants(revs, len(rpg.splitlines()))
+    assert any("dcl-ds:cust_t" in e.event_id for e in revs) and any("dcl-proc:calcTax" in e.event_id for e in revs)
+
+    # 5. Qt Style Sheets (.qss)
+    qss = "/* theme */\nQPushButton#ok:hover {\n  background: #333;\n}\n"
+    sevs = extract_skeleton(qss, "dark.qss")
+    _assert_disjoint_invariants(sevs, len(qss.splitlines()))
+    assert any("QPushButton#ok:hover" in e.event_id for e in sevs)
 
 
 

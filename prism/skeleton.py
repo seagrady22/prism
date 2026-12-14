@@ -363,6 +363,11 @@ __all__ = [
     "extract_ragel_skeleton",
     "extract_opentype_fea_skeleton",
     "extract_vbnet_skeleton",
+    "extract_q_kdb_skeleton",
+    "extract_apl_skeleton",
+    "extract_jcl_skeleton",
+    "extract_rpgle_skeleton",
+    "extract_qss_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -451,6 +456,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".tfvars", ".strings", ".vcxproj", ".fsproj", ".vbproj", ".iuml", ".yacc", ".lex", ".bnf",
         ".vm", ".vtl", ".lib", ".upf", ".dtx", ".ins", ".jsp",
         ".xaml", ".axaml", ".textproto", ".prototxt", ".rl", ".fea", ".vb", ".bas",
+        ".q", ".k", ".apl", ".dyalog", ".jcl", ".rpgle", ".rpg", ".qss",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5776,6 +5782,36 @@ def extract_vbnet_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_q_kdb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_q_kdb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_apl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_jcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rpgle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_rpgle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_qss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6405,6 +6441,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_opentype_fea_skeleton(source, path, band=band)
     if suf in (".vb", ".bas"):
         return extract_vbnet_skeleton(source, path, band=band)
+    if suf in (".q", ".k"):
+        return extract_q_kdb_skeleton(source, path, band=band)
+    if suf in (".apl", ".dyalog"):
+        return extract_apl_skeleton(source, path, band=band)
+    if suf == ".jcl":
+        return extract_jcl_skeleton(source, path, band=band)
+    if suf in (".rpgle", ".rpg"):
+        return extract_rpgle_skeleton(source, path, band=band)
+    if suf == ".qss":
+        return extract_qss_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
