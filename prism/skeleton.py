@@ -238,6 +238,11 @@ __all__ = [
     "extract_kdl_skeleton",
     "extract_why3_skeleton",
     "extract_mermaid_skeleton",
+    "extract_spvasm_skeleton",
+    "extract_viper_skeleton",
+    "extract_oberon_skeleton",
+    "extract_dylan_skeleton",
+    "extract_lobster_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -301,6 +306,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".qasm", ".dl", ".mzn", ".dzn", ".osl", ".ld", ".lds",
         ".hbs", ".mustache", ".haml", ".liquid", ".ejs", ".j2", ".jinja", ".jinja2",
         ".erb", ".spec", ".kdl", ".mlw", ".mmd",
+        ".spvasm", ".vpr", ".ob2", ".obn", ".dylan", ".lobster",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3648,6 +3654,21 @@ def extract_go_skeleton(source: str, path: str, *, band: str | None = None) -> t
             shown = ", ".join(pkgs[:8]) + (f", +{len(pkgs) - 8}" if len(pkgs) > 8 else "")
             sig = f"{sig}; import {shown}" if package_name else f"import {shown}"
         events.insert(0, _make_event(path, f"{path}::imports", "imports", start + 1, max(end, start + 1), _clip(sig), lines, band))
+    if not events:
+        ne = [idx for idx, ln in enumerate(lines) if ln.strip()]
+        if ne:
+            events.append(
+                _make_event(
+                    path,
+                    f"{path}::__comments__",
+                    "doc",
+                    ne[0] + 1,
+                    ne[-1] + 1,
+                    _clip(lines[ne[0]].strip()),
+                    lines,
+                    band,
+                )
+            )
     return tuple(events)
 
 
@@ -4840,6 +4861,36 @@ def extract_mermaid_skeleton(source: str, path: str, *, band: str | None = None)
     return _fn(source, path, band=band)
 
 
+def extract_spvasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_spvasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_viper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_viper_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_oberon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_oberon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dylan_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_dylan_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lobster_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_lobster_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5219,6 +5270,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_why3_skeleton(source, path, band=band)
     if suf == ".mmd":
         return extract_mermaid_skeleton(source, path, band=band)
+    if suf == ".spvasm":
+        return extract_spvasm_skeleton(source, path, band=band)
+    if suf == ".vpr":
+        return extract_viper_skeleton(source, path, band=band)
+    if suf in (".ob2", ".obn"):
+        return extract_oberon_skeleton(source, path, band=band)
+    if suf == ".dylan":
+        return extract_dylan_skeleton(source, path, band=band)
+    if suf == ".lobster":
+        return extract_lobster_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

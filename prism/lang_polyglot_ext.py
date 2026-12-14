@@ -1452,7 +1452,12 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             if (end_c - i + 1) >= 6 and (is_note or followed_by_blank):
                 m_note = re.search(r"Note\s*\[([^\]]+)\]", head_txt)
                 slug = re.sub(r"[^A-Za-z0-9_]+", "_", m_note.group(1)).strip("_")[:40] if m_note else "doc"
-                sig_ln = lines[i] if lines[i].strip() not in ("{-", "{-*") else (lines[i + 1] if i + 1 <= end_c else lines[i])
+                sig_ln = lines[i]
+                if sig_ln.strip() in ("{-", "{-*", "{-|", "{-^"):
+                    for sk in range(i + 1, end_c + 1):
+                        if lines[sk].strip() and lines[sk].strip() != "-}":
+                            sig_ln = lines[sk]
+                            break
                 events.append(_ev(path, unique(f"note:{slug}" if m_note else "__doc__", i + 1), "doc", i + 1, end_c + 1, _sig_from_line(sig_ln), lines, b))
                 floor = end_c + 1
                 i = end_c + 1
@@ -2234,6 +2239,46 @@ def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None)
     while i < n:
         ms = masked[i].strip()
         if not ms:
+            # Capture standalone Clerk/Clay literate Markdown `;; # ...` prose blocks
+            if lines[i].startswith(";;"):
+                j = i
+                has_heading = lines[i].lstrip(";").lstrip().startswith("#")
+                last_cmt = i
+                while j < n:
+                    s_j = lines[j].strip()
+                    if s_j.startswith(";"):
+                        last_cmt = j
+                        if lines[j].lstrip(";").lstrip().startswith("#"):
+                            has_heading = True
+                        j += 1
+                        continue
+                    if not s_j:
+                        # Look ahead: continue block only if another `;;` comment follows
+                        k_la = j + 1
+                        while k_la < n and not lines[k_la].strip():
+                            k_la += 1
+                        if k_la < n and lines[k_la].startswith(";;") and not (
+                            lines[k_la].lstrip(";").lstrip().startswith("#") and last_cmt > i
+                        ):
+                            j = k_la
+                            continue
+                        break
+                    break
+                next_code = last_cmt + 1
+                while next_code < n and not lines[next_code].strip():
+                    next_code += 1
+                # Emit as standalone doc block if heading-led, EOF-trailing, or >= 5 lines followed by blank line
+                separated = (last_cmt + 1 >= n) or not lines[last_cmt + 1].strip()
+                if (has_heading or (last_cmt - i + 1) >= 5) and separated:
+                    sig_l = lines[i]
+                    for sk in range(i, last_cmt + 1):
+                        if lines[sk].strip().lstrip(";").strip():
+                            sig_l = lines[sk]
+                            break
+                    events.append(_ev(path, unique("__doc__", i + 1), "doc", i + 1, last_cmt + 1, _sig_from_line(sig_l), lines, b))
+                    floor = last_cmt + 1
+                    i = last_cmt + 1
+                    continue
             i += 1
             continue
         # Top-level column-0 EDN map/vector literals (e.g. Leiningen `profiles.clj`, `deps.edn`-style `.clj`)
@@ -2269,6 +2314,9 @@ def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None)
             continue
 
         first = _attach_leading_comments(lines, i, floor, (";",))
+        while first > floor and lines[first - 1].lstrip().startswith("^"):
+            first -= 1
+            first = _attach_leading_comments(lines, first, floor, (";",))
         end_idx = _find_sexp_end(masked, i, n)
         raw_head = lines[i][2:] if lines[i].startswith("#?(") else lines[i]
         m_h = _CLJ_HEAD_RX.match(raw_head)

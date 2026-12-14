@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v66"
+    assert PARSER_CACHE_VERSION == "prism-skel-v68"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3354,6 +3354,70 @@ def test_tier40_erb_rpmspec_kdl_why3_mermaid_extractors() -> None:
     mme = extract_skeleton(mlw_mul, "int.mlw")
     _assert_disjoint_invariants(mme, len(mlw_mul.splitlines()))
     assert len(mme) >= 4
+
+
+def test_tier41_spvasm_viper_oberon_dylan_lobster_extractors() -> None:
+    # 1. SPIR-V Assembly (.spvasm)
+    spv = "OpCapability Shader\n%void = OpTypeVoid\n%main = OpFunction %void None %t\nOpReturn\nOpFunctionEnd\n"
+    sevs = extract_skeleton(spv, "tri.spvasm")
+    _assert_disjoint_invariants(sevs, len(spv.splitlines()))
+    assert sevs[0].kind == "imports" and any("main" in e.event_id for e in sevs)
+
+    # 2. Viper (.vpr)
+    vpr = "field val: Int\ndomain Pair {\n  function fst(p: Pair): Int\n}\nmethod inc(x: Ref) {\n  x.val := 1\n}\n"
+    vevs = extract_skeleton(vpr, "inc.vpr")
+    _assert_disjoint_invariants(vevs, len(vpr.splitlines()))
+    assert any(e.event_id.endswith("::Pair.fst") for e in vevs) and any("inc" in e.event_id for e in vevs)
+
+    # 3. Oberon (.ob2/.obn)
+    ob = "MODULE Demo;\nIMPORT Out;\nPROCEDURE Add(a, b: INTEGER): INTEGER;\nBEGIN\n  RETURN a + b\nEND Add;\nEND Demo.\n"
+    oevs = extract_skeleton(ob, "Demo.ob2")
+    _assert_disjoint_invariants(oevs, len(ob.splitlines()))
+    assert any("Add" in e.event_id for e in oevs)
+
+    # 4. Dylan (.dylan)
+    dyl = "Module: demo\n\ndefine class <pt> (<object>)\n  slot x :: <integer>;\nend class;\ndefine method norm (p :: <pt>)\n  p.x\nend method;\n"
+    devs = extract_skeleton(dyl, "pt.dylan")
+    _assert_disjoint_invariants(devs, len(dyl.splitlines()))
+    assert devs[0].kind == "imports" and any("norm" in e.event_id for e in devs)
+
+    # 5. Lobster (.lobster)
+    lob = "import std\nclass Vec2:\n    x:float\n    def len():\n        return x\n"
+    levs = extract_skeleton(lob, "vec.lobster")
+    _assert_disjoint_invariants(levs, len(lob.splitlines()))
+    assert levs[0].kind == "imports" and any(e.event_id.endswith("::Vec2.len") for e in levs)
+
+    # Wave 47 real-OSS regressions:
+    # (a) Haskell `{- \n\n ... -}` block comment must never produce empty signature (`hare_hs` TypeUtils.hs)
+    hs_doc = "module M where\n{-\n\nThe code\n  foo = 1\n  bar = 2\n  baz = 3\n-}\n\nf x = x\n"
+    hdevs = extract_skeleton(hs_doc, "TypeUtils.hs")
+    _assert_disjoint_invariants(hdevs, len(hs_doc.splitlines()))
+    assert any(e.kind == "doc" and e.signature.strip() == "The code" for e in hdevs)
+
+    # (b) Go comment-only exercise file emits doc fallback instead of 0 events (`go_mastery_go`)
+    go_cmt = "// Instructions:\n// Implement strings.\n"
+    gevs = extract_skeleton(go_cmt, "main.go")
+    _assert_disjoint_invariants(gevs, len(go_cmt.splitlines()))
+    assert len(gevs) == 1 and gevs[0].kind == "doc"
+
+    # (c) Dylan custom macro definers (`define binary-data <dhcp-message> ... end;`) (`network_night_vision_dylan`)
+    dyl_mac = "module: dhcp\n\ndefine binary-data <dhcp-msg> (<frame>)\n  field op :: <byte> = 1;\nend;\n"
+    dmevs = extract_skeleton(dyl_mac, "dhcp.dylan")
+    _assert_disjoint_invariants(dmevs, len(dyl_mac.splitlines()))
+    assert any("dhcp_msg" in e.event_id and e.end_line == 5 for e in dmevs)
+
+    # (d) Oberon blank-line license banner + standalone `(** ... *)` doc block (`obnc_oberon`)
+    ob_doc = "(*Copyright*)\n\nMODULE Ext;\n(**Example:\n  line 1\n  line 2\n*)\nEND Ext.\n"
+    odevs = extract_skeleton(ob_doc, "Ext.obn")
+    _assert_disjoint_invariants(odevs, len(ob_doc.splitlines()))
+    assert odevs[0].start_line == 1 and any(e.kind == "doc" for e in odevs)
+
+    # (e) Clojure Clay/Clerk literate Markdown `;; # Heading` prose blocks (`clojure_data_cookbook_clj`)
+    clj_lit = "^{:hide true}\n(ns book.demo)\n\n;; # Welcome\n;; Paragraph one.\n\n;; ## Goals\n;; More prose.\n"
+    clevs = extract_skeleton(clj_lit, "index.clj")
+    _assert_disjoint_invariants(clevs, len(clj_lit.splitlines()))
+    assert clevs[0].start_line == 1 and sum(1 for e in clevs if e.kind == "doc") >= 2
+
 
 
 
