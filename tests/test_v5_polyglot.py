@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v28"
+    assert PARSER_CACHE_VERSION == "prism-skel-v30"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -2066,3 +2066,111 @@ def test_tier21_antlr_scad_just_mlir_tablegen_extractors() -> None:
     _assert_disjoint_invariants(rse, len(rs_mac.splitlines()))
     assert any(e.event_id.endswith("::handler_binary!") and e.end_line == 3 for e in rse)
     assert any(e.event_id.endswith("::helper") and e.start_line == 4 for e in rse)
+
+
+def test_tier22_yacc_raku_cobol_smalltalk_forth_extractors() -> None:
+    # 1. Bison/Yacc (.y)
+    yacc = (
+        "%{\n#include <stdio.h>\n%}\n"
+        "%token NUM\n"
+        "%%\n"
+        "expr\n"
+        "  : expr '+' NUM\n"
+        "  | NUM\n"
+        "  ;\n"
+        "%%\n"
+        "int yyerror(const char *s) {\n  return 0;\n}\n"
+    )
+    yevs = extract_skeleton(yacc, "gram.y")
+    _assert_disjoint_invariants(yevs, len(yacc.splitlines()))
+    assert yevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::expr") and e.kind == "func" for e in yevs)
+    assert any(e.event_id.endswith("::yyerror") and e.kind == "func" for e in yevs)
+
+    # 2. Raku (.rakumod)
+    raku = (
+        "use v6.d;\n\n"
+        "class Counter {\n"
+        "  method inc($n) {\n"
+        "    return $n + 1;\n"
+        "  }\n"
+        "}\n"
+    )
+    revs = extract_skeleton(raku, "Counter.rakumod")
+    _assert_disjoint_invariants(revs, len(raku.splitlines()))
+    assert revs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Counter.inc") and e.kind == "method" for e in revs)
+
+    # 3. COBOL (.cob)
+    cob = (
+        "       IDENTIFICATION DIVISION.\n"
+        "       PROGRAM-ID. PAYROLL.\n"
+        "       DATA DIVISION.\n"
+        "       WORKING-STORAGE SECTION.\n"
+        "       01 WS-TOTAL PIC 9(5).\n"
+        "       PROCEDURE DIVISION.\n"
+        "       MAIN-PARA.\n"
+        "           STOP RUN.\n"
+    )
+    cevs = extract_skeleton(cob, "payroll.cob")
+    _assert_disjoint_invariants(cevs, len(cob.splitlines()))
+    assert any("PROCEDURE_DIVISION" in e.event_id for e in cevs)
+    assert any(e.event_id.endswith("::MAIN-PARA") and e.kind == "func" for e in cevs)
+
+    # 4. Smalltalk (.st — Pharo Tonel)
+    st = (
+        "Class {\n"
+        "  #name : #Point2D,\n"
+        "  #superclass : #Object\n"
+        "}\n\n"
+        "Point2D >> norm [\n"
+        "  ^ (x * x + y * y) sqrt\n"
+        "]\n"
+    )
+    sevs = extract_skeleton(st, "Point2D.class.st")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert any(e.event_id.endswith("::Point2D") and e.kind == "class" for e in sevs)
+    assert any(e.event_id.endswith("::Point2D.norm") and e.kind == "method" for e in sevs)
+
+    # 5. Forth (.fth)
+    fth = (
+        "require lib.fth\n"
+        "variable acc\n"
+        ": square ( n -- n2 )\n"
+        "  dup * ;\n"
+    )
+    fevs = extract_skeleton(fth, "math.fth")
+    _assert_disjoint_invariants(fevs, len(fth.splitlines()))
+    assert fevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::acc") and e.kind == "const" for e in fevs)
+    assert any(e.event_id.endswith("::square") and e.kind == "func" for e in fevs)
+
+    # 6. Wave 28 real-OSS regressions:
+    # (a) Swift 5.9+ `@freestanding(expression) public macro expect(...)` (`swift_testing`)
+    sw_mac = (
+        "/// Check condition.\n"
+        "@freestanding(expression) public macro expect(\n"
+        "  _ condition: Bool\n"
+        ') = #externalMacro(module: "TestingMacros", type: "ExpectMacro")\n'
+    )
+    swe = extract_skeleton(sw_mac, "Expectation+Macro.swift")
+    _assert_disjoint_invariants(swe, len(sw_mac.splitlines()))
+    assert any(e.event_id.endswith("::expect") and e.kind == "func" for e in swe)
+
+    # (b) Java `static { ... }` initializer block (`undertow_java` ALPNBannedCiphers.java)
+    jv_st = "class Ciphers {\n  static {\n    int x = 1;\n  }\n}\n"
+    jve = extract_skeleton(jv_st, "ALPNBannedCiphers.java")
+    _assert_disjoint_invariants(jve, len(jv_st.splitlines()))
+    assert any(e.event_id.endswith("::Ciphers.static_init") and e.end_line == 4 for e in jve)
+
+    # (c) CommonJS `module.exports = class Core { ... }` (`hypercore_rs` lib/core.js)
+    cjs = "module.exports = class Core {\n  constructor() {}\n}\n"
+    cje = extract_skeleton(cjs, "core.js")
+    _assert_disjoint_invariants(cje, len(cjs.splitlines()))
+    assert any(e.event_id.endswith("::Core") and e.kind == "class" for e in cje)
+
+    # (d) Forth stack-prefixed `0 value foo` (`cforth_fth` ofwcore.fth)
+    fth_val = "0 value stand-init-debug?\n: check stand-init-debug? ;\n"
+    fve = extract_skeleton(fth_val, "ofwcore.fth")
+    _assert_disjoint_invariants(fve, len(fth_val.splitlines()))
+    assert any(e.event_id.endswith("::stand-init-debug") and e.kind == "const" for e in fve)

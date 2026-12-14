@@ -470,6 +470,8 @@ def _classify_semi(h: str, cls: str, ckind: str, has_body: bool, cs: bool):  # -
 
 
 def _classify_java(h: str, cls: str, ckind: str, has_body: bool):
+    if cls and has_body and h.strip() == "static":
+        return ("member", "static_init", "method")
     return _classify_semi(h, cls, ckind, has_body, False)
 
 
@@ -533,7 +535,7 @@ _SW_MODS = (
     r"|borrowing|prefix|postfix|infix)(?:\s*\(\s*\w+\s*\))?\s+)*"
 )
 _SW_NAME = r"[A-Za-z_]\w*|`[^`]+`"
-_SW_FUNC_RX = re.compile(r"^" + _SW_MODS + r"func\s+(" + _SW_NAME + r"|[^\s\w(]+)")
+_SW_FUNC_RX = re.compile(r"^" + _SW_MODS + r"(?:func|macro)\s+(" + _SW_NAME + r"|[^\s\w(]+)")
 _SW_INIT_RX = re.compile(r"^" + _SW_MODS + r"(init|subscript)\s*[?!]?\s*(?:<[^>]*>)?\s*\(")
 _SW_DEINIT_RX = re.compile(r"^deinit\b")
 _SW_PROP_RX = re.compile(r"^" + _SW_MODS + r"(?:let|var)\s+(" + _SW_NAME + r")")

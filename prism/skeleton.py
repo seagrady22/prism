@@ -142,6 +142,11 @@ __all__ = [
     "extract_justfile_skeleton",
     "extract_mlir_skeleton",
     "extract_tablegen_skeleton",
+    "extract_yacc_skeleton",
+    "extract_raku_skeleton",
+    "extract_cobol_skeleton",
+    "extract_smalltalk_skeleton",
+    "extract_forth_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -169,7 +174,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-21 (Whitepaper..TableGen = 90 universal OSS languages!)
+        # Tier 8-22 (Whitepaper..Forth = 95 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -186,6 +191,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".idr", ".agda", ".dhall", ".hx", ".s", ".asm",
         ".dfy", ".kk", ".bicep", ".dockerfile", ".meson",
         ".g4", ".scad", ".just", ".mlir", ".td",
+        ".y", ".yy", ".l", ".raku", ".rakumod", ".cob", ".cbl", ".cpy", ".st", ".fth", ".4th",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -603,7 +609,7 @@ def _find_brace_block_end(lines: Sequence[str], start_idx: int) -> int:
 
 
 _TS_DECL_RX = re.compile(
-    r"^(?:export\s+(?:default\s+)?)?"
+    r"^(?:export\s+(?:default\s+)?|(?:module\.)?exports\s*=\s*)?"
     r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
     r"(?:abstract\s+)?"
@@ -4056,6 +4062,36 @@ def extract_tablegen_skeleton(source: str, path: str, *, band: str | None = None
     return _fn(source, path, band=band)
 
 
+def extract_yacc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_yacc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_raku_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_raku_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cobol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_cobol_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_smalltalk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_smalltalk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_forth_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_forth_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4241,6 +4277,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_mlir_skeleton(source, path, band=band)
     if suf == ".td":
         return extract_tablegen_skeleton(source, path, band=band)
+    if suf in (".y", ".yy", ".l"):
+        return extract_yacc_skeleton(source, path, band=band)
+    if suf in (".raku", ".rakumod"):
+        return extract_raku_skeleton(source, path, band=band)
+    if suf in (".cob", ".cbl", ".cpy"):
+        return extract_cobol_skeleton(source, path, band=band)
+    if suf == ".st":
+        return extract_smalltalk_skeleton(source, path, band=band)
+    if suf in (".fth", ".4th"):
+        return extract_forth_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
