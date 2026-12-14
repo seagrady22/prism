@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v121"
+    assert PARSER_CACHE_VERSION == "prism-skel-v123"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4492,6 +4492,43 @@ def test_tier71_gitrules_vba_scene3d_rfc_psd1_extractors() -> None:
     assert pevs[0].kind == "imports" and any("key:RootModule" in e.event_id and e.start_line <= 4 for e in pevs)
     zevs = extract_skeleton("//! Module doc\n\n// pub fn disabled() {}\n", "Extensions.zig")
     assert len(zevs) == 1 and zevs[0].kind == "doc"
+
+
+def test_tier72_xlf_latte_ply_m3u_cnf_extractors() -> None:
+    # 1. XLIFF 1.2 / TMX (.xlf/.tmx)
+    xlf = '<?xml version="1.0"?>\n<xliff version="1.2">\n  <file original="a.html">\n    <trans-unit id="hi"><source>Hi</source></trans-unit>\n  </file>\n</xliff>\n'
+    xevs = extract_skeleton(xlf, "en.xlf")
+    _assert_disjoint_invariants(xevs, len(xlf.splitlines()))
+    assert xevs[0].kind == "imports" and any("trans-unit:hi" in e.event_id for e in xevs)
+
+    # 2. Nette Latte / RHTML (.latte/.rhtml)
+    latte = "{layout '@layout.latte'}\n{block content}\n  <h1>Hi</h1>\n{/block}\n{define item}\n  <p>{$x}</p>\n{/define}\n"
+    levs = extract_skeleton(latte, "home.latte")
+    _assert_disjoint_invariants(levs, len(latte.splitlines()))
+    assert levs[0].kind == "imports" and any("block:content" in e.event_id for e in levs)
+
+    # 3. PLY / STL 3D Mesh (.ply/.stl)
+    ply = "ply\nformat ascii 1.0\nelement vertex 2\nend_header\n0 0 0\n1 1 1\n"
+    pevs = extract_skeleton(ply, "mesh.ply")
+    _assert_disjoint_invariants(pevs, len(ply.splitlines()))
+    assert pevs[0].kind == "imports" and any("ply_mesh" in e.event_id for e in pevs)
+
+    # 4. HLS / M3U / PLS (.m3u/.m3u8/.pls)
+    m3u = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow.m3u8\n"
+    mevs = extract_skeleton(m3u, "master.m3u8")
+    _assert_disjoint_invariants(mevs, len(m3u.splitlines()))
+    assert mevs[0].kind == "imports" and any("variant_1" in e.event_id for e in mevs)
+
+    # 5. DIMACS SAT & OpenSSL/MySQL (.cnf)
+    sat = "c Demo\np cnf 3 2\n1 -2 0\n2 3 0\n"
+    sevs = extract_skeleton(sat, "sat.cnf")
+    _assert_disjoint_invariants(sevs, len(sat.splitlines()))
+    assert sevs[0].kind == "imports" and any("cnf_clauses" in e.event_id for e in sevs)
+    ssl = "# OpenSSL\n[req]\ndistinguished_name = dn\n[dn]\nCN = demo\n"
+    cevs = extract_skeleton(ssl, "openssl.cnf")
+    _assert_disjoint_invariants(cevs, len(ssl.splitlines()))
+    assert any("cnf:dn" in e.event_id for e in cevs)
+
 
 
 
