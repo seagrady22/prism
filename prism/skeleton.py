@@ -263,6 +263,11 @@ __all__ = [
     "extract_batch_skeleton",
     "extract_yul_skeleton",
     "extract_smt2_skeleton",
+    "extract_org_skeleton",
+    "extract_sway_skeleton",
+    "extract_usf_skeleton",
+    "extract_sdc_skeleton",
+    "extract_ron_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -331,6 +336,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".nr", ".scd", ".gdshader", ".nsi", ".nsh", ".jq",
         ".m4", ".ac", ".peg", ".pegjs", ".peggy", ".avdl", ".cddl", ".iss",
         ".rst", ".adoc", ".asciidoc", ".bat", ".cmd", ".yul", ".smt2",
+        ".org", ".sw", ".usf", ".ush", ".sdc", ".xdc", ".ron",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5035,6 +5041,36 @@ def extract_smt2_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_org_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_org_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sway_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_sway_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_usf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_usf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sdc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_sdc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ron_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_ron_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5464,6 +5500,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_yul_skeleton(source, path, band=band)
     if suf == ".smt2":
         return extract_smt2_skeleton(source, path, band=band)
+    if suf == ".org":
+        return extract_org_skeleton(source, path, band=band)
+    if suf == ".sw":
+        return extract_sway_skeleton(source, path, band=band)
+    if suf in (".usf", ".ush"):
+        return extract_usf_skeleton(source, path, band=band)
+    if suf in (".sdc", ".xdc"):
+        return extract_sdc_skeleton(source, path, band=band)
+    if suf == ".ron":
+        return extract_ron_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

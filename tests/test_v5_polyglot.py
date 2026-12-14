@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v74"
+    assert PARSER_CACHE_VERSION == "prism-skel-v76"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3580,6 +3580,38 @@ def test_tier45_rst_asciidoc_batch_yul_smt2_extractors() -> None:
     sevs = extract_skeleton(smt, "b.smt2")
     _assert_disjoint_invariants(sevs, len(smt.splitlines()))
     assert sevs[0].kind == "imports" and any("declare-const:x" in e.event_id for e in sevs)
+
+
+def test_tier46_org_sway_usf_sdc_ron_extractors() -> None:
+    # 1. Org-mode (.org)
+    org = "#+TITLE: Spec\n\n* Overview\nIntro.\n** Details\nBody.\n"
+    oevs = extract_skeleton(org, "plan.org")
+    _assert_disjoint_invariants(oevs, len(org.splitlines()))
+    assert any("Overview" in e.event_id for e in oevs) and any("Details" in e.event_id for e in oevs)
+
+    # 2. Sway (.sw)
+    sw = "contract;\nstorage {\n  v: u64 = 0,\n}\nabi Foo {\n  fn bar() -> u64;\n}\n"
+    sevs = extract_skeleton(sw, "main.sw")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert sevs[0].kind == "imports" and any("Foo.bar" in e.event_id for e in sevs)
+
+    # 3. Unreal Shader (.usf/.ush) — including uppercase INLINE macro qualifier (`rive_unreal_usf`)
+    usf = '#include "/Engine/Common.ush"\nstruct FData {\n  float4 c;\n};\nINLINE float2x2 find_tangents(float2 p) {\n  return 0;\n}\nvoid MainCS() {\n  int x = 1;\n}\n'
+    uevs = extract_skeleton(usf, "pass.usf")
+    _assert_disjoint_invariants(uevs, len(usf.splitlines()))
+    assert uevs[0].kind == "imports" and any("find_tangents" in e.event_id for e in uevs) and any("MainCS" in e.event_id for e in uevs)
+
+    # 4. SDC / XDC (.sdc/.xdc)
+    sdc = "create_clock -period 10.0 [get_ports clk]\nset_property PACKAGE_PIN E3 [get_ports clk]\n"
+    devs = extract_skeleton(sdc, "timing.xdc")
+    _assert_disjoint_invariants(devs, len(sdc.splitlines()))
+    assert any("create_clock" in e.event_id for e in devs) and any("set_property" in e.event_id for e in devs)
+
+    # 5. RON (.ron)
+    ron = '(\n  title: "Demo",\n  vsync: true,\n)\n'
+    revs = extract_skeleton(ron, "scene.ron")
+    _assert_disjoint_invariants(revs, len(ron.splitlines()))
+    assert any("root.title" in e.event_id for e in revs) and any("root.vsync" in e.event_id for e in revs)
 
 
 
