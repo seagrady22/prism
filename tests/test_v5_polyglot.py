@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v138"
+    assert PARSER_CACHE_VERSION == "prism-skel-v139"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4940,6 +4940,39 @@ def test_tier84_aiken_hare_c3_delphi_r7rs_elvish_extractors() -> None:
     wevs = extract_skeleton(cpp_warn, "lists.h")
     _assert_disjoint_invariants(wevs, len(cpp_warn.splitlines()))
     assert any(e.kind == "class" and "Node" in e.event_id for e in wevs)
+
+
+def test_tier85_bond_msil_aspectj_polar_mcfunc_extractors() -> None:
+    # 1. Bond / Bebop (.bond/.bebop, #407)
+    b = "namespace demo\nstruct Foo { 0: string bar; }\n"
+    bevs = extract_skeleton(b, "s.bond")
+    _assert_disjoint_invariants(bevs, len(b.splitlines()))
+    assert bevs[0].kind == "imports" and any("struct:Foo" in e.event_id for e in bevs)
+
+    # 2. .NET CIL / MSIL (.il, #408)
+    il = ".assembly extern mscorlib {}\n.class public Demo {\n  .method public static void Main() cil managed {}\n}\n"
+    ievs = extract_skeleton(il, "a.il")
+    _assert_disjoint_invariants(ievs, len(il.splitlines()))
+    assert ievs[0].kind == "imports" and any("method:Main" in e.event_id for e in ievs)
+
+    # 3. AspectJ / Xtend (.aj/.xtend, #409)
+    aj = "package p;\naspect Log {\n  pointcut callFoo() : call(* Foo.*(..));\n  before() : callFoo() {}\n}\n"
+    aevs = extract_skeleton(aj, "Log.aj")
+    _assert_disjoint_invariants(aevs, len(aj.splitlines()))
+    assert aevs[0].kind == "imports" and any("aspect:Log" in e.event_id for e in aevs)
+
+    # 4. CEL / Oso Polar (.cel/.polar, #410)
+    pol = 'actor User {}\nresource Repo {\n  permissions = ["read"];\n}\nallow(a, act, r) if has_permission(a, act, r);\n'
+    pevs = extract_skeleton(pol, "auth.polar")
+    _assert_disjoint_invariants(pevs, len(pol.splitlines()))
+    assert any("actor:User" in e.event_id for e in pevs) and any("rule:allow" in e.event_id for e in pevs)
+
+    # 5. Minecraft / Yarn / Twine (.mcfunction/.yarn/.twee, #411)
+    yarn = "title: Start\n---\nNPC: Hello!\n===\ntitle: End\n---\nBye\n===\n"
+    yevs = extract_skeleton(yarn, "dlg.yarn")
+    _assert_disjoint_invariants(yevs, len(yarn.splitlines()))
+    assert len(yevs) == 2
+
 
 
 

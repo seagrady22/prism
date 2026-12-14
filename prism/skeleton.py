@@ -458,6 +458,11 @@ __all__ = [
     "extract_delphi_form_skeleton",
     "extract_r7rs_mlb_skeleton",
     "extract_xonsh_elvish_skeleton",
+    "extract_bond_bebop_skeleton",
+    "extract_msil_cil_skeleton",
+    "extract_aspectj_xtend_skeleton",
+    "extract_cel_polar_skeleton",
+    "extract_mcfunc_yarn_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -573,6 +578,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pdb", ".cif", ".veryl", ".spade", ".kcl", ".surql", ".esdl", ".edgeql",
         ".ak", ".ha", ".c3", ".c3i", ".dpr", ".lpr", ".dfm", ".lfm",
         ".sld", ".mlb", ".xsh", ".elv", ".xcstrings",
+        ".bond", ".bebop", ".il", ".aj", ".xtend",
+        ".cel", ".polar", ".mcfunction", ".yarn", ".twee",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6518,6 +6525,36 @@ def extract_xonsh_elvish_skeleton(source: str, path: str, *, band: str | None = 
     return _fn(source, path, band=band)
 
 
+def extract_bond_bebop_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_bond_bebop_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_msil_cil_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_msil_cil_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aspectj_xtend_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_aspectj_xtend_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cel_polar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_cel_polar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mcfunc_yarn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_mcfunc_yarn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7337,6 +7374,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_r7rs_mlb_skeleton(source, path, band=band)
     if suf in (".xsh", ".elv", ".xcstrings"):
         return extract_xonsh_elvish_skeleton(source, path, band=band)
+    if suf in (".bond", ".bebop"):
+        return extract_bond_bebop_skeleton(source, path, band=band)
+    if suf == ".il":
+        return extract_msil_cil_skeleton(source, path, band=band)
+    if suf in (".aj", ".xtend"):
+        return extract_aspectj_xtend_skeleton(source, path, band=band)
+    if suf in (".cel", ".polar"):
+        return extract_cel_polar_skeleton(source, path, band=band)
+    if suf in (".mcfunction", ".yarn", ".twee"):
+        return extract_mcfunc_yarn_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
