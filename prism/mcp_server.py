@@ -2148,7 +2148,8 @@ class PrismMCPServer:
 
         # Exact 1-indexed line-range hydration (replaces `sed -n` / `head` shell bypasses)
         if raw_lines:
-            src_lines = text.splitlines(keepends=True)
+            from prism.skeleton import split_source_lines
+            src_lines = split_source_lines(text, keepends=True)
             total_lines = len(src_lines)
             for spec in raw_lines:
                 m = _LINE_RANGE_RX.match(spec)

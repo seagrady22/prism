@@ -149,3 +149,51 @@ def test_tag_team_discovers_linux_kernel_and_distro_files(tmp_path: Path) -> Non
         "flake.nix",
         "kernel.spec",
     }
+
+
+def test_p1_bug1_formfeed_line_parity() -> None:
+    from prism.skeleton import split_source_lines
+
+    src = "(define-module (a))\n\x0c\n(define (foo x)\n  (+ x 1))\n"
+    # True LF lines: 1=(define-module), 2=\x0c, 3=(define (foo x), 4=  (+ x 1))
+    assert len(split_source_lines(src)) == 4
+    evs = list(extract_file_skeleton(src, "guix.scm"))
+    foo = [e for e in evs if "foo" in e.event_id][0]
+    assert foo.start_line == 3 and foo.end_line == 4
+    hyd = hydrate_spans(evs, {"guix.scm": src}, [foo.event_id])
+    assert hyd[0].source == "(define (foo x)\n  (+ x 1))"
+
+
+def test_p1_bug2_mid_side_blocks_generic_leaf_false_mid_and_marks_divergent_sigs() -> None:
+    from prism.dsp_fx import mid_side_encode
+
+    # Two unrelated configs that both generate generic `config_L1` must NEVER merge as Shared Contract
+    s1 = "blacklist firewire-core\nblacklist thunderbolt\n"
+    s2 = "kernel.unprivileged_bpf_disabled=1\n"
+    e1 = extract_file_skeleton(s1, "tails_modprobe.config")
+    e2 = extract_file_skeleton(s2, "tails_bpf.config")
+    ms = mid_side_encode(
+        {"tails_modprobe.config": s1, "tails_bpf.config": s2},
+        {"tails_modprobe.config": e1, "tails_bpf.config": e2},
+        task="compare tails configs",
+    )
+    assert "Shared Contract `config_L1`" not in ms["packet"]
+
+    # Two recipes sharing a real variable name with different values must display both distinct signatures
+    y1 = 'KCONF_BSP_AUDIT_LEVEL = "1"\nKERNEL_FEATURES:append = " cfg/net.scc"\n'
+    y2 = 'KCONF_BSP_AUDIT_LEVEL = "2"\nKERNEL_FEATURES:append = " cfg/tiny.scc"\n'
+    ye1 = extract_file_skeleton(y1, "yocto.bb")
+    ye2 = extract_file_skeleton(y2, "yocto_tiny.bb")
+    ms2 = mid_side_encode({"yocto.bb": y1, "yocto_tiny.bb": y2}, {"yocto.bb": ye1, "yocto_tiny.bb": ye2})
+    if "KCONF_BSP_AUDIT_LEVEL" in ms2["packet"]:
+        assert "DIFFER" in ms2["packet"] or "divergent" in ms2["packet"]
+
+
+def test_p1_bug3_tag_team_readonly_dontask_avoids_plan_trap() -> None:
+    from prism.tag_team import build_claude_argv
+
+    argv = build_claude_argv(permission_mode="dontAsk", readonly=True)
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    allowed = argv[argv.index("--allowedTools") + 1]
+    assert "mcp__prism__prism_hydrate" in allowed
+    assert "Edit" not in allowed and "Write" not in allowed and "Bash" not in allowed

@@ -214,7 +214,8 @@ def _rebuild_comp(comp: CompressedSkeleton, items: Sequence[CompressedEvent]) ->
 def _slice_event_body(ev: SkeletonEvent, source_text: str) -> str:
     if not source_text:
         return ""
-    lines = source_text.splitlines()
+    from prism.skeleton import split_source_lines
+    lines = split_source_lines(source_text)
     s = max(0, ev.start_line - 1)
     e = min(len(lines), ev.end_line)
     return "\n".join(lines[s:e])
@@ -993,6 +994,12 @@ def _norm_body_hash(text: str) -> str:
     return hashlib.sha256("\n".join(norm_lines).encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+_GENERIC_MID_LEAF_RX = re.compile(
+    r"^(?:__doc__|__file__|__main__|imports|config_L\d+(?:#\d+)?|sec_L\d+(?:#\d+)?|"
+    r"chunk_\d+(?:#\d+)?|[A-Za-z0-9_.-]+:L\d+(?:#\d+)?)$"
+)
+
+
 def _leaf_name(ev: SkeletonEvent) -> str:
     return ev.event_id.split("::", 1)[-1]
 
@@ -1090,6 +1097,9 @@ def mid_side_encode(
     shared_divergent_count = 0
 
     for leaf, grp in sorted(by_leaf.items()):
+        # Never merge generic/positional chunk/doc labels (e.g. `config_L1`, `__doc__`, `kcfg:L1`)
+        if _GENERIC_MID_LEAF_RX.match(leaf):
+            continue
         # Skip ones already captured identically across all occurrences
         rem = [(p, ev, b) for p, ev, b in grp if ev.event_id not in mid_identical_ids]
         distinct_files = list(dict.fromkeys(p for p, _, _ in rem))
@@ -1098,7 +1108,16 @@ def mid_side_encode(
         shared_divergent_count += 1
         base_p, base_ev, base_body = rem[0]
         locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for p, ev, _ in rem[:4])
-        mid_blocks.append(f"## MID · Shared Contract `{leaf}` [{locs}]\n{base_ev.signature}")
+        distinct_sigs = list(dict.fromkeys(ev.signature.strip() for _, ev, _ in rem))
+        if len(distinct_sigs) > 1:
+            sig_preview = "\n".join(f"  - {p}: {ev.signature}" for p, ev, _ in rem[:4])
+            mid_blocks.append(
+                f"## MID · Shared Contract `{leaf}` (values/bodies DIFFER — see Side diffs) [{locs}]\n{sig_preview}"
+            )
+        else:
+            mid_blocks.append(
+                f"## MID · Shared Contract `{leaf}` (divergent bodies — see Side diffs) [{locs}]\n{base_ev.signature}"
+            )
         for p, ev, body in rem:
             divergent_ids.add(ev.event_id)
         # Compute compact symmetric diff against base_p for each subsequent channel

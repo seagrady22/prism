@@ -874,6 +874,7 @@ def build_claude_argv(
     model: str | None = None,
     effort: str | None = None,
     permission_mode: str = "plan",
+    readonly: bool = False,
     max_budget_usd: float | None = None,
     output_format: str = "json",
     append_system_prompt: str = _TAG_TEAM_SYSTEM_PROMPT,
@@ -884,7 +885,7 @@ def build_claude_argv(
             f"Refusing unsupported/unsafe permission_mode {permission_mode!r}; "
             f"allowed: {', '.join(sorted(_ALLOWED_PERMISSION_MODES))}."
         )
-    if permission_mode == "plan":
+    if readonly or permission_mode == "plan":
         allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob"
     else:
         allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,Bash"
@@ -1381,6 +1382,7 @@ def _resolve_runner_argv(
     model: str | None = None,
     effort: str | None = None,
     permission_mode: str = "plan",
+    readonly: bool = False,
     max_budget_usd: float | None = None,
 ) -> list[str]:
     if runner == "claude":
@@ -1391,6 +1393,7 @@ def _resolve_runner_argv(
             model=model,
             effort=effort,
             permission_mode=permission_mode,
+            readonly=readonly,
             max_budget_usd=max_budget_usd,
         )
     if runner == "gemini":
@@ -1652,6 +1655,7 @@ def run_tag_team(
     model: str | None = None,
     effort: str | None = None,
     permission_mode: str | None = None,
+    readonly: bool | None = None,
     max_budget_usd: float | None = None,
     strict_mcp: bool = True,
     rollback_on_fail: bool = False,
@@ -1664,7 +1668,8 @@ def run_tag_team(
     so Claude only loads the lean `3,860 B` `prism-mcp` schema confined to that worker's root!
     """
     wt_root: Path | None = validate_worktree_base(worktree_base, repo_root=plan.root) if worktree_base is not None else None
-    eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "plan")
+    eff_readonly = bool(readonly) if readonly is not None else (wt_root is None and permission_mode in (None, "plan", "dontAsk"))
+    eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "dontAsk")
 
     sample_mcp_cfg = build_prism_mcp_config([plan.root])
     preview_argv = _resolve_runner_argv(
@@ -1676,6 +1681,7 @@ def run_tag_team(
         model=model,
         effort=effort,
         permission_mode=eff_perm,
+        readonly=eff_readonly,
         max_budget_usd=max_budget_usd,
     )
 
@@ -1813,6 +1819,7 @@ def run_tag_team(
             model=model,
             effort=effort,
             permission_mode=eff_perm,
+            readonly=eff_readonly,
             max_budget_usd=max_budget_usd,
         )
 
@@ -2035,6 +2042,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_run.add_argument("--model", default=None, help="Claude model alias/name (e.g. sonnet, opus, fable).")
     p_run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default=None)
     p_run.add_argument("--permission-mode", choices=("plan", "acceptEdits", "auto", "dontAsk"), default=None)
+    p_run.add_argument("--readonly", action="store_true", help="Force read-only tool allowlist (no Edit/Write/Bash) without plan-mode ExitPlanMode traps.")
     p_run.add_argument("--max-budget-usd", type=float, default=None, help="Optional per-worker Claude USD cap.")
     p_run.add_argument("--no-strict-mcp", action="store_true", help="Allow Claude's other MCP servers alongside prism-mcp.")
     p_run.add_argument("--exec", dest="execute", action="store_true", help="Actually invoke runner subprocesses.")
@@ -2128,6 +2136,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             model=args.model,
             effort=args.effort,
             permission_mode=args.permission_mode,
+            readonly=True if args.readonly else None,
             max_budget_usd=args.max_budget_usd,
             strict_mcp=not bool(args.no_strict_mcp),
         )

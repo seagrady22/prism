@@ -854,7 +854,8 @@ def _mask_lisp_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_lisp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lisp / Scheme / Emacs Lisp / Racket (.lisp/.scm/.ss/.el/.rkt): top-level S-exp defs, macros, structs, requires."""
-    lines = source.splitlines()
+    from prism.skeleton import split_source_lines
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

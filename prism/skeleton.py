@@ -8266,6 +8266,26 @@ def render_skeleton(
     return text
 
 
+def split_source_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Split source lines strictly on LF/CRLF (never on ASCII form-feed ``\\x0c`` or ``\\x0b``).
+
+    Matches ``wc -l``, ``grep -n``, and editors on GNU/Emacs files containing ``^L`` page breaks.
+    """
+    if not text:
+        return []
+    if keepends:
+        parts = text.split("\n")
+        if parts and parts[-1] == "":
+            parts.pop()
+            return [p + "\n" for p in parts]
+        return [p + "\n" for p in parts[:-1]] + [parts[-1]]
+    norm = text.replace("\r\n", "\n")
+    lines = norm.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def hydrate_spans(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -8287,7 +8307,7 @@ def hydrate_spans(
                 [end, ev.container_end_line]
                 + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(eid + ".")]
             )
-        raw = "\n".join(sources_by_path[ev.path].splitlines()[ev.start_line - 1 : end])
+        raw = "\n".join(split_source_lines(sources_by_path[ev.path])[ev.start_line - 1 : end])
         out.append(HydratedSpan(ev.event_id, ev.path, ev.start_line, end, raw, estimate_tokens(raw)))
     return tuple(out)
 
