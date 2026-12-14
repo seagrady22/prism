@@ -169,6 +169,8 @@ _NOT_IMPL_STUB_RX = re.compile(
     r"\b(?:NotImplemented(?:Exception|Error)|UnsupportedOperationException|unimplemented!|todo!|NotImplementedError)\b"
 )
 _PRINT_DUMP_LEAF_RX = re.compile(r"(?:^|_)(?:print|dump|debug|format|show|trace|stringify)(?:_|$)", re.IGNORECASE)
+_INLINE_TEST_LEAF_RX = re.compile(r"^(?:TEST_CASE|TEST_F|TEST_P|TEST|BENCHMARK|test_[a-z0-9_]+)$")
+_NON_ENT_POLES: tuple[str, ...] = tuple(p for p in POLES_12 if p != "ENT")
 
 
 def _strip_block_comments(text: str) -> str:
@@ -183,10 +185,10 @@ def _compute_12pole_vector(text: str) -> dict[str, float]:
     return {p: round(counts.get(p, 0.0) / total, 4) for p in POLES_12}
 
 
-def _cosine_similarity(vec_a: Mapping[str, float], vec_b: Mapping[str, float]) -> float:
-    dot = sum(vec_a.get(k, 0.0) * vec_b.get(k, 0.0) for k in POLES_12)
-    na = math.sqrt(sum(vec_a.get(k, 0.0) ** 2 for k in POLES_12))
-    nb = math.sqrt(sum(vec_b.get(k, 0.0) ** 2 for k in POLES_12))
+def _cosine_similarity(vec_a: Mapping[str, float], vec_b: Mapping[str, float], keys: Sequence[str] = POLES_12) -> float:
+    dot = sum(vec_a.get(k, 0.0) * vec_b.get(k, 0.0) for k in keys)
+    na = math.sqrt(sum(vec_a.get(k, 0.0) ** 2 for k in keys))
+    nb = math.sqrt(sum(vec_b.get(k, 0.0) ** 2 for k in keys))
     if na <= 1e-12 or nb <= 1e-12:
         return 0.0
     return max(0.0, min(1.0, dot / (na * nb)))
@@ -1164,11 +1166,15 @@ def mid_side_encode(
     # Cross-language 12-band spectral similarity & architectural motif contrast (for A x B cross-domain pairs)
     pole_vecs = {p: _compute_12pole_vector(sources_by_path[p]) for p in paths}
     pair_cosines: list[float] = []
+    non_ent_cosines: list[float] = []
     for i in range(len(paths)):
         for j in range(i + 1, len(paths)):
             pair_cosines.append(_cosine_similarity(pole_vecs[paths[i]], pole_vecs[paths[j]]))
+            non_ent_cosines.append(_cosine_similarity(pole_vecs[paths[i]], pole_vecs[paths[j]], _NON_ENT_POLES))
     spectral_cosine = round(sum(pair_cosines) / max(1, len(pair_cosines)), 4) if pair_cosines else 0.0
     spectral_distance = round(max(0.0, 1.0 - spectral_cosine), 4)
+    non_ent_spectral_cosine = round(sum(non_ent_cosines) / max(1, len(non_ent_cosines)), 4) if non_ent_cosines else 0.0
+    non_ent_spectral_distance = round(max(0.0, 1.0 - non_ent_spectral_cosine), 4)
 
     motifs_by_file = {p: _detect_arch_motifs(sources_by_path[p]) for p in paths}
     motif_doc_freq: Counter[str] = Counter()
@@ -1265,6 +1271,8 @@ def mid_side_encode(
         "stereo_width": stereo_width,
         "spectral_cosine": spectral_cosine,
         "spectral_distance": spectral_distance,
+        "non_ent_spectral_cosine": non_ent_spectral_cosine,
+        "non_ent_spectral_distance": non_ent_spectral_distance,
         "shared_motifs": shared_motifs,
         "asymmetric_motifs": asymmetric_motifs,
         "shared_imports": len(shared_imports),
@@ -1337,7 +1345,9 @@ def vocoder_cross_synth(
         is_trivial_macro = (sig_stripped.startswith("#define ") and ev.raw_tokens < 40) or (
             ev.kind in ("const", "macro") and ev.raw_tokens < 24
         )
-        if ev.kind in ("doc", "imports") or leaf_raw in ("__doc__", "imports") or is_bare_ns or is_trivial_macro:
+        short_orig_leaf = leaf_raw.split(".")[-1].split("::")[-1].split("@", 1)[0]
+        is_inline_test = bool(_INLINE_TEST_LEAF_RX.match(short_orig_leaf))
+        if ev.kind in ("doc", "imports") or leaf_raw in ("__doc__", "imports") or is_bare_ns or is_trivial_macro or is_inline_test:
             gated_boilerplate += 1
             continue
         src = carrier_sources.get(ev.path, "")
@@ -1368,8 +1378,9 @@ def vocoder_cross_synth(
         excitation = round(band_gain * sym_res, 3)
         slew = measure_event_slew(ev, src)
         # Slew energy weights branchiness by real function complexity so 3-line leaf helpers,
-        # throw-NotImplemented abstract stubs, and debug print/dump helpers don't drown state machines.
-        size_factor = 0.35 if ev.raw_tokens < 30 else 1.0
+        # 4-line RAII destructors, throw-NotImplemented stubs, and print/dump helpers don't drown state machines.
+        span_lines = max(1, ev.end_line - ev.start_line + 1)
+        size_factor = 0.35 if (ev.raw_tokens < 30 or span_lines < 8) else 1.0
         ev_body_preview = _slice_event_body(ev, src) if ev.raw_tokens <= 90 else ""
         stub_factor = 0.15 if (ev_body_preview and _NOT_IMPL_STUB_RX.search(ev_body_preview)) else 1.0
         print_factor = 0.35 if _PRINT_DUMP_LEAF_RX.search(leaf) else 1.0

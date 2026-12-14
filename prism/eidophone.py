@@ -1285,12 +1285,14 @@ def compute_graph_spectrum(
         for c in cycles_raw.get("cycles", [])[:5]
     ]
 
-    # Pick primary oscillator file by (file_degree, symbol_degree_sum, est_chars)
+    # Always compute per-file symbol degree from sym_graph so primary_oscillator breaks
+    # file-degree ties in favor of high-centrality core files (not OS glue shims) and
+    # never reports symbol_degree=0 when symbol_lcc_size > 0.
     sym_file_deg: Counter[str] = Counter()
-    if graph_basis == "symbols":
-        for i, eid in enumerate(active_graph.nodes):
+    if sym_graph is not None:
+        for i, eid in enumerate(sym_graph.nodes):
             fpath = eid.split("::", 1)[0]
-            sym_file_deg[fpath] += len(active_graph.undirected_adj[i])
+            sym_file_deg[fpath] += len(sym_graph.undirected_adj[i])
 
     osc_cands = sorted(
         file_graph.nodes,
