@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v131"
+    assert PARSER_CACHE_VERSION == "prism-skel-v132"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4768,6 +4768,39 @@ def test_tier79_sch_pcf_spef_glyphs_r2_extractors() -> None:
     revs = extract_skeleton(r2, "audit.r2")
     _assert_disjoint_invariants(revs, len(r2.splitlines()))
     assert len(revs) >= 1
+
+
+def test_tier80_cabal_lilypond_rbs_nft_heex_extractors() -> None:
+    # 1. Haskell Cabal (.cabal)
+    cab = "cabal-version: 3.0\nname: demo\nlibrary\n  exposed-modules: Demo\nexecutable demo\n  main-is: Main.hs\n"
+    cevs = extract_skeleton(cab, "demo.cabal")
+    _assert_disjoint_invariants(cevs, len(cab.splitlines()))
+    assert cevs[0].kind == "imports" and any("stanza:library" in e.event_id for e in cevs)
+
+    # 2. GNU LilyPond (.ly/.ily)
+    ly = '\\version "2.24.0"\nmelody = \\relative c { c4 d e f }\n\\score {\n  \\new Staff { \\melody }\n}\n'
+    levs = extract_skeleton(ly, "piece.ly")
+    _assert_disjoint_invariants(levs, len(ly.splitlines()))
+    assert levs[0].kind == "imports" and any("ly:score" in e.event_id for e in levs)
+
+    # 3. Ruby RBS / Sorbet RBI (.rbs/.rbi)
+    rbs = "# typed: strict\nmodule Demo\n  class Foo\n    def bar: (Integer) -> String\n  end\nend\n"
+    revs = extract_skeleton(rbs, "demo.rbs")
+    _assert_disjoint_invariants(revs, len(rbs.splitlines()))
+    assert revs[0].kind == "imports" and any("class:Foo" in e.event_id for e in revs)
+
+    # 4. Linux nftables / BSD PF (.nft/.pf)
+    nft = "flush ruleset\ntable inet filter {\n  chain input {\n    type filter hook input priority 0;\n  }\n}\n"
+    nevs = extract_skeleton(nft, "rules.nft")
+    _assert_disjoint_invariants(nevs, len(nft.splitlines()))
+    assert nevs[0].kind == "imports" and any("chain:input" in e.event_id for e in nevs)
+
+    # 5. Elixir HEEx / EEx (.heex/.eex/.leex)
+    heex = "<.header>\n  Hi\n</.header>\n<%= for x <- @xs do %>\n  <.row item={x} />\n<% end %>\n"
+    hevs = extract_skeleton(heex, "index.html.heex")
+    _assert_disjoint_invariants(hevs, len(heex.splitlines()))
+    assert any("heex:header" in e.event_id for e in hevs) and any("eex:for" in e.event_id for e in hevs)
+
 
 
 
