@@ -628,6 +628,11 @@ __all__ = [
     "extract_cartocss_vrt_nastran_skeleton",
     "extract_materialx_renderman_fgd_skeleton",
     "extract_inform7_tjs_ibmi_dds_skeleton",
+    "extract_autosar_a2l_fieldbus_skeleton",
+    "extract_ttx_designspace_ppd_skeleton",
+    "extract_ttcn3_yin_sdl_telecom_skeleton",
+    "extract_ecsv_spice_mtx_astro_skeleton",
+    "extract_source2_gsc_condor_dvc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -888,6 +893,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mss", ".vrt", ".qlr", ".mapfile", ".nas", ".fem", ".dyn", ".unv",
         ".mtlx", ".sl", ".fgd", ".asf", ".amc",
         ".i7x", ".ni", ".t3m", ".tjs", ".dds", ".dspf", ".prtf", ".clist",
+        ".arxml", ".a2l", ".kcd", ".ldf", ".eds", ".xdd", ".esi", ".gsd", ".gsdml", ".odx", ".dcm",
+        ".ttx", ".designspace", ".ppd", ".cmap", ".enc", ".pfa",
+        ".ttcn", ".ttcn3", ".yin", ".sdl", ".msc", ".sipp", ".radius",
+        ".ecsv", ".ipac", ".ds9", ".wcs", ".tls", ".tpc", ".fk", ".ik", ".mtx", ".phyloxml", ".nxs",
+        ".vmat", ".vmdl", ".dmx", ".gsc", ".csc", ".acf", ".submit", ".dag", ".lsf", ".dvc", ".bpipe",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1326,7 +1336,7 @@ def _find_brace_block_end(lines: Sequence[str], start_idx: int) -> int:
 
 
 _TS_DECL_RX = re.compile(
-    r"^(?:export\s+(?:default\s+)?|(?:module\.)?exports\s*=\s*)?"
+    r"^(?:export\s+(?:default\s+|=\s*)?|(?:module\.)?exports\s*=\s*)?"
     r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
     r"(?:abstract\s+)?"
@@ -1336,6 +1346,7 @@ _TS_DECL_RX = re.compile(
 _TS_IMPORT_RX = re.compile(r"^(?:import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])|goog\.(?:provide|require|module)\s*\()")
 _TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s*|import\s*|goog\.(?:provide|require|module)\s*\(\s*)["']([^"']+)["']""")
 _TS_ANON_DEFAULT_RX = re.compile(r"^export\s+default\s*(?:[\{\[\(]|new\b|[A-Za-z_$])")
+_TS_AMBIENT_RX = re.compile(r"^declare\s+(?:(global)|module\s+[\"']([^\"']+)[\"']|module\s+([A-Za-z_$][A-Za-z0-9_$.]*))\s*\{")
 _TS_SUITE_RX = re.compile(r"^(describe|suite|context|test|it)(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\(")
 _TS_NS_ASSIGN_RX = re.compile(
     r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(class|function)\b"
@@ -1903,6 +1914,18 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 end = _ts_find_decl_end(lines, i, "const")
                 sig = f"{stripped}  // {doc}" if doc else stripped
                 _add("default", "block", start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
+            mamb = _TS_AMBIENT_RX.match(raw_ln)
+            if mamb:
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                end = _ts_find_decl_end(lines, i, "namespace")
+                amb_raw = mamb.group(1) or mamb.group(2) or mamb.group(3) or "ambient"
+                amb_name = re.sub(r"[^A-Za-z0-9_]+", "_", amb_raw).strip("_") or "ambient"
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add(f"declare_{amb_name}", "class", start, end, _clip(sig), band or "TYPES")
                 floor = max(floor, end)
                 i = max(i + 1, end)
                 continue
@@ -8037,6 +8060,36 @@ def extract_inform7_tjs_ibmi_dds_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_autosar_a2l_fieldbus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier119 import extract_autosar_a2l_fieldbus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ttx_designspace_ppd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier119 import extract_ttx_designspace_ppd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ttcn3_yin_sdl_telecom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier119 import extract_ttcn3_yin_sdl_telecom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ecsv_spice_mtx_astro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier119 import extract_ecsv_spice_mtx_astro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_source2_gsc_condor_dvc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier119 import extract_source2_gsc_condor_dvc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9196,6 +9249,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_materialx_renderman_fgd_skeleton(source, path, band=band)
     if suf in (".i7x", ".ni", ".t3m", ".tjs", ".dds", ".dspf", ".prtf", ".clist"):
         return extract_inform7_tjs_ibmi_dds_skeleton(source, path, band=band)
+    if suf in (".arxml", ".a2l", ".kcd", ".ldf", ".eds", ".xdd", ".esi", ".gsd", ".gsdml", ".odx", ".dcm"):
+        return extract_autosar_a2l_fieldbus_skeleton(source, path, band=band)
+    if suf in (".ttx", ".designspace", ".ppd", ".cmap", ".enc", ".pfa"):
+        return extract_ttx_designspace_ppd_skeleton(source, path, band=band)
+    if suf in (".ttcn", ".ttcn3", ".yin", ".sdl", ".msc", ".sipp", ".radius"):
+        return extract_ttcn3_yin_sdl_telecom_skeleton(source, path, band=band)
+    if suf in (".ecsv", ".ipac", ".ds9", ".wcs", ".tls", ".tpc", ".fk", ".ik", ".mtx", ".phyloxml", ".nxs"):
+        return extract_ecsv_spice_mtx_astro_skeleton(source, path, band=band)
+    if suf in (".vmat", ".vmdl", ".dmx", ".gsc", ".csc", ".acf", ".submit", ".dag", ".lsf", ".dvc", ".bpipe"):
+        return extract_source2_gsc_condor_dvc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

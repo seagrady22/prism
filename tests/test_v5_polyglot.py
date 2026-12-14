@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v190"
+    assert PARSER_CACHE_VERSION == "prism-skel-v192"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6402,6 +6402,71 @@ def test_tier118_yara_hmmer_cartocss_mtlx_inform7_and_eclass_id_heal() -> None:
     ievs = extract_skeleton(i7, "story.i7x")
     _assert_disjoint_invariants(ievs, len(i7.splitlines()))
     assert any("if:To greet the player" in e.event_id for e in ievs)
+
+
+def test_tier119_a2l_ttx_ttcn3_mtx_source2_extractors() -> None:
+    # 1. Automotive/Fieldbus AUTOSAR/A2L/CANopen/EtherCAT (.arxml/.a2l/.eds/.esi, #577)
+    a2l = "/begin PROJECT EngineECU\n  /begin MODULE Main\n    /begin MEASUREMENT RPM\n      ULONG\n    /end MEASUREMENT\n  /end MODULE\n/end PROJECT\n"
+    aevs = extract_skeleton(a2l, "ecu.a2l")
+    _assert_disjoint_invariants(aevs, len(a2l.splitlines()))
+    assert any("bus:EngineECU" in e.event_id for e in aevs)
+
+    # 2. FontTools TTX / DesignSpace / PPD / CMap (.ttx/.designspace/.ppd/.cmap, #578)
+    ttx = '<ttFont sfntVersion="\\x00\\x01">\n  <GlyphOrder>\n    <GlyphID id="0" name=".notdef"/>\n  </GlyphOrder>\n  <head>\n    <unitsPerEm value="1000"/>\n  </head>\n</ttFont>\n'
+    tevs = extract_skeleton(ttx, "font.ttx")
+    _assert_disjoint_invariants(tevs, len(ttx.splitlines()))
+    assert any("fnt:head" in e.event_id for e in tevs)
+
+    # 3. Telecom TTCN-3 / YIN / SDL / MSC / SIPp (.ttcn/.ttcn3/.yin/.sdl/.sipp, #579)
+    ttcn = "module SIP_Tests {\n  import from SIP_Types all;\n  testcase tc_invite() runs on CT {\n    setverdict(pass);\n  }\n}\n"
+    cevs = extract_skeleton(ttcn, "sip.ttcn3")
+    _assert_disjoint_invariants(cevs, len(ttcn.splitlines()))
+    assert any("tel:tc_invite" in e.event_id for e in cevs)
+
+    # 4. Astronomy ECSV / SPICE / MatrixMarket (.ecsv/.ds9/.tls/.mtx/.phyloxml, #580)
+    mtx = "%%MatrixMarket matrix coordinate real general\n3 3 2\n1 1 1.0\n2 3 4.5\n"
+    mevs = extract_skeleton(mtx, "mat.mtx")
+    _assert_disjoint_invariants(mevs, len(mtx.splitlines()))
+    assert any("sci:MatrixMarket" in e.event_id for e in mevs)
+
+    # 5. Source 2 / GSC / HTCondor DAG / DVC (.vmat/.gsc/.submit/.dag/.dvc, #581)
+    dag = "JOB A a.sub\nJOB B b.sub\nPARENT A CHILD B\nRETRY B 2\n"
+    devs = extract_skeleton(dag, "run.dag")
+    _assert_disjoint_invariants(devs, len(dag.splitlines()))
+    assert any("s2:PARENT" in e.event_id for e in devs)
+
+
+def test_ts_export_equals_and_declare_global_regressions() -> None:
+    # Wave 125 real-OSS heal 1: TypeScript `export = function validator(...) { ... }` (asl_validator_ts)
+    ts1 = (
+        "const DefaultOptions = { check: true };\n"
+        "export = function validator(def: any): { ok: boolean } {\n"
+        "  return { ok: Boolean(def) };\n"
+        "}\n"
+    )
+    evs1 = extract_skeleton(ts1, "validator.ts")
+    _assert_disjoint_invariants(evs1, len(ts1.splitlines()))
+    assert any(e.event_id.endswith("::validator") and e.kind == "func" for e in evs1)
+
+    # Wave 125 real-OSS heal 2: TypeScript ambient `declare global { ... }` & `declare module "x" { ... }` (baahu_ts)
+    ts2 = (
+        "import { b } from './el';\n"
+        "declare global {\n"
+        "  module JSX {\n"
+        "    interface IntrinsicElements { a: any; }\n"
+        "  }\n"
+        "}\n"
+        "declare module 'virtual:mod' {\n"
+        "  export const v: number;\n"
+        "}\n"
+    )
+    evs2 = extract_skeleton(ts2, "index.ts")
+    _assert_disjoint_invariants(evs2, len(ts2.splitlines()))
+    ids2 = {e.event_id for e in evs2}
+    assert "index.ts::declare_global" in ids2
+    assert "index.ts::declare_virtual_mod" in ids2
+
+
 
 
 
