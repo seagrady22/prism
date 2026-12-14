@@ -719,7 +719,7 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
 _JL_IMP_RX = re.compile(r"^\s*(?:using|import|export)\b|^\s*include\s*\(")
 _JL_MOD_RX = re.compile(r"^\s*(?:bare)?module\s+([A-Za-z_][A-Za-z0-9_!]*)\b")
 _JL_TYPE_RX = re.compile(r"^\s*(?:(?:mutable\s+)?struct|(?:abstract|primitive)\s+type)\s+([A-Za-z_][A-Za-z0-9_!]*)\b")
-_JL_LEAD_MACRO_RX = re.compile(r"^(?:@[A-Za-z_][\w!.]*(?:\([^)]*\))?\s+)+")
+_JL_LEAD_MACRO_RX = re.compile(r"^(?:(?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!.]*(?:\([^)]*\))?\s+)+")
 _JL_FUNC_RX = re.compile(
     r"^\s*(?:[\w.]+\.)*function\s+"
     r"(?:([^\s(\[{,;:#\"'`=]+)\s*(?:\{[^}]*\})?\s*(?:\(|$|\s+end\b)"
@@ -883,7 +883,7 @@ def _attach_julia_leading(lines: Sequence[str], idx: int, floor: int) -> int:
         prev = lines[cur - 1].strip()
         if not prev:
             break
-        if prev.startswith("#") or prev.startswith("@"):
+        if prev.startswith("#") or prev.startswith("@") or re.match(r"^(?:[A-Za-z_][\w!]*\.)+@", prev):
             cur -= 1
             continue
         if prev.endswith('"""'):
@@ -980,7 +980,8 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
-            m_type = _JL_TYPE_RX.match(s)
+            s_unmac = _JL_LEAD_MACRO_RX.sub("", s)
+            m_type = _JL_TYPE_RX.match(s_unmac)
             if m_type:
                 tname = m_type.group(1)
                 full_name = f"{prefix}.{tname}" if prefix else tname
@@ -991,7 +992,6 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
-            s_unmac = _JL_LEAD_MACRO_RX.sub("", s)
             m_fn = _JL_FUNC_RX.match(s_unmac)
             if m_fn:
                 fname = m_fn.group(1) or m_fn.group(2) or m_fn.group(3) or "anonymous"

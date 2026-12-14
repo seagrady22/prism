@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v160"
+    assert PARSER_CACHE_VERSION == "prism-skel-v162"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5553,6 +5553,66 @@ def test_tier99_qchem_gerber_stockholm_gotmpl_ttml_extractors() -> None:
     mevs = extract_skeleton(tt, "cap.ttml")
     _assert_disjoint_invariants(mevs, len(tt.splitlines()))
     assert len(mevs) >= 1
+
+
+def test_tier100_unity_vkrt_pkgconfig_hsboot_json5_extractors() -> None:
+    # 1. Unity/Godot Scene & USS (.unity/.prefab/.godot/.uss, #482)
+    uni = "--- !u!1 &100\nGameObject:\n  m_Name: Player\n--- !u!4 &101\nTransform:\n  m_LocalPosition: {x: 0}\n"
+    uevs = extract_skeleton(uni, "scene.unity")
+    _assert_disjoint_invariants(uevs, len(uni.splitlines()))
+    assert any("unity:GameObject" in e.event_id for e in uevs)
+
+    # 2. Vulkan RayTrace/Tess Shaders (.rgen/.rmiss/.rchit/.rahit/.tesc/.tese/.geom, #483)
+    vk = "#version 460\n#extension GL_EXT_ray_tracing : require\nlayout(binding = 0) uniform accelerationStructureEXT tlas;\nvoid main() {\n  traceRayEXT(tlas, 0, 0xff, 0, 0, 0, vec3(0), 0.0, vec3(0,0,1), 100.0, 0);\n}\n"
+    vevs = extract_skeleton(vk, "raygen.rgen")
+    _assert_disjoint_invariants(vevs, len(vk.splitlines()))
+    assert any("vk:main" in e.event_id for e in vevs)
+
+    # 3. pkg-config / StringsDict / AppxManifest (.pc/.stringsdict/.appxmanifest/.dlg, #484)
+    pc = "prefix=/usr\nName: zlib\nDescription: zlib compression library\nVersion: 1.3\nLibs: -lz\n"
+    pevs = extract_skeleton(pc, "zlib.pc")
+    _assert_disjoint_invariants(pevs, len(pc.splitlines()))
+    assert len(pevs) >= 1
+
+    # 4. GHC hs-boot / LLVM MIR (.hs-boot/.mir/.chisel/.spinal, #485)
+    hsb = "module Foo where\nimport Data.Int\ndata Bar\nclass Baz a\n"
+    hevs = extract_skeleton(hsb, "Foo.hs-boot")
+    _assert_disjoint_invariants(hevs, len(hsb.splitlines()))
+    assert any("hsb:Bar" in e.event_id for e in hevs)
+
+    # 5. JSON5 / JSONC / HJSON / JSON-LD (.json5/.jsonc/.hjson/.jsonld, #486)
+    j5 = '{\n  "@context": "https://schema.org",\n  name: "Prism",\n  languages: 486,\n}\n'
+    jevs = extract_skeleton(j5, "ctx.json5")
+    _assert_disjoint_invariants(jevs, len(j5.splitlines()))
+    assert any("json:@context" in e.event_id for e in jevs)
+
+    # Wave 106 real-OSS regressions: Julia module-qualified leading macros & Zig inline return-type struct
+    jl_src = (
+        "Base.@propagate_inbounds _get_or_view(x, idxs...) = getindex(x, idxs...)\n"
+        "Base.@kwdef struct RCFilter{T}\n"
+        "    rc::T\n"
+        "end\n"
+    )
+    jlevs = extract_skeleton(jl_src, "fast.jl")
+    _assert_disjoint_invariants(jlevs, len(jl_src.splitlines()))
+    assert any("_get_or_view" in e.event_id and e.kind == "func" for e in jlevs)
+    assert any("RCFilter" in e.event_id and e.kind == "class" for e in jlevs)
+
+    zig_src = (
+        "pub const Store = struct {\n"
+        "    pub fn readManifest(id: u64) !struct { u64, []u8 } {\n"
+        "        return .{ id, &[_]u8{} };\n"
+        "    }\n"
+        "    pub fn write(self: *Store) !void {\n"
+        "        _ = self;\n"
+        "    }\n"
+        "};\n"
+    )
+    zevs = extract_skeleton(zig_src, "store.zig")
+    _assert_disjoint_invariants(zevs, len(zig_src.splitlines()))
+    assert any("Store.readManifest" in e.event_id and e.end_line == 4 for e in zevs)
+    assert any("Store.write" in e.event_id and e.end_line == 7 for e in zevs)
+
 
 
 

@@ -533,6 +533,11 @@ __all__ = [
     "extract_stockholm_clustal_skeleton",
     "extract_gotmpl_sass_skeleton",
     "extract_ttml_vcard_eml_skeleton",
+    "extract_unity_godot_uss_skeleton",
+    "extract_vk_rt_shader_skeleton",
+    "extract_pkgconfig_manifest_skeleton",
+    "extract_hsboot_mir_skeleton",
+    "extract_json5_jsonld_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -698,6 +703,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sto", ".stockholm", ".aln", ".clustal", ".narrowpeak",
         ".gotmpl", ".smarty", ".blade", ".sass", ".stylus",
         ".ttml", ".dfxp", ".lrc", ".vcard", ".eml",
+        ".unity", ".prefab", ".godot", ".uss",
+        ".rgen", ".rmiss", ".rchit", ".rahit", ".tesc", ".tese", ".geom",
+        ".pc", ".stringsdict", ".appxmanifest", ".dlg",
+        ".hs-boot", ".mir", ".chisel", ".spinal",
+        ".json5", ".jsonc", ".hjson", ".jsonld",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4230,7 +4240,9 @@ def _zig_item_end(mlines: Sequence[str], start_idx: int, *, block_ends: bool) ->
             ch = m.group()
             if ch in "([{":
                 if depth == 0:
-                    top_is_error_set = ch == "{" and ml[: m.start()].rstrip().endswith("error")
+                    top_is_error_set = ch == "{" and bool(
+                        re.search(r"\b(?:error|struct|enum|union)(?:\([^)]*\))?\s*$", ml[: m.start()])
+                    )
                 depth += 1
             elif ch == ";":
                 if depth <= 0:
@@ -7192,6 +7204,36 @@ def extract_ttml_vcard_eml_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_unity_godot_uss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_unity_godot_uss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vk_rt_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_vk_rt_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pkgconfig_manifest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_pkgconfig_manifest_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hsboot_mir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_hsboot_mir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_json5_jsonld_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_json5_jsonld_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8161,6 +8203,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gotmpl_sass_skeleton(source, path, band=band)
     if suf in (".ttml", ".dfxp", ".lrc", ".vcard", ".eml"):
         return extract_ttml_vcard_eml_skeleton(source, path, band=band)
+    if suf in (".unity", ".prefab", ".godot", ".uss"):
+        return extract_unity_godot_uss_skeleton(source, path, band=band)
+    if suf in (".rgen", ".rmiss", ".rchit", ".rahit", ".tesc", ".tese", ".geom"):
+        return extract_vk_rt_shader_skeleton(source, path, band=band)
+    if suf in (".pc", ".stringsdict", ".appxmanifest", ".dlg"):
+        return extract_pkgconfig_manifest_skeleton(source, path, band=band)
+    if suf in (".hs-boot", ".mir", ".chisel", ".spinal"):
+        return extract_hsboot_mir_skeleton(source, path, band=band)
+    if suf in (".json5", ".jsonc", ".hjson", ".jsonld"):
+        return extract_json5_jsonld_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
