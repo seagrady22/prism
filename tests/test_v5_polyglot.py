@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v93"
+    assert PARSER_CACHE_VERSION == "prism-skel-v95"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3946,6 +3946,39 @@ def test_tier55_sparql_turtle_cypher_prql_systemd_extractors() -> None:
     ple = extract_skeleton(pl_hash, "dbx_Pg.pl")
     _assert_disjoint_invariants(ple, len(pl_hash.splitlines()))
     assert len(ple) >= 1 and any("pl_main" in e.event_id for e in ple)
+
+
+def test_tier56_vimscript_prisma_pkl_automake_usda_extractors() -> None:
+    # 1. Vimscript (.vim)
+    vim = '" Plugin\nlet g:x = 1\nfunction! s:Run() abort\n  return 1\nendfunction\nexport class Box\n  def Get(): number\n    return 1\n  enddef\nendclass\n'
+    vevs = extract_skeleton(vim, "demo.vim")
+    _assert_disjoint_invariants(vevs, len(vim.splitlines()))
+    assert any("s_Run" in e.event_id for e in vevs) and any("Box.Get" in e.event_id for e in vevs)
+
+    # 2. Prisma (.prisma)
+    pr = 'datasource db {\n  provider = "postgresql"\n}\nmodel User {\n  id Int @id\n}\nenum Role {\n  USER\n}\n'
+    prevs = extract_skeleton(pr, "schema.prisma")
+    _assert_disjoint_invariants(prevs, len(pr.splitlines()))
+    assert any("model_User" in e.event_id for e in prevs) and any("enum_Role" in e.event_id for e in prevs)
+
+    # 3. Apple Pkl (.pkl) including multiline union typealias & `#"""..."""#` raw strings
+    pkl = 'module App\nimport "a.pkl"\ntypealias TZ =\n  "UTC"\n  | "PST"\nclass Srv {\n  function port(): Int = 80\n}\nlocal pat = Regex(\n  #"""\n  (a|b)\n  """#\n)\nprod: Srv = new {\n  x = 1\n}\n'
+    kevs = extract_skeleton(pkl, "App.pkl")
+    _assert_disjoint_invariants(kevs, len(pkl.splitlines()))
+    assert any("Srv.port" in e.event_id for e in kevs) and any("TZ" in e.event_id and e.end_line == 5 for e in kevs)
+    assert any("pat" in e.event_id and e.end_line == 13 for e in kevs)
+
+    # 4. GNU Automake (.am)
+    am = 'include common.mk\nbin_PROGRAMS = app\nif TLS\napp_SOURCES = a.c\nendif\ncheck: app\n\t./app\n'
+    aevs = extract_skeleton(am, "Makefile.am")
+    _assert_disjoint_invariants(aevs, len(am.splitlines()))
+    assert aevs[0].kind == "imports" and any("rule_check" in e.event_id for e in aevs)
+
+    # 5. Pixar OpenUSD ASCII (.usda)
+    usda = '#usda 1.0\n(\n  defaultPrim = "W"\n)\ndef Xform "W" {\n  def Mesh "M" {\n    int x = 1\n  }\n}\n'
+    uevs = extract_skeleton(usda, "scene.usda")
+    _assert_disjoint_invariants(uevs, len(usda.splitlines()))
+    assert any("usda_layer" in e.event_id for e in uevs) and any("Xform_W" in e.event_id for e in uevs)
 
 
 

@@ -313,6 +313,11 @@ __all__ = [
     "extract_cypher_skeleton",
     "extract_prql_skeleton",
     "extract_systemd_skeleton",
+    "extract_vimscript_skeleton",
+    "extract_prisma_skeleton",
+    "extract_pkl_skeleton",
+    "extract_automake_skeleton",
+    "extract_usda_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -391,6 +396,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sp", ".cir", ".te", ".asl", ".cf", ".man", ".roff",
         ".sls", ".kicad_sch", ".kicad_pcb", ".xcconfig", ".zon", ".mch", ".ref", ".imp",
         ".rq", ".sparql", ".ttl", ".cypher", ".cql", ".prql", ".service", ".timer", ".socket",
+        ".vim", ".prisma", ".pkl", ".am", ".usda",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5407,6 +5413,36 @@ def extract_systemd_skeleton(source: str, path: str, *, band: str | None = None)
     return _fn(source, path, band=band)
 
 
+def extract_vimscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_vimscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_prisma_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_prisma_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pkl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_pkl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_automake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_automake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_usda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_usda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5936,6 +5972,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_prql_skeleton(source, path, band=band)
     if suf in (".service", ".timer", ".socket"):
         return extract_systemd_skeleton(source, path, band=band)
+    if suf == ".vim":
+        return extract_vimscript_skeleton(source, path, band=band)
+    if suf == ".prisma":
+        return extract_prisma_skeleton(source, path, band=band)
+    if suf == ".pkl":
+        return extract_pkl_skeleton(source, path, band=band)
+    if suf == ".am":
+        return extract_automake_skeleton(source, path, band=band)
+    if suf == ".usda":
+        return extract_usda_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
