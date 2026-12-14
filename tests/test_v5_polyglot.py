@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v158"
+    assert PARSER_CACHE_VERSION == "prism-skel-v159"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5489,6 +5489,39 @@ def test_tier97_urdf_slint_pest_csound_ipdl_extractors() -> None:
     gevs = extract_skeleton(go_raw, "template.go")
     _assert_disjoint_invariants(gevs, len(go_raw.splitlines()))
     assert any(e.event_id.endswith("::tmpl") and e.start_line == 3 and e.end_line == 6 for e in gevs)
+
+
+def test_tier98_func_carbon_al_plc_tikz_extractors() -> None:
+    # 1. TON FunC & ZoKrates (.fc/.func/.zok, #472)
+    fc = '#include "stdlib.fc";\nconst op::transfer = 1;\n() recv_internal(int msg_value, cell in_msg) impure {\n  return ();\n}\n'
+    fevs = extract_skeleton(fc, "wallet.fc")
+    _assert_disjoint_invariants(fevs, len(fc.splitlines()))
+    assert any("fc:recv_internal" in e.event_id and e.kind == "func" for e in fevs)
+
+    # 2. Austral / Vale / Carbon (.aum/.aui/.vale/.carbon, #473)
+    vale = "import stdlib.*;\nstruct Vec { x int; }\nexported func main() {\n  println(1);\n}\n"
+    vevs = extract_skeleton(vale, "main.vale")
+    _assert_disjoint_invariants(vevs, len(vale.splitlines()))
+    assert any("sys:Vec" in e.event_id for e in vevs) and any("sys:main" in e.event_id for e in vevs)
+
+    # 3. Dynamics 365 AL & Salesforce Apex (.al/.apex/.trigger, #474)
+    al = 'codeunit 50100 "Sales Helper"\n{\n    procedure PostOrder()\n    begin\n    end;\n}\n'
+    aevs = extract_skeleton(al, "Sales.al")
+    _assert_disjoint_invariants(aevs, len(al.splitlines()))
+    assert any("erp:codeunit:Sales_Helper" in e.event_id for e in aevs) and any("erp:PostOrder" in e.event_id for e in aevs)
+
+    # 4. Scilab & IEC-61131 PLC (.sci/.sce/.scl/.awl/.pou, #475)
+    scl = 'FUNCTION_BLOCK "PID_Ctrl"\nBEGIN\n  #Out := #Kp * #Err;\nEND_FUNCTION_BLOCK\n'
+    sevs = extract_skeleton(scl, "pid.scl")
+    _assert_disjoint_invariants(sevs, len(scl.splitlines()))
+    assert any("plc:PID_Ctrl" in e.event_id for e in sevs)
+
+    # 5. TikZ / PGF / Pikchr / Marko / Riot (.tikz/.pgf/.pikchr/.marko/.riot, #476)
+    tk = "\\begin{tikzpicture}\n  \\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n"
+    tevs = extract_skeleton(tk, "fig.tikz")
+    _assert_disjoint_invariants(tevs, len(tk.splitlines()))
+    assert any("tikz:tikzpicture" in e.event_id for e in tevs)
+
 
 
 

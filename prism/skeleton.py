@@ -523,6 +523,11 @@ __all__ = [
     "extract_pest_lark_skeleton",
     "extract_csound_chuck_sfz_skeleton",
     "extract_ipdl_xdr_skeleton",
+    "extract_func_zokrates_skeleton",
+    "extract_austral_vale_carbon_skeleton",
+    "extract_al_apex_skeleton",
+    "extract_scilab_plc_skeleton",
+    "extract_tikz_marko_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -680,6 +685,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".wkt", ".prj", ".qgs", ".osm", ".cho", ".chopro", ".crd", ".fen", ".kif",
         ".urdf", ".xacro", ".mjcf", ".launch", ".world", ".slint",
         ".pest", ".lark", ".csd", ".orc", ".sco", ".ck", ".sfz", ".ipdl", ".xdr",
+        ".fc", ".func", ".zok", ".aum", ".aui", ".vale", ".carbon",
+        ".al", ".apex", ".trigger", ".sci", ".sce", ".scl", ".awl", ".pou",
+        ".tikz", ".pgf", ".pikchr", ".marko", ".riot",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7114,6 +7122,36 @@ def extract_ipdl_xdr_skeleton(source: str, path: str, *, band: str | None = None
     return _fn(source, path, band=band)
 
 
+def extract_func_zokrates_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_func_zokrates_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_austral_vale_carbon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_austral_vale_carbon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_al_apex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_al_apex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scilab_plc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_scilab_plc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tikz_marko_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_tikz_marko_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8063,6 +8101,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_csound_chuck_sfz_skeleton(source, path, band=band)
     if suf in (".ipdl", ".xdr"):
         return extract_ipdl_xdr_skeleton(source, path, band=band)
+    if suf in (".fc", ".func", ".zok"):
+        return extract_func_zokrates_skeleton(source, path, band=band)
+    if suf in (".aum", ".aui", ".vale", ".carbon"):
+        return extract_austral_vale_carbon_skeleton(source, path, band=band)
+    if suf in (".al", ".apex", ".trigger"):
+        return extract_al_apex_skeleton(source, path, band=band)
+    if suf in (".sci", ".sce", ".scl", ".awl", ".pou"):
+        return extract_scilab_plc_skeleton(source, path, band=band)
+    if suf in (".tikz", ".pgf", ".pikchr", ".marko", ".riot"):
+        return extract_tikz_marko_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
