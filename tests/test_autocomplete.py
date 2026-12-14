@@ -129,6 +129,10 @@ def test_scanner_fp_hardening_ui_updates_tx_ctx_and_scalar_blocked_constants() -
             "        conn.execute('DELETE FROM items WHERE session = ?', ('s',))\n"
             "        conn.executemany('INSERT INTO items VALUES (?)', rows)\n"
             "        conn.commit()\n"
+            "    def save_tx(self, rows):\n"
+            "        with self.transaction() as db:\n"
+            "            db.execute('DELETE FROM items WHERE id = 1')\n"
+            "            db.execute('INSERT INTO items VALUES (?)', rows)\n"
         ),
         # 3. Scalar JSON/string error constants named BLOCKED_* are NOT deny-lists (litellm/pydantic-ai FP)
         "proxy/guardrails.py": (

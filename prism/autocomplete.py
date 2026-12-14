@@ -404,7 +404,8 @@ _DB_WRITE_CALL_RX = re.compile(
     re.IGNORECASE,
 )
 _TX_GUARD_RX = re.compile(
-    r"(?:\b(?:begin\s*\(|BEGIN\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED|TRANSACTION)|tx\.commit|commit_tx|transaction\s*\(|atomic\s*\(|FOR\s+UPDATE|SAVEPOINT|pipeline\s*=\s*True)\b"
+    r"(?:\b(?:begin|transaction|atomic)\s*\("
+    r"|\b(?:BEGIN\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED|TRANSACTION)|tx\.commit|commit_tx|FOR\s+UPDATE|SAVEPOINT|pipeline\s*=\s*True)\b"
     r"|\bwith\s+[^\n:]*\b(?:_?conn(?:ection)?|_?connect|_?cursor|session|tx)\b"
     r"|\.(?:commit|rollback)\s*\()",
     re.IGNORECASE,
