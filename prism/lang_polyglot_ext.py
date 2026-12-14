@@ -931,14 +931,15 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i += 1
                 continue
 
-            if _JL_IMP_RX.match(s):
+            s_unmac = _JL_LEAD_MACRO_RX.sub("", s)
+            if _JL_IMP_RX.match(s_unmac):
                 st = _attach_julia_leading(lines, i, floor)
                 j = i
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
                         j += 1
-                    elif _JL_IMP_RX.match(mj):
+                    elif _JL_IMP_RX.match(_JL_LEAD_MACRO_RX.sub("", mj)):
                         j += 1
                     else:
                         break
@@ -980,7 +981,6 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
-            s_unmac = _JL_LEAD_MACRO_RX.sub("", s)
             m_type = _JL_TYPE_RX.match(s_unmac)
             if m_type:
                 tname = m_type.group(1)
@@ -1082,6 +1082,19 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = floor
                 continue
             i += 1
+    if not events and any(ln.strip() for ln in lines):
+        cur, part = 0, 1
+        while cur < n:
+            while cur < n and not lines[cur].strip():
+                cur += 1
+            if cur >= n:
+                break
+            end_i = min(n, cur + 120)
+            while end_i > cur + 1 and not lines[end_i - 1].strip():
+                end_i -= 1
+            events.append(_ev(path, unique(f"script_p{part}", cur + 1), "block", cur + 1, end_i, _sig_from_line(lines[cur]), lines, b))
+            part += 1
+            cur = end_i
     return tuple(events)
 
 

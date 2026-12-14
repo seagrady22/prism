@@ -548,6 +548,11 @@ __all__ = [
     "extract_nextflow_ros_idl_skeleton",
     "extract_valve_vdf_qc_skeleton",
     "extract_obs_query_dsl_skeleton",
+    "extract_rebol_dm_genie_golo_skeleton",
+    "extract_admx_networkd_skeleton",
+    "extract_genbank_embl_msf_skeleton",
+    "extract_dns_zone_squid_skeleton",
+    "extract_fountain_nyquist_tidal_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -728,6 +733,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".nf", ".msg", ".srv", ".action", ".srdf",
         ".vdf", ".vmt", ".vmf", ".qc", ".smd",
         ".promql", ".logql", ".kql", ".flux", ".soql", ".sosl",
+        ".reb", ".rebol", ".dm", ".dme", ".gs", ".golo",
+        ".admx", ".adml", ".network", ".netdev", ".link", ".slice", ".path",
+        ".gb", ".gbk", ".embl", ".msf", ".pir",
+        ".zone", ".rpz", ".squid", ".htpasswd",
+        ".fountain", ".fdx", ".smil", ".sbv", ".ny", ".tidal",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7314,6 +7324,36 @@ def extract_obs_query_dsl_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_rebol_dm_genie_golo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_rebol_dm_genie_golo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_admx_networkd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_admx_networkd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_genbank_embl_msf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_genbank_embl_msf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_dns_zone_squid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fountain_nyquist_tidal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_fountain_nyquist_tidal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8313,6 +8353,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_valve_vdf_qc_skeleton(source, path, band=band)
     if suf in (".promql", ".logql", ".kql", ".flux", ".soql", ".sosl"):
         return extract_obs_query_dsl_skeleton(source, path, band=band)
+    if suf in (".reb", ".rebol", ".dm", ".dme", ".gs", ".golo"):
+        return extract_rebol_dm_genie_golo_skeleton(source, path, band=band)
+    if suf in (".admx", ".adml", ".network", ".netdev", ".link", ".slice", ".path"):
+        return extract_admx_networkd_skeleton(source, path, band=band)
+    if suf in (".gb", ".gbk", ".embl", ".msf", ".pir"):
+        return extract_genbank_embl_msf_skeleton(source, path, band=band)
+    if suf in (".zone", ".rpz", ".squid", ".htpasswd"):
+        return extract_dns_zone_squid_skeleton(source, path, band=band)
+    if suf in (".fountain", ".fdx", ".smil", ".sbv", ".ny", ".tidal"):
+        return extract_fountain_nyquist_tidal_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v165"
+    assert PARSER_CACHE_VERSION == "prism-skel-v167"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5694,6 +5694,50 @@ def test_tier102_luau_blp_nextflow_valve_flux_extractors() -> None:
     _assert_disjoint_invariants(scevs, len(sc_src.splitlines()))
     assert any("ClusterSpec.test" in e.event_id for e in scevs)
     assert any("ClusterSpec.must.in" in e.event_id for e in scevs)
+
+
+def test_tier103_historic_501_languages_extractors() -> None:
+    # 1. Rebol/DreamMaker/Genie/Golo (.reb/.rebol/.dm/.dme/.gs/.golo, #497)
+    dm = '#include "defs.dm"\n/mob/living\n  var/hp = 100\n/mob/living/proc/hit(x)\n  hp -= x\n'
+    devs = extract_skeleton(dm, "mob.dm")
+    _assert_disjoint_invariants(devs, len(dm.splitlines()))
+    assert any("dm:/mob/living/proc/hit" in e.event_id for e in devs)
+
+    # 2. ADMX/ADML/systemd-networkd (.admx/.adml/.network/.netdev/.link/.slice/.path, #498)
+    netd = "[Match]\nName=eth0\n[Network]\nDHCP=yes\n"
+    nevs = extract_skeleton(netd, "eth0.network")
+    _assert_disjoint_invariants(nevs, len(netd.splitlines()))
+    assert any("netd:Network" in e.event_id for e in nevs)
+
+    # 3. Bio GenBank/EMBL/MSF/PIR (.gb/.gbk/.embl/.msf/.pir, #499)
+    gb = "LOCUS SCU49845 5028 bp DNA\nDEFINITION Yeast gene\nFEATURES Location\nORIGIN\n1 acgt\n//\n"
+    gevs = extract_skeleton(gb, "seq.gb")
+    _assert_disjoint_invariants(gevs, len(gb.splitlines()))
+    assert any("gb:LOCUS" in e.event_id for e in gevs)
+
+    # 4. BIND DNS Zone/RPZ/Squid (#500 UNIVERSAL LANGUAGE!) (.zone/.rpz/.squid/.htpasswd)
+    zone = "$ORIGIN example.com.\n$TTL 3600\n@ IN SOA ns1.example.com. root.example.com. (1 2 3 4 5)\nwww IN A 192.0.2.1\n"
+    zevs = extract_skeleton(zone, "example.zone")
+    _assert_disjoint_invariants(zevs, len(zone.splitlines()))
+    assert any("dns:SOA" in e.event_id for e in zevs)
+
+    # 5. Fountain/FDX/SMIL/Nyquist/Tidal (#501!) (.fountain/.fdx/.smil/.sbv/.ny/.tidal)
+    ny = ";nyquist plug-in\n(defun gain (s g)\n  (mult s g))\n"
+    yevs = extract_skeleton(ny, "gain.ny")
+    _assert_disjoint_invariants(yevs, len(ny.splitlines()))
+    assert any("ny:gain" in e.event_id for e in yevs)
+
+    # Wave 109 real-OSS regressions: Julia @reexport import & pure-call Base.precompile script fallback
+    jl_imp = "@reexport import RecipesBase: plot, plot!\n@reexport using LinearAlgebra\n"
+    jiev = extract_skeleton(jl_imp, "reexports.jl")
+    _assert_disjoint_invariants(jiev, len(jl_imp.splitlines()))
+    assert any(e.kind == "imports" for e in jiev)
+
+    jl_pre = "Base.precompile(Tuple{typeof(sin), Float64})\nBase.precompile(Tuple{typeof(cos), Float64})\n"
+    jpev = extract_skeleton(jl_pre, "precompile.jl")
+    _assert_disjoint_invariants(jpev, len(jl_pre.splitlines()))
+    assert len(jpev) >= 1
+
 
 
 
