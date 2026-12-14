@@ -40,9 +40,11 @@ from prism.skeleton import (
 from prism.watchdog import TrajectoryWatchdog, WatchdogConfig
 
 __all__ = [
+    "OutputSetSpec",
     "ReplayArm",
     "ReplayResult",
     "build_prism_context_block",
+    "compute_patch_delta",
     "sanitized_replay_env",
     "run_replay_arm",
     "run_replay_suite",
@@ -71,6 +73,16 @@ _STRIP_ENV_PREFIXES: tuple[str, ...] = (
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
 )
+
+
+@dataclass(frozen=True)
+class OutputSetSpec:
+    """One held-out truth horizon / output set (e.g., O0 base, O1 first-pass, O2 skeptic, O3 HEAD)."""
+
+    name: str
+    verify_cmd: str
+    commit: str = ""
+    inject_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,6 +126,8 @@ class ReplayResult:
     vocoder_blind_spots: int | None
     agent_usage: dict[str, Any]
     state_packet_reset: str
+    output_horizons: dict[str, dict[str, Any]] | None = None
+    patch_delta: dict[str, Any] | None = None
     worktree_kept: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -142,6 +156,8 @@ class ReplayResult:
             "vocoder_blind_spots": self.vocoder_blind_spots,
             "agent_usage": self.agent_usage,
             "state_packet_reset": self.state_packet_reset,
+            "output_horizons": self.output_horizons or {},
+            "patch_delta": self.patch_delta or {},
             "worktree_kept": self.worktree_kept,
         }
 
@@ -225,6 +241,143 @@ def _git_diff_stats(worktree: Path) -> tuple[str, tuple[str, ...], int, int]:
         if u and u not in files:
             files.append(u)
     return diff_txt, tuple(files), ins, dels
+
+
+_DIFF_SYM_RX = re.compile(
+    r"^[+-]\s*(?:def|async\s+def|class)\s+([A-Za-z_][A-Za-z0-9_]{1,48})\b",
+    re.MULTILINE,
+)
+_PYTEST_FAIL_NODE_RX = re.compile(r"^FAILED\s+([^\s]+)(?:\s+-\s+(.*))?$", re.MULTILINE)
+_PYTEST_SUMMARY_RX = re.compile(r"(\d+)\s+(passed|failed|error|errors)\b")
+_API_COUPLING_ERR_RX = re.compile(
+    r"\b(?:ImportError|ModuleNotFoundError|AttributeError|NameError|"
+    r"TypeError:.*(?:unexpected keyword|missing \d+ required|takes \d+ positional))\b"
+)
+
+
+def _is_code_path(fp: str) -> bool:
+    return (
+        not fp.startswith(("docs/", "tests/", "test_"))
+        and not fp.endswith((".md", ".txt", ".rst"))
+        and "/tests/" not in fp
+    )
+
+
+def compute_patch_delta(
+    repo: Path,
+    base_commit: str,
+    gold_commit: str,
+    arm_diff_txt: str,
+    arm_diff_files: Sequence[str],
+) -> dict[str, Any]:
+    """Compute the 4-quadrant delta between what an arm produced vs. the landed gold commit."""
+    if not gold_commit:
+        return {}
+    try:
+        gold_diff = subprocess.check_output(
+            ["git", "-C", str(repo), "diff", "--no-color", base_commit, gold_commit],
+            text=True,
+            errors="replace",
+        )
+    except subprocess.CalledProcessError:
+        return {}
+
+    gold_files = {
+        ln[6:].strip()
+        for ln in gold_diff.splitlines()
+        if ln.startswith("+++ b/") and _is_code_path(ln[6:].strip())
+    }
+    arm_files = {fp for fp in arm_diff_files if _is_code_path(fp)}
+
+    gold_syms = set(_DIFF_SYM_RX.findall(gold_diff))
+    arm_syms = set(_DIFF_SYM_RX.findall(arm_diff_txt))
+
+    gold_churn = sum(
+        1 for ln in gold_diff.splitlines()
+        if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
+    )
+    arm_churn = sum(
+        1 for ln in arm_diff_txt.splitlines()
+        if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
+    )
+
+    return {
+        "got_and_needed_files": sorted(gold_files & arm_files),
+        "did_not_get_files": sorted(gold_files - arm_files),
+        "got_and_not_needed_files": sorted(arm_files - gold_files),
+        "got_and_needed_symbols": sorted(gold_syms & arm_syms),
+        "did_not_get_symbols": sorted(gold_syms - arm_syms),
+        "got_and_not_needed_symbols": sorted(arm_syms - gold_syms),
+        "gold_churn_lines": gold_churn,
+        "arm_churn_lines": arm_churn,
+        "churn_ratio_vs_gold": round(arm_churn / max(1, gold_churn), 2),
+    }
+
+
+def _evaluate_output_set(
+    repo: Path,
+    wt_dir: Path,
+    spec: OutputSetSpec,
+    env: Mapping[str, str],
+) -> dict[str, Any]:
+    """Evaluate one held-out output horizon (`O0`, `O1`, `O2`, ...) cleanly without mutating arm edits."""
+    backups: dict[Path, bytes | None] = {}
+    try:
+        if spec.commit and spec.inject_files:
+            for tfp in spec.inject_files:
+                out_p = wt_dir / tfp
+                backups[out_p] = out_p.read_bytes() if out_p.exists() else None
+                content = subprocess.check_output(
+                    ["git", "-C", str(repo), "show", f"{spec.commit}:{tfp}"],
+                    text=True,
+                    errors="replace",
+                )
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(content, encoding="utf-8")
+
+        vr = subprocess.run(
+            spec.verify_cmd,
+            shell=True,
+            cwd=str(wt_dir),
+            env=dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=180,
+        )
+        out = vr.stdout
+        counts: dict[str, int] = {"passed": 0, "failed": 0, "errors": 0}
+        for num_s, kind in _PYTEST_SUMMARY_RX.findall(out):
+            k = "errors" if kind.startswith("error") else kind
+            counts[k] = int(num_s)
+
+        failed_nodes: list[str] = []
+        coupling_fails: list[str] = []
+        behavioral_fails: list[str] = []
+        for node, reason in _PYTEST_FAIL_NODE_RX.findall(out):
+            failed_nodes.append(node)
+            if _API_COUPLING_ERR_RX.search(reason or ""):
+                coupling_fails.append(node)
+            else:
+                behavioral_fails.append(node)
+
+        tail_lines = [ln for ln in out.splitlines() if ln.strip()][-4:]
+        return {
+            "passed": vr.returncode == 0,
+            "exit_code": vr.returncode,
+            "tests_passed": counts["passed"],
+            "tests_failed": counts["failed"] + counts["errors"],
+            "failed_tests": failed_nodes[:12],
+            "behavioral_fails": behavioral_fails[:12],
+            "api_coupling_fails": coupling_fails[:12],
+            "tail": " | ".join(tail_lines)[:240],
+        }
+    finally:
+        for out_p, orig in backups.items():
+            if orig is None:
+                out_p.unlink(missing_ok=True)
+            else:
+                out_p.write_bytes(orig)
 
 
 def _gold_files(repo: Path, gold_commit: str) -> set[str]:
@@ -382,6 +535,7 @@ def run_replay_arm(
     verify_cmd: str = "",
     gold_commit: str = "",
     gold_test_files: Sequence[str] = (),
+    output_sets: Sequence[OutputSetSpec] = (),
     strip_paths: Sequence[str] = (".claude/settings.json", ".claude/settings.local.json"),
     agent_backend: str = "claude",
     custom_agent_cmd: Sequence[str] | None = None,
@@ -504,6 +658,15 @@ def run_replay_arm(
         # Inspect diff produced by the arm (before injecting held-out gold test files!)
         diff_txt, diff_files, ins, dels = _git_diff_stats(wt_dir)
 
+        # 4-Quadrant Patch Delta against gold_commit (before injecting test files)
+        patch_delta = compute_patch_delta(repo, base_commit, gold_commit, diff_txt, diff_files)
+
+        # Evaluate multi-horizon output sets (O0, O1, O2, O3...) if specified
+        horizon_results: dict[str, dict[str, Any]] = {}
+        if output_sets:
+            for ospec in output_sets:
+                horizon_results[ospec.name] = _evaluate_output_set(repo, wt_dir, ospec, env)
+
         # Inject held-out gold test files from parent repo ONLY AFTER the agent finishes
         if gold_commit and gold_test_files:
             for tfp in gold_test_files:
@@ -544,7 +707,7 @@ def run_replay_arm(
             voc_exc = pa.get("prompt_excitation_pct")
             voc_bs = pa.get("prompt_blind_spot_count")
 
-        # Run mechanical verification command in isolated worktree
+        # Run mechanical verification command in isolated worktree (or derive from final output_set)
         verify_passed = False
         verify_rc = -1
         verify_tail = "(skipped)"
@@ -563,6 +726,11 @@ def run_replay_arm(
             verify_passed = vr.returncode == 0
             tail_lines = [ln for ln in vr.stdout.splitlines() if ln.strip()][-4:]
             verify_tail = " | ".join(tail_lines)[:240]
+        elif horizon_results:
+            last_h = list(horizon_results.values())[-1]
+            verify_passed = bool(last_h["passed"])
+            verify_rc = int(last_h["exit_code"])
+            verify_tail = str(last_h["tail"])
 
         v = wd.verdict()
         elapsed = round(time.monotonic() - t0, 2)
@@ -591,6 +759,8 @@ def run_replay_arm(
             vocoder_blind_spots=voc_bs,
             agent_usage=usage_out,
             state_packet_reset=wd.state_packet_reset(),
+            output_horizons=horizon_results,
+            patch_delta=patch_delta,
             worktree_kept=str(wt_dir) if keep_worktree else "",
         )
     finally:
@@ -606,6 +776,7 @@ def run_replay_suite(
     verify_cmd: str = "",
     gold_commit: str = "",
     gold_test_files: Sequence[str] = (),
+    output_sets: Sequence[OutputSetSpec] = (),
     strip_paths: Sequence[str] = (".claude/settings.json", ".claude/settings.local.json"),
     agent_backend: str = "claude",
     custom_agent_cmd: Sequence[str] | None = None,
@@ -622,6 +793,7 @@ def run_replay_suite(
             verify_cmd=verify_cmd,
             gold_commit=gold_commit,
             gold_test_files=gold_test_files,
+            output_sets=output_sets,
             strip_paths=strip_paths,
             agent_backend=agent_backend,
             custom_agent_cmd=custom_agent_cmd,
@@ -651,6 +823,37 @@ def format_comparison_table(results: Sequence[ReplayResult]) -> str:
             f"{r.rolling_novelty_pct:>5.1f} {r.stuck_tool_loops:>5} {r.watchdog_status.upper():<4} "
             f"+{r.diff_lines_added}/-{r.diff_lines_removed:<4} {gj:>6} {out_t:>7} {cache_r:>8}"
         )
+    if any(r.output_horizons for r in results):
+        h_names = list(dict.fromkeys(hn for r in results for hn in (r.output_horizons or {})))
+        lines.append("")
+        lines.append("=== OUTPUT HORIZON MATRIX (O0 -> O1 -> O2...) ===")
+        hhdr = f"{'Arm':<18} " + " ".join(f"{hn:<18}" for hn in h_names)
+        lines.append(hhdr)
+        lines.append("-" * len(hhdr))
+        for r in results:
+            cells = []
+            for hn in h_names:
+                h = (r.output_horizons or {}).get(hn)
+                if not h:
+                    cells.append(f"{'n/a':<18}")
+                else:
+                    tag = "PASS" if h["passed"] else f"FAIL({h['tests_failed']})"
+                    detail = f"{h['tests_passed']}p/{h['tests_failed']}f"
+                    cells.append(f"{tag + ' ' + detail:<18}")
+            lines.append(f"{r.arm_name:<18} " + " ".join(cells))
+    if any(r.patch_delta for r in results):
+        lines.append("")
+        lines.append("=== 4-QUADRANT PATCH DELTA VS GOLD ===")
+        for r in results:
+            pd = r.patch_delta or {}
+            if not pd:
+                continue
+            lines.append(
+                f"  {r.arm_name:<18} | churn={pd['arm_churn_lines']}/{pd['gold_churn_lines']} ({pd['churn_ratio_vs_gold']}x) "
+                f"| missed_files={pd['did_not_get_files'] or ['none']} "
+                f"| extra_files={pd['got_and_not_needed_files'] or ['none']} "
+                f"| missed_syms={pd['did_not_get_symbols'][:5] or ['none']}"
+            )
     return "\n".join(lines)
 
 
@@ -678,6 +881,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         for a in spec["arms"]
     ]
+    out_sets = [
+        OutputSetSpec(
+            name=o["name"],
+            verify_cmd=o["verify_cmd"],
+            commit=str(o.get("commit", "")),
+            inject_files=tuple(o.get("inject_files", ())),
+        )
+        for o in spec.get("output_sets", ())
+    ]
     results = run_replay_suite(
         repo,
         spec["base_commit"],
@@ -685,6 +897,7 @@ def main(argv: list[str] | None = None) -> int:
         verify_cmd=spec.get("verify_cmd", ""),
         gold_commit=spec.get("gold_commit", ""),
         gold_test_files=tuple(spec.get("gold_test_files", ())),
+        output_sets=out_sets,
         strip_paths=tuple(spec.get("strip_paths", (".claude/settings.json", ".claude/settings.local.json"))),
         agent_backend=spec.get("agent_backend", "claude"),
         dry_run=args.dry_run,

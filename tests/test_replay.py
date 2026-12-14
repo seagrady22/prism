@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from prism.replay import (
+    OutputSetSpec,
     ReplayArm,
     format_comparison_table,
     run_replay_suite,
@@ -134,3 +135,51 @@ def test_replay_hermetic_snapshot_blocks_future_git_leak(tmp_path: Path) -> None
     assert results[0].verify_passed is False
     # Duplicate stream-json chunks with same message.id must count as 1 turn, not 2
     assert results[0].assistant_turns == 1
+
+
+def test_replay_multi_horizon_output_sets_and_patch_delta(tmp_path: Path) -> None:
+    repo, base_sha, v1_sha = _init_mini_repo(tmp_path)
+    # Create O2 horizon (skeptic adds edge-case negative test + helper `clamp_fee`)
+    (repo / "calc.py").write_text(
+        "def clamp_fee(x: int) -> int:\n    return max(0, x)\n\ndef add_fee(x: int) -> int:\n    return clamp_fee(x) + 2\n",
+        encoding="utf-8",
+    )
+    (repo / "test_calc.py").write_text(
+        "from calc import add_fee\n"
+        "def test_fee():\n    assert add_fee(10) == 12\n"
+        "def test_fee_negative_clamped():\n    assert add_fee(-5) == 2\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "commit", "-aq", "-m", "v2 skeptic"], check=True)
+    v2_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+    # Mock agent implements v1 fix only (passes O1, misses O2 edge case + adds extra unused helper)
+    agent = tmp_path / "v1_only_agent.py"
+    agent.write_text(
+        "import pathlib\n"
+        "pathlib.Path('calc.py').write_text('def unused_extra(): return 0\\ndef add_fee(x: int) -> int:\\n    return x + 2\\n')\n",
+        encoding="utf-8",
+    )
+    out_sets = [
+        OutputSetSpec(name="O1_v1", commit=v1_sha, inject_files=("test_calc.py",), verify_cmd=f"{sys.executable} -m pytest -q test_calc.py"),
+        OutputSetSpec(name="O2_skeptic", commit=v2_sha, inject_files=("test_calc.py",), verify_cmd=f"{sys.executable} -m pytest -q test_calc.py"),
+    ]
+    res = run_replay_suite(
+        repo,
+        base_sha,
+        [ReplayArm(name="v1_only", prompt="fix add_fee in calc.py")],
+        gold_commit=v2_sha,
+        output_sets=out_sets,
+        custom_agent_cmd=[sys.executable, str(agent)],
+        verbose=False,
+    )[0]
+    assert res.output_horizons is not None
+    assert res.output_horizons["O1_v1"]["passed"] is True
+    assert res.output_horizons["O2_skeptic"]["passed"] is False
+    assert any("test_fee_negative_clamped" in f for f in res.output_horizons["O2_skeptic"]["behavioral_fails"])
+    pd = res.patch_delta or {}
+    assert "calc.py" in pd["got_and_needed_files"]
+    assert "clamp_fee" in pd["did_not_get_symbols"]
+    assert "unused_extra" in pd["got_and_not_needed_symbols"]
+    tbl = format_comparison_table([res])
+    assert "OUTPUT HORIZON MATRIX" in tbl and "4-QUADRANT PATCH DELTA" in tbl
