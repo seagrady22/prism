@@ -447,6 +447,11 @@ def test_unsafe_yaml_load_allows_local_safeloader_subclass() -> None:
             "yaml = YAML()\n"
             "def g(fp): return yaml.load(fp)\n"
         ),
+        "algo/utils.py": (
+            "import yaml\n"
+            "_YAML_C_SAFE_LOADER = getattr(yaml, 'CSafeLoader', None)\n"
+            "def h(txt): return yaml.load(txt, Loader=_YAML_C_SAFE_LOADER)\n"
+        ),
     }
     assert [f for f in scan_python_defects(safe_aliases) if f["scar_type"] == "unsafe_yaml_load"] == []
 
@@ -516,6 +521,10 @@ def test_bare_raise_allows_except_only_helpers_and_rmtree_onerror() -> None:
             "    if exc_info[0] is FileNotFoundError:\n"
             "        return\n"
             "    raise\n"
+            "def _clear_ro(func, path, _):\n"
+            "    raise\n"
+            "def rm(p):\n"
+            "    shutil.rmtree(p, onexc=_clear_ro)\n"
             "def suppressed():\n"
             "    raise  # pylint: disable=misplaced-bare-raise\n"
             "def real_bug(flag):\n"
@@ -525,7 +534,7 @@ def test_bare_raise_allows_except_only_helpers_and_rmtree_onerror() -> None:
     }
     hits = [f for f in scan_python_defects(src) if f["scar_type"] == "bare_raise_outside_except"]
     assert len(hits) == 1
-    assert hits[0]["line"] == 18
+    assert hits[0]["line"] == 22
 
 
 

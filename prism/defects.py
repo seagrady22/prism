@@ -456,11 +456,38 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Name):
                         tarfile_vars.add(tgt.id)
+            else:
+                # Track safe YAML loader aliases (e.g. `_SAFE = getattr(yaml, "CSafeLoader", yaml.SafeLoader)`)
+                v = node.value
+                is_safe_loader_expr = (
+                    (isinstance(v, ast.Attribute) and v.attr in safe_yaml_loaders)
+                    or (isinstance(v, ast.Name) and v.id in safe_yaml_loaders)
+                    or (
+                        isinstance(v, ast.Call)
+                        and isinstance(v.func, ast.Name)
+                        and v.func.id == "getattr"
+                        and len(v.args) >= 2
+                        and isinstance(v.args[1], ast.Constant)
+                        and isinstance(v.args[1].value, str)
+                        and v.args[1].value in safe_yaml_loaders
+                    )
+                )
+                if is_safe_loader_expr:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            safe_yaml_loaders.add(tgt.id)
     # Collect same-file call sites relative to `except` spans so helpers exclusively invoked from `except`
-    # (e.g. `_handle_stale_cache_error`, `_recover_from_auth_error`) and `shutil.rmtree` `onerror(..., exc_info)`
+    # (e.g. `_handle_stale_cache_error`, `_recover_from_auth_error`) and `shutil.rmtree` `onerror`/`onexc`
     # callbacks are not flagged for bare `raise`.
+    rmtree_error_callbacks: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg in ("onerror", "onexc"):
+                    if isinstance(kw.value, ast.Name):
+                        rmtree_error_callbacks.add(kw.value.id)
+                    elif isinstance(kw.value, ast.Attribute):
+                        rmtree_error_callbacks.add(kw.value.attr)
             cname = (
                 node.func.id
                 if isinstance(node.func, ast.Name)
@@ -473,7 +500,7 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     call_sites_outside_except.add(cname)
     for fdef in func_defs:
         arg_names = {a.arg for a in fdef.args.args + fdef.args.posonlyargs + fdef.args.kwonlyargs}
-        is_rmtree_onerror = "exc_info" in arg_names
+        is_rmtree_onerror = "exc_info" in arg_names or fdef.name in rmtree_error_callbacks
         is_except_only_helper = (
             fdef.name in call_sites_in_except and fdef.name not in call_sites_outside_except
         )
