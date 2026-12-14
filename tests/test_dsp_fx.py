@@ -742,8 +742,12 @@ def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
         }
     )
     assert voc["ring_diff_untested"]
+    assert voc["ring_diff_total"] >= len(voc["ring_diff_untested"])
     assert "complexSublistMatch" in voc["ring_diff_untested"][0]["event_id"]
     assert voc["ring_diff_untested"][0]["slew_energy"] > 0.0
+    for rd in voc["ring_diff_untested"]:
+        if rd["excitation"] > 0.0:
+            assert rd["sideband_kind"] != "strict_zero"
     # License/doc headers & imports must be gated out of vocoder resonance
     assert "__doc__" not in voc["packet"]
     assert "::imports" not in voc["packet"]
@@ -757,7 +761,7 @@ def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     go_b.write_text(
-        "package raft\ntype RaftLog struct { committed int }\nfunc (l *RaftLog) CommitWatermark() int {\n    return l.committed\n}\n",
+        "package raft\ntype RaftLog struct { committed int }\nfunc (l *RaftLog) CommitWatermark() int {\n    return RaftStep(l) + l.committed\n}\n",
         encoding="utf-8",
     )
     go_c.write_text(
@@ -772,6 +776,9 @@ def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
     assert gs["lcc_size"] == 3
     assert gs["fiedler_lambda_1"] > 0.0
     assert gs["eigengap_k"] >= 2
+    assert gs["dependency_cycles_count"] >= 1
+    assert gs["dependency_cycles"][0]["members"]
+    assert gs["dependency_cycles"][0]["weakest_cut"] is not None
     assert gs["primary_oscillator"] is not None
     assert "untested_hubs" in gs
 

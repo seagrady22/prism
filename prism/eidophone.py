@@ -1272,8 +1272,8 @@ def compute_graph_spectrum(
     cycles_compact = [
         {
             "size": c.get("size", 0),
-            "members": c.get("members", [])[:6],
-            "weakest_cut": c.get("weakest_cut"),
+            "members": c.get("files", [])[:6],
+            "weakest_cut": c.get("weakest_feedback_edge"),
         }
         for c in cycles_raw.get("cycles", [])[:5]
     ]
@@ -1310,7 +1310,7 @@ def compute_graph_spectrum(
         "eigengap_k": active_eido.get("eigengap_k", 1),
         "eigengap_delta": active_eido.get("eigengap_delta", 0.0),
         "resonant_frequencies": freqs[:5],
-        "dependency_cycles_count": cycles_raw.get("cycles_count", 0),
+        "dependency_cycles_count": cycles_raw.get("cycle_count", len(cycles_compact)),
         "dependency_cycles": cycles_compact,
         "untested_hubs": untested_hubs,
         "primary_oscillator": primary_osc,

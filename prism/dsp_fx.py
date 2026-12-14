@@ -1175,7 +1175,7 @@ def mid_side_encode(
 
     # Emit compact cross-language structural Mid block when lexical code Mid has no shared symbols/blocks
     if shared_identical_count == 0 and shared_divergent_count == 0 and (shared_motifs or any(asymmetric_motifs.values())):
-        asym_parts = [f"{p}: [{', '.join(ms[:5])}]" for p, ms in asymmetric_motifs.items() if ms]
+        asym_parts = [f"{p}: [{', '.join(ms)}]" for p, ms in asymmetric_motifs.items() if ms]
         motif_lines = [
             f"## MID · Cross-Language Spectral & Motif Contrast (spectral_cos={spectral_cosine:.3f}, dist={spectral_distance:.3f})",
             f"- shared_motifs: {', '.join(shared_motifs) if shared_motifs else '(none)'}",
@@ -1370,7 +1370,7 @@ def vocoder_cross_synth(
                 "transients": slew["transients"],
                 "raw_tokens": ev.raw_tokens,
                 "excitation": excitation,
-                "sideband_kind": "strict_zero",
+                "sideband_kind": "strict_zero" if excitation == 0.0 else "low_excitation",
             }
             non_direct_code_rows.append(cand)
             if excitation < 0.45 and (slew["nyquist_exceeded"] or slew["transients"] >= 3):
@@ -1429,7 +1429,9 @@ def vocoder_cross_synth(
         ev = row["event"]
         exc = row["excitation"]
         src = carrier_sources.get(ev.path, "")
-        promote_full = exc >= 1.25 or (ev.kind in _CODE_KINDS and included_full < 2 and exc >= 0.75)
+        # Never let 1-line macros/constants consume a full-body slot; reserve [full] for substantive code symbols
+        is_substantive = ev.kind in _CODE_KINDS and ev.raw_tokens >= 18
+        promote_full = is_substantive and (exc >= 1.25 or (included_full < 2 and exc >= 0.75))
         if (
             promote_full
             and ev.raw_tokens <= max_single_full_tok
@@ -1491,6 +1493,7 @@ def vocoder_cross_synth(
         "excited_full": included_full,
         "excited_stub": included_stub,
         "gated_events": gated_count,
+        "ring_diff_total": len(ring_diff_untested),
         "ring_diff_untested": ring_diff_untested[:12],
         "truncated": truncated,
         "packet": packet,
