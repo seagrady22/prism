@@ -499,5 +499,35 @@ def test_tarfile_extractall_tracks_short_ast_binding_even_beside_zipfile() -> No
     assert scan_python_defects(safe_misc) == []
 
 
+def test_bare_raise_allows_except_only_helpers_and_rmtree_onerror() -> None:
+    """Helpers only called inside `except`, `shutil.rmtree` `onerror(..., exc_info)`, and linter suppressions are not FPs."""
+    src = {
+        "client/recovery.py": (
+            "def _handle_err(err):\n"
+            "    if not err:\n"
+            "        return None\n"
+            "    raise\n"
+            "def run():\n"
+            "    try:\n"
+            "        work()\n"
+            "    except ValueError as e:\n"
+            "        return _handle_err(e)\n"
+            "def rmtree_handler(func, path, exc_info):\n"
+            "    if exc_info[0] is FileNotFoundError:\n"
+            "        return\n"
+            "    raise\n"
+            "def suppressed():\n"
+            "    raise  # pylint: disable=misplaced-bare-raise\n"
+            "def real_bug(flag):\n"
+            "    if flag:\n"
+            "        raise\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(src) if f["scar_type"] == "bare_raise_outside_except"]
+    assert len(hits) == 1
+    assert hits[0]["line"] == 18
+
+
+
 
 

@@ -406,11 +406,15 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
             }
         )
 
-    # Track except handler spans, same-file yaml.SafeLoader subclasses, and tarfile.open() bindings
+    # Track except handler spans, except-only error helpers, same-file yaml.SafeLoader subclasses, and tarfile.open() bindings
     except_lines: set[int] = set()
+    except_helper_lines: set[int] = set()
     safe_yaml_loaders: set[str] = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
     tarfile_vars: set[str] = set()
     class_bases: list[tuple[str, list[str]]] = []
+    func_defs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    call_sites_in_except: set[str] = set()
+    call_sites_outside_except: set[str] = set()
 
     def _is_tarfile_open_call(expr: ast.AST | None) -> bool:
         if not isinstance(expr, ast.Call):
@@ -428,6 +432,8 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 ln = getattr(sub, "lineno", None)
                 if ln is not None:
                     except_lines.add(ln)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            func_defs.append(node)
         elif isinstance(node, ast.ImportFrom) and node.module == "yaml":
             for alias in node.names:
                 if alias.name in safe_yaml_loaders:
@@ -450,6 +456,32 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Name):
                         tarfile_vars.add(tgt.id)
+    # Collect same-file call sites relative to `except` spans so helpers exclusively invoked from `except`
+    # (e.g. `_handle_stale_cache_error`, `_recover_from_auth_error`) and `shutil.rmtree` `onerror(..., exc_info)`
+    # callbacks are not flagged for bare `raise`.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            cname = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            )
+            if cname:
+                if node.lineno in except_lines:
+                    call_sites_in_except.add(cname)
+                else:
+                    call_sites_outside_except.add(cname)
+    for fdef in func_defs:
+        arg_names = {a.arg for a in fdef.args.args + fdef.args.posonlyargs + fdef.args.kwonlyargs}
+        is_rmtree_onerror = "exc_info" in arg_names
+        is_except_only_helper = (
+            fdef.name in call_sites_in_except and fdef.name not in call_sites_outside_except
+        )
+        if is_rmtree_onerror or is_except_only_helper:
+            for sub in ast.walk(fdef):
+                ln = getattr(sub, "lineno", None)
+                if ln is not None:
+                    except_helper_lines.add(ln)
     # Fixed-point propagation for subclasses of SafeLoader / BaseLoader
     changed = True
     while changed:
@@ -596,14 +628,21 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     )
 
         # 7. Bare `raise` outside an `except` handler (unconditional RuntimeError)
-        if isinstance(node, ast.Raise) and node.exc is None and node.lineno not in except_lines:
-            add(
-                "bare_raise_outside_except",
-                "high",
-                node.lineno,
-                "Bare `raise` outside an `except` block raises RuntimeError: No active exception to reraise",
-                "isolated_hook_and_boundary_tests",
-            )
+        if (
+            isinstance(node, ast.Raise)
+            and node.exc is None
+            and node.lineno not in except_lines
+            and node.lineno not in except_helper_lines
+        ):
+            lt_raise = line_text(node.lineno)
+            if not re.search(r"#.*\b(?:misplaced-bare-raise|PLE0704|noqa)\b", lt_raise):
+                add(
+                    "bare_raise_outside_except",
+                    "high",
+                    node.lineno,
+                    "Bare `raise` outside an `except` block raises RuntimeError: No active exception to reraise",
+                    "isolated_hook_and_boundary_tests",
+                )
 
         # 8. Call-based checks
         if isinstance(node, ast.Call):
