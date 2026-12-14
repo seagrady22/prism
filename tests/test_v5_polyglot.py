@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v7"
+    assert PARSER_CACHE_VERSION == "prism-skel-v8"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -544,3 +544,50 @@ def test_mcp_dir_expand_allows_java_package_named_build_under_src(tmp_path) -> N
     res = srv.tool_prism_packet({"paths": ["."], "task": "Eval", "budget_tokens": 2000})
     assert "Eval.java" in res["packet"]
     assert "Generated.java" not in res["packet"]
+
+
+def test_wave12_cpp_requires_ifdef_dual_sig_and_camelcase_macro_regressions() -> None:
+    # 1. Drake C++20 `requires scalar_predicate<T>::is_bool` trailing constraint
+    drake_src = (
+        "template <typename T>\n"
+        "void Plant<T>::CalcContact(int x) const\n"
+        "  requires scalar_predicate<T>::is_bool\n"
+        "{\n"
+        "  return;\n"
+        "}\n"
+        "void next_fn() { return; }\n"
+    )
+    devs = extract_skeleton(drake_src, "multibody_plant.cc")
+    _assert_disjoint_invariants(devs, len(drake_src.splitlines()))
+    assert [e.kind for e in devs] == ["func", "func"]
+    assert devs[0].end_line == 6
+
+    # 2. seL4 C `#ifdef ... #else ... #endif` dual function header
+    sel4_src = (
+        "#ifdef CONFIG_KERNEL_MCS\n"
+        "void doReplyTransfer(int a, int b)\n"
+        "#else\n"
+        "void doReplyTransfer(int a, int b, int c)\n"
+        "#endif\n"
+        "{\n"
+        "  return;\n"
+        "}\n"
+        "void after_fn(void) { return; }\n"
+    )
+    sevs = extract_skeleton(sel4_src, "thread.c")
+    _assert_disjoint_invariants(sevs, len(sel4_src.splitlines()))
+    assert any(e.event_id.endswith("::doReplyTransfer") and e.kind == "func" and e.end_line == 8 for e in sevs)
+    assert any(e.event_id.endswith("::after_fn") and e.kind == "func" for e in sevs)
+
+    # 3. PETSc semicolon-free CamelCase top-level macro `MatGetDiagonalMarkers(SeqAIJ, 1)`
+    petsc_src = (
+        "MatGetDiagonalMarkers(SeqAIJ, 1)\n\n"
+        "static int MatSeqAIJSetType(int x)\n"
+        "{\n"
+        "  return x + 1;\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(petsc_src, "aij.c")
+    _assert_disjoint_invariants(pevs, len(petsc_src.splitlines()))
+    assert pevs[0].event_id.endswith("::MatGetDiagonalMarkers") and pevs[0].end_line == 1
+    assert pevs[1].event_id.endswith("::MatSeqAIJSetType") and pevs[1].kind == "func"

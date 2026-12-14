@@ -1706,12 +1706,15 @@ def _cpp_skip_requires_clause(toks: Sequence[_CppTok], idx: int, limit: int) -> 
             k += 1
             continue
         elif t.kind == "IDENT":
-            # Qualified concept name like `std::integral<T>`
+            # Qualified concept/trait name like `std::integral<T>` or `scalar_predicate<T>::is_bool`
             k += 1
-            while k < limit and toks[k].text == "::":
-                k += 2
-            if k < limit and toks[k].text == "<":
-                k = _cpp_skip_angles(toks, k, limit) + 1
+            while k < limit:
+                if toks[k].text == "::" and k + 1 < limit and toks[k + 1].kind == "IDENT":
+                    k += 2
+                elif toks[k].text == "<":
+                    k = _cpp_skip_angles(toks, k, limit) + 1
+                else:
+                    break
         else:
             break
         if k < limit and toks[k].text in ("&&", "||"):
@@ -2561,6 +2564,20 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 while after < hi:
                     at = code_toks[after]
                     if at.kind == "PREPROC":
+                        # `#ifdef A \n void fn(int a) \n #else \n void fn(int a, int b) \n #endif \n {`:
+                        # skip alternative `#else`/`#elif` header branch straight to its matching `#endif`
+                        if _cpp_preproc_kind(at) in ("else", "elif"):
+                            pdepth = 1
+                            after += 1
+                            while after < hi and pdepth > 0:
+                                if code_toks[after].kind == "PREPROC":
+                                    pk = _cpp_preproc_kind(code_toks[after])
+                                    if pk in ("if", "ifdef", "ifndef"):
+                                        pdepth += 1
+                                    elif pk == "endif":
+                                        pdepth -= 1
+                                after += 1
+                            continue
                         after += 1
                         continue
                     if at.text == "[" and after + 1 < hi and code_toks[after + 1].text == "[":
@@ -2685,10 +2702,15 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 while nxt < hi and code_toks[nxt].kind == "PREPROC":
                     nxt += 1
                 nxt_text = code_toks[nxt].text if nxt < hi else ""
+                is_bare_macro_call = (
+                    not in_class
+                    and paren_idx - 1 == cur
+                    and (nxt >= hi or code_toks[nxt].start_line > code_toks[paren_close].end_line)
+                )
                 if (
                     macro_tok.kind == "IDENT"
                     and not wrapped_name
-                    and _CPP_CAPS_MACRO_RX.match(macro_tok.text)
+                    and (_CPP_CAPS_MACRO_RX.match(macro_tok.text) or is_bare_macro_call)
                     and any(ch.isalpha() for ch in macro_tok.text)
                     and paren_close < hi
                     and code_toks[paren_close].text == ")"
