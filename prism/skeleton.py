@@ -353,6 +353,11 @@ __all__ = [
     "extract_vs_proj_skeleton",
     "extract_plantuml_iuml_skeleton",
     "extract_yacc_bnf_skeleton",
+    "extract_velocity_skeleton",
+    "extract_liberty_skeleton",
+    "extract_upf_skeleton",
+    "extract_docstrip_skeleton",
+    "extract_jsp_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -439,6 +444,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".lef", ".def", ".sdf", ".haproxy", ".caddy", ".razor", ".cshtml", ".xliff", ".avsc",
         ".owl", ".rdf", ".n3", ".ass", ".tmux", ".nuspec",
         ".tfvars", ".strings", ".vcxproj", ".fsproj", ".vbproj", ".iuml", ".yacc", ".lex", ".bnf",
+        ".vm", ".vtl", ".lib", ".upf", ".dtx", ".ins", ".jsp",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5704,6 +5710,36 @@ def extract_yacc_bnf_skeleton(source: str, path: str, *, band: str | None = None
     return _fn(source, path, band=band)
 
 
+def extract_velocity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_velocity_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_liberty_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_liberty_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_upf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_upf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_docstrip_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_docstrip_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jsp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_jsp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6313,6 +6349,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_plantuml_iuml_skeleton(source, path, band=band)
     if suf in (".yacc", ".lex", ".bnf"):
         return extract_yacc_bnf_skeleton(source, path, band=band)
+    if suf in (".vm", ".vtl"):
+        return extract_velocity_skeleton(source, path, band=band)
+    if suf == ".lib":
+        return extract_liberty_skeleton(source, path, band=band)
+    if suf == ".upf":
+        return extract_upf_skeleton(source, path, band=band)
+    if suf in (".dtx", ".ins"):
+        return extract_docstrip_skeleton(source, path, band=band)
+    if suf == ".jsp":
+        return extract_jsp_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

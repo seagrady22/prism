@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v108"
+    assert PARSER_CACHE_VERSION == "prism-skel-v110"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4218,6 +4218,44 @@ def test_tier63_historic_300_lang_extractors() -> None:
     bevs = extract_skeleton(bnf, "lang.bnf")
     _assert_disjoint_invariants(bevs, len(bnf.splitlines()))
     assert any("expr" in e.event_id for e in bevs)
+
+
+def test_tier64_velocity_liberty_upf_docstrip_jsp_extractors() -> None:
+    # 1. Apache Velocity (.vm/.vtl)
+    vtl = '#parse("hdr.vm")\n#macro(row $x)\n  <tr>$x</tr>\n#end\n<div>ok</div>\n'
+    vevs = extract_skeleton(vtl, "page.vm")
+    _assert_disjoint_invariants(vevs, len(vtl.splitlines()))
+    assert vevs[0].kind == "imports" and any("macro:row" in e.event_id for e in vevs)
+
+    # 2. Synopsys Liberty Timing (.lib)
+    lib = "library (sky130) {\n  delay_model : table_lookup;\n  cell (inv1) {\n    area : 3.5;\n  }\n}\n"
+    levs = extract_skeleton(lib, "cells.lib")
+    _assert_disjoint_invariants(levs, len(lib.splitlines()))
+    assert any("library:sky130" in e.event_id for e in levs) and any("cell:inv1" in e.event_id for e in levs)
+
+    # 3. IEEE 1801 UPF (.upf) — multiline `{ ... }` elements & indented continuations
+    upf = "upf_version 2.1\ncreate_power_domain PD_TOP -elements {\n  u_core/alu\n}\nset_domain_supply_net PD_TOP -primary_power_net VDD\n                             -primary_ground_net VSS\n"
+    uevs = extract_skeleton(upf, "chip.upf")
+    _assert_disjoint_invariants(uevs, len(upf.splitlines()))
+    assert any("PD_TOP" in e.event_id and e.end_line == 4 for e in uevs) and uevs[-1].end_line == 6
+
+    # 3b. Finkel Lisp-syntax Haskell `.hs` fallback
+    fnk = ";;; -*- mode: finkel -*-\n(defmodule Foo.Bar\n  (export main))\n(defn main [] (putStrLn \"hi\"))\n"
+    fevs = extract_skeleton(fnk, "Repl.hs")
+    _assert_disjoint_invariants(fevs, len(fnk.splitlines()))
+    assert len(fevs) >= 1
+
+    # 4. TeX DocStrip (.dtx/.ins)
+    dtx = "% \\section{Impl}\n% \\begin{macro}{\\foo}\n\\newcommand{\\foo}[1]{#1}\n% \\end{macro}\n"
+    devs = extract_skeleton(dtx, "pkg.dtx")
+    _assert_disjoint_invariants(devs, len(dtx.splitlines()))
+    assert any("macro:\\foo" in e.event_id for e in devs)
+
+    # 5. Java Server Pages (.jsp)
+    jsp = '<%@ page contentType="text/html" %>\n<%! int n = 0; %>\n<html><body>hi</body></html>\n'
+    jevs = extract_skeleton(jsp, "index.jsp")
+    _assert_disjoint_invariants(jevs, len(jsp.splitlines()))
+    assert jevs[0].kind == "imports" and any("jsp_decl" in e.event_id for e in jevs)
 
 
 

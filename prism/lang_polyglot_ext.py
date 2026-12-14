@@ -1581,6 +1581,22 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
 
         i += 1
 
+    if not events:
+        # Handle Lisp-syntax Haskell dialects (e.g., Finkel `.hs` files with `(defmodule ...)`) or doc-only `.hs` files
+        if any(ln.lstrip().startswith(("(", ";;;")) for ln in lines[:40]):
+            from prism.lang_tier9 import extract_lisp_skeleton
+            lisp_evs = extract_lisp_skeleton(source, path, band=b)
+            if lisp_evs:
+                return lisp_evs
+        first_nonempty = next((k for k, ln in enumerate(lines) if ln.strip()), -1)
+        if first_nonempty != -1:
+            cur, part = 0, 1
+            while cur < n:
+                ce = min(n - 1, cur + 139)
+                sig = next((lines[k].strip() for k in range(cur, ce + 1) if lines[k].strip()), lines[first_nonempty].strip())
+                events.append(_ev(path, unique(f"hs_doc_p{part}" if n > 180 else "hs_doc", cur + 1), "doc", cur + 1, ce + 1, _sig_from_line(sig), lines, b))
+                cur, part = ce + 1, part + 1
+
     return tuple(events)
 
 
