@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v177"
+    assert PARSER_CACHE_VERSION == "prism-skel-v179"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6051,6 +6051,52 @@ def test_tier110_zeek_las_zscript_graphml_pvs_and_pig_heal() -> None:
     fevs = extract_skeleton(pvs, "arith.pvs")
     _assert_disjoint_invariants(fevs, len(pvs.splitlines()))
     assert any("proof:comm" in e.event_id for e in fevs)
+
+
+def test_tier111_grc_rpp_mapcss_z80_docbook_extractors() -> None:
+    # 1. GNU Radio / RF / NEC (.grc/.s1p/.s2p/.s4p/.snp/.nec/.ez/.sub, #537)
+    grc = "options:\n  id: fm_rx\nblocks:\n- name: analog_wfm_rcv\nconnections:\n- [src, 0, sink, 0]\n"
+    gevs = extract_skeleton(grc, "rx.grc")
+    _assert_disjoint_invariants(gevs, len(grc.splitlines()))
+    assert any("rf:analog_wfm_rcv" in e.event_id for e in gevs)
+
+    # 2. DAW / REAPER / Ardour (.rpp/.ardour/.mmp/.kbm/.pat, #538)
+    rpp = "<REAPER_PROJECT 0.1\n  <TRACK\n    NAME \"Drums\"\n    <ITEM\n      LENGTH 4.0\n    >\n  >\n>\n"
+    revs = extract_skeleton(rpp, "mix.rpp")
+    _assert_disjoint_invariants(revs, len(rpp.splitlines()))
+    assert any("daw:REAPER_PROJECT" in e.event_id for e in revs)
+
+    # 3. GIS MapCSS / NMEA / IGC (.mapcss/.osc/.nmea/.igc/.proj, #539)
+    mcss = "meta {\n  title: \"Roads\";\n}\nway[highway=primary] {\n  color: orange;\n}\n"
+    mevs = extract_skeleton(mcss, "roads.mapcss")
+    _assert_disjoint_invariants(mevs, len(mcss.splitlines()))
+    assert any("gis:meta" in e.event_id for e in mevs)
+
+    # 4. Retro CPU Asm Z80/6502/68K/FASM (.z80/.6502/.68k/.s65/.a65/.ca65/.rgbds/.dasm/.fasm/.qb, #540)
+    z80 = ".org $8000\nreset:\n  di\n  ld sp, $ffff\n  ret\n"
+    zevs = extract_skeleton(z80, "irq.z80")
+    _assert_disjoint_invariants(zevs, len(z80.splitlines()))
+    assert any("asm:reset" in e.event_id for e in zevs)
+
+    # 5. Scientific XML DocBook / TEI / JATS (.docbook/.dbk/.tei/.jats/.nxml/.fb2, #541)
+    jats = "<article>\n  <front><title>Test</title></front>\n  <body>\n    <sec><title>Intro</title></sec>\n  </body>\n</article>\n"
+    jevs = extract_skeleton(jats, "paper.jats")
+    _assert_disjoint_invariants(jevs, len(jats.splitlines()))
+    assert any("pub:article" in e.event_id for e in jevs)
+
+
+def test_java_jpms_module_info_regression() -> None:
+    # Wave 117 real-OSS heal: Java 9+ JPMS module-info.java (`open module ... { ... }`, data_java)
+    src = (
+        "/** Jakarta Data module descriptor. */\n"
+        "open module jakarta.data {\n"
+        "    requires static jakarta.annotation;\n"
+        "    exports jakarta.data;\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "module-info.java")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.event_id.endswith("::jakarta.data") and e.start_line == 1 and e.end_line == 5 for e in evs)
 
 
 

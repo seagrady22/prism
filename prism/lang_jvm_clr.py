@@ -518,6 +518,10 @@ def _classify_semi(h: str, cls: str, ckind: str, has_body: bool, cs: bool):  # -
 def _classify_java(h: str, cls: str, ckind: str, has_body: bool):
     if cls and has_body and h.strip() == "static":
         return ("member", "static_init", "method")
+    if not cls and has_body:
+        m_mod = re.match(r"^(?:open\s+)?module\s+([A-Za-z_][\w.]*)$", h.strip())
+        if m_mod:
+            return ("type", m_mod.group(1), "module")
     return _classify_semi(h, cls, ckind, has_body, False)
 
 

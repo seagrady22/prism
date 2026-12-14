@@ -588,6 +588,11 @@ __all__ = [
     "extract_game_zscript_sqf_wml_skeleton",
     "extract_graphml_gexf_pajek_skeleton",
     "extract_pvs_mizar_twelf_hal_skeleton",
+    "extract_gnuradio_rf_nec_skeleton",
+    "extract_daw_reaper_ardour_skeleton",
+    "extract_mapcss_nmea_igc_skeleton",
+    "extract_retro_z80_6502_fasm_skeleton",
+    "extract_docbook_tei_jats_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -808,6 +813,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sqf", ".pwn", ".zsc", ".acs", ".decorate", ".lsl", ".wml",
         ".graphml", ".gexf", ".pajek", ".tgf", ".ncol", ".sif",
         ".pvs", ".acl2", ".mizar", ".miz", ".lf", ".twelf", ".hal",
+        ".grc", ".s1p", ".s2p", ".s4p", ".snp", ".nec", ".ez", ".sub",
+        ".rpp", ".ardour", ".mmp", ".kbm", ".pat",
+        ".mapcss", ".osc", ".nmea", ".igc", ".proj",
+        ".z80", ".6502", ".68k", ".s65", ".a65", ".ca65", ".rgbds", ".dasm", ".fasm", ".qb",
+        ".docbook", ".dbk", ".tei", ".jats", ".nxml", ".fb2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7697,6 +7707,36 @@ def extract_pvs_mizar_twelf_hal_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_gnuradio_rf_nec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_gnuradio_rf_nec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_daw_reaper_ardour_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_daw_reaper_ardour_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mapcss_nmea_igc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_mapcss_nmea_igc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_retro_z80_6502_fasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_retro_z80_6502_fasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_docbook_tei_jats_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_docbook_tei_jats_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8776,6 +8816,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_graphml_gexf_pajek_skeleton(source, path, band=band)
     if suf in (".pvs", ".acl2", ".mizar", ".miz", ".lf", ".twelf", ".hal"):
         return extract_pvs_mizar_twelf_hal_skeleton(source, path, band=band)
+    if suf in (".grc", ".s1p", ".s2p", ".s4p", ".snp", ".nec", ".ez", ".sub"):
+        return extract_gnuradio_rf_nec_skeleton(source, path, band=band)
+    if suf in (".rpp", ".ardour", ".mmp", ".kbm", ".pat"):
+        return extract_daw_reaper_ardour_skeleton(source, path, band=band)
+    if suf in (".mapcss", ".osc", ".nmea", ".igc", ".proj"):
+        return extract_mapcss_nmea_igc_skeleton(source, path, band=band)
+    if suf in (".z80", ".6502", ".68k", ".s65", ".a65", ".ca65", ".rgbds", ".dasm", ".fasm", ".qb"):
+        return extract_retro_z80_6502_fasm_skeleton(source, path, band=band)
+    if suf in (".docbook", ".dbk", ".tei", ".jats", ".nxml", ".fb2"):
+        return extract_docbook_tei_jats_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
