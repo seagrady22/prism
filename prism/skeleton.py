@@ -373,6 +373,11 @@ __all__ = [
     "extract_resx_skeleton",
     "extract_apple_ib_skeleton",
     "extract_fpga_constraints_skeleton",
+    "extract_aspx_skeleton",
+    "extract_gsp_skeleton",
+    "extract_slim_skeleton",
+    "extract_win_inf_skeleton",
+    "extract_sfd_bdf_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -463,6 +468,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".xaml", ".axaml", ".textproto", ".prototxt", ".rl", ".fea", ".vb", ".bas",
         ".q", ".k", ".apl", ".dyalog", ".jcl", ".rpgle", ".rpg", ".qss",
         ".conf", ".htaccess", ".editorconfig", ".resx", ".xib", ".storyboard", ".ucf", ".qsf", ".lpf",
+        ".aspx", ".asp", ".gsp", ".slim", ".inf", ".sfd", ".bdf",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5849,6 +5855,36 @@ def extract_fpga_constraints_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_aspx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_aspx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gsp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_gsp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_slim_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_slim_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_win_inf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_win_inf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sfd_bdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_sfd_bdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6498,6 +6534,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_apple_ib_skeleton(source, path, band=band)
     if suf in (".ucf", ".qsf", ".lpf"):
         return extract_fpga_constraints_skeleton(source, path, band=band)
+    if suf in (".aspx", ".asp"):
+        return extract_aspx_skeleton(source, path, band=band)
+    if suf == ".gsp":
+        return extract_gsp_skeleton(source, path, band=band)
+    if suf == ".slim":
+        return extract_slim_skeleton(source, path, band=band)
+    if suf == ".inf":
+        return extract_win_inf_skeleton(source, path, band=band)
+    if suf in (".sfd", ".bdf"):
+        return extract_sfd_bdf_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

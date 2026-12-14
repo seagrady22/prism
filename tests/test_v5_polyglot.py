@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v115"
+    assert PARSER_CACHE_VERSION == "prism-skel-v116"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4359,6 +4359,38 @@ def test_tier67_conf_editorconfig_resx_apple_ib_fpga_extractors() -> None:
     assert fevs[0].kind == "doc" and fevs[1].kind == "imports" and len(fevs) == 3
     nim_fb = "MODULE IO;\n  proc OpenInput*;\n  BEGIN\n  END OpenInput;\nEND IO.\n"
     assert len(extract_skeleton(nim_fb, "IO.nim")) == 1
+
+
+def test_tier68_aspx_gsp_slim_inf_font_extractors() -> None:
+    # 1. ASP.NET WebForms (.aspx/.asp)
+    aspx = '<%@ Page Language="C#" %>\n<asp:GridView ID="gv1" runat="server">\n</asp:GridView>\n<div>Hi</div>\n'
+    aevs = extract_skeleton(aspx, "Default.aspx")
+    _assert_disjoint_invariants(aevs, len(aspx.splitlines()))
+    assert aevs[0].kind == "imports" and any("gv1" in e.event_id for e in aevs)
+
+    # 2. Groovy Server Pages (.gsp)
+    gsp = '<%@ page contentType="text/html" %>\n<g:form action="save">\n  <input name="x"/>\n</g:form>\n'
+    gevs = extract_skeleton(gsp, "edit.gsp")
+    _assert_disjoint_invariants(gevs, len(gsp.splitlines()))
+    assert gevs[0].kind == "imports" and any("g:form" in e.event_id for e in gevs)
+
+    # 3. Ruby Slim (.slim)
+    slim = "doctype html\nhtml\n  body\n    h1 Hello\n- items.each do |i|\n  p= i\n"
+    sevs = extract_skeleton(slim, "show.slim")
+    _assert_disjoint_invariants(sevs, len(slim.splitlines()))
+    assert sevs[0].kind == "imports" and len(sevs) >= 3
+
+    # 4. Windows INF Driver Setup (.inf)
+    inf = '[Version]\nSignature="$WINDOWS NT$"\n[Strings]\nProvider="Acme"\n'
+    ievs = extract_skeleton(inf, "drv.inf")
+    _assert_disjoint_invariants(ievs, len(inf.splitlines()))
+    assert ievs[0].kind == "imports" and any("inf:Strings" in e.event_id for e in ievs)
+
+    # 5. FontForge SFD / BDF (.sfd/.bdf)
+    bdf = "STARTFONT 2.1\nFONT demo\nSTARTCHAR A\nENCODING 65\nENDCHAR\n"
+    bevs = extract_skeleton(bdf, "font.bdf")
+    _assert_disjoint_invariants(bevs, len(bdf.splitlines()))
+    assert bevs[0].kind == "imports" and any("glyph:A" in e.event_id for e in bevs)
 
 
 
