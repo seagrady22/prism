@@ -338,6 +338,11 @@ __all__ = [
     "extract_perl_pod_skeleton",
     "extract_latex_pkg_skeleton",
     "extract_tptp_skeleton",
+    "extract_lef_def_sdf_skeleton",
+    "extract_haproxy_caddy_skeleton",
+    "extract_razor_skeleton",
+    "extract_xliff_skeleton",
+    "extract_avsc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -421,6 +426,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".desktop", ".reg", ".bazel", ".hxml", ".csproj", ".props", ".targets",
         ".svg", ".patch", ".diff", ".sln", ".csh", ".tcsh", ".ksh", ".pri", ".qmake",
         ".podspec", ".vtt", ".srt", ".pod", ".sty", ".cls", ".tptp", ".ax",
+        ".lef", ".def", ".sdf", ".haproxy", ".caddy", ".razor", ".cshtml", ".xliff", ".avsc",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5596,6 +5602,36 @@ def extract_tptp_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_lef_def_sdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_lef_def_sdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_haproxy_caddy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_haproxy_caddy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_razor_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_razor_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xliff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_xliff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_avsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_avsc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6175,6 +6211,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_latex_pkg_skeleton(source, path, band=band)
     if suf in (".tptp", ".ax"):
         return extract_tptp_skeleton(source, path, band=band)
+    if suf in (".lef", ".def", ".sdf"):
+        return extract_lef_def_sdf_skeleton(source, path, band=band)
+    if suf in (".haproxy", ".caddy"):
+        return extract_haproxy_caddy_skeleton(source, path, band=band)
+    if suf in (".razor", ".cshtml"):
+        return extract_razor_skeleton(source, path, band=band)
+    if suf == ".xliff":
+        return extract_xliff_skeleton(source, path, band=band)
+    if suf == ".avsc":
+        return extract_avsc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

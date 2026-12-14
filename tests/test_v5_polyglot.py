@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v102"
+    assert PARSER_CACHE_VERSION == "prism-skel-v104"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4122,6 +4122,38 @@ def test_tier60_podspec_subtitles_pod_latex_tptp_extractors() -> None:
     tevs = extract_skeleton(tptp, "grp.tptp")
     _assert_disjoint_invariants(tevs, len(tptp.splitlines()))
     assert tevs[0].kind == "imports" and any("fof:g" in e.event_id for e in tevs)
+
+
+def test_tier61_lef_haproxy_razor_xliff_avsc_extractors() -> None:
+    # 1. Silicon ASIC LEF/DEF (.lef/.def/.sdf)
+    lef = "LAYER M1\n  TYPE ROUTING ;\nEND M1\nMACRO INV_X1\n  CLASS CORE ;\nEND INV_X1\n"
+    levs = extract_skeleton(lef, "cells.lef")
+    _assert_disjoint_invariants(levs, len(lef.splitlines()))
+    assert any("MACRO:INV_X1" in e.event_id for e in levs)
+
+    # 2. HAProxy / Caddy (.haproxy/.caddy) — including Go-templated blocks & @named matchers
+    cad = "{{- range .Entries}}\n@custom_{{.Name}} host {{.Host}}\nhandle @custom_{{.Name}} {\n  reverse_proxy localhost:8080\n}\n{{- end}}\n"
+    cevs = extract_skeleton(cad, "site.caddy")
+    _assert_disjoint_invariants(cevs, len(cad.splitlines()))
+    assert any("matcher:@custom_" in e.event_id for e in cevs) and any("handle" in e.event_id and e.end_line == 5 for e in cevs)
+
+    # 3. ASP.NET Blazor / Razor (.razor/.cshtml)
+    raz = '@page "/counter"\n@inject NavigationManager Nav\n<div class="box">Hi</div>\n@code {\n  private int count = 0;\n}\n'
+    revs = extract_skeleton(raz, "Counter.razor")
+    _assert_disjoint_invariants(revs, len(raz.splitlines()))
+    assert revs[0].kind == "imports" and any("@code" in e.event_id for e in revs)
+
+    # 4. XLIFF XML (.xliff)
+    xlf = '<xliff version="1.2">\n  <file original="a.c">\n    <body></body>\n  </file>\n</xliff>\n'
+    xevs = extract_skeleton(xlf, "es.xliff")
+    _assert_disjoint_invariants(xevs, len(xlf.splitlines()))
+    assert any("file:a.c" in e.event_id for e in xevs)
+
+    # 5. Apache Avro Schema (.avsc)
+    avsc = '{\n  "type": "record",\n  "name": "User",\n  "fields": [\n    {"name": "id", "type": "long"}\n  ]\n}\n'
+    aevs = extract_skeleton(avsc, "user.avsc")
+    _assert_disjoint_invariants(aevs, len(avsc.splitlines()))
+    assert aevs[0].kind == "imports" and any("avro_fields" in e.event_id for e in aevs)
 
 
 
