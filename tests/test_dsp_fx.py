@@ -743,6 +743,7 @@ def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
     )
     assert voc["ring_diff_untested"]
     assert voc["ring_diff_total"] >= len(voc["ring_diff_untested"])
+    assert isinstance(voc.get("top_resonances"), list)
     assert "complexSublistMatch" in voc["ring_diff_untested"][0]["event_id"]
     assert voc["ring_diff_untested"][0]["slew_energy"] > 0.0
     for rd in voc["ring_diff_untested"]:
