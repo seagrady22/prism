@@ -538,6 +538,11 @@ __all__ = [
     "extract_pkgconfig_manifest_skeleton",
     "extract_hsboot_mir_skeleton",
     "extract_json5_jsonld_skeleton",
+    "extract_debian_pkg_skeleton",
+    "extract_firmware_hex_map_skeleton",
+    "extract_bio_fa_mol2_skeleton",
+    "extract_pd_maxpat_rib_skeleton",
+    "extract_graphqls_mdx_mermaid_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -708,6 +713,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pc", ".stringsdict", ".appxmanifest", ".dlg",
         ".hs-boot", ".mir", ".chisel", ".spinal",
         ".json5", ".jsonc", ".hjson", ".jsonld",
+        ".control", ".changes",
+        ".ihex", ".s19", ".map",
+        ".fa", ".faa", ".fna", ".mol2", ".smi", ".smiles",
+        ".pd", ".maxpat", ".rib",
+        ".graphqls", ".mdx", ".mermaid", ".wsd",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7234,6 +7244,36 @@ def extract_json5_jsonld_skeleton(source: str, path: str, *, band: str | None = 
     return _fn(source, path, band=band)
 
 
+def extract_debian_pkg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_debian_pkg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_firmware_hex_map_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_firmware_hex_map_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bio_fa_mol2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_bio_fa_mol2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pd_maxpat_rib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_pd_maxpat_rib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_graphqls_mdx_mermaid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_graphqls_mdx_mermaid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8213,6 +8253,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_hsboot_mir_skeleton(source, path, band=band)
     if suf in (".json5", ".jsonc", ".hjson", ".jsonld"):
         return extract_json5_jsonld_skeleton(source, path, band=band)
+    if suf in (".control", ".changes"):
+        return extract_debian_pkg_skeleton(source, path, band=band)
+    if suf in (".ihex", ".s19", ".map"):
+        return extract_firmware_hex_map_skeleton(source, path, band=band)
+    if suf in (".fa", ".faa", ".fna", ".mol2", ".smi", ".smiles"):
+        return extract_bio_fa_mol2_skeleton(source, path, band=band)
+    if suf in (".pd", ".maxpat", ".rib"):
+        return extract_pd_maxpat_rib_skeleton(source, path, band=band)
+    if suf in (".graphqls", ".mdx", ".mermaid", ".wsd"):
+        return extract_graphqls_mdx_mermaid_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

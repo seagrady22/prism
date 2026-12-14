@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v162"
+    assert PARSER_CACHE_VERSION == "prism-skel-v163"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5612,6 +5612,39 @@ def test_tier100_unity_vkrt_pkgconfig_hsboot_json5_extractors() -> None:
     _assert_disjoint_invariants(zevs, len(zig_src.splitlines()))
     assert any("Store.readManifest" in e.event_id and e.end_line == 4 for e in zevs)
     assert any("Store.write" in e.event_id and e.end_line == 7 for e in zevs)
+
+
+def test_tier101_debian_firmware_bio_pd_graphqls_extractors() -> None:
+    # 1. Debian Control/Changes (.control/.changes, #487)
+    ctrl = "Source: prism\nSection: devel\n\nPackage: prism-cli\nArchitecture: any\nDepends: libc6\n"
+    cevs = extract_skeleton(ctrl, "debian.control")
+    _assert_disjoint_invariants(cevs, len(ctrl.splitlines()))
+    assert len(cevs) >= 2
+
+    # 2. Firmware Intel-HEX/SREC/Map (.ihex/.s19/.map, #488)
+    lmap = "Memory Configuration\nFLASH 0x08000000 0x40000\nLinker script and memory map\n.text 0x08000000 0x1200\n"
+    mevs = extract_skeleton(lmap, "fw.map")
+    _assert_disjoint_invariants(mevs, len(lmap.splitlines()))
+    assert len(mevs) >= 2
+
+    # 3. Bio FASTA/MOL2/SMILES (.fa/.faa/.fna/.mol2/.smi/.smiles, #489)
+    mol2 = "@<TRIPOS>MOLECULE\nbenzene\n@<TRIPOS>ATOM\n1 C1 0 0 0 C.ar\n@<TRIPOS>BOND\n1 1 2 ar\n"
+    bevs = extract_skeleton(mol2, "mol.mol2")
+    _assert_disjoint_invariants(bevs, len(mol2.splitlines()))
+    assert len(bevs) >= 2
+
+    # 4. PureData/MaxMSP/RenderMan (.pd/.maxpat/.rib, #490)
+    pd = "#N canvas 0 0 450 300 10;\n#X obj 10 10 osc~ 440;\n#X obj 10 40 dac~;\n#X connect 0 0 1 0;\n"
+    pevs = extract_skeleton(pd, "synth.pd")
+    _assert_disjoint_invariants(pevs, len(pd.splitlines()))
+    assert len(pevs) >= 1
+
+    # 5. GraphQLS/MDX/Mermaid/WSD (.graphqls/.mdx/.mermaid/.wsd, #491)
+    gqls = "type Query {\n  ping: String!\n}\ntype Mutation {\n  set(v: Int!): Boolean!\n}\n"
+    gevs = extract_skeleton(gqls, "schema.graphqls")
+    _assert_disjoint_invariants(gevs, len(gqls.splitlines()))
+    assert len(gevs) >= 2
+
 
 
 
