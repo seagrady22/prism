@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v154"
+    assert PARSER_CACHE_VERSION == "prism-skel-v156"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5406,6 +5406,52 @@ def test_tier95_bst_expect_fxh_texinfo_dpk_extractors() -> None:
     _assert_disjoint_invariants(dcevs, len(f_dc.splitlines()))
     assert any("plasma.det" in e.event_id and e.kind == "method" for e in dcevs)
     assert any("plasma.norm" in e.event_id and e.kind == "method" for e in dcevs)
+
+
+def test_tier96_wig_rss_ibis_wkt_chordpro_extractors() -> None:
+    # 1. Wiggle / BedGraph / MAF / PHYLIP (.wig/.bedgraph/.maf/.phy, #462)
+    wig = "track type=wiggle_0\nfixedStep chrom=chr1 start=1 step=10\n12.5\n14.0\n"
+    wevs = extract_skeleton(wig, "cov.wig")
+    _assert_disjoint_invariants(wevs, len(wig.splitlines()))
+    assert any("wig:fixedStep" in e.event_id for e in wevs)
+
+    # 2. RSS / Atom (.rss/.atom, #463)
+    rss = "<rss><channel><item><title>Hello</title></item></channel></rss>\n"
+    revs = extract_skeleton(rss, "feed.rss")
+    _assert_disjoint_invariants(revs, len(rss.splitlines()))
+    assert len(revs) >= 1
+
+    # 3. EDA PDC/IBIS/CPF/Specctra (.pdc/.ibs/.cpf/.dsn/.ses, #464)
+    ibs = "[IBIS Ver] 5.0\n[Component] CPU\n[Model] IO_BUF\n"
+    ievs = extract_skeleton(ibs, "chip.ibs")
+    _assert_disjoint_invariants(ievs, len(ibs.splitlines()))
+    assert any("ibis:Component" in e.event_id for e in ievs)
+
+    # 4. Geospatial WKT/PRJ/QGS/OSM (.wkt/.prj/.qgs/.osm, #465)
+    prj = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]]]\n'
+    pevs = extract_skeleton(prj, "wgs84.prj")
+    _assert_disjoint_invariants(pevs, len(prj.splitlines()))
+    assert any("wkt:GEOGCS" in e.event_id for e in pevs)
+
+    # 5. ChordPro & Chess/Shogi (.cho/.chopro/.crd/.fen/.kif, #466)
+    cho = "{title: Amazing Grace}\n{start_of_verse}\n[G]Amazing grace\n{end_of_verse}\n"
+    cevs = extract_skeleton(cho, "song.cho")
+    _assert_disjoint_invariants(cevs, len(cho.splitlines()))
+    assert any("cho:title" in e.event_id for e in cevs) and any("cho:start_of_verse" in e.event_id for e in cevs)
+
+    # 6. Wave 102 real-OSS regressions:
+    # (a) TS tagged template literals (`nebula_ts` styled.div`...`) & non-exported inline-start backticks (`graphics_smooth_ts`)
+    ts_tpl = "export const Pop = styled.div`\n  color: red;\n`;\nconst vert = `#version 100\nvoid main() {}\n`;\n"
+    tevs = extract_skeleton(ts_tpl, "styles.ts")
+    _assert_disjoint_invariants(tevs, len(ts_tpl.splitlines()))
+    assert any(e.event_id.endswith("::Pop") and e.end_line == 3 for e in tevs)
+    assert any(e.event_id.endswith("::vert") and e.start_line == 4 and e.end_line == 6 for e in tevs)
+    # (b) Fortran large parameter table between `interface` and `contains` (`simple_dftd3_f90`)
+    f_tbl = "module tab\n  interface foo\n    module procedure bar\n  end interface\n" + "".join(f"  real :: c{k} = {k}.0\n" for k in range(45)) + "contains\n  subroutine bar()\n  end subroutine\nend module tab\n"
+    ftevs = extract_skeleton(f_tbl, "tab.f90")
+    _assert_disjoint_invariants(ftevs, len(f_tbl.splitlines()))
+    assert any("tab.body_p1" in e.event_id and e.kind == "const" for e in ftevs) and any("tab.bar" in e.event_id for e in ftevs)
+
 
 
 

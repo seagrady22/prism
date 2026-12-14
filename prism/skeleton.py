@@ -513,6 +513,11 @@ __all__ = [
     "extract_fxh_mdl_skeleton",
     "extract_texinfo_rdoc_skeleton",
     "extract_dpk_4gl_hlasm_skeleton",
+    "extract_wig_maf_phy_skeleton",
+    "extract_rss_atom_skeleton",
+    "extract_eda_pdc_ibis_skeleton",
+    "extract_geo_wkt_qgs_skeleton",
+    "extract_chordpro_board_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -665,6 +670,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".bst", ".ris", ".enw", ".exp", ".wsf", ".hta",
         ".fxh", ".mdl", ".texinfo", ".rdoc", ".creole", ".bbcode",
         ".dpk", ".fmx", ".4gl", ".hlasm", ".clle",
+        ".wig", ".bedgraph", ".maf", ".phy", ".rss", ".atom",
+        ".pdc", ".ibs", ".cpf", ".dsn", ".ses",
+        ".wkt", ".prj", ".qgs", ".osm", ".cho", ".chopro", ".crd", ".fen", ".kif",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1165,6 +1173,8 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
                     continue
                 if ch == "`":
                     in_template = False
+                    if not tpl_brace_stack:
+                        yield li, "`"
                     prev_tok = "`"
                     pos += 1
                     continue
@@ -1199,6 +1209,8 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
             # Template literal `...`
             if ch == "`":
                 in_template = True
+                if not tpl_brace_stack:
+                    yield li, "`"
                 pos += 1
                 continue
 
@@ -1406,6 +1418,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
     # then track balanced delimiters to `;` or clean ASI line boundary.
     seen_eq = False
     paren_d = brace_d = bracket_d = angle_d = 0
+    in_tpl = False
     saw_value_tok = False
     last_li = start_idx
     last_tok = ""
@@ -1431,6 +1444,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             and brace_d == 0
             and bracket_d == 0
             and angle_d == 0
+            and not in_tpl
             and last_tok not in _TS_CONTINUATION_TAIL
             and (closed_top_block or not lines[li].startswith((" ", "\t")))
             and not _next_nonblank_starts_continuation(last_li)
@@ -1438,6 +1452,15 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             return last_li + 1
 
         closed_top_block = False
+        if tok == "`":
+            if seen_eq:
+                saw_value_tok = True
+            in_tpl = not in_tpl
+            if not in_tpl and paren_d == 0 and brace_d == 0 and bracket_d == 0 and angle_d == 0:
+                closed_top_block = True
+            last_li = li
+            last_tok = tok
+            continue
         if not seen_eq:
             if tok == "(":
                 paren_d += 1
@@ -1679,6 +1702,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 or "=>" in raw_ln
                 or "function" in raw_ln
                 or raw_ln.rstrip().endswith(("{", "[", "(", "`"))
+                or (raw_ln.count("`") % 2 == 1)
                 or name.isupper()
                 or (name[0].isupper() and "=" in raw_ln)
             )
@@ -7014,6 +7038,36 @@ def extract_dpk_4gl_hlasm_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_wig_maf_phy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_wig_maf_phy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rss_atom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_rss_atom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eda_pdc_ibis_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_eda_pdc_ibis_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_geo_wkt_qgs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_geo_wkt_qgs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_chordpro_board_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_chordpro_board_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7943,6 +7997,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_texinfo_rdoc_skeleton(source, path, band=band)
     if suf in (".dpk", ".fmx", ".4gl", ".hlasm", ".clle"):
         return extract_dpk_4gl_hlasm_skeleton(source, path, band=band)
+    if suf in (".wig", ".bedgraph", ".maf", ".phy"):
+        return extract_wig_maf_phy_skeleton(source, path, band=band)
+    if suf in (".rss", ".atom"):
+        return extract_rss_atom_skeleton(source, path, band=band)
+    if suf in (".pdc", ".ibs", ".cpf", ".dsn", ".ses"):
+        return extract_eda_pdc_ibis_skeleton(source, path, band=band)
+    if suf in (".wkt", ".prj", ".qgs", ".osm"):
+        return extract_geo_wkt_qgs_skeleton(source, path, band=band)
+    if suf in (".cho", ".chopro", ".crd", ".fen", ".kif"):
+        return extract_chordpro_board_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

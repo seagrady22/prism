@@ -982,41 +982,36 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
                         b,
                         container_end_line=close_idx + 1,
                     )
-                    # Cover large uncovered module declaration blocks (pure-data `MODULE`)
-                    # and imperative `program` executable bodies (both with and without `contains`).
+                    # Cover large uncovered module declaration blocks (pure-data `MODULE`,
+                    # or data tables after `interface` before `contains`) and imperative `program` bodies.
                     if kw.lower() in ("program", "module"):
-                        # Find the last `imports` event inside this container and the first non-import child after it.
-                        last_imp_idx = hdr_idx
-                        first_nonimp_idx: int | None = None
-                        for ci in range(hdr_idx + 1, len(events)):
-                            if events[ci].kind == "imports":
-                                last_imp_idx = ci
-                            else:
-                                first_nonimp_idx = ci
-                                break
-                        gap_start = events[last_imp_idx].end_line  # 0-based start right after hdr/imports
-                        if first_nonimp_idx is not None:
-                            gap_end = events[first_nonimp_idx].start_line - 1  # 0-based exclusive end
-                            insert_at = first_nonimp_idx
-                        else:
-                            gap_end = close_idx + 1  # 0-based exclusive end (close_idx inclusive)
-                            insert_at = len(events)
-                        # Only chunk gaps with substantial code (>=10 non-comment lines); for modules, skip if
-                        # module already has procedures/types unless the pre-contains declaration gap is huge (>=40L).
-                        exec_lines = sum(1 for k in range(gap_start, gap_end) if cleaned[k].strip())
-                        thresh = 10 if (kw.lower() == "program" or first_nonimp_idx is None) else 40
-                        if exec_lines >= thresh:
-                            while gap_end > gap_start and not lines[gap_end - 1].strip():
-                                gap_end -= 1
-                            gap_kind = "block" if kw.lower() == "program" else "const"
+                        has_nonimp = any(events[ci].kind != "imports" for ci in range(hdr_idx + 1, len(events)))
+                        thresh = 10 if (kw.lower() == "program" or not has_nonimp) else 40
+                        gap_kind = "block" if kw.lower() == "program" else "const"
+                        # Walk all gaps between consecutive children (and after the last child up to close_idx)
+                        spans_to_check: list[tuple[int, int, int]] = []
+                        for ci in range(hdr_idx, len(events)):
+                            gs = events[ci].end_line  # 0-based line after events[ci]
+                            ge = (events[ci + 1].start_line - 1) if (ci + 1 < len(events)) else (close_idx + 1)
+                            spans_to_check.append((ci + 1, gs, ge))
+                        part = 1
+                        offset = 0
+                        for ins_idx, gs, ge in spans_to_check:
+                            if ge <= gs:
+                                continue
+                            exec_lines = sum(1 for k in range(gs, ge) if cleaned[k].strip())
+                            if exec_lines < thresh:
+                                continue
+                            while ge > gs and not lines[ge - 1].strip():
+                                ge -= 1
                             gap_evs: list[SkeletonEvent] = []
-                            cur, part = gap_start, 1
-                            while cur < gap_end:
-                                while cur < gap_end and not lines[cur].strip():
+                            cur = gs
+                            while cur < ge:
+                                while cur < ge and not lines[cur].strip():
                                     cur += 1
-                                if cur >= gap_end:
+                                if cur >= ge:
                                     break
-                                ce = min(gap_end, cur + 140)
+                                ce = min(ge, cur + 140)
                                 while ce > cur and not lines[ce - 1].strip():
                                     ce -= 1
                                 sig_ln = next(
@@ -1030,7 +1025,8 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
                                 cur = ce
                                 part += 1
                             if gap_evs:
-                                events[insert_at:insert_at] = gap_evs
+                                events[ins_idx + offset : ins_idx + offset] = gap_evs
+                                offset += len(gap_evs)
                 floor = close_idx + 1
                 i = close_idx + 1
                 continue
