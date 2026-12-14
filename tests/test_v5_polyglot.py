@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v20"
+    assert PARSER_CACHE_VERSION == "prism-skel-v22"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -31,6 +31,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
         ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
         ".rego", ".cue", ".fbs", ".thrift", ".purs",
+        ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1617,3 +1618,109 @@ def test_tier17_rego_cue_fbs_thrift_purescript_extractors() -> None:
     ts_evs = extract_skeleton(ts_reg, "compose.ts")
     _assert_disjoint_invariants(ts_evs, len(ts_reg.splitlines()))
     assert len(ts_evs) == 1 and ts_evs[0].kind == "func" and ts_evs[0].event_id.endswith("::composeHandler")
+
+
+def test_tier18_llvm_capnp_tla_starlark_jsonnet_extractors() -> None:
+    # 1. LLVM IR (.ll)
+    ll_src = (
+        '; ModuleID = "demo.c"\n'
+        'source_filename = "demo.c"\n'
+        'target triple = "x86_64-unknown-linux-gnu"\n\n'
+        "%struct.Node = type { i32, ptr }\n\n"
+        "@global_cnt = global i64 0, align 8\n\n"
+        "; Add two integers.\n"
+        "define dso_local i32 @add_fast(i32 %a, i32 %b) {\n"
+        "entry:\n"
+        "  %sum = add nsw i32 %a, %b\n"
+        "  ret i32 %sum\n"
+        "}\n"
+    )
+    levs = extract_skeleton(ll_src, "demo.ll")
+    _assert_disjoint_invariants(levs, len(ll_src.splitlines()))
+    assert levs[0].kind == "imports"
+    assert any(e.event_id.endswith("::add_fast") and e.kind == "func" and e.start_line == 9 for e in levs)
+
+    # 2. Cap'n Proto (.capnp)
+    capnp_src = (
+        "@0xdbb9ad1f14bf0b36;\n"
+        'using Cxx = import "/capnp/c++.capnp";\n\n'
+        "struct Binding {\n"
+        "  name @0 :Text;\n"
+        "}\n\n"
+        "interface Dispatcher {\n"
+        "  fetch @0 (req :Binding) -> (status :UInt16);\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(capnp_src, "worker.capnp")
+    _assert_disjoint_invariants(cevs, len(capnp_src.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Dispatcher.fetch") and e.kind == "method" for e in cevs)
+
+    # 3. TLA+ (.tla)
+    tla_src = (
+        "---- MODULE Raft ----\n"
+        "EXTENDS Naturals, FiniteSets\n\n"
+        "CONSTANTS Server\n"
+        "VARIABLES currentTerm\n\n"
+        "\\* Initial predicate.\n"
+        "Init ==\n"
+        "    currentTerm = 1\n\n"
+        "THEOREM ElectionSafety ==\n"
+        "    Init => TRUE\n"
+        "====\n"
+    )
+    tevs = extract_skeleton(tla_src, "raft.tla")
+    _assert_disjoint_invariants(tevs, len(tla_src.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Init") and e.kind == "func" and e.start_line == 7 for e in tevs)
+    assert any(e.event_id.endswith("::ElectionSafety") and e.kind == "func" for e in tevs)
+
+    # 4. Starlark (.bzl)
+    star_src = (
+        'load("@rules_cc//cc:defs.bzl", "CcInfo")\n\n'
+        "def _rust_binary_impl(ctx):\n"
+        "    return [DefaultInfo()]\n\n"
+        "rust_binary = rule(implementation = _rust_binary_impl)\n"
+    )
+    sevs = extract_skeleton(star_src, "rust.bzl")
+    _assert_disjoint_invariants(sevs, len(star_src.splitlines()))
+    assert sevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::_rust_binary_impl") and e.kind == "func" for e in sevs)
+    assert any(e.event_id.endswith("::rust_binary") and e.kind == "class" for e in sevs)
+
+    # 5. Jsonnet (.libsonnet)
+    jn_src = (
+        "local k = import 'ksonnet/k.libsonnet';\n\n"
+        "{\n"
+        "  panel(title):: {\n"
+        "    title: title,\n"
+        "  },\n"
+        "}\n"
+    )
+    jevs = extract_skeleton(jn_src, "dash.libsonnet")
+    _assert_disjoint_invariants(jevs, len(jn_src.splitlines()))
+    assert jevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::panel") and e.kind == "func" for e in jevs)
+
+    # 6. Wave 24 real-OSS regressions:
+    # (a) TypeScript `const enum` must end at `}` instead of swallowing rest of file (`monaco_ts` textModel.ts)
+    ts_ce = (
+        "const enum StringOffsetValidationType {\n  Relaxed = 0,\n  Strict = 1\n}\n"
+        "export class TextModel {\n  getValue() { return ''; }\n}\n"
+    )
+    tce = extract_skeleton(ts_ce, "textModel.ts")
+    _assert_disjoint_invariants(tce, len(ts_ce.splitlines()))
+    assert any(e.event_id.endswith("::StringOffsetValidationType") and e.end_line == 4 for e in tce)
+    assert any(e.event_id.endswith("::TextModel") and e.kind == "class" for e in tce)
+
+    # (b) TLA+ 1-space indented module (`tlaplus_examples_tla` LevelSpec.tla)
+    tla_ind = " ---- MODULE LevelSpec ----\n EXTENDS Naturals\n Init == TRUE\n ====\n"
+    tie = extract_skeleton(tla_ind, "LevelSpec.tla")
+    _assert_disjoint_invariants(tie, len(tla_ind.splitlines()))
+    assert any(e.event_id.endswith("::Init") and e.kind == "func" for e in tie)
+
+    # (c) Comment-only Python module emits `doc` event (`beartype_py` __init__.py)
+    py_cmt = "# Design notes only\n# Line 2\n"
+    pce = extract_skeleton(py_cmt, "__init__.py")
+    _assert_disjoint_invariants(pce, len(py_cmt.splitlines()))
+    assert len(pce) == 1 and pce[0].kind == "doc" and pce[0].event_id.endswith("::__comments__")

@@ -121,6 +121,11 @@ __all__ = [
     "extract_fbs_skeleton",
     "extract_thrift_skeleton",
     "extract_purescript_skeleton",
+    "extract_llvm_ir_skeleton",
+    "extract_capnp_skeleton",
+    "extract_tla_skeleton",
+    "extract_starlark_skeleton",
+    "extract_jsonnet_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -148,7 +153,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-17 (Whitepaper..PureScript = 70 universal OSS languages!)
+        # Tier 8-18 (Whitepaper..Jsonnet = 75 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -161,6 +166,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
         ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
         ".rego", ".cue", ".fbs", ".thrift", ".purs",
+        ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -501,7 +507,13 @@ def extract_python_skeleton(source: str, path: str, *, band: str | None = None) 
     except SyntaxError as exc:
         sig = f"(not parsed: {exc.msg} at line {exc.lineno})"
         return (_make_event(path, f"{path}::__file__", "file", 1, len(lines), sig, lines, band),)
-    return tuple(_statement_events(tree.body, path, lines, band))
+    evs = tuple(_statement_events(tree.body, path, lines, band))
+    if not evs:
+        nonblank = [idx for idx, ln in enumerate(lines) if ln.strip()]
+        if nonblank:
+            first_ln = lines[nonblank[0]].strip()
+            return (_make_event(path, f"{path}::__comments__", "doc", nonblank[0] + 1, nonblank[-1] + 1, _clip(first_ln), lines, band),)
+    return evs
 
 
 def _fence_free(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
@@ -568,7 +580,7 @@ _TS_DECL_RX = re.compile(
     r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
     r"(?:abstract\s+)?"
-    r"(function|class|interface|type|enum|const|let)\s+"
+    r"(function|class|interface|type|const\s+enum|enum|const|let)\s+"
     r"([A-Za-z_$][A-Za-z0-9_$]*)"
 )
 _TS_IMPORT_RX = re.compile(r"^import(?:\s+type\b|\s+[{*A-Za-z_$]|\s*[\"'])")
@@ -1071,6 +1083,8 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             continue
 
         is_async, kw, name = m.group(1), m.group(2), m.group(3)
+        if kw.endswith("enum"):
+            kw = "enum"
         if kw in ("const", "let"):
             is_interesting = (
                 raw_ln.startswith("export ")
@@ -3885,6 +3899,36 @@ def extract_purescript_skeleton(source: str, path: str, *, band: str | None = No
     return _fn(source, path, band=band)
 
 
+def extract_llvm_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_llvm_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_capnp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_capnp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tla_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_tla_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_starlark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_starlark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jsonnet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_jsonnet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4030,6 +4074,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_thrift_skeleton(source, path, band=band)
     if suf == ".purs":
         return extract_purescript_skeleton(source, path, band=band)
+    if suf == ".ll":
+        return extract_llvm_ir_skeleton(source, path, band=band)
+    if suf == ".capnp":
+        return extract_capnp_skeleton(source, path, band=band)
+    if suf == ".tla":
+        return extract_tla_skeleton(source, path, band=band)
+    if suf in (".bzl", ".star"):
+        return extract_starlark_skeleton(source, path, band=band)
+    if suf in (".jsonnet", ".libsonnet"):
+        return extract_jsonnet_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
