@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v180"
+    assert PARSER_CACHE_VERSION == "prism-skel-v182"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6129,6 +6129,54 @@ def test_tier112_mdtop_glif_jam_gotmpl_objj_extractors() -> None:
     oevs = extract_skeleton(objj, "App.j")
     _assert_disjoint_invariants(oevs, len(objj.splitlines()))
     assert any("objj:App" in e.event_id for e in oevs)
+
+
+def test_tier113_obo_pbrt_ibis_vpn_apparmor_extractors() -> None:
+    # 1. Systems Biology SBML / CellML / OBO (.sbml/.cellml/.sedml/.obo/.gaf/.mzml/.cdxml, #547)
+    obo = "[Term]\nid: GO:0000001\nname: mito\n\n[Term]\nid: GO:0000002\nname: genome\n"
+    oevs = extract_skeleton(obo, "go.obo")
+    _assert_disjoint_invariants(oevs, len(obo.splitlines()))
+    assert any("sbio:Term" in e.event_id for e in oevs)
+
+    # 2. PBRT / Radiance / USD (.pbrt/.rad/.mi/.usd, #548)
+    pbrt = "Camera \"perspective\" \"float fov\" [40]\nWorldBegin\n  Shape \"trianglemesh\"\nWorldEnd\n"
+    pevs = extract_skeleton(pbrt, "cornell.pbrt")
+    _assert_disjoint_invariants(pevs, len(pbrt.splitlines()))
+    assert any("ray:Camera" in e.event_id for e in pevs)
+
+    # 3. Signal-Integrity IBIS / Ragel / Cartfile (.ibis/.spf/.ragel/.cartfile, #549)
+    ibis = "[IBIS Ver] 5.1\n[Component] FPGA_IO\n[Model] CMOS_OUT\n"
+    ievs = extract_skeleton(ibis, "buf.ibis")
+    _assert_disjoint_invariants(ievs, len(ibis.splitlines()))
+    assert any("hw:Component" in e.event_id for e in ievs)
+
+    # 4. VPN / WireGuard / NetOps (.ovpn/.wg/.ipsec/.hosts/.resolv/.fstab, #550)
+    wg = "[Interface]\nListenPort = 51820\n[Peer]\nAllowedIPs = 10.0.0.2/32\n"
+    wevs = extract_skeleton(wg, "wg0.wg")
+    _assert_disjoint_invariants(wevs, len(wg.splitlines()))
+    assert any("vpn:Peer" in e.event_id for e in wevs)
+
+    # 5. Linux Security AppArmor / Rsyslog / Audit (.apparmor/.aa/.sudoers/.crontab/.logrotate/.rsyslog/.audit, #551)
+    aa = "#include <tunables/global>\nprofile nginx /usr/sbin/nginx {\n  /etc/nginx/** r,\n}\n"
+    aevs = extract_skeleton(aa, "nginx.apparmor")
+    _assert_disjoint_invariants(aevs, len(aa.splitlines()))
+    assert any("sec:nginx" in e.event_id for e in aevs)
+
+
+def test_scala_curried_multiline_class_param_list_regression() -> None:
+    # Wave 119 real-OSS heal: Scala class/def with second curried `(implicit ...)` param list on next line (hydra_scala)
+    src = (
+        "class TopicEndpoint[F[_]](a: Int)\n"
+        "                         (implicit ec: ExecutionContext)\n"
+        "  extends RouteSupport {\n"
+        "  def handle(): Unit = {\n"
+        "    println(a)\n"
+        "  }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "TopicEndpoint.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.event_id.endswith("::TopicEndpoint.handle") for e in evs)
 
 
 

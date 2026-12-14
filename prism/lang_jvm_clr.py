@@ -319,6 +319,16 @@ def _scan_item(
             nxt_indent = len(ml[nxt]) - len(nxt_stripped)
             if nxt_indent > base_indent and not nxt_stripped.startswith(("}", ")")):
                 continue
+        # Scala curried multi-param-list header (`class Foo(...)\n  (implicit ec: ...) extends ... {`)
+        if (
+            open_at is None
+            and lead_rx is _SCALA_LEAD_RX
+            and line.rstrip().endswith(")")
+            and nxt < hi
+            and ml[nxt].lstrip().startswith("(")
+            and (_SCALA_TYPE_RX.match(ml[i].lstrip()) or _SCALA_DEF_RX.match(ml[i].lstrip()))
+        ):
+            continue
         # Kotlin: `class Foo\n@InternalApi\n@JvmOverloads constructor(...) {`
         if open_at is None and lead_rx is _KOTLIN_LEAD_RX and nxt < hi and re.match(r"\s*(?:@[A-Za-z_]|(?:(?:private|protected|internal|public)\s+)?constructor\b)", ml[nxt]):
             if re.match(r"^\s*(?:(?:public|private|protected|internal|sealed|open|abstract|final|data|value|enum|inner|annotation|expect|actual)\s+)*class\b", ml[i]):

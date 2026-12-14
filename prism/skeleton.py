@@ -598,6 +598,11 @@ __all__ = [
     "extract_gtkw_jam_slackbuild_skeleton",
     "extract_gotmpl_sugarss_skeleton",
     "extract_objj_b_bf_skeleton",
+    "extract_sbml_obo_sysbio_skeleton",
+    "extract_pbrt_radiance_scene_skeleton",
+    "extract_ibis_ragel_cartfile_skeleton",
+    "extract_vpn_wg_netops_skeleton",
+    "extract_apparmor_rsyslog_sec_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -828,6 +833,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gtkw", ".flist", ".bluespec", ".jam", ".slackbuild",
         ".tmpl", ".sss", ".avro",
         ".j", ".b", ".bf",
+        ".sbml", ".cellml", ".sedml", ".obo", ".gaf", ".mzml", ".cdxml",
+        ".pbrt", ".rad", ".mi", ".usd",
+        ".ibis", ".spf", ".ragel", ".cartfile",
+        ".ovpn", ".wg", ".ipsec", ".hosts", ".resolv", ".fstab",
+        ".apparmor", ".aa", ".sudoers", ".crontab", ".logrotate", ".rsyslog", ".audit",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7777,6 +7787,36 @@ def extract_objj_b_bf_skeleton(source: str, path: str, *, band: str | None = Non
     return _fn(source, path, band=band)
 
 
+def extract_sbml_obo_sysbio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_sbml_obo_sysbio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pbrt_radiance_scene_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_pbrt_radiance_scene_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ibis_ragel_cartfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_ibis_ragel_cartfile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vpn_wg_netops_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_vpn_wg_netops_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apparmor_rsyslog_sec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_apparmor_rsyslog_sec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8876,6 +8916,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gotmpl_sugarss_skeleton(source, path, band=band)
     if suf in (".j", ".b", ".bf"):
         return extract_objj_b_bf_skeleton(source, path, band=band)
+    if suf in (".sbml", ".cellml", ".sedml", ".obo", ".gaf", ".mzml", ".cdxml"):
+        return extract_sbml_obo_sysbio_skeleton(source, path, band=band)
+    if suf in (".pbrt", ".rad", ".mi", ".usd"):
+        return extract_pbrt_radiance_scene_skeleton(source, path, band=band)
+    if suf in (".ibis", ".spf", ".ragel", ".cartfile"):
+        return extract_ibis_ragel_cartfile_skeleton(source, path, band=band)
+    if suf in (".ovpn", ".wg", ".ipsec", ".hosts", ".resolv", ".fstab"):
+        return extract_vpn_wg_netops_skeleton(source, path, band=band)
+    if suf in (".apparmor", ".aa", ".sudoers", ".crontab", ".logrotate", ".rsyslog", ".audit"):
+        return extract_apparmor_rsyslog_sec_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
