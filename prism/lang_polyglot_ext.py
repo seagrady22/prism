@@ -1459,7 +1459,7 @@ _ML_AND_RX = re.compile(r"^\s*and(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\
 _ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:\[@[^\]]*\]\s*|\s+)+(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
 _ML_EXC_RX = re.compile(r"^\s*exception\s+([A-Z][A-Za-z0-9_']*)")
 _ML_CLS_RX = re.compile(r"^\s*class\s+(?:virtual\s+)?(?:type\s+)?(?:\[[^\]]+\]\s+)?([a-z_][A-Za-z0-9_']*)")
-_ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object)\b")
+_ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object|begin)\b")
 _ML_STRUCT_CLOSE_RX = re.compile(r"\bend\b")
 _ML_TOP_STARTER_RX = re.compile(
     r"^(?:open!?|include!?|module|type|let|and|val|external|exception|class)(?:\[@[^\]]*\])?\b|^;;"
@@ -1580,8 +1580,16 @@ def _attach_ocaml_leading(lines: Sequence[str], idx: int, floor: int) -> int:
     return cur
 
 
-def _find_ocaml_item_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, end_lim: int, indent: int) -> int:
-    """Scan an OCaml declaration at `indent` until the next declaration at `<= indent` (respecting `struct`/`sig`...`end`)."""
+def _find_ocaml_item_end(
+    lines: Sequence[str],
+    masked: Sequence[str],
+    start_idx: int,
+    end_lim: int,
+    indent: int,
+    *,
+    is_container: bool = False,
+) -> int:
+    """Scan an OCaml declaration at `indent` until the next declaration at `<= indent` (respecting `struct`/`sig`/`object`/`begin`...`end`)."""
     depth = 0
     saw_struct = False
     last_code = start_idx
@@ -1603,7 +1611,7 @@ def _find_ocaml_item_end(lines: Sequence[str], masked: Sequence[str], start_idx:
         depth = max(0, depth + opens - closes)
         if ms:
             last_code = j
-        if saw_struct and depth == 0 and ms.endswith("end"):
+        if is_container and saw_struct and depth == 0 and ms.endswith("end"):
             return j
     return last_code
 
@@ -1639,7 +1647,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 kw = m_anon.group(1)
                 full_name = f"{prefix}.{kw}_struct" if prefix else f"{kw}_struct"
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent, is_container=True)
                 hdr_idx = len(events)
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
@@ -1698,22 +1706,26 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 mname = m_mod.group(1)
                 full_name = f"{prefix}.{mname}" if prefix else mname
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent, is_container=True)
                 hdr_idx = len(events)
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 # Recurse into multi-line `struct ... end` / `sig ... end` bodies
-                if close_idx > i + 2 and any(_ML_STRUCT_OPEN_RX.search(masked[k]) for k in range(i, min(i + 4, close_idx + 1))):
+                struct_line = next(
+                    (k for k in range(i, min(i + 20, close_idx + 1)) if re.search(r"\b(?:struct|sig)\b", masked[k])),
+                    None,
+                )
+                if close_idx > i + 2 and struct_line is not None:
                     # Detect inner indentation of first non-empty code line inside struct/sig
                     inner_ind: int | None = None
-                    for k in range(i + 1, close_idx):
+                    for k in range(struct_line + 1, close_idx):
                         if masked[k].strip():
                             ci = len(lines[k]) - len(lines[k].lstrip())
                             if ci > indent:
                                 inner_ind = ci
                                 break
                     if inner_ind is not None:
-                        _walk(i + 1, close_idx, full_name, inner_ind)
+                        _walk(struct_line + 1, close_idx, full_name, inner_ind)
                 if len(events) > hdr_idx + 1:
                     first_child_line = events[hdr_idx + 1].start_line
                     hdr_end = max(first + 1, first_child_line - 1)

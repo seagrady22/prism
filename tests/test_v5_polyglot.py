@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v26"
+    assert PARSER_CACHE_VERSION == "prism-skel-v28"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -1946,3 +1946,123 @@ def test_tier20_dafny_koka_bicep_dockerfile_meson_extractors() -> None:
     assert any(e.event_id.endswith("::KMS.AccountId") and e.end_line == 2 for e in dr)
     assert any(e.event_id.endswith("::KMS.Valid") and e.kind == "func" for e in dr)
     assert any(e.event_id.endswith("::KMS.Encrypt") and e.kind == "func" for e in dr)
+
+
+def test_tier21_antlr_scad_just_mlir_tablegen_extractors() -> None:
+    # 1. ANTLR4 Grammar (.g4)
+    g4 = (
+        "grammar Calc;\n\n"
+        "// Addition expression\n"
+        "expr\n"
+        "  : expr '+' term\n"
+        "  | term\n"
+        "  ;\n\n"
+        "INT : [0-9]+ ;\n"
+    )
+    gevs = extract_skeleton(g4, "Calc.g4")
+    _assert_disjoint_invariants(gevs, len(g4.splitlines()))
+    assert gevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::expr") and e.kind == "func" for e in gevs)
+    assert any(e.event_id.endswith("::INT") and e.kind == "const" for e in gevs)
+
+    # 2. OpenSCAD (.scad)
+    scad = (
+        "include <std.scad>\n"
+        "$fn = 64;\n\n"
+        "function radius(d) = d / 2;\n\n"
+        "module wheel(d=10) {\n"
+        "  cylinder(h=4, r=radius(d));\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(scad, "wheel.scad")
+    _assert_disjoint_invariants(sevs, len(scad.splitlines()))
+    assert sevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::radius") and e.kind == "func" for e in sevs)
+    assert any(e.event_id.endswith("::wheel") and e.kind == "func" for e in sevs)
+
+    # 3. Justfile (justfile / .just)
+    jf = (
+        "set shell := ['bash', '-cu']\n"
+        "cc := 'clang'\n\n"
+        "# Run unit tests\n"
+        "@test target='all':\n"
+        "  pytest -q {{target}}\n"
+    )
+    jevs = extract_skeleton(jf, "justfile")
+    _assert_disjoint_invariants(jevs, len(jf.splitlines()))
+    assert any(e.event_id.endswith("::test") and e.kind == "func" for e in jevs)
+
+    # 4. MLIR (.mlir)
+    mlir = (
+        "module @stablehlo_demo {\n"
+        "  func.func @add(%a: tensor<4xf32>, %b: tensor<4xf32>) -> tensor<4xf32> {\n"
+        "    %0 = stablehlo.add %a, %b : tensor<4xf32>\n"
+        "    return %0 : tensor<4xf32>\n"
+        "  }\n"
+        "}\n"
+    )
+    mevs = extract_skeleton(mlir, "demo.mlir")
+    _assert_disjoint_invariants(mevs, len(mlir.splitlines()))
+    assert any("add" in e.event_id and e.kind == "func" for e in mevs)
+
+    # 5. LLVM TableGen (.td)
+    td = (
+        'include "mlir/IR/OpBase.td"\n\n'
+        "class MyOp<string mnemonic> : Op<MyDialect, mnemonic> {\n"
+        "  let summary = mnemonic;\n"
+        "}\n\n"
+        'def AddOp : MyOp<"add"> {\n'
+        "  let description = [{ Add two tensors }];\n"
+        "}\n"
+    )
+    tevs = extract_skeleton(td, "Ops.td")
+    _assert_disjoint_invariants(tevs, len(td.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::MyOp") and e.kind == "class" for e in tevs)
+    assert any(e.event_id.endswith("::AddOp") and e.kind == "class" for e in tevs)
+
+    # 6. Wave 27 real-OSS regressions:
+    # (a) ANTLR4 char class `[']` must not swallow to EOF (`antlr_grammars_g4` PythonLexer.g4)
+    g4_reg = "lexer grammar Py;\nSQ_END : ['] -> type(END);\nNAME : [a-z]+ ;\n"
+    g4e = extract_skeleton(g4_reg, "Py.g4")
+    _assert_disjoint_invariants(g4e, len(g4_reg.splitlines()))
+    assert any(e.event_id.endswith("::SQ_END") and e.end_line == 2 for e in g4e)
+    assert any(e.event_id.endswith("::NAME") and e.start_line == 3 for e in g4e)
+
+    # (b) MLIR inline `{attr = true}` on `func.func` signature + `firrtl.circuit` (`stablehlo_mlir`/`circt_mlir`)
+    mlir_reg = (
+        'firrtl.circuit "Top" {\n'
+        "  firrtl.module @Top(in %a: !firrtl.uint<1>) attributes {conv = #a} {\n"
+        "    %0 = firrtl.wire : !firrtl.uint<1>\n"
+        "  }\n"
+        "}\n"
+        "func.func @fold(%x: !tok {jax.tok = true}) -> !tok {\n"
+        "  return %x : !tok\n"
+        "}\n"
+    )
+    mre = extract_skeleton(mlir_reg, "reg.mlir")
+    _assert_disjoint_invariants(mre, len(mlir_reg.splitlines()))
+    assert any(e.event_id.endswith("::Top.Top") and e.end_line == 4 for e in mre)
+    assert any(e.event_id.endswith("::fold") and e.start_line == 6 and e.end_line == 8 for e in mre)
+
+    # (c) OCaml `begin ... end` inside `module ... = struct ... end` must not prematurely close module (`frama_c_ml`)
+    ml_reg = (
+        "module Make = struct\n"
+        "  let f x =\n"
+        "    begin\n"
+        "      x + 1\n"
+        "    end\n"
+        "  let g y = y * 2\n"
+        "end\n"
+    )
+    mle = extract_skeleton(ml_reg, "logic.ml")
+    _assert_disjoint_invariants(mle, len(ml_reg.splitlines()))
+    assert any(e.event_id.endswith("::Make.f") for e in mle)
+    assert any(e.event_id.endswith("::Make.g") and e.start_line == 6 for e in mle)
+
+    # (d) Rust top-level declarative macro invocation block (`wasmi_rs` exec.rs)
+    rs_mac = "handler_binary! {\n  fn i32_eq(a: i32) -> i32 { a }\n}\nfn helper() {}\n"
+    rse = extract_skeleton(rs_mac, "exec.rs")
+    _assert_disjoint_invariants(rse, len(rs_mac.splitlines()))
+    assert any(e.event_id.endswith("::handler_binary!") and e.end_line == 3 for e in rse)
+    assert any(e.event_id.endswith("::helper") and e.start_line == 4 for e in rse)
