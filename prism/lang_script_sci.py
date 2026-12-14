@@ -655,6 +655,15 @@ def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) ->
             events.append(_ev(path, unique(f"script_L{i + 1}", first + 1), "block", first + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
             floor = end_i + 1
             i = floor
+    if not events:
+        first_ne = next((k for k, ln in enumerate(lines) if ln.strip()), -1)
+        if first_ne != -1:
+            cur, part = 0, 1
+            while cur < n:
+                ce = min(n - 1, cur + 139)
+                sig = next((lines[k].strip() for k in range(cur, ce + 1) if lines[k].strip()), lines[first_ne].strip())
+                events.append(_ev(path, unique(f"rb_doc_p{part}" if n > 180 else "rb_doc", cur + 1), "doc", cur + 1, ce + 1, _sig_from_line(sig), lines, b))
+                cur, part = ce + 1, part + 1
     return tuple(events)
 
 

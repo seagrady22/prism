@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v110"
+    assert PARSER_CACHE_VERSION == "prism-skel-v112"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4256,6 +4256,43 @@ def test_tier64_velocity_liberty_upf_docstrip_jsp_extractors() -> None:
     jevs = extract_skeleton(jsp, "index.jsp")
     _assert_disjoint_invariants(jevs, len(jsp.splitlines()))
     assert jevs[0].kind == "imports" and any("jsp_decl" in e.event_id for e in jevs)
+
+
+def test_tier65_xaml_textproto_ragel_fea_vbnet_extractors() -> None:
+    # 1. XAML / Avalonia (.xaml/.axaml)
+    xaml = '<Window x:Class="App.Main">\n  <Style x:Key="Btn">\n    <Setter Property="Padding" Value="4"/>\n  </Style>\n</Window>\n'
+    xevs = extract_skeleton(xaml, "Main.axaml")
+    _assert_disjoint_invariants(xevs, len(xaml.splitlines()))
+    assert any("Style:Btn" in e.event_id for e in xevs)
+
+    # 2. TextProto / Prototxt (.textproto/.prototxt)
+    tp = 'name: "resnet"\nlayer {\n  name: "conv1"\n  type: "Convolution"\n}\n'
+    tevs = extract_skeleton(tp, "net.prototxt")
+    _assert_disjoint_invariants(tevs, len(tp.splitlines()))
+    assert any("layer:conv1" in e.event_id for e in tevs)
+
+    # 3. Ragel (.rl)
+    rl = "/* host */\n%%{\n  machine http_parser;\n  action mark { p = fpc; }\n  main := [a-z]+ @mark;\n}%%\n"
+    revs = extract_skeleton(rl, "http.rl")
+    _assert_disjoint_invariants(revs, len(rl.splitlines()))
+    assert any("machine:http_parser" in e.event_id for e in revs) and any("action:mark" in e.event_id for e in revs)
+
+    # 4. OpenType Feature File (.fea)
+    fea = "languagesystem DFLT dflt;\n@vowels = [a e i o u];\nfeature liga {\n  sub f i by fi;\n} liga;\n"
+    fevs = extract_skeleton(fea, "font.fea")
+    _assert_disjoint_invariants(fevs, len(fea.splitlines()))
+    assert fevs[0].kind == "imports" and any("feature:liga" in e.event_id for e in fevs)
+
+    # 5. Visual Basic / VB.NET (.vb/.bas)
+    vb = "Imports System\nModule Demo\n  Public Function Add(a As Integer) As Integer\n    Return a\n  End Function\nEnd Module\n"
+    vevs = extract_skeleton(vb, "Demo.vb")
+    _assert_disjoint_invariants(vevs, len(vb.splitlines()))
+    assert vevs[0].kind == "imports" and any("Function:Add" in e.event_id for e in vevs)
+
+    # 5b. Ruby comment-only & R Roxygen2 package-doc-only fallbacks
+    rb_doc = "# auto-index\n# item1\n# item2\n"
+    r_doc = "#' pkg: docs\n#' @docType package\n\"_PACKAGE\"\n"
+    assert len(extract_skeleton(rb_doc, "idx.rb")) == 1 and len(extract_skeleton(r_doc, "pkg.R")) == 1
 
 
 
