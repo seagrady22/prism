@@ -430,7 +430,7 @@ def _materialize_hermetic_snapshot(
         text=True,
     )
     with tarfile.open(tar_path, "r") as tf:
-        tf.extractall(dest)
+        tf.extractall(dest, filter="data")
     tar_path.unlink(missing_ok=True)
 
     for sp in strip_paths:
