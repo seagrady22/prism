@@ -378,6 +378,11 @@ __all__ = [
     "extract_slim_skeleton",
     "extract_win_inf_skeleton",
     "extract_sfd_bdf_skeleton",
+    "extract_kicad_lib_skeleton",
+    "extract_gerber_skeleton",
+    "extract_vcd_skeleton",
+    "extract_arb_skeleton",
+    "extract_xbase_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -469,6 +474,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".q", ".k", ".apl", ".dyalog", ".jcl", ".rpgle", ".rpg", ".qss",
         ".conf", ".htaccess", ".editorconfig", ".resx", ".xib", ".storyboard", ".ucf", ".qsf", ".lpf",
         ".aspx", ".asp", ".gsp", ".slim", ".inf", ".sfd", ".bdf",
+        ".kicad_mod", ".kicad_sym", ".gbr", ".drl", ".vcd", ".arb", ".prg", ".ch",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5885,6 +5891,36 @@ def extract_sfd_bdf_skeleton(source: str, path: str, *, band: str | None = None)
     return _fn(source, path, band=band)
 
 
+def extract_kicad_lib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_kicad_lib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gerber_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_gerber_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vcd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_vcd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_arb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xbase_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_xbase_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6544,6 +6580,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_win_inf_skeleton(source, path, band=band)
     if suf in (".sfd", ".bdf"):
         return extract_sfd_bdf_skeleton(source, path, band=band)
+    if suf in (".kicad_mod", ".kicad_sym"):
+        return extract_kicad_lib_skeleton(source, path, band=band)
+    if suf in (".gbr", ".drl"):
+        return extract_gerber_skeleton(source, path, band=band)
+    if suf == ".vcd":
+        return extract_vcd_skeleton(source, path, band=band)
+    if suf == ".arb":
+        return extract_arb_skeleton(source, path, band=band)
+    if suf in (".prg", ".ch"):
+        return extract_xbase_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

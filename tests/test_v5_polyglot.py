@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v116"
+    assert PARSER_CACHE_VERSION == "prism-skel-v117"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4391,6 +4391,39 @@ def test_tier68_aspx_gsp_slim_inf_font_extractors() -> None:
     bevs = extract_skeleton(bdf, "font.bdf")
     _assert_disjoint_invariants(bevs, len(bdf.splitlines()))
     assert bevs[0].kind == "imports" and any("glyph:A" in e.event_id for e in bevs)
+
+
+def test_tier69_kicad_gerber_vcd_arb_xbase_extractors() -> None:
+    # 1. KiCad Footprint / Symbol Libraries (.kicad_mod/.kicad_sym)
+    kmod = '(footprint "R_0603"\n  (layer "F.Cu")\n  (pad "1" smd rect (at -0.8 0))\n  (model "R_0603.step"\n    (offset (xyz 0 0 0))\n  )\n)\n'
+    kevs = extract_skeleton(kmod, "R_0603.kicad_mod")
+    _assert_disjoint_invariants(kevs, len(kmod.splitlines()))
+    assert kevs[0].kind == "imports" and any("model:" in e.event_id for e in kevs)
+
+    # 2. Gerber / Excellon (.gbr/.drl)
+    gbr = "%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.25*%\nD10*\nX1000Y2000D02*\nX3000Y2000D01*\nM02*\n"
+    gevs = extract_skeleton(gbr, "board.gbr")
+    _assert_disjoint_invariants(gevs, len(gbr.splitlines()))
+    assert gevs[0].kind == "imports" and any("tool:D10" in e.event_id for e in gevs)
+
+    # 3. Verilog VCD Waveforms (.vcd)
+    vcd = "$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! clk $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\n#10\n1!\n"
+    vevs = extract_skeleton(vcd, "wave.vcd")
+    _assert_disjoint_invariants(vevs, len(vcd.splitlines()))
+    assert vevs[0].kind == "imports" and any("scope:top" in e.event_id for e in vevs) and any("vcd_waveform" in e.event_id for e in vevs)
+
+    # 4. Flutter ARB (.arb)
+    arb = '{\n  "@@locale": "en",\n  "appTitle": "Demo",\n  "@appTitle": {\n    "description": "Main title"\n  }\n}\n'
+    aevs = extract_skeleton(arb, "app_en.arb")
+    _assert_disjoint_invariants(aevs, len(arb.splitlines()))
+    assert aevs[0].kind == "imports" and any("arb:appTitle" in e.event_id for e in aevs)
+
+    # 5. xBase / Harbour / Clipper (.prg/.ch)
+    prg = '#include "hbclass.ch"\nCLASS TWindow\n  METHOD Show()\nENDCLASS\nFUNCTION Main()\n  RETURN NIL\n'
+    pevs = extract_skeleton(prg, "main.prg")
+    _assert_disjoint_invariants(pevs, len(prg.splitlines()))
+    assert pevs[0].kind == "imports" and any("CLASS:TWindow" in e.event_id for e in pevs) and any("FUNCTION:Main" in e.event_id for e in pevs)
+
 
 
 
