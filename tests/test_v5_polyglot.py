@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v12"
+    assert PARSER_CACHE_VERSION == "prism-skel-v13"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -900,3 +900,88 @@ def test_tier10_lisp_groovy_fsharp_extractors() -> None:
     assert wevs[0].event_id.endswith("::mp_execute_bytecode")
     assert wevs[1].event_id.endswith("::fill_phdr")
     assert wevs[2].event_id.endswith("::EvalState.EvalState") and wevs[2].end_line == 13
+
+
+def test_tier11_vhdl_crystal_ada_gleam_extractors() -> None:
+    # 1. VHDL (.vhd)
+    vhdl_src = (
+        "library ieee;\n"
+        "use ieee.std_logic_1164.all;\n\n"
+        "entity alu is\n"
+        "  port (clk : in std_ulogic);\n"
+        "end entity alu;\n\n"
+        "architecture rtl of alu is\n"
+        "  signal acc : std_ulogic;\n"
+        "begin\n"
+        "  alu_proc: process(clk)\n"
+        "  begin\n"
+        "    acc <= clk;\n"
+        "  end process alu_proc;\n"
+        "end architecture rtl;\n"
+    )
+    vevs = extract_skeleton(vhdl_src, "alu.vhd")
+    _assert_disjoint_invariants(vevs, len(vhdl_src.splitlines()))
+    assert vevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::alu.rtl.alu_proc") and e.kind == "func" for e in vevs)
+
+    # 2. Crystal (.cr)
+    cr_src = (
+        'require "./fiber"\n\n'
+        "class Channel(T)\n"
+        "  def send(value : T)\n"
+        "    return if value.nil?\n"
+        "    value\n"
+        "  end\n"
+        "end\n"
+    )
+    cevs = extract_skeleton(cr_src, "channel.cr")
+    _assert_disjoint_invariants(cevs, len(cr_src.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Channel.send") and e.kind == "method" and e.end_line == 7 for e in cevs)
+
+    # 3. Ada (.adb)
+    ada_src = (
+        "with Ada.Text_IO;\n"
+        "package body Solver is\n"
+        "  procedure Solve(X : Integer) is\n"
+        "  begin\n"
+        "    null;\n"
+        "  end Solve;\n"
+        "end Solver;\n"
+    )
+    aevs = extract_skeleton(ada_src, "solver.adb")
+    _assert_disjoint_invariants(aevs, len(ada_src.splitlines()))
+    assert aevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Solver.Solve") and e.kind == "method" for e in aevs)
+
+    # 4. Gleam (.gleam)
+    glm_src = (
+        "import gleam/order\n\n"
+        "pub type Dict(k, v)\n\n"
+        "/// Map list values\n"
+        "pub fn map(list: List(a), fun: fn(a) -> b) -> List(b) {\n"
+        "  do_map(list, fun, [])\n"
+        "}\n"
+    )
+    gevs = extract_skeleton(glm_src, "list.gleam")
+    _assert_disjoint_invariants(gevs, len(glm_src.splitlines()))
+    assert gevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Dict") and e.kind == "class" for e in gevs)
+    assert any(e.event_id.endswith("::map") and e.kind == "func" and e.start_line == 5 and e.end_line == 8 for e in gevs)
+
+    # 5. Wave 17 C regressions: Microsoft SAL `_Success_(...)` & inline anonymous `enum { ... }` return type
+    c_w17 = (
+        "_Must_inspect_result_\n"
+        "_Success_(return == 0)\n"
+        "int QuicConnAlloc(int x) {\n"
+        "  return x;\n"
+        "}\n"
+        "static enum { BM_OK, BM_ERR } try_migrate(int a) {\n"
+        "  return BM_OK;\n"
+        "}\n"
+    )
+    w17_evs = extract_skeleton(c_w17, "connection.c")
+    _assert_disjoint_invariants(w17_evs, len(c_w17.splitlines()))
+    assert [e.kind for e in w17_evs] == ["func", "func"]
+    assert w17_evs[0].event_id.endswith("::QuicConnAlloc")
+    assert w17_evs[1].event_id.endswith("::try_migrate")

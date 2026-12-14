@@ -87,6 +87,10 @@ __all__ = [
     "extract_lisp_skeleton",
     "extract_groovy_skeleton",
     "extract_fsharp_skeleton",
+    "extract_vhdl_skeleton",
+    "extract_crystal_skeleton",
+    "extract_ada_skeleton",
+    "extract_gleam_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -114,12 +118,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-10 (Whitepaper + Erlang + Clojure + Solidity + SystemVerilog + Nim + Lisp/Scheme/Elisp + Groovy + F# = 36 langs!)
+        # Tier 8-11 (Whitepaper..Gleam = 40 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
         ".lisp", ".scm", ".ss", ".el", ".rkt",
         ".groovy", ".gradle", ".fs", ".fsi",
+        ".vhd", ".vhdl", ".cr", ".adb", ".ads", ".gleam",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -1423,8 +1428,8 @@ _CPP_DUNDER_NON_ATTR = frozenset({
 })
 # A struct/union at least this many lines long keeps its function-pointer fields as member events
 # (a C vtable such as Csound's `struct CSOUND_`), instead of one event for hundreds of lines.
-# systemd / GNU-style single-underscore attribute macros: `_printf_(7, 8)`, `_pure_`, `_public_`, `_noreturn_`
-_CPP_UNDER_ATTR_RX = re.compile(r"_[a-z][a-z0-9]*(?:_[a-z0-9]+)*_\Z")
+# systemd / GNU / Microsoft SAL single-underscore attribute macros: `_printf_(7, 8)`, `_pure_`, `_Success_(...)`, `_IRQL_requires_max_(...)`
+_CPP_UNDER_ATTR_RX = re.compile(r"_[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*_\Z")
 _CPP_FNPTR_SPLIT_MIN_LINES = 60
 _CPP_NON_FUNC_NAMES = frozenset({
     "if", "else", "for", "while", "switch", "catch", "return", "sizeof",
@@ -2612,6 +2617,12 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 if tk.kind == "IDENT" and tk.text == "operator":
                     op_name, k = _cpp_skip_operator_name(code_toks, k, hi)
                     continue
+                if tk.kind == "IDENT" and tk.text in ("enum", "struct", "union") and k + 1 < hi and code_toks[k + 1].text == "{":
+                    # Inline anonymous return/variable type: `static enum { A, B } fn(int x) { ... }`
+                    end_tag = _cpp_match_balanced(code_toks, k + 1, "{", "}", hi)
+                    if end_tag + 1 < hi and code_toks[end_tag + 1].text != ";":
+                        k = end_tag + 1
+                        continue
                 if tk.text == "<":
                     end_ang = _cpp_skip_angles(code_toks, k, hi)
                     k = end_ang + 1
@@ -3497,6 +3508,30 @@ def extract_fsharp_skeleton(source: str, path: str, *, band: str | None = None) 
     return _fn(source, path, band=band)
 
 
+def extract_vhdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier11 import extract_vhdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_crystal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier11 import extract_crystal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ada_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier11 import extract_ada_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gleam_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier11 import extract_gleam_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3574,6 +3609,14 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_groovy_skeleton(source, path, band=band)
     if suf in (".fs", ".fsi"):
         return extract_fsharp_skeleton(source, path, band=band)
+    if suf in (".vhd", ".vhdl"):
+        return extract_vhdl_skeleton(source, path, band=band)
+    if suf == ".cr":
+        return extract_crystal_skeleton(source, path, band=band)
+    if suf in (".adb", ".ads"):
+        return extract_ada_skeleton(source, path, band=band)
+    if suf == ".gleam":
+        return extract_gleam_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
