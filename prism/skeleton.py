@@ -423,6 +423,11 @@ __all__ = [
     "extract_javacc_jflex_skeleton",
     "extract_gyp_qbs_skeleton",
     "extract_edn_hocon_skeleton",
+    "extract_mak_skeleton",
+    "extract_entitlements_skeleton",
+    "extract_wast_skeleton",
+    "extract_midl_odl_skeleton",
+    "extract_devrc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -527,6 +532,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mojom", ".fidl", ".aidl", ".modulemap", ".apinotes",
         ".jj", ".jjt", ".jflex", ".cup", ".gyp", ".gypi", ".qbs",
         ".edn", ".hocon", ".neon",
+        ".mak", ".entitlements", ".xcent", ".wast", ".midl", ".odl",
+        ".eslintrc", ".prettierrc", ".babelrc", ".coveragerc",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -541,6 +548,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
+        ".eslintrc", ".prettierrc", ".babelrc", ".coveragerc",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -6253,6 +6261,36 @@ def extract_edn_hocon_skeleton(source: str, path: str, *, band: str | None = Non
     return _fn(source, path, band=band)
 
 
+def extract_mak_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_mak_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_entitlements_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_entitlements_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wast_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_wast_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_midl_odl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_midl_odl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_devrc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_devrc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7002,6 +7040,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gyp_qbs_skeleton(source, path, band=band)
     if suf in (".edn", ".hocon", ".neon"):
         return extract_edn_hocon_skeleton(source, path, band=band)
+    if suf == ".mak":
+        return extract_mak_skeleton(source, path, band=band)
+    if suf in (".entitlements", ".xcent"):
+        return extract_entitlements_skeleton(source, path, band=band)
+    if suf == ".wast":
+        return extract_wast_skeleton(source, path, band=band)
+    if suf in (".midl", ".odl"):
+        return extract_midl_odl_skeleton(source, path, band=band)
+    if suf in (".eslintrc", ".prettierrc", ".babelrc", ".coveragerc") or Path(path).name.lower() in (".eslintrc", ".prettierrc", ".babelrc", ".coveragerc"):
+        return extract_devrc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

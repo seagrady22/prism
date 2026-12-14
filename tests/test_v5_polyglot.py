@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v129"
+    assert PARSER_CACHE_VERSION == "prism-skel-v130"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4704,6 +4704,39 @@ def test_tier77_ipc_modulemap_javacc_gyp_edn_extractors() -> None:
     assert [e.kind for e in cevs] == ["func", "func"]
     assert cevs[0].start_line == 1 and cevs[0].end_line == 9
     assert cevs[1].start_line == 10 and cevs[1].end_line == 13
+
+
+def test_tier78_mak_entitlements_wast_midl_devrc_extractors() -> None:
+    # 1. GNU / NMake Makefiles (.mak)
+    mak = "include rules.mak\nCC = gcc\nall: build\n\t$(CC) main.c\n"
+    mevs = extract_skeleton(mak, "app.mak")
+    _assert_disjoint_invariants(mevs, len(mak.splitlines()))
+    assert mevs[0].kind == "imports" and any("tgt:all" in e.event_id for e in mevs)
+
+    # 2. Apple Entitlements XML (.entitlements/.xcent)
+    ent = '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n  <key>com.apple.security.app-sandbox</key>\n  <true/>\n</dict>\n</plist>\n'
+    eevs = extract_skeleton(ent, "app.entitlements")
+    _assert_disjoint_invariants(eevs, len(ent.splitlines()))
+    assert any("app-sandbox" in e.event_id for e in eevs)
+
+    # 3. WebAssembly Spec Tests (.wast)
+    wast = '(module\n  (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))\n)\n(assert_return (invoke "add" (i32.const 1) (i32.const 2)) (i32.const 3))\n'
+    wevs = extract_skeleton(wast, "add.wast")
+    _assert_disjoint_invariants(wevs, len(wast.splitlines()))
+    assert len(wevs) >= 2
+
+    # 4. Windows MIDL / ODL (.midl/.odl)
+    odl = 'import "oaidl.idl";\n[uuid(1234)]\nlibrary DemoLib {\n  interface IFoo { HRESULT Ping(); };\n};\n'
+    oevs = extract_skeleton(odl, "demo.odl")
+    _assert_disjoint_invariants(oevs, len(odl.splitlines()))
+    assert oevs[0].kind == "imports" and any("library:DemoLib" in e.event_id for e in oevs)
+
+    # 5. Tooling RC (.eslintrc/.prettierrc/.babelrc/.coveragerc)
+    cov = "[run]\nbranch = True\n[report]\nshow_missing = True\n"
+    cevs = extract_skeleton(cov, ".coveragerc")
+    _assert_disjoint_invariants(cevs, len(cov.splitlines()))
+    assert len(cevs) == 2
+
 
 
 
