@@ -411,3 +411,43 @@ def test_binary_xray_resolves_dash_prefixed_paths_against_arg_injection(monkeypa
     assert not arg_after_sep.startswith("-")
     assert Path(arg_after_sep) == dash_file.resolve()
 
+
+def test_unsafe_yaml_load_allows_local_safeloader_subclass() -> None:
+    """Same-file subclasses of yaml.SafeLoader/BaseLoader (e.g., FastMCP _FrontmatterLoader) are safe."""
+    src = {
+        "skills/frontmatter.py": (
+            "import yaml\n"
+            "class _StrictLoader(yaml.SafeLoader):\n"
+            "    pass\n"
+            "class _SubStrictLoader(_StrictLoader):\n"
+            "    pass\n"
+            "def ok1(s): return yaml.load(s, Loader=_StrictLoader)\n"
+            "def ok2(s): return yaml.load(s, Loader=_SubStrictLoader)\n"
+            "def bad(s): return yaml.load(s, Loader=yaml.FullLoader)\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(src) if f["scar_type"] == "unsafe_yaml_load"]
+    assert len(hits) == 1
+    assert hits[0]["line"] == 8
+
+
+def test_tarfile_extractall_tracks_short_ast_binding_even_beside_zipfile() -> None:
+    """AST dataflow tracks `with tarfile.open(...) as t: t.extractall(...)` even with 1-letter var near zipfile."""
+    src = {
+        "installer/extract.py": (
+            "import tarfile, zipfile\n"
+            "def unpack(arc, dst):\n"
+            "    if arc.endswith('.zip'):\n"
+            "        with zipfile.ZipFile(arc) as z:\n"
+            "            z.extractall(dst)\n"
+            "    else:\n"
+            "        with tarfile.open(arc) as t:\n"
+            "            t.extractall(dst)\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(src) if f["scar_type"] == "tarfile_extractall_no_filter"]
+    assert len(hits) == 1
+    assert hits[0]["line"] == 8
+
+
+

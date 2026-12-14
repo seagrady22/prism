@@ -398,14 +398,54 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
             }
         )
 
-    # Track except handler spans so we can flag bare `raise` outside `except`
+    # Track except handler spans, same-file yaml.SafeLoader subclasses, and tarfile.open() bindings
     except_lines: set[int] = set()
+    safe_yaml_loaders: set[str] = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
+    tarfile_vars: set[str] = set()
+    class_bases: list[tuple[str, list[str]]] = []
+
+    def _is_tarfile_open_call(expr: ast.AST | None) -> bool:
+        if not isinstance(expr, ast.Call):
+            return False
+        f = expr.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            return f.value.id == "tarfile" and f.attr in ("open", "TarFile")
+        if isinstance(f, ast.Name):
+            return f.id == "TarFile"
+        return False
+
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
             for sub in ast.walk(node):
                 ln = getattr(sub, "lineno", None)
                 if ln is not None:
                     except_lines.add(ln)
+        elif isinstance(node, ast.ClassDef):
+            base_names: list[str] = []
+            for b in node.bases:
+                if isinstance(b, ast.Name):
+                    base_names.append(b.id)
+                elif isinstance(b, ast.Attribute):
+                    base_names.append(b.attr)
+            if base_names:
+                class_bases.append((node.name, base_names))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if isinstance(item.optional_vars, ast.Name) and _is_tarfile_open_call(item.context_expr):
+                    tarfile_vars.add(item.optional_vars.id)
+        elif isinstance(node, ast.Assign):
+            if _is_tarfile_open_call(node.value):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        tarfile_vars.add(tgt.id)
+    # Fixed-point propagation for subclasses of SafeLoader / BaseLoader
+    changed = True
+    while changed:
+        changed = False
+        for cname, bnames in class_bases:
+            if cname not in safe_yaml_loaders and any(bn in safe_yaml_loaders for bn in bnames):
+                safe_yaml_loaders.add(cname)
+                changed = True
 
     for node in ast.walk(tree):
         # 1. `if x == "a" or "b":` — always-truthy non-empty string literal in boolean condition
@@ -638,15 +678,20 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     )
 
             # 8e. `tar.extractall(dest)` without `filter=` or `data_filter` guard
+            # Matches BOTH exact AST `tarfile.open()` bindings (even 1-letter `as t:`) AND tar-named vars
             if (
                 isinstance(fn, ast.Attribute)
                 and fn.attr == "extractall"
                 and isinstance(fn.value, ast.Name)
-                and any(k in fn.value.id.lower() for k in ("tar", "tf", "archive"))
+                and (
+                    fn.value.id in tarfile_vars
+                    or any(k in fn.value.id.lower() for k in ("tar", "tf", "archive"))
+                )
                 and not any(kw.arg == "filter" for kw in node.keywords)
                 and not has_data_filter_guard
             ):
-                if "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower():
+                is_exact_tar = fn.value.id in tarfile_vars
+                if is_exact_tar or "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower():
                     add(
                         "tarfile_extractall_no_filter",
                         "high",
@@ -663,11 +708,19 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 and fn.attr == "load"
                 and not has_safe_ruamel
             ):
+                def _is_safe_loader_expr(expr: ast.AST) -> bool:
+                    if isinstance(expr, ast.Name) and expr.id in safe_yaml_loaders:
+                        return True
+                    if isinstance(expr, ast.Attribute) and expr.attr in safe_yaml_loaders:
+                        return True
+                    dumped = ast.dump(expr)
+                    return "Safe" in dumped or "Base" in dumped
+
                 has_safe_loader = False
                 for kw in node.keywords:
-                    if kw.arg == "Loader" and ("Safe" in ast.dump(kw.value) or "Base" in ast.dump(kw.value)):
+                    if kw.arg == "Loader" and _is_safe_loader_expr(kw.value):
                         has_safe_loader = True
-                if len(node.args) >= 2 and ("Safe" in ast.dump(node.args[1]) or "Base" in ast.dump(node.args[1])):
+                if len(node.args) >= 2 and _is_safe_loader_expr(node.args[1]):
                     has_safe_loader = True
                 if not has_safe_loader:
                     add(
