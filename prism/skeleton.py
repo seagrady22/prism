@@ -939,7 +939,8 @@ def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
         return "TYPES"
     name = parts[-1]
     is_test = (
-        name.startswith("test_")
+        name in ("tests.py", "test.py", "conftest.py")
+        or name.startswith("test_")
         or name.endswith((
             "_test.py", "_test.rs", "_test.cpp", "_test.cc", "_test.h", "_test.hpp",
             ".test.ts", ".test.tsx", ".test.js", ".test.mjs", ".spec.ts", ".spec.tsx", ".spec.js", ".spec.mjs",
@@ -948,15 +949,28 @@ def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
     )
     if is_test:
         return "INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT"
-    if _path_has(words, ("schema", "types", "contract", "protocol")) or "dataclass" in sig_low:
+    dirs = set(parts[:-1])
+    if (
+        _path_has(words, ("schema", "types", "contract", "protocol", "typedef"))
+        or "dataclass" in sig_low
+        or "typeddict" in sig_low
+        or "namedtuple" in sig_low
+    ):
         return "TYPES"
     if _path_has(words, ("router", "route", "endpoint", "openapi")) or "@router." in sig_low:
         return "CONTRACT"
-    dirs = set(parts[:-1])
     if dirs & {"ui", "web", "frontend"} or low.endswith((".tsx", ".jsx")):
         return "VIEW"
-    if dirs & {"api", "server", "bin"}:
+    if (
+        dirs & {"security", "auth", "crypto", "sandbox", "isolation", "isolation_provider", "policy", "policies", "guardrails", "validators", "middleware"}
+        or _path_has(words, ("security", "sandbox", "isolation", "guardrail", "policy", "validator", "auth", "crypto", "seccomp"))
+        or name in ("jwt.py", "jws.py", "jwk.py", "oauth.py", "oauth2.py", "tls.py", "ssl.py")
+    ):
+        return "ARCH"
+    if dirs & {"api", "server", "bin", "cli", "cmd", "commands"} or name in ("cli.py", "__main__.py", "server.py"):
         return "CONTROLLER"
+    if dirs & {".github", "ci", "deploy", "infra", "packaging", "scripts", "hooks"} or name == "setup.py":
+        return "DEVOPS"
     return "MODEL"
 
 

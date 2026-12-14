@@ -391,3 +391,24 @@ def test_real_data_calibrated_scanner_precision_regressions(tmp_path: Path) -> N
     assert sat["saturated_yaml_tasks"] == 2
     assert sat["frontier_resistant_yaml_tasks"] == 1
     assert sat["saturated_vs_resistant_pct"] == 66.67
+
+
+def test_dataset_pipeline_scars_ignore_non_dataset_repos_and_python_decorators() -> None:
+    """Regression test for multi-repo OSS FPs: non-dataset repos and Python `@decorator` matching email."""
+    non_dataset_sources = {
+        "src/agent/default_tools.py": (
+            "import re\n"
+            "def compile_pattern(text):\n"
+            "    # clean up stack trace and filter empty lines\n"
+            "    return re.compile(text)\n"
+        ),
+        "src/proxy/credential_store.py": (
+            "from dataclasses import dataclass\n"
+            "@dataclass\n"
+            "class CredentialStore:\n"
+            "    token: str\n"
+        ),
+    }
+    scars = scan_dataset_pipeline_scars(non_dataset_sources)
+    assert scars == [], f"Expected zero dataset pipeline scars on non-dataset repo, got: {scars}"
+

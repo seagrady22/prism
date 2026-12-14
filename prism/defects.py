@@ -1,0 +1,1147 @@
+"""Stage-1 Python AST Defect Scanner, Security Spectrum Posture, and Defensive Recipes.
+
+Pure Python standard library (zero external dependencies).
+Distilled from empirical Prism dual-spectrum analysis across 155 open-source repositories
+(105,952 production Python files) and 12 flagship open-source security packages.
+"""
+from __future__ import annotations
+
+import ast
+from collections import Counter
+from pathlib import Path
+import re
+from typing import Any, Mapping, Sequence
+
+from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS, SE_TWELVE_BINS
+from prism.skeleton import infer_se_band
+
+__all__ = [
+    "DEFENSIVE_RECIPES",
+    "scan_python_defects",
+    "assess_security_posture",
+]
+
+# ------------------------------------------------------------------ 7 Shareable Defensive Primitives
+
+DEFENSIVE_RECIPES: dict[str, dict[str, str]] = {
+    "safe_eval_and_parsers": {
+        "title": "Forbid-by-Default Safe Parsing (No Raw eval/exec/yaml.load)",
+        "reference_repos": "tiran/defusedxml, mitmproxy/mitmproxy, PyCQA/bandit",
+        "rule": "Use ast.literal_eval (with input length cap), yaml.safe_load / ruamel.yaml.YAML(typ='safe', pure=True), or defusedxml instead of raw eval/exec/yaml.load.",
+    },
+    "safe_archive_and_paths": {
+        "title": "Two-Tier Safe Archive Extraction & Path Confinement",
+        "reference_repos": "PyCQA/bandit (B202), davidjurgens/potato",
+        "rule": "Use tar.extractall(dest, filter='data') on Python >=3.10.12 with an explicit member/symlink/hardlink/device fallback on older Pythons; verify containment with target.resolve().is_relative_to(dest.resolve()) rather than str.startswith().",
+    },
+    "safe_subprocess_and_isolation": {
+        "title": "Argv-Only Subprocess Execution & OS-Level Isolation",
+        "reference_repos": "freedomofpress/dangerzone, GitGuardian/ggshield",
+        "rule": "Pass list[str] with shell=False and bind untrusted values behind flags or '--'; isolate untrusted code/documents with OS/container boundaries (--cap-drop=ALL, no-new-privileges, --network=none, seccomp), never Python exec() deny-lists.",
+    },
+    "allowlist_and_constant_time": {
+        "title": "Allow-List-First Policy & Constant-Time Crypto Primitives",
+        "reference_repos": "jpadilla/pyjwt, pyca/cryptography, authlib/authlib",
+        "rule": "Require explicit allow-lists (algorithms=[...], ALLOWED_MODES) rather than deny-lists; compare secrets/MACs with hmac.compare_digest and generate tokens with secrets.",
+    },
+    "composable_secret_pii_pipeline": {
+        "title": "Composable Secret & PII Scanning Protocol",
+        "reference_repos": "Yelp/detect-secrets, protectai/llm-guard",
+        "rule": "Adopt a uniform scan(text) -> (sanitized, is_valid, risk_score) interface backed by high-recall detectors, low-FP heuristic filters, and hash-committed baselines.",
+    },
+    "atomic_persistence_and_fds": {
+        "title": "Single-Owner FD & Atomic Persistence Boundary",
+        "reference_repos": "pyca/cryptography, GitGuardian/ggshield",
+        "rule": "Write via tempfile.mkstemp(dir=dst.parent) -> with os.fdopen(fd, 'wb'): flush + os.fsync -> os.replace(tmp, dst) with cleanup on failure; never double-close raw file descriptors.",
+    },
+    "isolated_hook_and_boundary_tests": {
+        "title": "Self-Verifying Isolated Probes & >=30% Unit Boundary Shell",
+        "reference_repos": "GitGuardian/ggshield (probe.py), NVIDIA/garak",
+        "rule": "Verify hooks/CLI contracts in an ephemeral TemporaryDirectory with process-group timeout kills and maintain >=30% unit test mass asserting fail-closed behavior on adversarial inputs.",
+    },
+}
+
+_RE_FUNCS = frozenset({"compile", "search", "match", "fullmatch", "sub", "subn", "split", "findall", "finditer"})
+_RE_FLAG_NAMES = frozenset({
+    "IGNORECASE", "I", "MULTILINE", "M", "DOTALL", "S",
+    "VERBOSE", "X", "ASCII", "A", "LOCALE", "L", "UNICODE", "U",
+})
+_PATH_PREFIX_HINTS = ("/", "\\", ".", "models", "http", "https", "file:", "v1", "api", "data", "src", "tmp")
+
+
+def _is_re_flag_expr(node: ast.AST) -> bool:
+    if isinstance(node, ast.Attribute) and node.attr in _RE_FLAG_NAMES:
+        if isinstance(node.value, ast.Name) and node.value.id in ("re", "regex"):
+            return True
+    if isinstance(node, ast.Name) and node.id in _RE_FLAG_NAMES:
+        return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _is_re_flag_expr(node.left) or _is_re_flag_expr(node.right)
+    return False
+
+
+def _is_test_band(path: str) -> bool:
+    return infer_se_band(path) in ("UNIT", "INTEGRATION", "TEST")
+
+
+def _has_exiting_tail(stmts: list[ast.stmt]) -> bool:
+    return bool(stmts) and isinstance(stmts[-1], (ast.Break, ast.Return, ast.Raise))
+
+
+def _block_mutates_iter_without_exit(stmts: list[ast.stmt], iter_name: str) -> int | None:
+    if _has_exiting_tail(stmts):
+        # e.g. `if match: del d[k]; ...; break` — exits loop immediately after mutation
+        return None
+    for idx, st in enumerate(stmts):
+        if isinstance(st, (ast.Break, ast.Return, ast.Raise)):
+            return None
+        next_exits = idx + 1 < len(stmts) and isinstance(stmts[idx + 1], (ast.Break, ast.Return, ast.Raise))
+        if isinstance(st, ast.Delete):
+            for tgt in st.targets:
+                if (
+                    isinstance(tgt, ast.Subscript)
+                    and isinstance(tgt.value, ast.Name)
+                    and tgt.value.id == iter_name
+                    and not next_exits
+                ):
+                    return st.lineno
+        if (
+            isinstance(st, ast.Expr)
+            and isinstance(st.value, ast.Call)
+            and isinstance(st.value.func, ast.Attribute)
+            and st.value.func.attr == "pop"
+            and isinstance(st.value.func.value, ast.Name)
+            and st.value.func.value.id == iter_name
+            and not next_exits
+        ):
+            return st.lineno
+        if isinstance(st, ast.If):
+            hit = _block_mutates_iter_without_exit(st.body, iter_name)
+            if hit is not None:
+                return hit
+            hit = _block_mutates_iter_without_exit(st.orelse, iter_name)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _split_top_level_branches(body: str) -> list[str]:
+    """Split a regex group body on top-level `|` (respecting escapes, charclasses, nested parens)."""
+    branches: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_cc = False
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\" and i + 1 < n:
+            cur.append(body[i : i + 2])
+            i += 2
+            continue
+        if in_cc:
+            cur.append(ch)
+            if ch == "]":
+                in_cc = False
+            i += 1
+            continue
+        if ch == "[":
+            in_cc = True
+            cur.append(ch)
+            if i + 1 < n and body[i + 1] == "^":
+                cur.append("^")
+                i += 1
+            if i + 1 < n and body[i + 1] == "]":
+                cur.append("]")
+                i += 1
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            cur.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == "|" and depth == 0:
+            branches.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    branches.append("".join(cur))
+    return branches
+
+
+def _tokenize_regex_branch(branch: str) -> list[tuple[str, str]]:
+    """Return list of `(atom_text, quantifier)` for top-level atoms in one regex branch."""
+    atoms: list[tuple[str, str]] = []
+    i = 0
+    n = len(branch)
+    while i < n:
+        ch = branch[i]
+        if ch == "\\" and i + 1 < n:
+            atom = branch[i : i + 2]
+            i += 2
+        elif ch == "[":
+            j = i + 1
+            if j < n and branch[j] == "^":
+                j += 1
+            if j < n and branch[j] == "]":
+                j += 1
+            while j < n and branch[j] != "]":
+                if branch[j] == "\\" and j + 1 < n:
+                    j += 2
+                else:
+                    j += 1
+            atom = branch[i : min(n, j + 1)]
+            i = min(n, j + 1)
+        elif ch == "(":
+            depth = 1
+            j = i + 1
+            in_cc = False
+            while j < n and depth > 0:
+                if branch[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if in_cc:
+                    if branch[j] == "]":
+                        in_cc = False
+                    j += 1
+                    continue
+                if branch[j] == "[":
+                    in_cc = True
+                elif branch[j] == "(":
+                    depth += 1
+                elif branch[j] == ")":
+                    depth -= 1
+                j += 1
+            atom = branch[i:j]
+            i = j
+        else:
+            atom = ch
+            i += 1
+
+        quant = ""
+        if i < n and branch[i] in ("+", "*", "?"):
+            quant = branch[i]
+            i += 1
+            if i < n and branch[i] in ("?", "+"):
+                quant += branch[i]
+                i += 1
+        elif i < n and branch[i] == "{":
+            m_rep = re.match(r"\{\d*(?:,\d*)?\}[?+]?", branch[i:])
+            if m_rep:
+                quant = m_rep.group(0)
+                i += len(quant)
+        atoms.append((atom, quant))
+    return atoms
+
+
+def _is_unbounded_backtracking_quant(q: str) -> bool:
+    if not q or q.endswith("+") and len(q) >= 2 and q[0] in ("+", "*", "?"):
+        # Possessive (`++`, `*+`, `?+`) does not backtrack
+        return False
+    if q[0] in ("+", "*"):
+        return True
+    if q.startswith("{") and "," in q:
+        m = re.match(r"\{(\d*),(\d*)\}", q)
+        if m:
+            lo = int(m.group(1) or 0)
+            hi = int(m.group(2)) if m.group(2) else 999
+            return not m.group(2) or hi >= 10 or (hi - lo) >= 10
+    return False
+
+
+def _atom_contains_unbounded_quant(atom: str, quant: str) -> bool:
+    if _is_unbounded_backtracking_quant(quant):
+        return True
+    if atom.startswith("(") and not atom.startswith("(?>") and atom.endswith(")"):
+        inner = atom[1:-1]
+        if inner.startswith("?:"):
+            inner = inner[2:]
+        for sub_br in _split_top_level_branches(inner):
+            if _branch_has_redos_inside_quantified_group(sub_br):
+                return True
+    return False
+
+
+def _atom_is_optional(quant: str) -> bool:
+    return bool(quant) and quant[0] in ("?", "*")
+
+
+def _char_class_contains_literal(cc: str, lit_atom: str) -> bool:
+    if not (cc.startswith("[") and cc.endswith("]") and not cc.startswith("[^")):
+        return False
+    body = cc[1:-1]
+    if len(lit_atom) == 2 and lit_atom[0] == "\\":
+        ch = lit_atom[1]
+        if ch in "dDwWsS":
+            return lit_atom in body
+        return ch in body or lit_atom in body
+    if len(lit_atom) == 1 and lit_atom not in ".^$":
+        if lit_atom == "-":
+            # Inside [...], '-' is a range operator unless leading, trailing, or escaped (`\-`).
+            return body.startswith("-") or body.endswith("-") or "\\-" in body
+        return lit_atom in body
+    return False
+
+
+def _branch_has_redos_inside_quantified_group(branch: str) -> bool:
+    atoms = _tokenize_regex_branch(branch)
+    if not atoms:
+        return False
+    # Strip zero-width lookarounds/anchors when checking mandatory barriers
+    eff = [(a, q) for a, q in atoms if not (a in ("^", "$") or a.startswith(("(?=", "(?!", "(?<=", "(?<!")))]
+    if not eff:
+        return False
+    # Rule R1: branch has an unbounded-quantified atom and ZERO mandatory (non-optional) barrier atoms besides it
+    # e.g. `a+`, `\s+`, `\w+\s*`, `.+`, `(?:logic|[A-Za-z0-9_:$]+)\s*(?:\[[^\]]*\]\s*)?`
+    mandatory = [(a, q) for a, q in eff if not _atom_is_optional(q)]
+    if len(mandatory) == 1 and _atom_contains_unbounded_quant(mandatory[0][0], mandatory[0][1]):
+        return True
+    if not mandatory and any(_atom_contains_unbounded_quant(a, q) for a, q in eff):
+        return True
+    # Rule R2: two-atom `[...]+ \. ` where trailing literal delimiter is ALSO inside the charclass (e.g. `[\w.]+\.`)
+    if len(mandatory) == 2:
+        (a0, q0), (a1, q1) = mandatory
+        if _is_unbounded_backtracking_quant(q0) and not q1 and _char_class_contains_literal(a0, a1):
+            return True
+    return False
+
+
+def _has_nested_quantifier_redos(pattern: str) -> bool:
+    """Detect genuine exponential backtracking (ReDoS CWE-1333) nested quantifiers while ignoring
+    safe disjoint delimited loops (`(?:\\.\\d+)*`, `(?:public\\s+)*`) and possessive/atomic groups."""
+    if len(pattern) > 500 or not any(q in pattern for q in ("+", "*", "{")):
+        return False
+    # Walk top-level and nested groups; whenever a group has an outer unbounded quantifier, inspect its branches.
+    n = len(pattern)
+    i = 0
+    in_cc = False
+    open_positions: list[tuple[int, bool]] = []
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if in_cc:
+            if ch == "]":
+                in_cc = False
+            i += 1
+            continue
+        if ch == "[":
+            in_cc = True
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            if i < n and pattern[i] == "]":
+                i += 1
+            continue
+        if ch == "(":
+            is_atomic = pattern[i : i + 3] == "(?>"
+            open_positions.append((i, is_atomic))
+            i += 3 if is_atomic else 1
+            continue
+        if ch == ")" and open_positions:
+            start, is_atomic = open_positions.pop()
+            # Read outer quantifier right after ')'
+            j = i + 1
+            outer_q = ""
+            if j < n and pattern[j] in ("+", "*", "?"):
+                outer_q = pattern[j]
+                if j + 1 < n and pattern[j + 1] in ("?", "+"):
+                    outer_q += pattern[j + 1]
+            elif j < n and pattern[j] == "{":
+                m_rep = re.match(r"\{\d*(?:,\d*)?\}[?+]?", pattern[j:])
+                if m_rep:
+                    outer_q = m_rep.group(0)
+            if not is_atomic and _is_unbounded_backtracking_quant(outer_q):
+                body = pattern[start + 1 : i]
+                if body.startswith("?:"):
+                    body = body[2:]
+                elif body.startswith("?P<") and ">" in body:
+                    body = body[body.index(">") + 1 :]
+                for br in _split_top_level_branches(body):
+                    if _branch_has_redos_inside_quantified_group(br):
+                        return True
+            i += 1
+            continue
+        i += 1
+    return False
+
+
+def _file_has_safe_ruamel_yaml(src: str) -> bool:
+    if re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"]unsafe['\"]", src):
+        return False
+    return bool(
+        re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"](?:safe|rt)['\"]", src)
+        or ("ruamel.yaml" in src and re.search(r"\bYAML\s*\(\s*\)", src))
+    )
+
+
+def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
+    try:
+        tree = ast.parse(src, filename=path)
+    except SyntaxError:
+        return []
+
+    lines = src.splitlines()
+    findings: list[dict[str, Any]] = []
+    has_data_filter_guard = "data_filter" in src
+    has_safe_ruamel = _file_has_safe_ruamel_yaml(src)
+
+    def line_text(lineno: int) -> str:
+        return lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
+
+    def add(scar_type: str, severity: str, lineno: int, detail: str, recipe_id: str) -> None:
+        findings.append(
+            {
+                "scar_type": scar_type,
+                "severity": severity,
+                "file": path,
+                "line": lineno,
+                "detail": detail,
+                "recipe_id": recipe_id,
+                "snippet": line_text(lineno)[:140],
+            }
+        )
+
+    # Track except handler spans, except-only error helpers, same-file yaml.SafeLoader subclasses, and tarfile.open() bindings
+    except_lines: set[int] = set()
+    except_helper_lines: set[int] = set()
+    safe_yaml_loaders: set[str] = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
+    tarfile_vars: set[str] = set()
+    class_bases: list[tuple[str, list[str]]] = []
+    func_defs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    call_sites_in_except: set[str] = set()
+    call_sites_outside_except: set[str] = set()
+
+    def _is_tarfile_open_call(expr: ast.AST | None) -> bool:
+        if not isinstance(expr, ast.Call):
+            return False
+        f = expr.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            return f.value.id == "tarfile" and f.attr in ("open", "TarFile")
+        if isinstance(f, ast.Name):
+            return f.id == "TarFile"
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            for sub in ast.walk(node):
+                ln = getattr(sub, "lineno", None)
+                if ln is not None:
+                    except_lines.add(ln)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            func_defs.append(node)
+        elif isinstance(node, ast.ImportFrom) and node.module == "yaml":
+            for alias in node.names:
+                if alias.name in safe_yaml_loaders:
+                    safe_yaml_loaders.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ClassDef):
+            base_names: list[str] = []
+            for b in node.bases:
+                if isinstance(b, ast.Name):
+                    base_names.append(b.id)
+                elif isinstance(b, ast.Attribute):
+                    base_names.append(b.attr)
+            if base_names:
+                class_bases.append((node.name, base_names))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if isinstance(item.optional_vars, ast.Name) and _is_tarfile_open_call(item.context_expr):
+                    tarfile_vars.add(item.optional_vars.id)
+        elif isinstance(node, ast.Assign):
+            if _is_tarfile_open_call(node.value):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        tarfile_vars.add(tgt.id)
+            else:
+                # Track safe YAML loader aliases (e.g. `_SAFE = getattr(yaml, "CSafeLoader", yaml.SafeLoader)`)
+                v = node.value
+                is_safe_loader_expr = (
+                    (isinstance(v, ast.Attribute) and v.attr in safe_yaml_loaders)
+                    or (isinstance(v, ast.Name) and v.id in safe_yaml_loaders)
+                    or (
+                        isinstance(v, ast.Call)
+                        and isinstance(v.func, ast.Name)
+                        and v.func.id == "getattr"
+                        and len(v.args) >= 2
+                        and isinstance(v.args[1], ast.Constant)
+                        and isinstance(v.args[1].value, str)
+                        and v.args[1].value in safe_yaml_loaders
+                    )
+                )
+                if is_safe_loader_expr:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            safe_yaml_loaders.add(tgt.id)
+    # Collect same-file call sites relative to `except` spans so helpers exclusively invoked from `except`
+    # (e.g. `_handle_stale_cache_error`, `_recover_from_auth_error`) and `shutil.rmtree` `onerror`/`onexc`
+    # callbacks are not flagged for bare `raise`.
+    rmtree_error_callbacks: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg in ("onerror", "onexc"):
+                    if isinstance(kw.value, ast.Name):
+                        rmtree_error_callbacks.add(kw.value.id)
+                    elif isinstance(kw.value, ast.Attribute):
+                        rmtree_error_callbacks.add(kw.value.attr)
+            cname = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            )
+            if cname:
+                if node.lineno in except_lines:
+                    call_sites_in_except.add(cname)
+                else:
+                    call_sites_outside_except.add(cname)
+    for fdef in func_defs:
+        arg_names = {a.arg for a in fdef.args.args + fdef.args.posonlyargs + fdef.args.kwonlyargs}
+        is_rmtree_onerror = "exc_info" in arg_names or fdef.name in rmtree_error_callbacks
+        is_except_only_helper = (
+            fdef.name in call_sites_in_except and fdef.name not in call_sites_outside_except
+        )
+        if is_rmtree_onerror or is_except_only_helper:
+            for sub in ast.walk(fdef):
+                ln = getattr(sub, "lineno", None)
+                if ln is not None:
+                    except_helper_lines.add(ln)
+    # Fixed-point propagation for subclasses of SafeLoader / BaseLoader
+    changed = True
+    while changed:
+        changed = False
+        for cname, bnames in class_bases:
+            if cname not in safe_yaml_loaders and any(bn in safe_yaml_loaders for bn in bnames):
+                safe_yaml_loaders.add(cname)
+                changed = True
+
+    for node in ast.walk(tree):
+        # 1. `if x == "a" or "b":` — always-truthy non-empty string literal in boolean condition
+        if isinstance(node, ast.If):
+            if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.Or):
+                for val in node.test.values[1:]:
+                    if isinstance(val, ast.Constant) and isinstance(val.value, str) and len(val.value) > 0:
+                        add(
+                            "if_or_nonempty_str_always_true",
+                            "high",
+                            node.lineno,
+                            f"Always-truthy string literal {val.value!r} in `or` condition makes subsequent branches unreachable",
+                            "isolated_hook_and_boundary_tests",
+                        )
+                        break
+
+        # 2. `assert (cond, "msg")` — always-truthy 2-tuple assertion
+        if isinstance(node, ast.Assert):
+            if isinstance(node.test, ast.Tuple) and len(node.test.elts) >= 2 and node.msg is None:
+                add(
+                    "assert_nonempty_tuple_always_true",
+                    "high",
+                    node.lineno,
+                    "Non-empty tuple assertion `assert (cond, msg)` is always truthy and never fails",
+                    "isolated_hook_and_boundary_tests",
+                )
+
+        # 3. `x in ("foo")` / `x not in ("a, b")` — missing comma turns 1-tuple into substring match
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+            comp = node.comparators[0]
+            if isinstance(comp, ast.Constant) and isinstance(comp.value, str) and len(comp.value) >= 2:
+                lt = line_text(node.lineno)
+                if re.search(r"\b(?:not\s+)?in\s*\(\s*['\"][^'\"]+['\"]\s*\)", lt):
+                    add(
+                        "in_parenthesized_str_not_tuple",
+                        "high",
+                        node.lineno,
+                        f"Membership check against parenthesized string ({comp.value!r}) performs substring match; add trailing comma for a tuple or use `==`",
+                        "allowlist_and_constant_time",
+                    )
+
+        # 4. Duplicate `if`/`elif` condition with DIFFERENT branch bodies (copy-paste dead branch)
+        # Skip conditions containing stateful/impure calls (e.g. fdp.ConsumeBool(), next(it), random())
+        if isinstance(node, ast.If):
+            _PURE_CALL_NAMES = frozenset({"isinstance", "issubclass", "hasattr", "len", "type", "bool", "int", "str", "abs"})
+            seen_conds: dict[str, tuple[int, str]] = {}
+            cur: ast.If | None = node
+            while isinstance(cur, ast.If):
+                has_stateful_call = any(
+                    isinstance(sub, ast.Call)
+                    and not (isinstance(sub.func, ast.Name) and sub.func.id in _PURE_CALL_NAMES)
+                    for sub in ast.walk(cur.test)
+                )
+                cond_dump = ast.dump(cur.test)
+                body_dump = ast.dump(ast.Module(body=cur.body, type_ignores=[]))
+                if not has_stateful_call and cond_dump in seen_conds:
+                    first_ln, first_body = seen_conds[cond_dump]
+                    if body_dump != first_body:
+                        add(
+                            "duplicate_if_elif_condition",
+                            "high",
+                            cur.lineno,
+                            f"Duplicate `elif` condition matching L{first_ln} with distinct branch body (unreachable code)",
+                            "isolated_hook_and_boundary_tests",
+                        )
+                elif not has_stateful_call:
+                    seen_conds[cond_dump] = (cur.lineno, body_dump)
+                if len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
+                    cur = cur.orelse[0]
+                else:
+                    break
+
+        # 5. Double `os.close(fd)` in try/except (masks real exception with EBADF + FD-reuse race CWE-675)
+        if isinstance(node, ast.Try):
+            inner_closed: set[str] = set()
+            for idx, st in enumerate(node.body):
+                # Skip `os.close(fd)` immediately followed by `return`/`break` (cannot reach subsequent statements)
+                next_exits = idx + 1 < len(node.body) and isinstance(node.body[idx + 1], (ast.Return, ast.Break))
+                if next_exits:
+                    continue
+                if (
+                    isinstance(st, ast.Expr)
+                    and isinstance(st.value, ast.Call)
+                    and isinstance(st.value.func, ast.Attribute)
+                    and isinstance(st.value.func.value, ast.Name)
+                    and st.value.func.value.id == "os"
+                    and st.value.func.attr == "close"
+                    and len(st.value.args) == 1
+                    and isinstance(st.value.args[0], ast.Name)
+                ):
+                    # Only flag if there is another statement after os.close(fd) in the try body that can fail
+                    if idx + 1 < len(node.body):
+                        inner_closed.add(st.value.args[0].id)
+            if inner_closed:
+                for h in node.handlers:
+                    for sub in ast.walk(h):
+                        if (
+                            isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Attribute)
+                            and isinstance(sub.func.value, ast.Name)
+                            and sub.func.value.id == "os"
+                            and sub.func.attr == "close"
+                            and len(sub.args) == 1
+                            and isinstance(sub.args[0], ast.Name)
+                            and sub.args[0].id in inner_closed
+                        ):
+                            add(
+                                "double_os_close_in_except",
+                                "high",
+                                sub.lineno,
+                                f"`os.close({sub.args[0].id})` called both mid-try and in `except` handler (EBADF / CWE-675 FD-reuse risk)",
+                                "atomic_persistence_and_fds",
+                            )
+
+        # 6. Mutating dict via `del d[k]` or `d.pop(k)` while iterating directly over `d`
+        if isinstance(node, ast.For):
+            iter_name: str | None = None
+            if isinstance(node.iter, ast.Name):
+                iter_name = node.iter.id
+            elif (
+                isinstance(node.iter, ast.Call)
+                and isinstance(node.iter.func, ast.Attribute)
+                and node.iter.func.attr in ("keys", "items", "values")
+                and isinstance(node.iter.func.value, ast.Name)
+            ):
+                iter_name = node.iter.func.value.id
+            if iter_name is not None:
+                mut_ln = _block_mutates_iter_without_exit(node.body, iter_name)
+                if mut_ln is not None:
+                    add(
+                        "mutate_dict_during_iteration",
+                        "critical",
+                        mut_ln,
+                        f"Mutates `{iter_name}` while iterating directly over it (L{node.lineno}); raises RuntimeError on dict/OrderedDict",
+                        "isolated_hook_and_boundary_tests",
+                    )
+
+        # 7. Bare `raise` outside an `except` handler (unconditional RuntimeError)
+        if (
+            isinstance(node, ast.Raise)
+            and node.exc is None
+            and node.lineno not in except_lines
+            and node.lineno not in except_helper_lines
+        ):
+            lt_raise = line_text(node.lineno)
+            if not re.search(r"#.*\b(?:misplaced-bare-raise|PLE0704|noqa)\b", lt_raise):
+                add(
+                    "bare_raise_outside_except",
+                    "high",
+                    node.lineno,
+                    "Bare `raise` outside an `except` block raises RuntimeError: No active exception to reraise",
+                    "isolated_hook_and_boundary_tests",
+                )
+
+        # 8. Call-based checks
+        if isinstance(node, ast.Call):
+            fn = node.func
+            # 8a. `re.sub(pat, repl, s, re.IGNORECASE)` -> flags passed as `count=`
+            if (
+                isinstance(fn, ast.Attribute)
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id in ("re", "regex")
+                and fn.attr in ("sub", "subn")
+                and len(node.args) == 4
+                and _is_re_flag_expr(node.args[3])
+            ):
+                add(
+                    "re_sub_flags_as_count_bug",
+                    "high",
+                    node.lineno,
+                    f"`{fn.value.id}.{fn.attr}` passes regex flag as positional 4th arg (`count`), not `flags=`",
+                    "isolated_hook_and_boundary_tests",
+                )
+
+            # 8b. `re.split(pat, s, re.IGNORECASE)` -> flags passed as `maxsplit=`
+            if (
+                isinstance(fn, ast.Attribute)
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id in ("re", "regex")
+                and fn.attr == "split"
+                and len(node.args) == 3
+                and _is_re_flag_expr(node.args[2])
+            ):
+                add(
+                    "re_split_flags_as_maxsplit_bug",
+                    "high",
+                    node.lineno,
+                    f"`{fn.value.id}.split` passes regex flag as positional 3rd arg (`maxsplit`), not `flags=`",
+                    "isolated_hook_and_boundary_tests",
+                )
+
+            # 8c. Non-raw regex `\b` -> ASCII backspace `\x08` + ReDoS nested quantifier check
+            if (
+                isinstance(fn, ast.Attribute)
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id in ("re", "regex")
+                and fn.attr in _RE_FUNCS
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                pat_val = node.args[0].value
+                if "\x08" in pat_val:
+                    lt = line_text(node.lineno)
+                    if "\\u0008" not in lt and "\\x08" not in lt:
+                        add(
+                            "nonraw_regex_backspace_escape",
+                            "high",
+                            node.lineno,
+                            "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
+                            "isolated_hook_and_boundary_tests",
+                        )
+                if _has_nested_quantifier_redos(pat_val):
+                    add(
+                        "redos_nested_quantifier",
+                        "high",
+                        node.lineno,
+                        f"Regex pattern {pat_val[:60]!r} contains nested unbounded quantifiers (catastrophic backtracking / ReDoS CWE-1333)",
+                        "safe_eval_and_parsers",
+                    )
+
+            # 8d. `.lstrip("models/")` / `.rstrip(".json")` character-set misuse for prefix/suffix
+            if (
+                isinstance(fn, ast.Attribute)
+                and fn.attr in ("lstrip", "rstrip")
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                arg_s = node.args[0].value
+                if (
+                    len(arg_s) >= 4
+                    and sum(c.isalpha() for c in arg_s) >= 3
+                    and any(h in arg_s.lower() for h in _PATH_PREFIX_HINTS)
+                    and len(set(arg_s)) >= 4
+                ):
+                    repl = "removeprefix" if fn.attr == "lstrip" else "removesuffix"
+                    add(
+                        f"str_{fn.attr}_charset_bug",
+                        "high",
+                        node.lineno,
+                        f"`.{fn.attr}({arg_s!r})` strips any character in the set rather than the literal prefix/suffix; use `.{repl}({arg_s!r})`",
+                        "safe_archive_and_paths",
+                    )
+
+            # 8e. `tar.extractall(dest)` without `filter=` or `data_filter` guard
+            # Matches BOTH exact AST `tarfile.open()` bindings (even 1-letter `as t:`) AND tar-named vars
+            if (
+                isinstance(fn, ast.Attribute)
+                and fn.attr == "extractall"
+                and isinstance(fn.value, ast.Name)
+                and (
+                    fn.value.id in tarfile_vars
+                    or any(k in fn.value.id.lower() for k in ("tar", "tf", "archive"))
+                )
+                and not any(kw.arg == "filter" for kw in node.keywords)
+                and not has_data_filter_guard
+            ):
+                is_exact_tar = fn.value.id in tarfile_vars
+                # Check preceding 25 lines for an explicit member path + link/type validation loop
+                pre_window = "\n".join(lines[max(0, node.lineno - 26) : max(0, node.lineno - 1)])
+                has_hand_guard = (
+                    "TarSafe" in pre_window
+                    or (
+                        ("is_absolute" in pre_window or "isabs" in pre_window or "commonpath" in pre_window or "_safe_" in pre_window)
+                        and ("isfile" in pre_window or "isreg" in pre_window or "issym" in pre_window or "islnk" in pre_window)
+                    )
+                )
+                if not has_hand_guard and (
+                    is_exact_tar or "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower()
+                ):
+                    add(
+                        "tarfile_extractall_no_filter",
+                        "high",
+                        node.lineno,
+                        "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
+                        "safe_archive_and_paths",
+                    )
+
+            # 8f. `yaml.load(text)` without SafeLoader (ignoring `ruamel.yaml.YAML(typ='safe')`)
+            if (
+                isinstance(fn, ast.Attribute)
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id == "yaml"
+                and fn.attr == "load"
+                and not has_safe_ruamel
+            ):
+                def _is_safe_loader_expr(expr: ast.AST) -> bool:
+                    if isinstance(expr, ast.Name) and expr.id in safe_yaml_loaders:
+                        return True
+                    if isinstance(expr, ast.Attribute) and expr.attr in safe_yaml_loaders:
+                        return True
+                    dumped = ast.dump(expr)
+                    return "Safe" in dumped or "Base" in dumped
+
+                has_safe_loader = "# noqa: S506" in line_text(node.lineno)
+                for kw in node.keywords:
+                    if kw.arg == "Loader" and _is_safe_loader_expr(kw.value):
+                        has_safe_loader = True
+                if len(node.args) >= 2 and _is_safe_loader_expr(node.args[1]):
+                    has_safe_loader = True
+                if not has_safe_loader:
+                    add(
+                        "unsafe_yaml_load",
+                        "critical",
+                        node.lineno,
+                        "`yaml.load()` called without SafeLoader/BaseLoader (arbitrary object deserialization CWE-502)",
+                        "safe_eval_and_parsers",
+                    )
+
+    # Deduplicate by (scar_type, file, line)
+    seen: set[tuple[str, str, int]] = set()
+    uniq: list[dict[str, Any]] = []
+    for item in findings:
+        key = (item["scar_type"], item["file"], item["line"])
+        if key not in seen:
+            seen.add(key)
+            uniq.append(item)
+    return uniq
+
+
+def scan_python_defects(
+    sources_by_path: Mapping[str, str],
+    *,
+    max_findings: int = 40,
+) -> list[dict[str, Any]]:
+    """Stage-1 deterministic Python AST defect & security-boundary scar scanner."""
+    out: list[dict[str, Any]] = []
+    for path, src in sorted(sources_by_path.items()):
+        if not path.endswith(".py") or _is_test_band(path):
+            continue
+        out.extend(_scan_one_python_file(path, src))
+        if len(out) >= max_findings:
+            break
+    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
+    return out[:max_findings]
+
+
+# ------------------------------------------------------------------ White-Light Security Refraction
+
+_TRUST_BOUNDARY_CODE_RX = re.compile(
+    r"\b(?:"
+    r"tarfile|zipfile|extractall|subprocess|os\.system|os\.popen|shutil\.unpack_archive"
+    r"|yaml\.load|yaml\.safe_load|pickle\.loads?|marshal\.loads|shelve|eval\(|exec\("
+    r"|requests\.|urllib\.|httpx|aiohttp|socket\.|ssl\.|tls|sqlite3|psycopg|sqlalchemy|cursor\.execute"
+    r"|jwt|hmac\.|hashlib|secrets\.|cryptography|fernet|oauth|csrf|cors|seccomp|sandbox"
+    r"|os\.open|tempfile\.mkstemp|os\.replace|os\.rename|chmod"
+    r")\b",
+)
+
+def _score_to_grade(score: int) -> str:
+    if score >= 85:
+        return "A"
+    if score >= 72:
+        return "B"
+    if score >= 58:
+        return "C"
+    if score >= 42:
+        return "D"
+    return "F"
+
+
+def assess_security_posture(
+    sources_by_path: Mapping[str, str],
+    *,
+    defects: Sequence[Mapping[str, Any]] = (),
+    dependency_cycles: int = 0,
+    top_hotspots: int = 5,
+) -> dict[str, Any]:
+    """Compute Prism's White-Light Security Refraction directly on the 6 Major <-> Minor Chromatic Pairs.
+
+    Security is the white-light problem: it spans every domain, with no untouched wavelengths.
+    Prism refracts security across three nested levels of its native chromatic geometry:
+      - Level 0 (White Light): weakest-link composite (`0.55 * min + 0.45 * mean`) across both axes.
+      - Level 1 (2 Polarities / Axes): `trust_boundary_score` (files crossing untrusted I/O) vs.
+        `structural_integrity_score` (whole-repo Major/Minor balance, UNIT/INT shell, cycles, AST/ReDoS).
+      - Level 2 (6 Chromatic Pairs from `SE_MAJOR_MINOR_PAIRS`): MODEL<->TYPES, CONTROLLER<->CONTRACT,
+        VIEW<->INTERACTION, INTEGRATION<->UNIT, DOMAIN<->ARCH, PROCESS<->DEVOPS — each scored for
+        Major/Minor closure (`closed`, `open_major_only`, `minor_only`, `dark`), BND%, R, and defects.
+      - Level 3 (12 SE Bands x 12 Semantic Poles): exact band shares and pole spectrum.
+    """
+    from prism.mcp_server import _POLES_12, _compute_text_spectrum
+
+    defects_by_file: Counter[str] = Counter()
+    for d in defects:
+        f = str(d.get("file", ""))
+        if f:
+            defects_by_file[f] += 1
+
+    per_band_toks: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+    per_band_files: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+    per_band_sem: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+    per_band_bnd: dict[str, float] = {k: 0.0 for k in SE_BIN_KEYS}
+    per_band_press: dict[str, float] = {k: 0.0 for k in SE_BIN_KEYS}
+    per_band_defects: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+
+    pole_totals: Counter[str] = Counter()
+    total_sem_toks = 0
+    weighted_h = 0.0
+    weighted_risk = 0.0
+    high_risk_files = 0
+    elevated_risk_files = 0
+    prod_files = 0
+
+    # Trust-boundary cross-cutting overlay accumulators
+    tb_files = 0
+    tb_sem_toks = 0
+    tb_bnd_toks = 0.0
+    tb_press_toks = 0.0
+    tb_tru_err_toks = 0.0
+    tb_high_risk = 0
+    tb_defects = 0
+
+    hotspots: list[dict[str, Any]] = []
+    tb_hotspots: list[dict[str, Any]] = []
+
+    for path, src in sorted(sources_by_path.items()):
+        if not src:
+            continue
+        band = infer_se_band(path)
+        raw_toks = max(1, len(src) // 4)
+        per_band_toks[band] = per_band_toks.get(band, 0) + raw_toks
+        per_band_files[band] = per_band_files.get(band, 0) + 1
+        per_band_defects[band] = per_band_defects.get(band, 0) + defects_by_file.get(path, 0)
+
+        if band in ("UNIT", "INTEGRATION", "TEST"):
+            continue
+        sp = _compute_text_spectrum(src, path)
+        st = int(sp["semantic_tokens"])
+        if st <= 0:
+            continue
+        prod_files += 1
+        total_sem_toks += st
+        weighted_h += float(sp["shannon_entropy_h"]) * st
+        weighted_risk += float(sp["risk_score"]) * st
+        for pole, share in sp["pole_shares"].items():
+            pole_totals[pole] += float(share) * st
+
+        file_bnd_toks = float(sp["pole_shares"].get("BND", 0.0)) * st
+        file_press_toks = (
+            float(sp["pole_shares"].get("SEP", 0.0))
+            + float(sp["pole_shares"].get("ORD", 0.0))
+            + float(sp["pole_shares"].get("END", 0.0))
+        ) * st
+        file_tru_err_toks = (
+            float(sp["pole_shares"].get("TRU", 0.0))
+            + float(sp["pole_shares"].get("ERR", 0.0))
+        ) * st
+
+        per_band_sem[band] = per_band_sem.get(band, 0) + st
+        per_band_bnd[band] = per_band_bnd.get(band, 0.0) + file_bnd_toks
+        per_band_press[band] = per_band_press.get(band, 0.0) + file_press_toks
+
+        if sp["risk_tier"] == "high":
+            high_risk_files += 1
+        elif sp["risk_tier"] == "elevated":
+            elevated_risk_files += 1
+
+        is_tb = band in ("ARCH", "CONTRACT", "CONTROLLER") or bool(_TRUST_BOUNDARY_CODE_RX.search(src))
+        if is_tb:
+            tb_files += 1
+            tb_sem_toks += st
+            tb_bnd_toks += file_bnd_toks
+            tb_press_toks += file_press_toks
+            tb_tru_err_toks += file_tru_err_toks
+            tb_defects += defects_by_file.get(path, 0)
+            if sp["risk_tier"] == "high":
+                tb_high_risk += 1
+
+        if st >= 40:
+            row = {
+                "file": path,
+                "band": band,
+                "is_trust_boundary": is_tb,
+                "risk_score": sp["risk_score"],
+                "pressure_to_bnd_r": sp["rework_risk_r"],
+                "bnd_pct": sp["bnd_pct"],
+                "pressure_pct": sp["pressure_pct"],
+                "semantic_tokens": st,
+            }
+            hotspots.append(row)
+            if is_tb:
+                tb_hotspots.append(row)
+
+    total_band_toks = max(1, sum(per_band_toks.values()))
+    se_band_pcts = {k: round(100.0 * per_band_toks.get(k, 0) / total_band_toks, 1) for k in SE_BIN_KEYS}
+    unit_band_pct = round(se_band_pcts.get("UNIT", 0.0) + se_band_pcts.get("INTEGRATION", 0.0), 1)
+    major_toks = sum(per_band_toks.get(k, 0) for k, (pol, _) in SE_TWELVE_BINS.items() if pol == "major")
+    minor_toks = sum(per_band_toks.get(k, 0) for k, (pol, _) in SE_TWELVE_BINS.items() if pol == "minor")
+    major_pct = round(100.0 * major_toks / total_band_toks, 1)
+    minor_pct = round(100.0 * minor_toks / total_band_toks, 1)
+
+    denom = max(1, total_sem_toks)
+    poles_pct = {p: round(100.0 * pole_totals.get(p, 0.0) / denom, 2) for p in _POLES_12}
+    bnd_pct = poles_pct.get("BND", 0.0)
+    pressure_pct = round(poles_pct.get("SEP", 0.0) + poles_pct.get("ORD", 0.0) + poles_pct.get("END", 0.0), 2)
+    tru_pct = poles_pct.get("TRU", 0.0)
+    err_pct = poles_pct.get("ERR", 0.0)
+    ord_pct = poles_pct.get("ORD", 0.0)
+    r_ratio = round(pressure_pct / (bnd_pct + 1.0), 3) if total_sem_toks else 0.0
+    high_risk_pct = round(100.0 * high_risk_files / max(1, prod_files), 1)
+
+    # --- Axis 1: Trust-Boundary Posture Score (0-100) ---
+    if tb_sem_toks > 0:
+        tb_bnd_pct = round(100.0 * tb_bnd_toks / tb_sem_toks, 2)
+        tb_press_pct = round(100.0 * tb_press_toks / tb_sem_toks, 2)
+        tb_tru_err_pct = round(100.0 * tb_tru_err_toks / tb_sem_toks, 2)
+        tb_r = round(tb_press_pct / (tb_bnd_pct + 1.0), 3)
+        tb_hi_pct = round(100.0 * tb_high_risk / max(1, tb_files), 1)
+    else:
+        tb_bnd_pct, tb_press_pct, tb_tru_err_pct, tb_r, tb_hi_pct = bnd_pct, pressure_pct, round(tru_pct + err_pct, 2), r_ratio, high_risk_pct
+
+    tb_score = 100.0
+    if tb_r > 0.50:
+        tb_score -= min(35.0, (tb_r - 0.50) * 45.0)
+    if tb_bnd_pct < 13.0 and (tb_sem_toks or total_sem_toks):
+        tb_score -= min(20.0, (13.0 - tb_bnd_pct) * 3.0)
+    if tb_hi_pct > 5.0:
+        tb_score -= min(20.0, (tb_hi_pct - 5.0) * 0.8)
+    if tb_tru_err_pct < 2.0 and (tb_sem_toks or total_sem_toks):
+        tb_score -= min(10.0, (2.0 - tb_tru_err_pct) * 5.0)
+    if tb_defects > 0:
+        tb_score -= min(25.0, tb_defects * 8.0)
+    tb_score_int = max(0, min(100, round(tb_score)))
+    tb_grade = _score_to_grade(tb_score_int)
+
+    # --- Axis 2: Structural & Parser Integrity Score (0-100 across ALL 6 pairs) ---
+    total_defects = len(defects)
+    struct_score = 100.0
+    if unit_band_pct < 30.0 and len(sources_by_path) >= 2:
+        struct_score -= min(28.0, (30.0 - unit_band_pct) * 0.95)
+    if minor_pct < 35.0 and len(sources_by_path) >= 2:
+        struct_score -= min(15.0, (35.0 - minor_pct) * 0.5)
+    if r_ratio > 0.65:
+        struct_score -= min(22.0, (r_ratio - 0.65) * 30.0)
+    if high_risk_pct > 10.0:
+        struct_score -= min(15.0, (high_risk_pct - 10.0) * 0.6)
+    if dependency_cycles > 0:
+        struct_score -= min(15.0, dependency_cycles * 6.0)
+    if total_defects > 0:
+        struct_score -= min(20.0, total_defects * 5.0)
+    struct_score_int = max(0, min(100, round(struct_score)))
+    struct_grade = _score_to_grade(struct_score_int)
+
+    # --- Level 0: White-Light Composite (weakest-link aware: no untouched wavelengths) ---
+    wl_score_int = max(
+        0,
+        min(
+            100,
+            round(0.55 * min(tb_score_int, struct_score_int) + 0.45 * ((tb_score_int + struct_score_int) / 2.0)),
+        ),
+    )
+    wl_grade = _score_to_grade(wl_score_int)
+
+    # --- Level 2: Native 6 Major <-> Minor Chromatic Pairs (`SE_MAJOR_MINOR_PAIRS`) ---
+    chromatic_pairs: dict[str, dict[str, Any]] = {}
+    for maj, _maj_desc, min_, _min_desc in SE_MAJOR_MINOR_PAIRS:
+        pair_key = f"{maj}/{min_}"
+        m_files = per_band_files.get(maj, 0)
+        n_files = per_band_files.get(min_, 0)
+        m_toks = per_band_toks.get(maj, 0)
+        n_toks = per_band_toks.get(min_, 0)
+        p_toks = m_toks + n_toks
+        p_sem = per_band_sem.get(maj, 0) + per_band_sem.get(min_, 0)
+        p_bnd = round(100.0 * (per_band_bnd.get(maj, 0.0) + per_band_bnd.get(min_, 0.0)) / p_sem, 1) if p_sem else 0.0
+        p_press = round(100.0 * (per_band_press.get(maj, 0.0) + per_band_press.get(min_, 0.0)) / p_sem, 1) if p_sem else 0.0
+        p_r = round(p_press / (p_bnd + 1.0), 2) if p_sem else 0.0
+        p_defects = per_band_defects.get(maj, 0) + per_band_defects.get(min_, 0)
+        if m_files == 0 and n_files == 0:
+            status = "dark"
+        elif m_files > 0 and n_files == 0:
+            status = "open_major_only"
+        elif m_files == 0 and n_files > 0:
+            status = "minor_only"
+        else:
+            status = "closed"
+        chromatic_pairs[pair_key] = {
+            "major_band": maj,
+            "minor_band": min_,
+            "major_files": m_files,
+            "minor_files": n_files,
+            "major_token_pct": round(100.0 * m_toks / total_band_toks, 1),
+            "minor_token_pct": round(100.0 * n_toks / total_band_toks, 1),
+            "minor_share_of_pair_pct": round(100.0 * n_toks / p_toks, 1) if p_toks else 0.0,
+            "bnd_pct": p_bnd,
+            "pressure_to_bnd_r": p_r,
+            "defects": p_defects,
+            "status": status,
+        }
+
+    hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
+    tb_hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
+    return {
+        "white_light_score": wl_score_int,
+        "white_light_grade": wl_grade,
+        "trust_boundary_score": tb_score_int,
+        "trust_boundary_grade": tb_grade,
+        "trust_boundary_files": tb_files,
+        "trust_boundary_bnd_pct": tb_bnd_pct,
+        "trust_boundary_r": tb_r,
+        "trust_boundary_tru_err_pct": tb_tru_err_pct,
+        "structural_integrity_score": struct_score_int,
+        "structural_integrity_grade": struct_grade,
+        "major_band_pct": major_pct,
+        "minor_band_pct": minor_pct,
+        "dependency_cycles": dependency_cycles,
+        # Backwards-compatible aliases
+        "posture_score": wl_score_int,
+        "posture_grade": wl_grade,
+        "prod_files": prod_files,
+        "shannon_entropy_h": round(weighted_h / denom, 3) if total_sem_toks else 0.0,
+        "bnd_pct": bnd_pct,
+        "pressure_pct": pressure_pct,
+        "pressure_to_bnd_r": r_ratio,
+        "tru_pct": tru_pct,
+        "err_pct": err_pct,
+        "ord_pct": ord_pct,
+        "mean_risk_score": round(weighted_risk / denom, 3) if total_sem_toks else 0.0,
+        "high_risk_file_pct": high_risk_pct,
+        "elevated_risk_file_pct": round(100.0 * elevated_risk_files / max(1, prod_files), 1),
+        "unit_band_pct": unit_band_pct,
+        "chromatic_pairs": chromatic_pairs,
+        "se_band_pcts": se_band_pcts,
+        "poles_12_pct": poles_pct,
+        "trust_boundary_hotspots": tb_hotspots[:top_hotspots],
+        "hotspots": hotspots[:top_hotspots],
+    }
