@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v45"
+    assert PARSER_CACHE_VERSION == "prism-skel-v46"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -43,6 +43,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".metal", ".janet", ".wren", ".as", ".factor",
         ".wl", ".wls", ".feature", ".bqn", ".red", ".reds", ".dot", ".gv",
         ".ua", ".ijs", ".pike", ".pmod", ".e", ".io",
+        ".fnl", ".bsv", ".bal", ".qs", ".hy",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2769,3 +2770,40 @@ def test_tier29_uiua_j_pike_eiffel_io_extractors() -> None:
     _assert_disjoint_invariants(ire, len(io_reg.splitlines()))
     assert any(e.event_id.endswith("::Message.firstLine") and e.kind == "func" for e in ire)
     assert any(e.event_id.endswith("::Object.ok") and e.kind == "func" for e in ire)
+
+
+def test_tier30_fennel_bluespec_ballerina_qsharp_hy_extractors() -> None:
+    # 1. Fennel (.fnl)
+    fnl = '(local core (require :core))\n; Add\n(fn add [a b]\n  (+ a b))\n'
+    fevs = extract_skeleton(fnl, "math.fnl")
+    _assert_disjoint_invariants(fevs, len(fnl.splitlines()))
+    assert fevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::add") and e.kind == "func" for e in fevs)
+
+    # 2. Bluespec SystemVerilog (.bsv)
+    bsv = "package Core;\nimport FIFO::*;\nmodule mkCore(Empty);\n  rule step;\n    $display(\"hi\");\n  endrule\nendmodule\nendpackage\n"
+    bevs = extract_skeleton(bsv, "Core.bsv")
+    _assert_disjoint_invariants(bevs, len(bsv.splitlines()))
+    assert bevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::mkCore.step") and e.kind == "method" for e in bevs)
+
+    # 3. Ballerina (.bal)
+    bal = "import ballerina/http;\npublic class Router {\n  public function route(string p) returns int {\n    return 200;\n  }\n}\n"
+    baevs = extract_skeleton(bal, "router.bal")
+    _assert_disjoint_invariants(baevs, len(bal.splitlines()))
+    assert baevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Router.route") and e.kind == "method" for e in baevs)
+
+    # 4. Q# (.qs)
+    qs = "namespace Demo {\n  open Microsoft.Quantum.Intrinsic;\n  @EntryPoint()\n  operation Bell() : Result {\n    return Zero;\n  }\n}\n"
+    qevs = extract_skeleton(qs, "Bell.qs")
+    _assert_disjoint_invariants(qevs, len(qs.splitlines()))
+    assert any(e.event_id.endswith("::Demo.Bell") and e.kind == "func" for e in qevs)
+
+    # 5. Hy (.hy)
+    hy = "(import math)\n(defclass Vec [object]\n  (defn norm [self] 1))\n(defn main []\n  (Vec))\n"
+    hevs = extract_skeleton(hy, "vec.hy")
+    _assert_disjoint_invariants(hevs, len(hy.splitlines()))
+    assert hevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Vec") and e.kind == "class" for e in hevs)
+    assert any(e.event_id.endswith("::main") and e.kind == "func" for e in hevs)
