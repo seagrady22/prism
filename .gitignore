@@ -7,3 +7,6 @@ __pycache__/
 .prism_tag_team/
 .prism_swarm/
 .DS_Store
+build/
+dist/
+*.egg-info/

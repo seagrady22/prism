@@ -1,4 +1,4 @@
-"""`python -m prism <files or folders> [--task "..."]`: print a token skeleton (see `prism.skeleton`)."""
-from prism.skeleton import main
+"""`python -m prism [xray|skeleton|mcp|mcp-config|log|hub]` unified zero-dep CLI entrypoint."""
+from prism.cli import main
 
 raise SystemExit(main())

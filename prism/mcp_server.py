@@ -77,6 +77,12 @@ from prism.keys import (
     extract_process_skeleton,
     is_process_or_contract_doc,
 )
+from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+from prism.llm_anatomy import (
+    measure_compression_density,
+    scan_dataset_pipeline_scars,
+    scan_eval_grader_scars,
+)
 from prism.log_filter import compress_log
 from prism.recursive import analyze_additive_duality, analyze_batch_synergy, recursive_prism
 from prism.synth import (
@@ -2457,6 +2463,10 @@ class PrismMCPServer:
         closure = arguments.get("closure", False)
         if not isinstance(closure, bool):
             raise ValueError("'closure' must be a boolean.")
+        audit_mode = arguments.get("audit")
+        if audit_mode is not None:
+            if not isinstance(audit_mode, str) or audit_mode not in ("xray", "llm"):
+                raise ValueError("'audit' must be 'xray' or 'llm'.")
         files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
             self._load_paths_detailed(raw_paths)
         )
@@ -2569,6 +2579,26 @@ class PrismMCPServer:
             out_spec["repo_ir"] = build_repo_ir(sources_by_ev, ev_by_ev_lbl, additive_duality=out_spec["additive_duality"])
             if len(files) >= 2:
                 out_spec["imd_crosstalk"] = measure_imd_crosstalk(all_events, sources_by_ev)
+        if audit_mode in ("xray", "llm"):
+            ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
+            non_atomic = scan_non_atomic_writes(sources_by_ev, ev_by_ev_lbl, max_findings=10)
+            policy = scan_policy_scars(sources_by_ev, max_findings=10)
+            audit_block: dict[str, Any] = {
+                "mode": audit_mode,
+                "non_atomic_writes": non_atomic,
+                "policy_scars": policy,
+            }
+            if audit_mode == "llm":
+                audit_block["eval_grader_scars"] = scan_eval_grader_scars(sources_by_ev, max_findings=20)
+                audit_block["dataset_pipeline_scars"] = scan_dataset_pipeline_scars(sources_by_ev, max_findings=20)
+                comp_d = measure_compression_density(sources_by_ev, hydrate_sample_n=6)
+                audit_block["compression_density"] = {
+                    "stub_ratio": comp_d["stub_compression_ratio"],
+                    "multiband_ratio": comp_d["multiband_compression_ratio"],
+                    "boilerplate_reducible_pct": comp_d["boilerplate_reducible_pct"],
+                    "hydration_lossless_pct": comp_d["hydration_lossless_pct"],
+                }
+            out_spec["audit"] = audit_block
         return out_spec
 
     # -----------------------------------------------------------------------
@@ -3422,7 +3452,7 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Token skeleton (Code/Process/Ledger); <=400t raw; bus ducking.",
+        "description": "Token skeleton (30+ langs); <=400t raw; bus ducking.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3440,7 +3470,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_hydrate",
-        "description": "Exact source by event_ids, lines (['10-45']), or constants.",
+        "description": "Exact source by event_ids, lines, or constants.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3457,7 +3487,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "Frozen-prefix KV session (start|delta|status|close) + delay taps.",
+        "description": "Frozen-prefix KV session (start|delta|status|close).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3477,13 +3507,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Tokens, BND%, H_lex, risk R; depth=2 (12x12) & closure=true.",
+        "description": "Tokens, risk R, depth=2, closure, audit=xray|llm.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
                 "closure": {"type": "boolean"},
+                "audit": {"type": "string", "enum": ["xray", "llm"]},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -3511,7 +3542,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_log",
-        "description": "Compress pytest/compiler/diff/bash logs 10-40x keeping errors.",
+        "description": "Compress pytest/compiler/diff/bash logs 10-40x.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3526,7 +3557,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_binary",
-        "description": "Binary Prism X-Ray (.wasm/.dylib/.so/.o): SSA DAG & composites.",
+        "description": "Binary X-Ray (.wasm/.dylib/.so/.o): SSA DAG.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prism-tokens"
-version = "0.1.0"
-description = "Zero-dependency pre-LLM token skeletons (Python, Markdown, TS/JS, Rust, SQL), KV-cache frozen prefixes, and hardened local agent brokerage to help reduce LLM token spend."
+version = "0.2.0"
+description = "Zero-dependency pre-LLM code skeletonizer (30+ languages), lossless span hydrator, <1k-token MCP server, and structural codebase & LLM eval/dataset auditor."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -14,17 +14,20 @@ authors = [
 ]
 keywords = [
     "llm",
+    "mcp",
     "token-compression",
     "prompt-compression",
     "context-compression",
-    "token-spend",
-    "token-optimization",
     "code-skeleton",
     "kv-cache",
     "ast",
     "claude-code",
+    "cursor",
     "ai-agents",
-    "signal-processing",
+    "code-audit",
+    "dependency-graph",
+    "llm-evaluation",
+    "zero-dependencies",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -62,9 +65,11 @@ dev = [
 ]
 
 [project.scripts]
-prism-hub = "prism.hub:main"
-prism-skeleton = "prism.skeleton:main"
+prism = "prism.cli:main"
+prism-xray = "prism.cli:xray_main"
 prism-mcp = "prism.mcp_server:main"
+prism-skeleton = "prism.skeleton:main"
+prism-hub = "prism.hub:main"
 tag-team = "prism.tag_team:main"
 prism-tag-team = "prism.tag_team:main"
 prism-swarm = "prism.tag_team:main"
