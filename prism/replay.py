@@ -665,13 +665,16 @@ def _parse_agy_stream_line(
             tinfo = su.get("tool_info") or {}
             tname = str(su.get("tool_name") or tinfo.get("name") or "tool")
             params = tinfo.get("parameters") or {}
-            path_hint = str(
+            raw_hint = str(
                 params.get("Path")
                 or params.get("TargetFile")
                 or params.get("file_path")
                 or params.get("CommandLine")
                 or ""
-            )[:80]
+            )
+            if "/wt/" in raw_hint:
+                raw_hint = raw_hint.split("/wt/", 1)[1]
+            path_hint = raw_hint[:80]
             out_str = str(tinfo.get("output") or "").strip()
             low_out = out_str.lower()
             is_edit = tname in (
