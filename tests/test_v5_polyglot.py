@@ -20,12 +20,13 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v14"
+    assert PARSER_CACHE_VERSION == "prism-skel-v15"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
         ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
+        ".proto", ".ps1", ".psm1", ".lean", ".cmake",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1125,3 +1126,85 @@ def test_tier12_d_odin_wgsl_glsl_nix_hcl_extractors() -> None:
     nd_evs = extract_skeleton(nix_doc, "attrsets.nix")
     _assert_disjoint_invariants(nd_evs, len(nix_doc.splitlines()))
     assert any(e.event_id.endswith("::fold") and e.start_line == 2 for e in nd_evs)
+
+
+def test_tier13_proto_powershell_lean_cmake_extractors() -> None:
+    # 1. Protobuf (.proto)
+    proto_src = (
+        'syntax = "proto3";\n'
+        "package envoy.v3;\n"
+        'import "google/protobuf/any.proto";\n\n'
+        "message Cluster {\n"
+        "  enum DiscoveryType { STATIC = 0; }\n"
+        "  string name = 1;\n"
+        "}\n\n"
+        "service ClusterDiscoveryService {\n"
+        "  rpc StreamClusters(Cluster) returns (Cluster);\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(proto_src, "cluster.proto")
+    _assert_disjoint_invariants(pevs, len(proto_src.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Cluster.DiscoveryType") and e.kind == "class" for e in pevs)
+    assert any(e.event_id.endswith("::ClusterDiscoveryService.StreamClusters") and e.kind == "method" for e in pevs)
+
+    # 2. PowerShell (.psm1)
+    ps_src = (
+        "using namespace System.Collections.Generic\n\n"
+        "<#\n  Installs a scoop app.\n\n  Returns status.\n#>\n"
+        "function Install-App {\n"
+        "  param($Name)\n"
+        '  $msg = @"\n  hello\n"@\n'
+        "  return $msg\n"
+        "}\n"
+    )
+    psevs = extract_skeleton(ps_src, "install.psm1")
+    _assert_disjoint_invariants(psevs, len(ps_src.splitlines()))
+    assert psevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Install-App") and e.kind == "func" and e.start_line == 3 for e in psevs)
+
+    # 3. Lean 4 (.lean)
+    lean_src = (
+        "import Lean.Meta.Basic\n"
+        "open Lean\n\n"
+        "namespace Lean.Meta\n\n"
+        "/-- Reduces a term in WHNF. -/\n"
+        "@[inline]\n"
+        "def whnfCore (e : Expr) : MetaM Expr :=\n"
+        "  pure e\n\n"
+        "theorem whnf_id (e : Expr) : e = e := rfl\n\n"
+        "end Lean.Meta\n"
+    )
+    levs = extract_skeleton(lean_src, "WHNF.lean")
+    _assert_disjoint_invariants(levs, len(lean_src.splitlines()))
+    assert levs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Lean.Meta.whnfCore") and e.kind == "func" and e.start_line == 6 for e in levs)
+    assert any(e.event_id.endswith("::Lean.Meta.whnf_id") and e.kind == "func" for e in levs)
+
+    # 4. CMake (.cmake)
+    cm_src = (
+        "include_guard(GLOBAL)\n"
+        "include(CheckCXXSourceCompiles)\n\n"
+        "#[[\n  Finds thread library.\n]]\n"
+        "if(NOT COMMAND _find_threads_helper)\n"
+        "  function(_find_threads_helper out_var)\n"
+        "    set(${out_var} TRUE PARENT_SCOPE)\n"
+        "  endfunction()\n"
+        "endif()\n"
+    )
+    cmevs = extract_skeleton(cm_src, "FindThreads.cmake")
+    _assert_disjoint_invariants(cmevs, len(cm_src.splitlines()))
+    assert cmevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::_find_threads_helper") and e.kind == "func" for e in cmevs)
+
+    # 5. Wave 19 C regressions: lowercase trailing qualifier macro (`mimalloc_c` mi_attr_noexcept)
+    #    & same-line semicolon-separated macro declarations (`wasm3_c` d_m3UnaryOp_f)
+    c_w19 = (
+        "extern void* _mi_page_malloc_zero(int sz) mi_attr_noexcept {\n"
+        "  return 0;\n"
+        "}\n"
+        "d_m3UnaryOp_f(f32, Abs, fabsf);   d_m3UnaryOp_f(f64, Abs, fabs);\n"
+    )
+    w19_evs = extract_skeleton(c_w19, "alloc.c")
+    _assert_disjoint_invariants(w19_evs, len(c_w19.splitlines()))
+    assert w19_evs[0].kind == "func" and w19_evs[0].event_id.endswith("::_mi_page_malloc_zero") and w19_evs[0].end_line == 3
