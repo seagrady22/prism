@@ -73,7 +73,7 @@ __all__ = [
 
 SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
     {
-        ".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".rs", ".sql",
+        ".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".sql",
         ".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl",
         ".go", ".zig",
     }
@@ -204,7 +204,7 @@ def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
         name.startswith("test_")
         or name.endswith((
             "_test.py", "_test.rs", "_test.cpp", "_test.cc", "_test.h", "_test.hpp",
-            ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js",
+            ".test.ts", ".test.tsx", ".test.js", ".test.mjs", ".spec.ts", ".spec.tsx", ".spec.js", ".spec.mjs",
         ))
         or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
     )
@@ -3138,7 +3138,7 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_python_skeleton(source, path, band=band)
     if suf in (".md", ".markdown"):
         return extract_markdown_skeleton(source, path, band=band)
-    if suf in (".ts", ".tsx", ".js", ".jsx"):
+    if suf in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
         return extract_ts_skeleton(source, path, band=band)
     if suf == ".rs":
         return extract_rust_skeleton(source, path, band=band)

@@ -260,7 +260,7 @@ _DIR_EXPAND_SKIP_DIRS: frozenset[str] = frozenset(
 _DIR_EXPAND_SUFFIXES: frozenset[str] = frozenset(
     {
         ".py", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl",
-        ".rs", ".go", ".zig", ".ts", ".tsx", ".js", ".jsx", ".sql", ".md", ".markdown",
+        ".rs", ".go", ".zig", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".sql", ".md", ".markdown",
     }
 )
 
