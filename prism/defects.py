@@ -371,7 +371,12 @@ def _has_nested_quantifier_redos(pattern: str) -> bool:
 
 
 def _file_has_safe_ruamel_yaml(src: str) -> bool:
-    return bool(re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"]safe['\"]", src))
+    if re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"]unsafe['\"]", src):
+        return False
+    return bool(
+        re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"](?:safe|rt)['\"]", src)
+        or ("ruamel.yaml" in src and re.search(r"\bYAML\s*\(\s*\)", src))
+    )
 
 
 def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
@@ -423,6 +428,10 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 ln = getattr(sub, "lineno", None)
                 if ln is not None:
                     except_lines.add(ln)
+        elif isinstance(node, ast.ImportFrom) and node.module == "yaml":
+            for alias in node.names:
+                if alias.name in safe_yaml_loaders:
+                    safe_yaml_loaders.add(alias.asname or alias.name)
         elif isinstance(node, ast.ClassDef):
             base_names: list[str] = []
             for b in node.bases:

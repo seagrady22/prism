@@ -435,6 +435,21 @@ def test_unsafe_yaml_load_allows_local_safeloader_subclass() -> None:
     assert len(hits) == 1
     assert hits[0]["line"] == 8
 
+    # Aliased CSafeLoader import (notebooklm-py) and default ruamel.yaml YAML() (VideoLingo/LangBot) are safe
+    safe_aliases = {
+        "scripts/scrub.py": (
+            "import yaml\n"
+            "from yaml import CSafeLoader as Loader\n"
+            "def f(raw): return yaml.load(raw, Loader=Loader)\n"
+        ),
+        "core/cfg.py": (
+            "from ruamel.yaml import YAML\n"
+            "yaml = YAML()\n"
+            "def g(fp): return yaml.load(fp)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(safe_aliases) if f["scar_type"] == "unsafe_yaml_load"] == []
+
 
 def test_tarfile_extractall_tracks_short_ast_binding_even_beside_zipfile() -> None:
     """AST dataflow tracks `with tarfile.open(...) as t: t.extractall(...)` even with 1-letter var near zipfile."""
