@@ -158,6 +158,11 @@ __all__ = [
     "extract_rescript_skeleton",
     "extract_fstar_skeleton",
     "extract_p4_skeleton",
+    "extract_mojo_skeleton",
+    "extract_chapel_skeleton",
+    "extract_modelica_skeleton",
+    "extract_nushell_skeleton",
+    "extract_sml_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -185,7 +190,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-24 (Whitepaper..P4 = 106 universal OSS languages!)
+        # Tier 8-25 (Whitepaper..Standard ML = 111 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -205,6 +210,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".y", ".yy", ".l", ".raku", ".rakumod", ".cob", ".cbl", ".cpy", ".st", ".fth", ".4th",
         ".wit", ".hlsl", ".hlsli", ".webidl", ".idl", ".pony", ".pro", ".prolog", ".thy",
         ".gd", ".qml", ".res", ".resi", ".fst", ".fsti", ".p4",
+        ".mojo", ".chpl", ".mo", ".nu", ".sml", ".sig",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -626,11 +632,13 @@ _TS_DECL_RX = re.compile(
     r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
     r"(?:abstract\s+)?"
-    r"(function|class|interface|type|const\s+enum|enum|const|let)\s+"
+    r"(function|class|interface|type|const\s+enum|enum|const|let|var)\s+"
     r"([A-Za-z_$][A-Za-z0-9_$]*)"
 )
-_TS_IMPORT_RX = re.compile(r"^import(?:\s+type\b|\s+[{*A-Za-z_$]|\s*[\"'])")
-_TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s+|import\s+)["']([^"']+)["']""")
+_TS_IMPORT_RX = re.compile(r"^import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])")
+_TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s*|import\s*)["']([^"']+)["']""")
+_TS_ANON_DEFAULT_RX = re.compile(r"^export\s+default\s*(?:[\{\[\(]|new\b|[A-Za-z_$])")
+_TS_SUITE_RX = re.compile(r"^(describe|suite|context|test|it)(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\(")
 _TS_REGEX_PRECEDERS = frozenset({
     "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
     "+", "-", "*", "%", ">", "=>", "return", "case", "throw", "in", "of",
@@ -1125,13 +1133,34 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
 
         m = _TS_DECL_RX.match(raw_ln)
         if not m:
+            if _TS_ANON_DEFAULT_RX.match(raw_ln):
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                end = _ts_find_decl_end(lines, i, "const")
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add("default", "block", start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
+            ms = _TS_SUITE_RX.match(raw_ln)
+            if ms:
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                end = _ts_find_decl_end(lines, i, "const")
+                m_lbl = re.search(r"""["'`]([^"'`]{1,40})["'`]""", raw_ln)
+                lbl = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"L{i + 1}"
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add(f"{ms.group(1)}_{lbl}", "block", start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
             i += 1
             continue
 
         is_async, kw, name = m.group(1), m.group(2), m.group(3)
         if kw.endswith("enum"):
             kw = "enum"
-        if kw in ("const", "let"):
+        if kw in ("const", "let", "var"):
             is_interesting = (
                 raw_ln.startswith("export ")
                 or "=>" in raw_ln
@@ -1151,7 +1180,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             kind = "class"
         elif kw in ("interface", "type", "enum"):
             kind = "const"
-        elif kw in ("const", "let"):
+        elif kw in ("const", "let", "var"):
             hdr_txt = " ".join(lines[k].split("//", 1)[0] for k in range(i, min(end, i + 30)))
             is_fn_val = bool(
                 re.search(r"=\s*(?:async\s+)?(?:function\b|\(|<[^>]*>\s*\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)", hdr_txt)
@@ -4171,6 +4200,36 @@ def extract_p4_skeleton(source: str, path: str, *, band: str | None = None) -> t
     return _fn(source, path, band=band)
 
 
+def extract_mojo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_mojo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_chapel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_chapel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_modelica_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_modelica_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nushell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_nushell_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_sml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4179,6 +4238,8 @@ def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = No
 
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
+    if source.startswith("\ufeff"):
+        source = source.lstrip("\ufeff")
     suf = Path(path).suffix.lower()
     if suf == ".py":
         return extract_python_skeleton(source, path, band=band)
@@ -4388,6 +4449,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_fstar_skeleton(source, path, band=band)
     if suf == ".p4":
         return extract_p4_skeleton(source, path, band=band)
+    if suf == ".mojo":
+        return extract_mojo_skeleton(source, path, band=band)
+    if suf == ".chpl":
+        return extract_chapel_skeleton(source, path, band=band)
+    if suf == ".mo":
+        return extract_modelica_skeleton(source, path, band=band)
+    if suf == ".nu":
+        return extract_nushell_skeleton(source, path, band=band)
+    if suf in (".sml", ".sig"):
+        return extract_sml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

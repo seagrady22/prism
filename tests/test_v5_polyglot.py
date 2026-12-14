@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v34"
+    assert PARSER_CACHE_VERSION == "prism-skel-v36"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -2357,3 +2357,101 @@ def test_tier24_gdscript_qml_rescript_fstar_p4_extractors() -> None:
     _assert_disjoint_invariants(p4e, len(p4_reg.splitlines()))
     assert any(e.event_id.endswith("::encap") and e.kind == "func" for e in p4e)
     assert any(e.event_id.endswith("::Acl.rule") and e.kind == "method" for e in p4e)
+
+
+def test_tier25_mojo_chapel_modelica_nushell_sml_extractors() -> None:
+    # 1. Mojo (.mojo)
+    mojo = (
+        "from memory import UnsafePointer\n"
+        "alias DType = Int32\n"
+        "struct Vec:\n"
+        "  fn dot(self) -> Int:\n"
+        "    return 0\n"
+        "fn main():\n"
+        "  pass\n"
+    )
+    mevs = extract_skeleton(mojo, "vec.mojo")
+    _assert_disjoint_invariants(mevs, len(mojo.splitlines()))
+    assert mevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Vec.dot") and e.kind == "method" for e in mevs)
+    assert any(e.event_id.endswith("::main") and e.kind == "func" for e in mevs)
+
+    # 2. Chapel (.chpl)
+    chpl = (
+        "use Math;\n"
+        "module Sim {\n"
+        "  config param N = 64;\n"
+        "  proc step(x: real) {\n"
+        "    return x;\n"
+        "  }\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(chpl, "sim.chpl")
+    _assert_disjoint_invariants(cevs, len(chpl.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Sim.step") and e.kind == "func" for e in cevs)
+
+    # 3. Modelica (.mo)
+    mo = (
+        "within Modelica.Math;\n"
+        "package Distributions\n"
+        "  function normal\n"
+        "    input Real x;\n"
+        "  algorithm\n"
+        "    return;\n"
+        "  end normal;\n"
+        "end Distributions;\n"
+    )
+    moevs = extract_skeleton(mo, "Dist.mo")
+    _assert_disjoint_invariants(moevs, len(mo.splitlines()))
+    assert moevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Distributions.normal") and e.kind == "func" for e in moevs)
+
+    # 4. Nushell (.nu)
+    nu = (
+        "use std log\n"
+        'export const VERSION = "1.0"\n'
+        'export def "git sync" [--force] {\n'
+        '  log info "syncing"\n'
+        "}\n"
+    )
+    nevs = extract_skeleton(nu, "sync.nu")
+    _assert_disjoint_invariants(nevs, len(nu.splitlines()))
+    assert nevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::git_sync") and e.kind == "func" for e in nevs)
+
+    # 5. Standard ML (.sml)
+    sml = (
+        "open List\n"
+        "structure Lex = struct\n"
+        "  datatype tok = EOF | ID of string\n"
+        "  fun scan xs = xs\n"
+        "end\n"
+    )
+    sevs = extract_skeleton(sml, "lex.sml")
+    _assert_disjoint_invariants(sevs, len(sml.splitlines()))
+    assert sevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Lex") and e.kind == "class" for e in sevs)
+    assert any(e.event_id.endswith("::scan") and e.kind == "func" for e in sevs)
+
+    # 6. Wave 31 real-OSS regressions:
+    # (a) UTF-8 BOM `\ufeff` on line 1 (`masstransit_cs` MassTransitStateMachine.cs)
+    cs_bom = "\ufeffnamespace MassTransit\n{\n  public class Machine {\n    public void Run() {}\n  }\n}\n"
+    cbe = extract_skeleton(cs_bom, "MassTransitStateMachine.cs")
+    _assert_disjoint_invariants(cbe, len(cs_bom.splitlines()))
+    assert any(e.event_id.endswith("::Machine.Run") for e in cbe)
+
+    # (b) Minified TS `import*as` (`valibot_ts` index.d.ts), `export default { ... }` (`leaflet_js`),
+    # `var Name = new Class(...)` (`phaser_js`), and `describe("...", () => { ... })` (`apollo_client_ts`)
+    ts_reg = (
+        "import*as core from'zod/v4/core';\n"
+        "var Tilemap = new Class({\n  x: 1,\n});\n"
+        'describe("Cache", () => {\n  it("works", () => {});\n});\n'
+        "export default {\n  type: 'FeatureCollection',\n};\n"
+    )
+    tre = extract_skeleton(ts_reg, "mix.ts")
+    _assert_disjoint_invariants(tre, len(ts_reg.splitlines()))
+    assert tre[0].kind == "imports"
+    assert any(e.event_id.endswith("::Tilemap") for e in tre)
+    assert any(e.event_id.endswith("::describe_Cache") and e.end_line == 7 for e in tre)
+    assert any(e.event_id.endswith("::default") and e.end_line == 10 for e in tre)
