@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v117"
+    assert PARSER_CACHE_VERSION == "prism-skel-v119"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4423,6 +4423,42 @@ def test_tier69_kicad_gerber_vcd_arb_xbase_extractors() -> None:
     pevs = extract_skeleton(prg, "main.prg")
     _assert_disjoint_invariants(pevs, len(prg.splitlines()))
     assert pevs[0].kind == "imports" and any("CLASS:TWindow" in e.event_id for e in pevs) and any("FUNCTION:Main" in e.event_id for e in pevs)
+
+
+def test_tier70_properties_soong_ebuild_wavefront_nasm_extractors() -> None:
+    # 1. Java Properties (.properties)
+    props = "# Server\nserver.port=8080\nserver.host=0.0.0.0\ndb.url=jdbc:sqlite:a.db\n"
+    pevs = extract_skeleton(props, "application.properties")
+    _assert_disjoint_invariants(pevs, len(props.splitlines()))
+    assert pevs[0].kind == "imports" and any("prop:server" in e.event_id for e in pevs) and any("prop:db" in e.event_id for e in pevs)
+
+    # 2. Android Soong Blueprint (.bp)
+    bp = 'package {\n  default_applicable_licenses: ["MIT"],\n}\ncc_library {\n  name: "libcore",\n  srcs: ["a.cpp"],\n}\n'
+    bevs = extract_skeleton(bp, "Android.bp")
+    _assert_disjoint_invariants(bevs, len(bp.splitlines()))
+    assert bevs[0].kind == "imports" and any("cc_library:libcore" in e.event_id for e in bevs)
+
+    # 3. Gentoo Ebuild / Arch PKGBUILD (.ebuild / PKGBUILD)
+    eb = '# Copyright\nEAPI=8\ninherit cmake\nsrc_configure() {\n  cmake_src_configure\n}\n'
+    eevs = extract_skeleton(eb, "demo-1.0.ebuild")
+    _assert_disjoint_invariants(eevs, len(eb.splitlines()))
+    assert eevs[0].kind == "imports" and any("phase:src_configure" in e.event_id for e in eevs)
+    pkgevs = extract_skeleton("pkgname=demo\nbuild() {\n  make\n}\n", "PKGBUILD")
+    _assert_disjoint_invariants(pkgevs, 4)
+    assert any("phase:build" in e.event_id for e in pkgevs)
+
+    # 4. Wavefront 3D (.obj/.mtl)
+    obj = "mtllib cube.mtl\no Cube\nv 0 0 0\nv 1 0 0\nusemtl Red\nf 1 2 3\n"
+    oevs = extract_skeleton(obj, "cube.obj")
+    _assert_disjoint_invariants(oevs, len(obj.splitlines()))
+    assert oevs[0].kind == "imports" and any("o:Cube" in e.event_id for e in oevs)
+
+    # 5. NASM Assembly (.nasm) — including leading banner + macro-wrapped labels (AMD openSIL)
+    nasm = '; Copyright\n\n%include "defs.inc"\nsection .text\n%macro ADD2 2\n  add %1, %2\n%endmacro\nASM_TAG(fast_fn):\n  ret\n'
+    nevs = extract_skeleton(nasm, "fast.nasm")
+    _assert_disjoint_invariants(nevs, len(nasm.splitlines()))
+    assert any("nasm_header" in e.event_id for e in nevs) and any("macro:ADD2" in e.event_id for e in nevs) and any("lbl:ASM_TAG(fast_fn)" in e.event_id for e in nevs)
+
 
 
 

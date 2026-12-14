@@ -383,6 +383,11 @@ __all__ = [
     "extract_vcd_skeleton",
     "extract_arb_skeleton",
     "extract_xbase_skeleton",
+    "extract_properties_skeleton",
+    "extract_soong_bp_skeleton",
+    "extract_ebuild_pkgbuild_skeleton",
+    "extract_wavefront_obj_skeleton",
+    "extract_nasm_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -475,6 +480,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".conf", ".htaccess", ".editorconfig", ".resx", ".xib", ".storyboard", ".ucf", ".qsf", ".lpf",
         ".aspx", ".asp", ".gsp", ".slim", ".inf", ".sfd", ".bdf",
         ".kicad_mod", ".kicad_sym", ".gbr", ".drl", ".vcd", ".arb", ".prg", ".ch",
+        ".properties", ".bp", ".ebuild", ".obj", ".mtl", ".nasm",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -484,6 +490,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         "meson.build", "meson_options.txt",
         "justfile", "Justfile",
         ".editorconfig", ".htaccess",
+        "PKGBUILD",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -5921,6 +5928,36 @@ def extract_xbase_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_properties_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_properties_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_soong_bp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_soong_bp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ebuild_pkgbuild_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_ebuild_pkgbuild_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wavefront_obj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_wavefront_obj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_nasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6590,6 +6627,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_arb_skeleton(source, path, band=band)
     if suf in (".prg", ".ch"):
         return extract_xbase_skeleton(source, path, band=band)
+    if suf == ".properties":
+        return extract_properties_skeleton(source, path, band=band)
+    if suf == ".bp":
+        return extract_soong_bp_skeleton(source, path, band=band)
+    if suf == ".ebuild" or Path(path).name == "PKGBUILD":
+        return extract_ebuild_pkgbuild_skeleton(source, path, band=band)
+    if suf in (".obj", ".mtl"):
+        return extract_wavefront_obj_skeleton(source, path, band=band)
+    if suf == ".nasm":
+        return extract_nasm_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
