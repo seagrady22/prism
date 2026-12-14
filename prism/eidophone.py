@@ -1,0 +1,849 @@
+"""Code Eidophone — Discrete Spectral Graph Partitioning & Nodal-Line Analyzer (zero external deps).
+
+Treats a codebase dependency graph G = (V, E, W) like Margaret Watts-Hughes's Eidophone
+(the vocal/membrane cousin of Chladni plates):
+
+    L_sym = I - D^{-1/2} A D^{-1/2},      L_sym * u_k = lambda_k * u_k
+
+Sweeping resonant frequencies 0 = lambda_0 <= lambda_1 <= lambda_2 <= ... <= lambda_K:
+  - Vibrating lobes (psi_k >> 0 vs psi_k << 0) reveal the codebase's TRUE decoupled subsystems
+    regardless of folder names (Cheeger's inequality).
+  - Nodal lines (|psi_k| ~ 0) pinpoint the EXACT load-bearing bridge/interface files where
+    edits trigger global rebuilds (Wave 0 Interface Freeze for `prism/build_planner.py`).
+  - Edge tension w_ij * (psi_k(i) - psi_k(j))^2 ranks the exact 1-3 import/call edges to cut
+    to decouple a monolith cleanly.
+  - Eigengap Delta_k = lambda_{k+1} - lambda_k identifies the natural subsystem count K*.
+  - Dual-Laplacian Modal Mismatch compares static code coupling (L_code) against git commit
+    co-change coupling (L_git) to surface invisible implicit contracts (files edited together
+    with zero static import edge).
+
+100% pure Python standard library (zero numpy/scipy dependencies):
+  - Small components (n <= 64): exact dense symmetric Jacobi eigensolver.
+  - Large components (n > 64): full-reorthogonalized Sparse Lanczos on M = 2I - L_sym
+    orthogonal to the exact DC mode v_0 = D^{1/2} 1 / ||D^{1/2} 1||, plus Jacobi on T_m.
+"""
+from __future__ import annotations
+
+import ast
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+import math
+import pathlib
+import re
+import subprocess
+from typing import Any, Mapping, Sequence
+
+__all__ = [
+    "CodeGraph",
+    "build_code_graph",
+    "solve_laplacian_modes",
+    "sweep_eidophone",
+    "analyze_modal_mismatch",
+]
+
+_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "env",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        "target",
+        "dist",
+        "build",
+        "output",
+        "data",
+        "scratch",
+        "scratchpad",
+        "test_artifacts",
+        ".prism_hub",
+    }
+)
+
+_JS_IMPORT_RX = re.compile(
+    r"""(?:(?:import|export)\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.[^'"]+)['"]"""
+)
+_CPP_INCLUDE_RX = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
+_RUST_MOD_RX = re.compile(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.MULTILINE)
+_RUST_USE_RX = re.compile(r"\buse\s+(?:crate|super)::([A-Za-z0-9_:]+)")
+
+_SUPPORTED_GRAPH_EXTS: frozenset[str] = frozenset(
+    {".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs"}
+)
+
+
+@dataclass(frozen=True)
+class CodeGraph:
+    """Directed & undirected module dependency graph plus test-to-source edges."""
+
+    root: str
+    nodes: tuple[str, ...]  # non-test source files (relative POSIX paths)
+    test_nodes: tuple[str, ...]  # test files (relative POSIX paths)
+    directed_edges: tuple[tuple[int, int, float], ...]  # (src_idx -> dep_idx, weight)
+    undirected_adj: tuple[tuple[tuple[int, float], ...], ...]  # adj[u] = ((v, w), ...)
+    test_to_src: Mapping[str, tuple[str, ...]]  # test_rel -> directly imported/referenced src_rels
+    components: tuple[tuple[int, ...], ...]  # connected components of `nodes` sorted desc by size
+    isolated_indices: tuple[int, ...]  # zero-degree source nodes
+
+
+def _is_test_rel(rel: str) -> bool:
+    parts = [p.lower() for p in rel.split("/")]
+    name = parts[-1]
+    if any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1]):
+        return True
+    if name.startswith("test_") or name.endswith("_test.py") or name.endswith(".test.mjs") or name.endswith(".test.js") or name.endswith(".test.ts") or name.endswith(".spec.ts"):
+        return True
+    return False
+
+
+def _iter_repo_files(
+    root: pathlib.Path,
+    include_subdirs: Sequence[str] | None,
+    max_files: int,
+) -> list[pathlib.Path]:
+    bases = [root / s for s in include_subdirs] if include_subdirs else [root]
+    found: list[pathlib.Path] = []
+    seen: set[pathlib.Path] = set()
+    for base in bases:
+        if not base.exists():
+            continue
+        for fp in base.rglob("*"):
+            if not fp.is_file() or fp.is_symlink():
+                continue
+            rel_parts = fp.relative_to(root).parts
+            if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):
+                continue
+            if fp.suffix.lower() not in _SUPPORTED_GRAPH_EXTS:
+                continue
+            res = fp.resolve()
+            if res in seen:
+                continue
+            seen.add(res)
+            found.append(fp)
+    found.sort(key=lambda p: p.relative_to(root).as_posix())
+    return found[:max_files]
+
+
+def _py_mod_name(rel_posix: str) -> str:
+    p = pathlib.PurePosixPath(rel_posix).with_suffix("")
+    parts = list(p.parts)
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Return `(base_mod, (sub_candidates...))` tuples so `from pkg import submod` links
+    directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`."""
+    try:
+        tree = ast.parse(txt)
+    except SyntaxError:
+        return []
+    cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name:
+                    out.append((alias.name, ()))
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level > 0:
+                pkg = cur_parts[: -node.level] if node.level <= len(cur_parts) else []
+                base = ".".join(pkg + ([base] if base else []))
+            if base:
+                subs = tuple(
+                    f"{base}.{alias.name}"
+                    for alias in node.names
+                    if alias.name and alias.name != "*"
+                )
+                out.append((base, subs))
+    return out
+
+
+def _resolve_py_target(target: str, mod_to_idx: Mapping[str, int]) -> int | None:
+    parts = target.split(".")
+    for L in range(len(parts), 0, -1):
+        cand = ".".join(parts[:L])
+        if cand in mod_to_idx:
+            return mod_to_idx[cand]
+    return None
+
+
+def _resolve_rel_js(src_fp: pathlib.Path, raw_imp: str, by_res: Mapping[pathlib.Path, int]) -> int | None:
+    cand_base = (src_fp.parent / raw_imp).resolve()
+    candidates = [cand_base]
+    if not cand_base.suffix:
+        for ext in (".mjs", ".js", ".ts", ".tsx", ".jsx", ".cjs"):
+            candidates.append(cand_base.with_suffix(ext))
+            candidates.append(cand_base / f"index{ext}")
+    for c in candidates:
+        if c in by_res:
+            return by_res[c]
+    return None
+
+
+def build_code_graph(
+    root: str | pathlib.Path,
+    *,
+    include_subdirs: Sequence[str] | None = None,
+    test_subdirs: Sequence[str] | None = None,
+    max_files: int = 2000,
+) -> CodeGraph:
+    """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust."""
+    root_p = pathlib.Path(root).resolve()
+    all_fps = _iter_repo_files(root_p, include_subdirs, max_files=max_files)
+    if test_subdirs:
+        extra_tests = _iter_repo_files(root_p, test_subdirs, max_files=max_files)
+        seen_all = {p.resolve() for p in all_fps}
+        for fp in extra_tests:
+            if fp.resolve() not in seen_all:
+                all_fps.append(fp)
+                seen_all.add(fp.resolve())
+        all_fps.sort(key=lambda p: p.relative_to(root_p).as_posix())
+
+    src_fps: list[pathlib.Path] = []
+    test_fps: list[pathlib.Path] = []
+    for fp in all_fps:
+        rel = fp.relative_to(root_p).as_posix()
+        if _is_test_rel(rel):
+            test_fps.append(fp)
+        else:
+            src_fps.append(fp)
+
+    nodes = tuple(fp.relative_to(root_p).as_posix() for fp in src_fps)
+    test_nodes = tuple(fp.relative_to(root_p).as_posix() for fp in test_fps)
+    n = len(nodes)
+
+    # Lookup indices for multi-language resolution
+    mod_to_idx: dict[str, int] = {}
+    by_res: dict[pathlib.Path, int] = {}
+    by_basename: dict[str, list[int]] = defaultdict(list)
+    rust_stem_to_idx: dict[str, int] = {}
+
+    for i, fp in enumerate(src_fps):
+        rel = nodes[i]
+        by_res[fp.resolve()] = i
+        by_basename[fp.name].append(i)
+        suf = fp.suffix.lower()
+        if suf == ".py":
+            mod = _py_mod_name(rel)
+            if mod:
+                mod_to_idx[mod] = i
+        elif suf == ".rs":
+            rust_stem_to_idx[fp.stem] = i
+
+    def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
+        hits: Counter[int] = Counter()
+        try:
+            txt = fp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return hits
+        suf = fp.suffix.lower()
+        if suf == ".py":
+            for base, subs in _extract_py_imports(txt, rel):
+                if not subs:
+                    j = _resolve_py_target(base, mod_to_idx)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+                    continue
+                for sub in subs:
+                    # Prefer exact submodule match; fall back to `base` only if `sub` is a symbol inside `base`.
+                    j = mod_to_idx.get(sub)
+                    if j is None:
+                        j = _resolve_py_target(base, mod_to_idx)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+        elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
+            for m in _JS_IMPORT_RX.finditer(txt):
+                j = _resolve_rel_js(fp, m.group(1), by_res)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+        elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
+            for m in _CPP_INCLUDE_RX.finditer(txt):
+                inc = m.group(1)
+                cand = (fp.parent / inc).resolve()
+                if cand in by_res and by_res[cand] != self_idx:
+                    hits[by_res[cand]] += 1
+                else:
+                    bname = pathlib.PurePosixPath(inc).name
+                    matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
+                    if len(matches) == 1:
+                        hits[matches[0]] += 1
+        elif suf == ".rs":
+            for m in _RUST_MOD_RX.finditer(txt):
+                j = rust_stem_to_idx.get(m.group(1))
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+            for m in _RUST_USE_RX.finditer(txt):
+                top = m.group(1).split("::", 1)[0]
+                j = rust_stem_to_idx.get(top)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+        return hits
+
+    dir_weights: dict[tuple[int, int], float] = defaultdict(float)
+    undir_weights: dict[tuple[int, int], float] = defaultdict(float)
+
+    for i, fp in enumerate(src_fps):
+        hits = _find_targets_for_file(fp, nodes[i], i)
+        for j, cnt in hits.items():
+            w = float(cnt)
+            dir_weights[(i, j)] += w
+            a, b = (i, j) if i < j else (j, i)
+            undir_weights[(a, b)] += w
+
+    directed_edges = tuple(sorted((u, v, w) for (u, v), w in dir_weights.items()))
+    adj_lists: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    for (a, b), w in sorted(undir_weights.items()):
+        adj_lists[a].append((b, w))
+        adj_lists[b].append((a, w))
+    undirected_adj = tuple(tuple(row) for row in adj_lists)
+
+    # Connected components & isolated zero-edge source islands
+    visited = [False] * n
+    comps: list[tuple[int, ...]] = []
+    isolated: list[int] = []
+    for i in range(n):
+        if not adj_lists[i]:
+            isolated.append(i)
+            continue
+        if visited[i]:
+            continue
+        stack = [i]
+        visited[i] = True
+        comp: list[int] = []
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v, _ in adj_lists[u]:
+                if not visited[v]:
+                    visited[v] = True
+                    stack.append(v)
+        comps.append(tuple(sorted(comp)))
+    comps.sort(key=lambda c: (-len(c), c[0]))
+
+    # Map every test file to the source files it imports/references
+    test_to_src: dict[str, tuple[str, ...]] = {}
+    for fp, trel in zip(test_fps, test_nodes):
+        hits = _find_targets_for_file(fp, trel, None)
+        # Fallback name match (e.g. test_foo.py -> foo.py, foo.test.mjs -> foo.mjs) when no explicit import matched
+        if not hits:
+            stem = fp.stem
+            if stem.startswith("test_"):
+                stem = stem[5:]
+            elif stem.endswith("_test"):
+                stem = stem[:-5]
+            elif stem.endswith(".test") or stem.endswith(".spec"):
+                stem = stem[:-5]
+            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".cpp", ".c"):
+                cands = by_basename.get(stem + cand_ext, ())
+                if len(cands) == 1:
+                    hits[cands[0]] += 1
+                    break
+        test_to_src[trel] = tuple(sorted(nodes[j] for j in hits))
+
+    return CodeGraph(
+        root=str(root_p),
+        nodes=nodes,
+        test_nodes=test_nodes,
+        directed_edges=directed_edges,
+        undirected_adj=undirected_adj,
+        test_to_src=test_to_src,
+        components=tuple(comps),
+        isolated_indices=tuple(isolated),
+    )
+
+
+# =============================================================================
+# Pure-Stdlib Linear Algebra: Dense Jacobi + Full-Reorthogonalized Sparse Lanczos
+# =============================================================================
+
+
+def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1e-10) -> tuple[list[float], list[list[float]]]:
+    """Symmetric eigendecomposition (eigenvalues ascending, eigenvectors as columns) in pure Python."""
+    n = len(mat)
+    if n == 0:
+        return [], []
+    if n == 1:
+        return [mat[0][0]], [[1.0]]
+    A = [row[:] for row in mat]
+    V = [[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+
+    for _ in range(max_sweeps):
+        max_off = 0.0
+        for p in range(n - 1):
+            row_p = A[p]
+            for q in range(p + 1, n):
+                val = abs(row_p[q])
+                if val > max_off:
+                    max_off = val
+        if max_off < tol:
+            break
+        for p in range(n - 1):
+            for q in range(p + 1, n):
+                apq = A[p][q]
+                if abs(apq) <= tol * 0.1:
+                    continue
+                app = A[p][p]
+                aqq = A[q][q]
+                tau = (aqq - app) / (2.0 * apq)
+                t = (1.0 / (tau + math.hypot(1.0, tau))) if tau >= 0.0 else (-1.0 / (-tau + math.hypot(1.0, tau)))
+                c = 1.0 / math.hypot(1.0, t)
+                s = t * c
+
+                A[p][p] = app - t * apq
+                A[q][q] = aqq + t * apq
+                A[p][q] = 0.0
+                A[q][p] = 0.0
+                for r in range(n):
+                    if r != p and r != q:
+                        arp = A[r][p]
+                        arq = A[r][q]
+                        nrp = c * arp - s * arq
+                        nrq = s * arp + c * arq
+                        A[r][p] = nrp
+                        A[p][r] = nrp
+                        A[r][q] = nrq
+                        A[q][r] = nrq
+                    vrp = V[r][p]
+                    vrq = V[r][q]
+                    V[r][p] = c * vrp - s * vrq
+                    V[r][q] = s * vrp + c * vrq
+
+    order = sorted(range(n), key=lambda i: A[i][i])
+    evals = [A[i][i] for i in order]
+    evecs = [[V[r][i] for i in order] for r in range(n)]
+    return evals, evecs
+
+
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return math.fsum(x * y for x, y in zip(a, b))
+
+
+def _norm(v: Sequence[float]) -> float:
+    return math.sqrt(max(0.0, _dot(v, v)))
+
+
+def solve_laplacian_modes(
+    adj: Sequence[Sequence[tuple[int, float]]],
+    *,
+    num_modes: int = 10,
+    lanczos_steps: int | None = None,
+) -> tuple[list[float], list[list[float]], list[float]]:
+    """Compute the smallest `num_modes` nonzero eigenpairs of L_sym = I - D^{-1/2} A D^{-1/2}
+    on a connected graph with positive degrees.
+
+    Returns `(eigenvalues, rw_eigenvectors, residuals)` where each eigenvector is in random-walk
+    coordinates `psi_k = D^{-1/2} u_k`, scaled so `max(|psi_k|) == 1.0`.
+    """
+    n = len(adj)
+    if n < 2:
+        return [], [], []
+    k_want = min(num_modes, n - 1)
+    deg = [math.fsum(w for _, w in row) for row in adj]
+    inv_sqrt = [1.0 / math.sqrt(d) if d > 0.0 else 0.0 for d in deg]
+
+    def _apply_lsym(x: Sequence[float]) -> list[float]:
+        out = [0.0] * n
+        for i in range(n):
+            is_i = inv_sqrt[i]
+            s = 0.0
+            for j, w in adj[i]:
+                s += w * inv_sqrt[j] * x[j]
+            out[i] = x[i] - is_i * s
+        return out
+
+    # Exact dense Jacobi for small/medium components (n <= 64)
+    if n <= 64:
+        L = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            L[i][i] = 1.0
+            is_i = inv_sqrt[i]
+            for j, w in adj[i]:
+                L[i][j] -= is_i * w * inv_sqrt[j]
+        evals_all, V = _jacobi_eigh(L)
+        evals: list[float] = []
+        psis: list[list[float]] = []
+        resids: list[float] = []
+        for idx in range(1, 1 + k_want):
+            lam = max(0.0, evals_all[idx])
+            u = [V[r][idx] for r in range(n)]
+            lu = _apply_lsym(u)
+            res = _norm([lu[r] - lam * u[r] for r in range(n)])
+            psi = [inv_sqrt[r] * u[r] for r in range(n)]
+            mx = max((abs(v) for v in psi), default=1.0) or 1.0
+            # Deterministic sign convention: largest magnitude component positive
+            peak_i = max(range(n), key=lambda r: abs(psi[r]))
+            sgn = -1.0 if psi[peak_i] < 0 else 1.0
+            psis.append([sgn * v / mx for v in psi])
+            evals.append(lam)
+            resids.append(res)
+        return evals, psis, resids
+
+    # Large components (n > 64): Full-Reorthogonalized Sparse Lanczos on M = 2I - L_sym
+    # Largest eigenvalues mu = 2 - lambda of M give smallest nonzero frequencies lambda of L_sym!
+    total_d = math.fsum(deg) or 1.0
+    v0 = [math.sqrt(d / total_d) for d in deg]  # exact DC mode (lambda_0 = 0, mu_0 = 2)
+
+    def _apply_M(x: Sequence[float]) -> list[float]:
+        out = [0.0] * n
+        for i in range(n):
+            is_i = inv_sqrt[i]
+            s = 0.0
+            for j, w in adj[i]:
+                s += w * inv_sqrt[j] * x[j]
+            out[i] = x[i] + is_i * s
+        return out
+
+    # Deterministic smooth non-degenerate seed orthogonal to v0
+    q = [math.sin(1.61803398875 * (i + 1)) + 0.37 * math.cos(2.718281828 * (i + 1)) for i in range(n)]
+    c0 = _dot(q, v0)
+    q = [q[i] - c0 * v0[i] for i in range(n)]
+    qn = _norm(q) or 1.0
+    q = [x / qn for x in q]
+
+    m_steps = lanczos_steps if lanczos_steps is not None else min(n - 1, max(96, 8 * k_want + 32))
+    Q: list[list[float]] = []
+    alphas: list[float] = []
+    betas: list[float] = []
+
+    for step in range(m_steps):
+        Q.append(q)
+        w = _apply_M(q)
+        # Reorthogonalize against v0 first
+        c0 = _dot(w, v0)
+        if abs(c0) > 1e-15:
+            w = [w[i] - c0 * v0[i] for i in range(n)]
+        if step > 0:
+            prev_q = Q[step - 1]
+            pb = betas[-1]
+            w = [w[i] - pb * prev_q[i] for i in range(n)]
+        alpha = _dot(w, q)
+        alphas.append(alpha)
+        w = [w[i] - alpha * q[i] for i in range(n)]
+        # Full modified Gram-Schmidt reorthogonalization (prevents Lanczos ghost modes)
+        for prev in Q:
+            proj = _dot(w, prev)
+            if abs(proj) > 1e-14:
+                w = [w[i] - proj * prev[i] for i in range(n)]
+        c0 = _dot(w, v0)
+        if abs(c0) > 1e-14:
+            w = [w[i] - c0 * v0[i] for i in range(n)]
+        beta = _norm(w)
+        if beta < 1e-11 or step == m_steps - 1:
+            break
+        betas.append(beta)
+        q = [x / beta for x in w]
+
+    m = len(Q)
+    T = [[0.0] * m for _ in range(m)]
+    for i in range(m):
+        T[i][i] = alphas[i]
+        if i < len(betas):
+            T[i][i + 1] = betas[i]
+            T[i + 1][i] = betas[i]
+
+    mu_all, Y = _jacobi_eigh(T)
+    # Largest mu values sit at the END of ascending `mu_all`
+    evals = []
+    psis = []
+    resids = []
+    for idx in range(m - 1, max(-1, m - 1 - k_want), -1):
+        mu = mu_all[idx]
+        lam = max(0.0, 2.0 - mu)
+        u = [0.0] * n
+        for r in range(m):
+            yr = Y[r][idx]
+            qr = Q[r]
+            for i in range(n):
+                u[i] += yr * qr[i]
+        un = _norm(u) or 1.0
+        u = [x / un for x in u]
+        lu = _apply_lsym(u)
+        res = _norm([lu[i] - lam * u[i] for i in range(n)])
+        psi = [inv_sqrt[i] * u[i] for i in range(n)]
+        mx = max((abs(v) for v in psi), default=1.0) or 1.0
+        peak_i = max(range(n), key=lambda r: abs(psi[r]))
+        sgn = -1.0 if psi[peak_i] < 0 else 1.0
+        psis.append([sgn * v / mx for v in psi])
+        evals.append(lam)
+        resids.append(res)
+
+    return evals, psis, resids
+
+
+# =============================================================================
+# Eidophone Sweep, Resonant Cells & Dual-Laplacian Git Modal Mismatch
+# =============================================================================
+
+
+def _pkg_bucket(rel_path: str) -> str:
+    parts = rel_path.split("/")
+    if len(parts) >= 2:
+        return "/".join(parts[:2])
+    return parts[0]
+
+
+def sweep_eidophone(
+    graph: CodeGraph,
+    *,
+    max_modes: int = 10,
+    nodal_threshold: float = 0.15,
+    lobe_threshold: float = 0.25,
+) -> dict[str, Any]:
+    """Vibrate the largest connected component of `graph` across resonant modes lambda_1..lambda_K."""
+    if not graph.components:
+        return {
+            "root": graph.root,
+            "nodes_count": len(graph.nodes),
+            "test_nodes_count": len(graph.test_nodes),
+            "lcc_size": 0,
+            "connected_components": [],
+            "isolated_islands": [graph.nodes[i] for i in graph.isolated_indices],
+            "resonant_frequencies": [],
+            "eigengap_k": 1,
+            "modes": [],
+            "global_nodal_spine": [],
+            "spectral_cells": {},
+        }
+
+    lcc = graph.components[0]
+    lcc_map = {orig: local for local, orig in enumerate(lcc)}
+    lcc_names = [graph.nodes[orig] for orig in lcc]
+    n_lcc = len(lcc)
+
+    local_adj: list[list[tuple[int, float]]] = [[] for _ in range(n_lcc)]
+    local_deg: list[float] = [0.0] * n_lcc
+    for local_i, orig_i in enumerate(lcc):
+        for orig_j, w in graph.undirected_adj[orig_i]:
+            if orig_j in lcc_map:
+                local_adj[local_i].append((lcc_map[orig_j], w))
+                local_deg[local_i] += w
+
+    evals, psis, resids = solve_laplacian_modes(local_adj, num_modes=max_modes)
+
+    # Strongest eigengap Delta_k = lambda_{k+1} - lambda_k -> natural subsystem count K*
+    gaps: list[tuple[float, int, float]] = []
+    for k in range(len(evals) - 1):
+        # k=0 is lambda_1 (2 parts); gap after lambda_{k+1} suggests K = k + 2 parts
+        gaps.append((round(evals[k + 1] - evals[k], 5), k + 2, round(evals[k], 5)))
+    best_gap = max(gaps, key=lambda t: t[0]) if gaps else (0.0, 2, 0.0)
+
+    modes_out: list[dict[str, Any]] = []
+    nodal_hits: Counter[int] = Counter()
+
+    for m_idx, (lam, psi, res) in enumerate(zip(evals, psis, resids), start=1):
+        pos = sorted(((psi[i], lcc_names[i]) for i in range(n_lcc) if psi[i] > lobe_threshold), reverse=True)
+        neg = sorted(((psi[i], lcc_names[i]) for i in range(n_lcc) if psi[i] < -lobe_threshold))
+        nodal = sorted(
+            ((local_deg[i], abs(psi[i]), lcc_names[i], i) for i in range(n_lcc) if abs(psi[i]) <= nodal_threshold),
+            key=lambda t: (-t[0], t[1]),
+        )
+        if m_idx <= min(4, len(evals)):
+            for _, _, _, li in nodal:
+                nodal_hits[li] += 1
+
+        # Dominant lobe package breakdown
+        lobe_nodes = [fn for _, fn in pos] + [fn for _, fn in neg]
+        pkg_counts = Counter(_pkg_bucket(fn) for fn in lobe_nodes).most_common(4)
+
+        # Edge tension across nodal sign crossing
+        cut_edges: list[dict[str, Any]] = []
+        for i in range(n_lcc):
+            for j, w in local_adj[i]:
+                if j <= i:
+                    continue
+                if psi[i] * psi[j] <= 0.0:
+                    tension = w * (psi[i] - psi[j]) ** 2
+                    cut_edges.append(
+                        {
+                            "tension": round(tension, 4),
+                            "src": lcc_names[i],
+                            "dst": lcc_names[j],
+                            "weight": w,
+                        }
+                    )
+        cut_edges.sort(key=lambda r: (-r["tension"], r["src"], r["dst"]))
+
+        modes_out.append(
+            {
+                "mode": m_idx,
+                "lambda": round(lam, 5),
+                "residual": round(res, 6),
+                "pole_pos_count": len(pos),
+                "pole_neg_count": len(neg),
+                "nodal_count": len(nodal),
+                "pole_pos_top": [{"file": fn, "psi": round(val, 4)} for val, fn in pos[:8]],
+                "pole_neg_top": [{"file": fn, "psi": round(val, 4)} for val, fn in neg[:8]],
+                "nodal_bridge_top": [
+                    {"file": fn, "degree": int(deg_v), "abs_psi": round(ap, 4)}
+                    for deg_v, ap, fn, _ in nodal[:6]
+                ],
+                "resonant_domains": [{"domain": dom, "count": cnt} for dom, cnt in pkg_counts],
+                "top_cut_edges": cut_edges[:5],
+            }
+        )
+
+    # Global Nodal Spine: highest-degree nodes sitting near psi ~ 0 across the lowest resonant modes
+    n_low = max(1, min(4, len(evals)))
+    spine_cands = [
+        {
+            "file": lcc_names[li],
+            "degree": int(local_deg[li]),
+            "nodal_modes": nodal_hits[li],
+            "spine_score": round(local_deg[li] * (nodal_hits[li] / n_low), 2),
+        }
+        for li in range(n_lcc)
+        if nodal_hits[li] >= max(1, n_low - 1) and local_deg[li] >= 3
+    ]
+    spine_cands.sort(key=lambda r: (-r["spine_score"], -r["degree"], r["file"]))
+
+    # Assign each LCC node to its dominant resonant cell (peak |psi_m| across low modes, or "nodal-spine")
+    spectral_cells: dict[str, str] = {}
+    for orig in graph.isolated_indices:
+        spectral_cells[graph.nodes[orig]] = f"island:{_pkg_bucket(graph.nodes[orig])}"
+    for c_idx, comp in enumerate(graph.components[1:], start=1):
+        dom = Counter(_pkg_bucket(graph.nodes[o]) for o in comp).most_common(1)[0][0]
+        for o in comp:
+            spectral_cells[graph.nodes[o]] = f"comp-{c_idx}:{dom}"
+    k_assign = min(len(psis), max(2, min(8, best_gap[1])))
+    for li, fn in enumerate(lcc_names):
+        if k_assign == 0:
+            spectral_cells[fn] = "core"
+            continue
+        best_m = 0
+        best_val = 0.0
+        for m in range(k_assign):
+            v = psis[m][li]
+            if abs(v) > abs(best_val):
+                best_val = v
+                best_m = m + 1
+        if abs(best_val) <= nodal_threshold:
+            spectral_cells[fn] = "nodal-spine"
+        else:
+            sign_lbl = "+" if best_val > 0 else "-"
+            spectral_cells[fn] = f"mode-{best_m}{sign_lbl}"
+
+    return {
+        "root": graph.root,
+        "nodes_count": len(graph.nodes),
+        "test_nodes_count": len(graph.test_nodes),
+        "lcc_size": n_lcc,
+        "connected_components": [
+            {
+                "index": idx,
+                "size": len(comp),
+                "top_domain": Counter(_pkg_bucket(graph.nodes[o]) for o in comp).most_common(1)[0][0],
+                "sample": [graph.nodes[o] for o in comp[:4]],
+            }
+            for idx, comp in enumerate(graph.components[:10])
+        ],
+        "isolated_islands_count": len(graph.isolated_indices),
+        "isolated_islands_sample": [graph.nodes[i] for i in graph.isolated_indices[:10]],
+        "resonant_frequencies": [round(x, 5) for x in evals],
+        "eigengap_k": best_gap[1],
+        "eigengap_delta": best_gap[0],
+        "modes": modes_out,
+        "global_nodal_spine": spine_cands[:12],
+        "spectral_cells": spectral_cells,
+    }
+
+
+def analyze_modal_mismatch(
+    root: str | pathlib.Path,
+    graph: CodeGraph,
+    eidophone_result: Mapping[str, Any] | None = None,
+    *,
+    max_commits: int = 250,
+    min_cochanges: int = 3,
+    max_files_per_commit: int = 18,
+    top_n: int = 15,
+) -> dict[str, Any]:
+    """Dual-Laplacian Modal Mismatch: compare git co-change coupling (L_git) against static code
+    imports (L_code) to detect invisible implicit contracts (co-edited files with 0 static edge)."""
+    root_p = pathlib.Path(root).resolve()
+    node_set = set(graph.nodes)
+    node_idx = {fn: i for i, fn in enumerate(graph.nodes)}
+
+    # Precompute 1-hop static neighbors
+    static_edges: set[tuple[int, int]] = set()
+    for u, nbrs in enumerate(graph.undirected_adj):
+        for v, _ in nbrs:
+            if u < v:
+                static_edges.add((u, v))
+
+    try:
+        proc = subprocess.run(
+            ["git", "log", f"-n{max_commits}", "--name-only", "--pretty=format:===COMMIT==="],
+            cwd=str(root_p),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"commits_scanned": 0, "hidden_contracts": [], "error": "git log unavailable"}
+
+    if proc.returncode != 0:
+        return {"commits_scanned": 0, "hidden_contracts": [], "error": proc.stderr.strip()[:160]}
+
+    file_commits: Counter[str] = Counter()
+    pair_cochanges: Counter[tuple[str, str]] = Counter()
+    commits_scanned = 0
+    cur_files: list[str] = []
+
+    def _flush(files: list[str]) -> None:
+        nonlocal commits_scanned
+        uniq = sorted({f for f in files if f in node_set})
+        if not uniq or len(uniq) > max_files_per_commit:
+            return
+        commits_scanned += 1
+        for f in uniq:
+            file_commits[f] += 1
+        for i in range(len(uniq)):
+            for j in range(i + 1, len(uniq)):
+                pair_cochanges[(uniq[i], uniq[j])] += 1
+
+    for line in proc.stdout.splitlines():
+        if line.strip() == "===COMMIT===":
+            _flush(cur_files)
+            cur_files = []
+        elif line.strip():
+            cur_files.append(line.strip())
+    _flush(cur_files)
+
+    cells = (eidophone_result or {}).get("spectral_cells", {})
+    hidden: list[dict[str, Any]] = []
+    for (fa, fb), co in pair_cochanges.items():
+        if co < min_cochanges:
+            continue
+        ia, ib = node_idx[fa], node_idx[fb]
+        pair_key = (ia, ib) if ia < ib else (ib, ia)
+        if pair_key in static_edges:
+            continue
+        # Jaccard co-change coupling in L_git
+        denom = file_commits[fa] + file_commits[fb] - co
+        jaccard = co / max(1, denom)
+        ca, cb = cells.get(fa, "?"), cells.get(fb, "?")
+        cross_cell = ca != cb
+        score = round(co * jaccard * (1.35 if cross_cell else 1.0), 3)
+        hidden.append(
+            {
+                "file_a": fa,
+                "file_b": fb,
+                "cochanges": co,
+                "git_jaccard": round(jaccard, 3),
+                "cell_a": ca,
+                "cell_b": cb,
+                "cross_cell": cross_cell,
+                "mismatch_score": score,
+            }
+        )
+    hidden.sort(key=lambda r: (-r["mismatch_score"], -r["cochanges"], r["file_a"]))
+    return {
+        "commits_scanned": commits_scanned,
+        "hidden_contracts": hidden[:top_n],
+    }
