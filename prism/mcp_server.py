@@ -70,6 +70,7 @@ from prism.dsp_fx import (
     vocoder_cross_synth,
 )
 from prism.v3_cache import SingleFlightCoalescer, TypoCorrector
+from prism.v4_primitives import BoundedSlackPacketCache, NegativeLookupCache
 from prism.keys import (
     LEDGER_SUFFIXES,
     extract_ledger_skeleton,
@@ -125,7 +126,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -238,6 +239,30 @@ _DENY_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
 _EXTRA_CPP_SUFFIXES: frozenset[str] = frozenset({".c", ".cxx", ".hh", ".hxx"})
 _JSX_SUFFIXES: frozenset[str] = frozenset({".tsx", ".jsx"})
 _MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown"})
+_DIR_EXPAND_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "build",
+        "dist",
+        "target",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".tox",
+        ".cache",
+    }
+)
+_DIR_EXPAND_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".py", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl",
+        ".rs", ".go", ".zig", ".ts", ".tsx", ".js", ".jsx", ".sql", ".md", ".markdown",
+    }
+)
 
 
 class SecurityError(ValueError):
@@ -1290,6 +1315,9 @@ class PrismMCPServer:
 
         self._typo_corrector = TypoCorrector()
         self._single_flight = SingleFlightCoalescer()
+        self._neg_cache = NegativeLookupCache()
+        self._neg_file_shas: dict[str, str] = {}
+        self._packet_cache = BoundedSlackPacketCache()
 
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "prism_skeleton": self.tool_prism_skeleton,
@@ -1466,6 +1494,47 @@ class PrismMCPServer:
         label, _, text, byte_len, _ = self._read_safe_file_meta(raw_path)
         return label, text, byte_len
 
+    def _expand_directory_entries(self, raw_path: str, max_count: int) -> list[str]:
+        """Safely expand a directory argument into bounded, sorted, non-sensitive source files."""
+        label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
+        if not os.path.isdir(real):
+            return [raw_path]
+        found: list[str] = []
+        for dirpath, dirnames, filenames in os.walk(real, followlinks=False):
+            # Prune hidden/build/denied directories in-place before descending
+            kept_dirs: list[str] = []
+            for d in sorted(dirnames):
+                if d in _DIR_EXPAND_SKIP_DIRS or d.startswith("."):
+                    continue
+                cand_d = os.path.join(dirpath, d)
+                real_d = os.path.realpath(cand_d)
+                if not _is_within_root(real_d, matched_root) or _matches_deny_list(cand_d) or _matches_deny_list(real_d):
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
+            for fn in sorted(filenames):
+                if Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES:
+                    continue
+                cand_f = os.path.join(dirpath, fn)
+                if os.path.islink(cand_f):
+                    continue
+                real_f = os.path.realpath(cand_f)
+                if not _is_within_root(real_f, matched_root) or _matches_deny_list(cand_f) or _matches_deny_list(real_f):
+                    continue
+                try:
+                    st = os.stat(real_f)
+                except OSError:
+                    continue
+                file_cap = MAX_MD_FILE_BYTES if Path(real_f).suffix.lower() in _MD_SUFFIXES else MAX_FILE_BYTES
+                if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > file_cap:
+                    continue
+                found.append(real_f)
+                if len(found) >= max_count:
+                    return found
+        if not found:
+            raise ValueError(f"Directory {label!r} contains no supported non-sensitive source files.")
+        return found
+
     def _load_paths_detailed(
         self,
         raw_paths: Any,
@@ -1484,21 +1553,42 @@ class PrismMCPServer:
         if len(raw_paths) > MAX_FILES_PER_CALL:
             raise ValueError(f"Too many files ({len(raw_paths)} > {MAX_FILES_PER_CALL}).")
 
+        expanded_inputs: list[tuple[str, bool]] = []
+        for item in raw_paths:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("Every entry in 'paths' must be a non-empty string.")
+            rem = MAX_FILES_PER_CALL - len(expanded_inputs)
+            if rem <= 0:
+                break
+            _, real_probe, _ = self._resolve_allowed_file_with_root(item)
+            if os.path.isdir(real_probe):
+                for fp_str in self._expand_directory_entries(item, rem):
+                    expanded_inputs.append((fp_str, True))
+            else:
+                expanded_inputs.append((item, False))
+
         loaded: list[tuple[str, str, str, _FileFingerprint]] = []
         seen_canonical: set[str] = set()
         total_bytes = 0
 
-        for item in raw_paths:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError("Every entry in 'paths' must be a non-empty string.")
-            label, compact, text, byte_len, fp = self._read_safe_file_meta(item)
+        for item, from_dir in expanded_inputs:
+            try:
+                label, compact, text, byte_len, fp = self._read_safe_file_meta(item)
+            except ValueError:
+                if from_dir:
+                    continue
+                raise
             if label in seen_canonical:
                 continue
-            total_bytes += byte_len
-            if total_bytes > MAX_TOTAL_BYTES:
+            if total_bytes + byte_len > MAX_TOTAL_BYTES:
+                if from_dir and loaded:
+                    break
                 raise ValueError(f"Total read size exceeds per-call limit ({MAX_TOTAL_BYTES:,} bytes).")
+            total_bytes += byte_len
             seen_canonical.add(label)
             loaded.append((label, compact, text, fp))
+        if not loaded:
+            raise ValueError("No readable source files found within per-call size limits.")
 
         compact_counts = Counter(c for _, c, _, _ in loaded)
         canonical_files: list[str] = []
@@ -1618,7 +1708,7 @@ class PrismMCPServer:
             sources_by_ev,
             events_by_canonical,
             all_events,
-            _,
+            fingerprints,
         ) = self._load_paths_detailed(raw_paths)
 
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under max_tokens
@@ -1923,7 +2013,13 @@ class PrismMCPServer:
         if not isinstance(allow_large, bool):
             raise ValueError("'allow_large' must be a boolean.")
 
-        label, compact_label, text, _, _ = self._read_safe_file_meta(raw_path)
+        label, compact_label, text, _, fp = self._read_safe_file_meta(raw_path)
+        with self._lock:
+            prev_sha = self._neg_file_shas.get(compact_label)
+            if prev_sha is not None and prev_sha != fp.sha256:
+                self._neg_cache.invalidate_path(compact_label)
+            self._neg_file_shas[compact_label] = fp.sha256
+
         events = self._extract_cached_events(text, compact_label)
         ev_by_id = {ev.event_id: ev for ev in events}
 
@@ -1931,26 +2027,45 @@ class PrismMCPServer:
         missing_ids: list[str] = []
         ambiguous_ids: dict[str, list[str]] = {}
         auto_corrected: dict[str, str] = {}
+        neg_cache_hits: list[str] = []
         if raw_ids:
-            resolved_ids, missing_ids, ambiguous_ids = _resolve_event_ids(raw_ids, events)
-            # Clang Sema TypoCorrector: self-heal unique close event_id typos (never guesses on ties)
-            if missing_ids and events:
-                full_ids = [ev.event_id for ev in events]
-                still_missing: list[str] = []
-                seen_r = set(resolved_ids)
-                for mid in missing_ids:
-                    if mid in ambiguous_ids:
-                        still_missing.append(mid)
-                        continue
-                    healed, _ = self._typo_corrector.suggest(mid, full_ids, scope=compact_label)
-                    if healed is not None and healed in ev_by_id:
-                        auto_corrected[mid] = healed
-                        if healed not in seen_r:
-                            resolved_ids.append(healed)
-                            seen_r.add(healed)
-                    else:
-                        still_missing.append(mid)
-                missing_ids = still_missing
+            # FreeBSD/OpenMatrix negative-lookup short-circuit for previously proved misses
+            ids_to_lookup: list[str] = []
+            for rid in raw_ids:
+                r_clean = rid.strip()
+                if self._neg_cache.is_known_absent(compact_label, r_clean):
+                    neg_cache_hits.append(r_clean)
+                    missing_ids.append(r_clean)
+                else:
+                    ids_to_lookup.append(rid)
+
+            if ids_to_lookup:
+                r_res, r_miss, ambiguous_ids = _resolve_event_ids(ids_to_lookup, events)
+                resolved_ids.extend(r_res)
+                # Clang Sema TypoCorrector: self-heal unique close event_id typos (never guesses on ties)
+                if r_miss and events:
+                    full_ids = [ev.event_id for ev in events]
+                    still_missing: list[str] = []
+                    seen_r = set(resolved_ids)
+                    for mid in r_miss:
+                        if mid in ambiguous_ids:
+                            still_missing.append(mid)
+                            continue
+                        healed, _ = self._typo_corrector.suggest(mid, full_ids, scope=compact_label)
+                        if healed is not None and healed in ev_by_id:
+                            auto_corrected[mid] = healed
+                            if healed not in seen_r:
+                                resolved_ids.append(healed)
+                                seen_r.add(healed)
+                        else:
+                            still_missing.append(mid)
+                            self._neg_cache.record_miss(compact_label, mid, positive_count=len(events))
+                    missing_ids.extend(still_missing)
+                else:
+                    for mid in r_miss:
+                        if mid not in ambiguous_ids:
+                            self._neg_cache.record_miss(compact_label, mid, positive_count=len(events))
+                    missing_ids.extend(r_miss)
 
         if include_constants:
             seen_r = set(resolved_ids)
@@ -2053,6 +2168,8 @@ class PrismMCPServer:
             }
             if ambiguous_ids:
                 err_res["ambiguous_ids"] = ambiguous_ids
+            if neg_cache_hits:
+                err_res["negative_cache_hits"] = neg_cache_hits
             if events:
                 err_res["available_event_ids"] = [ev.event_id for ev in events[:30]]
             return err_res
@@ -2070,6 +2187,8 @@ class PrismMCPServer:
         if auto_corrected:
             result["auto_corrected"] = auto_corrected
             notes.append(f"Auto-corrected {len(auto_corrected)} event_id typo(s) via Clang-style unique-best lookup.")
+        if neg_cache_hits:
+            result["negative_cache_hits"] = neg_cache_hits
         if ambiguous_ids:
             result["ambiguous_ids"] = ambiguous_ids
         if partial:
@@ -2503,7 +2622,7 @@ class PrismMCPServer:
             sources_by_ev,
             events_by_canonical,
             all_events,
-            _,
+            fingerprints,
         ) = self._load_paths_detailed(raw_paths)
 
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
@@ -2690,6 +2809,22 @@ class PrismMCPServer:
             _prefer_raw, _cost_meta = should_passthrough_cost_based(raw_total, _single_skel_est)
             cost_passthrough_info = {"prefer_raw": _prefer_raw, **_cost_meta}
         req_preset = str(arguments.get("preset", "") or "").strip().upper()
+        pkt_cache_key = (
+            tuple((fp.label, fp.sha256) for fp in fingerprints),
+            task,
+            tuple(raw_keys),
+            passthrough_floor,
+            include_event_ids,
+            position_independent,
+            req_preset,
+            bool(arguments.get("gut_feeling", True)),
+            arguments.get("collapse_gaps"),
+        )
+        # OpenCV ocl.cpp bounded-slack best-fit packet reuse (<=12.5% oversize slack or exact hit)
+        cache_hit, cached_res, cache_meta = self._packet_cache.get(pkt_cache_key, budget_tokens)
+        if cache_hit and isinstance(cached_res, dict):
+            return {**cached_res, "packet_cache": cache_meta}
+
         if req_preset in KNOB_PRESETS:
             preset_name, preset_cfg = req_preset, dict(KNOB_PRESETS[req_preset])
         else:
@@ -3086,6 +3221,7 @@ class PrismMCPServer:
             safeguard = _jsx_or_low_ratio_note([event_labels[lbl] for lbl in skeleton_files], ratio)
             if safeguard:
                 result["note"] = safeguard
+        self._packet_cache.put(pkt_cache_key, budget_tokens, pkt_tokens, dict(result))
         return result
 
     # -----------------------------------------------------------------------

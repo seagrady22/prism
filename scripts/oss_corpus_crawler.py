@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -47,6 +48,7 @@ class RepoSpec:
     task: str
     sparse_paths: tuple[str, ...]
     priority: int = 10
+    wave: str = "wave6"
 
 
 # Curated high-signal Wave 6+ architectural corpus (28 iconic OSS systems across 6 domains).
@@ -354,6 +356,226 @@ DEFAULT_MANIFEST: tuple[RepoSpec, ...] = (
         sparse_paths=("src/steamnetworkingsockets/clientlib/steamnetworkingsockets_snp.cpp",),
         priority=2,
     ),
+    # --- Wave 7: Apache, unixODBC, ODBC Drivers, JUCE C++ Audio Plugins, Go/Rust/C Systems ---
+    RepoSpec(
+        slug="apache_httpd",
+        domain="web_server",
+        repo_url="https://github.com/apache/httpd.git",
+        task="event MPM connection state machine bucket brigades core_filters scoreboard request hooks",
+        sparse_paths=(
+            "server/mpm/event/event.c",
+            "server/core.c",
+            "server/core_filters.c",
+            "server/protocol.c",
+            "server/request.c",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="apache_apr",
+        domain="os",
+        repo_url="https://github.com/apache/apr.git",
+        task="hierarchical memory pool allocator apr_pools cleanup chain hash table poll",
+        sparse_paths=("memory/unix/apr_pools.c", "tables/apr_hash.c"),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="unixodbc",
+        domain="odbc",
+        repo_url="https://github.com/lurcher/unixODBC.git",
+        task="ODBC DriverManager handle state machine connection pooling SQLAllocHandle SQLConnect SQLExecDirect",
+        sparse_paths=(
+            "DriverManager/SQLAllocHandle.c",
+            "DriverManager/SQLConnect.c",
+            "DriverManager/SQLExecDirect.c",
+            "DriverManager/SQLGetData.c",
+            "DriverManager/__handles.c",
+            "DriverManager/__connection.c",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="psqlodbc",
+        domain="odbc",
+        repo_url="https://github.com/postgresql-interfaces/psqlodbc.git",
+        task="PostgreSQL ODBC driver connection statement execute cursor bind result conversion",
+        sparse_paths=("connection.c", "statement.c", "execute.c", "results.c", "bind.c"),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="freetds_odbc",
+        domain="odbc",
+        repo_url="https://github.com/FreeTDS/freetds.git",
+        task="TDS ODBC driver descriptor error diag sql2tds parameter binding connectparams",
+        sparse_paths=(
+            "src/odbc/odbc.c",
+            "src/odbc/descriptor.c",
+            "src/odbc/error.c",
+            "src/odbc/connectparams.c",
+            "src/odbc/convert_tds2sql.c",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="juce_vital",
+        domain="juce_dsp",
+        repo_url="https://github.com/mtytel/vital.git",
+        task="JUCE wavetable synth SIMD processor_router modulation matrix circular_queue feedback compressor",
+        sparse_paths=(
+            "src/synthesis/framework/processor.cpp",
+            "src/synthesis/framework/processor_router.cpp",
+            "src/synthesis/framework/circular_queue.h",
+            "src/synthesis/framework/feedback.cpp",
+            "src/synthesis/framework/operators.cpp",
+            "src/synthesis/modules/compressor_module.cpp",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="juce_surge_xt",
+        domain="juce_dsp",
+        repo_url="https://github.com/surge-synthesizer/surge.git",
+        task="JUCE SurgeSynthesizer lock-free memory pool modulation source patch DB query processor",
+        sparse_paths=(
+            "src/common/SurgeSynthesizer.cpp",
+            "src/common/ModulationSource.cpp",
+            "src/common/MemoryPool.h",
+            "src/common/PatchDBQueryParser.cpp",
+            "src/surge-xt/SurgeSynthProcessor.cpp",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="juce_dexed",
+        domain="juce_dsp",
+        repo_url="https://github.com/asb2m10/dexed.git",
+        task="JUCE DX7 FM synthesizer PluginProcessor PluginFx PluginData sysex tuning",
+        sparse_paths=(
+            "source/PluginProcessor.cpp",
+            "source/PluginProcessor.h",
+            "source/PluginFx.cpp",
+            "source/PluginData.cpp",
+            "source/Tuning.cpp",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="juce_chow_tape",
+        domain="juce_dsp",
+        repo_url="https://github.com/jatinchowdhury18/AnalogTapeModel.git",
+        task="JUCE analog tape hysteresis state-space solver oversampling PluginProcessor DCBlocker",
+        sparse_paths=(
+            "Plugin/Source/PluginProcessor.cpp",
+            "Plugin/Source/Processors/Hysteresis/HysteresisProcessing.cpp",
+            "Plugin/Source/Processors/Hysteresis/HysteresisProcessor.cpp",
+            "Plugin/Source/Processors/Hysteresis/HysteresisOps.h",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="juce_odin2",
+        domain="juce_dsp",
+        repo_url="https://github.com/TheWaveWarden/odin2.git",
+        task="JUCE polyphonic synth PluginProcessor audio value tree ADSR impulse response creator",
+        sparse_paths=(
+            "Source/PluginProcessor.cpp",
+            "Source/PluginProcessorMidi.cpp",
+            "Source/audio/ADSR.cpp",
+            "Source/audio/ImpulseResponseCreator.cpp",
+        ),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="zstd",
+        domain="compression",
+        repo_url="https://github.com/facebook/zstd.git",
+        task="zstd finite state entropy FSE Huffman sequence compression superblock dictionary",
+        sparse_paths=(
+            "lib/compress/zstd_compress.c",
+            "lib/compress/zstd_compress_sequences.c",
+            "lib/compress/fse_compress.c",
+            "lib/compress/huf_compress.c",
+        ),
+        priority=2,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="curl",
+        domain="networking",
+        repo_url="https://github.com/curl/curl.git",
+        task="libcurl multi state machine connection pool cache transfer altsvc",
+        sparse_paths=("lib/multi.c", "lib/url.c", "lib/transfer.c", "lib/altsvc.c"),
+        priority=2,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="libuv",
+        domain="os",
+        repo_url="https://github.com/libuv/libuv.git",
+        task="libuv event loop kqueue async threadpool timer heap",
+        sparse_paths=("src/unix/core.c", "src/unix/kqueue.c", "src/unix/async.c", "src/threadpool.c"),
+        priority=2,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="haproxy",
+        domain="networking",
+        repo_url="https://github.com/haproxy/haproxy.git",
+        task="HAProxy zero-copy splice ACL rule evaluation scheduler pool",
+        sparse_paths=("src/acl.c", "src/task.c", "src/pool.c"),
+        priority=2,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="esbuild",
+        domain="compiler",
+        repo_url="https://github.com/evanw/esbuild.git",
+        task="Go parallel bundler linker AST symbol merging tree shaking",
+        sparse_paths=("internal/linker/linker.go", "internal/linker/debug.go"),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="prometheus",
+        domain="database",
+        repo_url="https://github.com/prometheus/prometheus.git",
+        task="Go TSDB time-series block compaction head WAL chunk encoding",
+        sparse_paths=("tsdb/block.go", "tsdb/compact.go", "tsdb/blockwriter.go"),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="caddy",
+        domain="web_server",
+        repo_url="https://github.com/caddyserver/caddy.git",
+        task="Go modular server lifecycle config reload admin API context",
+        sparse_paths=("caddy.go", "admin.go"),
+        priority=1,
+        wave="wave7",
+    ),
+    RepoSpec(
+        slug="wasmtime",
+        domain="runtime",
+        repo_url="https://github.com/bytecodealliance/wasmtime.git",
+        task="Rust WebAssembly runtime code memory trap handling JIT compilation",
+        sparse_paths=(
+            "crates/wasmtime/src/runtime/code.rs",
+            "crates/wasmtime/src/runtime/code_memory.rs",
+            "crates/wasmtime/src/runtime/debug.rs",
+        ),
+        priority=2,
+        wave="wave7",
+    ),
 )
 
 
@@ -527,16 +749,20 @@ def parse_repo_with_prism_v3(
     )
     warm_ms = round((time.perf_counter() - t1) * 1000.0, 1)
 
-    # Check BCJ position-independent stub cleanliness (no (L...) on stub/addr lines)
+    # Check BCJ position-independent stub cleanliness (no (L<digits>...) line-number tags on stub/addr lines)
     stub_addr_lines = [ln for ln in p1.get("packet", "").splitlines() if ":stub]" in ln or ":addr]" in ln]
-    bcj_stable = 1 if all("(L" not in ln for ln in stub_addr_lines) else 0
+    bcj_stable = 1 if all(not re.search(r"\(L\d+", ln) for ln in stub_addr_lines) else 0
 
     # 12-pole spectral telemetry on first up-to-3 files (fast bounded sample)
     spec_res = srv_warm.tool_prism_spectrum({"paths": files[:3]})
-    agg = spec_res.get("aggregate", spec_res.get("files", [{}])[0] if spec_res.get("files") else {})
-    bnd_pct = float(agg.get("bnd_pct", 0.0))
-    h_lex = float(agg.get("h_lex", agg.get("shannon_entropy", 0.0)))
-    risk_r = float(agg.get("rework_risk", agg.get("risk_r", 0.0)))
+    sfiles = spec_res.get("files", [])
+    if sfiles:
+        tot_t = sum(max(1, int(f.get("est_tokens", 1))) for f in sfiles)
+        bnd_pct = sum(float(f.get("bnd_pct", 0.0)) * max(1, int(f.get("est_tokens", 1))) for f in sfiles) / tot_t
+        h_lex = sum(float(f.get("shannon_entropy_h", 0.0)) * max(1, int(f.get("est_tokens", 1))) for f in sfiles) / tot_t
+        risk_r = sum(float(f.get("rework_risk_r", 0.0)) * max(1, int(f.get("est_tokens", 1))) for f in sfiles) / tot_t
+    else:
+        bnd_pct = h_lex = risk_r = 0.0
 
     fs = p1.get("frame_stats", {})
     ledg = p1.get("token_ledger", {})
@@ -718,7 +944,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Prism v3 Open-Source Corpus Crawler & Token Parser")
     ap.add_argument("--workdir", required=True, help="Directory for clones, SQLite ledger, and ATLAS.md")
     ap.add_argument("--ingest-existing", default=None, help="Optional scratch dir holding Waves 2-5 clones to ingest on Prism v3")
-    ap.add_argument("--limit", type=int, default=28, help="Max Wave 6+ repos to crawl in this run")
+    ap.add_argument("--limit", type=int, default=60, help="Max Wave 6-7 repos to crawl in this run")
+    ap.add_argument("--reparse-slugs", default="", help="Comma-separated slugs to re-parse even if already marked done")
     ap.add_argument("--workers", type=int, default=3, help="Concurrent git sparse-clone workers")
     ap.add_argument("--prune-after-parse", action="store_true", help="Delete cloned files after recording Prism v3 metrics")
     ap.add_argument("--force", action="store_true", help="Re-parse repos already marked done")
@@ -731,14 +958,20 @@ def main(argv: list[str] | None = None) -> int:
     cache_db = workdir / "oss_prism_cache.sqlite3"
     conn = init_db(db_path)
 
+    reparse_set = {s.strip() for s in args.reparse_slugs.split(",") if s.strip()}
+    if reparse_set:
+        for s in reparse_set:
+            conn.execute("DELETE FROM repos WHERE slug = ?", (s,))
+        conn.commit()
+
     if args.ingest_existing:
         n_ing = ingest_prior_waves(pathlib.Path(args.ingest_existing).resolve(), conn, cache_db)
-        print(f"=== Ingested {n_ing} prior-wave repos into Prism v3 Atlas ===", flush=True)
+        print(f"=== Ingested {n_ing} prior-wave repos into Prism v4 Atlas ===", flush=True)
         write_atlas(conn, workdir)
 
     done_slugs = set() if args.force else {r[0] for r in conn.execute("SELECT slug FROM repos WHERE status='done'").fetchall()}
-    queue = [spec for spec in sorted(DEFAULT_MANIFEST, key=lambda s: (s.priority, s.slug)) if spec.slug not in done_slugs][: args.limit]
-    print(f"=== Crawling {len(queue)} Wave 6+ open-source repos (workers={args.workers}) ===", flush=True)
+    queue = [spec for spec in sorted(DEFAULT_MANIFEST, key=lambda s: (0 if s.wave == "wave7" else 1, s.priority, s.slug)) if spec.slug not in done_slugs][: args.limit]
+    print(f"=== Crawling {len(queue)} open-source repos (workers={args.workers}) ===", flush=True)
 
     # Phase 1: Parallel sparse-clone, serialized Prism v3 parse & SQLite commit
     def _clone_one(spec: RepoSpec) -> tuple[RepoSpec, bool, str, list[str], pathlib.Path]:
@@ -752,8 +985,8 @@ def main(argv: list[str] | None = None) -> int:
             spec, ok, sha_or_err, files, dest = fut.result()
             if not ok:
                 conn.execute(
-                    "INSERT OR REPLACE INTO repos (slug, wave, domain, repo_url, status, error, updated_at) VALUES (?, 'wave6', ?, ?, 'error', ?, ?)",
-                    (spec.slug, spec.domain, spec.repo_url, sha_or_err[:400], time.time()),
+                    "INSERT OR REPLACE INTO repos (slug, wave, domain, repo_url, status, error, updated_at) VALUES (?, ?, ?, ?, 'error', ?, ?)",
+                    (spec.slug, spec.wave, spec.domain, spec.repo_url, sha_or_err[:400], time.time()),
                 )
                 conn.commit()
                 print(f"[ERR] {spec.slug:<20} {sha_or_err[:120]}", flush=True)
@@ -761,7 +994,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 row, frows = parse_repo_with_prism_v3(
                     slug=spec.slug,
-                    wave="wave6",
+                    wave=spec.wave,
                     domain=spec.domain,
                     repo_url=spec.repo_url,
                     sha=sha_or_err,
