@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v72"
+    assert PARSER_CACHE_VERSION == "prism-skel-v73"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3516,6 +3516,38 @@ def test_tier43_noir_supercollider_gdshader_nsis_jq_extractors() -> None:
     exe = extract_skeleton(ex_attr, "ex_slop.ex")
     _assert_disjoint_invariants(exe, len(ex_attr.splitlines()))
     assert any("core_checks" in e.event_id and e.end_line == 5 for e in exe)
+
+
+def test_tier44_m4_peg_avdl_cddl_inno_extractors() -> None:
+    # 1. GNU M4 / Autoconf (.m4/.ac)
+    m4 = "AC_INIT([demo], [1.0])\nAC_DEFUN([AX_CHECK], [\n  echo ok\n])\n"
+    mevs = extract_skeleton(m4, "configure.ac")
+    _assert_disjoint_invariants(mevs, len(m4.splitlines()))
+    assert mevs[0].kind == "imports" and any("AX_CHECK" in e.event_id for e in mevs)
+
+    # 2. PEG / Peggy (.peg/.pegjs/.peggy)
+    peg = "Expr\n  = Term ('+' Term)* { return 1; }\nTerm\n  = [0-9]+\n"
+    pevs = extract_skeleton(peg, "calc.peggy")
+    _assert_disjoint_invariants(pevs, len(peg.splitlines()))
+    assert any("Expr" in e.event_id for e in pevs) and any("Term" in e.event_id for e in pevs)
+
+    # 3. Apache Avro IDL (.avdl)
+    avdl = 'protocol RPC {\n  record Ping {\n    long ts;\n  }\n  Ping ping(Ping req);\n}\n'
+    aevs = extract_skeleton(avdl, "rpc.avdl")
+    _assert_disjoint_invariants(aevs, len(avdl.splitlines()))
+    assert any("RPC.Ping" in e.event_id for e in aevs)
+
+    # 4. IETF CDDL (.cddl)
+    cddl = "; CBOR spec\nheader = {\n  alg: int,\n}\ntx = [header, bytes]\n"
+    cevs = extract_skeleton(cddl, "ledger.cddl")
+    _assert_disjoint_invariants(cevs, len(cddl.splitlines()))
+    assert any("header" in e.event_id for e in cevs) and any("tx" in e.event_id for e in cevs)
+
+    # 5. Inno Setup (.iss)
+    iss = '[Setup]\nAppName=Demo\n[Code]\nprocedure InitializeWizard;\nbegin\n  Log(\x27hi\x27);\nend;\n'
+    ievs = extract_skeleton(iss, "setup.iss")
+    _assert_disjoint_invariants(ievs, len(iss.splitlines()))
+    assert any("Setup" in e.event_id for e in ievs) and any("InitializeWizard" in e.event_id for e in ievs)
 
 
 
