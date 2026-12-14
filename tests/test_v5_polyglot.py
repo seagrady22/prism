@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v40"
+    assert PARSER_CACHE_VERSION == "prism-skel-v43"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -41,6 +41,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".mojo", ".chpl", ".mo", ".nu", ".sml", ".sig",
         ".als", ".pml", ".fish", ".nut", ".cl",
         ".metal", ".janet", ".wren", ".as", ".factor",
+        ".wl", ".wls", ".feature", ".bqn", ".red", ".reds", ".dot", ".gv",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2654,3 +2655,65 @@ def test_tier27_metal_janet_wren_actionscript_factor_extractors() -> None:
     _assert_disjoint_invariants(fre, len(fac_reg.splitlines()))
     assert any(e.event_id.endswith("::NAMES") and e.end_line == 3 for e in fre)
     assert any(e.kind == "block" and e.start_line == 4 and e.end_line == 6 for e in fre)
+
+
+def test_tier28_wolfram_gherkin_bqn_red_dot_extractors() -> None:
+    # 1. Wolfram Language (.wl)
+    wl = 'BeginPackage["Demo`"]\nSolveStep::usage = "Solve step.";\nSolveStep[x_] :=\n  x + 1\n'
+    wevs = extract_skeleton(wl, "demo.wl")
+    _assert_disjoint_invariants(wevs, len(wl.splitlines()))
+    assert wevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::SolveStep") and e.kind == "func" for e in wevs)
+
+    # 2. Gherkin (.feature)
+    ghk = "@smoke\nFeature: Skeleton\n  @fast\n  Scenario: Compress\n    Given a repo\n"
+    gevs = extract_skeleton(ghk, "prism.feature")
+    _assert_disjoint_invariants(gevs, len(ghk.splitlines()))
+    assert any(e.event_id.endswith("::Skeleton") and e.kind == "class" and e.start_line == 1 for e in gevs)
+    assert any(e.event_id.endswith("::Compress") and e.kind == "func" and e.start_line == 3 for e in gevs)
+
+    # 3. BQN (.bqn)
+    bqn = 'lib ← •Import "math.bqn"\n# Fib\nFib ← {\n  𝕩<2 ? 𝕩; (𝕊 𝕩-1) + 𝕊 𝕩-2\n}\n'
+    bevs = extract_skeleton(bqn, "fib.bqn")
+    _assert_disjoint_invariants(bevs, len(bqn.splitlines()))
+    assert bevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Fib") and e.kind == "func" and e.start_line == 2 for e in bevs)
+
+    # 4. Red (.red)
+    red = 'Red [Title: "Lex"]\nlexer: context [\n  pos: 0\n]\nscan: func [s] [\n  length? s\n]\n'
+    revs = extract_skeleton(red, "lex.red")
+    _assert_disjoint_invariants(revs, len(red.splitlines()))
+    assert revs[0].kind == "imports"
+    assert any(e.event_id.endswith("::lexer") and e.kind == "class" for e in revs)
+    assert any(e.event_id.endswith("::scan") and e.kind == "func" for e in revs)
+
+    # 5. Graphviz DOT (.dot)
+    dot = "digraph G {\n  subgraph cluster_a {\n    a -> b;\n  }\n}\n"
+    devs = extract_skeleton(dot, "g.dot")
+    _assert_disjoint_invariants(devs, len(dot.splitlines()))
+    assert any(e.event_id.endswith("::G.cluster_a") and e.kind == "func" for e in devs)
+
+    # 6. Wave 34 real-OSS regressions:
+    # (a) Wolfram anonymous `<| ... |>` data file (`wolfram_ast_wl` LongNames.wl)
+    wl_data = '(* data *)\n<|\n  "Alpha" -> 945\n|>\n'
+    wde = extract_skeleton(wl_data, "LongNames.wl")
+    _assert_disjoint_invariants(wde, len(wl_data.splitlines()))
+    assert wde[0].kind == "block" and wde[0].end_line == 4
+
+    # (b) Gherkin i18n `#language:fr` (`cucumber_gherkin_feature` i18n_fr.feature)
+    ghk_fr = "#language:fr\nFonctionnalité: i18n\n  Scénario: Test\n    Soit x\n"
+    gfe = extract_skeleton(ghk_fr, "i18n_fr.feature")
+    _assert_disjoint_invariants(gfe, len(ghk_fr.splitlines()))
+    assert len(gfe) == 2 and gfe[0].kind == "class" and gfe[1].kind == "func"
+
+    # (c) Rust `include!()` expression fragment (`sysinfo_rs` pcis.rs)
+    rs_frag = "// PCI vendor table\nSome(match id {\n  0x1234 => \"Acme\",\n  _ => return None,\n})\n"
+    rfe = extract_skeleton(rs_frag, "pcis.rs")
+    _assert_disjoint_invariants(rfe, len(rs_frag.splitlines()))
+    assert rfe[0].kind == "block" and rfe[0].end_line == 5
+
+    # (d) Redcode `.red` fallback (`drq_red`) & Red `.: context [...]` (`red_tools_red`)
+    rc_src = ";redcode\nspacing equ 3044\n  dat #0\n"
+    rce = extract_skeleton(rc_src, "warrior.red")
+    _assert_disjoint_invariants(rce, len(rc_src.splitlines()))
+    assert rce[0].kind == "block" and rce[0].end_line == 3

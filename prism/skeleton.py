@@ -173,6 +173,11 @@ __all__ = [
     "extract_wren_skeleton",
     "extract_actionscript_skeleton",
     "extract_factor_skeleton",
+    "extract_wolfram_skeleton",
+    "extract_gherkin_skeleton",
+    "extract_bqn_skeleton",
+    "extract_red_skeleton",
+    "extract_dot_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -223,6 +228,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mojo", ".chpl", ".mo", ".nu", ".sml", ".sig",
         ".als", ".pml", ".fish", ".nut", ".cl",
         ".metal", ".janet", ".wren", ".as", ".factor",
+        ".wl", ".wls", ".feature", ".bqn", ".red", ".reds", ".dot", ".gv",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1616,6 +1622,18 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             events.append(_make_event(path, eid, kind, start, end, sig_of(raw_ln, attr_start, i), lines, ev_band))
             i = max(i + 1, end)
     scan(0, len(lines), "", 0)
+    if not events:
+        first_code = next(
+            (idx for idx, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith(("//", "/*", "*"))),
+            None,
+        )
+        if first_code is not None:
+            end_line = len(lines)
+            while end_line > first_code + 1 and not lines[end_line - 1].strip():
+                end_line -= 1
+            events.append(
+                _make_event(path, f"{path}::__include_expr__", "block", 1, end_line, _clip(lines[first_code].strip()), lines, band)
+            )
     return tuple(events)
 
 
@@ -4330,6 +4348,36 @@ def extract_factor_skeleton(source: str, path: str, *, band: str | None = None) 
     return _fn(source, path, band=band)
 
 
+def extract_wolfram_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_wolfram_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gherkin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_gherkin_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bqn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_bqn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_red_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_red_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_dot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4579,6 +4627,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_actionscript_skeleton(source, path, band=band)
     if suf == ".factor":
         return extract_factor_skeleton(source, path, band=band)
+    if suf in (".wl", ".wls"):
+        return extract_wolfram_skeleton(source, path, band=band)
+    if suf == ".feature":
+        return extract_gherkin_skeleton(source, path, band=band)
+    if suf == ".bqn":
+        return extract_bqn_skeleton(source, path, band=band)
+    if suf in (".red", ".reds"):
+        return extract_red_skeleton(source, path, band=band)
+    if suf in (".dot", ".gv"):
+        return extract_dot_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
