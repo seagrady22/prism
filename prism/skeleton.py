@@ -303,6 +303,11 @@ __all__ = [
     "extract_asl_skeleton",
     "extract_cfengine_skeleton",
     "extract_roff_skeleton",
+    "extract_salt_sls_skeleton",
+    "extract_kicad_skeleton",
+    "extract_xcconfig_skeleton",
+    "extract_zon_skeleton",
+    "extract_bmethod_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -379,6 +384,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".applescript", ".fir", ".smv", ".stap", ".stp", ".lp",
         ".sas", ".ado", ".ps", ".ninja", ".pov",
         ".sp", ".cir", ".te", ".asl", ".cf", ".man", ".roff",
+        ".sls", ".kicad_sch", ".kicad_pcb", ".xcconfig", ".zon", ".mch", ".ref", ".imp",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5335,6 +5341,36 @@ def extract_roff_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_salt_sls_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_salt_sls_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kicad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_kicad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xcconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_xcconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_zon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_zon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bmethod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_bmethod_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5844,6 +5880,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cfengine_skeleton(source, path, band=band)
     if suf in (".man", ".roff"):
         return extract_roff_skeleton(source, path, band=band)
+    if suf == ".sls":
+        return extract_salt_sls_skeleton(source, path, band=band)
+    if suf in (".kicad_sch", ".kicad_pcb"):
+        return extract_kicad_skeleton(source, path, band=band)
+    if suf == ".xcconfig":
+        return extract_xcconfig_skeleton(source, path, band=band)
+    if suf == ".zon":
+        return extract_zon_skeleton(source, path, band=band)
+    if suf in (".mch", ".ref", ".imp"):
+        return extract_bmethod_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

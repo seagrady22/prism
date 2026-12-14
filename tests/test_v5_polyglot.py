@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v89"
+    assert PARSER_CACHE_VERSION == "prism-skel-v91"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3866,6 +3866,43 @@ def test_tier53_spice_selinux_asl_cfengine_roff_extractors() -> None:
     mevs = extract_skeleton(man, "prism.man")
     _assert_disjoint_invariants(mevs, len(man.splitlines()))
     assert any("NAME" in e.event_id for e in mevs) and any("::M" in e.event_id for e in mevs)
+
+
+def test_tier54_salt_kicad_xcconfig_zon_bmethod_extractors() -> None:
+    # 1. SaltStack SLS (.sls)
+    sls = '{% from "m.jinja" import x %}\ninclude:\n  - a\npkg_install:\n  pkg.installed:\n    - name: git\n'
+    sevs = extract_skeleton(sls, "init.sls")
+    _assert_disjoint_invariants(sevs, len(sls.splitlines()))
+    assert sevs[0].kind == "imports" and any("pkg_install" in e.event_id for e in sevs)
+
+    # 2. KiCad (.kicad_sch/.kicad_pcb) including gr_curve/gr_line/text depth-1 forms
+    kc = '(kicad_pcb (version 20221018)\n  (net 0 "")\n  (gr_line (start 0 0) (end 10 10))\n  (gr_curve (pts (xy 0 0) (xy 1 1)))\n  (footprint "R_0603"\n    (layer "F.Cu")\n  )\n)\n'
+    kevs = extract_skeleton(kc, "b.kicad_pcb")
+    _assert_disjoint_invariants(kevs, len(kc.splitlines()))
+    assert any("footprint:R_0603" in e.event_id for e in kevs)
+    assert any("net_group" in e.event_id or "gr_line_group" in e.event_id for e in kevs)
+    ksch = '(kicad_sch\n  (version 20260306)\n  (text "Specs"\n    (at 10 20 0)\n  )\n)\n'
+    ksevs = extract_skeleton(ksch, "ref.kicad_sch")
+    _assert_disjoint_invariants(ksevs, len(ksch.splitlines()))
+    assert any("text" in e.event_id or "version" in e.event_id for e in ksevs)
+
+    # 3. Xcode (.xcconfig)
+    xc = '#include "Base.xcconfig"\nSWIFT_VERSION = 5.9\n'
+    xevs = extract_skeleton(xc, "R.xcconfig")
+    _assert_disjoint_invariants(xevs, len(xc.splitlines()))
+    assert xevs[0].kind == "imports" and any("SWIFT_VERSION" in e.event_id for e in xevs)
+
+    # 4. Zig ZON (.zon)
+    zon = '.{\n  .name = "prism",\n  .dependencies = .{\n    .a = .{ .url = "u" },\n  },\n}\n'
+    zevs = extract_skeleton(zon, "build.zig.zon")
+    _assert_disjoint_invariants(zevs, len(zon.splitlines()))
+    assert any("zon_root.name" in e.event_id for e in zevs) and any("zon_root.dependencies" in e.event_id for e in zevs)
+
+    # 5. B-Method (.mch/.ref/.imp)
+    bm = "MACHINE Cnt\nVARIABLES x\nINVARIANT x : NAT\nOPERATIONS\n  inc = BEGIN x := x + 1 END\nEND\n"
+    bevs = extract_skeleton(bm, "Cnt.mch")
+    _assert_disjoint_invariants(bevs, len(bm.splitlines()))
+    assert any("Cnt.INVARIANT" in e.event_id for e in bevs) and any("Cnt.OPERATIONS" in e.event_id for e in bevs)
 
 
 
