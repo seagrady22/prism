@@ -95,6 +95,10 @@ __all__ = [
     "DEFENSIVE_RECIPES",
     "scan_python_defects",
     "assess_security_posture",
+    "assess_patch_quality",
+    "format_timelapse_report",
+    "trace_commit_timelapses",
+    "trace_security_timelapse",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -124,6 +128,12 @@ _DEFECTS_EXPORTS = frozenset({
     "scan_python_defects",
     "assess_security_posture",
 })
+_TIMELAPSE_EXPORTS = frozenset({
+    "assess_patch_quality",
+    "format_timelapse_report",
+    "trace_commit_timelapses",
+    "trace_security_timelapse",
+})
 
 
 def __getattr__(name: str):
@@ -139,4 +149,7 @@ def __getattr__(name: str):
     if name in _DEFECTS_EXPORTS:
         from prism import defects
         return getattr(defects, name)
+    if name in _TIMELAPSE_EXPORTS:
+        from prism import timelapse
+        return getattr(timelapse, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

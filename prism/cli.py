@@ -481,11 +481,65 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
     return 0
 
 
+def _timelapse_main(argv: Sequence[str]) -> int:
+    from prism.timelapse import (
+        format_timelapse_report,
+        trace_commit_timelapses,
+        trace_security_timelapse,
+    )
+
+    ap = argparse.ArgumentParser(
+        prog="prism timelapse",
+        description="Trace causal git-blame + AST + Prism spectrum lifetime of security fixes.",
+    )
+    ap.add_argument("repo", nargs="?", default=".", help="Path to local git repository (default: .)")
+    ap.add_argument("--file", dest="file_path", help="Relative path to target Python file")
+    ap.add_argument("--symbol", help="Target function or Class.method name")
+    ap.add_argument(
+        "--fix",
+        dest="fix_shas",
+        action="append",
+        default=[],
+        help="Security fix commit SHA (repeat for multi-patch chains; auto-discovers symbols if --file/--symbol omitted)",
+    )
+    ap.add_argument("--max-commits", type=int, default=600, help="Max file commits to trace (default: 600)")
+    ap.add_argument("--max-symbols", type=int, default=5, help="Max auto-discovered symbols (default: 5)")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
+    args = ap.parse_args(list(argv))
+
+    if args.file_path and args.symbol:
+        reports = [
+            trace_security_timelapse(
+                args.repo,
+                args.file_path,
+                args.symbol,
+                fix_shas=args.fix_shas,
+                max_commits=max(1, args.max_commits),
+            )
+        ]
+    elif args.fix_shas:
+        reports = trace_commit_timelapses(
+            args.repo,
+            args.fix_shas,
+            max_symbols=max(1, args.max_symbols),
+            max_commits=max(1, args.max_commits),
+        )
+    else:
+        ap.error("Provide either (--file and --symbol) or at least one --fix <sha>.")
+
+    if args.as_json:
+        print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
+    else:
+        print("\n\n".join(format_timelapse_report(r) for r in reports))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
+        "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...')\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
@@ -504,6 +558,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd, rest = raw[0], raw[1:]
     if cmd in ("xray", "audit"):
         return xray_main(rest)
+    if cmd == "timelapse":
+        return _timelapse_main(rest)
     if cmd == "mcp-config":
         return _mcp_config_main(rest)
     if cmd == "skeleton":
