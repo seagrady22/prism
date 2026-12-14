@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v83"
+    assert PARSER_CACHE_VERSION == "prism-skel-v85"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3758,6 +3758,38 @@ def test_tier50_cadence_renpy_pddl_bpftrace_sail_extractors() -> None:
     _assert_disjoint_invariants(sevs, len(sail.splitlines()))
     assert sevs[0].kind == "imports" and any("add" in e.event_id for e in sevs) and any("ast" in e.event_id for e in sevs)
     assert not any("::t" in e.event_id for e in sevs)
+
+
+def test_tier51_applescript_firrtl_nusmv_systemtap_clingo_extractors() -> None:
+    # 1. AppleScript (.applescript)
+    as_src = 'use AppleScript version "2.4"\non greet(x)\n  return x\nend greet\n'
+    aevs = extract_skeleton(as_src, "h.applescript")
+    _assert_disjoint_invariants(aevs, len(as_src.splitlines()))
+    assert aevs[0].kind == "imports" and any("greet" in e.event_id for e in aevs)
+
+    # 2. FIRRTL (.fir) — including >120L module split with blank line after ports (`treadle_fir`)
+    fir = "FIRRTL version 3.3.0\ncircuit Top :\n  module Adder :\n    input a : UInt<8>\n    output y : UInt<8>\n\n" + "".join(f"    node n{i} = a\n" for i in range(130))
+    fevs = extract_skeleton(fir, "top.fir")
+    _assert_disjoint_invariants(fevs, len(fir.splitlines()))
+    assert any("Adder" in e.event_id for e in fevs) and any("Adder.body" in e.event_id for e in fevs)
+
+    # 3. NuSMV (.smv)
+    smv = "MODULE main\nVAR\n  s : boolean;\nASSIGN\n  init(s) := FALSE;\nCTLSPEC AG s\n"
+    sevs = extract_skeleton(smv, "m.smv")
+    _assert_disjoint_invariants(sevs, len(smv.splitlines()))
+    assert any("main.VAR" in e.event_id for e in sevs) and any("main.CTLSPEC" in e.event_id for e in sevs)
+
+    # 4. SystemTap (.stap/.stp)
+    stp = 'global cnt\nfunction f(x:long) { return x }\nprobe syscall.read { cnt <<< 1 }\n'
+    tevs = extract_skeleton(stp, "io.stp")
+    _assert_disjoint_invariants(tevs, len(stp.splitlines()))
+    assert any("f" in e.event_id for e in tevs) and any("probe:syscall.read" in e.event_id for e in tevs)
+
+    # 5. Clingo ASP (.lp)
+    lp = "#const k = 3.\ncolor(1..k).\n:- edge(U, V), assign(U, C), assign(V, C).\n#show assign/2.\n"
+    cevs = extract_skeleton(lp, "c.lp")
+    _assert_disjoint_invariants(cevs, len(lp.splitlines()))
+    assert any("#const" in e.event_id for e in cevs) and any("color" in e.event_id for e in cevs)
 
 
 

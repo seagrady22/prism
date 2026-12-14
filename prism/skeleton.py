@@ -288,6 +288,11 @@ __all__ = [
     "extract_pddl_skeleton",
     "extract_bpftrace_skeleton",
     "extract_sail_skeleton",
+    "extract_applescript_skeleton",
+    "extract_firrtl_skeleton",
+    "extract_nusmv_skeleton",
+    "extract_systemtap_skeleton",
+    "extract_clingo_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -361,6 +366,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".re", ".rei", ".gcode", ".ngc", ".sed", ".texi", ".bc",
         ".ispc", ".fut", ".vcl", ".gn", ".gni", ".bpl",
         ".cdc", ".rpy", ".pddl", ".bt", ".sail",
+        ".applescript", ".fir", ".smv", ".stap", ".stp", ".lp",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5227,6 +5233,36 @@ def extract_sail_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_applescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_applescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_firrtl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_firrtl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nusmv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_nusmv_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemtap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_systemtap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clingo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_clingo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5706,6 +5742,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_bpftrace_skeleton(source, path, band=band)
     if suf == ".sail":
         return extract_sail_skeleton(source, path, band=band)
+    if suf == ".applescript":
+        return extract_applescript_skeleton(source, path, band=band)
+    if suf == ".fir":
+        return extract_firrtl_skeleton(source, path, band=band)
+    if suf == ".smv":
+        return extract_nusmv_skeleton(source, path, band=band)
+    if suf in (".stap", ".stp"):
+        return extract_systemtap_skeleton(source, path, band=band)
+    if suf == ".lp":
+        return extract_clingo_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
