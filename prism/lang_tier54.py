@@ -20,7 +20,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _mk
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band
 
 __all__ = [
     "extract_salt_sls_skeleton",

@@ -18,7 +18,7 @@ import re
 from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band
 
 __all__ = [
     "extract_lua_skeleton",

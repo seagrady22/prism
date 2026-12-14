@@ -39,6 +39,28 @@ from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
+from prism.skeleton_types import (
+    SkeletonEvent,
+    _COMMON_STOP,
+    _IDENT_PARTS_RX,
+    _IDENT_RX,
+    _SIG_MAX,
+    _SUFFIXES,
+    _TASK_STOP,
+    _WORD_RX,
+    _clip,
+    _make_event,
+    _novelty_crest,
+    _path_has,
+    _render_head,
+    _split_lines_lf,
+    _stem,
+    _terms,
+    estimate_tokens,
+    infer_se_band,
+    register_core_extractor,
+    split_source_lines,
+)
 
 __all__ = [
     "SUPPORTED_SKELETON_SUFFIXES",
@@ -892,47 +914,11 @@ MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards agai
 _SENSITIVE_NAMES = frozenset({".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"})
 _SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 
-_WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
-_COMMON_STOP = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "return", "self", "none",
-    "true", "false", "def", "class", "import", "else", "elif", "not", "are", "was",
-})
-_TASK_STOP = _COMMON_STOP | frozenset({
-    "add", "all", "any", "can", "did", "does", "fix", "get", "how", "its", "make", "new",
-    "set", "should", "than", "then", "there", "use", "what", "when", "where", "which", "why",
-    "will", "would", "into", "onto", "about", "code", "file", "files", "function", "method",
-})
-_IDENT_RX = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
-_IDENT_PARTS_RX = re.compile(r"_+|(?<=[a-z0-9])(?=[A-Z])")
-_SUFFIXES = (("ies", "y"), ("ing", ""), ("ion", ""), ("ed", ""), ("es", ""), ("e", ""), ("s", ""))
 _HEADING_RX = re.compile(r"^#{1,3}\s+\S")
 _FENCE_RX = re.compile(r"^\s{0,3}(```|~~~)")
-_SIG_MAX = 100
 _TASK_FULL = 5  # with a task, the most entries shown in full for it
 _NOVEL_FULL_KINDS = frozenset({"func", "async_func", "method", "class", "heading"})
 _SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".prism_hub", "build", "dist", "target"})
-
-
-@dataclass(frozen=True)
-class SkeletonEvent:
-    """One addressed entry of a skeleton: a statement, definition, method or section."""
-
-    event_id: str          # e.g. "prism/hub.py::NodeBroker.add_node" or "README.md#install"
-    path: str
-    start_line: int        # 1-indexed inclusive
-    end_line: int          # 1-indexed inclusive
-    kind: str              # func | async_func | method | class | const | imports | doc | block | file | heading
-    band: str              # one of prism.bands.SE_BIN_KEYS
-    signature: str         # one line: the def/class line, a constant's first line, a heading + first line
-    raw_tokens: int        # the entry's source lines
-    stub_tokens: int       # its rendered stub line
-    addr_tokens: int       # its rendered address line
-    novelty_crest: float   # 0.0..1.0: lexical uniqueness / rare-word density
-    section_progress: float  # 0.0..1.0 position within the file
-    full_tokens: int = 0   # its rendered full form: address line plus source
-    relative_tier: str = "mid"  # "high" | "mid" | "low" (set by assign_relative_tiers)
-    body_terms: frozenset[str] = field(default=frozenset(), repr=False, compare=False)  # word stems of its source
-    container_end_line: int = field(default=0, repr=False, compare=False)  # full closing line for split containers (C++ class/namespace/extern)
 
 
 @dataclass(frozen=True)
@@ -974,134 +960,7 @@ class HydratedSpan:
     tokens: int
 
 
-def estimate_tokens(text: str) -> int:
-    """Estimated tokens of `text`: UTF-8 bytes / 4, at least 1."""
-    return max(1, round(len(text.encode("utf-8")) / 4.0))
-
-
-def _novelty_crest(text: str) -> float:
-    words = [w.lower() for w in _WORD_RX.findall(text) if w.lower() not in _COMMON_STOP]
-    if not words:
-        return 0.0
-    unique_ratio = len(set(words)) / len(words)
-    long_ratio = sum(1 for w in words if len(w) >= 8) / len(words)
-    return round(min(1.0, 0.65 * unique_ratio + 0.35 * long_ratio), 4)
-
-
-def _path_has(words: set[str], keys: Sequence[str]) -> bool:
-    """A path word matches a key exactly, or starts with it when the key has 4+ letters."""
-    return any(w == k or (len(k) >= 4 and w.startswith(k)) for w in words for k in keys)
-
-
-def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
-    """The band of an entry, from the words of its file's path (and a dataclass/router signature)."""
-    low = path.replace("\\", "/").lower()
-    parts = low.split("/")
-    words = set(re.split(r"[^a-z0-9]+", low)) - {""}
-    sig_low = signature.lower()
-    if low.endswith((".md", ".markdown")):
-        if _path_has(words, ("deploy", "infra", "ci", "devops")):
-            return "DEVOPS"
-        if _path_has(words, ("backlog", "process", "agreement", "agents", "skill")):
-            return "PROCESS"
-        if _path_has(words, ("frontend", "design", "ui")):
-            return "INTERACTION"
-        return "ARCH"
-    if low.endswith(".sql"):
-        return "TYPES"
-    name = parts[-1]
-    is_test = (
-        name in ("tests.py", "test.py", "conftest.py")
-        or name.startswith("test_")
-        or name.endswith((
-            "_test.py", "_test.rs", "_test.cpp", "_test.cc", "_test.h", "_test.hpp",
-            ".test.ts", ".test.tsx", ".test.js", ".test.mjs", ".spec.ts", ".spec.tsx", ".spec.js", ".spec.mjs",
-        ))
-        or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
-    )
-    if is_test:
-        return "INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT"
-    dirs = set(parts[:-1])
-    if (
-        _path_has(words, ("schema", "types", "contract", "protocol", "typedef"))
-        or "dataclass" in sig_low
-        or "typeddict" in sig_low
-        or "namedtuple" in sig_low
-    ):
-        return "TYPES"
-    if _path_has(words, ("router", "route", "endpoint", "openapi")) or "@router." in sig_low:
-        return "CONTRACT"
-    if dirs & {"ui", "web", "frontend"} or low.endswith((".tsx", ".jsx")):
-        return "VIEW"
-    if (
-        dirs & {"security", "auth", "crypto", "sandbox", "isolation", "isolation_provider", "policy", "policies", "guardrails", "validators", "middleware"}
-        or _path_has(words, ("security", "sandbox", "isolation", "guardrail", "policy", "validator", "auth", "crypto", "seccomp"))
-        or name in ("jwt.py", "jws.py", "jwk.py", "oauth.py", "oauth2.py", "tls.py", "ssl.py")
-    ):
-        return "ARCH"
-    if dirs & {"api", "server", "bin", "cli", "cmd", "commands"} or name in ("cli.py", "__main__.py", "server.py"):
-        return "CONTROLLER"
-    if dirs & {".github", "ci", "deploy", "infra", "packaging", "scripts", "hooks"} or name == "setup.py":
-        return "DEVOPS"
-    return "MODEL"
-
-
 # ------------------------------------------------------------------ extraction
-
-
-def _render_head(ev: SkeletonEvent, mode: str, position_independent: bool = False) -> str:
-    """The line an entry renders as in `mode`, without the source of a full entry.
-
-    `position_independent` (7-Zip BCJ style): a `stub` / `addr` line drops its `(Lstart-Lend)`, so it
-    is anchored by its symbol alone and stays byte-identical when lines move above it.
-    """
-    if position_independent and mode in ("stub", "addr"):
-        head = f"[{ev.band}:{mode}] {ev.event_id}"
-    else:
-        head = f"[{ev.band}:{mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
-    return f"{head}: {ev.signature}" if mode == "stub" and ev.signature else head
-
-
-def _make_event(
-    path: str,
-    eid: str,
-    kind: str,
-    start: int,
-    end: int,
-    sig: str,
-    lines: Sequence[str],
-    band: str | None,
-    *,
-    container_end_line: int = 0,
-) -> SkeletonEvent:
-    body = "\n".join(lines[start - 1 : end])
-    ev = SkeletonEvent(
-        event_id=eid,
-        path=path,
-        start_line=start,
-        end_line=end,
-        kind=kind,
-        band=band or infer_se_band(path, kind=kind, signature=sig),
-        signature=sig,
-        raw_tokens=estimate_tokens(body),
-        stub_tokens=0,
-        addr_tokens=0,
-        novelty_crest=_novelty_crest(body),
-        section_progress=round((start - 1) / max(1, len(lines)), 3),
-        body_terms=frozenset(_terms(body)),
-        container_end_line=container_end_line,
-    )
-    return replace(
-        ev,
-        stub_tokens=estimate_tokens(_render_head(ev, "stub")),
-        addr_tokens=estimate_tokens(_render_head(ev, "addr")),
-        full_tokens=estimate_tokens(f"\n{_render_head(ev, 'full')}\n{body}"),
-    )
-
-
-def _clip(text: str) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= _SIG_MAX else text[: _SIG_MAX - 3] + "..."
 
 
 def _first_line(node: ast.stmt, lines: Sequence[str]) -> str:
@@ -1225,17 +1084,6 @@ def _statement_events(
         else:
             add(f"{type(node).__name__.lower()}@L{node.lineno}", "block", start, end, _first_line(node, lines))
     return events
-
-
-def _split_lines_lf(source: str) -> list[str]:
-    """Split on real line breaks (\\r\\n, \\n, \\r) ONLY so ast.parse() line numbers stay
-    synchronized even when string literals contain Unicode U+2028/U+2029/U+000C."""
-    if not source:
-        return []
-    norm = source.replace("\r\n", "\n").replace("\r", "\n")
-    if norm.endswith("\n"):
-        norm = norm[:-1]
-    return norm.split("\n")
 
 
 def extract_python_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -7992,7 +7840,7 @@ def extract_devicetree_skeleton(source: str, path: str, *, band: str | None = No
 
 
 def extract_yaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    from prism.llm_anatomy import extract_yaml_skeleton as _fn
+    from prism.lang_yaml import extract_yaml_skeleton as _fn
 
     return _fn(source, path, band=band)
 
@@ -9226,30 +9074,6 @@ def assign_relative_tiers(events: Sequence[SkeletonEvent]) -> tuple[SkeletonEven
     return tuple(replace(e, relative_tier=tier_by_idx[i]) for i, e in enumerate(events))
 
 
-def _stem(word: str) -> str:
-    """A crude English stem: enough that "refuses" meets `_Refused` and "pages" meets "page"."""
-    for _ in range(3):
-        for suffix, repl in _SUFFIXES:
-            stem = word[: -len(suffix)] + repl
-            if word.endswith(suffix) and len(stem) >= 3 and not (suffix == "s" and word.endswith("ss")):
-                word = stem
-                break
-        else:
-            break
-    return word
-
-
-def _terms(text: str) -> set[str]:
-    """Stems of the words of 3+ letters, with identifiers also split at `_` and camelCase."""
-    out: set[str] = set()
-    for ident in _IDENT_RX.findall(text):
-        for part in (ident, *_IDENT_PARTS_RX.split(ident)):
-            word = part.lower().strip("_")
-            if len(word) >= 3 and word not in _TASK_STOP:
-                out.add(_stem(word))
-    return out
-
-
 def _named(eid: str, ids: set[str]) -> bool:
     """`eid` is one of `ids`, or a member of a class that is."""
     return eid in ids or any(eid.startswith(k + ".") for k in ids)
@@ -9596,26 +9420,6 @@ def render_skeleton(
     return text
 
 
-def split_source_lines(text: str, *, keepends: bool = False) -> list[str]:
-    """Split source lines strictly on LF/CRLF (never on ASCII form-feed ``\\x0c`` or ``\\x0b``).
-
-    Matches ``wc -l``, ``grep -n``, and editors on GNU/Emacs files containing ``^L`` page breaks.
-    """
-    if not text:
-        return []
-    if keepends:
-        parts = text.split("\n")
-        if parts and parts[-1] == "":
-            parts.pop()
-            return [p + "\n" for p in parts]
-        return [p + "\n" for p in parts[:-1]] + [parts[-1]]
-    norm = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = norm.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
 def hydrate_spans(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -9887,6 +9691,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     comp = compress_skeleton(events, sidechain_key_ids=args.key, focus_ids=args.focus, task=args.task)
     sys.stdout.write(render_skeleton(comp, sources))
     return 0
+
+
+register_core_extractor("python", extract_python_skeleton)
+register_core_extractor("ts", extract_ts_skeleton)
+register_core_extractor("cpp", extract_cpp_skeleton)
+register_core_extractor("compress", compress_skeleton)
 
 
 if __name__ == "__main__":

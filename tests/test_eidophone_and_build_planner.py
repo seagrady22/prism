@@ -261,3 +261,13 @@ def test_build_planner_loss_band_guard_caps_batch_size_at_one(tmp_path: Path) ->
         assert max_bsz == 1, f"Expected max batch size 1 at p={p}, got {max_bsz}"
         assert plan["summary"]["expected_builds_at_p"] <= plan["summary"]["naive_builds"]
 
+
+def test_prism_own_package_has_zero_dependency_cycles() -> None:
+    """Task 3 invariant: prism/ has 0 circular dependency cycles (104+ node lang_* <-> skeleton cycle shattered)."""
+    prism_root = Path(__file__).resolve().parents[1]
+    g = build_code_graph(prism_root, include_subdirs=["prism"])
+    cyc = find_rootless_cycles(g)
+    assert cyc["cycle_count"] == 0, f"Unexpected cycle(s) in prism/: {cyc['cycles']}"
+    assert cyc["cycle_nodes"] == 0
+
+

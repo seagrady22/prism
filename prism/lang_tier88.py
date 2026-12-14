@@ -9,7 +9,7 @@ import re
 from typing import List, Tuple
 
 from prism.lang_tier12 import _mk
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band
 
 __all__ = [
     "extract_pyi_mts_cts_skeleton",
@@ -97,13 +97,13 @@ def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str
 def extract_pyi_mts_cts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
     if ext == ".pyi":
-        from prism.skeleton import extract_python_skeleton
-        evs = extract_python_skeleton(source, path, band=band)
+        extract_python_skeleton = get_core_extractor("python")
+        evs = extract_python_skeleton(source, path, band=band) if extract_python_skeleton is not None else ()
         if evs:
             return evs
     elif ext in (".mts", ".cts"):
-        from prism.skeleton import extract_ts_skeleton
-        evs = extract_ts_skeleton(source, path, band=band)
+        extract_ts_skeleton = get_core_extractor("ts")
+        evs = extract_ts_skeleton(source, path, band=band) if extract_ts_skeleton is not None else ()
         if evs:
             return evs
     lines = source.splitlines()
@@ -112,8 +112,8 @@ def extract_pyi_mts_cts_skeleton(source: str, path: str, *, band: str | None = N
 
 # 2. AMD HIP & SYCL GPU Kernels (.hip, .sycl)
 def extract_hip_sycl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    from prism.skeleton import extract_cpp_skeleton
-    evs = extract_cpp_skeleton(source, path, band=band)
+    extract_cpp_skeleton = get_core_extractor("cpp")
+    evs = extract_cpp_skeleton(source, path, band=band) if extract_cpp_skeleton is not None else ()
     if evs:
         return evs
     lines = source.splitlines()

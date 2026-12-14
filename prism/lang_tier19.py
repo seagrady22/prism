@@ -21,7 +21,7 @@ from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
 from prism.lang_tier16 import _attach_elm_doc, _mask_elm_lines
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band
 
 __all__ = [
     "extract_idris_skeleton",

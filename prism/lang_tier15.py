@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_from_line
 from prism.lang_tier12 import _find_matching_brace, _mk
-from prism.skeleton import SkeletonEvent, extract_ts_skeleton, infer_se_band
+from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band
 
 __all__ = [
     "extract_awk_skeleton",
@@ -516,7 +516,8 @@ def extract_sfc_skeleton(source: str, path: str, *, band: str | None = None) -> 
         if tag == "script":
             if en_i > st_i + 1:
                 inner_src = "\n".join(lines[st_i + 1 : en_i])
-                ts_evs = extract_ts_skeleton(inner_src, path + ".ts", band=b)
+                ts_extractor = get_core_extractor("ts")
+                ts_evs = ts_extractor(inner_src, path + ".ts", band=b) if ts_extractor is not None else ()
                 if ts_evs:
                     # Emit `<script>` opening tag header, then shifted TS events
                     events.append(

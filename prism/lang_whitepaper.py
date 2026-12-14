@@ -26,12 +26,12 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism.bands import SE_BIN_KEYS
-from prism.skeleton import (
+from prism.skeleton_types import (
     SkeletonEvent,
     _clip,
     _make_event,
-    compress_skeleton,
     estimate_tokens,
+    get_core_extractor,
 )
 
 __all__ = [
@@ -691,18 +691,31 @@ def analyze_whitepaper_corpus(
         p = Path(raw_p)
         txt = p.read_text(encoding="utf-8", errors="replace")
         evs = extract_whitepaper_skeleton(txt, str(p))
-        comp = compress_skeleton(evs)
+        compress_fn = get_core_extractor("compress")
         raw_tok = estimate_tokens(txt)
-        comp_tok = comp.compressed_total_tokens
+        if compress_fn is not None:
+            comp = compress_fn(evs)
+            comp_tok = comp.compressed_total_tokens
+            per_band_raw = comp.per_band_raw
+            per_band_comp = comp.per_band_compressed
+        else:
+            per_band_raw_c: Counter[str] = Counter()
+            per_band_comp_c: Counter[str] = Counter()
+            for ev in evs:
+                per_band_raw_c[ev.band] += ev.raw_tokens
+                per_band_comp_c[ev.band] += ev.stub_tokens
+            comp_tok = sum(per_band_comp_c.values())
+            per_band_raw = per_band_raw_c
+            per_band_comp = per_band_comp_c
         ratio = round(raw_tok / max(1, comp_tok), 2)
 
         total_raw_tok += raw_tok
         total_comp_tok += comp_tok
         total_events += len(evs)
 
-        for b, v in comp.per_band_raw.items():
+        for b, v in per_band_raw.items():
             band_raw_totals[b] += v
-        for b, v in comp.per_band_compressed.items():
+        for b, v in per_band_comp.items():
             band_comp_totals[b] += v
         for ev in evs:
             kind_totals[ev.kind] += 1
@@ -730,7 +743,7 @@ def analyze_whitepaper_corpus(
                 "raw_tokens": raw_tok,
                 "compressed_tokens": comp_tok,
                 "compression_ratio": ratio,
-                "top_bands": sorted(comp.per_band_raw.items(), key=lambda kv: -kv[1])[:3],
+                "top_bands": sorted(per_band_raw.items(), key=lambda kv: -kv[1])[:3],
                 "primes_count": len(paper_primes),
                 "cites": cites,
             }

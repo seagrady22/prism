@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.skeleton import SkeletonEvent, _clip, _make_event, infer_se_band
+from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band
 
 __all__ = [
     "extract_php_skeleton",

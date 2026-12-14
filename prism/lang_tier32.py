@@ -19,7 +19,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band
 
 __all__ = [
     "extract_slang_skeleton",
@@ -798,7 +798,7 @@ _ASTRO_STYLE_OPEN_RX = re.compile(r"^\s*<style\b[^>]*>", re.I)
 
 def extract_astro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Astro (`.astro`): `--- ... ---` TypeScript frontmatter, HTML template, `<script>` & `<style>` blocks."""
-    from prism.skeleton import extract_ts_skeleton
+    extract_ts_skeleton = get_core_extractor("ts")
 
     lines = source.splitlines()
     if not lines:
@@ -822,7 +822,7 @@ def extract_astro_skeleton(source: str, path: str, *, band: str | None = None) -
         if fm_end > fm_start:
             inner_src = "\n".join(lines[fm_start + 1 : fm_end])
             if inner_src.strip():
-                ts_evs = extract_ts_skeleton(inner_src, path + ".ts", band=b)
+                ts_evs = extract_ts_skeleton(inner_src, path + ".ts", band=b) if extract_ts_skeleton is not None else ()
                 if ts_evs:
                     for idx, ev in enumerate(ts_evs):
                         s_ln = ev.start_line + fm_start + 1

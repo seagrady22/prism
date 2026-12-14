@@ -18,7 +18,7 @@ import re
 from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_solidity_skeleton",
@@ -854,7 +854,6 @@ def _mask_lisp_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_lisp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lisp / Scheme / Emacs Lisp / Racket (.lisp/.scm/.ss/.el/.rkt): top-level S-exp defs, macros, structs, requires."""
-    from prism.skeleton import split_source_lines
     lines = split_source_lines(source)
     if not lines:
         return ()
