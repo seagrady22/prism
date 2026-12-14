@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v63"
+    assert PARSER_CACHE_VERSION == "prism-skel-v64"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3279,6 +3279,39 @@ def test_tier38_openqasm_datalog_minizinc_osl_ldscript_extractors() -> None:
     lhe = extract_skeleton(ld_hdr, "boot.ld")
     _assert_disjoint_invariants(lhe, len(ld_hdr.splitlines()))
     assert lhe[0].start_line == 1
+
+
+def test_tier39_handlebars_haml_liquid_ejs_jinja_extractors() -> None:
+    # 1. Handlebars/Mustache (.hbs/.mustache)
+    hbs = "{{> header}}\n{{#each items}}\n  <li>{{name}}</li>\n{{/each}}\n"
+    hevs = extract_skeleton(hbs, "list.hbs")
+    _assert_disjoint_invariants(hevs, len(hbs.splitlines()))
+    assert hevs[0].kind == "imports" and any("each" in e.event_id for e in hevs)
+
+    # 2. Haml (.haml)
+    haml = "%html\n  %body\n    %h1 Hello\n:javascript\n  alert(1);\n"
+    hmevs = extract_skeleton(haml, "app.haml")
+    _assert_disjoint_invariants(hmevs, len(haml.splitlines()))
+    assert any("html" in e.event_id for e in hmevs) and any("javascript" in e.event_id for e in hmevs)
+
+    # 3. Liquid (.liquid)
+    liq = "{% render 'nav' %}\n{% assign n = 5 %}\n{% schema %}\n{}\n{% endschema %}\n"
+    levs = extract_skeleton(liq, "grid.liquid")
+    _assert_disjoint_invariants(levs, len(liq.splitlines()))
+    assert levs[0].kind == "imports" and any("schema" in e.event_id for e in levs)
+
+    # 4. EJS (.ejs)
+    ejs = "<%- include('head') %>\n<% function badge(x) { %>\n  <span><%= x %></span>\n<% } %>\n"
+    eevs = extract_skeleton(ejs, "page.ejs")
+    _assert_disjoint_invariants(eevs, len(ejs.splitlines()))
+    assert eevs[0].kind == "imports" and any("badge" in e.event_id for e in eevs)
+
+    # 5. Jinja2 (.j2/.jinja/.jinja2)
+    j2 = "{% extends 'base.j2' %}\n{% macro row(r) %}\n  <tr>{{ r }}</tr>\n{% endmacro %}\n{% block main %}\n  ok\n{% endblock %}\n"
+    jevs = extract_skeleton(j2, "page.j2")
+    _assert_disjoint_invariants(jevs, len(j2.splitlines()))
+    assert jevs[0].kind == "imports" and any("row" in e.event_id for e in jevs)
+
 
 
 
