@@ -468,6 +468,21 @@ def test_tarfile_extractall_tracks_short_ast_binding_even_beside_zipfile() -> No
     }
     assert [f for f in scan_python_defects(guarded) if f["scar_type"] == "tarfile_extractall_no_filter"] == []
 
+    # TarSafe.open() (e.g. Rasa) and stateful fuzzer calls (e.g. ONNX fdp.ConsumeBool()) are not FPs
+    safe_misc = {
+        "storage/model.py": (
+            "def extract(p, dst):\n"
+            "    with TarSafe.open(p) as tar:\n"
+            "        tar.extractall(dst)\n"
+            "def fuzz(fdp):\n"
+            "    if fdp.ConsumeBool():\n"
+            "        return 1\n"
+            "    elif fdp.ConsumeBool():\n"
+            "        return 2\n"
+        )
+    }
+    assert scan_python_defects(safe_misc) == []
+
 
 
 

@@ -491,13 +491,20 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     )
 
         # 4. Duplicate `if`/`elif` condition with DIFFERENT branch bodies (copy-paste dead branch)
+        # Skip conditions containing stateful/impure calls (e.g. fdp.ConsumeBool(), next(it), random())
         if isinstance(node, ast.If):
+            _PURE_CALL_NAMES = frozenset({"isinstance", "issubclass", "hasattr", "len", "type", "bool", "int", "str", "abs"})
             seen_conds: dict[str, tuple[int, str]] = {}
             cur: ast.If | None = node
             while isinstance(cur, ast.If):
+                has_stateful_call = any(
+                    isinstance(sub, ast.Call)
+                    and not (isinstance(sub.func, ast.Name) and sub.func.id in _PURE_CALL_NAMES)
+                    for sub in ast.walk(cur.test)
+                )
                 cond_dump = ast.dump(cur.test)
                 body_dump = ast.dump(ast.Module(body=cur.body, type_ignores=[]))
-                if cond_dump in seen_conds:
+                if not has_stateful_call and cond_dump in seen_conds:
                     first_ln, first_body = seen_conds[cond_dump]
                     if body_dump != first_body:
                         add(
@@ -507,7 +514,7 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                             f"Duplicate `elif` condition matching L{first_ln} with distinct branch body (unreachable code)",
                             "isolated_hook_and_boundary_tests",
                         )
-                else:
+                elif not has_stateful_call:
                     seen_conds[cond_dump] = (cur.lineno, body_dump)
                 if len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
                     cur = cur.orelse[0]
@@ -697,8 +704,11 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 # Check preceding 25 lines for an explicit member path + link/type validation loop
                 pre_window = "\n".join(lines[max(0, node.lineno - 26) : max(0, node.lineno - 1)])
                 has_hand_guard = (
-                    ("is_absolute" in pre_window or "isabs" in pre_window or "commonpath" in pre_window or "_safe_" in pre_window)
-                    and ("isfile" in pre_window or "isreg" in pre_window or "issym" in pre_window or "islnk" in pre_window)
+                    "TarSafe" in pre_window
+                    or (
+                        ("is_absolute" in pre_window or "isabs" in pre_window or "commonpath" in pre_window or "_safe_" in pre_window)
+                        and ("isfile" in pre_window or "isreg" in pre_window or "issym" in pre_window or "islnk" in pre_window)
+                    )
                 )
                 if not has_hand_guard and (
                     is_exact_tar or "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower()
