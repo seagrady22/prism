@@ -418,6 +418,11 @@ __all__ = [
     "extract_sbt_skeleton",
     "extract_cnc_nc_skeleton",
     "extract_npmrc_mailmap_skeleton",
+    "extract_ipc_idl_skeleton",
+    "extract_modulemap_skeleton",
+    "extract_javacc_jflex_skeleton",
+    "extract_gyp_qbs_skeleton",
+    "extract_edn_hocon_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -519,6 +524,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pom", ".ivy", ".ant", ".g", ".g3", ".lemon", ".mediawiki", ".wiki", ".textile",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc", ".vh", ".do",
         ".dsc", ".sbt", ".nc", ".tap", ".npmrc", ".yarnrc", ".mailmap",
+        ".mojom", ".fidl", ".aidl", ".modulemap", ".apinotes",
+        ".jj", ".jjt", ".jflex", ".cup", ".gyp", ".gypi", ".qbs",
+        ".edn", ".hocon", ".neon",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3341,6 +3349,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 # Inspect what follows the parameter list `)`
                 after = paren_close + 1
                 saw_func_qual = False
+                saw_func_try = False
                 while after < hi:
                     at = code_toks[after]
                     if at.kind == "PREPROC":
@@ -3419,6 +3428,12 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                                 break
                             after += 1
                         continue
+                    if at.kind == "IDENT" and at.text == "try":
+                        # C++ function-try-block: `void fn() try { ... } catch (...) { ... }` or `Ctor() try : m(x) { ... } catch (...) { ... }`
+                        saw_func_qual = True
+                        saw_func_try = True
+                        after += 1
+                        continue
                     if at.text == ":":
                         # Constructor member initializer list: `: a_(x), b_{y} { ... }`
                         saw_func_qual = True
@@ -3473,6 +3488,25 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     is_func = True
                     func_sig_end_line = code_toks[after].start_line
                     func_end_idx = _cpp_match_balanced(code_toks, after, "{", "}", hi)
+                    if saw_func_try:
+                        # Consume trailing `catch (...) { ... }` handler blocks of a C++ function-try-block
+                        cj = func_end_idx + 1
+                        while cj < hi:
+                            while cj < hi and code_toks[cj].kind == "PREPROC":
+                                cj += 1
+                            if cj < hi and code_toks[cj].kind == "IDENT" and code_toks[cj].text == "catch":
+                                ck = cj + 1
+                                while ck < hi and code_toks[ck].kind == "PREPROC":
+                                    ck += 1
+                                if ck < hi and code_toks[ck].text == "(":
+                                    ck = _cpp_match_balanced(code_toks, ck, "(", ")", hi) + 1
+                                while ck < hi and code_toks[ck].kind == "PREPROC":
+                                    ck += 1
+                                if ck < hi and code_toks[ck].text == "{":
+                                    func_end_idx = _cpp_match_balanced(code_toks, ck, "{", "}", hi)
+                                    cj = func_end_idx + 1
+                                    continue
+                            break
                 elif after < hi and code_toks[after].text == "=":
                     # `= default;`, `= delete;`, `= 0;`
                     if after + 1 < hi and code_toks[after + 1].text in ("default", "delete", "0"):
@@ -6189,6 +6223,36 @@ def extract_npmrc_mailmap_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_ipc_idl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_ipc_idl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_modulemap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_modulemap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_javacc_jflex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_javacc_jflex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gyp_qbs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_gyp_qbs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_edn_hocon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_edn_hocon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6928,6 +6992,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cnc_nc_skeleton(source, path, band=band)
     if suf in (".npmrc", ".yarnrc", ".mailmap") or Path(path).name.lower() in (".npmrc", ".yarnrc", ".mailmap"):
         return extract_npmrc_mailmap_skeleton(source, path, band=band)
+    if suf in (".mojom", ".fidl", ".aidl"):
+        return extract_ipc_idl_skeleton(source, path, band=band)
+    if suf in (".modulemap", ".apinotes"):
+        return extract_modulemap_skeleton(source, path, band=band)
+    if suf in (".jj", ".jjt", ".jflex", ".cup"):
+        return extract_javacc_jflex_skeleton(source, path, band=band)
+    if suf in (".gyp", ".gypi", ".qbs"):
+        return extract_gyp_qbs_skeleton(source, path, band=band)
+    if suf in (".edn", ".hocon", ".neon"):
+        return extract_edn_hocon_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

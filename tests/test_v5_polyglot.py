@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v127"
+    assert PARSER_CACHE_VERSION == "prism-skel-v129"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4656,6 +4656,56 @@ def test_tier76_dsc_rubydevops_sbt_cnc_npmrc_extractors() -> None:
     mevs = extract_skeleton(npm, ".npmrc")
     _assert_disjoint_invariants(mevs, len(npm.splitlines()))
     assert mevs[0].kind == "imports" and len(mevs) == 2
+
+
+def test_tier77_ipc_modulemap_javacc_gyp_edn_extractors() -> None:
+    # 1. Mojo / FIDL / AIDL (.mojom/.fidl/.aidl)
+    mojom = 'module media.mojom;\nimport "url.mojom";\nstruct Frame { uint32 id; };\ninterface Decoder {\n  Decode(Frame f) => (bool ok);\n};\n'
+    ievs = extract_skeleton(mojom, "decoder.mojom")
+    _assert_disjoint_invariants(ievs, len(mojom.splitlines()))
+    assert ievs[0].kind == "imports" and any("interface:Decoder" in e.event_id for e in ievs)
+
+    # 2. Clang Module Maps & Swift API Notes (.modulemap/.apinotes)
+    mm = 'framework module Demo {\n  umbrella header "Demo.h"\n  export *\n}\n'
+    mevs = extract_skeleton(mm, "module.modulemap")
+    _assert_disjoint_invariants(mevs, len(mm.splitlines()))
+    assert any("module:Demo" in e.event_id for e in mevs)
+
+    # 3. JavaCC / JFlex / CUP (.jj/.jjt/.jflex/.cup)
+    jj = "options { STATIC = false; }\nPARSER_BEGIN(Expr)\npublic class Expr {}\nPARSER_END(Expr)\nTOKEN : { <NUM: ([\"0\"-\"9\"])+> }\nvoid Start() : {}\n{\n  <NUM>\n}\n"
+    jevs = extract_skeleton(jj, "expr.jj")
+    _assert_disjoint_invariants(jevs, len(jj.splitlines()))
+    assert jevs[0].kind == "imports" and any("prod:Start" in e.event_id for e in jevs)
+
+    # 4. Chromium GYP / Qt QBS (.gyp/.gypi/.qbs)
+    gyp = "{\n  'variables': { 'foo': 1 },\n  'targets': [\n    {\n      'target_name': 'demo',\n      'type': 'static_library',\n    },\n  ],\n}\n"
+    gevs = extract_skeleton(gyp, "binding.gyp")
+    _assert_disjoint_invariants(gevs, len(gyp.splitlines()))
+    assert any("target:demo" in e.event_id for e in gevs)
+
+    # 5. Clojure EDN / HOCON / NEON (.edn/.hocon/.neon)
+    edn = '{:paths ["src"]\n :deps {org.clojure/clojure {:mvn/version "1.12.0"}}\n :aliases {:test {:extra-paths ["test"]}}}\n'
+    eevs = extract_skeleton(edn, "deps.edn")
+    _assert_disjoint_invariants(eevs, len(edn.splitlines()))
+    assert eevs[0].kind == "imports" and any("edn::aliases" in e.event_id for e in eevs)
+
+    # Wave 83 regressions: OCaml comment-only fallback (castor_ml) & C++ function-try-blocks (spirit_cpp)
+    ml_doc = "(* commented-out OCaml module *)\n(* let x = 1 *)\n"
+    mlevs = extract_skeleton(ml_doc, "join_opt.ml")
+    _assert_disjoint_invariants(mlevs, len(ml_doc.splitlines()))
+    assert len(mlevs) == 1 and mlevs[0].kind == "doc"
+
+    cpp_try = (
+        "void f(int x)\ntry\n{\n    return;\n}\ncatch (...)\n{\n    return;\n}\n"
+        "void g(int y)\n{\n    return;\n}\n"
+    )
+    cevs = extract_skeleton(cpp_try, "cfg.cpp")
+    _assert_disjoint_invariants(cevs, len(cpp_try.splitlines()))
+    assert [e.kind for e in cevs] == ["func", "func"]
+    assert cevs[0].start_line == 1 and cevs[0].end_line == 9
+    assert cevs[1].start_line == 10 and cevs[1].end_line == 13
+
+
 
 
 

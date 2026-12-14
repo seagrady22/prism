@@ -2003,6 +2003,19 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
             i += 1
 
     _walk(0, n, "", 0)
+    if not events:
+        cur_s = next((k for k in range(n) if lines[k].strip()), n)
+        part = 1
+        while cur_s < n:
+            ce = min(n - 1, cur_s + 139)
+            while ce > cur_s and not lines[ce].strip():
+                ce -= 1
+            lbl = "ocaml_doc" if part == 1 else f"ocaml_doc_p{part}"
+            events.append(_ev(path, unique(lbl, cur_s + 1), "doc", cur_s + 1, ce + 1, _sig_from_line(lines[cur_s]), lines, b))
+            part += 1
+            cur_s = ce + 1
+            while cur_s < n and not lines[cur_s].strip():
+                cur_s += 1
     return tuple(events)
 
 
