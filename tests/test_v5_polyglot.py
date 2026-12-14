@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v159"
+    assert PARSER_CACHE_VERSION == "prism-skel-v160"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5521,6 +5521,39 @@ def test_tier98_func_carbon_al_plc_tikz_extractors() -> None:
     tevs = extract_skeleton(tk, "fig.tikz")
     _assert_disjoint_invariants(tevs, len(tk.splitlines()))
     assert any("tikz:tikzpicture" in e.event_id for e in tevs)
+
+
+def test_tier99_qchem_gerber_stockholm_gotmpl_ttml_extractors() -> None:
+    # 1. Quantum Chem & mmCIF (.gjf/.nw/.cml/.mmcif/.inp, #477)
+    gjf = "%nprocshared=8\n# B3LYP/6-31G(d) opt\n\nWater\n0 1\nO 0 0 0\n"
+    gevs = extract_skeleton(gjf, "water.gjf")
+    _assert_disjoint_invariants(gevs, len(gjf.splitlines()))
+    assert any("qc:nprocshared" in e.event_id for e in gevs)
+
+    # 2. PCB Gerber / Eagle / Excellon (.gtl/.gbl/.gts/.gbs/.lbr/.xln, #478)
+    lbr = '<eagle><drawing><library><packages><package name="R0603"/></packages></library></drawing></eagle>\n'
+    levs = extract_skeleton(lbr, "parts.lbr")
+    _assert_disjoint_invariants(levs, len(lbr.splitlines()))
+    assert len(levs) >= 1
+
+    # 3. Bioinformatics Stockholm / Clustal (.sto/.stockholm/.aln/.clustal/.narrowpeak, #479)
+    sto = "# STOCKHOLM 1.0\n#=GF ID Demo\nseq1 ACGT\n//\n"
+    sevs = extract_skeleton(sto, "fam.sto")
+    _assert_disjoint_invariants(sevs, len(sto.splitlines()))
+    assert any("msa:GF" in e.event_id for e in sevs)
+
+    # 4. Go-Template / Smarty / Sass (.gotmpl/.smarty/.blade/.sass/.stylus, #480)
+    gt = '{{ define "header" }}<h1>Hi</h1>{{ end }}\n{{ template "footer" . }}\n'
+    tevs = extract_skeleton(gt, "page.gotmpl")
+    _assert_disjoint_invariants(tevs, len(gt.splitlines()))
+    assert any("tmpl:header" in e.event_id and e.kind == "func" for e in tevs)
+
+    # 5. TTML / LRC / vCard / EML (.ttml/.dfxp/.lrc/.vcard/.eml, #481)
+    tt = "<tt><head><styling/></head><body><div><p>Hello</p></div></body></tt>\n"
+    mevs = extract_skeleton(tt, "cap.ttml")
+    _assert_disjoint_invariants(mevs, len(tt.splitlines()))
+    assert len(mevs) >= 1
+
 
 
 
