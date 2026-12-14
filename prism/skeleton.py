@@ -126,6 +126,11 @@ __all__ = [
     "extract_tla_skeleton",
     "extract_starlark_skeleton",
     "extract_jsonnet_skeleton",
+    "extract_idris_skeleton",
+    "extract_agda_skeleton",
+    "extract_dhall_skeleton",
+    "extract_haxe_skeleton",
+    "extract_asm_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -153,7 +158,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-18 (Whitepaper..Jsonnet = 75 universal OSS languages!)
+        # Tier 8-19 (Whitepaper..Assembly = 80 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -167,6 +172,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
         ".rego", ".cue", ".fbs", ".thrift", ".purs",
         ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
+        ".idr", ".agda", ".dhall", ".hx", ".s", ".asm",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -3929,6 +3935,36 @@ def extract_jsonnet_skeleton(source: str, path: str, *, band: str | None = None)
     return _fn(source, path, band=band)
 
 
+def extract_idris_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_idris_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_agda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_agda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dhall_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_dhall_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_haxe_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_haxe_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_asm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4084,6 +4120,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_starlark_skeleton(source, path, band=band)
     if suf in (".jsonnet", ".libsonnet"):
         return extract_jsonnet_skeleton(source, path, band=band)
+    if suf == ".idr":
+        return extract_idris_skeleton(source, path, band=band)
+    if suf == ".agda":
+        return extract_agda_skeleton(source, path, band=band)
+    if suf == ".dhall":
+        return extract_dhall_skeleton(source, path, band=band)
+    if suf == ".hx":
+        return extract_haxe_skeleton(source, path, band=band)
+    if suf in (".s", ".asm"):
+        return extract_asm_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

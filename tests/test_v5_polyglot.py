@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v22"
+    assert PARSER_CACHE_VERSION == "prism-skel-v24"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -32,6 +32,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
         ".rego", ".cue", ".fbs", ".thrift", ".purs",
         ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
+        ".idr", ".agda", ".dhall", ".hx", ".s", ".asm",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1724,3 +1725,114 @@ def test_tier18_llvm_capnp_tla_starlark_jsonnet_extractors() -> None:
     pce = extract_skeleton(py_cmt, "__init__.py")
     _assert_disjoint_invariants(pce, len(py_cmt.splitlines()))
     assert len(pce) == 1 and pce[0].kind == "doc" and pce[0].event_id.endswith("::__comments__")
+
+
+def test_tier19_idris_agda_dhall_haxe_asm_extractors() -> None:
+    # 1. Idris 2 (.idr)
+    idr_src = (
+        "module Core.TT\n"
+        "import Data.Vect\n\n"
+        "public export\n"
+        "data Term : List Name -> Type where\n"
+        "  Local : Nat -> Term vars\n\n"
+        "||| Evaluate a term.\n"
+        "export\n"
+        "eval : Term vars -> Nat\n"
+        "eval (Local k) = k\n"
+    )
+    ievs = extract_skeleton(idr_src, "TT.idr")
+    _assert_disjoint_invariants(ievs, len(idr_src.splitlines()))
+    assert ievs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Term") and e.kind == "class" and e.start_line == 4 for e in ievs)
+    assert any(e.event_id.endswith("::eval") and e.kind == "func" and e.start_line == 8 for e in ievs)
+
+    # 2. Agda (.agda)
+    agda_src = (
+        "{-# OPTIONS --cubical --safe #-}\n"
+        "module Cubical.Core.Prelude where\n"
+        "open import Agda.Primitive\n\n"
+        "data Path {A : Set} (x : A) : A -> Set where\n"
+        "  refl : Path x x\n\n"
+        "sym : forall {A : Set} -> A -> A\n"
+        "sym x = x\n"
+    )
+    aevs = extract_skeleton(agda_src, "Prelude.agda")
+    _assert_disjoint_invariants(aevs, len(agda_src.splitlines()))
+    assert aevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Path") and e.kind == "class" for e in aevs)
+    assert any(e.event_id.endswith("::sym") and e.kind == "func" for e in aevs)
+
+    # 3. Dhall (.dhall)
+    dhall_src = (
+        "let Map = ./Map/Type.dhall\n\n"
+        "let add = \\(x : Natural) -> x + 1\n\n"
+        "in {\n"
+        "  Map = Map,\n"
+        "  add = add,\n"
+        "}\n"
+    )
+    devs = extract_skeleton(dhall_src, "package.dhall")
+    _assert_disjoint_invariants(devs, len(dhall_src.splitlines()))
+    assert devs[0].kind == "imports"
+    assert any(e.event_id.endswith("::add") and e.kind == "func" for e in devs)
+
+    # 4. Haxe (.hx)
+    hx_src = (
+        "package h3d.pass;\n"
+        "import h3d.Engine;\n\n"
+        "class Default extends Base {\n"
+        "  public var depth : Bool;\n"
+        "  public function draw(ctx : RenderContext) : Void {\n"
+        "    return;\n"
+        "  }\n"
+        "}\n"
+    )
+    hevs = extract_skeleton(hx_src, "Default.hx")
+    _assert_disjoint_invariants(hevs, len(hx_src.splitlines()))
+    assert hevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Default.draw") and e.kind == "method" for e in hevs)
+
+    # 5. Assembly (.asm / .s)
+    asm_src = (
+        '; AVX2 MC kernel\n'
+        '%include "x86inc.asm"\n'
+        "SECTION_RODATA 32\n\n"
+        "%macro MC_FILTER 2\n"
+        "    pmaddubsw %1, %2\n"
+        "%endmacro\n\n"
+        "INIT_YMM avx2\n"
+        "cglobal put_8tap_regular, 4, 7, 8, dst, ds, src, ss\n"
+        "    ret\n"
+    )
+    sevs = extract_skeleton(asm_src, "mc_avx2.asm")
+    _assert_disjoint_invariants(sevs, len(asm_src.splitlines()))
+    assert sevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::MC_FILTER") and e.kind == "func" for e in sevs)
+    assert any(e.event_id.endswith("::put_8tap_regular") and e.kind == "func" for e in sevs)
+
+    # 6. Wave 25 real-OSS regressions:
+    # (a) Kotlin class with multi-line annotated primary constructor (`xtdb_clj` OpenTx.kt)
+    kt_reg = (
+        "class OpenTx\n"
+        "@InternalApi\n"
+        "@JvmOverloads constructor(\n"
+        "  val x: Int,\n"
+        ") : AutoCloseable {\n"
+        "  override fun close() {}\n"
+        "}\n"
+    )
+    kevs = extract_skeleton(kt_reg, "OpenTx.kt")
+    _assert_disjoint_invariants(kevs, len(kt_reg.splitlines()))
+    assert any(e.event_id.endswith("::OpenTx.close") and e.kind == "method" for e in kevs)
+
+    # (b) Haxe inline `@:noCompletion` metadata before method (`openfl_hx` Stage.hx)
+    hx_meta = (
+        "class Stage {\n"
+        "  @:noCompletion private function __onKey(code:Int):Void {\n"
+        "    var x = code;\n"
+        "  }\n"
+        "}\n"
+    )
+    hmevs = extract_skeleton(hx_meta, "Stage.hx")
+    _assert_disjoint_invariants(hmevs, len(hx_meta.splitlines()))
+    assert any(e.event_id.endswith("::Stage.__onKey") and e.kind == "method" for e in hmevs)

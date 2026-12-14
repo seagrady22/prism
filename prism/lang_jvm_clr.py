@@ -273,6 +273,16 @@ def _scan_item(
             nxt += 1
         if nxt < hi and lead_rx is not None and lead_rx.match(ml[nxt]):
             continue
+        # Kotlin: `class Foo\n@InternalApi\n@JvmOverloads constructor(...) {`
+        if open_at is None and lead_rx is _KOTLIN_LEAD_RX and nxt < hi and re.match(r"\s*(?:@[A-Za-z_]|(?:(?:private|protected|internal|public)\s+)?constructor\b)", ml[nxt]):
+            if re.match(r"^\s*(?:(?:public|private|protected|internal|sealed|open|abstract|final|data|value|enum|inner|annotation|expect|actual)\s+)*class\b", ml[i]):
+                k = nxt
+                while k < hi and (not ml[k].strip() or ml[k].lstrip().startswith("@")):
+                    if re.search(r"\bconstructor\b", ml[k]):
+                        break
+                    k += 1
+                if k < hi and re.search(r"\bconstructor\b", ml[k]):
+                    continue
         return j, open_at
     return hi - 1, open_at
 
