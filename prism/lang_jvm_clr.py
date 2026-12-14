@@ -274,6 +274,12 @@ def _scan_item(
     """`(0-based last line, (line, col) of the body's opening brace or None)` of the item at line `i`."""
     pd = bd = 0
     open_at: tuple[int, int] | None = None
+    scala_indent_body = False
+    base_indent = len(ml[i]) - len(ml[i].lstrip(" \t"))
+    is_scala_member_start = (
+        lead_rx is _SCALA_LEAD_RX
+        and bool(_SCALA_DEF_RX.match(ml[i].lstrip()) or _SCALA_VAL_RX.match(ml[i].lstrip()))
+    )
     for j in range(i, hi):
         line = ml[j]
         for m in _PUNCT_RX.finditer(line):
@@ -298,6 +304,8 @@ def _scan_item(
                 return j, open_at
         if semi or pd > 0 or bd > 0 or not line.strip():
             continue
+        if is_scala_member_start and not scala_indent_body and line.rstrip().endswith("="):
+            scala_indent_body = True
         if _TAIL_RX.search(line.rstrip()):
             continue
         nxt = j + 1
@@ -305,6 +313,12 @@ def _scan_item(
             nxt += 1
         if nxt < hi and lead_rx is not None and lead_rx.match(ml[nxt]):
             continue
+        # Scala 3 significant-indentation braceless def/val/given body (e.g. `def read(...) =\n  val ...`)
+        if scala_indent_body and nxt < hi:
+            nxt_stripped = ml[nxt].lstrip(" \t")
+            nxt_indent = len(ml[nxt]) - len(nxt_stripped)
+            if nxt_indent > base_indent and not nxt_stripped.startswith(("}", ")")):
+                continue
         # Kotlin: `class Foo\n@InternalApi\n@JvmOverloads constructor(...) {`
         if open_at is None and lead_rx is _KOTLIN_LEAD_RX and nxt < hi and re.match(r"\s*(?:@[A-Za-z_]|(?:(?:private|protected|internal|public)\s+)?constructor\b)", ml[nxt]):
             if re.match(r"^\s*(?:(?:public|private|protected|internal|sealed|open|abstract|final|data|value|enum|inner|annotation|expect|actual)\s+)*class\b", ml[i]):
@@ -626,7 +640,7 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
         m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite)\s*\(", h)
         if m_dsl:
             return ("member", m_dsl.group(1), "method")
-        m_spec = re.search(r"\b(should|must|can|when|which|in)\s*$", h)
+        m_spec = re.search(r"\b(should|must|can|when|which|in)\s*(?:forAll\b.*)?$", h)
         if m_spec:
             kw = m_spec.group(1)
             return ("member", kw, "method") if kw == "in" else ("type", kw, "spec")

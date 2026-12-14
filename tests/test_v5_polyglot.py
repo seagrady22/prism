@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v170"
+    assert PARSER_CACHE_VERSION == "prism-skel-v172"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5839,6 +5839,69 @@ def test_tier106_hpc_hidl_hlslinc_lsp_jenkins_extractors() -> None:
     jevs = extract_skeleton(jk, "ci.jenkinsfile")
     _assert_disjoint_invariants(jevs, len(jk.splitlines()))
     assert any("pkg:Build" in e.event_id for e in jevs)
+
+
+def test_tier107_asm_ops_cam_phylo_raku_extractors() -> None:
+    # 1. Assembly Dialects & Includes (.masm/.gas/.yasm/.arm/.riscv/.inc, #517)
+    asm = ".globl main\nmain:\n  addi a0, zero, 0\n  ret\n"
+    aevs = extract_skeleton(asm, "boot.riscv")
+    _assert_disjoint_invariants(aevs, len(asm.splitlines()))
+    assert any("asm:main" in e.event_id for e in aevs)
+
+    # 2. Ops/Query/Desktop (.spl/.yq/.directory/.menu/.net/.ent, #518)
+    xdg = "[Desktop Entry]\nName=Dev Tools\nType=Directory\n"
+    xevs = extract_skeleton(xdg, "dev.directory")
+    _assert_disjoint_invariants(xevs, len(xdg.splitlines()))
+    assert any("ops:Desktop Entry" in e.event_id for e in xevs)
+
+    # 3. PCB/CAM Gerber/BOM (.bom/.cpl/.pos/.ncd/.gerber/.gto/.gbo/.gko/.gm1, #519)
+    cam = "G04 Top Silkscreen*\n%ADD10C,0.0100*%\n%LNTOP*%\nX100Y200D01*\n"
+    cevs = extract_skeleton(cam, "board.gto")
+    _assert_disjoint_invariants(cevs, len(cam.splitlines()))
+    assert any("cam:" in e.event_id for e in cevs)
+
+    # 4. Phylogenetics / MEDLINE / EndNote (.newick/.nexus/.tre/.tree/.broadpeak/.sth/.genbank/.nbib/.medline/.endnote, #520)
+    nex = "#NEXUS\nBEGIN TREES;\n  tree t1 = (A:0.1,B:0.2);\nEND;\n"
+    nevs = extract_skeleton(nex, "phylo.nexus")
+    _assert_disjoint_invariants(nevs, len(nex.splitlines()))
+    assert any("bio:TREES" in e.event_id for e in nevs)
+
+    # 5. Classic Scripting Raku/Rack/Tk/F#-Script/FlatZinc (.p6/.pm6/.ru/.tk/.itcl/.expect/.ltx/.fsx/.lidr/.fzn, #521)
+    fsx = "open System\nlet square x = x * x\ntype Vec = { X: float }\n"
+    fevs = extract_skeleton(fsx, "build.fsx")
+    _assert_disjoint_invariants(fevs, len(fsx.splitlines()))
+    assert any("scr:square" in e.event_id for e in fevs)
+
+
+def test_python_unicode_line_sep_and_scala3_indent_regressions() -> None:
+    # Wave 113 real-OSS heal 1: Python string containing U+2028/U+2029 must keep AST line numbers aligned
+    py_src = 'A = r"[\\x00\u2028\u2029]"\nB = 42\ndef f(x):\n    return x + B\n'
+    pevs = extract_skeleton(py_src, "ctrl.py")
+    _assert_disjoint_invariants(pevs, 4)
+    assert all(e.signature.strip() for e in pevs)
+    assert any(e.event_id.endswith("::B") and e.start_line == 2 and "B = 42" in e.signature for e in pevs)
+
+    # Wave 113 real-OSS heal 2: Scala 3 braceless indented def body + ScalaCheck `in forAll {`
+    sc_src = (
+        "object LilaOut {\n"
+        "  def read(s: String): Option[Int] =\n"
+        "    val parts = s.split(\" \")\n"
+        "    parts(0) match\n"
+        "      case \"a\" =>\n"
+        "        Some(1)\n"
+        "      case _ => None\n"
+        "}\n"
+        "class Suite {\n"
+        "  \"prop\" should \"hold\" in forAll { (x: Int) =>\n"
+        "    assert(x == x)\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sc_src, "LilaOut.scala")
+    _assert_disjoint_invariants(sevs, len(sc_src.splitlines()))
+    read_ev = [e for e in sevs if e.event_id.endswith("LilaOut.read")][0]
+    assert read_ev.start_line == 2 and read_ev.end_line == 7
+    assert any("Suite.in" in e.event_id for e in sevs)
 
 
 

@@ -568,6 +568,11 @@ __all__ = [
     "extract_shadergraph_unity_asset_skeleton",
     "extract_classic_forth_lsp_objc_skeleton",
     "extract_pkgbuild_jenkins_packer_skeleton",
+    "extract_asm_dialect_inc_skeleton",
+    "extract_spl_yq_xdg_skeleton",
+    "extract_pcb_cam_bom_skeleton",
+    "extract_phylo_medline_skeleton",
+    "extract_raku_rack_fsx_fzn_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -768,6 +773,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".shadergraph", ".hlslinc", ".mat", ".anim", ".asset", ".meta",
         ".forth", ".lsp", ".gst", ".objc", ".eiffel",
         ".apkbuild", ".pkgbuild", ".pkgproj", ".containerfile", ".jenkinsfile", ".justfile", ".vagrantfile", ".packer",
+        ".masm", ".gas", ".yasm", ".arm", ".riscv", ".inc",
+        ".spl", ".yq", ".directory", ".menu", ".net", ".ent",
+        ".bom", ".cpl", ".pos", ".ncd", ".gerber", ".gto", ".gbo", ".gko", ".gm1",
+        ".newick", ".nexus", ".tre", ".tree", ".broadpeak", ".sth", ".genbank", ".nbib", ".medline", ".endnote",
+        ".p6", ".pm6", ".ru", ".tk", ".itcl", ".expect", ".ltx", ".fsx", ".lidr", ".fzn",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1111,12 +1121,23 @@ def _statement_events(
     return events
 
 
+def _split_lines_lf(source: str) -> list[str]:
+    """Split on real line breaks (\\r\\n, \\n, \\r) ONLY so ast.parse() line numbers stay
+    synchronized even when string literals contain Unicode U+2028/U+2029/U+000C."""
+    if not source:
+        return []
+    norm = source.replace("\r\n", "\n").replace("\r", "\n")
+    if norm.endswith("\n"):
+        norm = norm[:-1]
+    return norm.split("\n")
+
+
 def extract_python_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """One entry per top-level statement of a Python file, plus one per method of each class.
 
     A file that does not parse becomes a single `path::__file__` entry covering all of it.
     """
-    lines = source.splitlines()
+    lines = _split_lines_lf(source)
     if not lines:
         return ()
     try:
@@ -7474,6 +7495,36 @@ def extract_pkgbuild_jenkins_packer_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_asm_dialect_inc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_asm_dialect_inc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spl_yq_xdg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_spl_yq_xdg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pcb_cam_bom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_pcb_cam_bom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_phylo_medline_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_phylo_medline_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_raku_rack_fsx_fzn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_raku_rack_fsx_fzn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8513,6 +8564,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_classic_forth_lsp_objc_skeleton(source, path, band=band)
     if suf in (".apkbuild", ".pkgbuild", ".pkgproj", ".containerfile", ".jenkinsfile", ".justfile", ".vagrantfile", ".packer"):
         return extract_pkgbuild_jenkins_packer_skeleton(source, path, band=band)
+    if suf in (".masm", ".gas", ".yasm", ".arm", ".riscv", ".inc"):
+        return extract_asm_dialect_inc_skeleton(source, path, band=band)
+    if suf in (".spl", ".yq", ".directory", ".menu", ".net", ".ent"):
+        return extract_spl_yq_xdg_skeleton(source, path, band=band)
+    if suf in (".bom", ".cpl", ".pos", ".ncd", ".gerber", ".gto", ".gbo", ".gko", ".gm1"):
+        return extract_pcb_cam_bom_skeleton(source, path, band=band)
+    if suf in (".newick", ".nexus", ".tre", ".tree", ".broadpeak", ".sth", ".genbank", ".nbib", ".medline", ".endnote"):
+        return extract_phylo_medline_skeleton(source, path, band=band)
+    if suf in (".p6", ".pm6", ".ru", ".tk", ".itcl", ".expect", ".ltx", ".fsx", ".lidr", ".fzn"):
+        return extract_raku_rack_fsx_fzn_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
@@ -8975,7 +9036,7 @@ def hydrate_spans(
                 [end, ev.container_end_line]
                 + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(eid + ".")]
             )
-        raw = "\n".join(sources_by_path[ev.path].splitlines()[ev.start_line - 1 : end])
+        raw = "\n".join(_split_lines_lf(sources_by_path[ev.path])[ev.start_line - 1 : end])
         out.append(HydratedSpan(ev.event_id, ev.path, ev.start_line, end, raw, estimate_tokens(raw)))
     return tuple(out)
 
