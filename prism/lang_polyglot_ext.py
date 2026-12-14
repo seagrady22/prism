@@ -621,6 +621,24 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = end_idx + 1
                 continue
 
+            # Phoenix/Ecto/ExUnit DSL `do ... end` blocks inside modules (e.g. `pipeline :browser do`, `scope "/" do`, `schema "users" do`)
+            m_dsl = re.match(
+                r"^\s*(pipeline|scope|schema|embedded_schema|live_session|resources|socket|channel|describe|test|setup|if|unless|case|for|with|quote)\b.*\bdo\s*$",
+                s,
+            )
+            if m_dsl:
+                kw = m_dsl.group(1)
+                m_arg = re.match(r"^\s*" + re.escape(kw) + r"\s+(:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_.]*)", lines[i])
+                arg = re.sub(r"[^A-Za-z0-9_]+", "_", m_arg.group(1)).strip("_") if m_arg else ""
+                dname = f"{kw}_{arg}" if arg else kw
+                full_name = f"{prefix}.{dname}" if prefix else dname
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                close_idx = _find_elixir_end(masked, i, end_lim)
+                events.append(_ev(path, unique(full_name, first + 1), "method" if prefix else "func", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
             i += 1
 
     _walk(0, n, "")
@@ -1672,6 +1690,20 @@ def _find_ocaml_item_end(
     return last_code
 
 
+def _attach_ocaml_trailing_doc(lines: Sequence[str], close_idx: int, end_lim: int) -> int:
+    """Extend OCaml declaration span to include an immediately following odoc `(** ... *)` doc comment."""
+    nxt = close_idx + 1
+    if nxt < end_lim and lines[nxt].lstrip().startswith("(**"):
+        depth = 0
+        for k in range(nxt, end_lim):
+            s = lines[k]
+            depth += s.count("(*") - s.count("*)")
+            if depth <= 0:
+                return k
+        return end_lim - 1
+    return close_idx
+
+
 def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OCaml (.ml/.mli): open/include imports, module/module type containers, type/let/and/val/external/exception."""
     lines = source.splitlines()
@@ -1806,7 +1838,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 tname = m_ty.group(1)
                 full_name = f"{prefix}.{tname}" if prefix else tname
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, band or "TYPES"))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1819,7 +1851,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 full_name = f"{prefix}.{fname}" if prefix else fname
                 kind = "method" if prefix else "func"
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1833,7 +1865,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 kind = "class" if prev_was_type else ("method" if prefix else "func")
                 ev_b = (band or "TYPES") if prev_was_type else b
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, ev_b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1845,7 +1877,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 full_name = f"{prefix}.{vname}" if prefix else vname
                 kind = "method" if prefix else "func"
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1857,7 +1889,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 ename = m_exc.group(1)
                 full_name = f"{prefix}.{ename}" if prefix else ename
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -2156,6 +2188,33 @@ def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None)
         if not ms:
             i += 1
             continue
+        # Top-level column-0 EDN map/vector literals (e.g. Leiningen `profiles.clj`, `deps.edn`-style `.clj`)
+        if lines[i].startswith("{") or lines[i].startswith("["):
+            open_ch = lines[i][0]
+            close_ch = "}" if open_ch == "{" else "]"
+            first = _attach_leading_comments(lines, i, floor, (";",))
+            depth = 0
+            opened = False
+            end_idx = n - 1
+            for j in range(i, n):
+                for ch in masked[j]:
+                    if ch == open_ch:
+                        opened = True
+                        depth += 1
+                    elif ch == close_ch and opened:
+                        depth -= 1
+                        if depth == 0:
+                            end_idx = j
+                            break
+                if opened and depth == 0:
+                    end_idx = j
+                    break
+            nm = "edn_map" if open_ch == "{" else "edn_vec"
+            events.append(_ev(path, unique(nm, first + 1), "block", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
         # Only parse top-level column-0 S-expressions (or reader conditional `#?(`)
         if not (lines[i].startswith("(") or lines[i].startswith("#?(")):
             i += 1

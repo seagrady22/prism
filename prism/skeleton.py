@@ -213,6 +213,11 @@ __all__ = [
     "extract_abap_skeleton",
     "extract_ptx_skeleton",
     "extract_xslt_skeleton",
+    "extract_less_skeleton",
+    "extract_processing_skeleton",
+    "extract_gml_skeleton",
+    "extract_ink_skeleton",
+    "extract_tact_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -271,6 +276,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
         ".puml", ".plantuml", ".shader", ".cginc", ".compute", ".lgt", ".logtalk", ".icl", ".dcl", ".imba",
         ".ahk", ".clar", ".abap", ".ptx", ".xsl", ".xslt",
+        ".less", ".pde", ".gml", ".ink", ".tact",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4658,6 +4664,36 @@ def extract_xslt_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_less_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_less_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_processing_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_processing_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_gml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ink_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_ink_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tact_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_tact_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4987,6 +5023,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ptx_skeleton(source, path, band=band)
     if suf in (".xsl", ".xslt"):
         return extract_xslt_skeleton(source, path, band=band)
+    if suf == ".less":
+        return extract_less_skeleton(source, path, band=band)
+    if suf == ".pde":
+        return extract_processing_skeleton(source, path, band=band)
+    if suf == ".gml":
+        return extract_gml_skeleton(source, path, band=band)
+    if suf == ".ink":
+        return extract_ink_skeleton(source, path, band=band)
+    if suf == ".tact":
+        return extract_tact_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

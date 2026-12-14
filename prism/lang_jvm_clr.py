@@ -796,6 +796,11 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 sig = f"{sig}; {kw} {shown}" if sig else f"{kw} {shown}"
             out.insert(0, make(f"{path}::imports", "imports", start + 1, end, _clip(sig)))
     out.sort(key=lambda ev: ev.start_line)
+    if not out:
+        non_empty = [idx for idx, ln in enumerate(lines) if ln.strip()]
+        if non_empty:
+            st0, en0 = non_empty[0], non_empty[-1]
+            out.append(make(f"{path}::comment_only", "block", st0 + 1, en0 + 1, _clip(lines[st0].strip())))
     return tuple(out)
 
 

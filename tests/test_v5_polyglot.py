@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v57"
+    assert PARSER_CACHE_VERSION == "prism-skel-v59"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3104,3 +3104,71 @@ def test_tier35_ahk_clarity_abap_ptx_xslt_extractors() -> None:
     ndev = extract_skeleton(nim_dsl, "routes.nim")
     _assert_disjoint_invariants(ndev, len(nim_dsl.splitlines()))
     assert len(ndev) == 1 and ndev[0].end_line == 3
+
+
+def test_tier36_less_processing_gml_ink_tact_extractors() -> None:
+    # 1. Less (.less)
+    less = "@import 'base.less';\n@primary: #336699;\n.rounded(@r: 4px) {\n  border-radius: @r;\n}\n.btn {\n  .rounded(6px);\n}\n"
+    levs = extract_skeleton(less, "theme.less")
+    _assert_disjoint_invariants(levs, len(less.splitlines()))
+    assert levs[0].kind == "imports"
+    assert any(e.kind == "func" and "rounded" in e.event_id for e in levs)
+
+    # 2. Processing (.pde)
+    pde = "import processing.opengl.*;\nclass Particle {\n  void step(float dt) {\n    x += dt;\n  }\n}\nvoid setup() {\n  size(640, 480);\n}\n"
+    pevs = extract_skeleton(pde, "sketch.pde")
+    _assert_disjoint_invariants(pevs, len(pde.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Particle.step") and e.kind == "method" for e in pevs)
+    assert any(e.event_id.endswith("::setup") and e.kind == "func" for e in pevs)
+
+    # 3. GameMaker Language (.gml)
+    gml = "#macro TILE_SIZE 16\nfunction Vec2(_x, _y) constructor {\n  x = _x;\n  static len = function() {\n    return sqrt(x * x);\n  }\n}\nfunction step_world(dt) {\n  return dt;\n}\n"
+    gevs = extract_skeleton(gml, "vec.gml")
+    _assert_disjoint_invariants(gevs, len(gml.splitlines()))
+    assert any(e.event_id.endswith("::step_world") and e.kind == "func" for e in gevs)
+
+    # 4. Ink (.ink)
+    ink = "INCLUDE helpers.ink\nVAR gold = 10\n=== tavern ===\nYou enter.\n= talk\n\"Hello.\"\n-> END\n=== function add_gold(n) ===\n~ gold += n\n~ return gold\n"
+    ievs = extract_skeleton(ink, "story.ink")
+    _assert_disjoint_invariants(ievs, len(ink.splitlines()))
+    assert ievs[0].kind == "imports"
+    assert any("tavern" in e.event_id for e in ievs)
+    assert any("add_gold" in e.event_id and e.kind == "func" for e in ievs)
+
+    # 5. Tact (.tact)
+    tact = 'import "@stdlib/deploy";\nstruct Balance { amount: Int; }\ncontract Vault with Deployable {\n  receive("ping") {\n    self.reply("pong".asComment());\n  }\n  get fun balance(): Int {\n    return 0;\n  }\n}\n'
+    tevs = extract_skeleton(tact, "vault.tact")
+    _assert_disjoint_invariants(tevs, len(tact.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Vault") and e.kind == "class" for e in tevs)
+    assert any(e.event_id.endswith("::Vault.balance") and e.kind == "method" for e in tevs)
+
+    # Wave 42 real-OSS regressions: comment-only Java file, Clojure EDN profiles.clj,
+    # Elixir Phoenix router DSL blocks, OCaml trailing odoc comments, Less separated comments.
+    j_cmt = "// package demo;\n// public class Disabled {}\n"
+    jce = extract_skeleton(j_cmt, "Disabled.java")
+    _assert_disjoint_invariants(jce, len(j_cmt.splitlines()))
+    assert len(jce) == 1 and jce[0].event_id.endswith("::comment_only")
+
+    clj_edn = ";; Leiningen profiles\n{:dev {:dependencies [[ring \"1.2\"]]}}\n"
+    cee = extract_skeleton(clj_edn, "profiles.clj")
+    _assert_disjoint_invariants(cee, len(clj_edn.splitlines()))
+    assert len(cee) == 1 and cee[0].event_id.endswith("::edn_map")
+
+    ex_phx = 'defmodule AppWeb.Router do\n  pipeline :browser do\n    plug :accepts, ["html"]\n  end\nend\n'
+    epe = extract_skeleton(ex_phx, "router.ex")
+    _assert_disjoint_invariants(epe, len(ex_phx.splitlines()))
+    assert any("pipeline_browser" in e.event_id for e in epe)
+
+    mli_doc = "val pf : int -> unit\n(** [pf] prints formatted output.\n    Multi-line odoc. *)\nval pr : int -> unit\n"
+    mde = extract_skeleton(mli_doc, "fmt.mli")
+    _assert_disjoint_invariants(mde, len(mli_doc.splitlines()))
+    assert any(e.event_id.endswith("::pf") and e.end_line == 3 for e in mde)
+
+    less_cmt = "/* header */\n\n// section comment\n\nbody {\n  margin: 0;\n}\n"
+    lce = extract_skeleton(less_cmt, "norm.less")
+    _assert_disjoint_invariants(lce, len(less_cmt.splitlines()))
+    assert lce[0].start_line == 1
+
+
