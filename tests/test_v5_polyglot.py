@@ -20,11 +20,12 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v13"
+    assert PARSER_CACHE_VERSION == "prism-skel-v14"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
+        ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -985,3 +986,142 @@ def test_tier11_vhdl_crystal_ada_gleam_extractors() -> None:
     assert [e.kind for e in w17_evs] == ["func", "func"]
     assert w17_evs[0].event_id.endswith("::QuicConnAlloc")
     assert w17_evs[1].event_id.endswith("::try_migrate")
+
+
+def test_tier12_d_odin_wgsl_glsl_nix_hcl_extractors() -> None:
+    # 1. D (.d) with nested /+ +/ comment, extern (C++) block, class & unittest
+    d_src = (
+        "module core.ring;\n"
+        "import std.stdio;\n\n"
+        "/+ outer /+ inner +/ comment +/\n"
+        "extern (C++) {\n"
+        "  class RingBuf {\n"
+        "    this(size_t n) { len = n; }\n"
+        "    size_t push(int x) {\n"
+        "      return x;\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "unittest {\n"
+        "  assert(1 == 1);\n"
+        "}\n"
+    )
+    devs = extract_skeleton(d_src, "ring.d")
+    _assert_disjoint_invariants(devs, len(d_src.splitlines()))
+    assert devs[0].kind == "imports"
+    assert any(e.event_id.endswith("::RingBuf.push") and e.kind == "method" for e in devs)
+    assert any("unittest" in e.event_id and e.kind == "func" for e in devs)
+
+    # 2. Odin (.odin) with nested block comment, @(attr), struct, proc & when block
+    odin_src = (
+        "package alloc\n"
+        'import "core:mem"\n\n'
+        "Arena :: struct {\n"
+        "  buf: []byte,\n"
+        "}\n\n"
+        "@(optimization_mode=\"favor_size\")\n"
+        "arena_alloc :: proc(a: ^Arena, size: int) -> rawptr {\n"
+        "  return nil\n"
+        "}\n"
+    )
+    oevs = extract_skeleton(odin_src, "arena.odin")
+    _assert_disjoint_invariants(oevs, len(odin_src.splitlines()))
+    assert oevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Arena") and e.kind == "class" for e in oevs)
+    assert any(e.event_id.endswith("::arena_alloc") and e.kind == "func" and e.start_line == 8 for e in oevs)
+
+    # 3. WGSL (.wgsl) with enable, struct, @group/@binding var, @compute fn
+    wgsl_src = (
+        "enable subgroups;\n\n"
+        "struct Params {\n"
+        "  count: u32,\n"
+        "}\n\n"
+        "@group(0) @binding(0)\n"
+        "var<uniform> params: Params;\n\n"
+        "@compute @workgroup_size(64)\n"
+        "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+        "  let idx = gid.x;\n"
+        "}\n"
+    )
+    wevs = extract_skeleton(wgsl_src, "reduce.wgsl")
+    _assert_disjoint_invariants(wevs, len(wgsl_src.splitlines()))
+    assert wevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Params") and e.kind == "class" for e in wevs)
+    assert any(e.event_id.endswith("::params") and e.kind == "const" and e.start_line == 7 for e in wevs)
+    assert any(e.event_id.endswith("::main") and e.kind == "func" and e.start_line == 10 for e in wevs)
+
+    # 4. GLSL (.comp) with #version, #define, layout buffer block, and main()
+    glsl_src = (
+        "#version 450\n"
+        "#extension GL_KHR_shader_subgroup_arithmetic : enable\n\n"
+        "#define TILE_K 32\n\n"
+        "layout(binding = 0) readonly buffer A {\n"
+        "  float data[];\n"
+        "} bufA;\n\n"
+        "void main() {\n"
+        "  uint i = gl_GlobalInvocationID.x;\n"
+        "}\n"
+    )
+    gevs = extract_skeleton(glsl_src, "gemm.comp")
+    _assert_disjoint_invariants(gevs, len(glsl_src.splitlines()))
+    assert gevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::TILE_K") and e.kind == "const" for e in gevs)
+    assert any(e.event_id.endswith("::A") and e.kind == "class" for e in gevs)
+    assert any(e.event_id.endswith("::main") and e.kind == "func" for e in gevs)
+
+    # 5. Nix (.nix) with module args, let..in with nested string interpolation, and attrset
+    nix_src = (
+        "{ lib, pkgs, ... }:\n"
+        "let\n"
+        "  inherit (lib) mkIf;\n"
+        "  helper = x:\n"
+        "    let y = x + 1; in ''value=${toString { a = y; }}'';\n"
+        "in {\n"
+        "  enable = true;\n"
+        "  render = x: helper x;\n"
+        "}\n"
+    )
+    nevs = extract_skeleton(nix_src, "mod.nix")
+    _assert_disjoint_invariants(nevs, len(nix_src.splitlines()))
+    assert any(e.event_id.endswith("::module_args") and e.kind == "func" for e in nevs)
+    assert any(e.event_id.endswith("::let.helper") and e.kind == "func" for e in nevs)
+    assert any(e.event_id.endswith("::render") and e.kind == "func" for e in nevs)
+
+    # 6. HCL / Terraform (.tf) with terraform block, variable, resource, and heredoc
+    hcl_src = (
+        'terraform {\n  required_version = ">= 1.6"\n}\n\n'
+        'variable "cluster_name" {\n  type = string\n}\n\n'
+        'resource "aws_eks_cluster" "this" {\n'
+        '  name = var.cluster_name\n'
+        '  policy = <<-EOF\n'
+        '    {"Version": "2012-10-17"}\n'
+        '  EOF\n'
+        '}\n'
+    )
+    hevs = extract_skeleton(hcl_src, "main.tf")
+    _assert_disjoint_invariants(hevs, len(hcl_src.splitlines()))
+    assert hevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::variable.cluster_name") and e.kind == "class" for e in hevs)
+    assert any(e.event_id.endswith("::resource.aws_eks_cluster.this") and e.kind == "class" for e in hevs)
+
+    # 7. Wave 18 real-OSS regressions:
+    # (a) Python semicolon-separated same-line class assigns (`tinygrad_py` ops.py)
+    py_semi = "class Axis:\n  def id(self): return 0\n  DEVICE = 1; GLOBAL = 2; LOCAL = 3\n"
+    pevs = extract_skeleton(py_semi, "ops.py")
+    _assert_disjoint_invariants(pevs, len(py_semi.splitlines()))
+    assert any("DEVICE" in e.event_id and "GLOBAL" in e.event_id for e in pevs)
+    # (b) D standalone @trusted qualifier above fn (`dmd_d` cgelem.d)
+    d_attr = "@trusted\nprivate int elbitwise(int e) {\n  return e;\n}\n"
+    da_evs = extract_skeleton(d_attr, "cgelem.d")
+    _assert_disjoint_invariants(da_evs, len(d_attr.splitlines()))
+    assert len(da_evs) == 1 and da_evs[0].kind == "func" and da_evs[0].start_line == 1
+    # (c) Odin inline @(require_results) proc (`odin_core` linalg_hlsl.odin)
+    od_in = '@(require_results) asfloat :: proc "c" (v: int) -> f32 { return 0 }\n'
+    od_evs = extract_skeleton(od_in, "linalg.odin")
+    _assert_disjoint_invariants(od_evs, 1)
+    assert len(od_evs) == 1 and od_evs[0].kind == "func" and od_evs[0].event_id.endswith("::asfloat")
+    # (d) Nix multi-line /** ... \n\n ... */ doc comment (`nixpkgs_lib_nix` attrsets.nix)
+    nix_doc = "{\n  /**\n    Line 1.\n\n    Line 2.\n  */\n  fold = x: x;\n}\n"
+    nd_evs = extract_skeleton(nix_doc, "attrsets.nix")
+    _assert_disjoint_invariants(nd_evs, len(nix_doc.splitlines()))
+    assert any(e.event_id.endswith("::fold") and e.start_line == 2 for e in nd_evs)

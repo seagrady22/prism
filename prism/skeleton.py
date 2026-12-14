@@ -91,6 +91,12 @@ __all__ = [
     "extract_crystal_skeleton",
     "extract_ada_skeleton",
     "extract_gleam_skeleton",
+    "extract_d_skeleton",
+    "extract_odin_skeleton",
+    "extract_wgsl_skeleton",
+    "extract_glsl_skeleton",
+    "extract_nix_skeleton",
+    "extract_hcl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -118,13 +124,14 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-11 (Whitepaper..Gleam = 40 universal OSS languages!)
+        # Tier 8-12 (Whitepaper..HCL = 46 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
         ".lisp", ".scm", ".ss", ".el", ".rkt",
         ".groovy", ".gradle", ".fs", ".fsi",
         ".vhd", ".vhdl", ".cr", ".adb", ".ads", ".gleam",
+        ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -393,6 +400,11 @@ def _statement_events(
     while i < len(body):
         node = body[i]
         start, end = _span_start(node, lines, floor), int(node.end_lineno or node.lineno)
+        if start <= floor:
+            if end <= floor:
+                i += 1
+                continue
+            start = floor + 1
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             j = i
             while j + 1 < len(body) and isinstance(body[j + 1], (ast.Import, ast.ImportFrom)):
@@ -419,9 +431,10 @@ def _statement_events(
                 first = node.body.index(members[0])
                 if first:
                     member_floor = int(node.body[first - 1].end_lineno or node.body[first - 1].lineno)
-                head_end = _span_start(members[0], lines, member_floor) - 1
+                head_end = max(start, _span_start(members[0], lines, member_floor) - 1)
                 while head_end > start and not lines[head_end - 1].strip():
                     head_end -= 1
+                member_floor = max(member_floor, head_end)
             cls_id = add(node.name, "class", start, head_end, _class_signature(node))
             if members:
                 name = cls_id.split("::", 1)[1]
@@ -430,7 +443,14 @@ def _statement_events(
             doc = ast.get_docstring(ast.Module(body=[node], type_ignores=[])) or ""
             add("__doc__", "doc", start, end, _clip(doc.strip().splitlines()[0] if doc.strip() else '"""'))
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            targets = list(node.targets) if isinstance(node, ast.Assign) else [node.target]
+            # Coalesce semicolon-separated same-line assignments (`A = 1; B = 2`) into one disjoint span
+            while i < len(body) and isinstance(body[i], (ast.Assign, ast.AnnAssign, ast.AugAssign)) and body[i].lineno <= end:
+                nxt = body[i]
+                targets.extend(nxt.targets if isinstance(nxt, ast.Assign) else [nxt.target])
+                end = max(end, int(nxt.end_lineno or nxt.lineno))
+                i += 1
+            floor = end
             add(", ".join(ast.unparse(t).strip("()") for t in targets), "const", start, end, _first_line(node, lines))
         elif isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
             add("__main__", "block", start, end, _first_line(node, lines))
@@ -3532,6 +3552,42 @@ def extract_gleam_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_d_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_d_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_odin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_odin_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wgsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_wgsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_glsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_glsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_nix_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_hcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3617,6 +3673,18 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ada_skeleton(source, path, band=band)
     if suf == ".gleam":
         return extract_gleam_skeleton(source, path, band=band)
+    if suf == ".d":
+        return extract_d_skeleton(source, path, band=band)
+    if suf == ".odin":
+        return extract_odin_skeleton(source, path, band=band)
+    if suf == ".wgsl":
+        return extract_wgsl_skeleton(source, path, band=band)
+    if suf in (".glsl", ".comp", ".vert", ".frag"):
+        return extract_glsl_skeleton(source, path, band=band)
+    if suf == ".nix":
+        return extract_nix_skeleton(source, path, band=band)
+    if suf in (".tf", ".hcl"):
+        return extract_hcl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
