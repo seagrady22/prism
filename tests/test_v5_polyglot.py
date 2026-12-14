@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v85"
+    assert PARSER_CACHE_VERSION == "prism-skel-v87"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3790,6 +3790,44 @@ def test_tier51_applescript_firrtl_nusmv_systemtap_clingo_extractors() -> None:
     cevs = extract_skeleton(lp, "c.lp")
     _assert_disjoint_invariants(cevs, len(lp.splitlines()))
     assert any("#const" in e.event_id for e in cevs) and any("color" in e.event_id for e in cevs)
+
+
+def test_tier52_sas_stata_postscript_ninja_povray_extractors() -> None:
+    # 1. SAS (.sas)
+    sas = 'libname raw "/d";\n%macro fit(ds);\n  proc reg data=&ds;\n  run;\n%mend;\ndata out;\n  set raw.a;\nrun;\n'
+    sevs = extract_skeleton(sas, "m.sas")
+    _assert_disjoint_invariants(sevs, len(sas.splitlines()))
+    assert sevs[0].kind == "imports" and any("fit" in e.event_id for e in sevs) and any("data:out" in e.event_id for e in sevs)
+
+    # 2. Stata (.ado)
+    ado = "program define myreg\n  reg y x\nend\nmata:\nreal scalar f(real scalar x) { return(x) }\nend\n"
+    aevs = extract_skeleton(ado, "myreg.ado")
+    _assert_disjoint_invariants(aevs, len(ado.splitlines()))
+    assert any("myreg" in e.event_id for e in aevs) and any("mata" in e.event_id for e in aevs)
+
+    # 3. PostScript (.ps) — including next-line `{` proc body and trailing page body (`afdko_ps`, `bwipp_barcode_ps`)
+    ps = "%!PS-Adobe-3.0\n/prt\n{ 0 0 moveto } bind def\n72 72 translate prt showpage\n"
+    pevs = extract_skeleton(ps, "c.ps")
+    _assert_disjoint_invariants(pevs, len(ps.splitlines()))
+    assert any("prt" in e.event_id for e in pevs) and any("ps_body" in e.event_id for e in pevs)
+
+    # 3b. LuaLS EmmyLua annotation-only file fallback (`wf_nvim_lua`)
+    lua_types = '---@alias WFTheme "a"|"b"\n---@class WFKeymaps\n---@field escape string\n'
+    levs = extract_skeleton(lua_types, "types.lua")
+    _assert_disjoint_invariants(levs, len(lua_types.splitlines()))
+    assert levs and levs[0].kind == "doc"
+
+    # 4. Ninja Build (.ninja)
+    nj = "ninja_required_version = 1.8\nrule cc\n  command = clang -c $in -o $out\nbuild a.o: cc a.c\n"
+    nevs = extract_skeleton(nj, "build.ninja")
+    _assert_disjoint_invariants(nevs, len(nj.splitlines()))
+    assert nevs[0].kind == "imports" and any("rule:cc" in e.event_id for e in nevs) and any("build:a.o" in e.event_id for e in nevs)
+
+    # 5. POV-Ray (.pov)
+    pov = '#version 3.7;\n#declare R = 1;\n#macro Orb(P)\n  sphere { P, R }\n#end\ncamera { location <0,0,-5> }\n'
+    vevs = extract_skeleton(pov, "s.pov")
+    _assert_disjoint_invariants(vevs, len(pov.splitlines()))
+    assert vevs[0].kind == "imports" and any("Orb" in e.event_id for e in vevs) and any("camera" in e.event_id for e in vevs)
 
 
 

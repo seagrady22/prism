@@ -290,6 +290,10 @@ def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
         i += 1
 
+    if not events:
+        sig_ln = next((ln.strip() for ln in lines if ln.strip()), "")
+        if sig_ln:
+            events.append(_ev(path, unique("lua_doc", 1), "doc", 1, n, _sig_from_line(sig_ln), lines, b))
     return tuple(events)
 
 
