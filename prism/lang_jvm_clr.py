@@ -382,7 +382,7 @@ def _strip_trailing_generic(pre: str) -> str:
     return pre
 
 
-def _semi_method_name(h: str, cls: str, cs: bool) -> str:
+def _semi_method_name(h: str, cls: str, cs: bool, *, strip_generic: bool = False) -> str:
     depth = 0
     for idx, ch in enumerate(h):
         if ch == "(":
@@ -391,7 +391,7 @@ def _semi_method_name(h: str, cls: str, cs: bool) -> str:
                 if cs and "operator" in pre.split():
                     sym = pre.split("operator", 1)[1].replace(" ", "")
                     return f"operator_{sym}" if sym[:1].isalnum() or sym[:1] == "_" else f"operator{sym}"
-                pre = _strip_trailing_generic(pre) if cs else pre
+                pre = _strip_trailing_generic(pre) if (cs or strip_generic) else pre
                 m = _NAME_TAIL_RX.search(pre)
                 if m:
                     name = m.group(1)
@@ -636,7 +636,7 @@ def _classify_dart(h: str, cls: str, ckind: str, has_body: bool):
                 return ("member", m_name.group(1), "const")
         return None
     if paren >= 0:
-        name = _semi_method_name(h, cls, False)
+        name = _semi_method_name(h, cls, False, strip_generic=True)
         return ("member", name, func_kind) if name else None
     if not has_body and _DART_FIELD_KW_RX.search(h):
         m_name = _FIELD_NAME_RX.search(h.strip().rstrip(";").strip())
@@ -708,8 +708,12 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                     run = -1
                 i += 1
                 continue
-            if stripped[0] in "})" or (hash_lines and stripped[0] == "#" and not stripped.startswith('#"')):
+            if stripped[0] in "})":
                 run = -1
+                i += 1
+                continue
+            if hash_lines and stripped[0] == "#" and not stripped.startswith('#"'):
+                # Keep `run` intact across `#if`/`#else`/`#endif` so Swift/C# doc comments above `#if` stay attached
                 i += 1
                 continue
             if stripped[0] == ("[" if cs else "@"):

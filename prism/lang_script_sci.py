@@ -371,7 +371,7 @@ _RB_CONTAINER_RX = re.compile(r"^\s*(class|module)\s+([A-Za-z_][A-Za-z0-9_:]*)\b
 _RB_DEF_RX = re.compile(r"^\s*def\s+((?:self\.)?[A-Za-z_][A-Za-z0-9_]*[?!=]?|\[[\]=]?|[+\-*/%&|^~<>!=]+)")
 _RB_CONST_RX = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*=")
 _RB_HEREDOC_RX = re.compile(r"<<[-~]?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
-_RB_ENDLESS_DEF_RX = re.compile(r"^\s*def\s+[^\n=]+\)\s*=(?!=)|^\s*def\s+[A-Za-z_][A-Za-z0-9_?!]*\s*=(?!=)")
+_RB_ENDLESS_DEF_RX = re.compile(r"^\s*def\s+[^\n=]+\)\s*=(?!=)|^\s*def\s+[A-Za-z_][A-Za-z0-9_?!]*\s+=(?!=)")
 
 
 def _strip_rb_comments_and_strings(line: str) -> str:
@@ -1100,6 +1100,8 @@ _PL_USE_RX = re.compile(r"^\s*(?:use|require)\s+[A-Za-z0-9_:]+")
 _PL_PKG_RX = re.compile(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_:]*)\b")
 _PL_SUB_RX = re.compile(r"^\s*(?:my\s+|our\s+)?sub\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 _PL_CONST_RX = re.compile(r"^\s*use\s+constant\s+([A-Za-z_][A-Za-z0-9_]*)\b|^\s*our\s+[\$@%]([A-Z_][A-Z0-9_]+)\s*=")
+_PL_HAS_RX = re.compile(r"^\s*has\s+(?:([A-Za-z_][A-Za-z0-9_]*)|['\"]([^'\"]+)['\"]|\[[^\]]+\])\s*=>")
+_PL_POD_START_RX = re.compile(r"^=(?:pod|head[1-4]|over|item|back|begin|for|encoding)\b")
 
 
 def _mask_perl_lines(lines: Sequence[str]) -> list[str]:
@@ -1182,6 +1184,18 @@ def extract_perl_skeleton(source: str, path: str, *, band: str | None = None) ->
     i = 0
 
     while i < n:
+        # Capture Perl POD documentation blocks (`=encoding`/`=head1`/`=pod` .. `=cut` or EOF)
+        if _PL_POD_START_RX.match(lines[i]):
+            pod_start = i
+            j = i + 1
+            while j < n and not lines[j].startswith("=cut"):
+                j += 1
+            pod_end = j if j < n else n - 1
+            events.append(_ev(path, unique("__pod__", pod_start + 1), "doc", pod_start + 1, pod_end + 1, _sig_from_line(lines[pod_start]), lines, b))
+            floor = pod_end + 1
+            i = pod_end + 1
+            continue
+
         s = masked[i].strip()
         if not s:
             i += 1
@@ -1223,6 +1237,24 @@ def extract_perl_skeleton(source: str, path: str, *, band: str | None = None) ->
             first = _attach_leading_comments(lines, i, floor, ("#",))
             _, close_idx = _find_brace_block(masked, i, n)
             events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        m_has = _PL_HAS_RX.match(lines[i]) if s else None
+        if m_has:
+            hname = m_has.group(1) or m_has.group(2) or f"attr_{i + 1}"
+            full_name = f"{cur_pkg}.{hname}" if cur_pkg else hname
+            first = _attach_leading_comments(lines, i, floor, ("#",))
+            close_idx = i
+            if "{" in s and s.count("{") > s.count("}"):
+                _, close_idx = _find_brace_block(masked, i, n)
+            else:
+                j = i
+                while j < n and ";" not in masked[j]:
+                    j += 1
+                close_idx = min(j, n - 1)
+            events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
             floor = close_idx + 1
             i = close_idx + 1
             continue

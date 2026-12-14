@@ -127,7 +127,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.6.1"
+SERVER_VERSION = "0.6.2"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -249,14 +249,15 @@ _DIR_EXPAND_SKIP_DIRS: frozenset[str] = frozenset(
         "__pycache__",
         ".venv",
         "venv",
-        "build",
-        "dist",
-        "target",
         ".mypy_cache",
         ".pytest_cache",
         ".tox",
         ".cache",
     }
+)
+_DIR_EXPAND_BUILD_OUT_DIRS: frozenset[str] = frozenset({"build", "dist", "target"})
+_DIR_EXPAND_SOURCE_ANCESTORS: frozenset[str] = frozenset(
+    {"src", "lib", "pkg", "java", "kotlin", "scala", "python", "packages", "crates"}
 )
 _DIR_EXPAND_SUFFIXES: frozenset[str] = SUPPORTED_SKELETON_SUFFIXES
 
@@ -1497,10 +1498,14 @@ class PrismMCPServer:
             return [raw_path]
         found: list[str] = []
         for dirpath, dirnames, filenames in os.walk(real, followlinks=False):
+            rel_parts = set(Path(os.path.relpath(dirpath, real)).parts)
+            inside_src = bool(rel_parts & _DIR_EXPAND_SOURCE_ANCESTORS)
             # Prune hidden/build/denied directories in-place before descending
             kept_dirs: list[str] = []
             for d in sorted(dirnames):
                 if d in _DIR_EXPAND_SKIP_DIRS or d.startswith("."):
+                    continue
+                if d in _DIR_EXPAND_BUILD_OUT_DIRS and not inside_src:
                     continue
                 cand_d = os.path.join(dirpath, d)
                 real_d = os.path.realpath(cand_d)

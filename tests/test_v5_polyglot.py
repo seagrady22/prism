@@ -18,12 +18,13 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
         prev_end = ev.end_line
 
 
-def test_v5_version_and_25_language_suffixes() -> None:
-    assert SERVER_VERSION == "0.6.1"
-    assert PARSER_CACHE_VERSION == "prism-skel-v6"
+def test_v5_version_and_27_language_suffixes() -> None:
+    assert SERVER_VERSION == "0.6.2"
+    assert PARSER_CACHE_VERSION == "prism-skel-v7"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
+        ".hs", ".ml", ".mli",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -400,3 +401,146 @@ def test_wave9_real_oss_parser_regressions() -> None:
     assert any(e.event_id.endswith("Demo.__doc__") for e in xevs)
     parse_ev = [e for e in xevs if e.event_id.endswith("Demo.parse")][0]
     assert parse_ev.start_line == 6 and parse_ev.end_line == 12
+
+
+def test_tier7_haskell_and_ocaml_extractors() -> None:
+    hs_src = (
+        "-- | Pure zipper stack.\n"
+        "module XMonad.StackSet (\n"
+        "    Stack(..),\n"
+        "    focusUp\n"
+        ") where\n\n"
+        "import qualified Data.Map as M\n"
+        "import Data.List (find)\n\n"
+        "-- | Non-empty cursor.\n"
+        "data Stack a = Stack { focus :: !a, up :: [a], down :: [a] }\n"
+        "  deriving (Show, Eq)\n\n"
+        "-- | Move focus up.\n"
+        "focusUp :: Stack a -> Stack a\n"
+        "focusUp (Stack t [] rs) = Stack t (reverse rs) []\n"
+        "focusUp (Stack t (l:ls) rs) = Stack l ls (t:rs)\n"
+    )
+    hevs = extract_skeleton(hs_src, "StackSet.hs")
+    _assert_disjoint_invariants(hevs, len(hs_src.splitlines()))
+    assert any("XMonad.StackSet" in e.event_id for e in hevs)
+    assert any("StackSet.hs::imports" == e.event_id for e in hevs)
+    assert any("StackSet.hs::Stack" == e.event_id for e in hevs)
+    fup = [e for e in hevs if e.event_id == "StackSet.hs::focusUp"][0]
+    assert fup.start_line == 14 and fup.end_line == 17  # grouped type sig + both clauses!
+
+    ml_src = (
+        "open Stdlib\n"
+        "open Printf\n\n"
+        "(** Memo node state. *)\n"
+        "type state =\n"
+        "  | Running\n"
+        "  | Done of int\n\n"
+        "module Cache = struct\n"
+        "  let empty = []\n"
+        "  let rec lookup k = function\n"
+        "    | [] -> None\n"
+        "    | (k', v) :: tl -> if k = k' then Some v else lookup k tl\n"
+        "end\n\n"
+        "let eval x = x + 1\n"
+    )
+    mevs = extract_skeleton(ml_src, "memo.ml")
+    _assert_disjoint_invariants(mevs, len(ml_src.splitlines()))
+    assert any("memo.ml::imports" == e.event_id for e in mevs)
+    assert any("memo.ml::state" == e.event_id for e in mevs)
+    assert any("memo.ml::Cache.lookup" == e.event_id for e in mevs)
+    assert any("memo.ml::eval" == e.event_id for e in mevs)
+
+
+def test_wave10_11_real_oss_parser_regressions() -> None:
+    # 1. Semgrep OCaml: multi-line string inside `(* ... *)` comment + `let () =` (dune)
+    ml_bug = (
+        'let () =\n'
+        '  print_endline "init"\n\n'
+        'let search x =\n'
+        '  (* eg:\n'
+        '     " - focus-metavariable:\n'
+        '         - $A\n'
+        '         - $B"*)\n'
+        '  x + 1\n\n'
+        'let after_comment y = y * 2\n'
+    )
+    mevs = extract_skeleton(ml_bug, "Match_search_mode.ml")
+    _assert_disjoint_invariants(mevs, len(ml_bug.splitlines()))
+    assert any(e.event_id.endswith("::after_comment") for e in mevs)
+    assert any(e.event_id.endswith("::_unit") for e in mevs)
+
+    # 2. Riverpod Dart: generic method `NewT map<NewT>({...})`
+    dart_gen = (
+        "sealed class AsyncValue<T> {\n"
+        "  NewT map<NewT>({required NewT Function(T) data}) {\n"
+        "    return data(value);\n"
+        "  }\n"
+        "}\n"
+    )
+    devs = extract_skeleton(dart_gen, "async_value.dart")
+    _assert_disjoint_invariants(devs, len(dart_gen.splitlines()))
+    assert any(e.event_id.endswith("::AsyncValue.map") for e in devs)
+
+    # 3. Sidekiq Ruby: setter `def queues=(val)` must NOT be treated as endless 1-line method
+    rb_set = (
+        "class Capsule\n"
+        "  def queues=(val)\n"
+        "    @queues = val\n"
+        "    @weights = {}\n"
+        "  end\n"
+        "end\n"
+    )
+    revs = extract_skeleton(rb_set, "capsule.rb")
+    _assert_disjoint_invariants(revs, len(rb_set.splitlines()))
+    q_ev = [e for e in revs if e.event_id.endswith("::Capsule.queues=")][0]
+    assert q_ev.start_line == 2 and q_ev.end_line == 5
+
+    # 4. Mojolicious Perl: `has` attribute + trailing POD block
+    pl_mojo = (
+        "package Mojo::IOLoop;\n"
+        "use Mojo::Base -base;\n"
+        "has max_accepts => 0;\n"
+        "sub start { return 1; }\n"
+        "1;\n\n"
+        "=encoding utf8\n\n"
+        "=head1 NAME\n\n"
+        "Mojo::IOLoop - Minimalistic event loop\n\n"
+        "=cut\n"
+    )
+    pevs = extract_skeleton(pl_mojo, "IOLoop.pm")
+    _assert_disjoint_invariants(pevs, len(pl_mojo.splitlines()))
+    assert any(e.event_id.endswith("::Mojo::IOLoop.max_accepts") for e in pevs)
+    assert any(e.kind == "doc" for e in pevs)
+
+    # 5. GHC Haskell: standalone `{- Note [...] ... -}` doc block
+    hs_note = (
+        "module Simpl where\n\n"
+        "{- Note [Seed the in-scope set]\n"
+        "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n"
+        "Line 1 of note.\n"
+        "Line 2 of note.\n"
+        "Line 3 of note.\n"
+        "-}\n\n"
+        "simpl :: Int -> Int\n"
+        "simpl x = x + 1\n"
+    )
+    hevs = extract_skeleton(hs_note, "Simplify.hs")
+    _assert_disjoint_invariants(hevs, len(hs_note.splitlines()))
+    assert any(e.kind == "doc" and "Seed_the_in_scope_set" in e.event_id for e in hevs)
+
+
+def test_mcp_dir_expand_allows_java_package_named_build_under_src(tmp_path) -> None:
+    from prism.mcp_server import PrismMCPServer
+
+    # Caught on bazel_java: `src/main/java/com/google/devtools/build/skyframe/` was pruned by `build`
+    pkg_dir = tmp_path / "src" / "main" / "java" / "com" / "google" / "devtools" / "build" / "skyframe"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "Eval.java").write_text("public class Eval { public int run() { return 1; } }\n")
+    out_dir = tmp_path / "build"
+    out_dir.mkdir()
+    (out_dir / "Generated.java").write_text("public class Generated {}\n")
+
+    srv = PrismMCPServer([str(tmp_path)])
+    res = srv.tool_prism_packet({"paths": ["."], "task": "Eval", "budget_tokens": 2000})
+    assert "Eval.java" in res["packet"]
+    assert "Generated.java" not in res["packet"]

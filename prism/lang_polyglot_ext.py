@@ -25,6 +25,8 @@ __all__ = [
     "extract_elixir_skeleton",
     "extract_julia_skeleton",
     "extract_r_skeleton",
+    "extract_haskell_skeleton",
+    "extract_ocaml_skeleton",
 ]
 
 
@@ -1110,4 +1112,642 @@ def extract_r_skeleton(source: str, path: str, *, band: str | None = None) -> tu
 
         i += 1
 
+    return tuple(events)
+
+
+# =============================================================================
+# 5. Haskell (.hs)
+# =============================================================================
+
+_HS_SYM_CHARS = frozenset("!#$%&*+./<=>?@\\^|-~:")
+_HS_MOD_RX = re.compile(r"^module\s+([A-Za-z0-9_.]+)")
+_HS_IMP_RX = re.compile(r"^import\b")
+_HS_TYPE_RX = re.compile(
+    r"^(data|newtype|type|class|instance)\s+(?:(?:family|instance)\s+)?"
+    r"(?:(?:\([^)]*\)|[A-Za-z0-9_.\s]+)\s*=>\s*)?"
+    r"([A-Za-z_][A-Za-z0-9_'.]*|\([^)]+\))"
+)
+_HS_FOREIGN_RX = re.compile(r"^foreign\s+(?:import|export)\b.*?\b([a-z_][A-Za-z0-9_']*)\s*::")
+_HS_SIG_RX = re.compile(r"^([a-z_][A-Za-z0-9_']*|\([^)\s]+\))\s*::")
+_HS_EQ_RX = re.compile(r"^([a-z_][A-Za-z0-9_']*|\([^)\s]+\))(?:\s|=|\(|$)")
+_HS_PAT_RX = re.compile(r"^pattern\s+([A-Z][A-Za-z0-9_']*)")
+_HS_INFIX_RX = re.compile(r"^infix[lr]?\s+\d*\s*(.+)")
+_HS_KW_SKIP = frozenset({
+    "module", "import", "data", "newtype", "type", "class", "instance", "where",
+    "deriving", "default", "foreign", "infix", "infixl", "infixr", "pattern",
+})
+
+
+def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
+    """Blank `--` / nested `{- ... -}` comments and quoted strings preserving exact line count."""
+    out: list[str] = []
+    block_depth = 0
+    in_str = False
+    for line in lines:
+        buf: list[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if block_depth > 0:
+                if line.startswith("{-", i):
+                    block_depth += 1
+                    buf.append("  ")
+                    i += 2
+                elif line.startswith("-}", i):
+                    block_depth -= 1
+                    buf.append("  ")
+                    i += 2
+                else:
+                    buf.append(" ")
+                    i += 1
+                continue
+            if in_str:
+                if line[i] == "\\" and i + 1 < n:
+                    buf.append("  ")
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    in_str = False
+                buf.append(" ")
+                i += 1
+                continue
+            ch = line[i]
+            if line.startswith("{-", i):
+                block_depth = 1
+                buf.append("  ")
+                i += 2
+                continue
+            if ch == "-" and i + 1 < n and line[i + 1] == "-":
+                # `--` starts a comment unless followed by more Haskell symbol chars (e.g. `-->`)
+                k = i + 2
+                while k < n and line[k] == "-":
+                    k += 1
+                if k == n or line[k] not in _HS_SYM_CHARS:
+                    buf.append(" " * (n - i))
+                    break
+            if ch == '"':
+                in_str = True
+                buf.append(" ")
+                i += 1
+                continue
+            if ch == "'":
+                prev_ch = line[i - 1] if i > 0 else " "
+                if prev_ch.isalnum() or prev_ch in "_'":
+                    buf.append(ch)
+                    i += 1
+                    continue
+                j = i + 1
+                if j < n and line[j] == "\\":
+                    j += 2
+                    while j < n and line[j] != "'" and line[j].isalnum():
+                        j += 1
+                else:
+                    j += 1
+                if j < n and line[j] == "'":
+                    buf.append(" " * (j + 1 - i))
+                    i = j + 1
+                    continue
+            buf.append(ch)
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
+def _attach_haskell_leading(lines: Sequence[str], idx: int, floor: int) -> int:
+    """Attach leading `--` / `{- ... -}` Haddock comments and `{-# ... #-}` pragmas above a col-0 decl."""
+    cur = idx
+    in_block = False
+    while cur > floor:
+        prev = lines[cur - 1].strip()
+        if not prev:
+            break
+        if in_block:
+            cur -= 1
+            if "{-" in prev:
+                in_block = False
+            continue
+        if prev.endswith("-}"):
+            cur -= 1
+            if "{-" not in prev:
+                in_block = True
+            continue
+        if prev.startswith("--"):
+            cur -= 1
+            continue
+        break
+    return cur
+
+
+def _hs_block_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, n: int) -> int:
+    """Scan a col-0 Haskell declaration through all indented/CPP continuation lines."""
+    end_idx = start_idx
+    j = start_idx + 1
+    while j < n:
+        raw = lines[j]
+        m = masked[j]
+        if not raw.strip():
+            j += 1
+            continue
+        if raw.startswith("#"):
+            # CPP directive (`#ifdef`, `#else`, `#endif`): keep scanning only if indented body follows
+            j += 1
+            continue
+        if raw[0].isspace():
+            end_idx = j
+            j += 1
+            continue
+        if not m.strip():
+            # Top-level comment line: peek ahead — if indented code follows, it's inside the block
+            k = j + 1
+            while k < n and (not lines[k].strip() or not masked[k].strip()):
+                k += 1
+            if k < n and lines[k][0].isspace():
+                j += 1
+                continue
+            break
+        break
+    return end_idx
+
+
+def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Haskell: module header, imports, data/newtype/type/class/instance, and grouped top-level functions."""
+    lines = source.splitlines()
+    if not lines:
+        return ()
+    b = band or infer_se_band(path)
+    masked = _mask_haskell_lines(lines)
+    unique = _make_unique()
+    events: list[SkeletonEvent] = []
+    n = len(lines)
+    floor = 0
+    i = 0
+
+    while i < n:
+        raw = lines[i]
+        m = masked[i]
+        # Capture standalone GHC-style multi-line `{- Note [...] ... -}` / architecture doc blocks
+        if raw.startswith("{-") and not raw.startswith("{-#") and not m.strip():
+            depth_c = 0
+            end_c = i
+            for k in range(i, n):
+                ln_k = lines[k]
+                pos_k = 0
+                while pos_k < len(ln_k):
+                    if ln_k.startswith("{-", pos_k):
+                        depth_c += 1
+                        pos_k += 2
+                    elif ln_k.startswith("-}", pos_k):
+                        depth_c -= 1
+                        pos_k += 2
+                    else:
+                        pos_k += 1
+                end_c = k
+                if depth_c <= 0:
+                    break
+            head_txt = " ".join(lines[i : min(n, i + 3)])
+            is_note = "Note [" in head_txt
+            followed_by_blank = (end_c + 1 >= n) or not lines[end_c + 1].strip() or lines[end_c + 1].startswith("{-")
+            if (end_c - i + 1) >= 6 and (is_note or followed_by_blank):
+                m_note = re.search(r"Note\s*\[([^\]]+)\]", head_txt)
+                slug = re.sub(r"[^A-Za-z0-9_]+", "_", m_note.group(1)).strip("_")[:40] if m_note else "doc"
+                sig_ln = lines[i] if lines[i].strip() not in ("{-", "{-*") else (lines[i + 1] if i + 1 <= end_c else lines[i])
+                events.append(_ev(path, unique(f"note:{slug}" if m_note else "__doc__", i + 1), "doc", i + 1, end_c + 1, _sig_from_line(sig_ln), lines, b))
+                floor = end_c + 1
+                i = end_c + 1
+                continue
+        if not m.strip() or raw[0].isspace() or raw.startswith("#"):
+            i += 1
+            continue
+
+        m_mod = _HS_MOD_RX.match(m)
+        if m_mod:
+            mname = m_mod.group(1)
+            first = _attach_haskell_leading(lines, i, floor)
+            end_idx = i
+            if not re.search(r"\bwhere\b", m):
+                for j in range(i + 1, n):
+                    end_idx = j
+                    if re.search(r"\bwhere\b", masked[j]):
+                        break
+                    if masked[j].strip() and not lines[j][0].isspace() and not lines[j].startswith((")", "where")):
+                        end_idx = j - 1
+                        break
+            events.append(_ev(path, unique(mname, first + 1), "class", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        if _HS_IMP_RX.match(m):
+            st = _attach_haskell_leading(lines, i, floor)
+            end_idx = _hs_block_end(lines, masked, i, n)
+            j = end_idx + 1
+            while j < n:
+                if not lines[j].strip() or lines[j].startswith("#") or not masked[j].strip():
+                    j += 1
+                    continue
+                if not lines[j][0].isspace() and _HS_IMP_RX.match(masked[j]):
+                    end_idx = _hs_block_end(lines, masked, j, n)
+                    j = end_idx + 1
+                    continue
+                break
+            events.append(_ev(path, unique("imports", st + 1), "imports", st + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        m_ty = _HS_TYPE_RX.match(m)
+        if m_ty:
+            kw, tname = m_ty.group(1), m_ty.group(2).strip("()")
+            if kw == "instance":
+                tname = f"instance_{tname}"
+            first = _attach_haskell_leading(lines, i, floor)
+            end_idx = _hs_block_end(lines, masked, i, n)
+            ev_b = band or ("TYPES" if kw in ("data", "newtype", "type", "class") else b)
+            events.append(_ev(path, unique(tname, first + 1), "class", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, ev_b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        m_for = _HS_FOREIGN_RX.match(m)
+        if m_for:
+            first = _attach_haskell_leading(lines, i, floor)
+            end_idx = _hs_block_end(lines, masked, i, n)
+            events.append(_ev(path, unique(m_for.group(1), first + 1), "func", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        m_pat = _HS_PAT_RX.match(m)
+        if m_pat:
+            first = _attach_haskell_leading(lines, i, floor)
+            end_idx = _hs_block_end(lines, masked, i, n)
+            events.append(_ev(path, unique(m_pat.group(1), first + 1), "const", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        m_sig = _HS_SIG_RX.match(m)
+        m_eq = None if m_sig else _HS_EQ_RX.match(m)
+        if m_sig or (m_eq and m_eq.group(1) not in _HS_KW_SKIP):
+            fname = (m_sig.group(1) if m_sig else m_eq.group(1)).strip()  # type: ignore[union-attr]
+            first = _attach_haskell_leading(lines, i, floor)
+            end_idx = _hs_block_end(lines, masked, i, n)
+            # Group immediately following clauses with the same top-level function name into one event
+            j = end_idx + 1
+            while j < n:
+                k = j
+                while k < n and (not lines[k].strip() or lines[k].startswith("#")):
+                    k += 1
+                if k >= n or lines[k][0].isspace() or not masked[k].strip():
+                    break
+                m_next = _HS_EQ_RX.match(masked[k])
+                if m_next and m_next.group(1) == fname:
+                    end_idx = _hs_block_end(lines, masked, k, n)
+                    j = end_idx + 1
+                    continue
+                break
+            events.append(_ev(path, unique(fname, first + 1), "func", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        m_inf = _HS_INFIX_RX.match(m)
+        if m_inf:
+            first = _attach_haskell_leading(lines, i, floor)
+            events.append(_ev(path, unique("infix", first + 1), "const", first + 1, i + 1, _sig_from_line(lines[i]), lines, b))
+            floor = i + 1
+            i += 1
+            continue
+
+        i += 1
+
+    return tuple(events)
+
+
+# =============================================================================
+# 6. OCaml (.ml, .mli)
+# =============================================================================
+
+_ML_CHAR_RX = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|[0-9]{3}|.)|[^'\\\n])'")
+_ML_QUOTED_OPEN_RX = re.compile(r"\{([a-z_]*)\|")
+_ML_IMP_RX = re.compile(r"^\s*(?:open|include)\b")
+_ML_MOD_RX = re.compile(r"^\s*module\s+(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
+_ML_TYPE_RX = re.compile(r"^\s*type\s+(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
+_ML_LET_RX = re.compile(r"^\s*let\s+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_AND_RX = re.compile(r"^\s*and\s+(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_VAL_RX = re.compile(r"^\s*(?:val|external)\s+(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_EXC_RX = re.compile(r"^\s*exception\s+([A-Z][A-Za-z0-9_']*)")
+_ML_CLS_RX = re.compile(r"^\s*class\s+(?:virtual\s+)?(?:type\s+)?(?:\[[^\]]+\]\s+)?([a-z_][A-Za-z0-9_']*)")
+_ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object)\b")
+_ML_STRUCT_CLOSE_RX = re.compile(r"\bend\b")
+_ML_TOP_STARTER_RX = re.compile(
+    r"^(?:open|include|module|type|let|and|val|external|exception|class)\b|^;;"
+)
+
+
+def _mask_ocaml_lines(lines: Sequence[str]) -> list[str]:
+    """Blank nested `(* ... *)` comments (including multi-line strings inside comments), quoted strings, and char literals."""
+    out: list[str] = []
+    comment_depth = 0
+    in_comment_str = False
+    in_str = False
+    quoted_end: str | None = None
+    for line in lines:
+        buf: list[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if quoted_end is not None:
+                q = line.find(quoted_end, i)
+                if q < 0:
+                    buf.append(" " * (n - i))
+                    i = n
+                else:
+                    buf.append(" " * (q + len(quoted_end) - i))
+                    i = q + len(quoted_end)
+                    quoted_end = None
+                continue
+            if comment_depth > 0:
+                if in_comment_str:
+                    if line[i] == "\\" and i + 1 < n:
+                        buf.append("  ")
+                        i += 2
+                        continue
+                    if line[i] == '"':
+                        in_comment_str = False
+                    buf.append(" ")
+                    i += 1
+                    continue
+                if line.startswith("(*", i):
+                    comment_depth += 1
+                    buf.append("  ")
+                    i += 2
+                elif line.startswith("*)", i):
+                    comment_depth -= 1
+                    buf.append("  ")
+                    i += 2
+                elif line[i] == '"':
+                    in_comment_str = True
+                    buf.append(" ")
+                    i += 1
+                else:
+                    buf.append(" ")
+                    i += 1
+                continue
+            if in_str:
+                if line[i] == "\\" and i + 1 < n:
+                    buf.append("  ")
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    in_str = False
+                buf.append(" ")
+                i += 1
+                continue
+            ch = line[i]
+            if line.startswith("(*", i):
+                comment_depth = 1
+                buf.append("  ")
+                i += 2
+                continue
+            if ch == '"':
+                in_str = True
+                buf.append(" ")
+                i += 1
+                continue
+            if ch == "{":
+                mq = _ML_QUOTED_OPEN_RX.match(line, i)
+                if mq:
+                    quoted_end = f"|{mq.group(1)}}}"
+                    buf.append(" " * (mq.end() - i))
+                    i = mq.end()
+                    continue
+            if ch == "'":
+                mc = _ML_CHAR_RX.match(line, i)
+                if mc:
+                    buf.append(" " * (mc.end() - i))
+                    i = mc.end()
+                    continue
+            buf.append(ch)
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
+def _attach_ocaml_leading(lines: Sequence[str], idx: int, floor: int) -> int:
+    """Attach leading `(* ... *)` / `(** ... *)` doc comments and `[@@@...]` attributes."""
+    cur = idx
+    in_block = False
+    while cur > floor:
+        prev = lines[cur - 1].strip()
+        if not prev:
+            break
+        if in_block:
+            cur -= 1
+            if "(*" in prev:
+                in_block = False
+            continue
+        if prev.endswith("*)"):
+            cur -= 1
+            if "(*" not in prev:
+                in_block = True
+            continue
+        if prev.startswith("[@@"):
+            cur -= 1
+            continue
+        break
+    return cur
+
+
+def _find_ocaml_item_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, end_lim: int, indent: int) -> int:
+    """Scan an OCaml declaration at `indent` until the next declaration at `<= indent` (respecting `struct`/`sig`...`end`)."""
+    depth = 0
+    saw_struct = False
+    last_code = start_idx
+    for j in range(start_idx, end_lim):
+        m = masked[j]
+        ms = m.strip()
+        if j > start_idx and depth == 0 and ms:
+            cur_ind = len(lines[j]) - len(lines[j].lstrip())
+            if cur_ind < indent:
+                return last_code
+            if cur_ind == indent and (_ML_TOP_STARTER_RX.match(ms) or ms == "end"):
+                return last_code
+        opens = len(_ML_STRUCT_OPEN_RX.findall(m))
+        closes = len(_ML_STRUCT_CLOSE_RX.findall(m))
+        if opens:
+            saw_struct = True
+        depth = max(0, depth + opens - closes)
+        if ms:
+            last_code = j
+        if saw_struct and depth == 0 and ms.endswith("end"):
+            return j
+    return last_code
+
+
+def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """OCaml (.ml/.mli): open/include imports, module/module type containers, type/let/and/val/external/exception."""
+    lines = source.splitlines()
+    if not lines:
+        return ()
+    b = band or infer_se_band(path)
+    masked = _mask_ocaml_lines(lines)
+    unique = _make_unique()
+    events: list[SkeletonEvent] = []
+    n = len(lines)
+
+    def _walk(start_i: int, end_lim: int, prefix: str, indent: int) -> None:
+        floor = start_i
+        i = start_i
+        prev_was_type = False
+        while i < end_lim:
+            m = masked[i]
+            ms = m.strip()
+            if not ms:
+                i += 1
+                continue
+            cur_ind = len(lines[i]) - len(lines[i].lstrip())
+            if cur_ind != indent:
+                i += 1
+                continue
+
+            if _ML_IMP_RX.match(ms):
+                st = _attach_ocaml_leading(lines, i, floor)
+                end_idx = i
+                j = i + 1
+                while j < end_lim:
+                    mj = masked[j].strip()
+                    if not mj:
+                        j += 1
+                        continue
+                    if (len(lines[j]) - len(lines[j].lstrip())) == indent and _ML_IMP_RX.match(mj):
+                        end_idx = j
+                        j += 1
+                        continue
+                    break
+                ename = f"{prefix}.imports" if prefix else "imports"
+                events.append(_ev(path, unique(ename, st + 1), "imports", st + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                prev_was_type = False
+                continue
+
+            m_mod = _ML_MOD_RX.match(ms)
+            if m_mod:
+                mname = m_mod.group(1)
+                full_name = f"{prefix}.{mname}" if prefix else mname
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                hdr_idx = len(events)
+                hdr_sym = unique(full_name, first + 1)
+                events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                # Recurse into multi-line `struct ... end` / `sig ... end` bodies
+                if close_idx > i + 2 and any(_ML_STRUCT_OPEN_RX.search(masked[k]) for k in range(i, min(i + 4, close_idx + 1))):
+                    # Detect inner indentation of first non-empty code line inside struct/sig
+                    inner_ind: int | None = None
+                    for k in range(i + 1, close_idx):
+                        if masked[k].strip():
+                            ci = len(lines[k]) - len(lines[k].lstrip())
+                            if ci > indent:
+                                inner_ind = ci
+                                break
+                    if inner_ind is not None:
+                        _walk(i + 1, close_idx, full_name, inner_ind)
+                if len(events) > hdr_idx + 1:
+                    first_child_line = events[hdr_idx + 1].start_line
+                    hdr_end = max(first + 1, first_child_line - 1)
+                    events[hdr_idx] = _ev(
+                        path,
+                        hdr_sym,
+                        "class",
+                        first + 1,
+                        hdr_end,
+                        _sig_from_line(lines[i]),
+                        lines,
+                        b,
+                        container_end_line=close_idx + 1,
+                    )
+                floor = close_idx + 1
+                i = close_idx + 1
+                prev_was_type = False
+                continue
+
+            m_ty = _ML_TYPE_RX.match(ms)
+            if m_ty:
+                tname = m_ty.group(1)
+                full_name = f"{prefix}.{tname}" if prefix else tname
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                events.append(_ev(path, unique(full_name, first + 1), "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, band or "TYPES"))
+                floor = close_idx + 1
+                i = close_idx + 1
+                prev_was_type = True
+                continue
+
+            m_let = _ML_LET_RX.match(ms)
+            if m_let:
+                fname = (m_let.group(1) or m_let.group(2) or "_unit").strip()
+                full_name = f"{prefix}.{fname}" if prefix else fname
+                kind = "method" if prefix else "func"
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                prev_was_type = False
+                continue
+
+            m_and = _ML_AND_RX.match(ms)
+            if m_and:
+                aname = m_and.group(1) or m_and.group(2)
+                full_name = f"{prefix}.{aname}" if prefix else aname
+                kind = "class" if prev_was_type else ("method" if prefix else "func")
+                ev_b = (band or "TYPES") if prev_was_type else b
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, ev_b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
+            m_val = _ML_VAL_RX.match(ms)
+            if m_val:
+                vname = m_val.group(1) or m_val.group(2)
+                full_name = f"{prefix}.{vname}" if prefix else vname
+                kind = "method" if prefix else "func"
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                prev_was_type = False
+                continue
+
+            m_exc = _ML_EXC_RX.match(ms)
+            if m_exc:
+                ename = m_exc.group(1)
+                full_name = f"{prefix}.{ename}" if prefix else ename
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                prev_was_type = False
+                continue
+
+            m_cls = _ML_CLS_RX.match(ms)
+            if m_cls:
+                cname = m_cls.group(1)
+                full_name = f"{prefix}.{cname}" if prefix else cname
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                events.append(_ev(path, unique(full_name, first + 1), "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                prev_was_type = False
+                continue
+
+            i += 1
+
+    _walk(0, n, "", 0)
     return tuple(events)

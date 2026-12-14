@@ -77,6 +77,8 @@ __all__ = [
     "extract_elixir_skeleton",
     "extract_julia_skeleton",
     "extract_r_skeleton",
+    "extract_haskell_skeleton",
+    "extract_ocaml_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
     "score_task_relevance",
@@ -100,8 +102,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08",
         ".m",
         ".pl", ".pm", ".t",
-        # Tier 6 (Prism v5.1 — 6 new universal OSS languages = 25 total!)
+        # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
+        ".hs", ".ml", ".mli",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -3294,6 +3297,18 @@ def extract_r_skeleton(source: str, path: str, *, band: str | None = None) -> tu
     return _fn(source, path, band=band)
 
 
+def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_haskell_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_ocaml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
     suf = Path(path).suffix.lower()
@@ -3345,6 +3360,10 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_julia_skeleton(source, path, band=band)
     if suf == ".r":
         return extract_r_skeleton(source, path, band=band)
+    if suf == ".hs":
+        return extract_haskell_skeleton(source, path, band=band)
+    if suf in (".ml", ".mli"):
+        return extract_ocaml_skeleton(source, path, band=band)
     return ()
 
 
