@@ -134,3 +134,27 @@ def test_lint_decision_card_helper_and_cli(capsys) -> None:
     assert parsed["ok"] is True
     assert main(["--card", "--strict", bad_card]) == 2
 
+
+def test_positive_boundary_invariants_score_a_without_negative_words() -> None:
+    """Explicit boundary semantics written in positive phrasing earn full Stopband credit."""
+    prompt = (
+        "In repo worktree, update `reconcile_rows` in pkg/ledger.py. "
+        "Done when: pytest passes for all ledger cases. "
+        "Preserve every unticketed row unchanged and count each set-aside item once; "
+        "restrict edits to Python code and tests. Reply in <=6 lines."
+    )
+    res = lint_prompt(prompt)
+    assert res["grade"] == "A"
+    assert res["score"] == 100
+    assert res["slots"]["stopband"]["present"] is True
+    assert res["slots"]["stopband"]["count"] >= 2
+    assert res["warnings"] == []
+
+
+def test_kolmogorov_floor_warns_on_overcompressed_multifile_prompt() -> None:
+    prompt = (
+        "Fix overlap in pkg/a.py, pkg/b.py, pkg/c.py, pkg/d.py. "
+        "Done when pytest passes. Never edit docs. Reply <=4 lines."
+    )
+    res = lint_prompt(prompt)
+    assert any("Kolmogorov compression risk" in w for w in res["warnings"])

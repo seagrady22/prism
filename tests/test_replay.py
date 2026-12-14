@@ -11,6 +11,7 @@ from prism.replay import (
     ReplayArm,
     _parse_agy_stream_line,
     _parse_claude_stream_line,
+    build_prism_context_block,
     format_comparison_table,
     run_replay_suite,
     sanitized_replay_env,
@@ -315,6 +316,7 @@ def test_watchdog_stage2_state_packet_reset_recovers(tmp_path: Path) -> None:
         watchdog_abort=True,
         watchdog_config=WatchdogConfig(max_assistant_turns=2),
         reset_on_watchdog_trip=True,
+        watchdog_checkpoint_gate=False,
         stage2_max_turns=4,
     )
     res = run_replay_suite(
@@ -336,3 +338,60 @@ def test_watchdog_stage2_state_packet_reset_recovers(tmp_path: Path) -> None:
     assert res.agent_usage["output_tokens"] == 55
     assert "reset_stage2_completed" in res.watchdog_reasons
     assert "1. Goal:" in res.state_packet_reset and "6. Next:" in res.state_packet_reset
+
+
+def test_proportional_prism_budget_preserves_all_files(tmp_path: Path) -> None:
+    """Tight multi-file budgets allocate proportionally per file instead of amputating tail files."""
+    files = []
+    for idx in range(5):
+        rp = f"mod_{idx}.py"
+        body = "\n".join(
+            f"def fn_{idx}_{j}(x: int) -> int:\n    '''Docstring {idx}_{j}.'''\n    return x + {j}\n"
+            for j in range(25)
+        )
+        (tmp_path / rp).write_text(body, encoding="utf-8")
+        files.append(rp)
+
+    block, raw_t, comp_t = build_prism_context_block(
+        tmp_path, files, task="Fix fn_4_0 and fn_0_0", budget_tokens=450
+    )
+    assert raw_t > comp_t > 0
+    assert "5 files balanced" in block
+    # Every single one of the 5 files (including the tail file mod_4.py!) must be represented
+    for rp in files:
+        assert rp in block, f"Spatial aliasing dropped {rp} from tight Prism map!"
+
+
+def test_replay_checkpoint_gate_defers_clean_read_so_agent_lands_edit(tmp_path: Path) -> None:
+    """With checkpoint_gate=True, a zero-diff read turn at turn_cap is deferred so turn 3 lands the edit."""
+    repo, base_sha, gold_sha = _init_mini_repo(tmp_path)
+    reader_then_editor = tmp_path / "reader_then_editor.py"
+    reader_then_editor.write_text(
+        "import json, pathlib, time\n"
+        "for i in range(2):\n"
+        "    print(json.dumps({'type':'assistant','message':{'id':f'r_{i}','usage':{'input_tokens':50,'output_tokens':10},'content':[{'type':'text','text':f'Reading distinct file section_{i} alpha_{i}'}]}}), flush=True)\n"
+        "time.sleep(0.25)\n"
+        "pathlib.Path('calc.py').write_text('def add_fee(x: int) -> int:\\n    return x + 2\\n')\n"
+        "print(json.dumps({'type':'assistant','message':{'id':'e_1','usage':{'input_tokens':50,'output_tokens':20},'content':[{'type':'text','text':'Applied edit to calc.py'}]}}), flush=True)\n"
+        "print(json.dumps({'type':'result','usage':{'input_tokens':150,'output_tokens':40,'cache_read_input_tokens':0}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    arm = ReplayArm(
+        name="checkpoint_deferred",
+        prompt="Fix add_fee in calc.py to return x + 2.",
+        max_turns=2,
+        watchdog_abort=True,
+        watchdog_config=WatchdogConfig(max_assistant_turns=2),
+        watchdog_checkpoint_gate=True,
+    )
+    res = run_replay_suite(
+        repo,
+        base_sha,
+        [arm],
+        verify_cmd=f"{sys.executable} -c 'from calc import add_fee; assert add_fee(10) == 12'",
+        gold_commit=gold_sha,
+        custom_agent_cmd=[sys.executable, str(reader_then_editor)],
+        verbose=False,
+    )[0]
+    assert res.verify_passed is True
+    assert res.agent_usage.get("checkpoint_gate_deferred") is True

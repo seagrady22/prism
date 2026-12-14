@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass, field
@@ -42,6 +43,15 @@ _PATH_RX = re.compile(
 _PROGRESS_TOOL_RECEIPT_RX = re.compile(
     r"^(?:the file .+ has been updated successfully|file created successfully|"
     r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines)",
+    re.IGNORECASE,
+)
+_EDIT_RECEIPT_RX = re.compile(
+    r"^(?:the file .+ has been updated successfully|file created successfully|"
+    r"successfully wrote|edited |updated )",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_ASST_RX = re.compile(
+    r"^\((?:agent_step_\d+|planning / tool call|\.\.\.)\)$",
     re.IGNORECASE,
 )
 _STOP: frozenset[str] = frozenset(
@@ -138,6 +148,8 @@ class TrajectoryWatchdog:
         self._stuck_loops = 0
         self._touched_files: list[str] = []
         self._touched_set: set[str] = set()
+        self._edited_files: list[str] = []
+        self._edited_set: set[str] = set()
         self._last_asst_snippet = ""
         self._last_tool_snippet = ""
         self.history: list[TurnTelemetry] = []
@@ -168,7 +180,14 @@ class TrajectoryWatchdog:
                 self._seen_asst_words |= ws
                 nov_pct = round(nov, 1)
                 self._asst_novelties.append(nov_pct)
-            first_line = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "")
+            first_line = next(
+                (
+                    ln.strip()
+                    for ln in (text or "").splitlines()
+                    if ln.strip() and not _PLACEHOLDER_ASST_RX.match(ln.strip())
+                ),
+                "",
+            )
             if first_line:
                 self._last_asst_snippet = first_line[:160]
         elif norm_role in ("tool", "tool_result", "observation"):
@@ -176,6 +195,12 @@ class TrajectoryWatchdog:
             stripped = (text or "").strip()
             # Short Edit/Write success receipts are forward progress, never stuck error loops
             is_progress_receipt = len(stripped) < 280 and bool(_PROGRESS_TOOL_RECEIPT_RX.match(stripped))
+            if _EDIT_RECEIPT_RX.match(stripped):
+                for m in _PATH_RX.finditer(stripped):
+                    efp = m.group(1)
+                    if efp not in self._edited_set and len(self._edited_files) < 24:
+                        self._edited_set.add(efp)
+                        self._edited_files.append(efp)
             ws = _content_words(text)
             if not is_progress_receipt:
                 if self._prev_tool_words and ws:
@@ -277,12 +302,53 @@ class TrajectoryWatchdog:
             touched_files=tuple(self._touched_files),
         )
 
-    def state_packet_reset(self, *, bounds: str = "", next_step: str = "") -> str:
+    def should_reset(
+        self,
+        *,
+        has_diff: bool,
+        hard_turn_multiplier: float = 1.5,
+    ) -> tuple[bool, str]:
+        """Checkpoint Gate: defer pure turn-cap resets during healthy zero-diff read phases.
+
+        A context reset fires immediately if:
+          - the working tree already has checkpointed edits (`has_diff=True`), OR
+          - a genuine stall fired (`stuck_tool_loops`, `novelty_collapse`, `cum_burn`), OR
+          - turns reached the hard safety ceiling (`ceil(max_assistant_turns * hard_turn_multiplier)`).
+        Otherwise a clean zero-diff read phase is deferred so the agent does not discard its
+        cold-read mental model right before its first edit.
+        """
+        v = self.verdict()
+        if v.status != "trip":
+            return False, ""
+        non_turn_reasons = [r for r in v.reasons if not r.startswith("turn_cap:")]
+        hard_ceiling = max(
+            self.config.max_assistant_turns + 1,
+            int(math.ceil(self.config.max_assistant_turns * hard_turn_multiplier)),
+        )
+        if not has_diff and not non_turn_reasons and v.assistant_turns < hard_ceiling:
+            return False, f"deferred_clean_read_phase:{v.assistant_turns}/{hard_ceiling}"
+        return True, ", ".join(v.reasons)
+
+    def state_packet_reset(
+        self,
+        *,
+        verified_summary: str = "",
+        bounds: str = "",
+        next_step: str = "",
+    ) -> str:
         """Emit a compact 6-line State-Packet Reset for launching a fresh context window."""
         v = self.verdict()
+        verified = verified_summary.strip() or self._last_asst_snippet
+        if not verified:
+            parts: list[str] = []
+            if self._edited_files:
+                parts.append(f"Edited {', '.join(self._edited_files[:4])}")
+            if v.touched_files:
+                parts.append(f"Inspected {len(v.touched_files)} file(s): {', '.join(v.touched_files[:4])}")
+            verified = " | ".join(parts) if parts else "No edits yet; inspect target files and execute edit plan."
         return format_state_packet_reset(
             goal=self.goal or "(unspecified goal)",
-            verified=self._last_asst_snippet or "(none recorded)",
+            verified=verified[:200],
             files=v.touched_files[:6],
             blocker=f"{', '.join(v.reasons) or 'context_refresh'} | last_tool: {self._last_tool_snippet or 'n/a'}",
             bounds=bounds or "Preserve existing tests; no unrelated file edits.",

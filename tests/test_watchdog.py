@@ -95,3 +95,37 @@ def test_watchdog_ignores_edit_success_receipts() -> None:
         )
         assert v.stuck_tool_loops == 0
         assert v.status == "ok"
+
+
+def test_watchdog_checkpoint_gate_defers_clean_read_and_trips_on_diff_or_ceiling() -> None:
+    wd = TrajectoryWatchdog(WatchdogConfig(max_assistant_turns=4, max_stuck_tool_loops=2))
+    wd.observe("user", "Refactor pkg/core.py")
+    for i in range(4):
+        wd.observe("assistant", f"Reading distinct module_{i} section_{i} symbol_{i} alpha_{i}")
+    # At turn 4 with zero diff and healthy novelty, Checkpoint Gate defers premature reset
+    allow_clean, note = wd.should_reset(has_diff=False)
+    assert allow_clean is False
+    assert "deferred_clean_read_phase" in note
+
+    # The moment working-tree edits exist, reset is immediately permitted
+    allow_with_diff, reason = wd.should_reset(has_diff=True)
+    assert allow_with_diff is True
+    assert "turn_cap" in reason
+
+    # If zero edits continue past the 1.5x safety ceiling (turn 6), gate enforces trip
+    for i in range(4, 6):
+        wd.observe("assistant", f"Still reading unique_{i} block_{i} detail_{i} beta_{i}")
+    allow_ceiling, _ = wd.should_reset(has_diff=False)
+    assert allow_ceiling is True
+
+
+def test_watchdog_ignores_placeholder_steps_in_state_packet() -> None:
+    wd = TrajectoryWatchdog(WatchdogConfig(max_assistant_turns=10), goal="Fix parser")
+    wd.observe("user", "Fix pkg/parser.py")
+    wd.observe("assistant", "(agent_step_1)")
+    wd.observe("tool", "Updated pkg/parser.py: Applied 1 edit")
+    wd.observe("assistant", "(planning / tool call)")
+    pkt = wd.state_packet_reset()
+    assert "(agent_step_1)" not in pkt
+    assert "(planning / tool call)" not in pkt
+    assert "Edited pkg/parser.py" in pkt

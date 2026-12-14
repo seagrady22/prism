@@ -57,6 +57,15 @@ _DEESSER_RX = re.compile(
     r"\b(?:recommended\s+pick|pick)\s*:)",
     re.IGNORECASE,
 )
+# Positive boundary invariants (Axis 1 ablation proved boundary semantics — positive or
+# negative phrasing — drive edge-case compliance equally well).
+_POS_BOUND_RX = re.compile(
+    r"\b(?:preserve\s+(?:every|all|existing)|restrict\s+(?:edits?|changes?)\s+to|"
+    r"keep\s+.{1,40}\s+unchanged|leave\s+.{1,40}\s+unchanged|"
+    r"count\s+each\s+.{1,40}\s+once|exactly\s+once|must\s+remain|"
+    r"at\s+most|at\s+least|strictly|invariant(?:s)?|unchanged)\b",
+    re.IGNORECASE,
+)
 _CARD_APPROVE_RX = re.compile(r"\bapprove\s*:", re.IGNORECASE)
 _CARD_REJECT_RX = re.compile(r"\b(?:reject|no|deny)\s*:", re.IGNORECASE)
 _CARD_REFINE_RX = re.compile(r"\brefine\s*:", re.IGNORECASE)
@@ -87,9 +96,11 @@ def lint_prompt(
     passband_hits = sorted({m.group(0).lower() for m in _PASSBAND_RX.finditer(text)})
     has_passband = bool(passband_hits)
 
-    # Slot 3: Stopband — explicit negative bounds (never / must not / only / fail-closed)
+    # Slot 3: Boundary Invariants (Stopband) — explicit edge-case or scope bounds (positive or negative)
     neg_matches = [m.group(0).lower() for m in _PROSE_NEG_BOUND_RX.finditer(text)]
-    neg_count = len(neg_matches)
+    pos_matches = [m.group(0).lower() for m in _POS_BOUND_RX.finditer(text)]
+    bound_matches = neg_matches + pos_matches
+    neg_count = len(bound_matches)
     neg_per_100 = round(100.0 * neg_count / max(1, tokens), 2) if tokens else 0.0
     has_stopband = neg_count >= 1
 
@@ -130,7 +141,16 @@ def lint_prompt(
     if not has_passband:
         warnings.append("Missing Passband (Done when): add a concrete test command or checkable outcome.")
     if not has_stopband:
-        warnings.append("Missing Stopband (Negative Bounds): add 1-2 explicit `Never / Only / Fail-closed` limits.")
+        warnings.append(
+            "Missing Boundary Invariants (Stopband): add 1-2 explicit edge-case or scope bounds "
+            "(positive or negative, e.g. Preserve / Restrict to / Never / Only)."
+        )
+    distinct_files = {Path(p).name for p in (set(paths) | set(files))}
+    if len(distinct_files) >= 4 and tokens < 190:
+        warnings.append(
+            f"Kolmogorov compression risk ({len(distinct_files)} files in {tokens} tok): "
+            "telegraphic multi-file specs below ~190 tok can spike exploratory reads and miss edge cases."
+        )
     if not has_deesser:
         warnings.append("Missing De-Esser (Output Cap): cap reply length or require 3 options (Approve/No/Refine) + pick.")
 

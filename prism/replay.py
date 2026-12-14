@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -108,9 +109,12 @@ class ReplayArm:
     model: str = ""
     agent_backend: str = ""
     reset_on_watchdog_trip: bool = False
+    watchdog_checkpoint_gate: bool = True
     stage2_max_turns: int = 12
     stage2_backend: str = ""
     stage2_model: str = ""
+    stage2_use_prism: bool = True
+    stage2_prism_budget_tokens: int = 2200
 
 
 @dataclass
@@ -188,6 +192,52 @@ def sanitized_replay_env(base_env: Mapping[str, str] | None = None) -> dict[str,
     return out
 
 
+def _allocate_proportional_char_budgets(
+    lengths: Mapping[str, int],
+    max_chars: int,
+) -> dict[str, int]:
+    """Water-filling proportional per-file char allocation (eliminates multi-file spatial aliasing).
+
+    Guarantees every file receives a fair baseline slice so tight budgets trim bodies evenly
+    across all files instead of linearly truncating tail files off the map.
+    """
+    if not lengths:
+        return {}
+    total = sum(lengths.values())
+    if total <= max_chars:
+        return dict(lengths)
+    alloc: dict[str, int] = {}
+    remaining = max_chars
+    unfilled = dict(lengths)
+    # Give every file a guaranteed minimum floor before distributing surplus proportionally
+    floor = max(120, max_chars // max(1, 2 * len(unfilled)))
+    for k in list(unfilled):
+        take = min(unfilled[k], floor)
+        alloc[k] = take
+        remaining -= take
+        if take >= unfilled[k]:
+            del unfilled[k]
+    while unfilled and remaining > 0:
+        rem_need = sum(unfilled[k] - alloc[k] for k in unfilled)
+        if rem_need <= 0:
+            break
+        progressed = False
+        for k in list(unfilled):
+            need = unfilled[k] - alloc[k]
+            share = max(1, int(remaining * (need / rem_need)))
+            give = min(need, share, remaining)
+            if give <= 0:
+                continue
+            alloc[k] += give
+            remaining -= give
+            progressed = True
+            if alloc[k] >= unfilled[k]:
+                del unfilled[k]
+        if not progressed:
+            break
+    return alloc
+
+
 def build_prism_context_block(
     worktree: Path,
     rel_paths: Sequence[str],
@@ -195,9 +245,9 @@ def build_prism_context_block(
     task: str,
     budget_tokens: int = 1800,
 ) -> tuple[str, int, int]:
-    """Pre-compress target files inside `worktree` via Prism Skeleton for Turn-1 injection."""
+    """Pre-compress target files inside `worktree` via Prism Skeleton with proportional per-file budgeting."""
     sources: dict[str, str] = {}
-    events = []
+    per_file_rendered: dict[str, str] = {}
     for rp in rel_paths:
         fp = (worktree / rp).resolve()
         try:
@@ -207,21 +257,34 @@ def build_prism_context_block(
         if not fp.is_file():
             continue
         txt = fp.read_text(encoding="utf-8", errors="replace")
+        file_events = extract_file_skeleton(txt, rp)
+        if not file_events:
+            continue
         sources[rp] = txt
-        events.extend(extract_file_skeleton(txt, rp))
-    if not events:
+        comp_f = compress_skeleton(file_events, task=task)
+        per_file_rendered[rp] = render_skeleton(comp_f, {rp: txt})
+    if not per_file_rendered:
         return "", 0, 0
     raw_tok = sum(estimate_tokens(t) for t in sources.values())
-    comp = compress_skeleton(events, task=task)
-    rendered = render_skeleton(comp, sources)
-    # Trim cleanly to budget if needed
     max_chars = max(512, budget_tokens * 4)
-    if len(rendered) > max_chars:
-        rendered = rendered[:max_chars] + "\n# ... (trimmed to prism_budget_tokens; read exact lines on demand)\n"
+    budgets = _allocate_proportional_char_budgets(
+        {rp: len(txt) for rp, txt in per_file_rendered.items()}, max_chars
+    )
+    chunks: list[str] = []
+    for rp, body in per_file_rendered.items():
+        lim = budgets.get(rp, len(body))
+        if len(body) > lim:
+            cut = body[:lim]
+            if "\n" in cut:
+                cut = cut.rsplit("\n", 1)[0]
+            body = cut + f"\n# ... ({rp} trimmed to proportional budget; read exact lines on demand)\n"
+        chunks.append(body)
+    rendered = "\n".join(chunks)
     comp_tok = estimate_tokens(rendered)
     block = (
         "\n\n--- PRISM PRE-COMPRESSED CODE MAP "
-        f"({raw_tok:,} raw tok -> {comp_tok:,} tok, {raw_tok / max(1, comp_tok):.2f}x) ---\n"
+        f"({raw_tok:,} raw tok -> {comp_tok:,} tok, {raw_tok / max(1, comp_tok):.2f}x, "
+        f"{len(per_file_rendered)} files balanced) ---\n"
         + rendered
     )
     return block, raw_tok, comp_tok
@@ -744,12 +807,29 @@ def _parse_agy_stream_line(
     return False, ""
 
 
+def _worktree_has_diff(wt_dir: Path) -> bool:
+    """Fast check whether the working tree has any modified or untracked code edits."""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(wt_dir), "status", "--porcelain"],
+            text=True,
+            errors="replace",
+        )
+        return bool(out.strip())
+    except subprocess.CalledProcessError:
+        return False
+
+
 def _build_stage2_reset_prompt(
     original_prompt: str,
     stage1_packet: str,
     wt_dir: Path,
+    *,
+    prism_paths: Sequence[str] = (),
+    use_prism: bool = True,
+    prism_budget_tokens: int = 2200,
 ) -> str:
-    """Build a fresh-context Stage-2 continuation prompt from Stage 1's 6-line State-Packet Reset."""
+    """Build a fresh-context Stage-2 continuation prompt from Stage 1's State-Packet Reset + optional Prism map."""
     try:
         diff_stat = subprocess.check_output(
             ["git", "-C", str(wt_dir), "diff", "--stat"], text=True, errors="replace"
@@ -757,13 +837,20 @@ def _build_stage2_reset_prompt(
     except subprocess.CalledProcessError:
         diff_stat = ""
     stat_block = diff_stat if diff_stat else "(no files modified yet)"
+    prism_block = ""
+    if use_prism and prism_paths:
+        pblk, _, _ = build_prism_context_block(
+            wt_dir, prism_paths, task=original_prompt, budget_tokens=prism_budget_tokens
+        )
+        prism_block = pblk
     return (
         "FRESH CONTEXT CONTINUATION AFTER WATCHDOG RESET.\n"
         "A prior attempt hit its turn/loop budget and was frozen. Its verified edits remain in the working tree.\n\n"
         f"{stage1_packet}\n\n"
         f"CURRENT WORKING-TREE DIFF STAT:\n{stat_block}\n\n"
         "ORIGINAL TASK SPECIFICATION:\n"
-        f"{original_prompt}\n\n"
+        f"{original_prompt}\n"
+        f"{prism_block}\n\n"
         "RULES FOR STAGE 2: Inspect the existing git diff first (do NOT repeat old exploratory reads), "
         "fix any remaining gaps cleanly, run the verification tests, and finish concisely."
     )
@@ -780,6 +867,7 @@ def _run_backend_stage(
     wd: TrajectoryWatchdog,
     arm_label: str,
     watchdog_abort: bool,
+    checkpoint_gate: bool = False,
     custom_agent_cmd: Sequence[str] | None,
     timeout_seconds: int,
     verbose: bool,
@@ -793,6 +881,30 @@ def _run_backend_stage(
     agy_state: dict[str, Any] = {}
     aborted = False
     trip_reason = ""
+    deferred_logged = False
+    hard_turn_cap = (
+        max(max_turns + 1, int(math.ceil(max_turns * 1.5))) if checkpoint_gate else max_turns
+    )
+
+    def _check_abort(tripped: bool, reason: str) -> tuple[bool, str]:
+        nonlocal deferred_logged
+        if not (tripped and watchdog_abort):
+            return False, ""
+        if not checkpoint_gate:
+            return True, reason
+        has_diff = _worktree_has_diff(wt_dir)
+        allow, gate_note = wd.should_reset(has_diff=has_diff)
+        if allow:
+            return True, gate_note or reason
+        usage_out["checkpoint_gate_deferred"] = True
+        usage_out["checkpoint_gate_note"] = gate_note
+        if verbose and not deferred_logged:
+            print(
+                f"  [{arm_label}] checkpoint gate deferred reset ({gate_note}; clean read phase, diff=0)",
+                flush=True,
+            )
+            deferred_logged = True
+        return False, ""
 
     if custom_agent_cmd:
         cmd = list(custom_agent_cmd)
@@ -814,9 +926,10 @@ def _run_backend_stage(
                 v = wd.observe("assistant", ln.strip())
                 if v.status == "trip":
                     tripped, reason = True, ", ".join(v.reasons)
-            if tripped and watchdog_abort:
+            do_abort, final_reason = _check_abort(tripped, reason)
+            if do_abort:
                 aborted = True
-                trip_reason = reason
+                trip_reason = final_reason
                 proc.terminate()
                 break
             if time.monotonic() > deadline:
@@ -847,7 +960,7 @@ def _run_backend_stage(
             "--allowedTools",
             _CLAUDE_ALLOWED_TOOLS,
             "--max-turns",
-            str(max_turns),
+            str(hard_turn_cap),
         ]
         if model:
             cmd.extend(["--model", model])
@@ -865,9 +978,10 @@ def _run_backend_stage(
             tripped, reason = _parse_claude_stream_line(
                 ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose
             )
-            if tripped and watchdog_abort:
+            do_abort, final_reason = _check_abort(tripped, reason)
+            if do_abort:
                 aborted = True
-                trip_reason = reason
+                trip_reason = final_reason
                 proc.terminate()
                 break
             if time.monotonic() > deadline:
@@ -915,15 +1029,16 @@ def _run_backend_stage(
             tripped, reason = _parse_agy_stream_line(
                 ln, wd, arm_label, usage_out, agy_state, per_msg_usage, verbose=verbose
             )
-            if tripped and watchdog_abort:
+            do_abort, final_reason = _check_abort(tripped, reason)
+            if do_abort:
                 aborted = True
-                trip_reason = reason
+                trip_reason = final_reason
                 proc.terminate()
                 break
-            # Hard turn guard for `agy` (which has no native --max-turns flag)
-            if wd.verdict().assistant_turns >= max_turns:
+            # Hard turn guard for `agy` (respects checkpoint_gate ceiling)
+            if wd.verdict().assistant_turns >= hard_turn_cap:
                 aborted = True
-                trip_reason = f"max_turns:{max_turns}"
+                trip_reason = f"max_turns:{hard_turn_cap}"
                 proc.terminate()
                 break
             if time.monotonic() > deadline:
@@ -1014,19 +1129,37 @@ def run_replay_arm(
                 wd=wd,
                 arm_label=arm.name,
                 watchdog_abort=arm.watchdog_abort or arm.reset_on_watchdog_trip,
+                checkpoint_gate=arm.watchdog_checkpoint_gate,
                 custom_agent_cmd=custom_agent_cmd,
                 timeout_seconds=timeout_seconds,
                 verbose=verbose,
             )
             usage_out.update(s1_usage)
             aborted = s1_aborted
-            stage1_packet = wd.state_packet_reset()
+            # Build concrete verified summary from diff stat so Line 2 is never hollow
+            _, s1_diff_files, s1_ins, s1_dels = _git_diff_stats(wt_dir)
+            s1_verified_override = (
+                f"Modified {', '.join(s1_diff_files[:4])} (+{s1_ins}/-{s1_dels})"
+                if s1_diff_files
+                else ""
+            )
+            stage1_packet = wd.state_packet_reset(verified_summary=s1_verified_override)
 
             # Stage-2 Watchdog State-Packet Reset Recovery (fresh context window on same worktree)
             if arm.reset_on_watchdog_trip and s1_aborted:
                 s2_backend = arm.stage2_backend or effective_backend
                 s2_model = arm.stage2_model or arm.model
-                s2_prompt = _build_stage2_reset_prompt(arm.prompt, stage1_packet, wt_dir)
+                s2_prism_paths = arm.prism_paths or tuple(
+                    fp for fp in wd.verdict().touched_files if (wt_dir / fp).is_file()
+                )[:6]
+                s2_prompt = _build_stage2_reset_prompt(
+                    arm.prompt,
+                    stage1_packet,
+                    wt_dir,
+                    prism_paths=s2_prism_paths,
+                    use_prism=arm.stage2_use_prism,
+                    prism_budget_tokens=arm.stage2_prism_budget_tokens,
+                )
                 stage2_wd = TrajectoryWatchdog(
                     config=WatchdogConfig(max_assistant_turns=arm.stage2_max_turns),
                     goal=arm.prompt[:180],
@@ -1333,9 +1466,12 @@ def main(argv: list[str] | None = None) -> int:
                 model=str(a.get("model", "")),
                 agent_backend=str(a.get("agent_backend", "")),
                 reset_on_watchdog_trip=bool(a.get("reset_on_watchdog_trip", False)),
+                watchdog_checkpoint_gate=bool(a.get("watchdog_checkpoint_gate", True)),
                 stage2_max_turns=int(a.get("stage2_max_turns", 12)),
                 stage2_backend=str(a.get("stage2_backend", "")),
                 stage2_model=str(a.get("stage2_model", "")),
+                stage2_use_prism=bool(a.get("stage2_use_prism", True)),
+                stage2_prism_budget_tokens=int(a.get("stage2_prism_budget_tokens", 2200)),
             )
         )
     out_sets = [
