@@ -746,7 +746,9 @@ _FTN_END_RX = re.compile(r"^\s*END\s*(MODULE|PROGRAM|SUBMODULE|SUBROUTINE|FUNCTI
 
 def _strip_fortran_comment(line: str, fixed_form: bool) -> str:
     if fixed_form and line and line[0] in ("c", "C", "*", "!"):
-        return ""
+        # Guard against free-form keywords starting in column 1 (`CONTAINS`, `CALL`, `CHARACTER`, `COMPLEX`, `CLASS`)
+        if line[0] == "!" or line[0] == "*" or (len(line) == 1 or not line[1].isalpha()):
+            return ""
     # Strip `!` comments outside quotes
     in_sq = False
     in_dq = False
@@ -792,10 +794,10 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
     if not lines:
         return ()
     b = band or infer_se_band(path)
-    suf = path.rsplit(".", 1)[-1].lower() if "." in path else "f90"
-    fixed_form = suf in ("f", "for", "f77")
+    raw_suf = path.rsplit(".", 1)[-1] if "." in path else "f90"
+    fixed_form = raw_suf in ("f", "for", "f77", "FOR", "F77")
     cleaned = [_strip_fortran_comment(ln, fixed_form) for ln in lines]
-    comment_prefixes = ("!", "C", "c", "*") if fixed_form else ("!",)
+    comment_prefixes = ("!", "C ", "c ", "*") if fixed_form else ("!",)
     unique = _make_unique()
     events: list[SkeletonEvent] = []
     n = len(lines)
@@ -812,8 +814,16 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
             if _FTN_USE_RX.match(s):
                 st = i
                 j = i
-                while j < end_lim and (not cleaned[j].strip() or _FTN_USE_RX.match(cleaned[j].strip())):
-                    j += 1
+                cont = False
+                while j < end_lim:
+                    cj = cleaned[j].strip()
+                    if not cj:
+                        j += 1
+                    elif cont or _FTN_USE_RX.match(cj):
+                        cont = cj.endswith("&")
+                        j += 1
+                    else:
+                        break
                 end_inc = j - 1
                 while end_inc > st and not lines[end_inc].strip():
                     end_inc -= 1
