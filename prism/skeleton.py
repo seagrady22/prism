@@ -1194,6 +1194,36 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             attr_start = attr_start_of(i, floor)
             start = attr_start + 1
 
+            # Rust `use` / `pub use` / `pub(crate) use` import blocks (coalesced into one `imports` event)
+            if re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", raw_ln):
+                end = _rust_item_end(lines, i, need_semi=True)
+                j = end
+                while j < hi:
+                    if not lines[j].strip():
+                        j += 1
+                        continue
+                    if len(lines[j]) - len(lines[j].lstrip()) == indent:
+                        nxt = lines[j][indent:]
+                        if nxt.startswith("#[") or re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", nxt):
+                            if nxt.startswith("#["):
+                                k = j + 1
+                                while k < hi and lines[k].lstrip().startswith("#["):
+                                    k += 1
+                                if k < hi and len(lines[k]) - len(lines[k].lstrip()) == indent and re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", lines[k][indent:]):
+                                    end = _rust_item_end(lines, k, need_semi=True)
+                                    j = end
+                                    continue
+                                break
+                            end = _rust_item_end(lines, j, need_semi=True)
+                            j = end
+                            continue
+                    break
+                eid = unique(f"{path}::{prefix}imports", start)
+                events.append(_make_event(path, eid, "imports", start, end, sig_of(raw_ln, attr_start, i), lines, band))
+                floor = end
+                i = max(i + 1, end)
+                continue
+
             # `pub const NAME: Type = ...;` / `pub static NAME: Type = &[ ...many lines... ];`
             m_const = _RUST_CONST_RX.match(raw_ln)
             if m_const:
@@ -1288,9 +1318,11 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
 
 _SQL_DECL_RX = re.compile(
     r"^\s*(CREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?(?:TEMP(?:ORARY)?\s+)?"
-    r"(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|PROCEDURE|AGGREGATE|TRIGGER|TYPE|DOMAIN|OPERATOR|EXTENSION|SCHEMA|POLICY|RULE|SEQUENCE)"
-    r"|ALTER\s+(?:TABLE|VIEW|FUNCTION|AGGREGATE|TYPE|SCHEMA|INDEX))\s+"
-    r"(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_.\"`@]+)",
+    r"(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|PROCEDURE|AGGREGATE|TRIGGER|TYPE|DOMAIN|"
+    r"OPERATOR\s+(?:CLASS|FAMILY)|OPERATOR|CAST|ACCESS\s+METHOD|EXTENSION|SCHEMA|POLICY|RULE|SEQUENCE)"
+    r"|ALTER\s+(?:TABLE|VIEW|FUNCTION|AGGREGATE|TYPE|SCHEMA|INDEX|OPERATOR(?:\s+(?:CLASS|FAMILY))?)"
+    r"|COMMENT\s+ON\s+(?:FUNCTION|TYPE|OPERATOR(?:\s+(?:CLASS|FAMILY))?|TABLE|VIEW|INDEX|EXTENSION|COLUMN|SCHEMA|AGGREGATE|CAST|ACCESS\s+METHOD))\s+"
+    r"(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_.\"`@]+(?:\s*\([^)]*\))?|\([^)]+\)|[~!@#%^&|`?+\-*/<>=]+)",
     re.IGNORECASE,
 )
 _SQL_DOLLAR_TAG_RX = re.compile(r"\$[A-Za-z_0-9]*\$")

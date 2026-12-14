@@ -39,6 +39,7 @@ _LUA_FUNC_RX = re.compile(r"^\s*(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_.:]
 _LUA_ASSIGN_FUNC_RX = re.compile(r"^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_.:]*)\s*=\s*function\s*\(")
 _LUA_TBL_RX = re.compile(r"^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*\{")
 _LUA_CONST_RX = re.compile(r"^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=")
+_LUA_CDEF_RX = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?cdef\s*(?:\(\s*)?\[(=*)\[")
 _LUA_OPEN_RX = re.compile(r"(?<![.:])\b(?:function|if|do)\b")
 _LUA_CLOSE_RX = re.compile(r"(?<![.:])\bend\b")
 
@@ -254,6 +255,23 @@ def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 events.append(_ev(path, unique(tname, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
             floor = close_idx + 1
             i = close_idx + 1
+            continue
+
+        m_cdef = _LUA_CDEF_RX.match(lines[i])
+        if m_cdef:
+            closer = "]" + m_cdef.group(1) + "]"
+            first = _attach_leading_comments(lines, i, floor, ("--",))
+            end_idx = i
+            start_col = m_cdef.end()
+            for j in range(i, n):
+                search_from = start_col if j == i else 0
+                if lines[j].find(closer, search_from) >= 0:
+                    end_idx = j
+                    break
+                end_idx = j
+            events.append(_ev(path, unique("ffi.cdef", first + 1), "block", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
             continue
 
         m_c = _LUA_CONST_RX.match(s)
@@ -1430,18 +1448,19 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
 
 _ML_CHAR_RX = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|[0-9]{3}|.)|[^'\\\n])'")
 _ML_QUOTED_OPEN_RX = re.compile(r"\{([a-z_]*)\|")
-_ML_IMP_RX = re.compile(r"^\s*(?:open|include)\b")
-_ML_MOD_RX = re.compile(r"^\s*module\s+(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
-_ML_TYPE_RX = re.compile(r"^\s*type\s+(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
-_ML_LET_RX = re.compile(r"^\s*let\s+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
-_ML_AND_RX = re.compile(r"^\s*and\s+(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
-_ML_VAL_RX = re.compile(r"^\s*(?:val|external)\s+(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_IMP_RX = re.compile(r"^\s*(?:open|include)!?\b")
+_ML_ANON_STRUCT_RX = re.compile(r"^\s*(open|include)!?\s+(?:struct|sig)\b")
+_ML_MOD_RX = re.compile(r"^\s*module(?:\[@[^\]]*\]\s*|\s+)+(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
+_ML_TYPE_RX = re.compile(r"^\s*type(?:\[@[^\]]*\]\s*|\s+)+(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
+_ML_LET_RX = re.compile(r"^\s*let(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_AND_RX = re.compile(r"^\s*and(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:\[@[^\]]*\]\s*|\s+)+(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
 _ML_EXC_RX = re.compile(r"^\s*exception\s+([A-Z][A-Za-z0-9_']*)")
 _ML_CLS_RX = re.compile(r"^\s*class\s+(?:virtual\s+)?(?:type\s+)?(?:\[[^\]]+\]\s+)?([a-z_][A-Za-z0-9_']*)")
 _ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object)\b")
 _ML_STRUCT_CLOSE_RX = re.compile(r"\bend\b")
 _ML_TOP_STARTER_RX = re.compile(
-    r"^(?:open|include|module|type|let|and|val|external|exception|class)\b|^;;"
+    r"^(?:open!?|include!?|module|type|let|and|val|external|exception|class)(?:\[@[^\]]*\])?\b|^;;"
 )
 
 
@@ -1571,6 +1590,8 @@ def _find_ocaml_item_end(lines: Sequence[str], masked: Sequence[str], start_idx:
             cur_ind = len(lines[j]) - len(lines[j].lstrip())
             if cur_ind < indent:
                 return last_code
+            if cur_ind == indent and ms == ";;":
+                return j
             if cur_ind == indent and (_ML_TOP_STARTER_RX.match(ms) or ms == "end"):
                 return last_code
         opens = len(_ML_STRUCT_OPEN_RX.findall(m))
@@ -1611,6 +1632,44 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 i += 1
                 continue
 
+            m_anon = _ML_ANON_STRUCT_RX.match(ms)
+            if m_anon:
+                kw = m_anon.group(1)
+                full_name = f"{prefix}.{kw}_struct" if prefix else f"{kw}_struct"
+                first = _attach_ocaml_leading(lines, i, floor)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                hdr_idx = len(events)
+                hdr_sym = unique(full_name, first + 1)
+                events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                if close_idx > i + 1:
+                    inner_ind: int | None = None
+                    for k in range(i + 1, close_idx):
+                        if masked[k].strip():
+                            ci = len(lines[k]) - len(lines[k].lstrip())
+                            if ci > indent:
+                                inner_ind = ci
+                                break
+                    if inner_ind is not None:
+                        _walk(i + 1, close_idx, prefix, inner_ind)
+                if len(events) > hdr_idx + 1:
+                    first_child_line = events[hdr_idx + 1].start_line
+                    hdr_end = max(first + 1, first_child_line - 1)
+                    events[hdr_idx] = _ev(
+                        path,
+                        hdr_sym,
+                        "class",
+                        first + 1,
+                        hdr_end,
+                        _sig_from_line(lines[i]),
+                        lines,
+                        b,
+                        container_end_line=close_idx + 1,
+                    )
+                floor = close_idx + 1
+                i = close_idx + 1
+                prev_was_type = False
+                continue
+
             if _ML_IMP_RX.match(ms):
                 st = _attach_ocaml_leading(lines, i, floor)
                 end_idx = i
@@ -1620,7 +1679,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                     if not mj:
                         j += 1
                         continue
-                    if (len(lines[j]) - len(lines[j].lstrip())) == indent and _ML_IMP_RX.match(mj):
+                    if (len(lines[j]) - len(lines[j].lstrip())) == indent and _ML_IMP_RX.match(mj) and not _ML_ANON_STRUCT_RX.match(mj):
                         end_idx = j
                         j += 1
                         continue

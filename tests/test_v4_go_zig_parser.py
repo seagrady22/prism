@@ -543,7 +543,7 @@ def test_bug_c_large_test_mod_is_not_one_giant_event() -> None:
     body = "".join(f"    #[test]\n    fn case_{n}() {{\n        assert!(true);\n    }}\n\n" for n in range(200))
     src = f"fn real() {{}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{body}}}\n"
     events = extract_skeleton(src, "walk.rs")
-    assert len(events) == 202
+    assert len(events) == 203  # real + mod tests + tests.imports + 200 test cases
     assert max(e.end_line - e.start_line for e in events) <= 4
     assert events[1].kind == "class" and events[1].container_end_line == len(src.splitlines())
     assert events[-1].event_id == "walk.rs::tests.case_199"

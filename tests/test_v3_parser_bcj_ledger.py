@@ -224,9 +224,10 @@ def test_rust_multiline_generic_impl_and_inner_methods() -> None:
     assert (other.kind, other.start_line, other.end_line) == ("method", 19, 22)
     assert (by["Search.new"].kind, by["Search.new"].start_line) == ("method", 26)
     assert (by["free"].kind, by["free"].start_line, by["free"].end_line) == ("func", 29, 29)
-    assert len(evs) == 6
+    assert by["imports"].kind == "imports" and by["imports"].start_line == 1
+    assert len(evs) == 7
     # the extension dispatcher reaches the same parser
-    assert len(extract_skeleton(RUST_SEARCH, "strop/src/search.rs")) == 6
+    assert len(extract_skeleton(RUST_SEARCH, "strop/src/search.rs")) == 7
 
 
 def test_rust_pub_const_and_static_tables_are_const_events() -> None:

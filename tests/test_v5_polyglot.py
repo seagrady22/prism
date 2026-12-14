@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v8"
+    assert PARSER_CACHE_VERSION == "prism-skel-v9"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -591,3 +591,69 @@ def test_wave12_cpp_requires_ifdef_dual_sig_and_camelcase_macro_regressions() ->
     _assert_disjoint_invariants(pevs, len(petsc_src.splitlines()))
     assert pevs[0].event_id.endswith("::MatGetDiagonalMarkers") and pevs[0].end_line == 1
     assert pevs[1].event_id.endswith("::MatSeqAIJSetType") and pevs[1].kind == "func"
+
+
+def test_wave13_sql_ocaml_lua_rust_regressions() -> None:
+    # 1. pgvector SQL: CREATE OPERATOR <sym>, OPERATOR CLASS, CAST, COMMENT ON
+    sql_src = (
+        "CREATE OPERATOR <-> (\n"
+        "  LEFTARG = vector, RIGHTARG = vector, PROCEDURE = l2_distance\n"
+        ");\n"
+        "COMMENT ON FUNCTION l2_distance(vector, vector) IS 'Euclidean';\n"
+        "CREATE OPERATOR CLASS vector_l2_ops FOR TYPE vector USING hnsw AS\n"
+        "  OPERATOR 1 <-> (vector, vector) FOR ORDER BY float_ops;\n"
+        "CREATE CAST (vector AS real[]) WITH FUNCTION vector_to_float4(vector, int4, bool);\n"
+    )
+    sevs = extract_skeleton(sql_src, "vector.sql")
+    _assert_disjoint_invariants(sevs, len(sql_src.splitlines()))
+    assert len(sevs) == 4
+    assert any("<->" in e.event_id for e in sevs)
+    assert any("vector_l2_ops" in e.event_id for e in sevs)
+
+    # 2. Jane Street Base OCaml: `open!`, `include struct ... end`, `let[@zero_alloc]`, `let[@tail_mod_cons] rec`
+    ml_src = (
+        "open! Import\n\n"
+        "include struct\n"
+        "  type ('k, 'v) t = { mutable length : int }\n"
+        "  let construct length = { length }\n"
+        "end\n\n"
+        "let[@zero_alloc] nth_or_null t n = n\n"
+        "let[@tail_mod_cons] rec append_loop l1 l2 = l2\n"
+    )
+    mevs = extract_skeleton(ml_src, "hashtbl.ml")
+    _assert_disjoint_invariants(mevs, len(ml_src.splitlines()))
+    assert any(e.event_id.endswith("::construct") for e in mevs)
+    assert any(e.event_id.endswith("::nth_or_null") for e in mevs)
+    assert any(e.event_id.endswith("::append_loop") for e in mevs)
+
+    # 3. OpenResty lua-resty-core: `ffi.cdef[[ ... ]]` inside top-level `if` block
+    lua_src = (
+        "local ffi = require 'ffi'\n"
+        "if subsystem == 'http' then\n"
+        "    ffi.cdef[[\n"
+        "int ngx_http_lua_ffi_shdict_get(void *zone);\n"
+        "    ]]\n"
+        "end\n"
+        "function _M.get(zone, key)\n"
+        "    return nil\n"
+        "end\n"
+    )
+    levs = extract_skeleton(lua_src, "shdict.lua")
+    _assert_disjoint_invariants(levs, len(lua_src.splitlines()))
+    assert any("ffi.cdef" in e.event_id and e.start_line == 3 and e.end_line == 5 for e in levs)
+    assert any(e.event_id.endswith("::_M.get") for e in levs)
+
+    # 4. wgpu Rust: multi-line `use` / `pub(crate) use` import blocks coalesced cleanly
+    rs_src = (
+        "use crate::{\n"
+        "    binding_model, command,\n"
+        "};\n"
+        "pub(crate) use buffer::{\n"
+        "    BufferTracker,\n"
+        "};\n\n"
+        "pub struct Tracker {}\n"
+    )
+    revs = extract_skeleton(rs_src, "track/mod.rs")
+    _assert_disjoint_invariants(revs, len(rs_src.splitlines()))
+    assert revs[0].kind == "imports" and revs[0].start_line == 1 and revs[0].end_line == 6
+    assert revs[1].event_id.endswith("::Tracker")
