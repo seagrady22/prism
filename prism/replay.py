@@ -687,7 +687,10 @@ def _parse_agy_stream_line(
             if is_edit and "error" not in low_out and "fail" not in low_out:
                 obs = f"Updated {path_hint}: {out_str}"
             elif tname in ("read_file", "view_file"):
-                obs = f"Read {path_hint}: {out_str}"
+                sl = params.get("StartLine") or params.get("start_line")
+                el = params.get("EndLine") or params.get("end_line")
+                span = f" L{sl}-{el}" if (sl is not None or el is not None) else ""
+                obs = f"Read {path_hint}{span}: {out_str}"
             else:
                 obs = f"{tname}({path_hint}): {out_str}" if path_hint else f"{tname}: {out_str}"
             v = wd.observe("tool", obs)

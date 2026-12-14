@@ -41,7 +41,7 @@ _PATH_RX = re.compile(
 )
 _PROGRESS_TOOL_RECEIPT_RX = re.compile(
     r"^(?:the file .+ has been updated successfully|file created successfully|"
-    r"successfully wrote|edited |updated )",
+    r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines)",
     re.IGNORECASE,
 )
 _STOP: frozenset[str] = frozenset(
