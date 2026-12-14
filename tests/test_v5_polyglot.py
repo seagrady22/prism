@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v152"
+    assert PARSER_CACHE_VERSION == "prism-skel-v154"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5367,6 +5367,46 @@ def test_tier94_snakemake_opam_asy_gromacs_csl_extractors() -> None:
     revs = extract_skeleton(rs_mac, "list.rs")
     _assert_disjoint_invariants(revs, len(rs_mac.splitlines()))
     assert any("List.tokay_method!" in e.event_id and e.kind == "block" for e in revs)
+
+
+def test_tier95_bst_expect_fxh_texinfo_dpk_extractors() -> None:
+    # 1. BibTeX Style / RIS (.bst/.ris/.enw, #457)
+    bst = "ENTRY { author title }\nINTEGERS { a }\nFUNCTION {fmt} { author }\nITERATE {fmt}\n"
+    bevs = extract_skeleton(bst, "plain.bst")
+    _assert_disjoint_invariants(bevs, len(bst.splitlines()))
+    assert any("bst:fmt" in e.event_id and e.kind == "func" for e in bevs)
+
+    # 2. Expect / WSF / HTA (.exp/.wsf/.hta, #458)
+    exp = 'source lib.tcl\nproc login {u p} {\n  spawn ssh $u\n  expect "pass:"\n}\n'
+    eevs = extract_skeleton(exp, "test.exp")
+    _assert_disjoint_invariants(eevs, len(exp.splitlines()))
+    assert any("exp:login" in e.event_id and e.kind == "func" for e in eevs)
+
+    # 3. HLSL Include / NVIDIA MDL (.fxh/.mdl, #459)
+    fxh = '#include "defs.fxh"\nstruct Light { float3 pos; };\nfloat4 shade(Light l) {\n  return float4(l.pos, 1.0);\n}\n'
+    fevs = extract_skeleton(fxh, "common.fxh")
+    _assert_disjoint_invariants(fevs, len(fxh.splitlines()))
+    assert any("shd:Light" in e.event_id for e in fevs) and any("shd:shade" in e.event_id for e in fevs)
+
+    # 4. Texinfo / RDoc / Creole (.texinfo/.rdoc/.creole/.bbcode, #460)
+    txi = "@node Top\n@chapter Intro\n@defun foo x\nReturns x.\n@end defun\n"
+    tevs = extract_skeleton(txi, "manual.texinfo")
+    _assert_disjoint_invariants(tevs, len(txi.splitlines()))
+    assert any("texi:defun" in e.event_id and e.kind == "func" for e in tevs)
+
+    # 5. Delphi DPK/FMX / 4GL / HLASM (.dpk/.fmx/.4gl/.hlasm/.clle, #461)
+    dpk = 'package Core;\nrequires\n  rtl;\ncontains\n  UnitA in "UnitA.pas";\nend.\n'
+    devs = extract_skeleton(dpk, "Core.dpk")
+    _assert_disjoint_invariants(devs, len(dpk.splitlines()))
+    assert any("delphi:package" in e.event_id for e in devs) and any("delphi:requires" in e.event_id for e in devs)
+
+    # 6. Wave 101 real-OSS regression: Fortran `double complex function` & `real*8 function` (`alps_f90`, `nhds_f90`)
+    f_dc = "module plasma\ncontains\n  double complex function det(x)\n    det = (1.0d0, 0.0d0)\n  end function det\n  real*8 function norm(x)\n    norm = x\n  end function norm\nend module plasma\n"
+    dcevs = extract_skeleton(f_dc, "plasma.f90")
+    _assert_disjoint_invariants(dcevs, len(f_dc.splitlines()))
+    assert any("plasma.det" in e.event_id and e.kind == "method" for e in dcevs)
+    assert any("plasma.norm" in e.event_id and e.kind == "method" for e in dcevs)
+
 
 
 

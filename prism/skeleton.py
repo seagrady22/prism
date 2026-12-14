@@ -508,6 +508,11 @@ __all__ = [
     "extract_asymptote_metapost_skeleton",
     "extract_gromacs_nexus_skeleton",
     "extract_csl_glade_ged_skeleton",
+    "extract_bst_ris_skeleton",
+    "extract_expect_wsf_skeleton",
+    "extract_fxh_mdl_skeleton",
+    "extract_texinfo_rdoc_skeleton",
+    "extract_dpk_4gl_hlasm_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -657,6 +662,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".smk", ".snakemake", ".wdl", ".cwl", ".opam", ".rockspec",
         ".asy", ".mp", ".mdp", ".itp", ".gro", ".nex", ".nwk",
         ".csl", ".glade", ".ged", ".opml",
+        ".bst", ".ris", ".enw", ".exp", ".wsf", ".hta",
+        ".fxh", ".mdl", ".texinfo", ".rdoc", ".creole", ".bbcode",
+        ".dpk", ".fmx", ".4gl", ".hlasm", ".clle",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6976,6 +6984,36 @@ def extract_csl_glade_ged_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_bst_ris_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_bst_ris_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_expect_wsf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_expect_wsf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fxh_mdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_fxh_mdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_texinfo_rdoc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_texinfo_rdoc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dpk_4gl_hlasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_dpk_4gl_hlasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7895,6 +7933,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gromacs_nexus_skeleton(source, path, band=band)
     if suf in (".csl", ".glade", ".ged", ".opml"):
         return extract_csl_glade_ged_skeleton(source, path, band=band)
+    if suf in (".bst", ".ris", ".enw"):
+        return extract_bst_ris_skeleton(source, path, band=band)
+    if suf in (".exp", ".wsf", ".hta"):
+        return extract_expect_wsf_skeleton(source, path, band=band)
+    if suf in (".fxh", ".mdl"):
+        return extract_fxh_mdl_skeleton(source, path, band=band)
+    if suf in (".texinfo", ".rdoc", ".creole", ".bbcode"):
+        return extract_texinfo_rdoc_skeleton(source, path, band=band)
+    if suf in (".dpk", ".fmx", ".4gl", ".hlasm", ".clle"):
+        return extract_dpk_4gl_hlasm_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

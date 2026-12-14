@@ -855,7 +855,7 @@ _FTN_USE_RX = re.compile(r"^\s*USE\b", re.I)
 _FTN_MOD_RX = re.compile(r"^\s*(MODULE|PROGRAM|SUBMODULE)\s+(?!PROCEDURE\b)([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
 _FTN_PROC_RX = re.compile(
     r"^\s*(?:(?:PURE|IMPURE|ELEMENTAL|RECURSIVE|MODULE|NON_RECURSIVE)\s+)*"
-    r"(?:(?:INTEGER|REAL|DOUBLE\s+PRECISION|COMPLEX|LOGICAL|CHARACTER|TYPE|CLASS)\s*(?:\([^)]*\))?\s+)?"
+    r"(?:(?:INTEGER|REAL|DOUBLE\s+(?:PRECISION|COMPLEX)|COMPLEX|LOGICAL|CHARACTER|TYPE|CLASS)\s*(?:\*\d+|\([^)]*\))?\s+)?"
     r"(SUBROUTINE|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
     re.I,
 )
