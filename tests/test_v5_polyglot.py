@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v184"
+    assert PARSER_CACHE_VERSION == "prism-skel-v186"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6249,6 +6249,39 @@ def test_julia_macro_block_and_zig_nested_container_regressions() -> None:
     assert "io.zig::IO.Context" in ids
     assert "io.zig::IO.Context.close" in ids
     assert "io.zig::IO.listen" in ids
+
+
+def test_tier115_beancount_baml_robot_sieve_skript_extractors() -> None:
+    # 1. Plain-Text Accounting & Healthcare/EDI (.beancount/.ledger/.hl7/.xbrl, #557)
+    bc = 'option "title" "Books"\n2026-01-01 open Assets:Checking USD\n2026-01-02 * "Coffee"\n  Expenses:Food 5.00 USD\n  Assets:Checking\n'
+    bevs = extract_skeleton(bc, "main.beancount")
+    _assert_disjoint_invariants(bevs, len(bc.splitlines()))
+    assert any("acct:option" in e.event_id for e in bevs)
+
+    # 2. AI Prompt & ProtoText DSLs (.baml/.prompty/.pbtxt, #558)
+    baml = 'class Resume {\n  name string\n}\nfunction ExtractResume(text: string) -> Resume {\n  client GPT4\n}\n'
+    aevs = extract_skeleton(baml, "resume.baml")
+    _assert_disjoint_invariants(aevs, len(baml.splitlines()))
+    assert any("ai:ExtractResume" in e.event_id for e in aevs)
+
+    # 3. API / BDD / Load Test DSLs (.hurl/.bru/.robot/.gherkin, #559)
+    rob = "*** Settings ***\nLibrary  Collections\n\n*** Test Cases ***\nSmoke Check\n    Should Be Equal  1  1\n"
+    revs = extract_skeleton(rob, "suite.robot")
+    _assert_disjoint_invariants(revs, len(rob.splitlines()))
+    assert any("tst:Settings" in e.event_id for e in revs)
+
+    # 4. Server / Mail / DNS Configs (.caddyfile/.sieve/.dovecot/.dhcpd, #560)
+    sv = 'require ["fileinto"];\nif header :contains "Subject" "alert" {\n  fileinto "Alerts";\n}\n'
+    sevs = extract_skeleton(sv, "filter.sieve")
+    _assert_disjoint_invariants(sevs, len(sv.splitlines()))
+    assert any("srv:require" in e.event_id for e in sevs)
+
+    # 5. Skript / SNBT / Xmgrace / CNC (.sk/.snbt/.agr/.cnc, #561)
+    sk = 'options:\n  prefix: [Srv]\non join:\n  send "{@prefix} hi" to player\ncommand /ping:\n  trigger:\n    send "pong"\n'
+    skevs = extract_skeleton(sk, "core.sk")
+    _assert_disjoint_invariants(skevs, len(sk.splitlines()))
+    assert any("sk:on join" in e.event_id for e in skevs)
+
 
 
 

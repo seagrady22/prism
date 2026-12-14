@@ -608,6 +608,11 @@ __all__ = [
     "extract_arff_pcd_envi_skeleton",
     "extract_clips_icon_simula_skeleton",
     "extract_djot_markdoc_kern_skeleton",
+    "extract_beancount_ledger_hl7_skeleton",
+    "extract_baml_prompty_pbtxt_skeleton",
+    "extract_hurl_bruno_robot_skeleton",
+    "extract_caddy_sieve_dhcpd_skeleton",
+    "extract_skript_xmgrace_cnc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -848,6 +853,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".arff", ".pcd", ".pts", ".grd", ".hdr", ".ewkt", ".libsvm",
         ".clp", ".jess", ".icn", ".icon", ".sno", ".snobol", ".sim", ".simula", ".alg", ".pl1",
         ".dj", ".djot", ".markdoc", ".tid", ".t2t", ".krn", ".mml",
+        ".beancount", ".ledger", ".hledger", ".journal", ".hl7", ".x12", ".edi", ".ofx", ".qif", ".xbrl",
+        ".baml", ".prompty", ".prompt", ".lmql", ".pbtxt",
+        ".hurl", ".bru", ".http", ".rest", ".robot", ".jmx", ".gherkin", ".story",
+        ".caddyfile", ".sieve", ".dovecot", ".exim", ".postfix", ".dhcpd", ".named", ".tinydns",
+        ".sk", ".snbt", ".agr", ".xmgr", ".cnc", ".mpf", ".apt",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7877,6 +7887,36 @@ def extract_djot_markdoc_kern_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_beancount_ledger_hl7_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_beancount_ledger_hl7_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_baml_prompty_pbtxt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_baml_prompty_pbtxt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hurl_bruno_robot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_hurl_bruno_robot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_caddy_sieve_dhcpd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_caddy_sieve_dhcpd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_skript_xmgrace_cnc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_skript_xmgrace_cnc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8996,6 +9036,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_clips_icon_simula_skeleton(source, path, band=band)
     if suf in (".dj", ".djot", ".markdoc", ".tid", ".t2t", ".krn", ".mml"):
         return extract_djot_markdoc_kern_skeleton(source, path, band=band)
+    if suf in (".beancount", ".ledger", ".hledger", ".journal", ".hl7", ".x12", ".edi", ".ofx", ".qif", ".xbrl"):
+        return extract_beancount_ledger_hl7_skeleton(source, path, band=band)
+    if suf in (".baml", ".prompty", ".prompt", ".lmql", ".pbtxt"):
+        return extract_baml_prompty_pbtxt_skeleton(source, path, band=band)
+    if suf in (".hurl", ".bru", ".http", ".rest", ".robot", ".jmx", ".gherkin", ".story"):
+        return extract_hurl_bruno_robot_skeleton(source, path, band=band)
+    if suf in (".caddyfile", ".sieve", ".dovecot", ".exim", ".postfix", ".dhcpd", ".named", ".tinydns"):
+        return extract_caddy_sieve_dhcpd_skeleton(source, path, band=band)
+    if suf in (".sk", ".snbt", ".agr", ".xmgr", ".cnc", ".mpf", ".apt"):
+        return extract_skript_xmgrace_cnc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
