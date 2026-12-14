@@ -212,7 +212,39 @@ def _mask(lines: Sequence[str], lang: str) -> list[str]:
             blank = '"' + blank[1:-1] + '"'
         out.append(blank)
         pos = e
-    return "".join(out).split("\n")
+    masked = "".join(out).split("\n")
+    if lang in ("cs", "swift"):
+        # If an #if/#else/#elif/#endif wraps a split brace header (e.g. `#if A\n bool P {\n#else\n virtual bool P {\n#endif`),
+        # both branches open `{` without closing it, breaking brace depth for the rest of the file.
+        # Blank only `#else`/`#elif` branches whose nonzero brace delta matches the `#if` branch's sign.
+        stack: list[list[list[int]]] = []  # each frame: list of branches, each branch: list of line indices
+        for idx, ml in enumerate(masked):
+            st = ml.lstrip()
+            if st.startswith("#if") and (len(st) == 3 or not st[3].isalnum()):
+                stack.append([[idx]])
+            elif stack and (
+                (st.startswith("#else") and (len(st) == 5 or not st[5].isalnum()))
+                or (st.startswith("#elif") and (len(st) == 5 or not st[5].isalnum()))
+            ):
+                stack[-1].append([idx])
+            elif stack and st.startswith("#endif") and (len(st) == 6 or not st[6].isalnum()):
+                branches = stack.pop()
+                if len(branches) >= 2:
+                    def _bdelta(idxs: list[int]) -> int:
+                        d = 0
+                        for k in idxs[1:]:
+                            d += masked[k].count("{") - masked[k].count("}")
+                        return d
+                    d0 = _bdelta(branches[0])
+                    if d0 != 0:
+                        for br in branches[1:]:
+                            db = _bdelta(br)
+                            if (d0 > 0 and db > 0) or (d0 < 0 and db < 0):
+                                for k in br[1:]:
+                                    masked[k] = " " * len(masked[k])
+            elif stack:
+                stack[-1][-1].append(idx)
+    return masked
 
 
 # -------------------------------------------------------------------------------------------- scanning

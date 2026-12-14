@@ -468,6 +468,11 @@ __all__ = [
     "extract_lhs_hsc_skeleton",
     "extract_di_nimble_skeleton",
     "extract_mxml_vapi_skeleton",
+    "extract_cpp20_module_skeleton",
+    "extract_hack_skeleton",
+    "extract_ligo_teal_skeleton",
+    "extract_nelua_terra_carp_skeleton",
+    "extract_malloy_hql_plsql_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -587,6 +592,10 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".cel", ".polar", ".mcfunction", ".yarn", ".twee",
         ".lfe", ".u", ".roc", ".mint", ".lhs", ".hsc", ".chs",
         ".di", ".nimble", ".mxml", ".vapi",
+        ".ixx", ".cppm", ".hack", ".hhi",
+        ".mligo", ".jsligo", ".tz", ".teal",
+        ".nelua", ".terra", ".carp",
+        ".malloy", ".hql", ".plsql",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1018,7 +1027,7 @@ _TS_DECL_RX = re.compile(
     r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
     r"(?:abstract\s+)?"
-    r"(function|class|interface|type|const\s+enum|enum|const|let|var)(?:\s*\*\s*|\s+)"
+    r"(function|class|namespace|interface|type|const\s+enum|enum|const|let|var)(?:\s*\*\s*|\s+)"
     r"([A-Za-z_$][A-Za-z0-9_$]*)"
 )
 _TS_IMPORT_RX = re.compile(r"^(?:import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])|goog\.(?:provide|require|module)\s*\()")
@@ -1302,7 +1311,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             prev_sig = tok
         return len(lines)
 
-    if kw in ("class", "interface", "enum"):
+    if kw in ("class", "namespace", "interface", "enum"):
         paren_d = bracket_d = angle_d = 0
         for li, tok in tok_iter:
             if tok == "(":
@@ -1600,7 +1609,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 raw_ln.startswith("export ")
                 or "=>" in raw_ln
                 or "function" in raw_ln
-                or raw_ln.rstrip().endswith(("{", "[", "("))
+                or raw_ln.rstrip().endswith(("{", "[", "(", "`"))
                 or name.isupper()
                 or (name[0].isupper() and "=" in raw_ln)
             )
@@ -1611,7 +1620,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
         seen_code_decl = True
         start, doc = _attached_comment_start(i, floor)
         end = _ts_find_decl_end(lines, i, kw)
-        if kw == "class":
+        if kw in ("class", "namespace"):
             kind = "class"
         elif kw in ("interface", "type", "enum"):
             kind = "const"
@@ -6613,6 +6622,36 @@ def extract_mxml_vapi_skeleton(source: str, path: str, *, band: str | None = Non
     return _fn(source, path, band=band)
 
 
+def extract_cpp20_module_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_cpp20_module_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hack_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_hack_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ligo_teal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_ligo_teal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nelua_terra_carp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_nelua_terra_carp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_malloy_hql_plsql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_malloy_hql_plsql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7452,6 +7491,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_di_nimble_skeleton(source, path, band=band)
     if suf in (".mxml", ".vapi"):
         return extract_mxml_vapi_skeleton(source, path, band=band)
+    if suf in (".ixx", ".cppm"):
+        return extract_cpp20_module_skeleton(source, path, band=band)
+    if suf in (".hack", ".hhi"):
+        return extract_hack_skeleton(source, path, band=band)
+    if suf in (".mligo", ".jsligo", ".tz", ".teal"):
+        return extract_ligo_teal_skeleton(source, path, band=band)
+    if suf in (".nelua", ".terra", ".carp"):
+        return extract_nelua_terra_carp_skeleton(source, path, band=band)
+    if suf in (".malloy", ".hql", ".plsql"):
+        return extract_malloy_hql_plsql_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

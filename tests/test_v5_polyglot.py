@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v141"
+    assert PARSER_CACHE_VERSION == "prism-skel-v143"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5030,6 +5030,72 @@ def test_wave92_ts_numeric_asi_zig_comptime_fortran_program_heals() -> None:
     pevs = extract_skeleton(f_prog, "elk.f90")
     _assert_disjoint_invariants(pevs, len(f_prog.splitlines()))
     assert any("body_p1" in e.event_id for e in pevs) and pevs[-1].end_line == len(f_prog.splitlines())
+
+
+def test_tier87_cpp20_hack_ligo_nelua_malloy_and_lhs_prose_fix() -> None:
+    # 0. .lhs prose line starting with `data is ...` must NOT emit a `data:is` event
+    lhs_prose = "data is used to perform the update.\n\n> module Demo where\n> data State = S0\n"
+    lp_evs = extract_skeleton(lhs_prose, "Filter.lhs")
+    _assert_disjoint_invariants(lp_evs, len(lhs_prose.splitlines()))
+    assert not any("data:is" in e.event_id for e in lp_evs)
+    assert any("data:State" in e.event_id for e in lp_evs)
+
+    # 1. C++20 Modules (.ixx/.cppm, #417)
+    mod = "export module math;\nimport <cmath>;\nexport struct Vec2 { double x; };\nexport double norm(Vec2 v) { return v.x; }\n"
+    mevs = extract_skeleton(mod, "math.ixx")
+    _assert_disjoint_invariants(mevs, len(mod.splitlines()))
+    assert any("struct:Vec2" in e.event_id for e in mevs) and any("fn:norm" in e.event_id for e in mevs)
+
+    # 2. Hack / HHI (.hack/.hhi, #418)
+    hk = '<?hh\nnamespace App;\nclass Greeter {\n  public function hi(): string { return "ok"; }\n}\n'
+    hevs = extract_skeleton(hk, "app.hack")
+    _assert_disjoint_invariants(hevs, len(hk.splitlines()))
+    assert any("class:Greeter" in e.event_id for e in hevs) and any("fn:hi" in e.event_id for e in hevs)
+
+    # 3. Tezos LIGO / Algorand TEAL (.mligo/.jsligo/.tz/.teal, #419)
+    teal = "#pragma version 8\nmain:\n  int 1\n  return\napprove:\n  int 1\n  return\n"
+    tevs = extract_skeleton(teal, "escrow.teal")
+    _assert_disjoint_invariants(tevs, len(teal.splitlines()))
+    assert any("lbl:main" in e.event_id for e in tevs) and any("lbl:approve" in e.event_id for e in tevs)
+
+    # 4. Nelua / Terra / Carp (.nelua/.terra/.carp, #420)
+    nel = 'require "math"\nlocal Vec = @record{ x: number }\nfunction Vec:len(): number\n  return self.x\nend\n'
+    nevs = extract_skeleton(nel, "vec.nelua")
+    _assert_disjoint_invariants(nevs, len(nel.splitlines()))
+    assert any("Vec:len" in e.event_id for e in nevs)
+
+    # 5. Malloy / HiveQL / PLSQL (.malloy/.hql/.plsql, #421)
+    mal = 'source: flights is duckdb.table("f.parquet") extend {\n  measure: c is count()\n}\nrun: flights -> { aggregate: c }\n'
+    mlevs = extract_skeleton(mal, "f.malloy")
+    _assert_disjoint_invariants(mlevs, len(mal.splitlines()))
+    assert any("source:flights" in e.event_id for e in mlevs) and any("run:flights" in e.event_id for e in mlevs)
+
+
+def test_wave93_cs_pp_split_brace_and_ts_namespace_template_heals() -> None:
+    # 1. C# #if/#else split property header must not swallow following members
+    cs = (
+        "namespace Sys {\n"
+        "  public class T {\n"
+        "#if CORE\n"
+        "    public bool IsEnum {\n"
+        "#else\n"
+        "    public virtual bool IsEnum {\n"
+        "#endif\n"
+        "      get { return false; }\n"
+        "    }\n"
+        "    public bool IsSpecial { get { return true; } }\n"
+        "  }\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cs, "Type.cs")
+    _assert_disjoint_invariants(cevs, len(cs.splitlines()))
+    assert any("IsSpecial" in e.event_id for e in cevs)
+
+    # 2. TS `export namespace Foo { ... }` and multiline template `const css = `...``
+    ts = "export namespace Parameter {\n  export type E = string;\n}\nconst css = `\nbody { color: red; }\n`;\n"
+    tevs = extract_skeleton(ts, "param.ts")
+    _assert_disjoint_invariants(tevs, len(ts.splitlines()))
+    assert any("Parameter" in e.event_id for e in tevs) and any("css" in e.event_id for e in tevs)
 
 
 

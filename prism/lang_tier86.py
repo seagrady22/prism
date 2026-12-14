@@ -228,9 +228,9 @@ def extract_roc_mint_skeleton(source: str, path: str, *, band: str | None = None
 # 3. Literate Haskell & Haskell FFI (.lhs, .hsc, .chs)
 # =============================================================================
 
-_LHS_IMP_RX = re.compile(r"^(?:>\s*)?(?:module\s+|import\s+|#\s*include\b|\{#\s*(?:import|context)\b)")
+_LHS_IMP_RX = re.compile(r"^(?:>\s*)?(?:module\s+[A-Z]|import\s+|#\s*include\b|\{#\s*(?:import|context)\b)")
 _LHS_DECL_RX = re.compile(
-    r"^(?:>\s*)?(?:(data|newtype|type|class|instance)\s+([A-Za-z_][A-Za-z0-9_']*)|\{#\s*(fun|call|pointer|enum|sizeof|get|set)\s+([^\s#}]+)|([a-z_][A-Za-z0-9_']*)\s*::\s*\S)"
+    r"^(?:>\s*)?(?:(data|newtype|type|class)\s+([A-Z][A-Za-z0-9_']*)|(instance)\s+([A-Za-z_(][A-Za-z0-9_']*)|\{#\s*(fun|call|pointer|enum|sizeof|get|set)\s+([^\s#}]+)|([a-z_][A-Za-z0-9_']*)\s*::\s*\S)"
 )
 
 
@@ -242,9 +242,20 @@ def extract_lhs_hsc_skeleton(source: str, path: str, *, band: str | None = None)
     b = band or infer_se_band(path)
     unique = _make_unique()
     n = len(lines)
+    is_lhs = path.lower().endswith(".lhs")
+    in_code_block = False
     anchors: list[tuple[int, str, str, str]] = []
     for i, ln in enumerate(lines):
         s = ln.strip()
+        if is_lhs:
+            if s.startswith(("\\begin{code}", "\\begin{spec}", "```haskell", "```lhs")):
+                in_code_block = True
+                continue
+            if s.startswith(("\\end{code}", "\\end{spec}", "```")) and in_code_block:
+                in_code_block = False
+                continue
+            if not in_code_block and not ln.startswith(">"):
+                continue
         if not s or s.startswith("--"):
             continue
         if _LHS_IMP_RX.match(ln):
@@ -256,9 +267,11 @@ def extract_lhs_hsc_skeleton(source: str, path: str, *, band: str | None = None)
             if md.group(1):
                 anchors.append((i, "class", f"{md.group(1)}:{md.group(2)[:26]}", _sig_from_line(ln)))
             elif md.group(3):
-                anchors.append((i, "func", f"ffi:{md.group(4)[:26]}", _sig_from_line(ln)))
+                anchors.append((i, "class", f"{md.group(3)}:{md.group(4)[:26]}", _sig_from_line(ln)))
             elif md.group(5):
-                anchors.append((i, "func", f"fn:{md.group(5)[:26]}", _sig_from_line(ln)))
+                anchors.append((i, "func", f"ffi:{md.group(6)[:26]}", _sig_from_line(ln)))
+            elif md.group(7):
+                anchors.append((i, "func", f"fn:{md.group(7)[:26]}", _sig_from_line(ln)))
     if not anchors:
         return _fallback_doc_event(lines, path, b, unique)
     events: list[SkeletonEvent] = []
