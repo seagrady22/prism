@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v61"
+    assert PARSER_CACHE_VERSION == "prism-skel-v63"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3230,6 +3230,57 @@ def test_tier37_bitbake_asn1_stylus_pug_twig_extractors() -> None:
     tde = extract_skeleton(tw_doc, "cookies.twig")
     _assert_disjoint_invariants(tde, len(tw_doc.splitlines()))
     assert tde[0].start_line == 1 and any("get" in e.event_id for e in tde)
+
+
+def test_tier38_openqasm_datalog_minizinc_osl_ldscript_extractors() -> None:
+    # 1. OpenQASM (.qasm)
+    qasm = 'OPENQASM 3.0;\ninclude "stdgates.inc";\ngate bell a, b {\n  h a;\n  cx a, b;\n}\nqubit[2] q;\nbell q[0], q[1];\n'
+    qevs = extract_skeleton(qasm, "bell.qasm")
+    _assert_disjoint_invariants(qevs, len(qasm.splitlines()))
+    assert qevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::bell") and e.kind == "func" for e in qevs)
+
+    # 2. Souffle Datalog (.dl)
+    dl = '#include "base.dl"\n.comp Reach {\n  .decl edge(x:number, y:number)\n  path(x, y) :- edge(x, y).\n}\n'
+    devs = extract_skeleton(dl, "reach.dl")
+    _assert_disjoint_invariants(devs, len(dl.splitlines()))
+    assert devs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Reach.path") and e.kind == "method" for e in devs)
+
+    # 3. MiniZinc (.mzn/.dzn)
+    mzn = 'include "alldifferent.mzn";\nenum Color = {R, G, B};\npredicate ok(var int: a) = a > 0;\nsolve satisfy;\n'
+    mevs = extract_skeleton(mzn, "q.mzn")
+    _assert_disjoint_invariants(mevs, len(mzn.splitlines()))
+    assert mevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::ok") and e.kind == "func" for e in mevs)
+
+    # 4. Open Shading Language (.osl)
+    osl = '#include "stdosl.h"\nfloat fresnel(float x) {\n  return x * x;\n}\nshader glass(float ior = 1.5) {\n  Ci = 0;\n}\n'
+    oevs = extract_skeleton(osl, "glass.osl")
+    _assert_disjoint_invariants(oevs, len(osl.splitlines()))
+    assert oevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::glass") and e.kind == "class" for e in oevs)
+
+    # 5. GNU Linker Script (.ld/.lds)
+    ld = 'ENTRY(_start)\nMEMORY {\n  RAM (rwx) : ORIGIN = 0x1000, LENGTH = 64K\n}\nSECTIONS {\n  .text : {\n    *(.text*)\n  } > RAM\n}\n'
+    levs = extract_skeleton(ld, "kernel.ld")
+    _assert_disjoint_invariants(levs, len(ld.splitlines()))
+    assert levs[0].kind == "imports"
+    assert any(e.event_id.endswith("::SECTIONS.text") and e.kind == "method" for e in levs)
+
+    # Wave 44 real-OSS regressions: Elixir Absinthe GraphQL DSL + module-body data assignments,
+    # and GNU Linker Script / Datalog blank-line-separated license banners.
+    ex_gql = 'defmodule App.Schema do\n  object :user do\n    field :id, :id\n  end\n  items = [\n    %{id: 1}\n  ]\nend\n'
+    ege = extract_skeleton(ex_gql, "schema.ex")
+    _assert_disjoint_invariants(ege, len(ex_gql.splitlines()))
+    assert any("object_user" in e.event_id for e in ege) and any("items" in e.event_id for e in ege)
+
+    ld_hdr = "/*\n * License\n */\n\nENTRY(_start)\n"
+    lhe = extract_skeleton(ld_hdr, "boot.ld")
+    _assert_disjoint_invariants(lhe, len(ld_hdr.splitlines()))
+    assert lhe[0].start_line == 1
+
+
 
 
 

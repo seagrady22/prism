@@ -621,9 +621,9 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = end_idx + 1
                 continue
 
-            # Phoenix/Ecto/ExUnit DSL `do ... end` blocks inside modules (e.g. `pipeline :browser do`, `scope "/" do`, `schema "users" do`)
+            # Phoenix/Ecto/Absinthe/ExUnit DSL `do ... end` blocks inside modules (e.g. `pipeline :browser do`, `object :user do`)
             m_dsl = re.match(
-                r"^\s*(pipeline|scope|schema|embedded_schema|live_session|resources|socket|channel|describe|test|setup|if|unless|case|for|with|quote)\b.*\bdo\s*$",
+                r"^\s*(pipeline|scope|schema|embedded_schema|live_session|resources|socket|channel|object|input_object|interface|union|enum|scalar|query|mutation|subscription|describe|test|setup|if|unless|case|for|with|quote)\b.*\bdo\s*$",
                 s,
             )
             if m_dsl:
@@ -637,6 +637,31 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 events.append(_ev(path, unique(full_name, first + 1), "method" if prefix else "func", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
+                continue
+
+            # Compile-time module-body multi-line data assignments (e.g. `country_attrs = [ ... ]` inside `defmodule`)
+            m_assign = re.match(r"^\s*([a-z_][A-Za-z0-9_?!]*)\s*=\s*(?:%\{|\[|\{)", s) if prefix else None
+            if m_assign:
+                aname = m_assign.group(1)
+                full_name = f"{prefix}.{aname}" if prefix else aname
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                d_br = d_cu = d_pa = 0
+                end_idx = i
+                for j in range(i, end_lim):
+                    for ch in masked[j]:
+                        if ch == "[": d_br += 1
+                        elif ch == "]" and d_br > 0: d_br -= 1
+                        elif ch == "{": d_cu += 1
+                        elif ch == "}" and d_cu > 0: d_cu -= 1
+                        elif ch == "(": d_pa += 1
+                        elif ch == ")" and d_pa > 0: d_pa -= 1
+                    end_idx = j
+                    if d_br == 0 and d_cu == 0 and d_pa == 0:
+                        break
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
                 continue
 
             i += 1
