@@ -152,14 +152,27 @@ def extract_cangjie_modula_self_skeleton(source: str, path: str, *, band: str | 
 _TMPL_RE = re.compile(r"^\s*(?:<\?(?:php)?\s*(?:namespace|use|class|function)\s+([A-Za-z_][A-Za-z0-9_\\]*)|<(?:jsp:root|jsp:directive\.\w+|jsp:declaration|section|header|main|footer|form|div|table)\b([^>]*)|@(?:model|using|code|functions|helper|section)\b\s*([^\r\n{]*)|<%[-~=]?\s*(?:function|include|layout)\b\s*([^%]*))", re.IGNORECASE)
 
 
+_TMPL_TAG_RE = re.compile(r"^\s*<(jsp:root|jsp:directive\.\w+|jsp:declaration|section|header|main|footer|form|div|table)\b([^>]*)>", re.IGNORECASE)
+_TMPL_ATTR_ID_RE = re.compile(r'\b(?:id|name|class)\s*=\s*"([^"<?]+)"')
+
+
 def extract_phtml_jspx_eta_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = source.splitlines()
     anchors: List[Tuple[int, str, str, str]] = []
     for idx, ln in enumerate(lines):
         m = _TMPL_RE.match(ln)
         if m and len(anchors) < 100:
-            nm = next((g.strip() for g in m.groups() if g and g.strip()), f"L{idx+1}")[:28]
             s = ln.strip()
+            raw_nm = next((g.strip() for g in m.groups() if g and g.strip()), "")
+            tm = _TMPL_TAG_RE.match(ln)
+            if tm:
+                tag = tm.group(1).lower()
+                am = _TMPL_ATTR_ID_RE.search(tm.group(2))
+                slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", (am.group(1).split()[0] if am and am.group(1).strip() else f"L{idx+1}")).strip("_")[:24]
+                nm = f"{tag}:{slug}" if slug else f"{tag}:L{idx+1}"
+            else:
+                cleaned = re.sub(r"<\?[^?]*\?>", "", raw_nm)
+                nm = re.sub(r"[^A-Za-z0-9_.:-]+", "_", cleaned).strip("_")[:28] or f"L{idx+1}"
             kind = "imports" if any(k in s.lower() for k in ("use ", "@using", "@model", "jsp:directive", "include")) else ("func" if "function" in s.lower() else "class")
             anchors.append((idx + 1, kind, f"tmpl:{nm}", s))
     return tuple(_anchors_to_events(path, lines, anchors, "tmpl"))

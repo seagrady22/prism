@@ -558,6 +558,11 @@ __all__ = [
     "extract_db_ddl_plsql_n1ql_skeleton",
     "extract_fpga_mem_srec_skeleton",
     "extract_cad_hpgl_csg_skeleton",
+    "extract_visualforce_aura_skeleton",
+    "extract_shell_earth_mill_skeleton",
+    "extract_music_tab_strudel_skeleton",
+    "extract_mbox_mdoc_man_skeleton",
+    "extract_game_mod_twine_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -748,6 +753,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ddl", ".dml", ".pks", ".pkb", ".trg", ".vw", ".prc", ".fnc", ".n1ql", ".cyp",
         ".coe", ".mif", ".mem", ".srec", ".saif", ".qpf", ".ccf",
         ".3mf", ".amf", ".hpgl", ".plt", ".csg", ".openscad", ".brep",
+        ".page", ".component", ".cmp", ".evt", ".intf", ".app",
+        ".ash", ".dash", ".oil", ".ysh", ".earthfile", ".buck", ".mill",
+        ".mxl", ".tab", ".ptb", ".tg", ".strudel", ".faust",
+        ".mbox", ".mime", ".mdoc", ".me", ".ms", ".2", ".7", ".8",
+        ".mcmeta", ".tw", ".ks", ".celtx", ".nfo", ".ase",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7394,6 +7404,36 @@ def extract_cad_hpgl_csg_skeleton(source: str, path: str, *, band: str | None = 
     return _fn(source, path, band=band)
 
 
+def extract_visualforce_aura_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_visualforce_aura_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shell_earth_mill_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_shell_earth_mill_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_music_tab_strudel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_music_tab_strudel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mbox_mdoc_man_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_mbox_mdoc_man_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_game_mod_twine_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_game_mod_twine_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8413,6 +8453,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_fpga_mem_srec_skeleton(source, path, band=band)
     if suf in (".3mf", ".amf", ".hpgl", ".plt", ".csg", ".openscad", ".brep"):
         return extract_cad_hpgl_csg_skeleton(source, path, band=band)
+    if suf in (".page", ".component", ".cmp", ".evt", ".intf", ".app"):
+        return extract_visualforce_aura_skeleton(source, path, band=band)
+    if suf in (".ash", ".dash", ".oil", ".ysh", ".earthfile", ".buck", ".mill"):
+        return extract_shell_earth_mill_skeleton(source, path, band=band)
+    if suf in (".mxl", ".tab", ".ptb", ".tg", ".strudel", ".faust"):
+        return extract_music_tab_strudel_skeleton(source, path, band=band)
+    if suf in (".mbox", ".mime", ".mdoc", ".me", ".ms", ".2", ".7", ".8"):
+        return extract_mbox_mdoc_man_skeleton(source, path, band=band)
+    if suf in (".mcmeta", ".tw", ".ks", ".celtx", ".nfo", ".ase"):
+        return extract_game_mod_twine_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

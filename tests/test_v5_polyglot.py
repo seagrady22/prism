@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v168"
+    assert PARSER_CACHE_VERSION == "prism-skel-v169"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5769,6 +5769,45 @@ def test_tier104_cangjie_phtml_ddl_fpga_cad_extractors() -> None:
     gevs = extract_skeleton(csg, "part.csg")
     _assert_disjoint_invariants(gevs, len(csg.splitlines()))
     assert any("csg:difference" in e.event_id for e in gevs)
+
+
+def test_tier105_visualforce_mill_faust_man2_twine_extractors() -> None:
+    # PHTML event-ID sanitization regression (Wave 110 W1 bug fix)
+    phtml = '<div id="attribute-<?php echo $block->escapeHtml($id); ?>">\n  <p>ok</p>\n</div>\n'
+    pht_evs = extract_skeleton(phtml, "attr.phtml")
+    _assert_disjoint_invariants(pht_evs, len(phtml.splitlines()))
+    assert all("<?php" not in e.event_id and '"' not in e.event_id for e in pht_evs)
+
+    # 1. Salesforce Visualforce/Aura (.page/.component/.cmp/.evt/.intf/.app, #507)
+    vf = '<apex:page controller="AcctCtrl">\n  <apex:form>\n    <apex:actionFunction name="saveAll"/>\n  </apex:form>\n</apex:page>\n'
+    vevs = extract_skeleton(vf, "acct.page")
+    _assert_disjoint_invariants(vevs, len(vf.splitlines()))
+    assert any("sf:actionFunction:saveAll" in e.event_id for e in vevs)
+
+    # 2. Shells/Buildfiles (.ash/.dash/.oil/.ysh/.earthfile/.buck/.mill, #508)
+    mill = 'package build\nimport mill._\nobject app extends ScalaModule {\n  def scalaVersion = "3.4.0"\n}\n'
+    mevs = extract_skeleton(mill, "build.mill")
+    _assert_disjoint_invariants(mevs, len(mill.splitlines()))
+    assert any("mill:scalaVersion" in e.event_id for e in mevs)
+
+    # 3. Music/DSP (.mxl/.tab/.ptb/.tg/.strudel/.faust, #509)
+    fst = 'import("stdfaust.lib");\ndeclare name "Sine";\nprocess = os.osc(440);\n'
+    fevs = extract_skeleton(fst, "sine.faust")
+    _assert_disjoint_invariants(fevs, len(fst.splitlines()))
+    assert any("faust:process" in e.event_id for e in fevs)
+
+    # 4. Email MBOX/MIME & Groff Manpages (.mbox/.mime/.mdoc/.me/.ms/.2/.7/.8, #510)
+    man = ".Dd December 14, 2026\n.Dt OPEN 2\n.Sh NAME\n.Nm open\n"
+    nevs = extract_skeleton(man, "open.2")
+    _assert_disjoint_invariants(nevs, len(man.splitlines()))
+    assert any("man:Sh:NAME" in e.event_id for e in nevs)
+
+    # 5. Game/Mod Assets (.mcmeta/.tw/.ks/.celtx/.nfo/.ase, #511)
+    tw = ":: Start\nYou stand at the gate.\n:: Hall\nTorchlight flickers.\n"
+    tevs = extract_skeleton(tw, "story.tw")
+    _assert_disjoint_invariants(tevs, len(tw.splitlines()))
+    assert any("tw:Hall" in e.event_id for e in tevs)
+
 
 
 
