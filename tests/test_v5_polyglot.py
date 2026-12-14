@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v73"
+    assert PARSER_CACHE_VERSION == "prism-skel-v74"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3548,6 +3548,38 @@ def test_tier44_m4_peg_avdl_cddl_inno_extractors() -> None:
     ievs = extract_skeleton(iss, "setup.iss")
     _assert_disjoint_invariants(ievs, len(iss.splitlines()))
     assert any("Setup" in e.event_id for e in ievs) and any("InitializeWizard" in e.event_id for e in ievs)
+
+
+def test_tier45_rst_asciidoc_batch_yul_smt2_extractors() -> None:
+    # 1. reStructuredText (.rst)
+    rst = "=====\nTitle\n=====\n\nIntro.\n\nInstall\n-------\n\nPip.\n"
+    revs = extract_skeleton(rst, "guide.rst")
+    _assert_disjoint_invariants(revs, len(rst.splitlines()))
+    assert any("Title" in e.event_id for e in revs) and any("Install" in e.event_id for e in revs)
+
+    # 2. AsciiDoc (.adoc/.asciidoc)
+    adoc = ":toc: left\n\n= Manual\n\n== Section\nBody.\n"
+    aevs = extract_skeleton(adoc, "doc.adoc")
+    _assert_disjoint_invariants(aevs, len(adoc.splitlines()))
+    assert any("Manual" in e.event_id for e in aevs) and any("Section" in e.event_id for e in aevs)
+
+    # 3. Windows Batch (.bat/.cmd)
+    bat = "@echo off\ncall :init\ngoto :eof\n\n:init\necho ok\n"
+    bevs = extract_skeleton(bat, "build.bat")
+    _assert_disjoint_invariants(bevs, len(bat.splitlines()))
+    assert any("main" in e.event_id for e in bevs) and any("init" in e.event_id for e in bevs)
+
+    # 4. Yul / EVM IR (.yul)
+    yul = 'object "Tok" {\n  code {\n    function f(x) -> y { y := x }\n  }\n  data ".meta" hex"00"\n}\n'
+    yevs = extract_skeleton(yul, "tok.yul")
+    _assert_disjoint_invariants(yevs, len(yul.splitlines()))
+    assert any("Tok.code.f" in e.event_id for e in yevs) and any("meta" in e.event_id for e in yevs)
+
+    # 5. SMT-LIB 2 (.smt2)
+    smt = "(set-logic QF_BV)\n(declare-const x (_ BitVec 32))\n(assert (= x x))\n(check-sat)\n"
+    sevs = extract_skeleton(smt, "b.smt2")
+    _assert_disjoint_invariants(sevs, len(smt.splitlines()))
+    assert sevs[0].kind == "imports" and any("declare-const:x" in e.event_id for e in sevs)
 
 
 
