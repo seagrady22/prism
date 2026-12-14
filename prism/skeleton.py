@@ -306,7 +306,7 @@ def _first_line(node: ast.stmt, lines: Sequence[str]) -> str:
 
 def _first_doc_line(node: ast.AST) -> str:
     doc = ast.get_docstring(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)) else None
-    if not doc:
+    if not doc or not doc.strip():
         return ""
     first = doc.strip().splitlines()[0].strip()
     return first[:96] + ("..." if len(first) > 96 else "")

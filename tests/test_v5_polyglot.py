@@ -172,3 +172,10 @@ def test_php_ruby_shell_fortran_matlab_perl_extractors() -> None:
     plevs = extract_skeleton(pl_src, "GL.pm")
     _assert_disjoint_invariants(plevs, len(pl_src.splitlines()))
     assert any("GL.post_transaction" in e.event_id for e in plevs)
+
+
+def test_python_whitespace_only_docstring_does_not_crash() -> None:
+    src = 'def f():\n    """   \n    """\n    return 1\n'
+    evs = extract_skeleton(src, "numba_edge.py")
+    assert len(evs) == 1
+    assert evs[0].event_id == "numba_edge.py::f"
