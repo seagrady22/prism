@@ -706,8 +706,27 @@ _CODE_EXTS: frozenset[str] = frozenset(
     {
         ".py", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
         ".ts", ".tsx", ".js", ".jsx", ".mjs", ".rs", ".sql", ".md", ".sh",
+        ".s", ".asm", ".ld", ".lds", ".mk", ".kconfig", ".config",
+        ".dts", ".dtsi", ".dtso", ".nix", ".bb", ".bbclass", ".spec",
+        ".ebuild", ".patch", ".diff", ".go", ".yaml", ".yml", ".toml", ".json",
     }
 )
+_EXACT_TARGET_NAMES: frozenset[str] = frozenset(
+    {
+        "Makefile", "GNUmakefile", "makefile", "Kbuild",
+        "Kconfig", "Config.in", "defconfig", ".config",
+        "PKGBUILD", "APKBUILD", "Dockerfile", "Containerfile",
+    }
+)
+
+
+def _is_eligible_target_name(filename: str) -> bool:
+    low = filename.lower()
+    if filename in _EXACT_TARGET_NAMES or low in (".config", "defconfig"):
+        return True
+    if filename.startswith("Kconfig.") or low.endswith(("_defconfig", "-defconfig")) or low.startswith("config-"):
+        return True
+    return Path(filename).suffix.lower() in _CODE_EXTS
 _SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {
         ".git", ".hg", ".svn", "__pycache__", ".pytest_cache", ".mypy_cache",
@@ -1031,7 +1050,7 @@ def discover_target_paths(
                 for fn in sorted(filenames):
                     if len(found) >= max_files:
                         break
-                    if Path(fn).suffix.lower() not in _CODE_EXTS:
+                    if not _is_eligible_target_name(fn):
                         continue
                     real_fn = os.path.realpath(os.path.join(dirpath, fn))
                     try:
@@ -1997,6 +2016,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--workers", type=int, default=3, help="Target worker count (1-8, default 3).")
         p.add_argument("--budget", type=int, default=1600, help="Per-worker brief token budget (default 1600).")
         p.add_argument("--max-rounds", type=int, default=2, help="Per-worker circuit-breaker round cap (default 2).")
+        p.add_argument("--max-files", type=int, default=20, help="Max target files discovered inside --paths (default 20).")
         p.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     p_plan = sub.add_parser("plan", help="Dry-run Ambisonics/VBAP spatial sharding + IMD isolation DAG.")
@@ -2066,6 +2086,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             workers=args.workers,
             budget_per_worker=args.budget,
             max_rounds=args.max_rounds,
+            max_files=args.max_files,
         )
         if args.subcmd == "plan":
             payload = plan.to_dict(include_briefs=False)

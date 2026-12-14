@@ -1528,7 +1528,14 @@ class PrismMCPServer:
                 kept_dirs.append(d)
             dirnames[:] = kept_dirs
             for fn in sorted(filenames):
-                if Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES and fn not in SUPPORTED_SKELETON_FILENAMES:
+                fn_low = fn.lower()
+                if (
+                    Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES
+                    and fn not in SUPPORTED_SKELETON_FILENAMES
+                    and not fn.startswith("Kconfig.")
+                    and not fn_low.endswith(("_defconfig", "-defconfig"))
+                    and not fn_low.startswith("config-")
+                ):
                     continue
                 cand_f = os.path.join(dirpath, fn)
                 if os.path.islink(cand_f):

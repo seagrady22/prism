@@ -642,16 +642,18 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rnc", ".sentinel", ".hcl2", ".pkr",
         ".slurm", ".sbatch", ".pbs", ".condor",
         ".spi", ".scs", ".ngspice", ".bvh", ".vrml",
+        ".kconfig", ".config", ".dts", ".dtsi", ".dtso",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
     {
-        "Makefile", "GNUmakefile", "makefile",
+        "Makefile", "GNUmakefile", "makefile", "Kbuild",
+        "Kconfig", "Config.in", "defconfig", ".config",
         "Dockerfile", "Containerfile",
         "meson.build", "meson_options.txt",
         "justfile", "Justfile",
         ".editorconfig", ".htaccess",
-        "PKGBUILD",
+        "PKGBUILD", "APKBUILD",
         ".gitignore", ".gitattributes", ".dockerignore",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
@@ -6881,6 +6883,24 @@ def extract_bvh_vrml_skeleton(source: str, path: str, *, band: str | None = None
     return _fn(source, path, band=band)
 
 
+def extract_kconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_kconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kernel_config_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_kernel_config_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_devicetree_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_devicetree_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7002,7 +7022,7 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_awk_skeleton(source, path, band=band)
     if suf == ".tcl":
         return extract_tcl_skeleton(source, path, band=band)
-    if suf == ".mk" or Path(path).name in ("Makefile", "GNUmakefile", "makefile"):
+    if suf == ".mk" or Path(path).name in ("Makefile", "GNUmakefile", "makefile", "Kbuild"):
         return extract_makefile_skeleton(source, path, band=band)
     if suf in (".svelte", ".vue"):
         return extract_sfc_skeleton(source, path, band=band)
@@ -7046,6 +7066,8 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_dhall_skeleton(source, path, band=band)
     if suf == ".hx":
         return extract_haxe_skeleton(source, path, band=band)
+    if Path(path).name.lower().endswith((".lds.s", ".ld.s")):
+        return extract_ldscript_skeleton(source, path, band=band)
     if suf in (".s", ".asm"):
         return extract_asm_skeleton(source, path, band=band)
     if suf == ".dfy":
@@ -7554,7 +7576,7 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_properties_skeleton(source, path, band=band)
     if suf == ".bp":
         return extract_soong_bp_skeleton(source, path, band=band)
-    if suf == ".ebuild" or Path(path).name == "PKGBUILD":
+    if suf == ".ebuild" or Path(path).name in ("PKGBUILD", "APKBUILD"):
         return extract_ebuild_pkgbuild_skeleton(source, path, band=band)
     if suf in (".obj", ".mtl"):
         return extract_wavefront_obj_skeleton(source, path, band=band)
@@ -7780,6 +7802,21 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_spice_spectre_skeleton(source, path, band=band)
     if suf in (".bvh", ".vrml"):
         return extract_bvh_vrml_skeleton(source, path, band=band)
+    if suf == ".kconfig" or Path(path).name in ("Kconfig", "Config.in") or Path(path).name.startswith("Kconfig."):
+        return extract_kconfig_skeleton(source, path, band=band)
+    if suf in (".dts", ".dtsi", ".dtso"):
+        return extract_devicetree_skeleton(source, path, band=band)
+    _bn = Path(path).name
+    _bn_low = _bn.lower()
+    if (
+        suf == ".config"
+        or _bn_low == ".config"
+        or _bn_low == "defconfig"
+        or _bn_low.endswith("_defconfig")
+        or _bn_low.endswith("-defconfig")
+        or _bn_low.startswith("config-")
+    ):
+        return extract_kernel_config_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
