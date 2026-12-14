@@ -1243,10 +1243,12 @@ def compute_graph_spectrum(
     active_graph = file_graph
     active_eido = file_eido
 
-    if file_eido["lcc_size"] < 2 and events_by_path:
+    # A 2-node file LCC (K2) always has trivial normalized Laplacian eigenvalue lambda_1=2.0;
+    # fall back to the intra-corpus symbol call graph whenever file LCC has <= 2 nodes.
+    if file_eido["lcc_size"] <= 2 and events_by_path:
         sym_graph = _build_symbol_graph(sources_by_path, events_by_path)
         sym_eido = sweep_eidophone(sym_graph, max_modes=max_modes)
-        if sym_eido["lcc_size"] >= 2:
+        if sym_eido["lcc_size"] >= 3:
             graph_basis = "symbols"
             active_graph = sym_graph
             active_eido = sym_eido

@@ -146,19 +146,20 @@ _ARCH_MOTIF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("durability_watermark", re.compile(r"\b(?:commit(?:ted|Index|To)|fsync|fdatasync|wal|checkpoint|durable|truncate|watermark|appliedIndex)\b", re.IGNORECASE)),
     ("checksum_integrity", re.compile(r"\b(?:crc32|crc64|xxhash|sha256|checksum|digest|corrupt(?:ion)?|verify_?hash)\b", re.IGNORECASE)),
     ("duty_cycle_pacing", re.compile(r"\b(?:token_?bucket|rate_?limit|pacer|pacing|burst|tenacity|time_?limit|budget_?us|throttle|backpressure)\b", re.IGNORECASE)),
-    ("atomic_cas_gate", re.compile(r"\b(?:compare_?exchange|CompareAndSwap|atomic_?fetch|atomic_?load|atomic_?store|memory_order|cas_|__sync_)\b")),
+    ("atomic_cas_gate", re.compile(r"\b(?:compare_?exchange|CompareAndSwap|atomic_?fetch|cas_|__sync_bool_compare|__sync_val_compare)\b")),
+    ("memory_ordering_fence", re.compile(r"\b(?:atomic_?load|atomic_?store|memory_order_(?:acquire|release|acq_rel|seq_cst)|atomic_thread_fence|smp_[rw]?mb|__atomic_load)\b")),
     ("rwlock_generation", re.compile(r"\b(?:RLock|RUnlock|shared_lock|unique_lock|rwlock|genid|generation|epoch|seq_?lock|version_?check)\b")),
     ("event_loop_poll", re.compile(r"\b(?:epoll|kqueue|io_uring|aeProcessEvents|uv__io|poll|selector|event_?loop|wakeup|async_?cb)\b")),
     ("timer_deadline", re.compile(r"\b(?:timer|deadline|timeout|earliest_?timer|monotonic|steady_clock|elapsed|backoff|jitter)\b", re.IGNORECASE)),
     ("ring_buffer_queue", re.compile(r"\b(?:ring_?buf|circular_?buf|mpsc|spsc|fifo|queue_?push|dequeue|work_?queue|backlog)\b", re.IGNORECASE)),
     ("eviction_cache_sweep", re.compile(r"\b(?:evict(?:ion)?|lru|lfu|sweep|cache_?count|maxmemory|expire|ttl|reclaim)\b", re.IGNORECASE)),
-    ("state_machine_reset", re.compile(r"\b(?:reset|become(?:Leader|Follower|Candidate)|transition|step_?down|term|quorum|election)\b")),
+    ("state_machine_reset", re.compile(r"\b(?:reset|become(?:Leader|Follower|Candidate)|transition|step_?down|term|quorum|election|unwind)\b|catch\s*\(\s*\.\.\.\s*\)")),
     ("arena_pool_alloc", re.compile(r"\b(?:arena|slab|freelist|bump_?alloc|pool_?alloc|refcount|rc_inc|rc_dec|mmap)\b", re.IGNORECASE)),
     ("trie_radix_btree", re.compile(r"\b(?:trie|radix|btree|b_?tree|prefix_?match|sublist|wildcard|dag|toposort|edge_?ready)\b", re.IGNORECASE)),
     ("zero_alloc_hotpath", re.compile(r"\b(?:noexcept|static_assert|stack_?alloc|fixed_?cap|prealloc|realtime|audio_?thread|no_?alloc)\b", re.IGNORECASE)),
     ("fail_closed_invariant", re.compile(r"\b(?:abort|panic|unreachable|invariant|fail_?closed|sodium_misuse|ORT_ENFORCE|debug_assert)\b")),
     ("capability_confinement", re.compile(r"\b(?:sandbox|confin|capability|allowlist|denylist|bounds_?check|mprotect|pledge|unveil)\b", re.IGNORECASE)),
-    ("backpressure_flow_control", re.compile(r"\b(?:backpressure|flow_?control|credit|window_?size|high_?water|low_?water|congestion|cwnd|offer_?failed)\b", re.IGNORECASE)),
+    ("backpressure_flow_control", re.compile(r"\b(?:backpressure|flow_?control|credit|window_?size|high_?water|low_?water|congestion|cwnd|offer_?failed|wait_for_capacity)\b", re.IGNORECASE)),
     ("epoch_reclamation", re.compile(r"\b(?:epoch|quiescent|rcu|hazard_?ptr|retire|reclaim|defer_?free|gc_?step)\b", re.IGNORECASE)),
 )
 
@@ -1322,9 +1323,14 @@ def vocoder_cross_synth(
     gated_boilerplate = 0
 
     for ev in carrier_events:
-        # Gate license/doc banners & import blocks out of vocoder resonance (non-behavioral boilerplate)
+        # Gate license/doc banners, imports, bare 1-line namespace stubs, and trivial #define macros out of vocoder resonance
         leaf_raw = _leaf_name(ev)
-        if ev.kind in ("doc", "imports") or leaf_raw in ("__doc__", "imports"):
+        sig_stripped = (ev.signature or "").lstrip()
+        is_bare_ns = ev.kind == "namespace" or (ev.end_line <= ev.start_line + 1 and sig_stripped.startswith("namespace "))
+        is_trivial_macro = (ev.end_line == ev.start_line and sig_stripped.startswith("#define ")) or (
+            ev.kind in ("const", "macro") and ev.raw_tokens < 24
+        )
+        if ev.kind in ("doc", "imports") or leaf_raw in ("__doc__", "imports") or is_bare_ns or is_trivial_macro:
             gated_boilerplate += 1
             continue
         src = carrier_sources.get(ev.path, "")
@@ -1460,8 +1466,9 @@ def vocoder_cross_synth(
     # Append compact Ring-Mod difference sideband (untested high-slew paths)
     ring_note = ""
     if ring_diff_untested:
-        top_u = ", ".join(f"{r['event_id']}(slew={r['slew_rate']:.2f})" for r in ring_diff_untested[:6])
-        ring_note = f"\n# @ring_diff_untested (f_carrier - f_modulator, {len(ring_diff_untested)} high-slew): {top_u}"
+        shown_n = min(6, len(ring_diff_untested))
+        top_u = ", ".join(f"{r['event_id']}(slew={r['slew_rate']:.2f})" for r in ring_diff_untested[:shown_n])
+        ring_note = f"\n# @ring_diff_untested (f_carrier - f_modulator, top {shown_n}/{len(ring_diff_untested)} high-slew): {top_u}"
 
     body_txt = ("\n\n".join(blocks) if blocks else "(No carrier symbols excited by modulator.)") + ring_note
     pkt_tok = estimate_tokens(header + "\n" + body_txt) + 42
