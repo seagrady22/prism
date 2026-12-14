@@ -408,6 +408,11 @@ __all__ = [
     "extract_gdb_lldb_skeleton",
     "extract_ohm_grammar_skeleton",
     "extract_raml_apib_skeleton",
+    "extract_maven_pom_skeleton",
+    "extract_antlr_lemon_skeleton",
+    "extract_wiki_markup_skeleton",
+    "extract_linter_rc_skeleton",
+    "extract_verilog_hdr_do_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -506,6 +511,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".xlf", ".tmx", ".latte", ".rhtml", ".ply", ".stl", ".m3u", ".m3u8", ".pls", ".cnf",
         ".xsd", ".dtd", ".rng", ".mib", ".cedar", ".wxs", ".wxi", ".nomad",
         ".fx", ".cg", ".wsdl", ".wadl", ".gdb", ".lldb", ".ohm", ".raml", ".apib",
+        ".pom", ".ivy", ".ant", ".g", ".g3", ".lemon", ".mediawiki", ".wiki", ".textile",
+        ".clang-format", ".clang-tidy", ".flake8", ".pylintrc", ".vh", ".do",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -517,6 +524,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".editorconfig", ".htaccess",
         "PKGBUILD",
         ".gitignore", ".gitattributes", ".dockerignore",
+        ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -6113,6 +6121,36 @@ def extract_raml_apib_skeleton(source: str, path: str, *, band: str | None = Non
     return _fn(source, path, band=band)
 
 
+def extract_maven_pom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_maven_pom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_antlr_lemon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_antlr_lemon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wiki_markup_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_wiki_markup_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_linter_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_linter_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_verilog_hdr_do_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_verilog_hdr_do_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6832,6 +6870,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ohm_grammar_skeleton(source, path, band=band)
     if suf in (".raml", ".apib"):
         return extract_raml_apib_skeleton(source, path, band=band)
+    if suf in (".pom", ".ivy", ".ant"):
+        return extract_maven_pom_skeleton(source, path, band=band)
+    if suf in (".g", ".g3", ".lemon"):
+        return extract_antlr_lemon_skeleton(source, path, band=band)
+    if suf in (".mediawiki", ".wiki", ".textile"):
+        return extract_wiki_markup_skeleton(source, path, band=band)
+    if suf in (".clang-format", ".clang-tidy", ".flake8", ".pylintrc") or Path(path).name.lower() in (".clang-format", ".clang-tidy", ".flake8", ".pylintrc"):
+        return extract_linter_rc_skeleton(source, path, band=band)
+    if suf in (".vh", ".do"):
+        return extract_verilog_hdr_do_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

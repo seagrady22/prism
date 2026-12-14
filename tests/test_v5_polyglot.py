@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v125"
+    assert PARSER_CACHE_VERSION == "prism-skel-v126"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4592,6 +4592,39 @@ def test_tier74_fx_wsdl_gdb_ohm_raml_extractors() -> None:
     revs = extract_skeleton(raml, "api.raml")
     _assert_disjoint_invariants(revs, len(raml.splitlines()))
     assert revs[0].kind == "imports" and any("/users" in e.event_id for e in revs)
+
+
+def test_tier75_pom_antlr_wiki_linter_vh_extractors() -> None:
+    # 1. Maven POM / Ivy / Ant (.pom/.ivy/.ant)
+    pom = '<?xml version="1.0"?>\n<project>\n  <properties/>\n  <dependencies/>\n</project>\n'
+    pevs = extract_skeleton(pom, "app.pom")
+    _assert_disjoint_invariants(pevs, len(pom.splitlines()))
+    assert pevs[0].kind == "imports" and any("dependencies" in e.event_id for e in pevs)
+
+    # 2. ANTLR2/3 & Lemon (.g/.g3/.lemon)
+    g = "grammar Calc;\noptions { language=Java; }\nexpr : INT ;\n"
+    gevs = extract_skeleton(g, "Calc.g")
+    _assert_disjoint_invariants(gevs, len(g.splitlines()))
+    assert gevs[0].kind == "imports" and any("rule:expr" in e.event_id for e in gevs)
+
+    # 3. MediaWiki / Textile (.mediawiki/.wiki/.textile)
+    mw = "Lead\n== Section ==\nBody\n=== Sub ===\nMore\n"
+    mevs = extract_skeleton(mw, "doc.mediawiki")
+    _assert_disjoint_invariants(mevs, len(mw.splitlines()))
+    assert any("h2:Section" in e.event_id for e in mevs) and any("h3:Sub" in e.event_id for e in mevs)
+
+    # 4. Linter RC (.clang-format/.pylintrc)
+    cf = "---\nLanguage: Cpp\nBasedOnStyle: LLVM\n---\nLanguage: Proto\nColumnLimit: 100\n"
+    cevs = extract_skeleton(cf, ".clang-format")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert len(cevs) >= 2
+
+    # 5. Verilog Header / ModelSim (.vh/.do)
+    vh = "`define WIDTH 32\nlocalparam DEPTH = 16;\nfunction integer clog2(input integer v);\nendfunction\n"
+    vevs = extract_skeleton(vh, "defs.vh")
+    _assert_disjoint_invariants(vevs, len(vh.splitlines()))
+    assert vevs[0].kind == "imports" and any("vh:clog2" in e.event_id for e in vevs)
+
 
 
 
