@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v130"
+    assert PARSER_CACHE_VERSION == "prism-skel-v131"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4736,6 +4736,39 @@ def test_tier78_mak_entitlements_wast_midl_devrc_extractors() -> None:
     cevs = extract_skeleton(cov, ".coveragerc")
     _assert_disjoint_invariants(cevs, len(cov.splitlines()))
     assert len(cevs) == 2
+
+
+def test_tier79_sch_pcf_spef_glyphs_r2_extractors() -> None:
+    # 1. Eagle / KiCad Legacy (.sch/.brd)
+    sch = "EESchema Schematic File Version 4\n$Descr A4 11693 8268\n$EndDescr\n$Comp\nL Device:R R1\n$EndComp\n"
+    sevs = extract_skeleton(sch, "board.sch")
+    _assert_disjoint_invariants(sevs, len(sch.splitlines()))
+    assert sevs[0].kind == "imports" and len(sevs) >= 2
+
+    # 2. FPGA PCF / Vivado WCFG (.pcf/.wcfg)
+    pcf = "# Clock\nset_io clk 35\nset_frequency clk 48\n"
+    pevs = extract_skeleton(pcf, "io.pcf")
+    _assert_disjoint_invariants(pevs, len(pcf.splitlines()))
+    assert len(pevs) >= 1
+
+    # 3. IEEE 1481 SPEF (.spef)
+    spef = '*SPEF "IEEE 1481-1998"\n*DESIGN "aes"\n*NAME_MAP\n*1 clk\n*D_NET *1 0.5\n*CONN\n*END\n'
+    fevs = extract_skeleton(spef, "aes.spef")
+    _assert_disjoint_invariants(fevs, len(spef.splitlines()))
+    assert fevs[0].kind == "imports" and any("net:" in e.event_id or "D_NET" in e.signature for e in fevs)
+
+    # 4. Glyphs Font (.glyphs)
+    gl = '{\n.appVersion = "1234";\nunitsPerEm = 1000;\nglyphs = (\n{\nglyphname = A;\n}\n);\n}\n'
+    gevs = extract_skeleton(gl, "demo.glyphs")
+    _assert_disjoint_invariants(gevs, len(gl.splitlines()))
+    assert len(gevs) >= 2
+
+    # 5. Radare2 Scripts (.r2)
+    r2 = "# Audit\naaa\ns main\npdf\n"
+    revs = extract_skeleton(r2, "audit.r2")
+    _assert_disjoint_invariants(revs, len(r2.splitlines()))
+    assert len(revs) >= 1
+
 
 
 

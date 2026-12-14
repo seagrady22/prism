@@ -428,6 +428,11 @@ __all__ = [
     "extract_wast_skeleton",
     "extract_midl_odl_skeleton",
     "extract_devrc_skeleton",
+    "extract_eda_sch_brd_skeleton",
+    "extract_pcf_wcfg_skeleton",
+    "extract_spef_skeleton",
+    "extract_glyphs_skeleton",
+    "extract_radare2_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -534,6 +539,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".edn", ".hocon", ".neon",
         ".mak", ".entitlements", ".xcent", ".wast", ".midl", ".odl",
         ".eslintrc", ".prettierrc", ".babelrc", ".coveragerc",
+        ".sch", ".brd", ".pcf", ".wcfg", ".spef", ".glyphs", ".r2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6291,6 +6297,36 @@ def extract_devrc_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_eda_sch_brd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_eda_sch_brd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pcf_wcfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_pcf_wcfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spef_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_spef_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_glyphs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_glyphs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_radare2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_radare2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7050,6 +7086,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_midl_odl_skeleton(source, path, band=band)
     if suf in (".eslintrc", ".prettierrc", ".babelrc", ".coveragerc") or Path(path).name.lower() in (".eslintrc", ".prettierrc", ".babelrc", ".coveragerc"):
         return extract_devrc_skeleton(source, path, band=band)
+    if suf in (".sch", ".brd"):
+        return extract_eda_sch_brd_skeleton(source, path, band=band)
+    if suf in (".pcf", ".wcfg"):
+        return extract_pcf_wcfg_skeleton(source, path, band=band)
+    if suf == ".spef":
+        return extract_spef_skeleton(source, path, band=band)
+    if suf == ".glyphs":
+        return extract_glyphs_skeleton(source, path, band=band)
+    if suf == ".r2":
+        return extract_radare2_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
