@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v87"
+    assert PARSER_CACHE_VERSION == "prism-skel-v89"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3828,6 +3828,44 @@ def test_tier52_sas_stata_postscript_ninja_povray_extractors() -> None:
     vevs = extract_skeleton(pov, "s.pov")
     _assert_disjoint_invariants(vevs, len(pov.splitlines()))
     assert vevs[0].kind == "imports" and any("Orb" in e.event_id for e in vevs) and any("camera" in e.event_id for e in vevs)
+
+
+def test_tier53_spice_selinux_asl_cfengine_roff_extractors() -> None:
+    # 1. SPICE (.sp/.cir) — including top-level circuit element cards (`rspice_sp`)
+    sp = '* Title\n.include "sky130.lib"\n.subckt inv in out\n  Mn out in 0 0 nfet\n.ends inv\nV1 1 0 SIN(0 1 1k)\nR1 1 0 1k\n.tran 1n 100n\n'
+    spevs = extract_skeleton(sp, "inv.sp")
+    _assert_disjoint_invariants(spevs, len(sp.splitlines()))
+    assert spevs[0].kind == "imports" and any("inv" in e.event_id for e in spevs) and any("netlist" in e.event_id for e in spevs)
+
+    # 1b. Laravel Blade `.blade.php` fallback (`tweety_php`)
+    blade = "<x-master>\n  <form method='POST'>@csrf</form>\n</x-master>\n"
+    bevs = extract_skeleton(blade, "login.blade.php")
+    _assert_disjoint_invariants(bevs, len(blade.splitlines()))
+    assert bevs and bevs[0].event_id.endswith("php_template")
+
+    # 2. SELinux TE (.te)
+    te = "policy_module(app, 1.0)\ntype app_t;\nallow app_t self:process fork;\n"
+    tevs = extract_skeleton(te, "app.te")
+    _assert_disjoint_invariants(tevs, len(te.splitlines()))
+    assert any("type:app_t" in e.event_id for e in tevs) and any("allow:app_t" in e.event_id for e in tevs)
+
+    # 3. ACPI / ARM ASL (.asl)
+    asl = 'DefinitionBlock ("", "DSDT", 2, "OEM", "B", 1)\n{\n  Device (PCI0)\n  {\n    Name (_HID, "PNP0A08")\n    Method (_STA, 0) { Return (0x0F) }\n  }\n}\n'
+    aevs = extract_skeleton(asl, "dsdt.asl")
+    _assert_disjoint_invariants(aevs, len(asl.splitlines()))
+    assert any("DSDT" in e.event_id for e in aevs) and any("Method:_STA" in e.event_id for e in aevs)
+
+    # 4. CFEngine (.cf)
+    cf = 'bundle agent main {\n  reports:\n    "ok";\n}\nbody perms p { mode => "644"; }\n'
+    cevs = extract_skeleton(cf, "p.cf")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert any("agent:main" in e.event_id for e in cevs) and any("perms:p" in e.event_id for e in cevs)
+
+    # 5. Groff / Troff (.man/.roff)
+    man = '.TH PRISM 1\n.SH NAME\nprism\n.de M\n.B \\$1\n..\n'
+    mevs = extract_skeleton(man, "prism.man")
+    _assert_disjoint_invariants(mevs, len(man.splitlines()))
+    assert any("NAME" in e.event_id for e in mevs) and any("::M" in e.event_id for e in mevs)
 
 
 
