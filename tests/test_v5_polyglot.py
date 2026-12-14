@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v76"
+    assert PARSER_CACHE_VERSION == "prism-skel-v77"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3612,6 +3612,38 @@ def test_tier46_org_sway_usf_sdc_ron_extractors() -> None:
     revs = extract_skeleton(ron, "scene.ron")
     _assert_disjoint_invariants(revs, len(ron.splitlines()))
     assert any("root.title" in e.event_id for e in revs) and any("root.vsync" in e.event_id for e in revs)
+
+
+def test_tier47_vbscript_autoit_leo_huff_ebnf_extractors() -> None:
+    # 1. VBScript (.vbs)
+    vbs = "Option Explicit\nClass Calc\n  Public Function Add(a, b)\n    Add = a + b\n  End Function\nEnd Class\n"
+    vevs = extract_skeleton(vbs, "app.vbs")
+    _assert_disjoint_invariants(vevs, len(vbs.splitlines()))
+    assert vevs[0].kind == "imports" and any("Calc.Add" in e.event_id for e in vevs)
+
+    # 2. AutoIt (.au3)
+    au3 = "#include <MsgBoxConstants.au3>\nFunc _Run($x)\n  Return $x\nEndFunc\n"
+    aevs = extract_skeleton(au3, "win.au3")
+    _assert_disjoint_invariants(aevs, len(au3.splitlines()))
+    assert aevs[0].kind == "imports" and any("_Run" in e.event_id for e in aevs)
+
+    # 3. Leo / Aleo (.leo)
+    leo = "import credits.aleo;\nprogram tok.aleo {\n  transition mint(a: u64) -> u64 {\n    return a;\n  }\n}\n"
+    levs = extract_skeleton(leo, "tok.leo")
+    _assert_disjoint_invariants(levs, len(leo.splitlines()))
+    assert levs[0].kind == "imports" and any("tok.aleo.mint" in e.event_id for e in levs)
+
+    # 4. Huff (.huff)
+    huff = '#include "./u.huff"\n#define macro MAIN() = takes (0) returns (0) {\n  0x00 calldataload\n}\n'
+    hevs = extract_skeleton(huff, "erc.huff")
+    _assert_disjoint_invariants(hevs, len(huff.splitlines()))
+    assert hevs[0].kind == "imports" and any("MAIN" in e.event_id for e in hevs)
+
+    # 5. EBNF / ABNF (.ebnf/.abnf)
+    ebnf = "; HTTP\nrequest-line = method SP target CRLF\nmethod = token\n"
+    eevs = extract_skeleton(ebnf, "http.abnf")
+    _assert_disjoint_invariants(eevs, len(ebnf.splitlines()))
+    assert any("request-line" in e.event_id for e in eevs) and any("method" in e.event_id for e in eevs)
 
 
 
