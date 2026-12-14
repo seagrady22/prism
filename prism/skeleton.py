@@ -147,6 +147,12 @@ __all__ = [
     "extract_cobol_skeleton",
     "extract_smalltalk_skeleton",
     "extract_forth_skeleton",
+    "extract_wit_skeleton",
+    "extract_hlsl_skeleton",
+    "extract_webidl_skeleton",
+    "extract_pony_skeleton",
+    "extract_prolog_skeleton",
+    "extract_isabelle_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -174,7 +180,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-22 (Whitepaper..Forth = 95 universal OSS languages!)
+        # Tier 8-23 (Whitepaper..Isabelle/HOL = 100+ universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -192,6 +198,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dfy", ".kk", ".bicep", ".dockerfile", ".meson",
         ".g4", ".scad", ".just", ".mlir", ".td",
         ".y", ".yy", ".l", ".raku", ".rakumod", ".cob", ".cbl", ".cpy", ".st", ".fth", ".4th",
+        ".wit", ".hlsl", ".hlsli", ".webidl", ".idl", ".pony", ".pro", ".prolog", ".thy",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4092,6 +4099,42 @@ def extract_forth_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_wit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_wit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hlsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_hlsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_webidl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_webidl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pony_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_pony_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_prolog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_prolog_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_isabelle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_isabelle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4287,6 +4330,18 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_smalltalk_skeleton(source, path, band=band)
     if suf in (".fth", ".4th"):
         return extract_forth_skeleton(source, path, band=band)
+    if suf == ".wit":
+        return extract_wit_skeleton(source, path, band=band)
+    if suf in (".hlsl", ".hlsli"):
+        return extract_hlsl_skeleton(source, path, band=band)
+    if suf in (".webidl", ".idl"):
+        return extract_webidl_skeleton(source, path, band=band)
+    if suf == ".pony":
+        return extract_pony_skeleton(source, path, band=band)
+    if suf in (".pro", ".prolog"):
+        return extract_prolog_skeleton(source, path, band=band)
+    if suf == ".thy":
+        return extract_isabelle_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

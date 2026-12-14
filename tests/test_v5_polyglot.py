@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v30"
+    assert PARSER_CACHE_VERSION == "prism-skel-v32"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -2174,3 +2174,96 @@ def test_tier22_yacc_raku_cobol_smalltalk_forth_extractors() -> None:
     fve = extract_skeleton(fth_val, "ofwcore.fth")
     _assert_disjoint_invariants(fve, len(fth_val.splitlines()))
     assert any(e.event_id.endswith("::stand-init-debug") and e.kind == "const" for e in fve)
+
+
+def test_tier23_wit_hlsl_webidl_pony_prolog_isabelle_100_languages() -> None:
+    # 1. WIT (.wit) with WASI 0.2 `@since(...)` feature gate + doc comments
+    wit = (
+        "package wasi:http@0.2.0;\n\n"
+        "/// HTTP interface\n"
+        "@since(version = 0.2.0)\n"
+        "interface types {\n"
+        "  /// Incoming request resource\n"
+        "  @since(version = 0.2.0)\n"
+        "  resource incoming-request {\n"
+        "    method: func() -> string;\n"
+        "  }\n"
+        "}\n"
+    )
+    wevs = extract_skeleton(wit, "types.wit")
+    _assert_disjoint_invariants(wevs, len(wit.splitlines()))
+    assert wevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::types") and e.start_line == 3 for e in wevs)
+    assert any(e.event_id.endswith("::types.incoming-request.method") and e.kind == "method" for e in wevs)
+
+    # 2. HLSL (.hlsl)
+    hlsl = (
+        '#include "common.hlsli"\n'
+        "cbuffer FrameCB { float4x4 viewProj; };\n"
+        "RWTexture2D<float4> outTex : register(u0);\n"
+        "[numthreads(8, 8, 1)]\n"
+        "void CSMain(uint3 id : SV_DispatchThreadID) {\n"
+        "  outTex[id.xy] = float4(1, 0, 0, 1);\n"
+        "}\n"
+    )
+    hevs = extract_skeleton(hlsl, "ray.hlsl")
+    _assert_disjoint_invariants(hevs, len(hlsl.splitlines()))
+    assert hevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::FrameCB") and e.kind == "class" for e in hevs)
+    assert any(e.event_id.endswith("::CSMain") and e.kind == "func" for e in hevs)
+
+    # 3. WebIDL (.webidl)
+    widl = (
+        "[Exposed=(Window,Worker)]\n"
+        "interface GPUDevice {\n"
+        "  readonly attribute DOMString label;\n"
+        "};\n"
+        "GPUDevice includes EventTarget;\n"
+    )
+    idevs = extract_skeleton(widl, "WebGPU.webidl")
+    _assert_disjoint_invariants(idevs, len(widl.splitlines()))
+    assert any(e.event_id.endswith("::GPUDevice") and e.kind == "class" for e in idevs)
+
+    # 4. Pony (.pony)
+    pony = (
+        'use "net"\n\n'
+        "actor EchoServer\n"
+        "  let _env: Env\n"
+        "  new create(env: Env) =>\n"
+        "    _env = env\n"
+        "  be send(msg: String) =>\n"
+        "    _env.out.print(msg)\n"
+    )
+    pevs = extract_skeleton(pony, "echo.pony")
+    _assert_disjoint_invariants(pevs, len(pony.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::EchoServer.send") and e.kind == "method" for e in pevs)
+
+    # 5. Prolog (.pro)
+    pro = (
+        ":- module(graph, [path/2]).\n\n"
+        "% Transitive closure\n"
+        "path(X, Y) :- edge(X, Y).\n"
+        "path(X, Z) :- edge(X, Y), path(Y, Z).\n"
+    )
+    prevs = extract_skeleton(pro, "graph.pro")
+    _assert_disjoint_invariants(prevs, len(pro.splitlines()))
+    assert prevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::path") and e.kind == "func" for e in prevs)
+
+    # 6. Isabelle/HOL (.thy)
+    thy = (
+        "theory ArchVSpace_AI\n"
+        "imports Main\n"
+        "begin\n\n"
+        "datatype cap = NullCap | PageCap nat\n\n"
+        "lemma valid_vspace_inv:\n"
+        "  shows \"True\"\n"
+        "  by simp\n"
+        "end\n"
+    )
+    tevs = extract_skeleton(thy, "ArchVSpace_AI.thy")
+    _assert_disjoint_invariants(tevs, len(thy.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::cap") and e.kind == "class" for e in tevs)
+    assert any(e.event_id.endswith("::valid_vspace_inv") and e.kind == "func" for e in tevs)
