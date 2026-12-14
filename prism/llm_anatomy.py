@@ -990,19 +990,41 @@ def scan_dataset_pipeline_scars(
         if Path(p_norm).suffix.lower() in (".py", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
             m_synth = _SYNTHETIC_SIGNAL_RX.search(src)
             if m_synth and not _PROVENANCE_SIGNAL_RX.search(src):
-                findings.append(
-                    {
-                        "scar_type": "untracked_synthetic_feedback_loop",
-                        "severity": "high",
-                        "file": p_norm,
-                        "line": _first_match_line(src, m_synth),
-                        "evidence": _snip(m_synth.group(0), 80),
-                        "detail": (
-                            "Synthetic/distilled training data referenced without provenance, "
-                            "generator_model, or recursion/lineage tracking (model-collapse risk)"
-                        ),
-                    }
-                )
+                match_ln = _first_match_line(src, m_synth)
+                skip_marker_const = False
+                if Path(p_norm).suffix.lower() == ".py":
+                    try:
+                        import ast as _ast
+
+                        _tree = _ast.parse(src)
+                        for _node in _ast.walk(_tree):
+                            if isinstance(_node, (_ast.Assign, _ast.AnnAssign)):
+                                _end = getattr(_node, "end_lineno", _node.lineno)
+                                if _node.lineno <= match_ln <= _end:
+                                    _tgts = _node.targets if isinstance(_node, _ast.Assign) else [_node.target]
+                                    if any(
+                                        isinstance(_t, _ast.Name)
+                                        and any(k in _t.id.upper() for k in ("HINT", "MARKER", "PATTERN", "_RX", "REGEX"))
+                                        for _t in _tgts
+                                    ):
+                                        skip_marker_const = True
+                                        break
+                    except SyntaxError:
+                        pass
+                if not skip_marker_const:
+                    findings.append(
+                        {
+                            "scar_type": "untracked_synthetic_feedback_loop",
+                            "severity": "high",
+                            "file": p_norm,
+                            "line": match_ln,
+                            "evidence": _snip(m_synth.group(0), 80),
+                            "detail": (
+                                "Synthetic/distilled training data referenced without provenance, "
+                                "generator_model, or recursion/lineage tracking (model-collapse risk)"
+                            ),
+                        }
+                    )
 
     # Corpus/pipeline-level structural omissions (emitted only when dataset pipeline files exist)
     anchor_file = pipeline_files[0] if pipeline_files else sorted(sources_by_path.keys())[0]

@@ -192,7 +192,6 @@ def run_repo_xray(
     non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
     policy_scars = scan_policy_scars(sources, max_findings=10)
     ast_defects = scan_python_defects(sources, max_findings=20)
-    security_posture = assess_security_posture(sources, top_hotspots=5)
 
     # Dependency graph spectral audit (for directories)
     spectral: dict[str, Any] | None = None
@@ -220,6 +219,12 @@ def run_repo_xray(
                     yaml_saturation = sat
 
     all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic, *ast_defects]
+    security_posture = assess_security_posture(
+        sources,
+        defects=[*policy_scars, *ast_defects],
+        dependency_cycles=(spectral["rootless_cycles"]["cycle_count"] if spectral is not None else 0),
+        top_hotspots=5,
+    )
     critical_count = sum(1 for s in all_scars if s.get("severity") == "critical")
     high_count = sum(1 for s in all_scars if s.get("severity") == "high")
 
@@ -356,15 +361,24 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "4. SECURITY SPECTRUM POSTURE (12-POLE + 12-BAND SE EQ)",
-                f"   Posture grade     : {posture['posture_grade']} ({posture['posture_score']}/100 · R={posture['pressure_to_bnd_r']} · BND={posture['bnd_pct']}% · PRESS={posture['pressure_pct']}%)",
-                f"   Signal poles      : TRU={posture['tru_pct']}% · ERR={posture['err_pct']}% · ORD={posture['ord_pct']}% · H={posture['shannon_entropy_h']}",
-                f"   Boundary coverage : UNIT/INT={posture['unit_band_pct']}% · high-risk prod files={posture['high_risk_file_pct']}%",
+                "4. WHITE-LIGHT SECURITY SPECTRUM POSTURE (TRUST-BOUNDARY + STRUCTURAL + 5 KEYS)",
+                f"   White-Light grade : {posture['white_light_grade']} ({posture['white_light_score']}/100 — weakest-link composite across all domains)",
+                f"   Trust-Boundary    : {posture['trust_boundary_grade']} ({posture['trust_boundary_score']}/100 · {posture['trust_boundary_files']} boundary files · R={posture['trust_boundary_r']} · BND={posture['trust_boundary_bnd_pct']}% · TRU+ERR={posture['trust_boundary_tru_err_pct']}%)",
+                f"   Structural/Parser : {posture['structural_integrity_grade']} ({posture['structural_integrity_score']}/100 · Minor={posture['minor_band_pct']}% · UNIT/INT={posture['unit_band_pct']}% · cycles={posture['dependency_cycles']} · R={posture['pressure_to_bnd_r']} · ORD={posture['ord_pct']}%)",
             ]
         )
-        for hs in posture.get("hotspots", ())[:3]:
+        skeys = posture.get("security_keys") or {}
+        if skeys:
+            k_str = " | ".join(
+                f"{k} {v['token_pct']}% (R={v['pressure_to_bnd_r']}, d={v['defects']})"
+                for k, v in skeys.items()
+                if v["files"] > 0
+            )
+            lines.append(f"   Security Keys     : {k_str}")
+        for hs in (posture.get("trust_boundary_hotspots") or posture.get("hotspots") or ())[:3]:
+            tag = "TRUST-IO" if hs.get("is_trust_boundary") else hs.get("security_key", hs["band"])
             lines.append(
-                f"     - hotspot: {hs['file']} [{hs['band']}] (risk={hs['risk_score']}, R={hs['pressure_to_bnd_r']}, BND={hs['bnd_pct']}%)"
+                f"     - hotspot: {hs['file']} [{tag}] (risk={hs['risk_score']}, R={hs['pressure_to_bnd_r']}, BND={hs['bnd_pct']}%)"
             )
 
     if sat is not None:

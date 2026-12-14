@@ -10,9 +10,9 @@ import ast
 from collections import Counter
 from pathlib import Path
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
-from prism.bands import SE_BIN_KEYS
+from prism.bands import SE_BIN_KEYS, SE_TWELVE_BINS
 from prism.skeleton import infer_se_band
 
 __all__ = [
@@ -123,6 +123,248 @@ def _block_mutates_iter_without_exit(stmts: list[ast.stmt], iter_name: str) -> i
             if hit is not None:
                 return hit
     return None
+
+
+def _split_top_level_branches(body: str) -> list[str]:
+    """Split a regex group body on top-level `|` (respecting escapes, charclasses, nested parens)."""
+    branches: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_cc = False
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\" and i + 1 < n:
+            cur.append(body[i : i + 2])
+            i += 2
+            continue
+        if in_cc:
+            cur.append(ch)
+            if ch == "]":
+                in_cc = False
+            i += 1
+            continue
+        if ch == "[":
+            in_cc = True
+            cur.append(ch)
+            if i + 1 < n and body[i + 1] == "^":
+                cur.append("^")
+                i += 1
+            if i + 1 < n and body[i + 1] == "]":
+                cur.append("]")
+                i += 1
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            cur.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == "|" and depth == 0:
+            branches.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    branches.append("".join(cur))
+    return branches
+
+
+def _tokenize_regex_branch(branch: str) -> list[tuple[str, str]]:
+    """Return list of `(atom_text, quantifier)` for top-level atoms in one regex branch."""
+    atoms: list[tuple[str, str]] = []
+    i = 0
+    n = len(branch)
+    while i < n:
+        ch = branch[i]
+        if ch == "\\" and i + 1 < n:
+            atom = branch[i : i + 2]
+            i += 2
+        elif ch == "[":
+            j = i + 1
+            if j < n and branch[j] == "^":
+                j += 1
+            if j < n and branch[j] == "]":
+                j += 1
+            while j < n and branch[j] != "]":
+                if branch[j] == "\\" and j + 1 < n:
+                    j += 2
+                else:
+                    j += 1
+            atom = branch[i : min(n, j + 1)]
+            i = min(n, j + 1)
+        elif ch == "(":
+            depth = 1
+            j = i + 1
+            in_cc = False
+            while j < n and depth > 0:
+                if branch[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if in_cc:
+                    if branch[j] == "]":
+                        in_cc = False
+                    j += 1
+                    continue
+                if branch[j] == "[":
+                    in_cc = True
+                elif branch[j] == "(":
+                    depth += 1
+                elif branch[j] == ")":
+                    depth -= 1
+                j += 1
+            atom = branch[i:j]
+            i = j
+        else:
+            atom = ch
+            i += 1
+
+        quant = ""
+        if i < n and branch[i] in ("+", "*", "?"):
+            quant = branch[i]
+            i += 1
+            if i < n and branch[i] in ("?", "+"):
+                quant += branch[i]
+                i += 1
+        elif i < n and branch[i] == "{":
+            m_rep = re.match(r"\{\d*(?:,\d*)?\}[?+]?", branch[i:])
+            if m_rep:
+                quant = m_rep.group(0)
+                i += len(quant)
+        atoms.append((atom, quant))
+    return atoms
+
+
+def _is_unbounded_backtracking_quant(q: str) -> bool:
+    if not q or q.endswith("+") and len(q) >= 2 and q[0] in ("+", "*", "?"):
+        # Possessive (`++`, `*+`, `?+`) does not backtrack
+        return False
+    if q[0] in ("+", "*"):
+        return True
+    if q.startswith("{") and "," in q:
+        m = re.match(r"\{(\d*),(\d*)\}", q)
+        if m:
+            lo = int(m.group(1) or 0)
+            hi = int(m.group(2)) if m.group(2) else 999
+            return not m.group(2) or hi >= 10 or (hi - lo) >= 10
+    return False
+
+
+def _atom_contains_unbounded_quant(atom: str, quant: str) -> bool:
+    if _is_unbounded_backtracking_quant(quant):
+        return True
+    if atom.startswith("(") and not atom.startswith("(?>") and atom.endswith(")"):
+        inner = atom[1:-1]
+        if inner.startswith("?:"):
+            inner = inner[2:]
+        for sub_br in _split_top_level_branches(inner):
+            if _branch_has_redos_inside_quantified_group(sub_br):
+                return True
+    return False
+
+
+def _atom_is_optional(quant: str) -> bool:
+    return bool(quant) and quant[0] in ("?", "*")
+
+
+def _char_class_contains_literal(cc: str, lit_atom: str) -> bool:
+    if not (cc.startswith("[") and cc.endswith("]") and not cc.startswith("[^")):
+        return False
+    body = cc[1:-1]
+    if len(lit_atom) == 2 and lit_atom[0] == "\\":
+        ch = lit_atom[1]
+        if ch in "dDwWsS":
+            return lit_atom in body
+        return ch in body or lit_atom in body
+    if len(lit_atom) == 1 and lit_atom not in ".^$":
+        return lit_atom in body
+    return False
+
+
+def _branch_has_redos_inside_quantified_group(branch: str) -> bool:
+    atoms = _tokenize_regex_branch(branch)
+    if not atoms:
+        return False
+    # Strip zero-width lookarounds/anchors when checking mandatory barriers
+    eff = [(a, q) for a, q in atoms if not (a in ("^", "$") or a.startswith(("(?=", "(?!", "(?<=", "(?<!")))]
+    if not eff:
+        return False
+    # Rule R1: branch has an unbounded-quantified atom and ZERO mandatory (non-optional) barrier atoms besides it
+    # e.g. `a+`, `\s+`, `\w+\s*`, `.+`, `(?:logic|[A-Za-z0-9_:$]+)\s*(?:\[[^\]]*\]\s*)?`
+    mandatory = [(a, q) for a, q in eff if not _atom_is_optional(q)]
+    if len(mandatory) == 1 and _atom_contains_unbounded_quant(mandatory[0][0], mandatory[0][1]):
+        return True
+    if not mandatory and any(_atom_contains_unbounded_quant(a, q) for a, q in eff):
+        return True
+    # Rule R2: two-atom `[...]+ \. ` where trailing literal delimiter is ALSO inside the charclass (e.g. `[\w.]+\.`)
+    if len(mandatory) == 2:
+        (a0, q0), (a1, q1) = mandatory
+        if _is_unbounded_backtracking_quant(q0) and not q1 and _char_class_contains_literal(a0, a1):
+            return True
+    return False
+
+
+def _has_nested_quantifier_redos(pattern: str) -> bool:
+    """Detect genuine exponential backtracking (ReDoS CWE-1333) nested quantifiers while ignoring
+    safe disjoint delimited loops (`(?:\\.\\d+)*`, `(?:public\\s+)*`) and possessive/atomic groups."""
+    if len(pattern) > 500 or not any(q in pattern for q in ("+", "*", "{")):
+        return False
+    # Walk top-level and nested groups; whenever a group has an outer unbounded quantifier, inspect its branches.
+    n = len(pattern)
+    i = 0
+    in_cc = False
+    open_positions: list[tuple[int, bool]] = []
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if in_cc:
+            if ch == "]":
+                in_cc = False
+            i += 1
+            continue
+        if ch == "[":
+            in_cc = True
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            if i < n and pattern[i] == "]":
+                i += 1
+            continue
+        if ch == "(":
+            is_atomic = pattern[i : i + 3] == "(?>"
+            open_positions.append((i, is_atomic))
+            i += 3 if is_atomic else 1
+            continue
+        if ch == ")" and open_positions:
+            start, is_atomic = open_positions.pop()
+            # Read outer quantifier right after ')'
+            j = i + 1
+            outer_q = ""
+            if j < n and pattern[j] in ("+", "*", "?"):
+                outer_q = pattern[j]
+                if j + 1 < n and pattern[j + 1] in ("?", "+"):
+                    outer_q += pattern[j + 1]
+            elif j < n and pattern[j] == "{":
+                m_rep = re.match(r"\{\d*(?:,\d*)?\}[?+]?", pattern[j:])
+                if m_rep:
+                    outer_q = m_rep.group(0)
+            if not is_atomic and _is_unbounded_backtracking_quant(outer_q):
+                body = pattern[start + 1 : i]
+                if body.startswith("?:"):
+                    body = body[2:]
+                elif body.startswith("?P<") and ">" in body:
+                    body = body[body.index(">") + 1 :]
+                for br in _split_top_level_branches(body):
+                    if _branch_has_redos_inside_quantified_group(br):
+                        return True
+            i += 1
+            continue
+        i += 1
+    return False
 
 
 def _file_has_safe_ruamel_yaml(src: str) -> bool:
@@ -341,7 +583,7 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     "isolated_hook_and_boundary_tests",
                 )
 
-            # 8c. Non-raw regex `\b` -> ASCII backspace `\x08`
+            # 8c. Non-raw regex `\b` -> ASCII backspace `\x08` + ReDoS nested quantifier check
             if (
                 isinstance(fn, ast.Attribute)
                 and isinstance(fn.value, ast.Name)
@@ -350,16 +592,25 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
                 and isinstance(node.args[0].value, str)
-                and "\x08" in node.args[0].value
             ):
-                lt = line_text(node.lineno)
-                if "\\u0008" not in lt and "\\x08" not in lt:
+                pat_val = node.args[0].value
+                if "\x08" in pat_val:
+                    lt = line_text(node.lineno)
+                    if "\\u0008" not in lt and "\\x08" not in lt:
+                        add(
+                            "nonraw_regex_backspace_escape",
+                            "high",
+                            node.lineno,
+                            "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
+                            "isolated_hook_and_boundary_tests",
+                        )
+                if _has_nested_quantifier_redos(pat_val):
                     add(
-                        "nonraw_regex_backspace_escape",
+                        "redos_nested_quantifier",
                         "high",
                         node.lineno,
-                        "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
-                        "isolated_hook_and_boundary_tests",
+                        f"Regex pattern {pat_val[:60]!r} contains nested unbounded quantifiers (catastrophic backtracking / ReDoS CWE-1333)",
+                        "safe_eval_and_parsers",
                     )
 
             # 8d. `.lstrip("models/")` / `.rstrip(".json")` character-set misuse for prefix/suffix
@@ -456,20 +707,77 @@ def scan_python_defects(
     return out[:max_findings]
 
 
-# ------------------------------------------------------------------ Security Spectrum Posture
+# ------------------------------------------------------------------ White-Light Security Refraction
+
+_TRUST_BOUNDARY_CODE_RX = re.compile(
+    r"\b(?:"
+    r"tarfile|zipfile|extractall|subprocess|os\.system|os\.popen|shutil\.unpack_archive"
+    r"|yaml\.load|yaml\.safe_load|pickle\.loads?|marshal\.loads|shelve|eval\(|exec\("
+    r"|requests\.|urllib\.|httpx|aiohttp|socket\.|ssl\.|tls|sqlite3|psycopg|sqlalchemy|cursor\.execute"
+    r"|jwt|hmac\.|hashlib|secrets\.|cryptography|fernet|oauth|csrf|cors|seccomp|sandbox"
+    r"|os\.open|tempfile\.mkstemp|os\.replace|os\.rename|chmod"
+    r")\b",
+)
+
+_DATA_STATE_CODE_RX = re.compile(
+    r"\b(?:sqlite3|psycopg|sqlalchemy|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|mkstemp|os\.replace|os\.fsync|pii|redact|secret|decontaminat)\b",
+    re.IGNORECASE,
+)
+
+_SECURITY_KEYS: tuple[str, ...] = ("CODE_LOGIC", "TRUST_IO", "DATA_STATE", "VERIFICATION", "SUPPLY_OPS")
+
+
+def _score_to_grade(score: int) -> str:
+    if score >= 85:
+        return "A"
+    if score >= 72:
+        return "B"
+    if score >= 58:
+        return "C"
+    if score >= 42:
+        return "D"
+    return "F"
+
+
+def _classify_security_key(path: str, src: str, band: str) -> str:
+    if band in ("UNIT", "INTEGRATION", "TEST"):
+        return "VERIFICATION"
+    if band in ("DEVOPS", "PROCESS", "VIEW", "INTERACTION"):
+        return "SUPPLY_OPS"
+    if band in ("ARCH", "CONTRACT", "CONTROLLER"):
+        return "TRUST_IO"
+    if band == "TYPES" or _DATA_STATE_CODE_RX.search(src):
+        return "DATA_STATE"
+    if _TRUST_BOUNDARY_CODE_RX.search(src):
+        return "TRUST_IO"
+    return "CODE_LOGIC"
+
 
 def assess_security_posture(
     sources_by_path: Mapping[str, str],
     *,
+    defects: Sequence[Mapping[str, Any]] = (),
+    dependency_cycles: int = 0,
     top_hotspots: int = 5,
 ) -> dict[str, Any]:
-    """Compute Prism's zero-LLM Security Spectrum Posture (12-Pole + 12-Band SE EQ + hotspots).
+    """Compute Prism's White-Light Security Refraction (Trust-Boundary + Structural Integrity + 5 Security Keys).
 
-    Calibrated empirically against 12 flagship OSS security packages (mean R=0.43, BND=14.2%,
-    high-risk files=3.0%, UNIT=41.1%) vs general OSS controls (mean R=0.76, BND=11.8%,
-    high-risk files=19.7%, UNIT=14.2%).
+    Security is the white-light problem: it spans every domain, with no untouched wavelengths.
+    We therefore score TWO orthogonal axes and refract all 12 bands into 5 Security Keys:
+      1. `trust_boundary_score`  — BND%, TRU+ERR%, R, and zero defects on files crossing untrusted I/O
+         (archives, subprocess, eval/exec, deserialization, HTTP/SQL, auth/crypto/sandbox, FS writes).
+      2. `structural_integrity_score` — whole-codebase Major/Minor chromatic balance (`minor_pct`),
+         UNIT/INTEGRATION boundary shell, dependency cycles, whole-repo R, and zero AST/ReDoS defects.
+      3. `white_light_score` — weakest-link-biased composite (`0.55 * min + 0.45 * mean`) so no
+         repo can mask a missing wavelength behind a high score on the other axis.
     """
     from prism.mcp_server import _POLES_12, _compute_text_spectrum
+
+    defects_by_file: Counter[str] = Counter()
+    for d in defects:
+        f = str(d.get("file", ""))
+        if f:
+            defects_by_file[f] += 1
 
     per_band_toks: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
     pole_totals: Counter[str] = Counter()
@@ -479,13 +787,38 @@ def assess_security_posture(
     high_risk_files = 0
     elevated_risk_files = 0
     prod_files = 0
+
+    # Trust-boundary subset accumulators
+    tb_files = 0
+    tb_sem_toks = 0
+    tb_bnd_toks = 0.0
+    tb_press_toks = 0.0
+    tb_tru_err_toks = 0.0
+    tb_high_risk = 0
+    tb_defects = 0
+
+    # Per-Security-Key accumulators
+    key_stats: dict[str, dict[str, float]] = {
+        k: {"files": 0, "raw_toks": 0, "sem_toks": 0, "bnd_toks": 0.0, "press_toks": 0.0, "defects": 0}
+        for k in _SECURITY_KEYS
+    }
+
     hotspots: list[dict[str, Any]] = []
+    tb_hotspots: list[dict[str, Any]] = []
 
     for path, src in sorted(sources_by_path.items()):
         if not src:
             continue
         band = infer_se_band(path)
-        per_band_toks[band] = per_band_toks.get(band, 0) + max(1, len(src) // 4)
+        raw_toks = max(1, len(src) // 4)
+        per_band_toks[band] = per_band_toks.get(band, 0) + raw_toks
+
+        sec_key = _classify_security_key(path, src, band)
+        ks = key_stats[sec_key]
+        ks["files"] += 1
+        ks["raw_toks"] += raw_toks
+        ks["defects"] += defects_by_file.get(path, 0)
+
         if band in ("UNIT", "INTEGRATION", "TEST"):
             continue
         sp = _compute_text_spectrum(src, path)
@@ -498,26 +831,59 @@ def assess_security_posture(
         weighted_risk += float(sp["risk_score"]) * st
         for pole, share in sp["pole_shares"].items():
             pole_totals[pole] += float(share) * st
+
+        file_bnd_toks = float(sp["pole_shares"].get("BND", 0.0)) * st
+        file_press_toks = (
+            float(sp["pole_shares"].get("SEP", 0.0))
+            + float(sp["pole_shares"].get("ORD", 0.0))
+            + float(sp["pole_shares"].get("END", 0.0))
+        ) * st
+        file_tru_err_toks = (
+            float(sp["pole_shares"].get("TRU", 0.0))
+            + float(sp["pole_shares"].get("ERR", 0.0))
+        ) * st
+
+        ks["sem_toks"] += st
+        ks["bnd_toks"] += file_bnd_toks
+        ks["press_toks"] += file_press_toks
+
         if sp["risk_tier"] == "high":
             high_risk_files += 1
         elif sp["risk_tier"] == "elevated":
             elevated_risk_files += 1
+
+        is_tb = band in ("ARCH", "CONTRACT", "CONTROLLER") or bool(_TRUST_BOUNDARY_CODE_RX.search(src))
+        if is_tb:
+            tb_files += 1
+            tb_sem_toks += st
+            tb_bnd_toks += file_bnd_toks
+            tb_press_toks += file_press_toks
+            tb_tru_err_toks += file_tru_err_toks
+            tb_defects += defects_by_file.get(path, 0)
+            if sp["risk_tier"] == "high":
+                tb_high_risk += 1
+
         if st >= 40:
-            hotspots.append(
-                {
-                    "file": path,
-                    "band": band,
-                    "risk_score": sp["risk_score"],
-                    "pressure_to_bnd_r": sp["rework_risk_r"],
-                    "bnd_pct": sp["bnd_pct"],
-                    "pressure_pct": sp["pressure_pct"],
-                    "semantic_tokens": st,
-                }
-            )
+            row = {
+                "file": path,
+                "band": band,
+                "security_key": sec_key,
+                "is_trust_boundary": is_tb,
+                "risk_score": sp["risk_score"],
+                "pressure_to_bnd_r": sp["rework_risk_r"],
+                "bnd_pct": sp["bnd_pct"],
+                "pressure_pct": sp["pressure_pct"],
+                "semantic_tokens": st,
+            }
+            hotspots.append(row)
+            if is_tb:
+                tb_hotspots.append(row)
 
     total_band_toks = max(1, sum(per_band_toks.values()))
     se_band_pcts = {k: round(100.0 * per_band_toks.get(k, 0) / total_band_toks, 1) for k in SE_BIN_KEYS}
     unit_band_pct = round(se_band_pcts.get("UNIT", 0.0) + se_band_pcts.get("INTEGRATION", 0.0), 1)
+    minor_toks = sum(per_band_toks.get(k, 0) for k, (pol, _) in SE_TWELVE_BINS.items() if pol == "minor")
+    minor_pct = round(100.0 * minor_toks / total_band_toks, 1)
 
     denom = max(1, total_sem_toks)
     poles_pct = {p: round(100.0 * pole_totals.get(p, 0.0) / denom, 2) for p in _POLES_12}
@@ -529,32 +895,92 @@ def assess_security_posture(
     r_ratio = round(pressure_pct / (bnd_pct + 1.0), 3) if total_sem_toks else 0.0
     high_risk_pct = round(100.0 * high_risk_files / max(1, prod_files), 1)
 
-    # Empirical 0-100 posture score calibrated to the 12 security packages vs general OSS
-    score = 100.0
-    if r_ratio > 0.50:
-        score -= min(35.0, (r_ratio - 0.50) * 50.0)
-    if bnd_pct < 13.0 and total_sem_toks > 0:
-        score -= min(20.0, (13.0 - bnd_pct) * 3.0)
-    if high_risk_pct > 5.0:
-        score -= min(25.0, (high_risk_pct - 5.0) * 0.9)
-    if unit_band_pct < 30.0 and len(sources_by_path) >= 2:
-        score -= min(20.0, (30.0 - unit_band_pct) * 0.65)
-    score_int = max(0, min(100, round(score)))
-    if score_int >= 85:
-        grade = "A"
-    elif score_int >= 72:
-        grade = "B"
-    elif score_int >= 58:
-        grade = "C"
-    elif score_int >= 42:
-        grade = "D"
+    # --- Axis 1: Trust-Boundary Posture Score (0-100) ---
+    if tb_sem_toks > 0:
+        tb_bnd_pct = round(100.0 * tb_bnd_toks / tb_sem_toks, 2)
+        tb_press_pct = round(100.0 * tb_press_toks / tb_sem_toks, 2)
+        tb_tru_err_pct = round(100.0 * tb_tru_err_toks / tb_sem_toks, 2)
+        tb_r = round(tb_press_pct / (tb_bnd_pct + 1.0), 3)
+        tb_hi_pct = round(100.0 * tb_high_risk / max(1, tb_files), 1)
     else:
-        grade = "F"
+        tb_bnd_pct, tb_press_pct, tb_tru_err_pct, tb_r, tb_hi_pct = bnd_pct, pressure_pct, round(tru_pct + err_pct, 2), r_ratio, high_risk_pct
+
+    tb_score = 100.0
+    if tb_r > 0.50:
+        tb_score -= min(35.0, (tb_r - 0.50) * 45.0)
+    if tb_bnd_pct < 13.0 and (tb_sem_toks or total_sem_toks):
+        tb_score -= min(20.0, (13.0 - tb_bnd_pct) * 3.0)
+    if tb_hi_pct > 5.0:
+        tb_score -= min(20.0, (tb_hi_pct - 5.0) * 0.8)
+    if tb_tru_err_pct < 2.0 and (tb_sem_toks or total_sem_toks):
+        tb_score -= min(10.0, (2.0 - tb_tru_err_pct) * 5.0)
+    if tb_defects > 0:
+        tb_score -= min(25.0, tb_defects * 8.0)
+    tb_score_int = max(0, min(100, round(tb_score)))
+    tb_grade = _score_to_grade(tb_score_int)
+
+    # --- Axis 2: Structural & Parser Integrity Score (0-100 across ALL domains) ---
+    total_defects = len(defects)
+    struct_score = 100.0
+    if unit_band_pct < 30.0 and len(sources_by_path) >= 2:
+        struct_score -= min(28.0, (30.0 - unit_band_pct) * 0.95)
+    if minor_pct < 35.0 and len(sources_by_path) >= 2:
+        struct_score -= min(15.0, (35.0 - minor_pct) * 0.5)
+    if r_ratio > 0.65:
+        struct_score -= min(22.0, (r_ratio - 0.65) * 30.0)
+    if high_risk_pct > 10.0:
+        struct_score -= min(15.0, (high_risk_pct - 10.0) * 0.6)
+    if dependency_cycles > 0:
+        struct_score -= min(15.0, dependency_cycles * 6.0)
+    if total_defects > 0:
+        struct_score -= min(20.0, total_defects * 5.0)
+    struct_score_int = max(0, min(100, round(struct_score)))
+    struct_grade = _score_to_grade(struct_score_int)
+
+    # --- White-Light Composite (weakest-link aware: no untouched domains) ---
+    wl_score_int = max(
+        0,
+        min(
+            100,
+            round(0.55 * min(tb_score_int, struct_score_int) + 0.45 * ((tb_score_int + struct_score_int) / 2.0)),
+        ),
+    )
+    wl_grade = _score_to_grade(wl_score_int)
+
+    # --- Per-Key Spectral Refraction ---
+    security_keys_out: dict[str, dict[str, Any]] = {}
+    for k in _SECURITY_KEYS:
+        ks = key_stats[k]
+        s_den = ks["sem_toks"]
+        k_bnd = round(100.0 * ks["bnd_toks"] / s_den, 1) if s_den else 0.0
+        k_press = round(100.0 * ks["press_toks"] / s_den, 1) if s_den else 0.0
+        k_r = round(k_press / (k_bnd + 1.0), 2) if s_den else 0.0
+        security_keys_out[k] = {
+            "files": int(ks["files"]),
+            "token_pct": round(100.0 * ks["raw_toks"] / total_band_toks, 1),
+            "bnd_pct": k_bnd,
+            "pressure_to_bnd_r": k_r,
+            "defects": int(ks["defects"]),
+        }
 
     hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
+    tb_hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
     return {
-        "posture_score": score_int,
-        "posture_grade": grade,
+        "white_light_score": wl_score_int,
+        "white_light_grade": wl_grade,
+        "trust_boundary_score": tb_score_int,
+        "trust_boundary_grade": tb_grade,
+        "trust_boundary_files": tb_files,
+        "trust_boundary_bnd_pct": tb_bnd_pct,
+        "trust_boundary_r": tb_r,
+        "trust_boundary_tru_err_pct": tb_tru_err_pct,
+        "structural_integrity_score": struct_score_int,
+        "structural_integrity_grade": struct_grade,
+        "minor_band_pct": minor_pct,
+        "dependency_cycles": dependency_cycles,
+        # Backwards-compatible aliases
+        "posture_score": wl_score_int,
+        "posture_grade": wl_grade,
         "prod_files": prod_files,
         "shannon_entropy_h": round(weighted_h / denom, 3) if total_sem_toks else 0.0,
         "bnd_pct": bnd_pct,
@@ -569,5 +995,7 @@ def assess_security_posture(
         "unit_band_pct": unit_band_pct,
         "se_band_pcts": se_band_pcts,
         "poles_12_pct": poles_pct,
+        "security_keys": security_keys_out,
+        "trust_boundary_hotspots": tb_hotspots[:top_hotspots],
         "hotspots": hotspots[:top_hotspots],
     }

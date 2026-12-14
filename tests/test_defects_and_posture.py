@@ -218,7 +218,10 @@ def test_xray_includes_ast_defects_and_security_posture_zero_deps(tmp_path: Path
     assert any(s["scar_type"] == "in_parenthesized_str_not_tuple" for s in rep["scars"]["ast_defect_scars"])
 
     txt = format_xray_report(rep)
-    assert "SECURITY SPECTRUM POSTURE" in txt
+    assert "WHITE-LIGHT SECURITY SPECTRUM POSTURE" in txt
+    assert "Trust-Boundary" in txt
+    assert "Structural/Parser" in txt
+    assert "Security Keys" in txt
     assert "in_parenthesized_str_not_tuple" in txt
 
     # Verify zero external dependencies for prism.defects too
@@ -236,3 +239,141 @@ def test_xray_includes_ast_defects_and_security_posture_zero_deps(tmp_path: Path
     )
     proc = subprocess.run([sys.executable, "-c", code], cwd=PRISM_ROOT, capture_output=True, text=True, check=True)
     assert "DEFECTS_ZERO_DEP_OK" in proc.stdout
+
+
+def test_redos_nested_quantifier_detector_tp_and_fp_guards() -> None:
+    """AST+regex ReDoS scanner catches catastrophic nested quantifiers without flagging safe regexes."""
+    bad = {
+        "parsers/lexer.py": (
+            "import re\n"
+            "BAD1 = re.compile(r'^(a+)+$')\n"
+            "BAD2 = re.compile(r'(\\w+\\s*)+')\n"
+            "BAD3 = re.search(r'(.+)*end', 'x')\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(bad) if f["scar_type"] == "redos_nested_quantifier"]
+    assert len(hits) == 3
+
+    safe = {
+        "parsers/safe_lexer.py": (
+            "import re\n"
+            "OK1 = re.compile(r'^[a-z0-9_]+$')\n"
+            "OK2 = re.compile(r'\\(a+\\)+')\n"
+            "OK3 = re.compile(r'(?>a+)+')\n"
+            "OK4 = re.compile(r'(a++)+')\n"
+            "OK5 = re.compile(r'[a+b*]+')\n"
+            "OK6 = re.compile(r'^(?:\\.\\d+)*$')\n"
+            "OK7 = re.compile(r'^(?:(?:public|private)\\s+)*fn$')\n"
+        )
+    }
+    assert [f for f in scan_python_defects(safe) if f["scar_type"] == "redos_nested_quantifier"] == []
+
+    # Verify the 7 real O(2^n) ReDoS bugs fixed in Prism's own parsers stay strictly linear (<50ms on 5k chars)
+    import time
+    from prism.lang_polyglot_ext import _JL_FUNC_RX, _ML_AND_RX, _ML_LET_RX, _ML_MOD_RX, _ML_TYPE_RX, _ML_VAL_RX
+    from prism.lang_tier9 import _SV_PARAM_RX
+
+    t0 = time.perf_counter()
+    assert _JL_FUNC_RX.match("." * 5000 + "!") is None
+    for rx, kw in (
+        (_ML_MOD_RX, "module"),
+        (_ML_TYPE_RX, "type"),
+        (_ML_LET_RX, "let"),
+        (_ML_AND_RX, "and"),
+        (_ML_VAL_RX, "val"),
+    ):
+        assert rx.match(kw + " " * 5000 + "!") is None
+    assert _SV_PARAM_RX.match("parameter " + "0" * 5000 + "!") is None
+    assert (time.perf_counter() - t0) < 0.1, "Fixed parser regexes must execute linearly on adversarial input"
+
+    # Valid Julia / OCaml / SystemVerilog inputs must still match cleanly
+    assert _JL_FUNC_RX.match("Base.Iterators.function foo(x)") is not None
+    assert _ML_LET_RX.match("let[@inline] rec f x = x") is not None
+    assert _ML_LET_RX.match("let [@inline] [@specialise] f x = x") is not None
+    assert _ML_MOD_RX.match("module M = struct end") is not None
+    assert _SV_PARAM_RX.match("parameter logic [7:0] WIDTH = 8;") is not None
+    assert _SV_PARAM_RX.match("localparam int unsigned DEPTH = 16;") is not None
+
+
+def test_hybrid_ast_and_polyglot_policy_and_marker_guards() -> None:
+    """Python uses AST (zero multiline-string / regex-definition FPs); JS/TS keeps polyglot detection."""
+    from prism.autocomplete import scan_policy_scars
+    from prism.llm_anatomy import scan_dataset_pipeline_scars
+
+    py_fp_sources = {
+        # Multiline parenthesized error string (LangAlpha FP) — NOT a deny-list collection
+        "middleware/protected.py": (
+            "BLOCKED_RESPONSE = (\n"
+            "    'Access denied. Protected directory.'\n"
+            "    ' Please contact admin.'\n"
+            ")\n"
+        ),
+        # Python scanner regex definition itself — NOT a Node.js req.on('data') stream handler
+        "scanners/policy.py": (
+            "import re\n"
+            "_ON_DATA_RX = re.compile(r\"\\.on\\(\\s*['\\\"]data['\\\"]\")\n"
+            "MSG = 'payload too large'\n"
+        ),
+        # Python hint-marker constant tuple — NOT an untracked synthetic training pipeline
+        "scanners/cli.py": (
+            "_LLM_HINT_MARKERS = ('grpo', 'synthetic_data', 'rlhf')\n"
+        ),
+    }
+    assert scan_policy_scars(py_fp_sources) == []
+    assert [
+        s for s in scan_dataset_pipeline_scars(py_fp_sources)
+        if s["scar_type"] == "untracked_synthetic_feedback_loop"
+    ] == []
+
+    # True positives across BOTH Python (AST) and TypeScript (polyglot) must still fire
+    mixed_tp = {
+        "auth/filter.py": "BLOCKED_USERS = {'mallory', 'eve'}\n",
+        "api/upload.ts": (
+            "export function handle(req, reject) {\n"
+            "  req.on('data', (c) => { if (c.length > 64000) reject(new Error('too large')); });\n"
+            "}\n"
+        ),
+    }
+    scar_types = {s["scar_type"] for s in scan_policy_scars(mixed_tp)}
+    assert "deny_list_without_allow_list" in scar_types
+    assert "unhalted_oversize_stream" in scar_types
+
+
+def test_white_light_posture_splits_trust_boundary_structural_and_5_keys() -> None:
+    """White-Light refraction scores Trust-Boundary and Structural Integrity separately and enforces weakest-link fusion."""
+    # Strong trust-boundary module + weak untested cyclic parser -> Trust-Boundary > Structural, White-Light pulled down
+    lopsided = {
+        "pkg/security/auth.py": (
+            "import hmac, secrets\n"
+            "ALLOWED_ALGS = frozenset({'HS256'})\n"
+            "def verify(alg: str, tok: str, expected: str) -> bool:\n"
+            "    if alg not in ALLOWED_ALGS:\n"
+            "        raise ValueError('invalid algorithm')\n"
+            "    if not hmac.compare_digest(tok, expected):\n"
+            "        raise PermissionError('blocked token mismatch')\n"
+            "    return True\n"
+        ) * 3,
+        "pkg/parser.py": (
+            "def parse(items):\n"
+            "    out = []\n"
+            "    for i in range(len(items)):\n"
+            "        a = items[i]\n"
+            "        b = items[i - 1]\n"
+            "        c = a + b\n"
+            "        d = c + 1\n"
+            "        e = d + 2\n"
+            "        out.append((a, b, c, d, e))\n"
+            "    return out\n"
+        ) * 8,
+    }
+    posture = assess_security_posture(lopsided, dependency_cycles=2)
+    assert set(posture["security_keys"].keys()) == {
+        "CODE_LOGIC", "TRUST_IO", "DATA_STATE", "VERIFICATION", "SUPPLY_OPS",
+    }
+    assert posture["trust_boundary_files"] >= 1
+    assert posture["trust_boundary_score"] > posture["structural_integrity_score"]
+    # Weakest-link composite must not hide the weak structural axis
+    assert posture["white_light_score"] < posture["trust_boundary_score"]
+    assert posture["security_keys"]["TRUST_IO"]["files"] >= 1
+    assert posture["security_keys"]["CODE_LOGIC"]["files"] >= 1
+

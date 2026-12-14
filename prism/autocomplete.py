@@ -18,6 +18,7 @@ target codebase strictly BLIND (no backlog/board peeking!) by intersecting four 
 """
 from __future__ import annotations
 
+import ast
 from collections import Counter
 import math
 import pathlib
@@ -494,30 +495,71 @@ def scan_non_atomic_writes(
     return findings[:max_findings]
 
 
+_JS_TS_SUFFIXES: frozenset[str] = frozenset({".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx"})
+
+
+def _scan_python_policy_deny_list_ast(src: str) -> tuple[int, str] | None:
+    """AST-verified deny-list detector for Python files (eliminates string/comment/multiline-str FPs)."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        # 1) Assignment of a real collection or compiled regex to a DENY/BLOCKED/FORBIDDEN/BLACKLIST symbol
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            val = node.value
+            if val is None:
+                continue
+            is_collection_or_rx = isinstance(val, (ast.Set, ast.List, ast.Tuple, ast.Dict)) or (
+                isinstance(val, ast.Call)
+                and (
+                    (isinstance(val.func, ast.Name) and val.func.id in ("set", "frozenset", "tuple", "list"))
+                    or (isinstance(val.func, ast.Attribute) and val.func.attr == "compile")
+                )
+            )
+            if not is_collection_or_rx:
+                continue
+            for tgt in targets:
+                if isinstance(tgt, ast.Name) and _DENY_LIST_DEF_RX.fullmatch(tgt.id):
+                    return (node.lineno, tgt.id)
+        # 2) Membership check (`x in BLOCKED_*` or `BLOCKED_*.match(...)`)
+        if isinstance(node, ast.Compare):
+            for op, comp in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.In, ast.NotIn)) and isinstance(comp, ast.Name):
+                    if _DENY_LIST_DEF_RX.fullmatch(comp.id):
+                        return (node.lineno, comp.id)
+    return None
+
+
 def scan_policy_scars(
     sources_by_path: Mapping[str, str],
     *,
     max_findings: int = 15,
 ) -> list[dict[str, Any]]:
-    """Stage-1 Semantic Scar Scanner: structural security/boundary scars (deny-list-only, `$`-remote regex, unhalted body stream)."""
+    """Stage-1 Semantic Scar Scanner: hybrid AST (Python) + polyglot regex (JS/TS/Go/Rust/C++) security scars."""
     findings: list[dict[str, Any]] = []
     for path, src in sorted(sources_by_path.items()):
         if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
             continue
         lines = src.splitlines()
+        suffix = pathlib.Path(path).suffix.lower()
         # 1. Deny-list-only quarantine/policy check without enforced allow-list.
-        # Require a real deny-list collection/regex or membership check (avoid scalar error-message constants
-        # like `BLOCKED_TOOL_OUTPUT = json.dumps(...)` or `BLOCKED_CALL_ARGS = "..."`).
+        # Python uses AST (ignoring scalar/multiline string constants like `BLOCKED_RESPONSE = ("..." "...")`);
+        # non-Python languages use the fast polyglot regex fallback.
         if not _ALLOW_LIST_ENFORCE_RX.search(src):
             m_deny_hit: tuple[int, str] | None = None
-            for idx, ln in enumerate(lines, start=1):
-                m_sym = _DENY_LIST_DEF_RX.search(ln)
-                if not m_sym:
-                    continue
-                tail = ln[m_sym.end() :]
-                if _DENY_COLLECTION_RHS_RX.search(tail) or _DENY_MEMBERSHIP_RX.search(ln):
-                    m_deny_hit = (idx, m_sym.group(0))
-                    break
+            if suffix == ".py":
+                m_deny_hit = _scan_python_policy_deny_list_ast(src)
+            else:
+                for idx, ln in enumerate(lines, start=1):
+                    m_sym = _DENY_LIST_DEF_RX.search(ln)
+                    if not m_sym:
+                        continue
+                    tail = ln[m_sym.end() :]
+                    if _DENY_COLLECTION_RHS_RX.search(tail) or _DENY_MEMBERSHIP_RX.search(ln):
+                        m_deny_hit = (idx, m_sym.group(0))
+                        break
             if m_deny_hit is not None:
                 findings.append(
                     {
@@ -528,7 +570,7 @@ def scan_policy_scars(
                         "detail": f"Deny-list symbol ({m_deny_hit[1]}) without enforced allow-list check",
                     }
                 )
-        # 2. Trailing-slash bypass on `$`-anchored git remote pattern
+        # 2. Trailing-slash bypass on `$`-anchored git remote pattern (polyglot)
         for idx, ln in enumerate(lines, start=1):
             if _ANCHORED_REMOTE_RX.search(ln):
                 findings.append(
@@ -540,8 +582,8 @@ def scan_policy_scars(
                         "detail": "Anchored git remote regex ending with (\\.git)?$ misses trailing '/' URLs",
                     }
                 )
-        # 3. Node HTTP `req.on('data'` reader rejecting oversize payloads without halting stream
-        if _ON_DATA_RX.search(src) and "too large" in src.lower() and not _STREAM_HALT_RX.search(src):
+        # 3. Node HTTP `req.on('data'` reader rejecting oversize payloads without halting stream (JS/TS only)
+        if suffix in _JS_TS_SUFFIXES and _ON_DATA_RX.search(src) and "too large" in src.lower() and not _STREAM_HALT_RX.search(src):
             m_d = _ON_DATA_RX.search(src)
             lineno = src[: m_d.start()].count("\n") + 1 if m_d else 1
             findings.append(
