@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v133"
+    assert PARSER_CACHE_VERSION == "prism-skel-v135"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4832,6 +4832,46 @@ def test_tier81_typespec_godot_rtlil_winrc_menhir_extractors() -> None:
     mevs = extract_skeleton(mly, "parser.mly")
     _assert_disjoint_invariants(mevs, len(mly.splitlines()))
     assert mevs[0].kind == "imports" and any("prod:prog" in e.event_id for e in mevs)
+
+
+def test_tier82_asdf_gpr_gff_pgn_quarto_extractors() -> None:
+    # 1. Common Lisp ASDF (.asd)
+    asd = '(defsystem "demo"\n  :depends-on ("alexandria")\n  :components ((:file "main")))\n'
+    aevs = extract_skeleton(asd, "demo.asd")
+    _assert_disjoint_invariants(aevs, len(asd.splitlines()))
+    assert any("defsystem:demo" in e.event_id for e in aevs)
+
+    # 2. Ada GNAT Project (.gpr)
+    gpr = 'with "xmlada";\nproject Demo is\n  package Compiler is\n  end Compiler;\nend Demo;\n'
+    gevs = extract_skeleton(gpr, "demo.gpr")
+    _assert_disjoint_invariants(gevs, len(gpr.splitlines()))
+    assert gevs[0].kind == "imports" and any("project:Demo" in e.event_id for e in gevs)
+
+    # 3. Bioinformatics GFF/GTF (.gff/.gff3/.gtf)
+    gff = "##gff-version 3\nchr1\tref\tgene\t1\t900\t.\t+\t.\tID=g1\nchr1\tref\texon\t1\t200\t.\t+\t.\tParent=g1\n"
+    fevs = extract_skeleton(gff, "a.gff3")
+    _assert_disjoint_invariants(fevs, len(gff.splitlines()))
+    assert fevs[0].kind == "imports" and any("gene:chr1" in e.event_id for e in fevs)
+
+    # 4. Chess PGN / Go SGF (.pgn/.sgf)
+    pgn = '[Event "Match"]\n[White "A"]\n1. e4 e5 *\n\n[Event "Game2"]\n1. d4 d5 *\n'
+    pevs = extract_skeleton(pgn, "g.pgn")
+    _assert_disjoint_invariants(pevs, len(pgn.splitlines()))
+    assert len(pevs) == 2
+
+    # 5. Quarto / R Markdown (.qmd/.rmd)
+    qmd = "---\ntitle: Demo\n---\n# Intro\nText\n```{r setup}\nx <- 1\n```\n"
+    qevs = extract_skeleton(qmd, "doc.qmd")
+    _assert_disjoint_invariants(qevs, len(qmd.splitlines()))
+    assert qevs[0].kind == "imports" and any("chunk:setup" in e.event_id for e in qevs)
+
+    # Wave 88 regression: C++ suffix qualifier macro before function-try-block (`ANIRA_NOEXCEPT try { ... } catch (...) {}`)
+    cpp_mtry = "int f() MY_NOEXCEPT try {\n  return 1;\n} catch (...) { return 0; }\nint g() { return 2; }\n"
+    mevs = extract_skeleton(cpp_mtry, "capi.cpp")
+    _assert_disjoint_invariants(mevs, len(cpp_mtry.splitlines()))
+    assert [e.kind for e in mevs] == ["func", "func"]
+
+
 
 
 

@@ -443,6 +443,11 @@ __all__ = [
     "extract_rtlil_blif_skeleton",
     "extract_win_rc_manifest_skeleton",
     "extract_ocamllex_menhir_skeleton",
+    "extract_asdf_skeleton",
+    "extract_gnat_gpr_skeleton",
+    "extract_gff_gtf_skeleton",
+    "extract_pgn_sgf_skeleton",
+    "extract_quarto_rmd_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -553,6 +558,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".cabal", ".ly", ".ily", ".rbs", ".rbi", ".nft", ".pf", ".heex", ".eex", ".leex",
         ".tsp", ".cadl", ".tscn", ".tres", ".rtlil", ".blif", ".bench", ".rc", ".manifest",
         ".mll", ".mly", ".flex", ".bison",
+        ".asd", ".gpr", ".gff", ".gff3", ".gtf", ".pgn", ".sgf", ".qmd", ".rmd",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3421,13 +3427,13 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         and (_CPP_CAPS_MACRO_RX.match(at.text) or ("_" in at.text and at.text not in ("if", "for", "while", "switch", "return")))
                         and after + 1 < hi
                         and (
-                            code_toks[after + 1].text in ("{", ";", ":")
+                            code_toks[after + 1].text in ("{", ";", ":", "try")
                             or code_toks[after + 1].text in _CPP_QUAL_KW
                             or (
                                 # two stacked macros: `fn(...) CV_NOEXCEPT CV_OVERRIDE {` or `mi_attr_noexcept mi_attr_cold {`
                                 (_CPP_CAPS_MACRO_RX.match(code_toks[after + 1].text) or "_" in code_toks[after + 1].text)
                                 and after + 2 < hi
-                                and code_toks[after + 2].text in ("{", ";", ":")
+                                and code_toks[after + 2].text in ("{", ";", ":", "try")
                             )
                         )
                     ):
@@ -6400,6 +6406,36 @@ def extract_ocamllex_menhir_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_asdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_asdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnat_gpr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_gnat_gpr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gff_gtf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_gff_gtf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pgn_sgf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_pgn_sgf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_quarto_rmd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_quarto_rmd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7189,6 +7225,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_win_rc_manifest_skeleton(source, path, band=band)
     if suf in (".mll", ".mly", ".flex", ".bison"):
         return extract_ocamllex_menhir_skeleton(source, path, band=band)
+    if suf == ".asd":
+        return extract_asdf_skeleton(source, path, band=band)
+    if suf == ".gpr":
+        return extract_gnat_gpr_skeleton(source, path, band=band)
+    if suf in (".gff", ".gff3", ".gtf"):
+        return extract_gff_gtf_skeleton(source, path, band=band)
+    if suf in (".pgn", ".sgf"):
+        return extract_pgn_sgf_skeleton(source, path, band=band)
+    if suf in (".qmd", ".rmd"):
+        return extract_quarto_rmd_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
