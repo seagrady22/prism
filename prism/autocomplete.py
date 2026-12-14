@@ -25,6 +25,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from prism.demand_cache import evaluate_gut_feeling
+from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
 from prism.recursive import (
     POLES_12,
     analyze_additive_duality,
@@ -44,6 +45,9 @@ __all__ = [
     "BLIND_EXCLUDE_NAMES",
     "compute_repo_fingerprint",
     "build_oss_prime_field",
+    "scan_open_decisions",
+    "scan_non_atomic_writes",
+    "scan_policy_scars",
     "autocomplete_repo",
 ]
 
@@ -389,6 +393,146 @@ def _collect_blind_sources(
     return out
 
 
+_OPEN_DECISION_RX = re.compile(
+    r"(?:#|//|/\*|\*|--|\"\"\")\s*(TODO|FIXME|XXX|HACK|TBD|UNIMPLEMENTED|OPEN\s+DECISION)\b[:\s-]*(.{0,120})",
+    re.IGNORECASE,
+)
+_DB_WRITE_CALL_RX = re.compile(
+    r"(?:\b(?:insert|update|delete|upsert)_[a-z0-9_]+\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_][a-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b)",
+    re.IGNORECASE,
+)
+_TX_GUARD_RX = re.compile(
+    r"\b(?:begin\s*\(|BEGIN\s+TRANSACTION|tx\.commit|commit_tx|transaction\s*\(|atomic\s*\(|with\s+\w*conn\b|FOR\s+UPDATE|SAVEPOINT)\b",
+    re.IGNORECASE,
+)
+_DENY_LIST_DEF_RX = re.compile(r"\b(?:FORBIDDEN|DENY|BLOCKED|BLACKLIST)_[A-Z0-9_]+\b")
+_ALLOW_LIST_ENFORCE_RX = re.compile(r"\b(?:allowedSet|allow_?list|ALLOWED_[A-Z0-9_]+|not\s+in\s+allowed|!allowed)\b", re.IGNORECASE)
+_ANCHORED_REMOTE_RX = re.compile(r"/(?:\\/|[^/\n])*?(?:github|gitlab|bitbucket|seandgrady|seagrady)(?:\\/|[^/\n])*?\(\\\.git\)\?\$/")
+_ON_DATA_RX = re.compile(r"\.on\(\s*['\"]data['\"]")
+_STREAM_HALT_RX = re.compile(r"\.(?:pause|destroy)\s*\(")
+
+
+def scan_open_decisions(
+    sources_by_path: Mapping[str, str],
+    *,
+    max_findings: int = 20,
+) -> list[dict[str, Any]]:
+    """Stage-1 Semantic Scar Scanner: locate unresolved TODO/FIXME/OPEN DECISION markers with exact file:line."""
+    findings: list[dict[str, Any]] = []
+    for path, src in sorted(sources_by_path.items()):
+        if infer_se_band(path) == "TEST":
+            continue
+        for lineno, line in enumerate(src.splitlines(), start=1):
+            m = _OPEN_DECISION_RX.search(line)
+            if not m:
+                continue
+            findings.append(
+                {
+                    "scar_type": "open_decision",
+                    "severity": "medium",
+                    "file": path,
+                    "line": lineno,
+                    "tag": m.group(1).upper(),
+                    "detail": m.group(2).strip() or line.strip()[:120],
+                }
+            )
+            if len(findings) >= max_findings:
+                return findings
+    return findings
+
+
+def scan_non_atomic_writes(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    *,
+    max_findings: int = 15,
+) -> list[dict[str, Any]]:
+    """Stage-1 Semantic Scar Scanner: flag functions issuing >=2 DB/state writes without a transaction boundary."""
+    findings: list[dict[str, Any]] = []
+    for path, evs in sorted(events_by_path.items()):
+        if infer_se_band(path) == "TEST":
+            continue
+        src = sources_by_path.get(path, "")
+        if not src:
+            continue
+        lines = src.splitlines()
+        for ev in evs:
+            if ev.kind not in ("func", "async_func", "method"):
+                continue
+            # Exclude the declaration header line so `fn insert_offer(...) { INSERT INTO ... }` counts as 1 write, not 2!
+            body = "\n".join(lines[ev.start_line : ev.end_line])
+            writes = _DB_WRITE_CALL_RX.findall(body)
+            if len(writes) >= 2 and not _TX_GUARD_RX.search(body):
+                findings.append(
+                    {
+                        "scar_type": "non_atomic_multi_write",
+                        "severity": "high",
+                        "file": path,
+                        "event_id": ev.event_id,
+                        "lines": f"L{ev.start_line}-L{ev.end_line}",
+                        "write_calls": len(writes),
+                        "detail": (
+                            f"{ev.event_id} performs {len(writes)} write operations without "
+                            "an explicit transaction/FOR UPDATE boundary"
+                        ),
+                    }
+                )
+    findings.sort(key=lambda r: (-r["write_calls"], r["file"], r["lines"]))
+    return findings[:max_findings]
+
+
+def scan_policy_scars(
+    sources_by_path: Mapping[str, str],
+    *,
+    max_findings: int = 15,
+) -> list[dict[str, Any]]:
+    """Stage-1 Semantic Scar Scanner: structural security/boundary scars (deny-list-only, `$`-remote regex, unhalted body stream)."""
+    findings: list[dict[str, Any]] = []
+    for path, src in sorted(sources_by_path.items()):
+        if infer_se_band(path) == "TEST":
+            continue
+        lines = src.splitlines()
+        # 1. Deny-list-only quarantine/policy check without enforced allow-list
+        if _DENY_LIST_DEF_RX.search(src) and not _ALLOW_LIST_ENFORCE_RX.search(src):
+            m_first = _DENY_LIST_DEF_RX.search(src)
+            lineno = src[: m_first.start()].count("\n") + 1 if m_first else 1
+            findings.append(
+                {
+                    "scar_type": "deny_list_without_allow_list",
+                    "severity": "high",
+                    "file": path,
+                    "line": lineno,
+                    "detail": f"Deny-list symbol ({m_first.group(0) if m_first else 'FORBIDDEN_*'}) without enforced allow-list check",
+                }
+            )
+        # 2. Trailing-slash bypass on `$`-anchored git remote pattern
+        for idx, ln in enumerate(lines, start=1):
+            if _ANCHORED_REMOTE_RX.search(ln):
+                findings.append(
+                    {
+                        "scar_type": "anchored_remote_trailing_slash",
+                        "severity": "medium",
+                        "file": path,
+                        "line": idx,
+                        "detail": "Anchored git remote regex ending with (\\.git)?$ misses trailing '/' URLs",
+                    }
+                )
+        # 3. Node HTTP `req.on('data'` reader rejecting oversize payloads without halting stream
+        if _ON_DATA_RX.search(src) and "too large" in src.lower() and not _STREAM_HALT_RX.search(src):
+            m_d = _ON_DATA_RX.search(src)
+            lineno = src[: m_d.start()].count("\n") + 1 if m_d else 1
+            findings.append(
+                {
+                    "scar_type": "unhalted_oversize_stream",
+                    "severity": "high",
+                    "file": path,
+                    "line": lineno,
+                    "detail": "Stream data handler rejects oversize payload without calling pause()/destroy()",
+                }
+            )
+    return findings[:max_findings]
+
+
 def autocomplete_repo(
     target_slug: str,
     target_root: str | pathlib.Path,
@@ -399,8 +543,13 @@ def autocomplete_repo(
     top_k_peers: int = 8,
     peer_support_threshold: float = 0.50,
     min_peer_tokens: int = 500,
+    include_legacy_cap_lines: bool = False,
 ) -> dict[str, Any]:
-    """Run BLIND Cross-Corpus Autocomplete & Gut-Feeling Intuit Line-Drawing on a target repo."""
+    """Run BLIND 2-Stage Cross-Corpus Autocomplete:
+      Stage 1 (zero-LLM, zero-dep): Calibrated Gut-Feeling hotspots + Structural Semantic Scar Scanners
+        (non-atomic multi-writes, policy/allow-list/stream scars, open decisions, Python->C++ prime tagger).
+      Stage 2 (Claude/LLM hydration): Hydrate only top Stage-1 hotspots/scars cleanly via Prism MCP.
+    """
     root = pathlib.Path(target_root).resolve()
     sources = _collect_blind_sources(root, include_subdirs=include_subdirs, max_files=max_files)
     events_by_path: dict[str, tuple[SkeletonEvent, ...]] = {
@@ -512,8 +661,20 @@ def autocomplete_repo(
             )
     deficits.sort(key=lambda d: (-d["gap_score"], -d["peer_support_pct"]))
 
-    # 6. Affinity-Anchored Intuit Line-Drawing: pair each peer-backed deficit ONLY with the
-    #    production target file that has the strongest domain affinity x Gut-Feeling asymmetry!
+    # 6. Stage-1 Structural Semantic Scar Scanners (proven 2-stage architecture: replaces noisy
+    #    homonym regex capability projections on pure domain code with concrete structural scars!)
+    scars_non_atomic = scan_non_atomic_writes(sources, events_by_path)
+    scars_policy = scan_policy_scars(sources)
+    scars_open = scan_open_decisions(sources)
+    stage1_scars: list[dict[str, Any]] = [*scars_non_atomic, *scars_policy, *scars_open]
+
+    py_sources = {p: txt for p, txt in sources.items() if p.endswith(".py")}
+    py_to_cpp_report = (
+        tag_repo_for_py_to_cpp(target_slug, root, files=list(py_sources.keys()), max_py_files=40)
+        if py_sources
+        else None
+    )
+
     seams_flat: list[dict[str, Any]] = []
     seams_by_file: dict[str, dict[str, Any]] = {}
     for p, srec in duality.get("extraction_seams", {}).items():
@@ -524,51 +685,53 @@ def autocomplete_repo(
                 seams_by_file[p] = entry
     seams_flat.sort(key=lambda r: (-r["file_purity_gain_pct"], -r["tokens"]))
 
+    # Optional legacy cross-corpus regex capability lines (opt-in only via `include_legacy_cap_lines=True`)
     prod_files = [p for p in sources if infer_se_band(p) != "TEST"]
-    intuit_lines: list[dict[str, Any]] = []
-    for idx, df in enumerate(deficits[:8]):
-        cap_k = df["capability"]
-        aff_rx = _CAP_AFFINITY_RX.get(cap_k)
-        scored_anchors: list[tuple[float, str, int]] = []
-        for p in prod_files:
-            aff_hits = len(aff_rx.findall(sources[p])) if aff_rx else 0
-            if aff_hits == 0:
+    legacy_cap_lines: list[dict[str, Any]] = []
+    if include_legacy_cap_lines:
+        for df in deficits[:8]:
+            cap_k = df["capability"]
+            aff_rx = _CAP_AFFINITY_RX.get(cap_k)
+            scored_anchors: list[tuple[float, str, int]] = []
+            for p in prod_files:
+                aff_hits = len(aff_rx.findall(sources[p])) if aff_rx else 0
+                if aff_hits == 0:
+                    continue
+                g_rec = gut_by_file.get(p)
+                g_val = g_rec["gut_score"] if g_rec else 0.15
+                comb = math.log1p(aff_hits) * (0.4 + g_val)
+                scored_anchors.append((comb, p, aff_hits))
+            scored_anchors.sort(key=lambda t: (-t[0], t[1]))
+            if not scored_anchors:
                 continue
-            g_rec = gut_by_file.get(p)
-            g_val = g_rec["gut_score"] if g_rec else 0.15
-            # Combine affinity density with local Gut-Feeling asymmetry!
-            comb = math.log1p(aff_hits) * (0.4 + g_val)
-            scored_anchors.append((comb, p, aff_hits))
-        scored_anchors.sort(key=lambda t: (-t[0], t[1]))
-        if not scored_anchors:
-            continue
-        _, best_file, best_aff_hits = scored_anchors[0]
-        g_best = gut_by_file.get(best_file)
-        s_best = seams_by_file.get(best_file)
-        intuit_lines.append(
-            {
-                "rank": len(intuit_lines) + 1,
-                "missing_prime": cap_k,
-                "label": df["label"],
-                "confidence": df["gap_score"],
-                "peer_support_pct": df["peer_support_pct"],
-                "peer_exemplars": df["peer_exemplars"],
-                "oss_mechanism": df["oss_mechanism"],
-                "local_gut_scar": best_file,
-                "local_affinity_hits": best_aff_hits,
-                "local_gut_score": g_best["gut_score"] if g_best else 0.0,
-                "local_closure_primes": g_best["closure_primes"][:3] if g_best else [],
-                "local_extraction_seam": (
-                    f"{s_best['event_id']} ({s_best['lines']}, +{s_best['file_purity_gain_pct']}% purity)"
-                    if s_best
-                    else None
-                ),
-            }
-        )
+            _, best_file, best_aff_hits = scored_anchors[0]
+            g_best = gut_by_file.get(best_file)
+            s_best = seams_by_file.get(best_file)
+            legacy_cap_lines.append(
+                {
+                    "rank": len(legacy_cap_lines) + 1,
+                    "missing_prime": cap_k,
+                    "label": df["label"],
+                    "confidence": df["gap_score"],
+                    "peer_support_pct": df["peer_support_pct"],
+                    "peer_exemplars": df["peer_exemplars"],
+                    "oss_mechanism": df["oss_mechanism"],
+                    "local_gut_scar": best_file,
+                    "local_affinity_hits": best_aff_hits,
+                    "local_gut_score": g_best["gut_score"] if g_best else 0.0,
+                    "local_closure_primes": g_best["closure_primes"][:3] if g_best else [],
+                    "local_extraction_seam": (
+                        f"{s_best['event_id']} ({s_best['lines']}, +{s_best['file_purity_gain_pct']}% purity)"
+                        if s_best
+                        else None
+                    ),
+                }
+            )
 
     return {
         "target": target_slug,
         "root": str(root),
+        "architecture": "2-stage-structural-v2",
         "blind_files_scanned": len(sources),
         "raw_tokens": fp["raw_tokens"],
         "events_count": fp["events_count"],
@@ -588,6 +751,8 @@ def autocomplete_repo(
             "top_extraction_seams": seams_flat[:8],
         },
         "gut_feeling_hotspots": gut_hotspots[:10],
+        "stage1_scars": stage1_scars,
+        "py_to_cpp_primes": py_to_cpp_report,
         "capability_deficits": deficits[:10],
-        "intuit_lines": intuit_lines,
+        "intuit_lines": legacy_cap_lines if include_legacy_cap_lines else stage1_scars,
     }

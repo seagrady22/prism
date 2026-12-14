@@ -61,6 +61,16 @@ __all__ = [
     "extract_cpp_skeleton",
     "extract_go_skeleton",
     "extract_zig_skeleton",
+    "extract_java_skeleton",
+    "extract_csharp_skeleton",
+    "extract_kotlin_skeleton",
+    "extract_swift_skeleton",
+    "extract_php_skeleton",
+    "extract_ruby_skeleton",
+    "extract_shell_skeleton",
+    "extract_fortran_skeleton",
+    "extract_matlab_skeleton",
+    "extract_perl_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
     "score_task_relevance",
@@ -73,9 +83,17 @@ __all__ = [
 
 SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
     {
+        # Tier 1-4 (Original 9 languages)
         ".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".sql",
         ".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl",
         ".go", ".zig",
+        # Tier 5 (Prism v5 — 10 new universal OSS languages = 19 total!)
+        ".java", ".cs", ".kt", ".kts", ".swift",
+        ".php", ".rb", ".rake", ".gemspec",
+        ".sh", ".bash", ".zsh",
+        ".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08",
+        ".m",
+        ".pl", ".pm", ".t",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -3131,6 +3149,72 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
     return tuple(events)
 
 
+_FORTRAN_SUFFIXES: frozenset[str] = frozenset({".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08"})
+_RUBY_SUFFIXES: frozenset[str] = frozenset({".rb", ".rake", ".gemspec"})
+_SHELL_SUFFIXES: frozenset[str] = frozenset({".sh", ".bash", ".zsh"})
+_PERL_SUFFIXES: frozenset[str] = frozenset({".pl", ".pm", ".t"})
+
+
+def extract_java_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_jvm_clr import extract_java_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csharp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_jvm_clr import extract_csharp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kotlin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_jvm_clr import extract_kotlin_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_swift_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_jvm_clr import extract_swift_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_script_sci import extract_php_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_script_sci import extract_ruby_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_script_sci import extract_shell_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_script_sci import extract_fortran_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_matlab_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_script_sci import extract_matlab_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_perl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_script_sci import extract_perl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
     suf = Path(path).suffix.lower()
@@ -3150,6 +3234,26 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_go_skeleton(source, path, band=band)
     if suf == ".zig":
         return extract_zig_skeleton(source, path, band=band)
+    if suf == ".java":
+        return extract_java_skeleton(source, path, band=band)
+    if suf == ".cs":
+        return extract_csharp_skeleton(source, path, band=band)
+    if suf in (".kt", ".kts"):
+        return extract_kotlin_skeleton(source, path, band=band)
+    if suf == ".swift":
+        return extract_swift_skeleton(source, path, band=band)
+    if suf == ".php":
+        return extract_php_skeleton(source, path, band=band)
+    if suf in _RUBY_SUFFIXES:
+        return extract_ruby_skeleton(source, path, band=band)
+    if suf in _SHELL_SUFFIXES:
+        return extract_shell_skeleton(source, path, band=band)
+    if suf in _FORTRAN_SUFFIXES:
+        return extract_fortran_skeleton(source, path, band=band)
+    if suf == ".m":
+        return extract_matlab_skeleton(source, path, band=band)
+    if suf in _PERL_SUFFIXES:
+        return extract_perl_skeleton(source, path, band=band)
     return ()
 
 

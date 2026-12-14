@@ -56,9 +56,47 @@ def test_prime_field_and_blind_autocomplete_detects_missing_peer_primes(tmp_path
         encoding="utf-8",
     )
 
-    res = autocomplete_repo("target_app", repo, prime_field, top_k_peers=4, peer_support_threshold=0.75)
+    res = autocomplete_repo(
+        "target_app",
+        repo,
+        prime_field,
+        top_k_peers=4,
+        peer_support_threshold=0.75,
+        include_legacy_cap_lines=True,
+    )
     assert res["blind_files_scanned"] == 1  # BACKLOG.md & BOARD.md excluded!
     missing_caps = {d["capability"] for d in res["capability_deficits"]}
     assert "negative_cache" in missing_caps
     assert "deadline_cancellation" in missing_caps
     assert len(res["intuit_lines"]) >= 2
+
+
+def test_2stage_structural_scar_scanners_detect_real_scars_without_homonym_noise(tmp_path: Path) -> None:
+    repo = tmp_path / "scar_app"
+    repo.mkdir()
+    (repo / "settle.py").write_text(
+        "# TODO: decide whether settlement rollback notifies counterparty\n"
+        "def record_settlement(db, offer_id, ref):\n"
+        "    db.insert_offer_event(offer_id, 'PENDING')\n"
+        "    db.update_offer(offer_id, 'SETTLED')\n"
+        "    db.insert_settlement(offer_id, ref)\n"
+        "    return True\n",
+        encoding="utf-8",
+    )
+    (repo / "policy.mjs").write_text(
+        "const FORBIDDEN_SIBLINGS = new Set(['gex']);\n"
+        "const RX = /github\\.com\\/seandgrady\\/GEX(\\.git)?$/;\n"
+        "export function check(req) {\n"
+        "  req.on('data', (c) => { if (c.length > 64000) reject(new Error('payload too large')); });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    res = autocomplete_repo("scar_app", repo, {"repos": []}, include_legacy_cap_lines=False)
+    assert res["architecture"] == "2-stage-structural-v2"
+    scar_types = {s["scar_type"] for s in res["stage1_scars"]}
+    assert "non_atomic_multi_write" in scar_types
+    assert "deny_list_without_allow_list" in scar_types
+    assert "anchored_remote_trailing_slash" in scar_types
+    assert "unhalted_oversize_stream" in scar_types
+    assert "open_decision" in scar_types
+    assert res["py_to_cpp_primes"] is not None
