@@ -868,16 +868,18 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".bpmn", ".dmn", ".cmmn", ".uml", ".xmi", ".ecore", ".genmodel", ".emf", ".fo",
         ".cdl", ".rinex", ".rnx", ".ionex", ".antex", ".sinex", ".snx", ".votable",
         ".bend", ".hvm", ".koka", ".unison", ".austral", ".grain", ".fennel", ".coconut", ".\U0001f525",
+        ".config", ".yaml", ".yml",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
     {
-        "Makefile", "GNUmakefile", "makefile",
+        "Makefile", "GNUmakefile", "makefile", "Kbuild",
+        "Kconfig", "Config.in", "defconfig", ".config",
         "Dockerfile", "Containerfile",
         "meson.build", "meson_options.txt",
         "justfile", "Justfile",
         ".editorconfig", ".htaccess",
-        "PKGBUILD",
+        "PKGBUILD", "APKBUILD",
         ".gitignore", ".gitattributes", ".dockerignore",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
@@ -7971,6 +7973,30 @@ def extract_bend_hvm_koka_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_kconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_kconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kernel_config_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_kernel_config_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_devicetree_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_devicetree_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_yaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.llm_anatomy import extract_yaml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8092,7 +8118,7 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_awk_skeleton(source, path, band=band)
     if suf == ".tcl":
         return extract_tcl_skeleton(source, path, band=band)
-    if suf == ".mk" or Path(path).name in ("Makefile", "GNUmakefile", "makefile"):
+    if suf == ".mk" or Path(path).name in ("Makefile", "GNUmakefile", "makefile", "Kbuild"):
         return extract_makefile_skeleton(source, path, band=band)
     if suf in (".svelte", ".vue"):
         return extract_sfc_skeleton(source, path, band=band)
@@ -8136,6 +8162,8 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_dhall_skeleton(source, path, band=band)
     if suf == ".hx":
         return extract_haxe_skeleton(source, path, band=band)
+    if Path(path).name.lower().endswith((".lds.s", ".ld.s")):
+        return extract_ldscript_skeleton(source, path, band=band)
     if suf in (".s", ".asm"):
         return extract_asm_skeleton(source, path, band=band)
     if suf == ".dfy":
@@ -8644,7 +8672,7 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_properties_skeleton(source, path, band=band)
     if suf == ".bp":
         return extract_soong_bp_skeleton(source, path, band=band)
-    if suf == ".ebuild" or Path(path).name == "PKGBUILD":
+    if suf == ".ebuild" or Path(path).name in ("PKGBUILD", "APKBUILD"):
         return extract_ebuild_pkgbuild_skeleton(source, path, band=band)
     if suf in (".obj", ".mtl"):
         return extract_wavefront_obj_skeleton(source, path, band=band)
@@ -9020,9 +9048,9 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_phylo_medline_skeleton(source, path, band=band)
     if suf in (".p6", ".pm6", ".ru", ".tk", ".itcl", ".expect", ".ltx", ".fsx", ".lidr", ".fzn"):
         return extract_raku_rack_fsx_fzn_skeleton(source, path, band=band)
-    if suf in (".dts", ".dtsi", ".dtso", ".its"):
+    if suf == ".its":
         return extract_devicetree_dts_skeleton(source, path, band=band)
-    if suf in (".kconfig", ".defconfig", ".bbappend", ".scc"):
+    if suf in (".bbappend", ".scc"):
         return extract_kconfig_bbappend_skeleton(source, path, band=band)
     if suf in (".vtk", ".vtu", ".vtp", ".vti", ".vtr", ".vts", ".pvd", ".xdmf", ".xmf", ".geo", ".msh"):
         return extract_vtk_xdmf_gmsh_skeleton(source, path, band=band)
@@ -9110,6 +9138,23 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cdl_rinex_sinex_skeleton(source, path, band=band)
     if suf in (".bend", ".hvm", ".koka", ".unison", ".austral", ".grain", ".fennel", ".coconut", ".\U0001f525"):
         return extract_bend_hvm_koka_skeleton(source, path, band=band)
+    if suf == ".kconfig" or Path(path).name in ("Kconfig", "Config.in") or Path(path).name.startswith("Kconfig."):
+        return extract_kconfig_skeleton(source, path, band=band)
+    if suf in (".dts", ".dtsi", ".dtso"):
+        return extract_devicetree_skeleton(source, path, band=band)
+    _bn = Path(path).name
+    _bn_low = _bn.lower()
+    if (
+        suf in (".config", ".defconfig")
+        or _bn_low == ".config"
+        or _bn_low == "defconfig"
+        or _bn_low.endswith("_defconfig")
+        or _bn_low.endswith("-defconfig")
+        or _bn_low.startswith("config-")
+    ):
+        return extract_kernel_config_skeleton(source, path, band=band)
+    if suf in (".yaml", ".yml"):
+        return extract_yaml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
@@ -9551,6 +9596,26 @@ def render_skeleton(
     return text
 
 
+def split_source_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Split source lines strictly on LF/CRLF (never on ASCII form-feed ``\\x0c`` or ``\\x0b``).
+
+    Matches ``wc -l``, ``grep -n``, and editors on GNU/Emacs files containing ``^L`` page breaks.
+    """
+    if not text:
+        return []
+    if keepends:
+        parts = text.split("\n")
+        if parts and parts[-1] == "":
+            parts.pop()
+            return [p + "\n" for p in parts]
+        return [p + "\n" for p in parts[:-1]] + [parts[-1]]
+    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = norm.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def hydrate_spans(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -9572,7 +9637,7 @@ def hydrate_spans(
                 [end, ev.container_end_line]
                 + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(eid + ".")]
             )
-        raw = "\n".join(_split_lines_lf(sources_by_path[ev.path])[ev.start_line - 1 : end])
+        raw = "\n".join(split_source_lines(sources_by_path[ev.path])[ev.start_line - 1 : end])
         out.append(HydratedSpan(ev.event_id, ev.path, ev.start_line, end, raw, estimate_tokens(raw)))
     return tuple(out)
 

@@ -16,7 +16,9 @@ from prism.dsp_fx import (
     doppler_trajectory_shift,
     measure_event_slew,
     measure_imd_crosstalk,
+    mid_side_encode,
     solve_vbap_3d,
+    vocoder_cross_synth,
 )
 from prism.mcp_server import PrismMCPServer, SecurityError
 from prism.skeleton import CompressedEvent, CompressedSkeleton, compress_skeleton, extract_skeleton
@@ -659,3 +661,156 @@ def test_vbap_degenerate_inputs_and_threshold_doppler_guards(tmp_path: Path) -> 
     srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
     with pytest.raises(SecurityError):
         srv.tool_prism_packet({"paths": [str(tmp_path / "ok.py"), str(tmp_path / ".envrc")], "task": "audit", "mode": "ambisonic"})
+
+
+# ---------------------------------------------------------------------------
+# Prompt & Conversation DSP: Fuzzy Mid/Side Prose Clustering + Prose Vocoder
+# ---------------------------------------------------------------------------
+
+
+def test_mid_side_fuzzy_prose_clustering_collapses_daily_checkins(tmp_path: Path) -> None:
+    day1 = """# Open items 2026-12-12
+
+## Estimating catalog to object storage, piece: push decision
+The estimating breakdown archive holds twelve customer spreadsheets waiting for mirror verification.
+Catalog parser checks every sheet header and skips malformed rows fail-closed before uploading.
+Waiting on owner approval for the final mirror push.
+
+## Time review equipment column (TICKET-402), pre-deploy questions
+Operator equipment selector in api/routers/time_review.py displays vehicle class beside shift hours.
+Passkey guard remains disabled on time review per policy while payroll routes stay protected.
+Two minor formatting issues remain in the mobile responsive drawer.
+"""
+    day2 = """# Open items 2026-12-13 (Sunday)
+
+## Estimating catalog archive to object storage, push decision
+The estimating breakdown archive holds twelve customer spreadsheets waiting for mirror verification.
+Catalog parser checks every sheet header and skips malformed rows fail-closed before uploading.
+Owner requested a quick sample count before approving the final mirror push.
+
+## Time review equipment column (TICKET-402), open questions
+Operator equipment selector in api/routers/time_review.py displays vehicle class beside shift hours.
+Passkey guard remains disabled on time review per policy while payroll routes stay protected.
+Mobile responsive drawer formatting was fixed and verified on viewport width.
+
+## Brand new Monday gate ticket
+Check nightly build runner queue after Postgres migration upgrade completes.
+"""
+    p1 = tmp_path / "open_2026-12-12.md"
+    p2 = tmp_path / "open_2026-12-13.md"
+    p1.write_text(day1, encoding="utf-8")
+    p2.write_text(day2, encoding="utf-8")
+
+    # End-to-end through PrismMCPServer prism_packet(mode="mid_side")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    res = srv.tool_prism_packet(
+        {
+            "paths": [str(p1), str(p2)],
+            "task": "daily delta between 12-12 and 12-13",
+            "mode": "mid_side",
+            "budget_tokens": 1500,
+        }
+    )
+    assert res["ok"] is True
+    assert res["fuzzy_mid_clusters"] >= 2
+    assert res["mid_tokens"] > 0
+    assert res["stereo_width"] < 0.90
+    assert "MID · Fuzzy Baseline" in res["packet"]
+    assert "jaccard=" in res["packet"]
+    assert "Brand new Monday gate ticket" in res["packet"]
+
+    # Disabling fuzzy clustering via Python API falls back cleanly to exact-only matching
+    s1 = extract_skeleton(day1, "open_2026-12-12.md")
+    s2 = extract_skeleton(day2, "open_2026-12-13.md")
+    exact_only = mid_side_encode(
+        {"open_2026-12-12.md": day1, "open_2026-12-13.md": day2},
+        {"open_2026-12-12.md": s1, "open_2026-12-13.md": s2},
+        fuzzy_mid_threshold=0.0,
+        budget_tokens=1500,
+    )
+    assert exact_only["fuzzy_mid_clusters"] == 0
+    assert "MID · Fuzzy Baseline" not in exact_only["packet"]
+    assert res["mid_tokens"] > exact_only["mid_tokens"]
+
+
+def test_vocoder_prose_carrier_audits_prompt_against_diff(tmp_path: Path) -> None:
+    landed_diff = """--- a/api/routers/time_review.py
++++ b/api/routers/time_review.py
+@@ -10,4 +10,9 @@
++def compute_equipment_col(row: dict) -> str:
++    if not row.get("vehicle_id"):
++        return ""
++    return f"{row['vehicle_class']} #{row['vehicle_id']}"
+--- a/api/services/hidden_guard.py
++++ b/api/services/hidden_guard.py
+@@ -1,2 +1,6 @@
++def enforce_clock_invariant(shift_start: str, tz_name: str) -> bool:
++    if not tz_name:
++        raise ValueError("missing timezone")
++    return True
+"""
+    prompt_story = """# TICKET-402 Equipment Column Fix
+
+## Target Scope and Bounds
+Update `api/routers/time_review.py` and `compute_equipment_col` to render vehicle class beside the unit number.
+Done when: real-week fixture shows operator equipment with pytest passing.
+Never touch billing_engine.py and never re-add passkey guard on time review routes.
+
+## Unrelated Office Chatter
+Remember to order coffee filters and check the breakroom microwave before Friday lunch.
+Also compare three ergonomic desk chairs for the front reception hallway.
+"""
+    diff_p = tmp_path / "landed.diff"
+    story_p = tmp_path / "story_402.md"
+    diff_p.write_text(landed_diff, encoding="utf-8")
+    story_p.write_text(prompt_story, encoding="utf-8")
+
+    # Direct Python API (auto-detects prose carrier for .md)
+    diff_evs = extract_skeleton(landed_diff, "landed.diff")
+    story_evs = extract_skeleton(prompt_story, "story_402.md")
+    res = vocoder_cross_synth(
+        "landed.diff",
+        landed_diff,
+        diff_evs,
+        {"story_402.md": prompt_story},
+        story_evs,
+        task="audit prompt against landed diff",
+        budget_tokens=1200,
+    )
+    assert res["carrier_mode"] == "prose"
+    assert res["excited_full"] >= 1
+    assert res["gated_events"] >= 1
+    assert "prose_audit" in res
+    audit = res["prose_audit"]
+    assert audit["prompt_excitation_pct"] > 0.0
+    assert audit["unexcited_waste_events"] >= 1
+    assert audit["unexcited_waste_tokens"] > 0
+    assert audit["negative_bounds_count"] >= 2
+    # Diff-modified unmentioned file/function MUST surface in prompt_blind_spots
+    assert any("hidden_guard.py" in bs for bs in audit["prompt_blind_spots"])
+    assert any("enforce_clock_invariant" in bs for bs in audit["prompt_blind_spots"])
+    assert "@prompt_blind_spots" in res["packet"]
+    assert "Target Scope and Bounds" in res["packet"]
+    assert "coffee filters" not in res["packet"]
+
+    # Invalid carrier_mode raises ValueError
+    with pytest.raises(ValueError, match="carrier_mode"):
+        vocoder_cross_synth(
+            "landed.diff", landed_diff, diff_evs, {"story_402.md": prompt_story}, story_evs, carrier_mode="bogus"
+        )
+
+    # End-to-end through PrismMCPServer prism_packet(mode="vocoder")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    mcp_res = srv.tool_prism_packet(
+        {
+            "paths": [str(diff_p), str(story_p)],
+            "task": "audit TICKET-402 prompt against landed diff",
+            "mode": "vocoder",
+            "budget_tokens": 1200,
+        }
+    )
+    assert mcp_res["ok"] is True
+    assert mcp_res["carrier_mode"] == "prose"
+    assert mcp_res["excited_full"] >= 1
+    assert mcp_res["prose_audit"]["prompt_blind_spot_count"] >= 1
+

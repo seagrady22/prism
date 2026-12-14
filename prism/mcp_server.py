@@ -246,7 +246,7 @@ _DENY_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
 )
 _EXTRA_CPP_SUFFIXES: frozenset[str] = frozenset({".c", ".cxx", ".hh", ".hxx"})
 _JSX_SUFFIXES: frozenset[str] = frozenset({".tsx", ".jsx"})
-_MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown"})
+_MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".config"})
 _DIR_EXPAND_SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -1528,7 +1528,14 @@ class PrismMCPServer:
                 kept_dirs.append(d)
             dirnames[:] = kept_dirs
             for fn in sorted(filenames):
-                if Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES and fn not in SUPPORTED_SKELETON_FILENAMES:
+                fn_low = fn.lower()
+                if (
+                    Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES
+                    and fn not in SUPPORTED_SKELETON_FILENAMES
+                    and not fn.startswith("Kconfig.")
+                    and not fn_low.endswith(("_defconfig", "-defconfig"))
+                    and not fn_low.startswith("config-")
+                ):
                     continue
                 cand_f = os.path.join(dirpath, fn)
                 if os.path.islink(cand_f):
@@ -2141,7 +2148,8 @@ class PrismMCPServer:
 
         # Exact 1-indexed line-range hydration (replaces `sed -n` / `head` shell bypasses)
         if raw_lines:
-            src_lines = text.splitlines(keepends=True)
+            from prism.skeleton import split_source_lines
+            src_lines = split_source_lines(text, keepends=True)
             total_lines = len(src_lines)
             for spec in raw_lines:
                 m = _LINE_RANGE_RX.match(spec)
