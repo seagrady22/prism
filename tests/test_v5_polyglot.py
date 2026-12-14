@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v59"
+    assert PARSER_CACHE_VERSION == "prism-skel-v61"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3170,5 +3170,67 @@ def test_tier36_less_processing_gml_ink_tact_extractors() -> None:
     lce = extract_skeleton(less_cmt, "norm.less")
     _assert_disjoint_invariants(lce, len(less_cmt.splitlines()))
     assert lce[0].start_line == 1
+
+
+def test_tier37_bitbake_asn1_stylus_pug_twig_extractors() -> None:
+    # 1. BitBake (.bb/.bbclass)
+    bb = 'inherit cmake\nSUMMARY = "demo"\ndo_compile() {\n  oe_runmake\n}\npython do_check() {\n  bb.note("ok")\n}\n'
+    bevs = extract_skeleton(bb, "demo.bb")
+    _assert_disjoint_invariants(bevs, len(bb.splitlines()))
+    assert bevs[0].kind == "imports"
+    assert any("do_compile" in e.event_id for e in bevs)
+    assert any("do_check" in e.event_id for e in bevs)
+
+    # 2. ASN.1 (.asn/.asn1)
+    asn = "Demo DEFINITIONS ::= BEGIN\nIMPORTS Foo FROM Bar;\nPacket ::= SEQUENCE {\n  id INTEGER\n}\nEND\n"
+    aevs = extract_skeleton(asn, "proto.asn1")
+    _assert_disjoint_invariants(aevs, len(asn.splitlines()))
+    assert any("Packet" in e.event_id for e in aevs)
+
+    # 3. Stylus (.styl)
+    styl = "@import 'vars'\nprimary = #336699\nbox-shadow(args...)\n  box-shadow args\n.btn\n  color primary\n"
+    sevs = extract_skeleton(styl, "app.styl")
+    _assert_disjoint_invariants(sevs, len(styl.splitlines()))
+    assert sevs[0].kind == "imports"
+    assert any("box-shadow" in e.event_id or "box_shadow" in e.event_id for e in sevs)
+
+    # 4. Pug/Jade (.pug/.jade)
+    pug = "extends layout\ninclude mixins\nmixin badge(txt)\n  span.badge= txt\nblock content\n  +badge('ok')\n"
+    pevs = extract_skeleton(pug, "view.pug")
+    _assert_disjoint_invariants(pevs, len(pug.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any("badge" in e.event_id for e in pevs)
+
+    # 5. Twig/Nunjucks (.twig/.njk)
+    twig = "{% extends 'base.twig' %}\n{% macro btn(label) %}\n  <button>{{ label }}</button>\n{% endmacro %}\n{% block body %}\n  {{ btn('go') }}\n{% endblock %}\n"
+    tevs = extract_skeleton(twig, "page.twig")
+    _assert_disjoint_invariants(tevs, len(twig.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any("btn" in e.event_id for e in tevs)
+
+    # Wave 43 real-OSS regressions: TS `export async function*` generators, Julia top-level
+    # Dict assignment scripts, BitBake Kirkstone `${PN}` override vars, Twig `{# ... #}` docs.
+    ts_gen = "export async function* query(x: number): AsyncGenerator<number> {\n  yield x + 1;\n}\nfunction* seq() {\n  yield 1;\n}\n"
+    tge = extract_skeleton(ts_gen, "query.ts")
+    _assert_disjoint_invariants(tge, len(ts_gen.splitlines()))
+    assert any(e.event_id.endswith("::query") and e.kind == "async_func" for e in tge)
+    assert any(e.event_id.endswith("::seq") and e.kind == "func" for e in tge)
+
+    jl_tbl = 'mime_types = Dict(\n  "a" => "b",\n)\n'
+    jte = extract_skeleton(jl_tbl, "mime.jl")
+    _assert_disjoint_invariants(jte, len(jl_tbl.splitlines()))
+    assert len(jte) == 1 and jte[0].event_id.endswith("::mime_types")
+
+    bb_ov = 'FILES:${PN}-minimal = " \\\n  ${bindir}/emacs \\\n"\n'
+    boe = extract_skeleton(bb_ov, "emacs.bb")
+    _assert_disjoint_invariants(boe, len(bb_ov.splitlines()))
+    assert len(boe) == 1 and boe[0].end_line == 3
+
+    tw_doc = "{#\n # Header doc\n #}\n\n{% macro get(k) %}\n  {{ k }}\n{% endmacro %}\n"
+    tde = extract_skeleton(tw_doc, "cookies.twig")
+    _assert_disjoint_invariants(tde, len(tw_doc.splitlines()))
+    assert tde[0].start_line == 1 and any("get" in e.event_id for e in tde)
+
+
 
 

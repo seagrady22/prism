@@ -218,6 +218,11 @@ __all__ = [
     "extract_gml_skeleton",
     "extract_ink_skeleton",
     "extract_tact_skeleton",
+    "extract_bitbake_skeleton",
+    "extract_asn1_skeleton",
+    "extract_stylus_skeleton",
+    "extract_pug_skeleton",
+    "extract_twig_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -277,6 +282,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".puml", ".plantuml", ".shader", ".cginc", ".compute", ".lgt", ".logtalk", ".icl", ".dcl", ".imba",
         ".ahk", ".clar", ".abap", ".ptx", ".xsl", ".xslt",
         ".less", ".pde", ".gml", ".ink", ".tact",
+        ".bb", ".bbclass", ".asn", ".asn1", ".styl", ".pug", ".jade", ".twig", ".njk",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -698,7 +704,7 @@ _TS_DECL_RX = re.compile(
     r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
     r"(?:abstract\s+)?"
-    r"(function|class|interface|type|const\s+enum|enum|const|let|var)\s+"
+    r"(function|class|interface|type|const\s+enum|enum|const|let|var)(?:\s*\*\s*|\s+)"
     r"([A-Za-z_$][A-Za-z0-9_$]*)"
 )
 _TS_IMPORT_RX = re.compile(r"^(?:import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])|goog\.(?:provide|require|module)\s*\()")
@@ -4694,6 +4700,36 @@ def extract_tact_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_bitbake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_bitbake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asn1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_asn1_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_stylus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_stylus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pug_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_pug_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_twig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_twig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5033,6 +5069,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ink_skeleton(source, path, band=band)
     if suf == ".tact":
         return extract_tact_skeleton(source, path, band=band)
+    if suf in (".bb", ".bbclass"):
+        return extract_bitbake_skeleton(source, path, band=band)
+    if suf in (".asn", ".asn1"):
+        return extract_asn1_skeleton(source, path, band=band)
+    if suf == ".styl":
+        return extract_stylus_skeleton(source, path, band=band)
+    if suf in (".pug", ".jade"):
+        return extract_pug_skeleton(source, path, band=band)
+    if suf in (".twig", ".njk"):
+        return extract_twig_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

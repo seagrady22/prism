@@ -1021,6 +1021,29 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
             i += 1
 
     _walk(0, n, "")
+    # Fallback for module-less Julia data/table scripts (e.g. `mime_types = Dict(...)`)
+    if not events:
+        floor = 0
+        i = 0
+        while i < n:
+            s = masked[i].strip()
+            if not s:
+                i += 1
+                continue
+            m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_!]*)\s*=(?![=>])", s)
+            if m_as:
+                first = _attach_julia_leading(lines, i, floor)
+                end_idx = (
+                    _find_julia_end(masked, i, n)
+                    if _JL_OPEN_RX.search(s)
+                    else (_find_paren_end(masked, i, n) if s.count("(") > s.count(")") else i)
+                )
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(m_as.group(1), first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = floor
+                continue
+            i += 1
     return tuple(events)
 
 
