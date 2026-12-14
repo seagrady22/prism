@@ -400,14 +400,24 @@ _OPEN_DECISION_RX = re.compile(
     re.IGNORECASE,
 )
 _DB_WRITE_CALL_RX = re.compile(
-    r"(?:\b(?!insert_or_assign\b)(?:insert|update|delete|upsert)_[a-z0-9_]+\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_][a-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b)",
+    r"(?:\b(?!insert_or_assign\b)(?:insert|update|delete|upsert)_(?!(?:display|title|tasks|task_count|samples|scan|footer|metrics|progress|widths|status|state|weights|weight_version|token_table|class|ui|view|screen|widget|layout|bar|label|chart|theme|cached|cache|progress_widths)\b)[a-z0-9_]+\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_][a-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b)",
     re.IGNORECASE,
 )
 _TX_GUARD_RX = re.compile(
-    r"\b(?:begin\s*\(|BEGIN\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED|TRANSACTION)|tx\.commit|commit_tx|transaction\s*\(|atomic\s*\(|with\s+\w*conn\b|FOR\s+UPDATE|SAVEPOINT)\b",
+    r"(?:\b(?:begin\s*\(|BEGIN\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED|TRANSACTION)|tx\.commit|commit_tx|transaction\s*\(|atomic\s*\(|FOR\s+UPDATE|SAVEPOINT|pipeline\s*=\s*True)\b"
+    r"|\bwith\s+[^\n:]*\b(?:_?conn(?:ection)?|_?connect|_?cursor|session|tx)\b"
+    r"|\.(?:commit|rollback)\s*\()",
     re.IGNORECASE,
 )
 _DENY_LIST_DEF_RX = re.compile(r"\b(?:FORBIDDEN|DENY|BLOCKED|BLACKLIST)_[A-Z0-9_]+\b")
+_DENY_COLLECTION_RHS_RX = re.compile(
+    r"(?:=|\:[^=\n]+=)\s*(?:\[|\{|\(|frozenset\s*\(|set\s*\(|tuple\s*\(|new\s+Set\s*\(|re\.compile\s*\(|RegExp\s*\(|/)",
+    re.IGNORECASE,
+)
+_DENY_MEMBERSHIP_RX = re.compile(
+    r"(?:\bin\s+(?:FORBIDDEN|DENY|BLOCKED|BLACKLIST)_[A-Z0-9_]+\b"
+    r"|\b(?:FORBIDDEN|DENY|BLOCKED|BLACKLIST)_[A-Z0-9_]+\s*\.\s*(?:has|includes|match|search|test|contains)\s*\()",
+)
 _ALLOW_LIST_ENFORCE_RX = re.compile(r"\b(?:allowedSet|allow_?list|ALLOWED_[A-Z0-9_]+|not\s+in\s+allowed|!allowed)\b", re.IGNORECASE)
 _ANCHORED_REMOTE_RX = re.compile(r"/(?:\\/|[^/\n])*?(?:github|gitlab|bitbucket|seandgrady|seagrady)(?:\\/|[^/\n])*?\(\\\.git\)\?\$/")
 _ON_DATA_RX = re.compile(r"\.on\(\s*['\"]data['\"]")
@@ -494,19 +504,29 @@ def scan_policy_scars(
         if infer_se_band(path) == "TEST":
             continue
         lines = src.splitlines()
-        # 1. Deny-list-only quarantine/policy check without enforced allow-list
-        if _DENY_LIST_DEF_RX.search(src) and not _ALLOW_LIST_ENFORCE_RX.search(src):
-            m_first = _DENY_LIST_DEF_RX.search(src)
-            lineno = src[: m_first.start()].count("\n") + 1 if m_first else 1
-            findings.append(
-                {
-                    "scar_type": "deny_list_without_allow_list",
-                    "severity": "high",
-                    "file": path,
-                    "line": lineno,
-                    "detail": f"Deny-list symbol ({m_first.group(0) if m_first else 'FORBIDDEN_*'}) without enforced allow-list check",
-                }
-            )
+        # 1. Deny-list-only quarantine/policy check without enforced allow-list.
+        # Require a real deny-list collection/regex or membership check (avoid scalar error-message constants
+        # like `BLOCKED_TOOL_OUTPUT = json.dumps(...)` or `BLOCKED_CALL_ARGS = "..."`).
+        if not _ALLOW_LIST_ENFORCE_RX.search(src):
+            m_deny_hit: tuple[int, str] | None = None
+            for idx, ln in enumerate(lines, start=1):
+                m_sym = _DENY_LIST_DEF_RX.search(ln)
+                if not m_sym:
+                    continue
+                tail = ln[m_sym.end() :]
+                if _DENY_COLLECTION_RHS_RX.search(tail) or _DENY_MEMBERSHIP_RX.search(ln):
+                    m_deny_hit = (idx, m_sym.group(0))
+                    break
+            if m_deny_hit is not None:
+                findings.append(
+                    {
+                        "scar_type": "deny_list_without_allow_list",
+                        "severity": "high",
+                        "file": path,
+                        "line": m_deny_hit[0],
+                        "detail": f"Deny-list symbol ({m_deny_hit[1]}) without enforced allow-list check",
+                    }
+                )
         # 2. Trailing-slash bypass on `$`-anchored git remote pattern
         for idx, ln in enumerate(lines, start=1):
             if _ANCHORED_REMOTE_RX.search(ln):

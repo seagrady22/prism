@@ -850,9 +850,14 @@ _CORE_DECONTAM_BENCHMARKS: tuple[str, ...] = (
     "HumanEval", "MBPP", "GSM8K", "MMLU", "SWE-bench", "LiveCodeBench",
 )
 
+_DATA_PIPELINE_PATH_RX = re.compile(
+    r"(?:^|/)(?:dolma|datatrove|redpajama|fineweb|the[-_]?pile|starcoder|data_?pipeline|"
+    r"dataset_?pipeline|pretrain_?data|corpus|curator|dedup\w*|decontam\w*|taggers?|pipeline)(?:[/_.-]|$)",
+    re.IGNORECASE,
+)
 _DATA_PIPELINE_HINT_RX = re.compile(
-    r"(?:dolma|datatrove|redpajama|fineweb|pile|stack|dataset|pipeline|tagger|filter|"
-    r"dedup|mixer|clean|ingest|preprocess|shard|curat|pii|redact|synthetic)",
+    r"\b(?:dolma|datatrove|redpajama|fineweb|minhash|deduplicat\w*|decontaminat\w*|"
+    r"pretrain(?:ing)?_?(?:corpus|data|pipeline)|common_?crawl|c4_?dataset|read_jsonl|write_jsonl|wet_?file|warc_?file)\b",
     re.IGNORECASE,
 )
 _DEDUP_SIGNAL_RX = _id_rx(
@@ -865,7 +870,10 @@ _DECONTAM_SIGNAL_RX = _id_rx(
 )
 _PII_FILE_RX = _id_rx(r"pii|redact\w*|anonymiz\w*|privacy|scrub|secret|credential")
 _PII_CLASSES: dict[str, re.Pattern[str]] = {
-    "email": re.compile(r"(?<![A-Za-z0-9])(?:email|e_mail|mail_addr)(?![A-Za-z0-9])|@", re.IGNORECASE),
+    "email": re.compile(
+        r"(?<![A-Za-z0-9])(?:email|e_mail|mail_addr)(?![A-Za-z0-9])|[\w.\]+]@[\w.\[]+",
+        re.IGNORECASE,
+    ),
     "ip_address": _id_rx(r"ip_?addr|ip_?address|ipaddress|ipv4|ipv6|remove_ips"),
     "phone": _id_rx(r"phone|telephone|tel_num"),
     "ssn_gov_id": _id_rx(r"ssn|social_security|national_id|tax_id|passport"),
@@ -924,7 +932,7 @@ def scan_dataset_pipeline_scars(
         if is_test:
             continue
 
-        is_pipe = bool(_DATA_PIPELINE_HINT_RX.search(p_norm)) or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
+        is_pipe = bool(_DATA_PIPELINE_PATH_RX.search(p_norm)) or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
         if is_pipe:
             pipeline_files.append(p_norm)
 

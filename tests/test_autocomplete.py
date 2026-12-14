@@ -100,3 +100,44 @@ def test_2stage_structural_scar_scanners_detect_real_scars_without_homonym_noise
     assert "unhalted_oversize_stream" in scar_types
     assert "open_decision" in scar_types
     assert res["py_to_cpp_primes"] is not None
+
+
+def test_scanner_fp_hardening_ui_updates_tx_ctx_and_scalar_blocked_constants() -> None:
+    """Regression test for multi-repo OSS false positives observed across inspect_ai, langgraph, pydantic-ai, litellm."""
+    from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+    from prism.skeleton import extract_skeleton
+
+    sources = {
+        # 1. Textual/UI display update_* calls are NOT DB writes (inspect_ai FP)
+        "ui/display.py": (
+            "class TaskScreen:\n"
+            "    def update_display(self):\n"
+            "        self.update_title()\n"
+            "        self.update_tasks()\n"
+            "        self.update_samples()\n"
+            "        self.update_footer()\n"
+        ),
+        # 2. SQLite/psycopg `with self._conn:` and `connection.commit()` ARE transaction boundaries (langgraph/pydantic-ai FP)
+        "store/sqlite_saver.py": (
+            "class SqliteSaver:\n"
+            "    def delete_thread(self, tid):\n"
+            "        with self._conn:\n"
+            "            self._conn.execute('DELETE FROM checkpoints WHERE thread_id = ?', (tid,))\n"
+            "            self._conn.execute('DELETE FROM writes WHERE thread_id = ?', (tid,))\n"
+            "    def set_items(self, rows):\n"
+            "        conn = self._connect()\n"
+            "        conn.execute('DELETE FROM items WHERE session = ?', ('s',))\n"
+            "        conn.executemany('INSERT INTO items VALUES (?)', rows)\n"
+            "        conn.commit()\n"
+        ),
+        # 3. Scalar JSON/string error constants named BLOCKED_* are NOT deny-lists (litellm/pydantic-ai FP)
+        "proxy/guardrails.py": (
+            "import json\n"
+            "BLOCKED_TOOL_OUTPUT = json.dumps({'error': 'Tool output blocked by content policy'})\n"
+            "BLOCKED_CALL_ARGS = 'blocked'\n"
+        ),
+    }
+    events = {p: extract_skeleton(s, p) for p, s in sources.items()}
+    assert scan_non_atomic_writes(sources, events) == []
+    assert scan_policy_scars(sources) == []
+
