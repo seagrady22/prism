@@ -248,6 +248,11 @@ __all__ = [
     "extract_stan_skeleton",
     "extract_faust_skeleton",
     "extract_yang_skeleton",
+    "extract_noir_skeleton",
+    "extract_supercollider_skeleton",
+    "extract_gdshader_skeleton",
+    "extract_nsis_skeleton",
+    "extract_jq_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -313,6 +318,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".erb", ".spec", ".kdl", ".mlw", ".mmd",
         ".spvasm", ".vpr", ".ob2", ".obn", ".dylan", ".lobster",
         ".pyx", ".pxd", ".pxi", ".circom", ".stan", ".dsp", ".yang",
+        ".nr", ".scd", ".gdshader", ".nsi", ".nsh", ".jq",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4927,6 +4933,36 @@ def extract_yang_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_noir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_noir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_supercollider_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_supercollider_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gdshader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_gdshader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nsis_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_nsis_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jq_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_jq_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5326,6 +5362,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_faust_skeleton(source, path, band=band)
     if suf == ".yang":
         return extract_yang_skeleton(source, path, band=band)
+    if suf == ".nr":
+        return extract_noir_skeleton(source, path, band=band)
+    if suf == ".scd":
+        return extract_supercollider_skeleton(source, path, band=band)
+    if suf == ".gdshader":
+        return extract_gdshader_skeleton(source, path, band=band)
+    if suf in (".nsi", ".nsh"):
+        return extract_nsis_skeleton(source, path, band=band)
+    if suf == ".jq":
+        return extract_jq_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

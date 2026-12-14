@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v70"
+    assert PARSER_CACHE_VERSION == "prism-skel-v72"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3471,6 +3471,51 @@ def test_tier42_cython_circom_stan_faust_yang_extractors() -> None:
     cl = extract_skeleton(cy_long, "ctor.pyx")
     _assert_disjoint_invariants(cl, len(cy_long.splitlines()))
     assert len(cl) == 1 and cl[0].end_line == 15
+
+
+def test_tier43_noir_supercollider_gdshader_nsis_jq_extractors() -> None:
+    # 1. Noir (.nr)
+    nr = "use dep::std;\nstruct Point { x: Field }\nimpl Point {\n  fn sum(self) -> Field {\n    self.x\n  }\n}\nfn main(p: Point) {\n  assert(p.sum() == 1);\n}\n"
+    nevs = extract_skeleton(nr, "main.nr")
+    _assert_disjoint_invariants(nevs, len(nr.splitlines()))
+    assert nevs[0].kind == "imports" and any("Point.sum" in e.event_id for e in nevs)
+
+    # 2. SuperCollider (.scd)
+    scd = 'SynthDef(\\sine, {\n  Out.ar(0, SinOsc.ar(440));\n}).add;\n~play = {\n  Synth(\\sine);\n};\n'
+    sevs = extract_skeleton(scd, "synth.scd")
+    _assert_disjoint_invariants(sevs, len(scd.splitlines()))
+    assert any("sine" in e.event_id for e in sevs) and any("play" in e.event_id for e in sevs)
+
+    # 3. Godot Shader (.gdshader)
+    gd = "shader_type spatial;\nuniform float gain = 1.0;\nvoid fragment() {\n  ALBEDO = vec3(gain);\n}\n"
+    gevs = extract_skeleton(gd, "mat.gdshader")
+    _assert_disjoint_invariants(gevs, len(gd.splitlines()))
+    assert gevs[0].kind == "imports" and any("fragment" in e.event_id for e in gevs)
+
+    # 4. NSIS (.nsi/.nsh)
+    nsi = '!include "MUI2.nsh"\n!macro Check a\n  DetailPrint "${a}"\n!macroend\nSection "Main"\n  SetOutPath $INSTDIR\nSectionEnd\n'
+    xevs = extract_skeleton(nsi, "setup.nsi")
+    _assert_disjoint_invariants(xevs, len(nsi.splitlines()))
+    assert xevs[0].kind == "imports" and any("Main" in e.event_id for e in xevs)
+
+    # 5. jq (.jq)
+    jq = 'import "util" as u;\ndef sq:\n  . * .;\ndef sum_sq:\n  map(sq) | add;\n'
+    jevs = extract_skeleton(jq, "math.jq")
+    _assert_disjoint_invariants(jevs, len(jq.splitlines()))
+    assert jevs[0].kind == "imports" and any("sq" in e.event_id for e in jevs)
+
+    # Wave 49 real-OSS regressions:
+    # (a) SuperCollider comment-only scratchpad emits doc fallback instead of 0 events (`dx7_supercollider_scd`)
+    scd_cmt = "// DX7 CC notes\n/*\n  CC 0 -> Coarse\n*/\n"
+    sce = extract_skeleton(scd_cmt, "CC_update.scd")
+    _assert_disjoint_invariants(sce, len(scd_cmt.splitlines()))
+    assert len(sce) == 1 and sce[0].kind == "doc"
+
+    # (b) Elixir module attribute multi-line data list `@core_checks [ ... ]` (`ex_slop_ex`)
+    ex_attr = "defmodule ExSlop do\n  @core_checks [\n    Check.A,\n    Check.B\n  ]\n  def init(x), do: x\nend\n"
+    exe = extract_skeleton(ex_attr, "ex_slop.ex")
+    _assert_disjoint_invariants(exe, len(ex_attr.splitlines()))
+    assert any("core_checks" in e.event_id and e.end_line == 5 for e in exe)
 
 
 

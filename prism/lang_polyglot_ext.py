@@ -639,8 +639,15 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = close_idx + 1
                 continue
 
-            # Compile-time module-body multi-line data assignments (e.g. `country_attrs = [ ... ]` inside `defmodule`)
-            m_assign = re.match(r"^\s*([a-z_][A-Za-z0-9_?!]*)\s*=\s*(?:%\{|\[|\{)", s) if prefix else None
+            # Compile-time module-body multi-line data assignments (`country_attrs = [ ... ]` or `@core_checks [ ... ]` inside `defmodule`)
+            m_assign = (
+                re.match(r"^\s*([a-z_][A-Za-z0-9_?!]*)\s*=\s*(?:%\{|\[|\{)", s)
+                or (
+                    re.match(r"^\s*@([a-z_][A-Za-z0-9_?!]*)\s+(?:%\{|\[|\{)", s)
+                    if not _EX_ATTR_RX.match(lines[i])
+                    else None
+                )
+            ) if prefix else None
             if m_assign:
                 aname = m_assign.group(1)
                 full_name = f"{prefix}.{aname}" if prefix else aname
