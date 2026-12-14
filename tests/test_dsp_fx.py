@@ -781,4 +781,10 @@ def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
     assert gs["dependency_cycles"][0]["weakest_cut"] is not None
     assert gs["primary_oscillator"] is not None
     assert "untested_hubs" in gs
+    assert "symbol_fiedler_lambda_1" in gs
+
+    # 4. prism_hydrate accepts L-prefixed line ranges matching prism_packet/prism_spectrum span output
+    hyd_l = srv.tool_prism_hydrate({"path": str(go_a), "lines": ["L1-L3"]})
+    assert hyd_l["ok"] is True
+    assert hyd_l["spans"][0]["start_line"] == 1 and hyd_l["spans"][0]["end_line"] == 3
 

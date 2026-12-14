@@ -177,7 +177,7 @@ LARGE_MD_TOC_TOKENS = 10_000            # large Markdown (>10k tok, no task) -> 
 LARGE_CONTAINER_TOKENS = 3_000          # guard container hydration dumping whole files
 
 _SESSION_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-_LINE_RANGE_RX = re.compile(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*$")
+_LINE_RANGE_RX = re.compile(r"^\s*[Ll]?(\d+)(?:\s*-\s*[Ll]?(\d+))?\s*$")
 _BINARY_XRAY_SUFFIXES: frozenset[str] = frozenset({".wasm", ".dylib", ".so", ".o"})
 
 _DENY_EXACT_NAMES: frozenset[str] = frozenset(

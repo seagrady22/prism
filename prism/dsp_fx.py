@@ -161,12 +161,14 @@ _ARCH_MOTIF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("capability_confinement", re.compile(r"\b(?:sandbox|confin|capability|allowlist|denylist|bounds_?check|mprotect|pledge|unveil)\b", re.IGNORECASE)),
     ("backpressure_flow_control", re.compile(r"\b(?:backpressure|flow_?control|credit|window_?size|high_?water|low_?water|congestion|cwnd|offer_?failed|wait_for_capacity)\b", re.IGNORECASE)),
     ("epoch_reclamation", re.compile(r"\b(?:epoch|quiescent|rcu|hazard_?ptr|retire|reclaim|defer_?free|gc_?step)\b", re.IGNORECASE)),
+    ("lifecycle_phase_guard", re.compile(r"\b(?:Finalize|is_?finalized|freeze|frozen|sealed|Forbid|DemandFinalized|assert_?phase|immutable_?after)\b")),
 )
 
 
 _NOT_IMPL_STUB_RX = re.compile(
     r"\b(?:NotImplemented(?:Exception|Error)|UnsupportedOperationException|unimplemented!|todo!|NotImplementedError)\b"
 )
+_PRINT_DUMP_LEAF_RX = re.compile(r"(?:^|_)(?:print|dump|debug|format|show|trace|stringify)(?:_|$)", re.IGNORECASE)
 
 
 def _strip_block_comments(text: str) -> str:
@@ -1332,7 +1334,7 @@ def vocoder_cross_synth(
         leaf_raw = _leaf_name(ev)
         sig_stripped = (ev.signature or "").lstrip()
         is_bare_ns = ev.kind == "namespace" or (ev.end_line <= ev.start_line + 1 and sig_stripped.startswith("namespace "))
-        is_trivial_macro = (ev.end_line == ev.start_line and sig_stripped.startswith("#define ")) or (
+        is_trivial_macro = (sig_stripped.startswith("#define ") and ev.raw_tokens < 40) or (
             ev.kind in ("const", "macro") and ev.raw_tokens < 24
         )
         if ev.kind in ("doc", "imports") or leaf_raw in ("__doc__", "imports") or is_bare_ns or is_trivial_macro:
@@ -1365,13 +1367,19 @@ def vocoder_cross_synth(
 
         excitation = round(band_gain * sym_res, 3)
         slew = measure_event_slew(ev, src)
-        # Slew energy weights branchiness by real function complexity so 3-line leaf helpers
-        # and throw-NotImplemented abstract stubs don't drown real state machines.
+        # Slew energy weights branchiness by real function complexity so 3-line leaf helpers,
+        # throw-NotImplemented abstract stubs, and debug print/dump helpers don't drown state machines.
         size_factor = 0.35 if ev.raw_tokens < 30 else 1.0
         ev_body_preview = _slice_event_body(ev, src) if ev.raw_tokens <= 90 else ""
         stub_factor = 0.15 if (ev_body_preview and _NOT_IMPL_STUB_RX.search(ev_body_preview)) else 1.0
+        print_factor = 0.35 if _PRINT_DUMP_LEAF_RX.search(leaf) else 1.0
         slew_energy = round(
-            slew["slew_rate"] * math.log1p(slew["transients"]) * math.log1p(max(1, ev.raw_tokens)) * size_factor * stub_factor,
+            slew["slew_rate"]
+            * math.log1p(slew["transients"])
+            * math.log1p(max(1, ev.raw_tokens))
+            * size_factor
+            * stub_factor
+            * print_factor,
             3,
         )
         # Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator): high-slew carrier code unreferenced by modulator
