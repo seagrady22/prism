@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v148"
+    assert PARSER_CACHE_VERSION == "prism-skel-v149"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5253,6 +5253,38 @@ def test_wave97_fortran_blank_chunk_and_c_macro_pp_heals() -> None:
     mevs = extract_skeleton(c_mac, "vfwprintf.h")
     _assert_disjoint_invariants(mevs, len(c_mac.splitlines()))
     assert any(e.kind == "func" and "printf_l" in e.event_id for e in mevs)
+
+
+def test_tier92_rnc_sentinel_slurm_spice_bvh_extractors() -> None:
+    # 1. RELAX NG Compact (.rnc, #442)
+    rnc = 'default namespace = "http://ex.org"\nstart = doc\ndoc = element doc { text }\n'
+    revs = extract_skeleton(rnc, "doc.rnc")
+    _assert_disjoint_invariants(revs, len(rnc.splitlines()))
+    assert any("rnc:start" in e.event_id for e in revs)
+
+    # 2. Sentinel / HCL2 / Packer (.sentinel/.hcl2/.pkr, #443)
+    sen = 'import "tfplan/v2" as tfplan\nparam max_cost default 100\nmain = rule { true }\n'
+    sevs = extract_skeleton(sen, "cost.sentinel")
+    _assert_disjoint_invariants(sevs, len(sen.splitlines()))
+    assert any("import:tfplan" in e.event_id for e in sevs)
+
+    # 3. HPC Slurm/PBS/Condor (.slurm/.sbatch/.pbs/.condor, #444)
+    sl = "#!/bin/bash\n#SBATCH --nodes=4\nmodule load mpi\nsrun ./app\n"
+    h_evs = extract_skeleton(sl, "run.slurm")
+    _assert_disjoint_invariants(h_evs, len(sl.splitlines()))
+    assert any("hpc:directives" in e.event_id for e in h_evs)
+
+    # 4. SPICE/Spectre (.spi/.scs/.ngspice, #445)
+    sp = '.include "models.spi"\n.subckt inv in out vdd gnd\nM1 out in vdd vdd pmos\n.ends\n'
+    spevs = extract_skeleton(sp, "inv.spi")
+    _assert_disjoint_invariants(spevs, len(sp.splitlines()))
+    assert any("spice:subckt_inv" in e.event_id for e in spevs)
+
+    # 5. BVH / VRML (.bvh/.vrml, #446)
+    bvh = "HIERARCHY\nROOT Hips\n{\n  JOINT Spine {}\n}\nMOTION\nFrames: 2\n"
+    bevs = extract_skeleton(bvh, "walk.bvh")
+    _assert_disjoint_invariants(bevs, len(bvh.splitlines()))
+    assert any("bvh:ROOT_Hips" in e.event_id for e in bevs) and any("bvh:MOTION" in e.event_id for e in bevs)
 
 
 

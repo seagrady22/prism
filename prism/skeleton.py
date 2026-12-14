@@ -493,6 +493,11 @@ __all__ = [
     "extract_manpage_troff_skeleton",
     "extract_systemd_dbginit_skeleton",
     "extract_mumps_pli_jai_skeleton",
+    "extract_rnc_skeleton",
+    "extract_sentinel_hcl2_skeleton",
+    "extract_hpc_batch_skeleton",
+    "extract_spice_spectre_skeleton",
+    "extract_bvh_vrml_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -634,6 +639,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".troff", ".1", ".3", ".5",
         ".mount", ".target", ".gdbinit", ".lldbinit",
         ".mumps", ".pli", ".jai", ".flx", ".eff",
+        ".rnc", ".sentinel", ".hcl2", ".pkr",
+        ".slurm", ".sbatch", ".pbs", ".condor",
+        ".spi", ".scs", ".ngspice", ".bvh", ".vrml",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6843,6 +6851,36 @@ def extract_mumps_pli_jai_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_rnc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_rnc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sentinel_hcl2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_sentinel_hcl2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hpc_batch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_hpc_batch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spice_spectre_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_spice_spectre_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bvh_vrml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_bvh_vrml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7732,6 +7770,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_systemd_dbginit_skeleton(source, path, band=band)
     if suf in (".mumps", ".pli", ".jai", ".flx", ".eff"):
         return extract_mumps_pli_jai_skeleton(source, path, band=band)
+    if suf == ".rnc":
+        return extract_rnc_skeleton(source, path, band=band)
+    if suf in (".sentinel", ".hcl2", ".pkr"):
+        return extract_sentinel_hcl2_skeleton(source, path, band=band)
+    if suf in (".slurm", ".sbatch", ".pbs", ".condor"):
+        return extract_hpc_batch_skeleton(source, path, band=band)
+    if suf in (".spi", ".scs", ".ngspice"):
+        return extract_spice_spectre_skeleton(source, path, band=band)
+    if suf in (".bvh", ".vrml"):
+        return extract_bvh_vrml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
