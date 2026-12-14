@@ -361,22 +361,22 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "4. WHITE-LIGHT SECURITY SPECTRUM POSTURE (TRUST-BOUNDARY + STRUCTURAL + 5 KEYS)",
+                "4. WHITE-LIGHT SECURITY SPECTRUM POSTURE (6 MAJOR<->MINOR PAIRS + TRUST-BOUNDARY)",
                 f"   White-Light grade : {posture['white_light_grade']} ({posture['white_light_score']}/100 — weakest-link composite across all domains)",
                 f"   Trust-Boundary    : {posture['trust_boundary_grade']} ({posture['trust_boundary_score']}/100 · {posture['trust_boundary_files']} boundary files · R={posture['trust_boundary_r']} · BND={posture['trust_boundary_bnd_pct']}% · TRU+ERR={posture['trust_boundary_tru_err_pct']}%)",
-                f"   Structural/Parser : {posture['structural_integrity_grade']} ({posture['structural_integrity_score']}/100 · Minor={posture['minor_band_pct']}% · UNIT/INT={posture['unit_band_pct']}% · cycles={posture['dependency_cycles']} · R={posture['pressure_to_bnd_r']} · ORD={posture['ord_pct']}%)",
+                f"   Structural/Parser : {posture['structural_integrity_grade']} ({posture['structural_integrity_score']}/100 · Major={posture['major_band_pct']}% / Minor={posture['minor_band_pct']}% · UNIT/INT={posture['unit_band_pct']}% · cycles={posture['dependency_cycles']} · R={posture['pressure_to_bnd_r']})",
             ]
         )
-        skeys = posture.get("security_keys") or {}
-        if skeys:
-            k_str = " | ".join(
-                f"{k} {v['token_pct']}% (R={v['pressure_to_bnd_r']}, d={v['defects']})"
-                for k, v in skeys.items()
-                if v["files"] > 0
+        cpairs = posture.get("chromatic_pairs") or {}
+        if cpairs:
+            p_str = " | ".join(
+                f"{pk} {v['major_token_pct']}/{v['minor_token_pct']}% ({v['status']}, d={v['defects']})"
+                for pk, v in cpairs.items()
+                if v["status"] != "dark"
             )
-            lines.append(f"   Security Keys     : {k_str}")
+            lines.append(f"   Chromatic Pairs   : {p_str}")
         for hs in (posture.get("trust_boundary_hotspots") or posture.get("hotspots") or ())[:3]:
-            tag = "TRUST-IO" if hs.get("is_trust_boundary") else hs.get("security_key", hs["band"])
+            tag = f"TRUST-IO:{hs['band']}" if hs.get("is_trust_boundary") else hs["band"]
             lines.append(
                 f"     - hotspot: {hs['file']} [{tag}] (risk={hs['risk_score']}, R={hs['pressure_to_bnd_r']}, BND={hs['bnd_pct']}%)"
             )

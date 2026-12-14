@@ -221,7 +221,7 @@ def test_xray_includes_ast_defects_and_security_posture_zero_deps(tmp_path: Path
     assert "WHITE-LIGHT SECURITY SPECTRUM POSTURE" in txt
     assert "Trust-Boundary" in txt
     assert "Structural/Parser" in txt
-    assert "Security Keys" in txt
+    assert "Chromatic Pairs" in txt
     assert "in_parenthesized_str_not_tuple" in txt
 
     # Verify zero external dependencies for prism.defects too
@@ -339,9 +339,8 @@ def test_hybrid_ast_and_polyglot_policy_and_marker_guards() -> None:
     assert "unhalted_oversize_stream" in scar_types
 
 
-def test_white_light_posture_splits_trust_boundary_structural_and_5_keys() -> None:
-    """White-Light refraction scores Trust-Boundary and Structural Integrity separately and enforces weakest-link fusion."""
-    # Strong trust-boundary module + weak untested cyclic parser -> Trust-Boundary > Structural, White-Light pulled down
+def test_white_light_posture_uses_native_6_major_minor_chromatic_pairs() -> None:
+    """White-Light refraction uses Prism's native 6 Major<->Minor pairs and enforces weakest-link fusion."""
     lopsided = {
         "pkg/security/auth.py": (
             "import hmac, secrets\n"
@@ -367,13 +366,48 @@ def test_white_light_posture_splits_trust_boundary_structural_and_5_keys() -> No
         ) * 8,
     }
     posture = assess_security_posture(lopsided, dependency_cycles=2)
-    assert set(posture["security_keys"].keys()) == {
-        "CODE_LOGIC", "TRUST_IO", "DATA_STATE", "VERIFICATION", "SUPPLY_OPS",
+    assert set(posture["chromatic_pairs"].keys()) == {
+        "MODEL/TYPES",
+        "CONTROLLER/CONTRACT",
+        "VIEW/INTERACTION",
+        "INTEGRATION/UNIT",
+        "DOMAIN/ARCH",
+        "PROCESS/DEVOPS",
     }
+    assert posture["chromatic_pairs"]["MODEL/TYPES"]["status"] == "open_major_only"
+    assert posture["chromatic_pairs"]["DOMAIN/ARCH"]["status"] == "minor_only"
+    assert posture["chromatic_pairs"]["INTEGRATION/UNIT"]["status"] == "dark"
     assert posture["trust_boundary_files"] >= 1
     assert posture["trust_boundary_score"] > posture["structural_integrity_score"]
-    # Weakest-link composite must not hide the weak structural axis
     assert posture["white_light_score"] < posture["trust_boundary_score"]
-    assert posture["security_keys"]["TRUST_IO"]["files"] >= 1
-    assert posture["security_keys"]["CODE_LOGIC"]["files"] >= 1
+
+
+def test_binary_xray_resolves_dash_prefixed_paths_against_arg_injection(monkeypatch, tmp_path: Path) -> None:
+    """CWE-88 guard: dash-prefixed relative paths must be resolved before passing to otool/objdump."""
+    from prism import binary_xray
+
+    seen_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        returncode = 0
+        stdout = ""
+
+    def fake_run(cmd, **kw):
+        seen_cmds.append(list(cmd))
+        return _FakeProc()
+
+    monkeypatch.setattr(binary_xray.subprocess, "run", fake_run)
+    monkeypatch.setattr(binary_xray.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "objdump" else None)
+
+    dash_file = tmp_path / "--malicious-flag.bin"
+    dash_file.write_bytes(b"\x7fELF")
+    monkeypatch.chdir(tmp_path)
+    binary_xray._disassemble_native(Path("--malicious-flag.bin"), "elf")
+
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "--" in cmd
+    arg_after_sep = cmd[cmd.index("--") + 1]
+    assert not arg_after_sep.startswith("-")
+    assert Path(arg_after_sep) == dash_file.resolve()
 

@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
-from prism.bands import SE_BIN_KEYS, SE_TWELVE_BINS
+from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS, SE_TWELVE_BINS
 from prism.skeleton import infer_se_band
 
 __all__ = [
@@ -719,14 +719,6 @@ _TRUST_BOUNDARY_CODE_RX = re.compile(
     r")\b",
 )
 
-_DATA_STATE_CODE_RX = re.compile(
-    r"\b(?:sqlite3|psycopg|sqlalchemy|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|mkstemp|os\.replace|os\.fsync|pii|redact|secret|decontaminat)\b",
-    re.IGNORECASE,
-)
-
-_SECURITY_KEYS: tuple[str, ...] = ("CODE_LOGIC", "TRUST_IO", "DATA_STATE", "VERIFICATION", "SUPPLY_OPS")
-
-
 def _score_to_grade(score: int) -> str:
     if score >= 85:
         return "A"
@@ -739,20 +731,6 @@ def _score_to_grade(score: int) -> str:
     return "F"
 
 
-def _classify_security_key(path: str, src: str, band: str) -> str:
-    if band in ("UNIT", "INTEGRATION", "TEST"):
-        return "VERIFICATION"
-    if band in ("DEVOPS", "PROCESS", "VIEW", "INTERACTION"):
-        return "SUPPLY_OPS"
-    if band in ("ARCH", "CONTRACT", "CONTROLLER"):
-        return "TRUST_IO"
-    if band == "TYPES" or _DATA_STATE_CODE_RX.search(src):
-        return "DATA_STATE"
-    if _TRUST_BOUNDARY_CODE_RX.search(src):
-        return "TRUST_IO"
-    return "CODE_LOGIC"
-
-
 def assess_security_posture(
     sources_by_path: Mapping[str, str],
     *,
@@ -760,16 +738,17 @@ def assess_security_posture(
     dependency_cycles: int = 0,
     top_hotspots: int = 5,
 ) -> dict[str, Any]:
-    """Compute Prism's White-Light Security Refraction (Trust-Boundary + Structural Integrity + 5 Security Keys).
+    """Compute Prism's White-Light Security Refraction directly on the 6 Major <-> Minor Chromatic Pairs.
 
     Security is the white-light problem: it spans every domain, with no untouched wavelengths.
-    We therefore score TWO orthogonal axes and refract all 12 bands into 5 Security Keys:
-      1. `trust_boundary_score`  — BND%, TRU+ERR%, R, and zero defects on files crossing untrusted I/O
-         (archives, subprocess, eval/exec, deserialization, HTTP/SQL, auth/crypto/sandbox, FS writes).
-      2. `structural_integrity_score` — whole-codebase Major/Minor chromatic balance (`minor_pct`),
-         UNIT/INTEGRATION boundary shell, dependency cycles, whole-repo R, and zero AST/ReDoS defects.
-      3. `white_light_score` — weakest-link-biased composite (`0.55 * min + 0.45 * mean`) so no
-         repo can mask a missing wavelength behind a high score on the other axis.
+    Prism refracts security across three nested levels of its native chromatic geometry:
+      - Level 0 (White Light): weakest-link composite (`0.55 * min + 0.45 * mean`) across both axes.
+      - Level 1 (2 Polarities / Axes): `trust_boundary_score` (files crossing untrusted I/O) vs.
+        `structural_integrity_score` (whole-repo Major/Minor balance, UNIT/INT shell, cycles, AST/ReDoS).
+      - Level 2 (6 Chromatic Pairs from `SE_MAJOR_MINOR_PAIRS`): MODEL<->TYPES, CONTROLLER<->CONTRACT,
+        VIEW<->INTERACTION, INTEGRATION<->UNIT, DOMAIN<->ARCH, PROCESS<->DEVOPS — each scored for
+        Major/Minor closure (`closed`, `open_major_only`, `minor_only`, `dark`), BND%, R, and defects.
+      - Level 3 (12 SE Bands x 12 Semantic Poles): exact band shares and pole spectrum.
     """
     from prism.mcp_server import _POLES_12, _compute_text_spectrum
 
@@ -780,6 +759,12 @@ def assess_security_posture(
             defects_by_file[f] += 1
 
     per_band_toks: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+    per_band_files: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+    per_band_sem: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+    per_band_bnd: dict[str, float] = {k: 0.0 for k in SE_BIN_KEYS}
+    per_band_press: dict[str, float] = {k: 0.0 for k in SE_BIN_KEYS}
+    per_band_defects: dict[str, int] = {k: 0 for k in SE_BIN_KEYS}
+
     pole_totals: Counter[str] = Counter()
     total_sem_toks = 0
     weighted_h = 0.0
@@ -788,7 +773,7 @@ def assess_security_posture(
     elevated_risk_files = 0
     prod_files = 0
 
-    # Trust-boundary subset accumulators
+    # Trust-boundary cross-cutting overlay accumulators
     tb_files = 0
     tb_sem_toks = 0
     tb_bnd_toks = 0.0
@@ -796,12 +781,6 @@ def assess_security_posture(
     tb_tru_err_toks = 0.0
     tb_high_risk = 0
     tb_defects = 0
-
-    # Per-Security-Key accumulators
-    key_stats: dict[str, dict[str, float]] = {
-        k: {"files": 0, "raw_toks": 0, "sem_toks": 0, "bnd_toks": 0.0, "press_toks": 0.0, "defects": 0}
-        for k in _SECURITY_KEYS
-    }
 
     hotspots: list[dict[str, Any]] = []
     tb_hotspots: list[dict[str, Any]] = []
@@ -812,12 +791,8 @@ def assess_security_posture(
         band = infer_se_band(path)
         raw_toks = max(1, len(src) // 4)
         per_band_toks[band] = per_band_toks.get(band, 0) + raw_toks
-
-        sec_key = _classify_security_key(path, src, band)
-        ks = key_stats[sec_key]
-        ks["files"] += 1
-        ks["raw_toks"] += raw_toks
-        ks["defects"] += defects_by_file.get(path, 0)
+        per_band_files[band] = per_band_files.get(band, 0) + 1
+        per_band_defects[band] = per_band_defects.get(band, 0) + defects_by_file.get(path, 0)
 
         if band in ("UNIT", "INTEGRATION", "TEST"):
             continue
@@ -843,9 +818,9 @@ def assess_security_posture(
             + float(sp["pole_shares"].get("ERR", 0.0))
         ) * st
 
-        ks["sem_toks"] += st
-        ks["bnd_toks"] += file_bnd_toks
-        ks["press_toks"] += file_press_toks
+        per_band_sem[band] = per_band_sem.get(band, 0) + st
+        per_band_bnd[band] = per_band_bnd.get(band, 0.0) + file_bnd_toks
+        per_band_press[band] = per_band_press.get(band, 0.0) + file_press_toks
 
         if sp["risk_tier"] == "high":
             high_risk_files += 1
@@ -867,7 +842,6 @@ def assess_security_posture(
             row = {
                 "file": path,
                 "band": band,
-                "security_key": sec_key,
                 "is_trust_boundary": is_tb,
                 "risk_score": sp["risk_score"],
                 "pressure_to_bnd_r": sp["rework_risk_r"],
@@ -882,7 +856,9 @@ def assess_security_posture(
     total_band_toks = max(1, sum(per_band_toks.values()))
     se_band_pcts = {k: round(100.0 * per_band_toks.get(k, 0) / total_band_toks, 1) for k in SE_BIN_KEYS}
     unit_band_pct = round(se_band_pcts.get("UNIT", 0.0) + se_band_pcts.get("INTEGRATION", 0.0), 1)
+    major_toks = sum(per_band_toks.get(k, 0) for k, (pol, _) in SE_TWELVE_BINS.items() if pol == "major")
     minor_toks = sum(per_band_toks.get(k, 0) for k, (pol, _) in SE_TWELVE_BINS.items() if pol == "minor")
+    major_pct = round(100.0 * major_toks / total_band_toks, 1)
     minor_pct = round(100.0 * minor_toks / total_band_toks, 1)
 
     denom = max(1, total_sem_toks)
@@ -919,7 +895,7 @@ def assess_security_posture(
     tb_score_int = max(0, min(100, round(tb_score)))
     tb_grade = _score_to_grade(tb_score_int)
 
-    # --- Axis 2: Structural & Parser Integrity Score (0-100 across ALL domains) ---
+    # --- Axis 2: Structural & Parser Integrity Score (0-100 across ALL 6 pairs) ---
     total_defects = len(defects)
     struct_score = 100.0
     if unit_band_pct < 30.0 and len(sources_by_path) >= 2:
@@ -937,7 +913,7 @@ def assess_security_posture(
     struct_score_int = max(0, min(100, round(struct_score)))
     struct_grade = _score_to_grade(struct_score_int)
 
-    # --- White-Light Composite (weakest-link aware: no untouched domains) ---
+    # --- Level 0: White-Light Composite (weakest-link aware: no untouched wavelengths) ---
     wl_score_int = max(
         0,
         min(
@@ -947,20 +923,40 @@ def assess_security_posture(
     )
     wl_grade = _score_to_grade(wl_score_int)
 
-    # --- Per-Key Spectral Refraction ---
-    security_keys_out: dict[str, dict[str, Any]] = {}
-    for k in _SECURITY_KEYS:
-        ks = key_stats[k]
-        s_den = ks["sem_toks"]
-        k_bnd = round(100.0 * ks["bnd_toks"] / s_den, 1) if s_den else 0.0
-        k_press = round(100.0 * ks["press_toks"] / s_den, 1) if s_den else 0.0
-        k_r = round(k_press / (k_bnd + 1.0), 2) if s_den else 0.0
-        security_keys_out[k] = {
-            "files": int(ks["files"]),
-            "token_pct": round(100.0 * ks["raw_toks"] / total_band_toks, 1),
-            "bnd_pct": k_bnd,
-            "pressure_to_bnd_r": k_r,
-            "defects": int(ks["defects"]),
+    # --- Level 2: Native 6 Major <-> Minor Chromatic Pairs (`SE_MAJOR_MINOR_PAIRS`) ---
+    chromatic_pairs: dict[str, dict[str, Any]] = {}
+    for maj, _maj_desc, min_, _min_desc in SE_MAJOR_MINOR_PAIRS:
+        pair_key = f"{maj}/{min_}"
+        m_files = per_band_files.get(maj, 0)
+        n_files = per_band_files.get(min_, 0)
+        m_toks = per_band_toks.get(maj, 0)
+        n_toks = per_band_toks.get(min_, 0)
+        p_toks = m_toks + n_toks
+        p_sem = per_band_sem.get(maj, 0) + per_band_sem.get(min_, 0)
+        p_bnd = round(100.0 * (per_band_bnd.get(maj, 0.0) + per_band_bnd.get(min_, 0.0)) / p_sem, 1) if p_sem else 0.0
+        p_press = round(100.0 * (per_band_press.get(maj, 0.0) + per_band_press.get(min_, 0.0)) / p_sem, 1) if p_sem else 0.0
+        p_r = round(p_press / (p_bnd + 1.0), 2) if p_sem else 0.0
+        p_defects = per_band_defects.get(maj, 0) + per_band_defects.get(min_, 0)
+        if m_files == 0 and n_files == 0:
+            status = "dark"
+        elif m_files > 0 and n_files == 0:
+            status = "open_major_only"
+        elif m_files == 0 and n_files > 0:
+            status = "minor_only"
+        else:
+            status = "closed"
+        chromatic_pairs[pair_key] = {
+            "major_band": maj,
+            "minor_band": min_,
+            "major_files": m_files,
+            "minor_files": n_files,
+            "major_token_pct": round(100.0 * m_toks / total_band_toks, 1),
+            "minor_token_pct": round(100.0 * n_toks / total_band_toks, 1),
+            "minor_share_of_pair_pct": round(100.0 * n_toks / p_toks, 1) if p_toks else 0.0,
+            "bnd_pct": p_bnd,
+            "pressure_to_bnd_r": p_r,
+            "defects": p_defects,
+            "status": status,
         }
 
     hotspots.sort(key=lambda h: (-h["risk_score"], -h["pressure_to_bnd_r"], h["file"]))
@@ -976,6 +972,7 @@ def assess_security_posture(
         "trust_boundary_tru_err_pct": tb_tru_err_pct,
         "structural_integrity_score": struct_score_int,
         "structural_integrity_grade": struct_grade,
+        "major_band_pct": major_pct,
         "minor_band_pct": minor_pct,
         "dependency_cycles": dependency_cycles,
         # Backwards-compatible aliases
@@ -993,9 +990,9 @@ def assess_security_posture(
         "high_risk_file_pct": high_risk_pct,
         "elevated_risk_file_pct": round(100.0 * elevated_risk_files / max(1, prod_files), 1),
         "unit_band_pct": unit_band_pct,
+        "chromatic_pairs": chromatic_pairs,
         "se_band_pcts": se_band_pcts,
         "poles_12_pct": poles_pct,
-        "security_keys": security_keys_out,
         "trust_boundary_hotspots": tb_hotspots[:top_hotspots],
         "hotspots": hotspots[:top_hotspots],
     }
