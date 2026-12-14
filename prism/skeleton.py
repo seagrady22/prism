@@ -413,6 +413,11 @@ __all__ = [
     "extract_wiki_markup_skeleton",
     "extract_linter_rc_skeleton",
     "extract_verilog_hdr_do_skeleton",
+    "extract_debian_dsc_skeleton",
+    "extract_ruby_devops_dsl_skeleton",
+    "extract_sbt_skeleton",
+    "extract_cnc_nc_skeleton",
+    "extract_npmrc_mailmap_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -513,6 +518,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fx", ".cg", ".wsdl", ".wadl", ".gdb", ".lldb", ".ohm", ".raml", ".apib",
         ".pom", ".ivy", ".ant", ".g", ".g3", ".lemon", ".mediawiki", ".wiki", ".textile",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc", ".vh", ".do",
+        ".dsc", ".sbt", ".nc", ".tap", ".npmrc", ".yarnrc", ".mailmap",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -525,6 +531,8 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         "PKGBUILD",
         ".gitignore", ".gitattributes", ".dockerignore",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
+        "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
+        ".npmrc", ".yarnrc", ".mailmap",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -6151,6 +6159,36 @@ def extract_verilog_hdr_do_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_debian_dsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_debian_dsc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ruby_devops_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_ruby_devops_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sbt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_sbt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cnc_nc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_cnc_nc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_npmrc_mailmap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_npmrc_mailmap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6880,6 +6918,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_linter_rc_skeleton(source, path, band=band)
     if suf in (".vh", ".do"):
         return extract_verilog_hdr_do_skeleton(source, path, band=band)
+    if suf == ".dsc":
+        return extract_debian_dsc_skeleton(source, path, band=band)
+    if Path(path).name.lower() in ("gemfile", "rakefile", "vagrantfile", "brewfile", "fastfile", "procfile"):
+        return extract_ruby_devops_dsl_skeleton(source, path, band=band)
+    if suf == ".sbt":
+        return extract_sbt_skeleton(source, path, band=band)
+    if suf in (".nc", ".tap"):
+        return extract_cnc_nc_skeleton(source, path, band=band)
+    if suf in (".npmrc", ".yarnrc", ".mailmap") or Path(path).name.lower() in (".npmrc", ".yarnrc", ".mailmap"):
+        return extract_npmrc_mailmap_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v126"
+    assert PARSER_CACHE_VERSION == "prism-skel-v127"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4624,6 +4624,39 @@ def test_tier75_pom_antlr_wiki_linter_vh_extractors() -> None:
     vevs = extract_skeleton(vh, "defs.vh")
     _assert_disjoint_invariants(vevs, len(vh.splitlines()))
     assert vevs[0].kind == "imports" and any("vh:clog2" in e.event_id for e in vevs)
+
+
+def test_tier76_dsc_rubydevops_sbt_cnc_npmrc_extractors() -> None:
+    # 1. Debian Source Control (.dsc)
+    dsc = "Format: 3.0 (quilt)\nSource: demo\nBuild-Depends: debhelper\nFiles:\n abc 12 demo.tar.xz\n"
+    devs = extract_skeleton(dsc, "demo.dsc")
+    _assert_disjoint_invariants(devs, len(dsc.splitlines()))
+    assert devs[0].kind == "imports" and any("dsc:Files" in e.event_id for e in devs)
+
+    # 2. Ruby/DevOps Bare-Filename DSLs (Gemfile/Vagrantfile/Rakefile/Procfile)
+    gem = 'source "https://rubygems.org"\ngem "rails"\ngroup :test do\n  gem "rspec"\nend\n'
+    gevs = extract_skeleton(gem, "Gemfile")
+    _assert_disjoint_invariants(gevs, len(gem.splitlines()))
+    assert gevs[0].kind == "imports" and any("group:test" in e.event_id for e in gevs)
+
+    # 3. Scala sbt (.sbt)
+    sbt = 'ThisBuild / scalaVersion := "3.3.1"\nlazy val root = (project in file("."))\nlibraryDependencies += "a" %% "b" % "1"\n'
+    sevs = extract_skeleton(sbt, "build.sbt")
+    _assert_disjoint_invariants(sevs, len(sbt.splitlines()))
+    assert sevs[0].kind == "imports" and any("val:root" in e.event_id for e in sevs)
+
+    # 4. CNC G-Code (.nc/.tap)
+    nc = "%\nO1000 (DEMO)\nT01 M06\nG01 X10 Y20 F100\nM30\n%\n"
+    nevs = extract_skeleton(nc, "part.nc")
+    _assert_disjoint_invariants(nevs, len(nc.splitlines()))
+    assert nevs[0].kind == "imports" and any("tool:T01_M06" in e.event_id for e in nevs)
+
+    # 5. NPM / Yarn / Git Mailmap (.npmrc/.yarnrc/.mailmap)
+    npm = "# Registry\nregistry=https://registry.npmjs.org/\n\n# Auth\nalways-auth=true\n"
+    mevs = extract_skeleton(npm, ".npmrc")
+    _assert_disjoint_invariants(mevs, len(npm.splitlines()))
+    assert mevs[0].kind == "imports" and len(mevs) == 2
+
 
 
 
