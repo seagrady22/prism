@@ -1,0 +1,638 @@
+"""Zero-dependency Counterfactual Prompt-Token Replay & Live Debugger (`prism.replay`).
+
+Replays any historical git commit inside isolated, detached, zero-.env worktrees across
+multiple controlled Prompt Arms (e.g., Raw Historical Prompt vs. 4-Part Signal-Dense Prompt
+vs. 4-Part + Prism Skeleton + Live Watchdog), streaming live turn telemetry through
+`prism.watchdog.TrajectoryWatchdog` and grading each arm mechanically with `--verify-cmd`
+plus `prism.prompt_lint` and prose-carrier `vocoder_cross_synth`.
+
+Safety / Blue-Team boundaries:
+  - Detached temporary git worktrees only; parent repo and branches are never mutated.
+  - Zero `.env` copied into replay worktrees; external API/DB/prod env vars stripped from
+    child processes (fail-closed sandbox).
+  - Supports Claude Code CLI (`claude -p --output-format stream-json --verbose`), custom
+    agent commands, and deterministic `--dry-run` mode.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from prism.dsp_fx import vocoder_cross_synth
+from prism.prompt_lint import lint_prompt
+from prism.skeleton import (
+    compress_skeleton,
+    estimate_tokens,
+    extract_file_skeleton,
+    render_skeleton,
+)
+from prism.watchdog import TrajectoryWatchdog, WatchdogConfig
+
+__all__ = [
+    "ReplayArm",
+    "ReplayResult",
+    "build_prism_context_block",
+    "sanitized_replay_env",
+    "run_replay_arm",
+    "run_replay_suite",
+    "format_comparison_table",
+]
+
+# Strip external/prod/paid-key environment variables from child replay runs (fail-closed)
+_STRIP_ENV_PREFIXES: tuple[str, ...] = (
+    "SAMSARA_",
+    "FLY_",
+    "NEON_",
+    "DATABASE_URL",
+    "POSTGRES_",
+    "PG",
+    "DROPBOX_",
+    "LOADTRAXX_",
+    "BUSYBUSY_",
+    "BB_",
+    "FOUNDATION_",
+    "B2_",
+    "AWS_",
+    "GEX_TIMECLOCK_",
+    "AUTH_SECRET",
+    "GOOGLE_CLIENT_",
+    "HCONNECT_",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+)
+
+
+@dataclass(frozen=True)
+class ReplayArm:
+    """One counterfactual treatment arm in a prompt-token ablation."""
+
+    name: str
+    prompt: str
+    use_prism: bool = False
+    prism_paths: tuple[str, ...] = ()
+    prism_budget_tokens: int = 1800
+    max_turns: int = 20
+    watchdog_abort: bool = False
+    watchdog_config: WatchdogConfig | None = None
+    model: str = ""
+
+
+@dataclass
+class ReplayResult:
+    arm_name: str
+    prompt_tokens: int
+    effective_prompt_tokens: int
+    lint_grade: str
+    lint_score: int
+    verify_passed: bool
+    verify_exit_code: int
+    verify_tail: str
+    elapsed_seconds: float
+    assistant_turns: int
+    tool_turns: int
+    rolling_novelty_pct: float
+    stuck_tool_loops: int
+    watchdog_status: str
+    watchdog_reasons: tuple[str, ...]
+    watchdog_aborted: bool
+    diff_files: tuple[str, ...]
+    diff_lines_added: int
+    diff_lines_removed: int
+    gold_file_jaccard: float | None
+    vocoder_excitation_pct: float | None
+    vocoder_blind_spots: int | None
+    agent_usage: dict[str, Any]
+    state_packet_reset: str
+    worktree_kept: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "arm_name": self.arm_name,
+            "prompt_tokens": self.prompt_tokens,
+            "effective_prompt_tokens": self.effective_prompt_tokens,
+            "lint_grade": self.lint_grade,
+            "lint_score": self.lint_score,
+            "verify_passed": self.verify_passed,
+            "verify_exit_code": self.verify_exit_code,
+            "verify_tail": self.verify_tail,
+            "elapsed_seconds": self.elapsed_seconds,
+            "assistant_turns": self.assistant_turns,
+            "tool_turns": self.tool_turns,
+            "rolling_novelty_pct": self.rolling_novelty_pct,
+            "stuck_tool_loops": self.stuck_tool_loops,
+            "watchdog_status": self.watchdog_status,
+            "watchdog_reasons": list(self.watchdog_reasons),
+            "watchdog_aborted": self.watchdog_aborted,
+            "diff_files": list(self.diff_files),
+            "diff_lines_added": self.diff_lines_added,
+            "diff_lines_removed": self.diff_lines_removed,
+            "gold_file_jaccard": self.gold_file_jaccard,
+            "vocoder_excitation_pct": self.vocoder_excitation_pct,
+            "vocoder_blind_spots": self.vocoder_blind_spots,
+            "agent_usage": self.agent_usage,
+            "state_packet_reset": self.state_packet_reset,
+            "worktree_kept": self.worktree_kept,
+        }
+
+
+def sanitized_replay_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return a fail-closed environment dict with prod/external credentials removed."""
+    src = dict(os.environ if base_env is None else base_env)
+    out = {}
+    for k, v in src.items():
+        ku = k.upper()
+        if any(ku.startswith(pfx) for pfx in _STRIP_ENV_PREFIXES):
+            continue
+        out[k] = v
+    out["PRISM_REPLAY_SANDBOX"] = "1"
+    return out
+
+
+def build_prism_context_block(
+    worktree: Path,
+    rel_paths: Sequence[str],
+    *,
+    task: str,
+    budget_tokens: int = 1800,
+) -> tuple[str, int, int]:
+    """Pre-compress target files inside `worktree` via Prism Skeleton for Turn-1 injection."""
+    sources: dict[str, str] = {}
+    events = []
+    for rp in rel_paths:
+        fp = (worktree / rp).resolve()
+        try:
+            fp.relative_to(worktree.resolve())
+        except ValueError:
+            continue
+        if not fp.is_file():
+            continue
+        txt = fp.read_text(encoding="utf-8", errors="replace")
+        sources[rp] = txt
+        events.extend(extract_file_skeleton(txt, rp))
+    if not events:
+        return "", 0, 0
+    raw_tok = sum(estimate_tokens(t) for t in sources.values())
+    comp = compress_skeleton(events, task=task)
+    rendered = render_skeleton(comp, sources)
+    # Trim cleanly to budget if needed
+    max_chars = max(512, budget_tokens * 4)
+    if len(rendered) > max_chars:
+        rendered = rendered[:max_chars] + "\n# ... (trimmed to prism_budget_tokens; read exact lines on demand)\n"
+    comp_tok = estimate_tokens(rendered)
+    block = (
+        "\n\n--- PRISM PRE-COMPRESSED CODE MAP "
+        f"({raw_tok:,} raw tok -> {comp_tok:,} tok, {raw_tok / max(1, comp_tok):.2f}x) ---\n"
+        + rendered
+    )
+    return block, raw_tok, comp_tok
+
+
+def _git_diff_stats(worktree: Path) -> tuple[str, tuple[str, ...], int, int]:
+    diff_txt = subprocess.check_output(
+        ["git", "-C", str(worktree), "diff", "--no-color"],
+        text=True,
+        errors="replace",
+    )
+    # Include untracked files list for awareness
+    untracked = subprocess.check_output(
+        ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
+        text=True,
+        errors="replace",
+    ).splitlines()
+    files: list[str] = []
+    ins = dels = 0
+    for ln in diff_txt.splitlines():
+        if ln.startswith("+++ b/"):
+            fp = ln[6:].strip()
+            if fp not in files:
+                files.append(fp)
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            ins += 1
+        elif ln.startswith("-") and not ln.startswith("---"):
+            dels += 1
+    for u in untracked:
+        if u and u not in files:
+            files.append(u)
+    return diff_txt, tuple(files), ins, dels
+
+
+def _gold_files(repo: Path, gold_commit: str) -> set[str]:
+    if not gold_commit:
+        return set()
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(repo), "show", "--name-only", "--format=", gold_commit],
+            text=True,
+            errors="replace",
+        )
+        return {ln.strip() for ln in out.splitlines() if ln.strip()}
+    except subprocess.CalledProcessError:
+        return set()
+
+
+def _parse_claude_stream_line(
+    line: str,
+    wd: TrajectoryWatchdog,
+    arm_name: str,
+    usage_out: dict[str, Any],
+    *,
+    verbose: bool,
+) -> tuple[bool, str]:
+    """Feed one `claude -p --output-format stream-json --verbose` event into Watchdog."""
+    line = line.strip()
+    if not line or not line.startswith("{"):
+        return False, ""
+    try:
+        ev = json.loads(line)
+    except json.JSONDecodeError:
+        return False, ""
+
+    etype = ev.get("type")
+    if etype == "assistant":
+        msg = ev.get("message") or {}
+        content = msg.get("content") or []
+        texts = []
+        tools = []
+        for blk in content:
+            if not isinstance(blk, dict):
+                continue
+            bt = blk.get("type")
+            if bt == "text" and blk.get("text"):
+                texts.append(str(blk["text"]))
+            elif bt == "tool_use":
+                tname = str(blk.get("name") or "tool")
+                inp = blk.get("input") or {}
+                hint = str(inp.get("file_path") or inp.get("path") or inp.get("command") or "")[:45]
+                tools.append(f"{tname}({hint})" if hint else tname)
+        body = "\n".join(texts) + (("\n[tools: " + ", ".join(tools) + "]") if tools else "")
+        v = wd.observe("assistant", body)
+        if verbose:
+            tag = ", ".join(tools[:2]) if tools else (texts[0].replace("\n", " ")[:48] if texts else "...")
+            print(
+                f"  [{arm_name} | T{v.assistant_turns:02d}] ctx={v.context_tokens:>6,}t | "
+                f"cum={v.cumulative_input_tokens:>8,}t | nov={v.rolling_novelty_pct:>5.1f}% | "
+                f"stuck={v.stuck_tool_loops} | {v.status.upper():<4} | {tag}",
+                flush=True,
+            )
+        return (v.status == "trip"), ", ".join(v.reasons)
+
+    if etype == "user":
+        msg = ev.get("message") or {}
+        content = msg.get("content") or []
+        tool_chunks = []
+        for blk in content:
+            if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                raw_c = blk.get("content")
+                if isinstance(raw_c, str):
+                    tool_chunks.append(raw_c)
+                elif isinstance(raw_c, list):
+                    tool_chunks.append(
+                        "\n".join(str(x.get("text") or "") for x in raw_c if isinstance(x, dict))
+                    )
+        if tool_chunks:
+            v = wd.observe("tool", "\n".join(tool_chunks))
+            return (v.status == "trip"), ", ".join(v.reasons)
+
+    if etype == "result":
+        u = ev.get("usage") or {}
+        usage_out.update(
+            {
+                "input_tokens": u.get("input_tokens", 0),
+                "cache_creation_input_tokens": u.get("cache_creation_input_tokens", 0),
+                "cache_read_input_tokens": u.get("cache_read_input_tokens", 0),
+                "output_tokens": u.get("output_tokens", 0),
+                "total_cost_usd": ev.get("total_cost_usd"),
+                "num_turns": ev.get("num_turns"),
+                "subtype": ev.get("subtype"),
+                "is_error": ev.get("is_error", False),
+            }
+        )
+    return False, ""
+
+
+def run_replay_arm(
+    repo: Path,
+    base_commit: str,
+    arm: ReplayArm,
+    *,
+    verify_cmd: str = "",
+    gold_commit: str = "",
+    agent_backend: str = "claude",
+    custom_agent_cmd: Sequence[str] | None = None,
+    dry_run: bool = False,
+    keep_worktree: bool = False,
+    timeout_seconds: int = 300,
+    verbose: bool = True,
+) -> ReplayResult:
+    """Execute one isolated counterfactual prompt arm and return measured telemetry."""
+    repo = repo.resolve()
+    lint_res = lint_prompt(arm.prompt)
+    prompt_tok = lint_res["tokens"]
+
+    tmp_root = Path(tempfile.mkdtemp(prefix=f"prism_replay_{re.sub(r'[^a-zA-Z0-9_-]', '_', arm.name)}_"))
+    wt_dir = tmp_root / "wt"
+    env = sanitized_replay_env()
+    t0 = time.monotonic()
+
+    try:
+        subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "--detach", str(wt_dir), base_commit],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        # Optionally inject Prism pre-compressed skeleton block on Turn 1
+        effective_prompt = arm.prompt
+        prism_meta: dict[str, Any] = {}
+        if arm.use_prism and arm.prism_paths:
+            pblock, raw_t, comp_t = build_prism_context_block(
+                wt_dir, arm.prism_paths, task=arm.prompt, budget_tokens=arm.prism_budget_tokens
+            )
+            if pblock:
+                effective_prompt = arm.prompt + pblock
+                prism_meta = {"prism_raw_tokens": raw_t, "prism_skeleton_tokens": comp_t}
+        eff_tok = estimate_tokens(effective_prompt)
+
+        wd = TrajectoryWatchdog(
+            config=arm.watchdog_config or WatchdogConfig(max_assistant_turns=arm.max_turns),
+            goal=arm.prompt[:180],
+        )
+        wd.observe("user", effective_prompt)
+        usage_out: dict[str, Any] = dict(prism_meta)
+        aborted = False
+
+        if verbose:
+            print(
+                f"\n=== REPLAY ARM `{arm.name}` | base={base_commit[:10]} | "
+                f"prompt={prompt_tok}t (eff={eff_tok}t) | lint={lint_res['grade']}({lint_res['score']}) "
+                f"| prism={arm.use_prism} | dry_run={dry_run} ===",
+                flush=True,
+            )
+
+        if not dry_run:
+            if custom_agent_cmd:
+                cmd = list(custom_agent_cmd)
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(wt_dir),
+                    env={**env, "PRISM_REPLAY_PROMPT": effective_prompt},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                assert proc.stdout is not None
+                for ln in proc.stdout:
+                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, verbose=verbose)
+                    if not ln.strip().startswith("{") and ln.strip():
+                        wd.observe("assistant", ln.strip())
+                    if tripped and arm.watchdog_abort:
+                        aborted = True
+                        proc.terminate()
+                        break
+                proc.wait(timeout=timeout_seconds)
+            elif agent_backend == "claude":
+                claude_bin = shutil.which("claude")
+                if not claude_bin:
+                    raise FileNotFoundError("`claude` CLI not found on PATH.")
+                cmd = [
+                    claude_bin,
+                    "-p",
+                    effective_prompt,
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--permission-mode",
+                    "acceptEdits",
+                    "--allowedTools",
+                    "Read,Edit,Write,Glob,Grep,Bash(pytest:*),Bash(python3 -m pytest:*),Bash(git diff:*),Bash(git status:*)",
+                    "--max-turns",
+                    str(arm.max_turns),
+                ]
+                if arm.model:
+                    cmd.extend(["--model", arm.model])
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(wt_dir),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                assert proc.stdout is not None
+                deadline = time.monotonic() + timeout_seconds
+                for ln in proc.stdout:
+                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, verbose=verbose)
+                    if tripped and arm.watchdog_abort:
+                        aborted = True
+                        proc.terminate()
+                        break
+                    if time.monotonic() > deadline:
+                        aborted = True
+                        proc.terminate()
+                        break
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            else:
+                raise ValueError(f"Unsupported agent_backend: {agent_backend!r}")
+
+        # Inspect diff produced by the arm
+        diff_txt, diff_files, ins, dels = _git_diff_stats(wt_dir)
+
+        # Gold commit file overlap
+        gold_j: float | None = None
+        if gold_commit:
+            gf = _gold_files(repo, gold_commit)
+            df = set(diff_files)
+            if gf or df:
+                gold_j = round(len(gf & df) / max(1, len(gf | df)), 3)
+
+        # Prose-carrier vocoder truth audit of prompt against produced diff
+        voc_exc: float | None = None
+        voc_bs: int | None = None
+        if diff_txt.strip():
+            d_evs = extract_file_skeleton(diff_txt, f"{arm.name}.diff")
+            p_evs = extract_file_skeleton(arm.prompt, f"{arm.name}.md")
+            voc = vocoder_cross_synth(
+                f"{arm.name}.diff",
+                diff_txt,
+                d_evs,
+                {f"{arm.name}.md": arm.prompt},
+                p_evs,
+                task=arm.name,
+                budget_tokens=1200,
+                carrier_mode="prose",
+            )
+            pa = voc.get("prose_audit") or {}
+            voc_exc = pa.get("prompt_excitation_pct")
+            voc_bs = pa.get("prompt_blind_spot_count")
+
+        # Run mechanical verification command in isolated worktree
+        verify_passed = False
+        verify_rc = -1
+        verify_tail = "(skipped)"
+        if verify_cmd.strip():
+            vr = subprocess.run(
+                verify_cmd,
+                shell=True,
+                cwd=str(wt_dir),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=180,
+            )
+            verify_rc = vr.returncode
+            verify_passed = vr.returncode == 0
+            tail_lines = [ln for ln in vr.stdout.splitlines() if ln.strip()][-4:]
+            verify_tail = " | ".join(tail_lines)[:240]
+
+        v = wd.verdict()
+        elapsed = round(time.monotonic() - t0, 2)
+        return ReplayResult(
+            arm_name=arm.name,
+            prompt_tokens=prompt_tok,
+            effective_prompt_tokens=eff_tok,
+            lint_grade=lint_res["grade"],
+            lint_score=lint_res["score"],
+            verify_passed=verify_passed,
+            verify_exit_code=verify_rc,
+            verify_tail=verify_tail,
+            elapsed_seconds=elapsed,
+            assistant_turns=v.assistant_turns,
+            tool_turns=v.tool_turns,
+            rolling_novelty_pct=v.rolling_novelty_pct,
+            stuck_tool_loops=v.stuck_tool_loops,
+            watchdog_status=v.status,
+            watchdog_reasons=v.reasons,
+            watchdog_aborted=aborted,
+            diff_files=diff_files,
+            diff_lines_added=ins,
+            diff_lines_removed=dels,
+            gold_file_jaccard=gold_j,
+            vocoder_excitation_pct=voc_exc,
+            vocoder_blind_spots=voc_bs,
+            agent_usage=usage_out,
+            state_packet_reset=wd.state_packet_reset(),
+            worktree_kept=str(wt_dir) if keep_worktree else "",
+        )
+    finally:
+        if not keep_worktree:
+            subprocess.run(
+                ["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_dir)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def run_replay_suite(
+    repo: Path,
+    base_commit: str,
+    arms: Sequence[ReplayArm],
+    *,
+    verify_cmd: str = "",
+    gold_commit: str = "",
+    agent_backend: str = "claude",
+    custom_agent_cmd: Sequence[str] | None = None,
+    dry_run: bool = False,
+    keep_worktrees: bool = False,
+    timeout_seconds: int = 300,
+    verbose: bool = True,
+) -> list[ReplayResult]:
+    return [
+        run_replay_arm(
+            repo,
+            base_commit,
+            arm,
+            verify_cmd=verify_cmd,
+            gold_commit=gold_commit,
+            agent_backend=agent_backend,
+            custom_agent_cmd=custom_agent_cmd,
+            dry_run=dry_run,
+            keep_worktree=keep_worktrees,
+            timeout_seconds=timeout_seconds,
+            verbose=verbose,
+        )
+        for arm in arms
+    ]
+
+
+def format_comparison_table(results: Sequence[ReplayResult]) -> str:
+    hdr = (
+        f"{'Arm':<18} {'Lint':<8} {'PrmTok':>6} {'Pass':<5} {'Turns':>5} {'Sec':>6} "
+        f"{'Nov%':>5} {'Stuck':>5} {'WD':<4} {'Diff+-':>9} {'GoldJ':>6} {'OutTok':>7} {'CacheR':>8}"
+    )
+    lines = [hdr, "-" * len(hdr)]
+    for r in results:
+        u = r.agent_usage or {}
+        out_t = u.get("output_tokens", 0)
+        cache_r = u.get("cache_read_input_tokens", 0)
+        gj = f"{r.gold_file_jaccard:.2f}" if r.gold_file_jaccard is not None else "n/a"
+        lines.append(
+            f"{r.arm_name:<18} {r.lint_grade}({r.lint_score:>3})  {r.prompt_tokens:>6} "
+            f"{'PASS' if r.verify_passed else 'FAIL':<5} {r.assistant_turns:>5} {r.elapsed_seconds:>6.1f} "
+            f"{r.rolling_novelty_pct:>5.1f} {r.stuck_tool_loops:>5} {r.watchdog_status.upper():<4} "
+            f"+{r.diff_lines_added}/-{r.diff_lines_removed:<4} {gj:>6} {out_t:>7} {cache_r:>8}"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Prism Counterfactual Prompt-Token Replay & Live Debugger.")
+    parser.add_argument("--spec", type=Path, required=True, help="JSON replay spec file (repo, base_commit, verify_cmd, arms).")
+    parser.add_argument("--dry-run", action="store_true", help="Create worktrees, lint prompts, run verify_cmd without calling an LLM.")
+    parser.add_argument("--keep-worktrees", action="store_true")
+    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--out-json", type=Path, help="Optional path to save full JSON comparison report.")
+    args = parser.parse_args(argv)
+
+    spec = json.loads(args.spec.read_text(encoding="utf-8"))
+    repo = Path(spec["repo"])
+    arms = [
+        ReplayArm(
+            name=a["name"],
+            prompt=a["prompt"],
+            use_prism=bool(a.get("use_prism", False)),
+            prism_paths=tuple(a.get("prism_paths", ())),
+            prism_budget_tokens=int(a.get("prism_budget_tokens", 1800)),
+            max_turns=int(a.get("max_turns", 20)),
+            watchdog_abort=bool(a.get("watchdog_abort", False)),
+            model=str(a.get("model", "")),
+        )
+        for a in spec["arms"]
+    ]
+    results = run_replay_suite(
+        repo,
+        spec["base_commit"],
+        arms,
+        verify_cmd=spec.get("verify_cmd", ""),
+        gold_commit=spec.get("gold_commit", ""),
+        agent_backend=spec.get("agent_backend", "claude"),
+        dry_run=args.dry_run,
+        keep_worktrees=args.keep_worktrees,
+        timeout_seconds=args.timeout,
+    )
+    print("\n=== COUNTERFACTUAL PROMPT-TOKEN COMPARISON ===")
+    print(format_comparison_table(results))
+    if args.out_json:
+        args.out_json.write_text(json.dumps([r.to_dict() for r in results], indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
