@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v132"
+    assert PARSER_CACHE_VERSION == "prism-skel-v133"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4800,6 +4800,39 @@ def test_tier80_cabal_lilypond_rbs_nft_heex_extractors() -> None:
     hevs = extract_skeleton(heex, "index.html.heex")
     _assert_disjoint_invariants(hevs, len(heex.splitlines()))
     assert any("heex:header" in e.event_id for e in hevs) and any("eex:for" in e.event_id for e in hevs)
+
+
+def test_tier81_typespec_godot_rtlil_winrc_menhir_extractors() -> None:
+    # 1. TypeSpec / Cadl (.tsp/.cadl)
+    tsp = 'import "@typespec/http";\nnamespace Demo;\nmodel Widget { id: string; }\nop list(): Widget[];\n'
+    tevs = extract_skeleton(tsp, "main.tsp")
+    _assert_disjoint_invariants(tevs, len(tsp.splitlines()))
+    assert tevs[0].kind == "imports" and any("model:Widget" in e.event_id for e in tevs)
+
+    # 2. Godot Scene & Resource (.tscn/.tres)
+    tscn = '[gd_scene format=3]\n[ext_resource type="Script" path="res://p.gd" id="1"]\n[node name="Root" type="Node2D"]\n[connection signal="ready" from="." to="." method="_go"]\n'
+    gevs = extract_skeleton(tscn, "main.tscn")
+    _assert_disjoint_invariants(gevs, len(tscn.splitlines()))
+    assert gevs[0].kind == "imports" and any("node:Root" in e.event_id for e in gevs)
+
+    # 3. Yosys RTLIL / BLIF / BENCH (.rtlil/.blif/.bench)
+    rtlil = "autoidx 1\nmodule \\alu\n  cell $add $1\n  end\n  process $p1\n  end\nend\n"
+    revs = extract_skeleton(rtlil, "alu.rtlil")
+    _assert_disjoint_invariants(revs, len(rtlil.splitlines()))
+    assert revs[0].kind == "imports" and any("module:alu" in e.event_id for e in revs)
+
+    # 4. Windows Resource Script / Manifest (.rc/.manifest)
+    rc = '#include "resource.h"\nIDD_ABOUT DIALOGEX 0, 0, 170, 62\nBEGIN\n  DEFPUSHBUTTON "OK", IDOK, 10, 10, 50, 14\nEND\n'
+    wevs = extract_skeleton(rc, "app.rc")
+    _assert_disjoint_invariants(wevs, len(rc.splitlines()))
+    assert wevs[0].kind == "imports" and any("dialogex:IDD_ABOUT" in e.event_id for e in wevs)
+
+    # 5. OCamllex / Menhir / Flex / Bison (.mll/.mly/.flex/.bison)
+    mly = "%token <int> INT\n%start <int> prog\n%%\nprog:\n  | INT { $1 }\n"
+    mevs = extract_skeleton(mly, "parser.mly")
+    _assert_disjoint_invariants(mevs, len(mly.splitlines()))
+    assert mevs[0].kind == "imports" and any("prod:prog" in e.event_id for e in mevs)
+
 
 
 

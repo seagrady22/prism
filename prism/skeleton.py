@@ -438,6 +438,11 @@ __all__ = [
     "extract_rbs_rbi_skeleton",
     "extract_nft_pf_skeleton",
     "extract_heex_eex_skeleton",
+    "extract_typespec_skeleton",
+    "extract_godot_scene_skeleton",
+    "extract_rtlil_blif_skeleton",
+    "extract_win_rc_manifest_skeleton",
+    "extract_ocamllex_menhir_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -546,6 +551,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".eslintrc", ".prettierrc", ".babelrc", ".coveragerc",
         ".sch", ".brd", ".pcf", ".wcfg", ".spef", ".glyphs", ".r2",
         ".cabal", ".ly", ".ily", ".rbs", ".rbi", ".nft", ".pf", ".heex", ".eex", ".leex",
+        ".tsp", ".cadl", ".tscn", ".tres", ".rtlil", ".blif", ".bench", ".rc", ".manifest",
+        ".mll", ".mly", ".flex", ".bison",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6363,6 +6370,36 @@ def extract_heex_eex_skeleton(source: str, path: str, *, band: str | None = None
     return _fn(source, path, band=band)
 
 
+def extract_typespec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_typespec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_godot_scene_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_godot_scene_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rtlil_blif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_rtlil_blif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_win_rc_manifest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_win_rc_manifest_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ocamllex_menhir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_ocamllex_menhir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7142,6 +7179,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nft_pf_skeleton(source, path, band=band)
     if suf in (".heex", ".eex", ".leex"):
         return extract_heex_eex_skeleton(source, path, band=band)
+    if suf in (".tsp", ".cadl"):
+        return extract_typespec_skeleton(source, path, band=band)
+    if suf in (".tscn", ".tres"):
+        return extract_godot_scene_skeleton(source, path, band=band)
+    if suf in (".rtlil", ".blif", ".bench"):
+        return extract_rtlil_blif_skeleton(source, path, band=band)
+    if suf in (".rc", ".manifest"):
+        return extract_win_rc_manifest_skeleton(source, path, band=band)
+    if suf in (".mll", ".mly", ".flex", ".bison"):
+        return extract_ocamllex_menhir_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
