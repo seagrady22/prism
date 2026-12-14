@@ -741,7 +741,10 @@ _FTN_PROC_RX = re.compile(
 )
 _FTN_TYPE_RX = re.compile(r"^\s*TYPE\s*(?:,\s*[^:]+)?::\s*([A-Za-z_][A-Za-z0-9_]*)\b|^\s*TYPE\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", re.I)
 _FTN_IFACE_RX = re.compile(r"^\s*(?:ABSTRACT\s+)?INTERFACE\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
-_FTN_END_RX = re.compile(r"^\s*END\s*(MODULE|PROGRAM|SUBMODULE|SUBROUTINE|FUNCTION|TYPE|INTERFACE)?\b", re.I)
+_FTN_END_RX = re.compile(
+    r"^\s*(?:\d+\s+)?END(?:\s*(MODULE|PROGRAM|SUBMODULE|SUBROUTINE|FUNCTION|TYPE|INTERFACE)\b|\s*$)",
+    re.I,
+)
 
 
 def _strip_fortran_comment(line: str, fixed_form: bool) -> str:
@@ -770,9 +773,11 @@ def _find_fortran_end(cleaned: Sequence[str], start_idx: int, limit_idx: int, ta
         if not s:
             continue
         # Nested procedure or type of same kind
-        if target_u in ("SUBROUTINE", "FUNCTION") and _FTN_PROC_RX.match(s):
-            depth += 1
-            continue
+        if target_u in ("SUBROUTINE", "FUNCTION"):
+            m_nested = _FTN_PROC_RX.match(s)
+            if m_nested and m_nested.group(1).upper() == target_u:
+                depth += 1
+                continue
         if target_u == "TYPE" and _FTN_TYPE_RX.match(s):
             depth += 1
             continue
@@ -991,18 +996,23 @@ def _mask_matlab_lines(lines: Sequence[str]) -> list[str]:
 
 def _find_matlab_end(masked: Sequence[str], start_idx: int, limit_idx: int, is_func: bool) -> int:
     depth = 1
+    first_nested_fn: int | None = None
     for j in range(start_idx + 1, limit_idx):
         s = masked[j].strip()
         if not s:
             continue
         # Classic MATLAB files often omit `end` on top-level functions; next top-level `function` closes it.
-        if is_func and depth == 1 and _MAT_FUNC_RX.match(s):
-            return j - 1
+        # However, if the outer function uses explicit `end`, a `function` at depth==1 is a nested function
+        # with its own `end`, followed by more outer code and the outer function's matching `end`.
+        if is_func and depth == 1 and first_nested_fn is None and _MAT_FUNC_RX.match(s):
+            first_nested_fn = j
         opens = len(_MAT_BLOCK_OPEN_RX.findall(s))
         closes = len(_MAT_END_TOKEN_RX.findall(s))
         depth += opens - closes
         if depth <= 0:
             return j
+    if first_nested_fn is not None:
+        return first_nested_fn - 1
     return limit_idx - 1
 
 

@@ -71,6 +71,12 @@ __all__ = [
     "extract_fortran_skeleton",
     "extract_matlab_skeleton",
     "extract_perl_skeleton",
+    "extract_scala_skeleton",
+    "extract_dart_skeleton",
+    "extract_lua_skeleton",
+    "extract_elixir_skeleton",
+    "extract_julia_skeleton",
+    "extract_r_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
     "score_task_relevance",
@@ -94,6 +100,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08",
         ".m",
         ".pl", ".pm", ".t",
+        # Tier 6 (Prism v5.1 — 6 new universal OSS languages = 25 total!)
+        ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -796,8 +804,10 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
         # Check ASI boundary when advancing to a new line after a complete statement
         if (
             li > last_li
-            and seen_eq
-            and saw_value_tok
+            and (
+                (seen_eq and saw_value_tok)
+                or (kw == "let" and not seen_eq and tok != "=")
+            )
             and paren_d == 0
             and brace_d == 0
             and bracket_d == 0
@@ -1271,19 +1281,23 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
 
 
 _SQL_DECL_RX = re.compile(
-    r"^\s*(CREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|TRIGGER)|ALTER\s+TABLE)\s+"
-    r"(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_.\"`]+)",
+    r"^\s*(CREATE\s+(?:OR\s+REPLACE\s+)?(?:UNIQUE\s+)?(?:TEMP(?:ORARY)?\s+)?"
+    r"(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|PROCEDURE|AGGREGATE|TRIGGER|TYPE|DOMAIN|OPERATOR|EXTENSION|SCHEMA|POLICY|RULE|SEQUENCE)"
+    r"|ALTER\s+(?:TABLE|VIEW|FUNCTION|AGGREGATE|TYPE|SCHEMA|INDEX))\s+"
+    r"(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_.\"`@]+)",
     re.IGNORECASE,
 )
+_SQL_DOLLAR_TAG_RX = re.compile(r"\$[A-Za-z_0-9]*\$")
 
 
 def extract_sql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    """Extract SQL DDL statements (CREATE TABLE/VIEW/INDEX/FUNCTION, ALTER TABLE) with exact line spans."""
+    """Extract SQL DDL statements (CREATE TABLE/VIEW/INDEX/FUNCTION/AGGREGATE/TYPE, ALTER ...) with exact line spans."""
     lines = source.splitlines()
     if not lines:
         return ()
     events: list[SkeletonEvent] = []
     seen: set[str] = set()
+    floor = 0
     i = 0
     while i < len(lines):
         m = _SQL_DECL_RX.match(lines[i])
@@ -1291,11 +1305,39 @@ def extract_sql_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i += 1
             continue
         stmt_kind, obj_name = m.group(1).upper(), m.group(2).strip('"`')
-        start = i + 1
-        end = start
+        # Attach contiguous leading `--` comment lines directly above the DDL statement
+        first = i
+        while first > floor and lines[first - 1].lstrip().startswith("--"):
+            first -= 1
+        start = first + 1
+        end = i + 1
+        dollar_tag: str | None = None
         for k in range(i, len(lines)):
             end = k + 1
-            if ";" in lines[k]:
+            ln = lines[k]
+            # Strip `--` line comment outside dollar-quoted bodies
+            scan_ln = ln if dollar_tag is not None else ln.split("--", 1)[0]
+            pos = 0
+            done_stmt = False
+            while pos < len(scan_ln):
+                if dollar_tag is not None:
+                    q = scan_ln.find(dollar_tag, pos)
+                    if q < 0:
+                        break
+                    pos = q + len(dollar_tag)
+                    dollar_tag = None
+                    continue
+                md = _SQL_DOLLAR_TAG_RX.search(scan_ln, pos)
+                semi_idx = scan_ln.find(";", pos)
+                if semi_idx >= 0 and (md is None or semi_idx < md.start()):
+                    done_stmt = True
+                    break
+                if md is not None:
+                    dollar_tag = md.group(0)
+                    pos = md.end()
+                    continue
+                break
+            if done_stmt:
                 break
         eid = f"{path}::{obj_name}"
         if eid in seen:
@@ -1303,6 +1345,7 @@ def extract_sql_skeleton(source: str, path: str, *, band: str | None = None) -> 
         seen.add(eid)
         sig = _clip(f"{stmt_kind} {obj_name}")
         events.append(_make_event(path, eid, "const", start, end, sig, lines, band or "TYPES"))
+        floor = end
         i = max(i + 1, end)
     return tuple(events)
 
@@ -3215,6 +3258,42 @@ def extract_perl_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_scala_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_jvm_clr import extract_scala_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dart_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_jvm_clr import extract_dart_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_lua_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_elixir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_julia_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_r_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_r_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
     suf = Path(path).suffix.lower()
@@ -3254,6 +3333,18 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_matlab_skeleton(source, path, band=band)
     if suf in _PERL_SUFFIXES:
         return extract_perl_skeleton(source, path, band=band)
+    if suf in (".scala", ".sc"):
+        return extract_scala_skeleton(source, path, band=band)
+    if suf == ".dart":
+        return extract_dart_skeleton(source, path, band=band)
+    if suf == ".lua":
+        return extract_lua_skeleton(source, path, band=band)
+    if suf in (".ex", ".exs"):
+        return extract_elixir_skeleton(source, path, band=band)
+    if suf == ".jl":
+        return extract_julia_skeleton(source, path, band=band)
+    if suf == ".r":
+        return extract_r_skeleton(source, path, band=band)
     return ()
 
 

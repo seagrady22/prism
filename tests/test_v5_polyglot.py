@@ -18,10 +18,13 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
         prev_end = ev.end_line
 
 
-def test_v5_version_and_19_language_suffixes() -> None:
-    assert SERVER_VERSION == "0.6.0"
-    assert PARSER_CACHE_VERSION == "prism-skel-v5"
-    for ext in (".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl"):
+def test_v5_version_and_25_language_suffixes() -> None:
+    assert SERVER_VERSION == "0.6.1"
+    assert PARSER_CACHE_VERSION == "prism-skel-v6"
+    for ext in (
+        ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
+        ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
+    ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
 
@@ -179,3 +182,221 @@ def test_python_whitespace_only_docstring_does_not_crash() -> None:
     evs = extract_skeleton(src, "numba_edge.py")
     assert len(evs) == 1
     assert evs[0].event_id == "numba_edge.py::f"
+
+
+def test_fortran_end_if_and_matlab_nested_function_regressions() -> None:
+    # Regression caught on cp2k/src/qs_scf.F: END IF inside SUBROUTINE must NOT close the subroutine early
+    ftn = (
+        "MODULE qs_demo\n"
+        "  USE kinds, ONLY: dp\n"
+        "CONTAINS\n"
+        "  SUBROUTINE scf_step(flag)\n"
+        "    LOGICAL :: flag\n"
+        "    IF (flag) THEN\n"
+        "      CALL inner_work()\n"
+        "    END IF\n"
+        "    DO i = 1, 10\n"
+        "      CALL inner_work()\n"
+        "    END DO\n"
+        "  END SUBROUTINE scf_step\n"
+        "END MODULE qs_demo\n"
+    )
+    fevs = extract_skeleton(ftn, "qs_demo.F")
+    _assert_disjoint_invariants(fevs, len(ftn.splitlines()))
+    scf_ev = [e for e in fevs if e.event_id.endswith("::qs_demo.scf_step")][0]
+    assert scf_ev.start_line == 4 and scf_ev.end_line == 12
+
+    # Regression caught on spinach/kernel/hamiltonian.m: nested function inside end-terminated function
+    mat = (
+        "function H = build_ham(x)\n"
+        "  y = x + 1;\n"
+        "  function tick()\n"
+        "    disp(y);\n"
+        "  end\n"
+        "  H = y * 2;\n"
+        "end\n"
+        "function z = helper(a)\n"
+        "  z = a + 1;\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(mat, "ham.m")
+    _assert_disjoint_invariants(mevs, len(mat.splitlines()))
+    assert [e.event_id for e in mevs] == ["ham.m::build_ham", "ham.m::helper"]
+    assert mevs[0].end_line == 7
+
+
+def test_tier6_scala_dart_lua_elixir_julia_r_extractors() -> None:
+    scala_src = (
+        "package org.apache.spark.scheduler\n"
+        "import scala.collection.mutable\n\n"
+        "/** DAG stage scheduler. */\n"
+        "private[spark] class DAGScheduler(val maxRetries: Int) {\n"
+        "  private val stageMap = mutable.Map.empty[Int, String]\n"
+        "  def submitStage(id: Int): Unit = {\n"
+        "    stageMap(id) = \"\"\"running\"\"\"\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(scala_src, "DAGScheduler.scala")
+    _assert_disjoint_invariants(sevs, len(scala_src.splitlines()))
+    assert any("DAGScheduler.submitStage" in e.event_id for e in sevs)
+
+    dart_src = (
+        "import 'dart:ui';\n\n"
+        "/// Layout box node.\n"
+        "abstract class RenderBox {\n"
+        "  static const double minExtent = 0.0;\n"
+        "  double get width => minExtent;\n"
+        "  void performLayout() {\n"
+        "    final s = r'raw $not_interp';\n"
+        "  }\n"
+        "}\n"
+    )
+    devs = extract_skeleton(dart_src, "box.dart")
+    _assert_disjoint_invariants(devs, len(dart_src.splitlines()))
+    assert any("RenderBox.performLayout" in e.event_id for e in devs)
+    assert any("RenderBox.width" in e.event_id for e in devs)
+
+    lua_src = (
+        "local util = require('vim.util')\n"
+        "local M = {}\n\n"
+        "--[[ Multi-line doc comment ]]\n"
+        "function M.dispatch(req)\n"
+        "  if req then\n"
+        "    for i = 1, 3 do\n"
+        "      util.log(i)\n"
+        "    end\n"
+        "  end\n"
+        "  return true\n"
+        "end\n"
+    )
+    levs = extract_skeleton(lua_src, "client.lua")
+    _assert_disjoint_invariants(levs, len(lua_src.splitlines()))
+    assert any("M.dispatch" in e.event_id for e in levs)
+
+    ex_src = (
+        "defmodule Phoenix.Router do\n"
+        "  alias Phoenix.Conn\n"
+        "  @doc \"\"\"Match incoming path.\"\"\"\n"
+        "  def match_path(conn, path) do\n"
+        "    if path == \"/\" do\n"
+        "      :ok\n"
+        "    end\n"
+        "  end\n"
+        "  def ping(_conn), do: :pong\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex_src, "router.ex")
+    _assert_disjoint_invariants(xevs, len(ex_src.splitlines()))
+    assert any("Phoenix.Router.match_path" in e.event_id for e in xevs)
+    assert any("Phoenix.Router.ping" in e.event_id for e in xevs)
+
+    jl_src = (
+        "module OptCore\n"
+        "using LinearAlgebra\n"
+        "mutable struct AffExpr\n"
+        "  constant::Float64\n"
+        "end\n"
+        "\"\"\"Evaluate affine form.\"\"\"\n"
+        "function evaluate(a::AffExpr, x::Vector{Float64})\n"
+        "  s = x[1:end]\n"
+        "  return a.constant + sum(s)\n"
+        "end\n"
+        "scale(a::AffExpr, k) = a.constant * k\n"
+        "end\n"
+    )
+    jevs = extract_skeleton(jl_src, "aff_expr.jl")
+    _assert_disjoint_invariants(jevs, len(jl_src.splitlines()))
+    assert any("OptCore.evaluate" in e.event_id for e in jevs)
+    assert any("OptCore.scale" in e.event_id for e in jevs)
+    eval_ev = [e for e in jevs if e.event_id.endswith("OptCore.evaluate")][0]
+    assert eval_ev.end_line == 10  # `x[1:end]` inside [...] MUST NOT close function early!
+
+    r_src = (
+        "library(methods)\n\n"
+        "#' Fast radix sort wrapper\n"
+        "forderv <- function(x, sort = TRUE) {\n"
+        "  if (sort) {\n"
+        "    return(order(x))\n"
+        "  }\n"
+        "  x\n"
+        "}\n"
+    )
+    revs = extract_skeleton(r_src, "data.table.R")
+    _assert_disjoint_invariants(revs, len(r_src.splitlines()))
+    assert any("forderv" in e.event_id for e in revs)
+
+
+def test_wave9_real_oss_parser_regressions() -> None:
+    # 1. Vue 3 TypeScript: uninitialized `export let activeSub: T | undefined` (ASI, no `;` or `=`)
+    ts_src = (
+        "export let activeSub: Subscriber | undefined\n\n"
+        "export enum EffectFlags {\n  ACTIVE = 1 << 0,\n}\n\n"
+        "export class ReactiveEffect {\n  run() { return 1 }\n}\n"
+    )
+    tevs = extract_skeleton(ts_src, "effect.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    active_ev = [e for e in tevs if e.event_id.endswith("::activeSub")][0]
+    assert active_ev.start_line == 1 and active_ev.end_line == 1
+    assert any(e.event_id.endswith("::EffectFlags") for e in tevs)
+    assert any(e.event_id.endswith("::ReactiveEffect") for e in tevs)
+
+    # 2. TimescaleDB SQL: CREATE OR REPLACE AGGREGATE with @extschema@ and $$ body
+    sql_src = (
+        "-- Bookend aggregate\n"
+        "CREATE OR REPLACE AGGREGATE @extschema@.first(anyelement, \"any\") (\n"
+        "    SFUNC = _ts.first_sfunc,\n"
+        "    STYPE = internal\n"
+        ");\n\n"
+        "CREATE OR REPLACE FUNCTION @extschema@.helper() RETURNS void AS $$\n"
+        "BEGIN\n"
+        "    PERFORM 1;\n"
+        "END;\n"
+        "$$ LANGUAGE plpgsql;\n"
+    )
+    sevs = extract_skeleton(sql_src, "bookend.sql")
+    _assert_disjoint_invariants(sevs, len(sql_src.splitlines()))
+    assert len(sevs) == 2 and sevs[0].start_line == 1 and sevs[0].end_line == 5
+    assert sevs[1].start_line == 7 and sevs[1].end_line == 11
+
+    # 3. R data.table: quoted S3 operator function `"[.data.table" = function(...)`
+    r_s3 = (
+        '"[.data.table" = function(x, i, j) {\n'
+        '  if (missing(i)) return(x)\n'
+        '  x\n'
+        '}\n'
+    )
+    revs = extract_skeleton(r_s3, "data.table.R")
+    _assert_disjoint_invariants(revs, len(r_s3.splitlines()))
+    assert len(revs) == 1 and revs[0].event_id == "data.table.R::[.data.table" and revs[0].end_line == 4
+
+    # 4. Julia compiler: Unicode operator `⊑` + nested parens `@nospecialize(a)`
+    jl_uni = (
+        'tmerge_field(::JLTypeLattice, @nospecialize(a), @nospecialize(b)) = nothing\n'
+        '"""Lattice order."""\n'
+        '⊑(𝕃::AbstractLattice, a, b) = a === b\n'
+    )
+    jevs = extract_skeleton(jl_uni, "abstractlattice.jl")
+    _assert_disjoint_invariants(jevs, len(jl_uni.splitlines()))
+    assert [e.event_id for e in jevs] == ["abstractlattice.jl::tmerge_field", "abstractlattice.jl::⊑"]
+    assert jevs[1].start_line == 2 and jevs[1].end_line == 3
+
+    # 5. Elixir stdlib/Phoenix: standalone `@moduledoc` + `@doc ~S\"\"\"` attached across blank line
+    ex_doc = (
+        'defmodule Demo do\n'
+        '  @moduledoc """\n'
+        '  Module overview.\n'
+        '  """\n\n'
+        '  @doc ~S"""\n'
+        '  Parse string.\n'
+        '  """\n\n'
+        '  def parse(s) do\n'
+        '    s\n'
+        '  end\n'
+        'end\n'
+    )
+    xevs = extract_skeleton(ex_doc, "demo.ex")
+    _assert_disjoint_invariants(xevs, len(ex_doc.splitlines()))
+    assert any(e.event_id.endswith("Demo.__doc__") for e in xevs)
+    parse_ev = [e for e in xevs if e.event_id.endswith("Demo.parse")][0]
+    assert parse_ev.start_line == 6 and parse_ev.end_line == 12

@@ -20,15 +20,24 @@ from typing import Callable, Sequence
 
 from prism.skeleton import SkeletonEvent, _clip, _make_event, infer_se_band
 
-__all__ = ["extract_java_skeleton", "extract_csharp_skeleton", "extract_kotlin_skeleton", "extract_swift_skeleton"]
+__all__ = [
+    "extract_java_skeleton",
+    "extract_csharp_skeleton",
+    "extract_kotlin_skeleton",
+    "extract_swift_skeleton",
+    "extract_scala_skeleton",
+    "extract_dart_skeleton",
+]
 
 # --------------------------------------------------------------------------------------------- masking
 
 _MASK_RX = {
     "java": re.compile(r'//|/\*|"""|"|\''),
     "kotlin": re.compile(r'//|/\*|"""|"|\''),
+    "scala": re.compile(r'//|/\*|"""|"|\''),
     "cs": re.compile(r'//|/\*|(?:\$+@?|@\$?)?"+|\''),
     "swift": re.compile(r'//|/\*|#*"""|#*"'),
+    "dart": re.compile(r"""//|/\*|r?'''|r?\"\"\"|r?'|r?\""""),
 }
 _NESTED_COMMENT_RX = re.compile(r"/\*|\*/")
 _CHAR_LIT_RX = re.compile(r"'(?:\\.[^'\n]{0,8}|[^'\\\n])'")
@@ -56,10 +65,10 @@ def _interp_end(src: str, i: int, n: int, open_ch: str, close_ch: str, lang: str
     return n
 
 
-def _str_end(src: str, i: int, n: int, lang: str) -> int:
+def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"') -> int:
     """Index just past the closing quote of a single-line string whose body starts at `i`.
 
-    `lang` selects the interpolation syntax to step over: Kotlin `${...}`, Swift `\\(...)`,
+    `lang` selects the interpolation syntax to step over: Kotlin/Scala/Dart `${...}`, Swift `\\(...)`,
     C# `{...}` (only passed for `$"..."` strings); `""` for none.
     """
     while i < n:
@@ -70,11 +79,11 @@ def _str_end(src: str, i: int, n: int, lang: str) -> int:
             else:
                 i += 2
             continue
-        if c == '"':
+        if c == quote:
             return i + 1
         if c == "\n":
             return i
-        if lang == "kotlin" and c == "$" and src.startswith("{", i + 1):
+        if lang in ("kotlin", "scala", "dart") and c == "$" and src.startswith("{", i + 1):
             i = _interp_end(src, i + 2, n, "{", "}", lang)
             continue
         if lang == "csi" and c == "{":
@@ -87,12 +96,27 @@ def _str_end(src: str, i: int, n: int, lang: str) -> int:
     return n
 
 
+def _dart_triple_end(src: str, i: int, n: int, delim: str, raw: bool) -> int:
+    if raw:
+        q = src.find(delim, i)
+        return n if q < 0 else q + 3
+    while i < n:
+        c = src[i]
+        if c == "\\":
+            i += 2
+            continue
+        if src.startswith(delim, i):
+            return i + 3
+        i += 1
+    return n
+
+
 def _mask(lines: Sequence[str], lang: str) -> list[str]:
     """`lines` with comments blanked and string/char literals reduced to `"..."` placeholders of spaces."""
     src = "\n".join(lines)
     n = len(src)
     rx = _MASK_RX[lang]
-    nested = lang in ("kotlin", "swift")
+    nested = lang in ("kotlin", "swift", "scala")
     out: list[str] = []
     pos = 0
     while pos < n:
@@ -122,6 +146,20 @@ def _mask(lines: Sequence[str], lang: str) -> list[str]:
                     depth -= 1
                 elif nested:
                     depth += 1
+        elif lang == "dart":
+            raw_str = tok.startswith("r")
+            qtok = tok[1:] if raw_str else tok
+            if len(qtok) == 3:
+                e = _dart_triple_end(src, m.end(), n, qtok, raw_str)
+            elif raw_str:
+                q = src.find(qtok, m.end())
+                nl = src.find("\n", m.end())
+                if q < 0 or (nl >= 0 and nl < q):
+                    e = n if nl < 0 else nl
+                else:
+                    e = q + 1
+            else:
+                e = _str_end(src, m.end(), n, "dart", quote=qtok)
         elif tok == "'":
             mc = _CHAR_LIT_RX.match(src, s)
             e = mc.end() if mc else s + 1
@@ -158,7 +196,7 @@ def _mask(lines: Sequence[str], lang: str) -> list[str]:
                 q = src.find("\n", m.end()) - len(closer)
             e = n if q < 0 else q + len(closer)
         elif tok == '"""':
-            if lang == "kotlin":  # raw string: no escapes; extra trailing quotes belong to it
+            if lang in ("kotlin", "scala"):  # raw string: no escapes; extra trailing quotes belong to it
                 q = src.find('"""', m.end())
                 e = n if q < 0 else q + 3
                 while e < n and src[e] == '"':
@@ -167,7 +205,7 @@ def _mask(lines: Sequence[str], lang: str) -> list[str]:
                 mc = _ESC_TRIPLE_END_RX.match(src, m.end())
                 e = mc.end() if mc else n
         else:
-            e = _str_end(src, m.end(), n, lang if lang in ("kotlin", "swift") else "")
+            e = _str_end(src, m.end(), n, lang if lang in ("kotlin", "swift", "scala") else "")
         e = max(e, s + 1)
         blank = _NON_NL_RX.sub(" ", src[s:e])
         if is_str and len(blank) >= 2 and blank[0] == " " and blank[-1] == " ":
@@ -188,13 +226,14 @@ _GENERIC_RX = re.compile(r"<[^<>]*>")
 _DOC_LEAD_RX = re.compile(r"^(?:/\*+|\*+(?!/)|//+!?)\s*")
 _DOC_TAIL_RX = re.compile(r"\s*\*+/$")
 _XML_TAG_RX = re.compile(r"</?[A-Za-z][^>]*>")
-_TAIL_RX = re.compile(r"(?:[=,+\-.:&|]|->|\b(?:where|else))$")
+_TAIL_RX = re.compile(r"(?:[=,+\-.:&|]|->|=>|\b(?:where|else|extends|with))$")
 _KOTLIN_LEAD_RX = re.compile(
     r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|by)\b"
     r"|(?:(?:private|protected|internal|public)\s+)?(?:get|set)\b\s*(?:\(|$))"
 )
 _SWIFT_LEAD_RX = re.compile(r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|throws|rethrows)\b)")
-_IMPORT_NAME_RX = re.compile(r"^\s*(?:@\w+\s+)?(?:global\s+)?(package|import|using)\s+(.*?)\s*;?\s*$")
+_SCALA_LEAD_RX = re.compile(r"\s*(?:\.|\?|:|=|\{|=>|&&|\|\||(?:extends|with|derives|match|else|yield)\b)")
+_IMPORT_NAME_RX = re.compile(r"^\s*(?:@\w+\s+)?(?:global\s+)?(package|import|using|export|part|library)\s+(.*?)\s*;?\s*$")
 
 
 def _scan_item(
@@ -511,21 +550,120 @@ def _classify_swift(h: str, cls: str, ckind: str, has_body: bool):
     return None
 
 
+_SCALA_MODS = (
+    r"(?:(?:(?:private|protected)(?:\s*\[\s*[^\]]*\s*\])?|public|override|abstract|final|sealed|implicit|lazy"
+    r"|inline|open|opaque|transparent|infix|erased|case|package)\s+)*"
+)
+_SCALA_NAME = r"[A-Za-z_]\w*|`[^`]+`"
+_SCALA_PKG_NS_RX = re.compile(r"^package\s+(?!object\b)([A-Za-z_][\w.]*)")
+_SCALA_TYPE_RX = re.compile(r"^" + _SCALA_MODS + r"(class|trait|object|enum)\s+(" + _SCALA_NAME + r")")
+_SCALA_DEF_RX = re.compile(r"^" + _SCALA_MODS + r"def\s+(" + _SCALA_NAME + r"|[^\s\w(\[]+)")
+_SCALA_VAL_RX = re.compile(r"^" + _SCALA_MODS + r"(?:val|var|type|given)\s+(" + _SCALA_NAME + r")")
+
+
+def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
+    func_kind = "method" if cls else "func"
+    m = _SCALA_PKG_NS_RX.match(h)
+    if m and has_body:
+        return ("ns", m.group(1), "")
+    m = _SCALA_TYPE_RX.match(h)
+    if m:
+        return ("type", m.group(2).strip("`"), m.group(1))
+    m = _SCALA_DEF_RX.match(h)
+    if m:
+        return ("member", m.group(1).strip("`"), func_kind)
+    m = _SCALA_VAL_RX.match(h)
+    if m:
+        return ("member", m.group(1).strip("`"), "const")
+    return None
+
+
+_DART_MODS = r"(?:(?:abstract|base|interface|final|sealed|mixin|augment)\s+)*"
+_DART_TYPE_RX = re.compile(
+    r"^" + _DART_MODS + r"(class|mixin|enum|extension(?:\s+type)?)\s+([A-Za-z_$][\w$]*)"
+)
+_DART_ANON_EXT_RX = re.compile(r"^extension\s+on\s+([A-Za-z_$][\w$]*)")
+_DART_TYPEDEF_RX = re.compile(r"^typedef\s+([A-Za-z_$][\w$]*)")
+_DART_OP_RX = re.compile(r"\boperator\s+([^\s(]+)\s*\(")
+_DART_ACCESSOR_RX = re.compile(
+    r"^(?:(?:external|static|covariant)\s+)*(?:[\w$<>?,.\s]+\s+)?(get|set)\s+([A-Za-z_$][\w$]*)\b"
+)
+_DART_FIELD_KW_RX = re.compile(r"\b(?:const|final|late|static)\b")
+
+
+def _classify_dart(h: str, cls: str, ckind: str, has_body: bool):
+    func_kind = "method" if cls else "func"
+    m = _DART_TYPE_RX.match(h)
+    if m:
+        kw = " ".join(m.group(1).split())
+        if kw == "extension" and m.group(2) == "on":
+            m_anon = _DART_ANON_EXT_RX.match(h)
+            return ("type", f"ext_{m_anon.group(1)}", "extension") if m_anon else None
+        return ("type", m.group(2), kw)
+    m = _DART_TYPEDEF_RX.match(h)
+    if m:
+        return ("member", m.group(1), "const")
+    m = _DART_OP_RX.search(h)
+    if m:
+        return ("member", f"operator{m.group(1)}", func_kind)
+    if cls:
+        m_ctor = re.match(
+            r"^(?:(?:const|factory|external)\s+)*" + re.escape(cls) + r"(?:\.([A-Za-z_$][\w$]*))?\s*\(",
+            h,
+        )
+        if m_ctor:
+            sub = m_ctor.group(1)
+            return ("member", f"{cls}.{sub}" if sub else cls, "method")
+    paren = h.find("(")
+    head_pre = h[:paren] if paren >= 0 else h
+    m_acc = _DART_ACCESSOR_RX.match(head_pre.split("=>", 1)[0].strip())
+    if m_acc:
+        # Ensure `get`/`set` isn't a variable named get/set followed by `=`
+        after_acc = head_pre[m_acc.end():].lstrip()
+        if not after_acc.startswith("=") or after_acc.startswith("=>"):
+            return ("member", m_acc.group(2), func_kind)
+    m_eq = _TOP_EQ_RX.search(h, 0, paren if paren >= 0 else len(h))
+    if m_eq:
+        pre = h[: m_eq.start()].strip()
+        if h.startswith("=>", m_eq.start()):
+            m_name = _FIELD_NAME_RX.search(pre)
+            if m_name and m_name.group(1) not in _CTRL_KW:
+                return ("member", m_name.group(1), func_kind)
+            return None
+        if _DART_FIELD_KW_RX.search(pre):
+            m_name = _FIELD_NAME_RX.search(pre)
+            if m_name and m_name.group(1) not in _CTRL_KW:
+                return ("member", m_name.group(1), "const")
+        return None
+    if paren >= 0:
+        name = _semi_method_name(h, cls, False)
+        return ("member", name, func_kind) if name else None
+    if not has_body and _DART_FIELD_KW_RX.search(h):
+        m_name = _FIELD_NAME_RX.search(h.strip().rstrip(";").strip())
+        if m_name and m_name.group(1) not in _CTRL_KW:
+            return ("member", m_name.group(1), "const")
+    return None
+
+
 # ---------------------------------------------------------------------------------------------- engine
 
 _IMPORT_RX = {
     "java": re.compile(r"(?:package|import)\b"),
     "kotlin": re.compile(r"(?:package|import)\b"),
+    "scala": re.compile(r"(?:package(?!\s+object\b)(?![^{]*\{)|import)\b"),
     "cs": re.compile(r"(?:global\s+)?using\s+(?:static\s+)?[A-Za-z_][\w.]*\s*(?:=[^;]*)?;"),
     "swift": re.compile(r"(?:@\w+\s+)?import\b"),
+    "dart": re.compile(r"(?:import|export|part|library)\b"),
 }
 _CLASSIFY: dict[str, Callable[[str, str, str, bool], "tuple[str, str, str] | None"]] = {
     "java": _classify_java,
     "cs": _classify_csharp,
     "kotlin": _classify_kotlin,
     "swift": _classify_swift,
+    "scala": _classify_scala,
+    "dart": _classify_dart,
 }
-_LEAD_RX = {"kotlin": _KOTLIN_LEAD_RX, "swift": _SWIFT_LEAD_RX}
+_LEAD_RX = {"kotlin": _KOTLIN_LEAD_RX, "swift": _SWIFT_LEAD_RX, "scala": _SCALA_LEAD_RX}
 
 
 def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[SkeletonEvent, ...]:
@@ -534,7 +672,7 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
         return ()
     ml = _mask(lines, lang)
     cs = lang == "cs"
-    semi = lang in ("java", "cs")
+    semi = lang in ("java", "cs", "dart")
     hash_lines = lang in ("cs", "swift")  # `#if` / `#region` / `#endif` directive lines
     lead_rx = _LEAD_RX.get(lang)
     import_rx = _IMPORT_RX[lang]
@@ -660,3 +798,13 @@ def extract_kotlin_skeleton(source: str, path: str, *, band: str | None = None) 
 def extract_swift_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Swift: imports, classes/structs/enums/protocols/actors/extensions with members, top-level funcs/lets."""
     return _extract(source, path, band, "swift")
+
+
+def extract_scala_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Scala: package/imports, classes/traits/objects/enums with members, defs, vals/vars/types/givens."""
+    return _extract(source, path, band, "scala")
+
+
+def extract_dart_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Dart: imports/exports/parts, classes/mixins/enums/extensions with members, getters/setters/methods/consts."""
+    return _extract(source, path, band, "dart")

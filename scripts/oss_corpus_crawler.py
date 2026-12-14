@@ -169,11 +169,13 @@ DEFAULT_MANIFEST: tuple[RepoSpec, ...] = (
         slug="rustc_query",
         domain="compiler",
         repo_url="https://github.com/rust-lang/rust.git",
-        task="incremental red-green dependency graph query system plumbing dep_graph memoization",
+        task="incremental red-green dependency graph query system execution job cycle error",
         sparse_paths=(
-            "compiler/rustc_query_system/src/query/plumbing.rs",
-            "compiler/rustc_query_system/src/dep_graph/graph.rs",
-            "compiler/rustc_query_system/src/query/caches.rs",
+            "compiler/rustc_query_impl/src/execution.rs",
+            "compiler/rustc_query_impl/src/job.rs",
+            "compiler/rustc_query_impl/src/handle_cycle_error.rs",
+            "compiler/rustc_middle/src/dep_graph/graph.rs",
+            "compiler/rustc_middle/src/dep_graph/serialized.rs",
         ),
         priority=1,
     ),
@@ -214,11 +216,12 @@ DEFAULT_MANIFEST: tuple[RepoSpec, ...] = (
     RepoSpec(
         slug="musl",
         domain="os",
-        repo_url="https://github.com/bminor/musl.git",
+        repo_url="https://github.com/ifduyue/musl.git",
         task="mallocng slab group allocator futex pthread_mutex_lock two-way memmem string search",
         sparse_paths=(
             "src/malloc/mallocng/malloc.c",
             "src/malloc/mallocng/free.c",
+            "src/malloc/mallocng/meta.h",
             "src/thread/pthread_mutex_lock.c",
             "src/string/memmem.c",
         ),
@@ -832,6 +835,350 @@ DEFAULT_MANIFEST: tuple[RepoSpec, ...] = (
         priority=2,
         wave="wave8",
     ),
+    # --- Wave 9: Tier-6 Languages (Lua, Elixir, Julia, Scala, Dart, R) + Deepened Thin Langs + Py<->C++/Rust + Eidophone Graphs ---
+    RepoSpec(
+        slug="neovim_lua",
+        domain="lua_editor",
+        repo_url="https://github.com/neovim/neovim.git",
+        task="Neovim Lua LSP client treesitter query iterator filesystem async RPC dispatch",
+        sparse_paths=(
+            "runtime/lua/vim/lsp/client.lua",
+            "runtime/lua/vim/treesitter/query.lua",
+            "runtime/lua/vim/iter.lua",
+            "runtime/lua/vim/fs.lua",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="kong_lua",
+        domain="lua_networking",
+        repo_url="https://github.com/Kong/kong.git",
+        task="Kong OpenResty Lua ATC router balancer upstream healthcheck request handler",
+        sparse_paths=(
+            "kong/router/atc.lua",
+            "kong/runloop/balancer/init.lua",
+            "kong/runloop/handler.lua",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="phoenix_elixir",
+        domain="elixir_web",
+        repo_url="https://github.com/phoenixframework/phoenix.git",
+        task="Elixir Phoenix router macro compiler channel server socket websocket transport",
+        sparse_paths=(
+            "lib/phoenix/router.ex",
+            "lib/phoenix/channel/server.ex",
+            "lib/phoenix/socket.ex",
+            "lib/phoenix/transports/websocket.ex",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="elixir_stdlib",
+        domain="elixir_runtime",
+        repo_url="https://github.com/elixir-lang/elixir.git",
+        task="Elixir DynamicSupervisor restart strategy Application lifecycle Code parallel compiler",
+        sparse_paths=(
+            "lib/elixir/lib/dynamic_supervisor.ex",
+            "lib/elixir/lib/application.ex",
+            "lib/elixir/lib/code.ex",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="jump_julia",
+        domain="julia_sci",
+        repo_url="https://github.com/jump-dev/JuMP.jl.git",
+        task="Julia JuMP affine quadratic expressions optimizer interface DenseAxisArray SparseAxisArray",
+        sparse_paths=(
+            "src/aff_expr.jl",
+            "src/quad_expr.jl",
+            "src/optimizer_interface.jl",
+            "src/Containers/DenseAxisArray.jl",
+            "src/Containers/SparseAxisArray.jl",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="julia_compiler",
+        domain="julia_compiler",
+        repo_url="https://github.com/JuliaLang/julia.git",
+        task="Julia compiler abstract interpretation type lattice effects binding invalidations inference",
+        sparse_paths=(
+            "Compiler/src/abstractinterpretation.jl",
+            "Compiler/src/effects.jl",
+            "Compiler/src/bindinginvalidations.jl",
+            "Compiler/src/abstractlattice.jl",
+            "Compiler/src/inferenceresult.jl",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="spark_scala",
+        domain="scala_distributed",
+        repo_url="https://github.com/apache/spark.git",
+        task="Apache Spark DAGScheduler stage dependency TaskSetManager Catalyst Optimizer rules",
+        sparse_paths=(
+            "core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala",
+            "core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala",
+            "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="pekko_scala",
+        domain="scala_actor",
+        repo_url="https://github.com/apache/pekko.git",
+        task="Apache Pekko actor Dispatcher throughput Mailbox bounded queue ActorCell supervision",
+        sparse_paths=(
+            "actor/src/main/scala/org/apache/pekko/dispatch/Dispatcher.scala",
+            "actor/src/main/scala/org/apache/pekko/dispatch/Mailbox.scala",
+            "actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="flutter_dart",
+        domain="dart_ui",
+        repo_url="https://github.com/flutter/flutter.git",
+        task="Flutter Dart RenderObject PipelineOwner dirty layout relayout boundary RenderBox RenderSliver",
+        sparse_paths=(
+            "packages/flutter/lib/src/rendering/object.dart",
+            "packages/flutter/lib/src/rendering/box.dart",
+            "packages/flutter/lib/src/rendering/sliver.dart",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="datatable_r",
+        domain="r_c_hybrid",
+        repo_url="https://github.com/Rdatatable/data.table.git",
+        task="R data.table C radix sort forder parallel fread CSV parser rolling froll",
+        sparse_paths=(
+            "R/data.table.R",
+            "R/froll.R",
+            "src/forder.c",
+            "src/fread.c",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="cython_pycpp",
+        domain="py_cpp_hybrid",
+        repo_url="https://github.com/cython/cython.git",
+        task="Cython compiler AST Optimize passes Buffer protocol TypeInference Python to C codegen",
+        sparse_paths=(
+            "Cython/Compiler/Optimize.py",
+            "Cython/Compiler/Buffer.py",
+            "Cython/Compiler/TypeInference.py",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="polars_pyrs",
+        domain="py_rust_hybrid",
+        repo_url="https://github.com/pola-rs/polars.git",
+        task="Polars Rust predicate pushdown optimizer columnar sort Python LazyFrame PyO3 bridge",
+        sparse_paths=(
+            "crates/polars-plan/src/plans/optimizer/predicate_pushdown/mod.rs",
+            "crates/polars-core/src/chunked_array/ops/sort/mod.rs",
+            "py-polars/src/polars/lazyframe/frame.py",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="lightgbm_pycpp",
+        domain="py_cpp_hybrid",
+        repo_url="https://github.com/microsoft/LightGBM.git",
+        task="LightGBM C++ histogram subtraction leaf-wise serial_tree_learner Python ctypes Dataset bridge",
+        sparse_paths=(
+            "src/treelearner/serial_tree_learner.cpp",
+            "src/treelearner/feature_histogram.hpp",
+            "python-package/lightgbm/basic.py",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="lark_py",
+        domain="python_prime",
+        repo_url="https://github.com/lark-parser/lark.git",
+        task="Lark pure Python Earley SPPF forest CYK LALR(1) table analysis lexer grammar loader",
+        sparse_paths=(
+            "lark/parsers/earley.py",
+            "lark/parsers/earley_forest.py",
+            "lark/parsers/cyk.py",
+            "lark/parsers/lalr_analysis.py",
+            "lark/parsers/grammar_analysis.py",
+            "lark/parsers/lalr_parser_state.py",
+            "lark/lexer.py",
+            "lark/load_grammar.py",
+            "lark/grammar.py",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="mypy_py",
+        domain="python_prime",
+        repo_url="https://github.com/python/mypy.git",
+        task="Mypy pure Python type inference constraint solver subtyping meet join lattice",
+        sparse_paths=(
+            "mypy/constraints.py",
+            "mypy/subtypes.py",
+            "mypy/solve.py",
+            "mypy/meet.py",
+            "mypy/join.py",
+            "mypy/types.py",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="statsmodels_py",
+        domain="python_prime",
+        repo_url="https://github.com/statsmodels/statsmodels.git",
+        task="Statsmodels pure Python Kalman filter state-space GLM IRLS ARIMA innovations solver",
+        sparse_paths=(
+            "statsmodels/tsa/statespace/kalman_filter.py",
+            "statsmodels/genmod/generalized_linear_model.py",
+            "statsmodels/tsa/arima/estimators/innovations.py",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="optuna_py",
+        domain="python_prime",
+        repo_url="https://github.com/optuna/optuna.git",
+        task="Optuna pure Python TPE Parzen estimator truncated normal NSGA-II non-dominated sorting",
+        sparse_paths=(
+            "optuna/samplers/_tpe/sampler.py",
+            "optuna/samplers/_tpe/parzen_estimator.py",
+            "optuna/samplers/_tpe/_truncnorm.py",
+            "optuna/samplers/_tpe/probability_distributions.py",
+            "optuna/samplers/nsgaii/_sampler.py",
+            "optuna/samplers/nsgaii/_elite_population_selection_strategy.py",
+            "optuna/samplers/nsgaii/_crossover.py",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="swift_nio",
+        domain="swift_networking",
+        repo_url="https://github.com/apple/swift-nio.git",
+        task="SwiftNIO SelectableEventLoop ByteBuffer CoW storage ChannelPipeline EventLoopFuture",
+        sparse_paths=(
+            "Sources/NIOPosix/SelectableEventLoop.swift",
+            "Sources/NIOCore/ByteBuffer-core.swift",
+            "Sources/NIOCore/ChannelPipeline.swift",
+            "Sources/NIOCore/EventLoopFuture.swift",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="kotlinx_coroutines",
+        domain="kotlin_async",
+        repo_url="https://github.com/Kotlin/kotlinx.coroutines.git",
+        task="Kotlin Coroutines JobSupport lock-free state machine BufferedChannel segment pool CoroutineScheduler",
+        sparse_paths=(
+            "kotlinx-coroutines-core/common/src/JobSupport.kt",
+            "kotlinx-coroutines-core/common/src/channels/BufferedChannel.kt",
+            "kotlinx-coroutines-core/jvm/src/scheduling/CoroutineScheduler.kt",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="symfony_php",
+        domain="php_web",
+        repo_url="https://github.com/symfony/symfony.git",
+        task="PHP Symfony DI ContainerBuilder graph compiler UrlMatcher HttpKernel request pipeline",
+        sparse_paths=(
+            "src/Symfony/Component/DependencyInjection/ContainerBuilder.php",
+            "src/Symfony/Component/Routing/Matcher/UrlMatcher.php",
+            "src/Symfony/Component/HttpKernel/HttpKernel.php",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="orleans_csharp",
+        domain="csharp_distributed",
+        repo_url="https://github.com/dotnet/orleans.git",
+        task="C# Orleans virtual actor ActivationData turn-based WorkItemGroup MessageCenter Gateway",
+        sparse_paths=(
+            "src/Orleans.Runtime/Catalog/ActivationData.cs",
+            "src/Orleans.Runtime/Scheduler/WorkItemGroup.cs",
+            "src/Orleans.Runtime/Messaging/MessageCenter.cs",
+            "src/Orleans.Runtime/Messaging/Gateway.cs",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="tokio_rust",
+        domain="rust_async",
+        repo_url="https://github.com/tokio-rs/tokio.git",
+        task="Rust Tokio multi-thread work-stealing LIFO queue hierarchical timer wheel mpsc channel park",
+        sparse_paths=(
+            "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+            "tokio/src/runtime/scheduler/multi_thread/queue.rs",
+            "tokio/src/runtime/time/wheel/mod.rs",
+            "tokio/src/sync/mpsc/chan.rs",
+            "tokio/src/runtime/scheduler/multi_thread/mod.rs",
+            "tokio/src/runtime/scheduler/multi_thread/park.rs",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="vuejs_ts",
+        domain="ts_reactive",
+        repo_url="https://github.com/vuejs/core.git",
+        task="Vue 3 TypeScript reactivity dependency tracking computed dirty cache scheduler renderer LIS diff",
+        sparse_paths=(
+            "packages/reactivity/src/effect.ts",
+            "packages/reactivity/src/computed.ts",
+            "packages/reactivity/src/dep.ts",
+            "packages/reactivity/src/reactive.ts",
+            "packages/runtime-core/src/scheduler.ts",
+            "packages/runtime-core/src/renderer.ts",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
+    RepoSpec(
+        slug="timescaledb_sql",
+        domain="c_sql_database",
+        repo_url="https://github.com/timescale/timescaledb.git",
+        task="TimescaleDB C chunk partitioning hypertable metadata SQL DDL continuous aggregates",
+        sparse_paths=(
+            "src/chunk.c",
+            "src/hypertable.c",
+            "sql/hypertable.sql",
+            "sql/chunk.sql",
+            "sql/bookend.sql",
+            "sql/cagg_utils.sql",
+        ),
+        priority=1,
+        wave="wave9",
+    ),
 )
 
 
@@ -960,7 +1307,12 @@ def parse_repo_with_prism_v3(
         evs = extract_skeleton(txt, rel)
         covered: set[int] = set()
         mc = 0
+        prev_end = 0
+        inv_err = False
         for ev in evs:
+            if not (1 <= ev.start_line <= ev.end_line <= raw_lines) or ev.start_line <= prev_end or not ev.signature.strip():
+                inv_err = True
+            prev_end = ev.end_line
             covered.update(range(ev.start_line, ev.end_line + 1))
             if ev.kind == "const":
                 mc = max(mc, ev.end_line - ev.start_line + 1)
@@ -969,6 +1321,8 @@ def parse_repo_with_prism_v3(
         tot_raw_lines += raw_lines
         max_const_repo = max(max_const_repo, mc)
         anomalies: list[str] = []
+        if inv_err:
+            anomalies.append("DISJOINT_INVARIANT_ERR")
         if not evs and raw_tok > 200:
             anomalies.append("UNPARSED_LANG")
         elif cov_pct < 75.0 and raw_lines >= 50:
@@ -1102,7 +1456,7 @@ def write_atlas(conn: sqlite3.Connection, out_dir: pathlib.Path) -> dict[str, An
     unbalanced = sum(1 for r in done if not r["ledger_balanced"])
 
     lines = [
-        "# Prism v3 Open-Source Corpus Token Atlas",
+        "# Prism v5.1 Open-Source Corpus Token Atlas",
         "",
         f"- **Repos parsed:** `{len(done)}` done / `{len(repos)}` tracked (`{sum(1 for r in repos if r['status'] == 'error')}` errors)",
         f"- **Aggregate tokens:** `{tot_raw:,}` raw (`{tot_parsed:,}` parsed, `{tot_unp:,}` unparsed) → `{tot_pkt:,}` packet tokens (**`{agg_eff}x`** effective compression)",
@@ -1121,7 +1475,7 @@ def write_atlas(conn: sqlite3.Connection, out_dir: pathlib.Path) -> dict[str, An
     if anoms:
         lines += [
             "",
-            "## Auto-Detected Parser & Grammar Stress Anomalies (Feed Directly into Prism v4!)",
+            "## Auto-Detected Parser & Grammar Stress Anomalies",
             "",
             "| Repo | File | Ext | RawTok | Cov% | MaxCst | Anomaly |",
             "|---|---|---|---:|---:|---:|---|",
@@ -1202,6 +1556,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ingest-existing", default=None, help="Optional scratch dir holding Waves 2-5 clones to ingest on Prism v3")
     ap.add_argument("--limit", type=int, default=60, help="Max Wave 6-7 repos to crawl in this run")
     ap.add_argument("--reparse-slugs", default="", help="Comma-separated slugs to re-parse even if already marked done")
+    ap.add_argument("--wave", default="", help="Optional wave filter (e.g. wave9)")
     ap.add_argument("--workers", type=int, default=3, help="Concurrent git sparse-clone workers")
     ap.add_argument("--prune-after-parse", action="store_true", help="Delete cloned files after recording Prism v3 metrics")
     ap.add_argument("--force", action="store_true", help="Re-parse repos already marked done")
@@ -1226,7 +1581,14 @@ def main(argv: list[str] | None = None) -> int:
         write_atlas(conn, workdir)
 
     done_slugs = set() if args.force else {r[0] for r in conn.execute("SELECT slug FROM repos WHERE status='done'").fetchall()}
-    queue = [spec for spec in sorted(DEFAULT_MANIFEST, key=lambda s: (0 if s.wave == "wave7" else 1, s.priority, s.slug)) if spec.slug not in done_slugs][: args.limit]
+    def _wave_num(w: str) -> int:
+        m = re.search(r"(\d+)$", w)
+        return int(m.group(1)) if m else 999
+    queue = [
+        spec
+        for spec in sorted(DEFAULT_MANIFEST, key=lambda s: (_wave_num(s.wave), s.priority, s.slug))
+        if spec.slug not in done_slugs and (not args.wave or spec.wave == args.wave)
+    ][: args.limit]
     print(f"=== Crawling {len(queue)} open-source repos (workers={args.workers}) ===", flush=True)
 
     # Phase 1: Parallel sparse-clone, serialized Prism v3 parse & SQLite commit
@@ -1272,8 +1634,8 @@ def main(argv: list[str] | None = None) -> int:
                     shutil.rmtree(dest, ignore_errors=True)
             except Exception as exc:
                 conn.execute(
-                    "INSERT OR REPLACE INTO repos (slug, wave, domain, repo_url, commit_sha, status, error, updated_at) VALUES (?, 'wave6', ?, ?, ?, 'error', ?, ?)",
-                    (spec.slug, spec.domain, spec.repo_url, sha_or_err, f"{type(exc).__name__}: {exc}"[:400], time.time()),
+                    "INSERT OR REPLACE INTO repos (slug, wave, domain, repo_url, commit_sha, status, error, updated_at) VALUES (?, ?, ?, ?, ?, 'error', ?, ?)",
+                    (spec.slug, spec.wave, spec.domain, spec.repo_url, sha_or_err, f"{type(exc).__name__}: {exc}"[:400], time.time()),
                 )
                 conn.commit()
                 print(f"[EXC] {spec.slug:<20} {type(exc).__name__}: {exc}", flush=True)

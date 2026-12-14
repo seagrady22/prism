@@ -88,6 +88,7 @@ from prism.synth import (
     phaser_order_events,
 )
 from prism.skeleton import (
+    SUPPORTED_SKELETON_SUFFIXES,
     CompressedEvent,
     CompressedSkeleton,
     FrozenPrefixSession,
@@ -126,7 +127,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.6.0"
+SERVER_VERSION = "0.6.1"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -257,15 +258,7 @@ _DIR_EXPAND_SKIP_DIRS: frozenset[str] = frozenset(
         ".cache",
     }
 )
-_DIR_EXPAND_SUFFIXES: frozenset[str] = frozenset(
-    {
-        ".py", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl",
-        ".rs", ".go", ".zig", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".sql", ".md", ".markdown",
-        ".java", ".cs", ".kt", ".kts", ".swift",
-        ".php", ".rb", ".rake", ".gemspec", ".sh", ".bash", ".zsh",
-        ".f", ".for", ".f77", ".f90", ".f95", ".f03", ".f08", ".m", ".pl", ".pm", ".t",
-    }
-)
+_DIR_EXPAND_SUFFIXES: frozenset[str] = SUPPORTED_SKELETON_SUFFIXES
 
 
 class SecurityError(ValueError):
