@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v169"
+    assert PARSER_CACHE_VERSION == "prism-skel-v170"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5807,6 +5807,39 @@ def test_tier105_visualforce_mill_faust_man2_twine_extractors() -> None:
     tevs = extract_skeleton(tw, "story.tw")
     _assert_disjoint_invariants(tevs, len(tw.splitlines()))
     assert any("tw:Hall" in e.event_id for e in tevs)
+
+
+def test_tier106_hpc_hidl_hlslinc_lsp_jenkins_extractors() -> None:
+    # 1. HPC/DFT (.vasp/.poscar/.incar/.kpoints/.orca/.gamess/.qchem/.prm, #512)
+    orca = "%pal nprocs 8 end\n* xyz 0 1\nO 0 0 0\n*\n"
+    oevs = extract_skeleton(orca, "run.orca")
+    _assert_disjoint_invariants(oevs, len(orca.splitlines()))
+    assert any("hpc:pal" in e.event_id for e in oevs)
+
+    # 2. Systems/Policy (.hidl/.xpcom/.casbin/.oscal/.polkit/.rev/.la, #513)
+    cas = "[request_definition]\nr = sub, obj, act\n[matchers]\nm = r.sub == p.sub\n"
+    cevs = extract_skeleton(cas, "rbac.casbin")
+    _assert_disjoint_invariants(cevs, len(cas.splitlines()))
+    assert any("sec:matchers" in e.event_id for e in cevs)
+
+    # 3. Game Assets (.shadergraph/.hlslinc/.mat/.anim/.asset/.meta, #514)
+    hlsl = '#include "common.hlslinc"\nstruct Surf { float3 a; };\nfloat3 brdf(Surf s) { return s.a; }\n'
+    hevs = extract_skeleton(hlsl, "pbr.hlslinc")
+    _assert_disjoint_invariants(hevs, len(hlsl.splitlines()))
+    assert any("hlsl:brdf" in e.event_id for e in hevs)
+
+    # 4. Classic Langs (.forth/.lsp/.gst/.objc/.eiffel, #515)
+    lsp = "(defun add (a b) (+ a b))\n(defstruct vec x y)\n"
+    levs = extract_skeleton(lsp, "core.lsp")
+    _assert_disjoint_invariants(levs, len(lsp.splitlines()))
+    assert any("lsp:add" in e.event_id for e in levs)
+
+    # 5. Packaging/Build (.apkbuild/.pkgbuild/.pkgproj/.containerfile/.jenkinsfile/.justfile/.vagrantfile/.packer, #516)
+    jk = "pipeline {\n  stage('Build') {\n    steps { sh 'make' }\n  }\n}\n"
+    jevs = extract_skeleton(jk, "ci.jenkinsfile")
+    _assert_disjoint_invariants(jevs, len(jk.splitlines()))
+    assert any("pkg:Build" in e.event_id for e in jevs)
+
 
 
 

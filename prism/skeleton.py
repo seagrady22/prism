@@ -563,6 +563,11 @@ __all__ = [
     "extract_music_tab_strudel_skeleton",
     "extract_mbox_mdoc_man_skeleton",
     "extract_game_mod_twine_skeleton",
+    "extract_hpc_vasp_orca_skeleton",
+    "extract_hidl_casbin_polkit_skeleton",
+    "extract_shadergraph_unity_asset_skeleton",
+    "extract_classic_forth_lsp_objc_skeleton",
+    "extract_pkgbuild_jenkins_packer_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -758,6 +763,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mxl", ".tab", ".ptb", ".tg", ".strudel", ".faust",
         ".mbox", ".mime", ".mdoc", ".me", ".ms", ".2", ".7", ".8",
         ".mcmeta", ".tw", ".ks", ".celtx", ".nfo", ".ase",
+        ".vasp", ".poscar", ".incar", ".kpoints", ".orca", ".gamess", ".qchem", ".prm",
+        ".hidl", ".xpcom", ".casbin", ".oscal", ".polkit", ".rev", ".la",
+        ".shadergraph", ".hlslinc", ".mat", ".anim", ".asset", ".meta",
+        ".forth", ".lsp", ".gst", ".objc", ".eiffel",
+        ".apkbuild", ".pkgbuild", ".pkgproj", ".containerfile", ".jenkinsfile", ".justfile", ".vagrantfile", ".packer",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7434,6 +7444,36 @@ def extract_game_mod_twine_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_hpc_vasp_orca_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_hpc_vasp_orca_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hidl_casbin_polkit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_hidl_casbin_polkit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shadergraph_unity_asset_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_shadergraph_unity_asset_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_classic_forth_lsp_objc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_classic_forth_lsp_objc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pkgbuild_jenkins_packer_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_pkgbuild_jenkins_packer_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8463,6 +8503,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_mbox_mdoc_man_skeleton(source, path, band=band)
     if suf in (".mcmeta", ".tw", ".ks", ".celtx", ".nfo", ".ase"):
         return extract_game_mod_twine_skeleton(source, path, band=band)
+    if suf in (".vasp", ".poscar", ".incar", ".kpoints", ".orca", ".gamess", ".qchem", ".prm"):
+        return extract_hpc_vasp_orca_skeleton(source, path, band=band)
+    if suf in (".hidl", ".xpcom", ".casbin", ".oscal", ".polkit", ".rev", ".la"):
+        return extract_hidl_casbin_polkit_skeleton(source, path, band=band)
+    if suf in (".shadergraph", ".hlslinc", ".mat", ".anim", ".asset", ".meta"):
+        return extract_shadergraph_unity_asset_skeleton(source, path, band=band)
+    if suf in (".forth", ".lsp", ".gst", ".objc", ".eiffel"):
+        return extract_classic_forth_lsp_objc_skeleton(source, path, band=band)
+    if suf in (".apkbuild", ".pkgbuild", ".pkgproj", ".containerfile", ".jenkinsfile", ".justfile", ".vagrantfile", ".packer"):
+        return extract_pkgbuild_jenkins_packer_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
