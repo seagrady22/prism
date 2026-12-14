@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v10"
+    assert PARSER_CACHE_VERSION == "prism-skel-v11"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -737,3 +737,93 @@ def test_tier8_erlang_clojure_and_cuda_extractors() -> None:
     assert any(e.event_id.endswith("::detail.get_item") and e.kind == "func" for e in nevs)
     assert any(e.event_id.endswith("::detail.DispatchRadixSort") and e.kind == "class" for e in nevs)
     assert max((e.end_line - e.start_line + 1) for e in nevs if e.kind == "const") <= 2
+
+
+def test_tier9_solidity_systemverilog_and_nim_extractors() -> None:
+    # 1. Solidity (.sol): pragma/import, contract container, modifier, function, struct, event
+    sol_src = (
+        "// SPDX-License-Identifier: MIT\n"
+        "pragma solidity ^0.8.24;\n"
+        "import {IPoolManager} from './IPoolManager.sol';\n\n"
+        "contract PoolManager {\n"
+        "    struct Slot0 { uint160 sqrtPriceX96; }\n"
+        "    event Swap(address indexed sender);\n\n"
+        "    modifier onlyUnlocked() {\n"
+        "        _;\n"
+        "    }\n\n"
+        "    /// Execute swap\n"
+        "    function swap(int256 amount) external onlyUnlocked returns (int256) {\n"
+        "        return amount;\n"
+        "    }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sol_src, "PoolManager.sol")
+    _assert_disjoint_invariants(sevs, len(sol_src.splitlines()))
+    assert sevs[0].kind == "imports" and sevs[0].end_line == 3
+    assert any(e.event_id.endswith("::PoolManager") and e.kind == "class" and e.container_end_line == 17 for e in sevs)
+    assert any(e.event_id.endswith("::PoolManager.swap") and e.kind == "method" and e.start_line == 13 for e in sevs)
+
+    # 2. SystemVerilog (.sv): module container, localparam, always_ff, function
+    sv_src = (
+        "`include \"prim_assert.sv\"\n"
+        "module ibex_core #(\n"
+        "  parameter int XLEN = 32\n"
+        ") (\n"
+        "  input logic clk_i\n"
+        ");\n"
+        "  localparam int WIDTH = 32;\n"
+        "  function automatic logic [31:0] add1(input logic [31:0] x);\n"
+        "    return x + 1;\n"
+        "  endfunction\n"
+        "  always_ff @(posedge clk_i) begin : reg_stage\n"
+        "    q <= d;\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    vevs = extract_skeleton(sv_src, "ibex_core.sv")
+    _assert_disjoint_invariants(vevs, len(sv_src.splitlines()))
+    assert vevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::ibex_core") and e.kind == "class" and e.container_end_line == 14 for e in vevs)
+    assert any(e.event_id.endswith("::ibex_core.add1") and e.kind == "method" for e in vevs)
+    assert any(e.event_id.endswith("::ibex_core.reg_stage") for e in vevs)
+
+    # 3. Nim (.nim): import, multi-type section, proc with nested #[ ]# comment
+    nim_src = (
+        "import std/[tables, sequtils]\n\n"
+        "type\n"
+        "  NodeKind* = enum\n"
+        "    nkInt, nkCall\n"
+        "  PNode* = ref object\n"
+        "    kind*: NodeKind\n\n"
+        "## Evaluate expression\n"
+        "proc semExpr*(n: PNode): PNode =\n"
+        "  #[ nested #[ comment ]# ]#\n"
+        "  result = n\n"
+    )
+    nmevs = extract_skeleton(nim_src, "sem.nim")
+    _assert_disjoint_invariants(nmevs, len(nim_src.splitlines()))
+    assert nmevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::NodeKind") and e.kind == "class" for e in nmevs)
+    assert any(e.event_id.endswith("::PNode") and e.kind == "class" for e in nmevs)
+    assert any(e.event_id.endswith("::semExpr") and e.kind == "func" and e.start_line == 9 and e.end_line == 12 for e in nmevs)
+
+    # 4. Wave 15 regressions: Nim col-0 `): Ret =` multi-line proc sig + C inline macro attributes (`METHODDEF`, `BROTLI_MODEL`, `LZ4_PACK`)
+    nim_ml = (
+        "proc addBlock*(\n"
+        "  self: ref Processor\n"
+        "): bool {.async.} =\n"
+        "  result = true\n"
+    )
+    nm2 = extract_skeleton(nim_ml, "block_processor.nim")
+    _assert_disjoint_invariants(nm2, len(nim_ml.splitlines()))
+    assert len(nm2) == 1 and nm2[0].end_line == 4
+
+    c_inline_macros = (
+        "METHODDEF(int) decompress_onepass(int x);\n"
+        "static BROTLI_MODEL(\"small\") int kSeed[2] = {1, 2};\n"
+        "LZ4_PACK(typedef struct { int u16; }) LZ4_unalign16;\n"
+        "static int *deadlock_graph ABSL_GUARDED_BY(mu) ABSL_PT_GUARDED_BY(mu);\n"
+    )
+    cevs = extract_skeleton(c_inline_macros, "codec.c")
+    _assert_disjoint_invariants(cevs, len(c_inline_macros.splitlines()))
+    assert len(cevs) == 4

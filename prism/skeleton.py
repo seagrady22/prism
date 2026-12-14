@@ -81,6 +81,9 @@ __all__ = [
     "extract_ocaml_skeleton",
     "extract_erlang_skeleton",
     "extract_clojure_skeleton",
+    "extract_solidity_skeleton",
+    "extract_systemverilog_skeleton",
+    "extract_nim_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -96,7 +99,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
     {
         # Tier 1-4 (Original 9 languages)
         ".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".sql",
-        ".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl", ".cu", ".cuh",
+        ".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl", ".c++", ".cu", ".cuh",
         ".go", ".zig",
         # Tier 5 (Prism v5 — 10 new universal OSS languages = 19 total!)
         ".java", ".cs", ".kt", ".kts", ".swift",
@@ -108,9 +111,10 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8 (Whitepaper + Erlang + Clojure = 30 universal languages + CUDA C++!)
+        # Tier 8-9 (Whitepaper + Erlang + Clojure + Solidity + SystemVerilog + Nim = 33 universal languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
+        ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -1402,7 +1406,7 @@ _CPP_MULTI_PUNCT = (
 )
 # ALL-CAPS function-like macro names (`G_DEFINE_TYPE_WITH_CODE`, `GDCLASS`, `UCLASS`, `CL_API_SUFFIX__VERSION_1_0`)
 _CPP_CAPS_MACRO_RX = re.compile(r"[A-Z_][A-Z0-9_]{2,}\Z")
-_CPP_SUFFIXES = frozenset({".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl", ".cu", ".cuh"})
+_CPP_SUFFIXES = frozenset({".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl", ".c++", ".cu", ".cuh"})
 _CPP_ATTR_KW = frozenset({"alignas", "__attribute__", "__declspec", "__launch_bounds__", "decltype", "noexcept", "sizeof", "alignof"})
 _CPP_QUAL_KW = frozenset({"const", "volatile", "noexcept", "override", "final", "mutable", "throw"})
 # `__`-prefixed identifiers that are types / keywords / expressions, never a Linux/GCC/Sparse attribute macro
@@ -2571,6 +2575,16 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     if attr_end != -1:
                         k = attr_end
                         continue
+                if tk.kind == "IDENT" and _CPP_CAPS_MACRO_RX.match(tk.text) and k + 1 < hi and code_toks[k + 1].text == "(":
+                    # Inline ALL-CAPS attribute/return-type/pack macro on same line (`METHODDEF(int) fn(...)`, `BROTLI_MODEL("small") uint32_t x`, `LZ4_PACK(...) T;`)
+                    end_p = _cpp_match_balanced(code_toks, k + 1, "(", ")", hi)
+                    if (
+                        end_p + 1 < hi
+                        and code_toks[end_p + 1].start_line == code_toks[end_p].end_line
+                        and code_toks[end_p + 1].text not in ("{", ";", ":", "->")
+                    ):
+                        k = end_p + 1
+                        continue
                 if tk.kind == "IDENT" and tk.text == "operator":
                     op_name, k = _cpp_skip_operator_name(code_toks, k, hi)
                     continue
@@ -3421,6 +3435,24 @@ def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None)
     return _fn(source, path, band=band)
 
 
+def extract_solidity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier9 import extract_solidity_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemverilog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier9 import extract_systemverilog_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nim_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier9 import extract_nim_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3486,6 +3518,12 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_erlang_skeleton(source, path, band=band)
     if suf in (".clj", ".cljc", ".cljs"):
         return extract_clojure_skeleton(source, path, band=band)
+    if suf == ".sol":
+        return extract_solidity_skeleton(source, path, band=band)
+    if suf in (".sv", ".svh", ".v"):
+        return extract_systemverilog_skeleton(source, path, band=band)
+    if suf in (".nim", ".nims"):
+        return extract_nim_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
