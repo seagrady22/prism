@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v145"
+    assert PARSER_CACHE_VERSION == "prism-skel-v146"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5160,6 +5160,38 @@ def test_tier89_sage_curry_step_fasta_uplugin_extractors() -> None:
     uevs = extract_skeleton(up, "Voxel.uplugin")
     _assert_disjoint_invariants(uevs, len(up.splitlines()))
     assert any("ue:FriendlyName" in e.event_id for e in uevs)
+
+
+def test_tier90_musicxml_pact_gltf_jags_xproc_extractors() -> None:
+    # 1. ABC / MEI / MusicXML (.abc/.mei/.musicxml, #432)
+    abc = "X:1\nT:Reel\nK:Edor\n|:D2|EBBA|\n"
+    aevs = extract_skeleton(abc, "reel.abc")
+    _assert_disjoint_invariants(aevs, len(abc.splitlines()))
+    assert any("abc:T_Reel" in e.event_id for e in aevs)
+
+    # 2. Pact / Ride / Fe / Scilla / Tolk (.pact/.ride/.fe/.scilla/.tolk, #433)
+    pact = '(namespace "free")\n(module coin GOV\n  (defun transfer (a b) true)\n)\n'
+    pevs = extract_skeleton(pact, "coin.pact")
+    _assert_disjoint_invariants(pevs, len(pact.splitlines()))
+    assert any("module:coin" in e.event_id for e in pevs) and any("defun:transfer" in e.event_id for e in pevs)
+
+    # 3. glTF / OFF / KiCadPro (.gltf/.off/.kicad_pro, #434)
+    gl = '{\n  "asset": {"version": "2.0"},\n  "scenes": []\n}\n'
+    gevs = extract_skeleton(gl, "s.gltf")
+    _assert_disjoint_invariants(gevs, len(gl.splitlines()))
+    assert any("gltf:asset" in e.event_id for e in gevs)
+
+    # 4. JAGS / BUGS / Mata / Codon / Coconut (.jags/.bugs/.mata/.codon/.coco, #435)
+    coco = "from math import sqrt\ndef norm(x, y) = sqrt(x**2 + y**2)\ndata Vec(x, y)\n"
+    cevs = extract_skeleton(coco, "vec.coco")
+    _assert_disjoint_invariants(cevs, len(coco.splitlines()))
+    assert any("def:norm" in e.event_id for e in cevs) and any("class:Vec" in e.event_id for e in cevs)
+
+    # 5. N-Quads / TriG / XProc / Ion (.nq/.trig/.xproc/.xpl/.ion, #436)
+    xpl = '<p:declare-step name="main">\n  <p:input port="src"/>\n  <p:output port="out"/>\n</p:declare-step>\n'
+    xevs = extract_skeleton(xpl, "pipe.xpl")
+    _assert_disjoint_invariants(xevs, len(xpl.splitlines()))
+    assert any("declare-step_main" in e.event_id for e in xevs)
 
 
 
