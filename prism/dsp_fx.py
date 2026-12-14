@@ -145,7 +145,7 @@ _LICENSE_BANNER_RX = re.compile(
 _ARCH_MOTIF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("durability_watermark", re.compile(r"\b(?:commit(?:ted|Index|To)|fsync|fdatasync|wal_[a-z0-9_]+|checkpoint|durable|watermark|appliedIndex|sync_data)\b", re.IGNORECASE)),
     ("checksum_integrity", re.compile(r"\b(?:crc32|crc64|xxhash|sha256|checksum|digest|corrupt(?:ion)?|verify_?hash)\b", re.IGNORECASE)),
-    ("duty_cycle_pacing", re.compile(r"\b(?:token_?bucket|rate_?limit|pacer|pacing|burst|tenacity|time_?limit|budget_?us|throttle|backpressure)\b", re.IGNORECASE)),
+    ("duty_cycle_pacing", re.compile(r"\b(?:token_?bucket|rate_?limit|pacer|pacing|burst|tenacity|time_?limit|budget_?us|throttle|backpressure|duty_?cycle|dutyCycle|slowTick)\b", re.IGNORECASE)),
     ("atomic_cas_gate", re.compile(r"\b(?:compare_?exchange|CompareAndSwap|atomic_?fetch|cas_|__sync_bool_compare|__sync_val_compare)\b")),
     ("memory_ordering_fence", re.compile(r"\b(?:atomic_?load|atomic_?store|memory_order_(?:acquire|release|acq_rel|seq_cst)|atomic_thread_fence|smp_[rw]?mb|__atomic_load)\b")),
     ("rwlock_generation", re.compile(r"\b(?:RLock|RUnlock|shared_lock|unique_lock|rwlock|genid|seq_?lock|tbl_chng_cnt|read_?lock|write_?lock)\b")),
@@ -1465,9 +1465,15 @@ def vocoder_cross_synth(
         exc = row["excitation"]
         src = carrier_sources.get(ev.path, "")
         short_leaf = _leaf_name(ev).split(".")[-1].split("::")[-1].lower()
-        # Never let 1-line macros/constants or >2 near-identical virtual overrides (e.g. read/write)
-        # monopolize [full] slots and crowd out distinct core functions.
-        is_substantive = ev.kind in _CODE_KINDS and ev.raw_tokens >= 18
+        # Never let 1-line structs/macros/getters or >2 near-identical virtual overrides
+        # monopolize [full] slots and crowd out distinct stateful functions.
+        span_lines = max(1, ev.end_line - ev.start_line + 1)
+        is_substantive = (
+            ev.kind in _CODE_KINDS
+            and ev.raw_tokens >= 24
+            and span_lines >= 5
+            and (row["slew"]["transients"] >= 1 or ev.raw_tokens >= 45)
+        )
         under_override_cap = full_leaf_counts[short_leaf] < 2
         promote_full = is_substantive and under_override_cap and (exc >= 1.25 or (included_full < 2 and exc >= 0.75))
         if (
