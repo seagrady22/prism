@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v163"
+    assert PARSER_CACHE_VERSION == "prism-skel-v165"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5644,6 +5644,57 @@ def test_tier101_debian_firmware_bio_pd_graphqls_extractors() -> None:
     gevs = extract_skeleton(gqls, "schema.graphqls")
     _assert_disjoint_invariants(gevs, len(gqls.splitlines()))
     assert len(gevs) >= 2
+
+
+def test_tier102_luau_blp_nextflow_valve_flux_extractors() -> None:
+    # 1. Luau/YueScript/Teal (.luau/.yue/.tl, #492)
+    luau = "local Http = require(script.Http)\nexport type Vec3 = { x: number }\nlocal function dot(a: Vec3): number\n  return a.x\nend\n"
+    levs = extract_skeleton(luau, "math.luau")
+    _assert_disjoint_invariants(levs, len(luau.splitlines()))
+    assert any("fn:dot" in e.event_id for e in levs)
+
+    # 2. GTK4 Blueprint/FXML/QtUI (.blp/.fxml/.jrxml/.ui/.qrc, #493)
+    blp = "using Gtk 4.0;\ntemplate $MainWindow : Gtk.Window {\n  Gtk.Label { label: 'Hi'; }\n}\n"
+    bevs = extract_skeleton(blp, "win.blp")
+    _assert_disjoint_invariants(bevs, len(blp.splitlines()))
+    assert any("blp:template" in e.event_id for e in bevs)
+
+    # 3. Nextflow/ROS-IDL (.nf/.msg/.srv/.action/.srdf, #494)
+    nf = "include { QC } from './qc'\nprocess RUN {\n  script: 'echo ok'\n}\nworkflow {\n  RUN()\n}\n"
+    nevs = extract_skeleton(nf, "main.nf")
+    _assert_disjoint_invariants(nevs, len(nf.splitlines()))
+    assert any("nf:process:RUN" in e.event_id for e in nevs)
+
+    # 4. Source/Valve KeyValues (.vdf/.vmt/.vmf/.qc/.smd, #495)
+    vdf = '"GameInfo"\n{\n  game "HL2"\n}\n'
+    vevs = extract_skeleton(vdf, "game.vdf")
+    _assert_disjoint_invariants(vevs, len(vdf.splitlines()))
+    assert any("vdf:GameInfo" in e.event_id for e in vevs)
+
+    # 5. PromQL/LogQL/KQL/Flux/SOQL (.promql/.logql/.kql/.flux/.soql/.sosl, #496)
+    flux = 'package alerts\nimport "math"\nhighCpu = (tables=<-) => tables |> mean()\n'
+    fevs = extract_skeleton(flux, "alerts.flux")
+    _assert_disjoint_invariants(fevs, len(flux.splitlines()))
+    assert any("flux:highCpu" in e.event_id for e in fevs)
+
+    # Wave 108 real-OSS regression: ScalaTest FunSuite & WordSpec DSL blocks inside class body
+    sc_src = (
+        'class ClusterSpec extends AnyFunSuite {\n'
+        '  test("wildcard select") {\n'
+        '    assert(true)\n'
+        '  }\n'
+        '  "Cache" must {\n'
+        '    "evict stale entries" in {\n'
+        '      assert(1 == 1)\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+    )
+    scevs = extract_skeleton(sc_src, "ClusterSpec.scala")
+    _assert_disjoint_invariants(scevs, len(sc_src.splitlines()))
+    assert any("ClusterSpec.test" in e.event_id for e in scevs)
+    assert any("ClusterSpec.must.in" in e.event_id for e in scevs)
+
 
 
 

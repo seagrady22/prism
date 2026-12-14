@@ -543,6 +543,11 @@ __all__ = [
     "extract_bio_fa_mol2_skeleton",
     "extract_pd_maxpat_rib_skeleton",
     "extract_graphqls_mdx_mermaid_skeleton",
+    "extract_luau_yue_teal_skeleton",
+    "extract_blp_fxml_qtui_skeleton",
+    "extract_nextflow_ros_idl_skeleton",
+    "extract_valve_vdf_qc_skeleton",
+    "extract_obs_query_dsl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -718,6 +723,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fa", ".faa", ".fna", ".mol2", ".smi", ".smiles",
         ".pd", ".maxpat", ".rib",
         ".graphqls", ".mdx", ".mermaid", ".wsd",
+        ".luau", ".yue", ".tl",
+        ".blp", ".fxml", ".jrxml", ".ui", ".qrc",
+        ".nf", ".msg", ".srv", ".action", ".srdf",
+        ".vdf", ".vmt", ".vmf", ".qc", ".smd",
+        ".promql", ".logql", ".kql", ".flux", ".soql", ".sosl",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7274,6 +7284,36 @@ def extract_graphqls_mdx_mermaid_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_luau_yue_teal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_luau_yue_teal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_blp_fxml_qtui_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_blp_fxml_qtui_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nextflow_ros_idl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_nextflow_ros_idl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_valve_vdf_qc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_valve_vdf_qc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_obs_query_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_obs_query_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8263,6 +8303,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_pd_maxpat_rib_skeleton(source, path, band=band)
     if suf in (".graphqls", ".mdx", ".mermaid", ".wsd"):
         return extract_graphqls_mdx_mermaid_skeleton(source, path, band=band)
+    if suf in (".luau", ".yue", ".tl"):
+        return extract_luau_yue_teal_skeleton(source, path, band=band)
+    if suf in (".blp", ".fxml", ".jrxml", ".ui", ".qrc"):
+        return extract_blp_fxml_qtui_skeleton(source, path, band=band)
+    if suf in (".nf", ".msg", ".srv", ".action", ".srdf"):
+        return extract_nextflow_ros_idl_skeleton(source, path, band=band)
+    if suf in (".vdf", ".vmt", ".vmf", ".qc", ".smd"):
+        return extract_valve_vdf_qc_skeleton(source, path, band=band)
+    if suf in (".promql", ".logql", ".kql", ".flux", ".soql", ".sosl"):
+        return extract_obs_query_dsl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

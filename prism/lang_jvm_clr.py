@@ -622,6 +622,14 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
     m = _SCALA_VAL_RX.match(h)
     if m:
         return ("member", m.group(1).strip("`"), "const")
+    if cls and has_body:
+        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite)\s*\(", h)
+        if m_dsl:
+            return ("member", m_dsl.group(1), "method")
+        m_spec = re.search(r"\b(should|must|can|when|which|in)\s*$", h)
+        if m_spec:
+            kw = m_spec.group(1)
+            return ("member", kw, "method") if kw == "in" else ("type", kw, "spec")
     return None
 
 
