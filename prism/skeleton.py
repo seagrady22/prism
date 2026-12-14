@@ -79,6 +79,7 @@ __all__ = [
     "extract_r_skeleton",
     "extract_haskell_skeleton",
     "extract_ocaml_skeleton",
+    "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
     "score_task_relevance",
@@ -105,6 +106,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
+        # Tier 8 (Whitepaper / Research Paper Grammar — Language #28!)
+        ".tex", ".latex", ".bib", ".wp",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -3309,6 +3312,12 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
     suf = Path(path).suffix.lower()
@@ -3364,6 +3373,8 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_haskell_skeleton(source, path, band=band)
     if suf in (".ml", ".mli"):
         return extract_ocaml_skeleton(source, path, band=band)
+    if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
+        return extract_whitepaper_skeleton(source, path, band=band)
     return ()
 
 
