@@ -755,6 +755,16 @@ def extract_nim_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
         i += 1
 
+    if not events:
+        first_ne = next((k for k, ln in enumerate(lines) if ln.strip()), -1)
+        if first_ne != -1:
+            cur, part = 0, 1
+            while cur < n:
+                ce = min(n - 1, cur + 139)
+                sig = next((lines[k].strip() for k in range(cur, ce + 1) if lines[k].strip()), lines[first_ne].strip())
+                events.append(_ev(path, unique(f"nim_doc_p{part}" if n > 180 else "nim_doc", cur + 1), "doc", cur + 1, ce + 1, _sig_from_line(sig), lines, b))
+                cur, part = ce + 1, part + 1
+
     return tuple(events)
 
 

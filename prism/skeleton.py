@@ -368,6 +368,11 @@ __all__ = [
     "extract_jcl_skeleton",
     "extract_rpgle_skeleton",
     "extract_qss_skeleton",
+    "extract_server_conf_skeleton",
+    "extract_editorconfig_skeleton",
+    "extract_resx_skeleton",
+    "extract_apple_ib_skeleton",
+    "extract_fpga_constraints_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -457,6 +462,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vm", ".vtl", ".lib", ".upf", ".dtx", ".ins", ".jsp",
         ".xaml", ".axaml", ".textproto", ".prototxt", ".rl", ".fea", ".vb", ".bas",
         ".q", ".k", ".apl", ".dyalog", ".jcl", ".rpgle", ".rpg", ".qss",
+        ".conf", ".htaccess", ".editorconfig", ".resx", ".xib", ".storyboard", ".ucf", ".qsf", ".lpf",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -465,6 +471,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         "Dockerfile", "Containerfile",
         "meson.build", "meson_options.txt",
         "justfile", "Justfile",
+        ".editorconfig", ".htaccess",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -5812,6 +5819,36 @@ def extract_qss_skeleton(source: str, path: str, *, band: str | None = None) -> 
     return _fn(source, path, band=band)
 
 
+def extract_server_conf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_server_conf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_editorconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_editorconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_resx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_resx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apple_ib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_apple_ib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fpga_constraints_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_fpga_constraints_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6451,6 +6488,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_rpgle_skeleton(source, path, band=band)
     if suf == ".qss":
         return extract_qss_skeleton(source, path, band=band)
+    if suf in (".conf", ".htaccess") or Path(path).name == ".htaccess":
+        return extract_server_conf_skeleton(source, path, band=band)
+    if suf == ".editorconfig" or Path(path).name == ".editorconfig":
+        return extract_editorconfig_skeleton(source, path, band=band)
+    if suf == ".resx":
+        return extract_resx_skeleton(source, path, band=band)
+    if suf in (".xib", ".storyboard"):
+        return extract_apple_ib_skeleton(source, path, band=band)
+    if suf in (".ucf", ".qsf", ".lpf"):
+        return extract_fpga_constraints_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

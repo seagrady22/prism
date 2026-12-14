@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v113"
+    assert PARSER_CACHE_VERSION == "prism-skel-v115"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4325,6 +4325,40 @@ def test_tier66_q_apl_jcl_rpgle_qss_extractors() -> None:
     sevs = extract_skeleton(qss, "dark.qss")
     _assert_disjoint_invariants(sevs, len(qss.splitlines()))
     assert any("QPushButton#ok:hover" in e.event_id for e in sevs)
+
+
+def test_tier67_conf_editorconfig_resx_apple_ib_fpga_extractors() -> None:
+    # 1. Apache / Unix Server Config (.conf/.htaccess)
+    conf = "Include /etc/httpd/mods.conf\n<VirtualHost *:80>\n  ServerName demo\n</VirtualHost>\n"
+    cevs = extract_skeleton(conf, "site.conf")
+    _assert_disjoint_invariants(cevs, len(conf.splitlines()))
+    assert cevs[0].kind == "imports" and any("VirtualHost" in e.event_id for e in cevs)
+
+    # 2. EditorConfig (.editorconfig — bare dotfile basename!)
+    ec = "root = true\n[*]\nindent_style = space\n[*.py]\nindent_size = 4\n"
+    eevs = extract_skeleton(ec, ".editorconfig")
+    _assert_disjoint_invariants(eevs, len(ec.splitlines()))
+    assert eevs[0].kind == "imports" and any("glob:*.py" in e.event_id for e in eevs)
+
+    # 3. .NET ResX XML (.resx)
+    rx = '<root>\n  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>\n  <data name="Hello"><value>Hi</value></data>\n</root>\n'
+    revs = extract_skeleton(rx, "App.resx")
+    _assert_disjoint_invariants(revs, len(rx.splitlines()))
+    assert any("resheader" in e.event_id for e in revs) and any("data:Hello" in e.event_id for e in revs)
+
+    # 4. Apple Interface Builder (.xib/.storyboard)
+    xib = '<document type="com.apple.InterfaceBuilder3">\n  <dependencies/>\n  <scenes>\n    <scene sceneID="s1">\n      <viewController customClass="HomeVC"/>\n    </scene>\n  </scenes>\n</document>\n'
+    xevs = extract_skeleton(xib, "Main.storyboard")
+    _assert_disjoint_invariants(xevs, len(xib.splitlines()))
+    assert any("viewController:HomeVC" in e.event_id for e in xevs)
+
+    # 5. FPGA Constraints (.ucf/.qsf/.lpf) + leading banner header & Nim non-empty fallback
+    qsf = '# Altera banner\n\nset_global_assignment -name FAMILY "Cyclone V"\nset_location_assignment PIN_A1 -to clk\n'
+    fevs = extract_skeleton(qsf, "top.qsf")
+    _assert_disjoint_invariants(fevs, len(qsf.splitlines()))
+    assert fevs[0].kind == "doc" and fevs[1].kind == "imports" and len(fevs) == 3
+    nim_fb = "MODULE IO;\n  proc OpenInput*;\n  BEGIN\n  END OpenInput;\nEND IO.\n"
+    assert len(extract_skeleton(nim_fb, "IO.nim")) == 1
 
 
 
