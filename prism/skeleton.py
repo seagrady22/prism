@@ -603,6 +603,11 @@ __all__ = [
     "extract_ibis_ragel_cartfile_skeleton",
     "extract_vpn_wg_netops_skeleton",
     "extract_apparmor_rsyslog_sec_skeleton",
+    "extract_prism_maude_uppaal_skeleton",
+    "extract_clif_qbe_sil_ir_skeleton",
+    "extract_arff_pcd_envi_skeleton",
+    "extract_clips_icon_simula_skeleton",
+    "extract_djot_markdoc_kern_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -838,6 +843,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ibis", ".spf", ".ragel", ".cartfile",
         ".ovpn", ".wg", ".ipsec", ".hosts", ".resolv", ".fstab",
         ".apparmor", ".aa", ".sudoers", ".crontab", ".logrotate", ".rsyslog", ".audit",
+        ".prism", ".maude", ".uppaal", ".xta", ".promela", ".nusmv", ".casl", ".zed",
+        ".clif", ".qbe", ".sil", ".hir", ".tir", ".bir", ".gimple", ".rtl",
+        ".arff", ".pcd", ".pts", ".grd", ".hdr", ".ewkt", ".libsvm",
+        ".clp", ".jess", ".icn", ".icon", ".sno", ".snobol", ".sim", ".simula", ".alg", ".pl1",
+        ".dj", ".djot", ".markdoc", ".tid", ".t2t", ".krn", ".mml",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4518,39 +4528,59 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = end
             continue
 
-        # Container (`struct` / `enum` / `union` / `opaque`): its direct `fn` members become `Name.method`
-        class_eid = unique(name, start)
-        class_name = class_eid[len(path) + 2:]
-        methods: list[tuple[int, int, int, str]] = []
-        base_depth = _bracket_delta(ml)
-        depth = base_depth
-        j = i + 1
-        while j < end - 1:
-            m_meth = _ZIG_FN_RX.match(mlines[j]) if (base_depth > 0 and depth == base_depth) else None
-            if not m_meth:
+        # Container (`struct` / `enum` / `union` / `opaque`): direct `fn` members + nested containers
+        def _emit_zig_container(c_first: int, c_decl: int, c_end: int, c_name: str, max_depth: int = 4) -> None:
+            c_start = c_first + 1
+            class_eid = unique(c_name, c_start)
+            class_name = class_eid[len(path) + 2:]
+            children: list[tuple[str, int, int, int, str]] = []
+            base_depth = _bracket_delta(mlines[c_decl])
+            depth = base_depth
+            prev_end = c_decl + 1
+            j = c_decl + 1
+            while j < c_end - 1:
+                if base_depth > 0 and depth == base_depth:
+                    m_meth = _ZIG_FN_RX.match(mlines[j])
+                    if m_meth:
+                        m_end = min(_zig_item_end(mlines, j, block_ends=True), c_end - 1)
+                        m_first = _slash_doc_start(lines, j, prev_end)
+                        children.append(("method", m_first, j, m_end, m_meth.group(1)))
+                        prev_end = m_end
+                        j = max(j + 1, m_end)
+                        continue
+                    if max_depth > 0:
+                        ml_sub = mlines[j].lstrip()
+                        m_sub = _ZIG_DECL_RX.match(ml_sub)
+                        if m_sub and _ZIG_CONTAINER_RX.search(ml_sub, m_sub.end()):
+                            m_end = min(_zig_item_end(mlines, j, block_ends=False), c_end - 1)
+                            m_first = _slash_doc_start(lines, j, prev_end)
+                            children.append(("container", m_first, j, m_end, m_sub.group(2)))
+                            prev_end = m_end
+                            j = max(j + 1, m_end)
+                            continue
                 depth += _bracket_delta(mlines[j])
                 j += 1
-                continue
-            m_end = min(_zig_item_end(mlines, j, block_ends=True), end - 1)
-            m_first = _slash_doc_start(lines, j, methods[-1][2] if methods else i + 1)
-            methods.append((m_first, j, m_end, m_meth.group(1)))
-            j = max(j + 1, m_end)
-        ev_band = band or "TYPES"
-        if not methods:
-            events.append(_make_event(path, class_eid, "class", start, end, _slash_sig(lines, first, i), lines, ev_band))
-        else:
-            head_end = methods[0][0]
-            while head_end > i + 1 and not lines[head_end - 1].strip():
+            ev_band = band or "TYPES"
+            if not children:
+                events.append(_make_event(path, class_eid, "class", c_start, c_end, _slash_sig(lines, c_first, c_decl), lines, ev_band))
+                return
+            head_end = children[0][1]
+            while head_end > c_decl + 1 and not lines[head_end - 1].strip():
                 head_end -= 1
             events.append(
-                _make_event(path, class_eid, "class", start, head_end, _slash_sig(lines, first, i), lines, ev_band,
-                            container_end_line=end)
+                _make_event(path, class_eid, "class", c_start, head_end, _slash_sig(lines, c_first, c_decl), lines, ev_band,
+                            container_end_line=c_end)
             )
-            for m_first, m_decl_idx, m_end, m_name_s in methods:
-                events.append(
-                    _make_event(path, unique(f"{class_name}.{m_name_s}", m_first + 1), "method", m_first + 1, m_end,
-                                _slash_sig(lines, m_first, m_decl_idx), lines, band)
-                )
+            for c_kind, m_first, m_decl_idx, m_end, m_name_s in children:
+                if c_kind == "method":
+                    events.append(
+                        _make_event(path, unique(f"{class_name}.{m_name_s}", m_first + 1), "method", m_first + 1, m_end,
+                                    _slash_sig(lines, m_first, m_decl_idx), lines, band)
+                    )
+                else:
+                    _emit_zig_container(m_first, m_decl_idx, m_end, f"{class_name}.{m_name_s}", max_depth - 1)
+
+        _emit_zig_container(first, i, end, name)
         floor = end
         i = end
     if not events and any(ln.strip() for ln in lines):
@@ -7817,6 +7847,36 @@ def extract_apparmor_rsyslog_sec_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_prism_maude_uppaal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_prism_maude_uppaal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clif_qbe_sil_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_clif_qbe_sil_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arff_pcd_envi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_arff_pcd_envi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clips_icon_simula_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_clips_icon_simula_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_djot_markdoc_kern_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_djot_markdoc_kern_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -8926,6 +8986,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_vpn_wg_netops_skeleton(source, path, band=band)
     if suf in (".apparmor", ".aa", ".sudoers", ".crontab", ".logrotate", ".rsyslog", ".audit"):
         return extract_apparmor_rsyslog_sec_skeleton(source, path, band=band)
+    if suf in (".prism", ".maude", ".uppaal", ".xta", ".promela", ".nusmv", ".casl", ".zed"):
+        return extract_prism_maude_uppaal_skeleton(source, path, band=band)
+    if suf in (".clif", ".qbe", ".sil", ".hir", ".tir", ".bir", ".gimple", ".rtl"):
+        return extract_clif_qbe_sil_ir_skeleton(source, path, band=band)
+    if suf in (".arff", ".pcd", ".pts", ".grd", ".hdr", ".ewkt", ".libsvm"):
+        return extract_arff_pcd_envi_skeleton(source, path, band=band)
+    if suf in (".clp", ".jess", ".icn", ".icon", ".sno", ".snobol", ".sim", ".simula", ".alg", ".pl1"):
+        return extract_clips_icon_simula_skeleton(source, path, band=band)
+    if suf in (".dj", ".djot", ".markdoc", ".tid", ".t2t", ".krn", ".mml"):
+        return extract_djot_markdoc_kern_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v182"
+    assert PARSER_CACHE_VERSION == "prism-skel-v184"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6177,6 +6177,80 @@ def test_scala_curried_multiline_class_param_list_regression() -> None:
     evs = extract_skeleton(src, "TopicEndpoint.scala")
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any(e.event_id.endswith("::TopicEndpoint.handle") for e in evs)
+
+
+def test_tier114_prism_clif_arff_clips_djot_extractors() -> None:
+    # 1. PRISM / Maude / UPPAAL / Promela (.prism/.maude/.uppaal/.xta/.promela/.nusmv/.casl/.zed, #552)
+    prism_src = "dtmc\nmodule die\n  s : [0..7] init 0;\n  [] s=0 -> 0.5:(s'=1) + 0.5:(s'=2);\nendmodule\n"
+    pevs = extract_skeleton(prism_src, "die.prism")
+    _assert_disjoint_invariants(pevs, len(prism_src.splitlines()))
+    assert any("mc:die" in e.event_id for e in pevs)
+
+    # 2. Cranelift CLIF / QBE / Swift SIL / GIMPLE (.clif/.qbe/.sil/.hir/.tir/.bir/.gimple/.rtl, #553)
+    clif_src = "test compile\nfunction %add(i64, i64) -> i64 {\nblock0(v0: i64, v1: i64):\n  v2 = iadd v0, v1\n  return v2\n}\n"
+    cevs = extract_skeleton(clif_src, "add.clif")
+    _assert_disjoint_invariants(cevs, len(clif_src.splitlines()))
+    assert any("ir:add" in e.event_id for e in cevs)
+
+    # 3. ML & 3D Point-Cloud / Raster ASCII (.arff/.pcd/.pts/.grd/.hdr/.ewkt/.libsvm, #554)
+    arff_src = "@relation iris\n@attribute sepal numeric\n@attribute class {a,b}\n@data\n5.1,a\n4.9,b\n"
+    aevs = extract_skeleton(arff_src, "iris.arff")
+    _assert_disjoint_invariants(aevs, len(arff_src.splitlines()))
+    assert any("dat:iris" in e.event_id for e in aevs)
+
+    # 4. CLIPS / Jess / Icon / SNOBOL / Simula / Algol (.clp/.jess/.icn/.icon/.sno/.snobol/.sim/.simula/.alg/.pl1, #555)
+    clp_src = "(deftemplate sensor (slot id))\n(defrule high-temp\n  (sensor (id ?x))\n  =>\n  (printout t ?x crlf))\n"
+    klevs = extract_skeleton(clp_src, "rules.clp")
+    _assert_disjoint_invariants(klevs, len(clp_src.splitlines()))
+    assert any("cl:high-temp" in e.event_id for e in klevs)
+
+    # 5. Djot / Markdoc / TiddlyWiki / Humdrum (.dj/.djot/.markdoc/.tid/.t2t/.krn/.mml, #556)
+    dj_src = "# Overview\nSome Djot text.\n\n## Details\nMore details here.\n"
+    devs = extract_skeleton(dj_src, "guide.djot")
+    _assert_disjoint_invariants(devs, len(dj_src.splitlines()))
+    assert any("doc:Overview" in e.event_id for e in devs)
+
+
+def test_julia_macro_block_and_zig_nested_container_regressions() -> None:
+    # Wave 120 real-OSS heal 1: Julia top-level @setup_workload begin ... end (quantumsavory_jl)
+    jl_src = (
+        "using PrecompileTools: @setup_workload\n\n"
+        "@setup_workload begin\n"
+        "    precompile(Tuple{typeof(sum), Vector{Float64}})\n"
+        "end\n"
+    )
+    jevs = extract_skeleton(jl_src, "precompile.jl")
+    _assert_disjoint_invariants(jevs, len(jl_src.splitlines()))
+    assert any("@setup_workload" in e.event_id and e.kind == "block" for e in jevs)
+
+    # Wave 120 real-OSS heal 2: Zig nested struct/enum containers inside outer struct (sklad_zig)
+    zig_src = (
+        "pub const IO = struct {\n"
+        "    fd: i32,\n"
+        "    pub const State = enum(u8) {\n"
+        "        idle,\n"
+        "        closed,\n"
+        "    };\n"
+        "    pub const Context = struct {\n"
+        "        id: u32,\n"
+        "        pub fn close(self: *Context) void {\n"
+        "            _ = self;\n"
+        "        }\n"
+        "    };\n"
+        "    pub fn listen(self: *IO) void {\n"
+        "        _ = self;\n"
+        "    }\n"
+        "};\n"
+    )
+    zevs = extract_skeleton(zig_src, "io.zig")
+    _assert_disjoint_invariants(zevs, len(zig_src.splitlines()))
+    ids = {e.event_id for e in zevs}
+    assert "io.zig::IO.State" in ids
+    assert "io.zig::IO.Context" in ids
+    assert "io.zig::IO.Context.close" in ids
+    assert "io.zig::IO.listen" in ids
+
+
 
 
 
