@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v77"
+    assert PARSER_CACHE_VERSION == "prism-skel-v79"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3644,6 +3644,38 @@ def test_tier47_vbscript_autoit_leo_huff_ebnf_extractors() -> None:
     eevs = extract_skeleton(ebnf, "http.abnf")
     _assert_disjoint_invariants(eevs, len(ebnf.splitlines()))
     assert any("request-line" in e.event_id for e in eevs) and any("method" in e.event_id for e in eevs)
+
+
+def test_tier48_reasonml_gcode_sed_texinfo_bc_extractors() -> None:
+    # 1. ReasonML (.re/.rei)
+    re_src = "open Belt;\ntype point = {x: float, y: float};\nmodule Vec = {\n  let norm = (p) => sqrt(p.x *. p.x +. p.y *. p.y);\n};\nlet origin = {x: 0.0, y: 0.0};\n"
+    revs = extract_skeleton(re_src, "vec.re")
+    _assert_disjoint_invariants(revs, len(re_src.splitlines()))
+    assert revs[0].kind == "imports" and any("Vec.norm" in e.event_id for e in revs)
+
+    # 2. G-code (.gcode/.ngc)
+    gc = "; Printer init\nG28\n;LAYER:0\nG1 X10 Y10 E0.5\nO100 sub\n  G0 Z5\nO100 endsub\n"
+    gevs = extract_skeleton(gc, "part.gcode")
+    _assert_disjoint_invariants(gevs, len(gc.splitlines()))
+    assert any("LAYER" in e.event_id or "O100" in e.event_id for e in gevs)
+
+    # 3. GNU sed (.sed)
+    sed = "#!/usr/bin/sed -f\n:loop\ns/foo/bar/g\nt loop\n"
+    sevs = extract_skeleton(sed, "xform.sed")
+    _assert_disjoint_invariants(sevs, len(sed.splitlines()))
+    assert any("loop" in e.event_id for e in sevs)
+
+    # 4. GNU Texinfo (.texi)
+    texi = "@setfilename demo.info\n@chapter Overview\nIntro text.\n@section Usage\nRun demo.\n@macro hi{}\nHello\n@end macro\n"
+    tevs = extract_skeleton(texi, "demo.texi")
+    _assert_disjoint_invariants(tevs, len(texi.splitlines()))
+    assert any("Overview" in e.event_id for e in tevs) and any("Usage" in e.event_id for e in tevs)
+
+    # 5. GNU bc (.bc) — including trailing top-level script after `define` (`gh_bc_lib_bc`)
+    bc = "/* Math lib */\nscale = 20\ndefine fib(n) {\n  if (n <= 1) return n;\n  return fib(n-1) + fib(n-2);\n}\nfib(10)\n"
+    bevs = extract_skeleton(bc, "math.bc")
+    _assert_disjoint_invariants(bevs, len(bc.splitlines()))
+    assert any("fib" in e.event_id for e in bevs) and any("bc_main" in e.event_id for e in bevs)
 
 
 

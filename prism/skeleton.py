@@ -273,6 +273,11 @@ __all__ = [
     "extract_leo_skeleton",
     "extract_huff_skeleton",
     "extract_ebnf_skeleton",
+    "extract_reasonml_skeleton",
+    "extract_gcode_skeleton",
+    "extract_sed_skeleton",
+    "extract_texinfo_skeleton",
+    "extract_bc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -343,6 +348,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rst", ".adoc", ".asciidoc", ".bat", ".cmd", ".yul", ".smt2",
         ".org", ".sw", ".usf", ".ush", ".sdc", ".xdc", ".ron",
         ".vbs", ".au3", ".leo", ".huff", ".ebnf", ".abnf",
+        ".re", ".rei", ".gcode", ".ngc", ".sed", ".texi", ".bc",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5107,6 +5113,36 @@ def extract_ebnf_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_reasonml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_reasonml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gcode_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_gcode_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sed_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_sed_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_texinfo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_texinfo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_bc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5556,6 +5592,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_huff_skeleton(source, path, band=band)
     if suf in (".ebnf", ".abnf"):
         return extract_ebnf_skeleton(source, path, band=band)
+    if suf in (".re", ".rei"):
+        return extract_reasonml_skeleton(source, path, band=band)
+    if suf in (".gcode", ".ngc"):
+        return extract_gcode_skeleton(source, path, band=band)
+    if suf == ".sed":
+        return extract_sed_skeleton(source, path, band=band)
+    if suf == ".texi":
+        return extract_texinfo_skeleton(source, path, band=band)
+    if suf == ".bc":
+        return extract_bc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
