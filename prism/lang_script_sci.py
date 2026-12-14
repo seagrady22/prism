@@ -812,6 +812,29 @@ def extract_shell_skeleton(source: str, path: str, *, band: str | None = None) -
 
         i += 1
 
+    # Capture imperative top-level shell scripts with no functions/assignments, or substantial trailing script bodies
+    if not events or (n - floor) >= 4:
+        cur = floor
+        while cur < n:
+            first_c = -1
+            for k in range(cur, n):
+                ks = lines[k].strip()
+                if ks and not ks.startswith("#"):
+                    first_c = k
+                    break
+            if first_c == -1:
+                if not events:
+                    first_any = next((k for k in range(cur, n) if lines[k].strip()), -1)
+                    if first_any != -1:
+                        events.append(_ev(path, unique("sh_doc", first_any + 1), "doc", cur + 1, n, _sig_from_line(lines[first_any]), lines, b))
+                break
+            st = _attach_leading_comments(lines, first_c, cur, ("#",))
+            en = min(n - 1, st + 119)
+            while en > first_c and not lines[en].strip():
+                en -= 1
+            events.append(_ev(path, unique("sh_main", st + 1), "func", st + 1, en + 1, _sig_from_line(lines[first_c]), lines, b))
+            cur = en + 1
+
     return tuple(events)
 
 
@@ -1359,5 +1382,26 @@ def extract_perl_skeleton(source: str, path: str, *, band: str | None = None) ->
             continue
 
         i += 1
+
+    if not events:
+        cur = 0
+        while cur < n:
+            first_c = -1
+            for k in range(cur, n):
+                ks = lines[k].strip()
+                if ks and not ks.startswith("#"):
+                    first_c = k
+                    break
+            if first_c == -1:
+                first_any = next((k for k in range(cur, n) if lines[k].strip()), -1)
+                if first_any != -1:
+                    events.append(_ev(path, unique("pl_doc", first_any + 1), "doc", cur + 1, n, _sig_from_line(lines[first_any]), lines, b))
+                break
+            st = _attach_leading_comments(lines, first_c, cur, ("#",))
+            en = min(n - 1, st + 119)
+            while en > first_c and not lines[en].strip():
+                en -= 1
+            events.append(_ev(path, unique("pl_main", st + 1), "const", st + 1, en + 1, _sig_from_line(lines[first_c]), lines, b))
+            cur = en + 1
 
     return tuple(events)

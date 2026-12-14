@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v91"
+    assert PARSER_CACHE_VERSION == "prism-skel-v93"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3903,6 +3903,49 @@ def test_tier54_salt_kicad_xcconfig_zon_bmethod_extractors() -> None:
     bevs = extract_skeleton(bm, "Cnt.mch")
     _assert_disjoint_invariants(bevs, len(bm.splitlines()))
     assert any("Cnt.INVARIANT" in e.event_id for e in bevs) and any("Cnt.OPERATIONS" in e.event_id for e in bevs)
+
+
+def test_tier55_sparql_turtle_cypher_prql_systemd_extractors() -> None:
+    # 1. SPARQL (.rq/.sparql)
+    rq = "PREFIX ex: <http://example.org/>\nSELECT ?s ?p WHERE {\n  ?s ex:rel ?p .\n}\n"
+    revs = extract_skeleton(rq, "q.rq")
+    _assert_disjoint_invariants(revs, len(rq.splitlines()))
+    assert revs[0].kind == "imports" and any("SELECT" in e.event_id.upper() or "select" in e.event_id.lower() for e in revs)
+
+    # 2. RDF Turtle (.ttl)
+    ttl = "@prefix ex: <http://example.org/> .\nex:Person a owl:Class ;\n  rdfs:label \"Person\" .\n"
+    tevs = extract_skeleton(ttl, "onto.ttl")
+    _assert_disjoint_invariants(tevs, len(ttl.splitlines()))
+    assert tevs[0].kind == "imports" and len(tevs) >= 2
+
+    # 3. Cypher / CQL (.cypher/.cql)
+    cyp = "MATCH (n:Person)-[:KNOWS]->(m)\nRETURN n.name, m.name;\nCREATE INDEX idx_name FOR (n:Person) ON (n.name);\n"
+    cevs = extract_skeleton(cyp, "graph.cypher")
+    _assert_disjoint_invariants(cevs, len(cyp.splitlines()))
+    assert len(cevs) >= 2
+
+    # 4. PRQL (.prql)
+    prql = "prql target:sql.postgres\nlet avg_sal = func x -> average x\nfrom employees\nfilter dept == 'eng'\nselect {name, salary}\n"
+    pevs = extract_skeleton(prql, "q.prql")
+    _assert_disjoint_invariants(pevs, len(prql.splitlines()))
+    assert len(pevs) >= 2
+
+    # 5. Systemd Units (.service/.timer/.socket)
+    svc = "[Unit]\nDescription=Demo\n\n[Service]\nExecStart=/usr/bin/demo\n\n[Install]\nWantedBy=multi-user.target\n"
+    sevs = extract_skeleton(svc, "demo.service")
+    _assert_disjoint_invariants(sevs, len(svc.splitlines()))
+    assert len(sevs) == 3 and any("Service" in e.event_id for e in sevs)
+
+    # Wave 61 regressions: imperative shell script & package-global Perl hash file
+    sh_imp = "cat > /tmp/x << 'EOF'\necho hi\nEOF\n"
+    she = extract_skeleton(sh_imp, "uninstall.sh")
+    _assert_disjoint_invariants(she, len(sh_imp.splitlines()))
+    assert len(she) >= 1 and any("sh_main" in e.event_id for e in she)
+
+    pl_hash = "%dbx = (\n  driver => 'Pg',\n);\n"
+    ple = extract_skeleton(pl_hash, "dbx_Pg.pl")
+    _assert_disjoint_invariants(ple, len(pl_hash.splitlines()))
+    assert len(ple) >= 1 and any("pl_main" in e.event_id for e in ple)
 
 
 
