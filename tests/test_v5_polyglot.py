@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v143"
+    assert PARSER_CACHE_VERSION == "prism-skel-v144"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5096,6 +5096,38 @@ def test_wave93_cs_pp_split_brace_and_ts_namespace_template_heals() -> None:
     tevs = extract_skeleton(ts, "param.ts")
     _assert_disjoint_invariants(tevs, len(ts.splitlines()))
     assert any("Parameter" in e.event_id for e in tevs) and any("css" in e.event_id for e in tevs)
+
+
+def test_tier88_pyi_hip_why_gams_edif_extractors() -> None:
+    # 1. Python stubs / ESM TS (.pyi/.mts/.cts, #422)
+    pyi = "from typing import Protocol\nclass Reader(Protocol):\n    def read(self, n: int) -> bytes: ...\n"
+    pevs = extract_skeleton(pyi, "io.pyi")
+    _assert_disjoint_invariants(pevs, len(pyi.splitlines()))
+    assert any("Reader" in e.event_id for e in pevs)
+
+    # 2. AMD HIP / SYCL GPU (.hip/.sycl, #423)
+    hip = "#include <hip/hip_runtime.h>\n__global__ void saxpy(int n, float a, float* x) {\n  if (n > 0) x[0] = a;\n}\n"
+    hevs = extract_skeleton(hip, "saxpy.hip")
+    _assert_disjoint_invariants(hevs, len(hip.splitlines()))
+    assert any("saxpy" in e.event_id for e in hevs)
+
+    # 3. Why3 / Boogie / SMT (.why/.boogie/.smt, #424)
+    why = "theory Perm\n  use int.Int\n  predicate sorted (a: int)\n  lemma ok: true\nend\n"
+    wevs = extract_skeleton(why, "perm.why")
+    _assert_disjoint_invariants(wevs, len(why.splitlines()))
+    assert any("theory:Perm" in e.event_id for e in wevs) and any("lemma:ok" in e.event_id for e in wevs)
+
+    # 4. GAMS / AMPL / ZIMPL (.gms/.ampl/.zpl, #425)
+    gms = "Sets\n  i /a, b/;\nVariables\n  z;\nEquations\n  obj;\nModel tsp /all/;\nSolve tsp using lp minimizing z;\n"
+    gevs = extract_skeleton(gms, "tsp.gms")
+    _assert_disjoint_invariants(gevs, len(gms.splitlines()))
+    assert any("model_tsp" in e.event_id for e in gevs)
+
+    # 5. FIRRTL / EDIF / AIGER (.firrtl/.edif/.aag, #426)
+    edif = "(edif top\n  (library work\n    (cell inv\n      (view netlist)\n    )\n  )\n)\n"
+    eevs = extract_skeleton(edif, "top.edif")
+    _assert_disjoint_invariants(eevs, len(edif.splitlines()))
+    assert any("edif:cell_inv" in e.event_id for e in eevs)
 
 
 

@@ -473,6 +473,11 @@ __all__ = [
     "extract_ligo_teal_skeleton",
     "extract_nelua_terra_carp_skeleton",
     "extract_malloy_hql_plsql_skeleton",
+    "extract_pyi_mts_cts_skeleton",
+    "extract_hip_sycl_skeleton",
+    "extract_why_boogie_smt_skeleton",
+    "extract_gams_ampl_zpl_skeleton",
+    "extract_firrtl_edif_aag_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -596,6 +601,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mligo", ".jsligo", ".tz", ".teal",
         ".nelua", ".terra", ".carp",
         ".malloy", ".hql", ".plsql",
+        ".pyi", ".mts", ".cts", ".hip", ".sycl",
+        ".why", ".boogie", ".smt", ".gms", ".ampl", ".zpl",
+        ".firrtl", ".edif", ".aag",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6652,6 +6660,36 @@ def extract_malloy_hql_plsql_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_pyi_mts_cts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_pyi_mts_cts_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hip_sycl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_hip_sycl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_why_boogie_smt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_why_boogie_smt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gams_ampl_zpl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_gams_ampl_zpl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_firrtl_edif_aag_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_firrtl_edif_aag_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7501,6 +7539,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nelua_terra_carp_skeleton(source, path, band=band)
     if suf in (".malloy", ".hql", ".plsql"):
         return extract_malloy_hql_plsql_skeleton(source, path, band=band)
+    if suf in (".pyi", ".mts", ".cts"):
+        return extract_pyi_mts_cts_skeleton(source, path, band=band)
+    if suf in (".hip", ".sycl"):
+        return extract_hip_sycl_skeleton(source, path, band=band)
+    if suf in (".why", ".boogie", ".smt"):
+        return extract_why_boogie_smt_skeleton(source, path, band=band)
+    if suf in (".gms", ".ampl", ".zpl"):
+        return extract_gams_ampl_zpl_skeleton(source, path, band=band)
+    if suf in (".firrtl", ".edif", ".aag"):
+        return extract_firrtl_edif_aag_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
