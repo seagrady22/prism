@@ -49,7 +49,8 @@ from prism.dsp_fx import (
     measure_imd_crosstalk,
 )
 from prism.log_filter import compress_log
-from prism.mcp_server import PrismMCPServer, SecurityError, _matches_deny_list
+from prism.mcp_server import PrismMCPServer
+from prism.security_gate import SecurityError, _matches_deny_list
 from prism.skeleton import estimate_tokens
 
 __all__ = [

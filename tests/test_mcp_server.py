@@ -1485,3 +1485,24 @@ def test_serve_stdio_deep_nesting_and_expanded_blue_team_denylist(tmp_path: Path
     assert len(resps) == 2
     assert resps[0]["error"]["code"] == -32700
     assert resps[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+def test_security_gate_facade_split_and_compatibility() -> None:
+    """Task 4: security deny-list & SecurityError live in `prism.security_gate` and stay re-exported by `mcp_server`."""
+    import prism.mcp_server as ms
+    import prism.security_gate as sg
+    import prism.tag_team as tt
+
+    assert ms.SecurityError is sg.SecurityError
+    assert ms._matches_deny_list is sg._matches_deny_list
+    assert ms._DENY_SUFFIXES is sg._DENY_SUFFIXES
+    assert ms._DENY_KEY_PREFIXES is sg._DENY_KEY_PREFIXES
+    assert ms._DENY_PATH_PAIRS is sg._DENY_PATH_PAIRS
+    assert ms._split_components_lower is sg._split_components_lower
+    assert tt.SecurityError is sg.SecurityError
+    assert tt._matches_deny_list is sg._matches_deny_list
+    assert sg.matches_deny_list(".env") is True
+    assert sg.matches_deny_list(".env.example") is False
+    assert sg.matches_deny_list(".aws/credentials") is True
+    assert sg.matches_deny_list("prism/security_gate.py") is False
+
