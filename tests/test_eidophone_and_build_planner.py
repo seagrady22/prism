@@ -194,6 +194,14 @@ def test_swift_eidophone_graph_produces_nodes_and_edges(tmp_path: Path) -> None:
         "}\n",
         encoding="utf-8",
     )
+    # Regression guard: Latest.swift / Contest.swift / Fastest.swift and contests/ must NOT be misclassified as tests!
+    (tmp_path / "contests").mkdir(parents=True)
+    (tmp_path / "contests" / "Latest.swift").write_text(
+        "struct LatestRanking {\n    let snap: ShiftSnapshot\n}\n",
+        encoding="utf-8",
+    )
+    (app_dir / "Contest.swift").write_text("struct ContestItem {}\n", encoding="utf-8")
+    (app_dir / "Fastest.swift").write_text("struct FastestRoute {}\n", encoding="utf-8")
     (tests_dir / "ShiftStateMachineTests.swift").write_text(
         "final class ShiftStateMachineTests {\n"
         "    func testRun() { _ = ShiftStateMachine() }\n"
@@ -202,13 +210,16 @@ def test_swift_eidophone_graph_produces_nodes_and_edges(tmp_path: Path) -> None:
     )
 
     g = build_code_graph(tmp_path)
-    assert len(g.nodes) == 3
-    assert len(g.directed_edges) >= 3
+    assert len(g.nodes) == 6
+    assert "contests/Latest.swift" in g.nodes
+    assert "Sources/DriverApp/Contest.swift" in g.nodes
+    assert "Sources/DriverApp/Fastest.swift" in g.nodes
+    assert len(g.directed_edges) >= 4
     assert len(g.test_nodes) == 1
     assert "Sources/DriverApp/ShiftStateMachine.swift" in g.test_to_src["Tests/DriverAppTests/ShiftStateMachineTests.swift"]
 
     eido = sweep_eidophone(g, max_modes=2)
-    assert eido["lcc_size"] == 3
+    assert eido["lcc_size"] >= 4
 
 
 def test_ts_import_type_edges_are_non_runtime_and_prevent_false_cycles(tmp_path: Path) -> None:
@@ -241,6 +252,22 @@ def test_ts_import_type_edges_are_non_runtime_and_prevent_false_cycles(tmp_path:
     assert len(g_mem.directed_edges) == 1
     assert find_rootless_cycles(g_mem)["cycle_count"] == 0
 
+    # Cross-language TS -> Rust/WASM runtime symbol calls MUST stay connected while TS `import type` stays zero-weight
+    from prism.skeleton import extract_skeleton
+
+    ts_wasm_src = (
+        "import type { RowInput } from './a';\n"
+        "export function runCheck(x: RowInput): number { return wasm_checksum_digest(x.id); }\n"
+    )
+    rust_src = "pub fn wasm_checksum_digest(input: &str) -> u32 { input.len() as u32 }\n"
+    mixed = {"src/a.ts": a_src, "src/b.ts": ts_wasm_src, "native/hash.rs": rust_src}
+    evs_mixed = {k: extract_skeleton(v, k) for k, v in mixed.items()}
+    g_mixed = build_code_graph_from_sources(mixed, events_by_path=evs_mixed)
+    edge_pairs = {(g_mixed.nodes[u], g_mixed.nodes[v]) for u, v, _ in g_mixed.directed_edges}
+    assert ("src/b.ts", "native/hash.rs") in edge_pairs, f"Expected TS->Rust edge, got {edge_pairs}"
+    assert ("src/b.ts", "src/a.ts") not in edge_pairs, f"Type-only TS edge leaked into {edge_pairs}"
+    assert find_rootless_cycles(g_mixed)["cycle_count"] == 0
+
 
 def test_build_planner_loss_band_guard_caps_batch_size_at_one(tmp_path: Path) -> None:
     """Bug 2d: For failure_rate_p >= 0.25 (eliminating (0.293, 0.44] loss band), max batch size is 1."""
@@ -264,10 +291,24 @@ def test_build_planner_loss_band_guard_caps_batch_size_at_one(tmp_path: Path) ->
 
 def test_prism_own_package_has_zero_dependency_cycles() -> None:
     """Task 3 invariant: prism/ has 0 circular dependency cycles (104+ node lang_* <-> skeleton cycle shattered)."""
+    import subprocess
+    import sys
+
     prism_root = Path(__file__).resolve().parents[1]
     g = build_code_graph(prism_root, include_subdirs=["prism"])
     cyc = find_rootless_cycles(g)
     assert cyc["cycle_count"] == 0, f"Unexpected cycle(s) in prism/: {cyc['cycles']}"
     assert cyc["cycle_nodes"] == 0
+
+    # Standalone import safety: importing prism.lang_tier15 in a fresh subprocess resolves core extractors lazily
+    code = (
+        "import prism.lang_tier15 as t15\n"
+        "vue = '<template><div/></template>\\n<script lang=\"ts\">\\nexport function greet(n: string) { return n; }\\n</script>\\n'\n"
+        "evs = t15.extract_sfc_skeleton(vue, 'App.vue')\n"
+        "assert any('greet' in e.event_id for e in evs), evs\n"
+        "print('STANDALONE_LANG_TIER15_OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=prism_root, capture_output=True, text=True, check=True)
+    assert "STANDALONE_LANG_TIER15_OK" in proc.stdout
 
 

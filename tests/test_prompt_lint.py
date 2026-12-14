@@ -64,18 +64,25 @@ def test_lint_prompt_with_diff_runs_prose_vocoder_audit(tmp_path: Path, capsys) 
 
 
 def test_deesser_matches_le_caps_and_decision_cards_without_leading_word_boundary() -> None:
-    """Bug 2c: `<=65 lines`, `<=55 tok`, `≤55`, and Approve/Reject/Refine + Pick cards match De-Esser."""
+    """Bug 2c: `<=65 lines`, `<=55 tok`, `≤55 tok`, and Approve/Reject/Refine + Pick cards match De-Esser."""
     for cap_phrase in (
         "Keep reply <=65 lines.",
         "Keep card <=55 tok.",
-        "Keep under ≤55.",
+        "Keep under ≤55 tok.",
         "Approve: ship it\nReject: hold\nRefine: split\nPick: Approve",
     ):
         res = lint_prompt(
-            f"Update `api/foo.py`. Done when: pytest passes. Never touch `api/bar.py`. {cap_phrase}"
+            f"Update `api/foo.py`. Verify: pytest. Never touch `api/bar.py`. {cap_phrase}"
         )
+        assert res["slots"]["passband"]["present"] is True, f"Passband failed on Verify: pytest"
         assert res["slots"]["deesser"]["present"] is True, f"De-Esser failed on {cap_phrase!r}"
         assert res["score"] >= 85
+
+    # Code comparisons like `if n <= 10 and` MUST NOT falsely trigger De-Esser without a cap unit
+    cmp_prompt = "Update `api/foo.py` to handle `if n <= 10 and x <= 5`. Verify: pytest. Never touch `api/bar.py`."
+    cmp_res = lint_prompt(cmp_prompt)
+    assert cmp_res["slots"]["passband"]["present"] is True
+    assert cmp_res["slots"]["deesser"]["present"] is False
 
 
 def test_passband_and_surface_tightening_scores_story_without_done_when_below_65() -> None:

@@ -1,7 +1,8 @@
-"""Zero-dependency Blue-Team path confinement & credential deny-list gate (`prism/security_gate.py`).
+"""Zero-dependency Blue-Team credential/secret deny-list gate (`prism/security_gate.py`).
 
-Shared by `prism.mcp_server` and `prism.tag_team` so credential/secret/database/document
-deny-list policy lives in ONE authoritative leaf module (zero imports from other `prism.*` modules).
+Owns `SecurityError` and the unconditional sensitive-path deny-list shared by
+`prism.mcp_server` and `prism.tag_team` (zero imports from other `prism.*` modules).
+Filesystem `realpath` root confinement is enforced by `prism.mcp_server`.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ __all__ = [
     "_DENY_SUFFIXES",
     "_DENY_KEY_PREFIXES",
     "_DENY_PATH_PAIRS",
+    "_STACKED_SUFFIXES",
     "_split_components_lower",
     "_matches_deny_list",
 ]
@@ -27,6 +29,8 @@ _DENY_EXACT_NAMES: frozenset[str] = frozenset(
         ".npmrc",
         ".pypirc",
         ".htpasswd",
+        ".git-credentials",
+        ".pgpass",
         "credentials.json",
         "secrets.json",
         "authorized_keys",
@@ -35,7 +39,7 @@ _DENY_EXACT_NAMES: frozenset[str] = frozenset(
 )
 _ALLOW_ENV_EXCEPTIONS: frozenset[str] = frozenset({".env.example"})
 _DENY_SUFFIXES: tuple[str, ...] = (
-    # Private keys / certificates / keystores
+    # Private keys / certificates / keystores / infrastructure state
     ".pem",
     ".key",
     ".p12",
@@ -46,6 +50,7 @@ _DENY_SUFFIXES: tuple[str, ...] = (
     ".p8",
     ".gpg",
     ".asc",
+    ".tfstate",
     # SQLite databases & journals
     ".db",
     ".db-wal",
@@ -67,6 +72,22 @@ _DENY_SUFFIXES: tuple[str, ...] = (
     ".docx",
     ".doc",
 )
+_STACKED_SUFFIXES: tuple[str, ...] = (
+    ".bak",
+    ".backup",
+    ".old",
+    ".orig",
+    ".tmp",
+    ".swp",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".zip",
+    ".zst",
+    ".enc",
+    ".save",
+    ".copy",
+)
 _DENY_KEY_PREFIXES: tuple[str, ...] = (
     "id_rsa",
     "id_ed25519",
@@ -80,6 +101,8 @@ _DENY_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
         (".aws", "credentials"),
         (".ssh", "config"),
         (".git", "config"),
+        (".kube", "config"),
+        (".docker", "config.json"),
     }
 )
 
@@ -88,9 +111,56 @@ class SecurityError(ValueError):
     """Raised when a path or input violates Blue-Team confinement or deny-list rules."""
 
 
+def _normalize_component(part: str) -> str:
+    """Normalize a single path component: lowercase, strip Windows ADS (`::$DATA`) & trailing dots/spaces."""
+    low = part.lower()
+    # Preserve Windows drive prefix like `c:` while stripping alternate data streams (`file::$DATA`)
+    if not (len(low) == 2 and low[1] == ":" and low[0].isalpha()):
+        low = low.split(":", 1)[0]
+    return low.rstrip(". ")
+
+
 def _split_components_lower(raw_path: str) -> list[str]:
     norm = raw_path.replace("\\", "/")
-    return [part.lower() for part in norm.split("/") if part and part != "."]
+    out: list[str] = []
+    for raw_part in norm.split("/"):
+        if not raw_part or raw_part == ".":
+            continue
+        cleaned = _normalize_component(raw_part)
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _matches_base_deny(base: str) -> bool:
+    """Check a normalized basename (plus stacked `.bak`/`.gz`/etc. peels) against the deny-list."""
+    cand = base
+    for _ in range(6):
+        if cand in _ALLOW_ENV_EXCEPTIONS:
+            return False
+        if (
+            cand == ".env"
+            or cand == ".envrc"
+            or cand == ".secrets"
+            or cand.startswith(".secrets.")
+            or (cand.startswith((".env.", ".env-", ".env_")) and cand not in _ALLOW_ENV_EXCEPTIONS)
+        ):
+            return True
+        if cand in _DENY_EXACT_NAMES:
+            return True
+        if any(cand.endswith(suf) for suf in _DENY_SUFFIXES):
+            return True
+        if any(cand.startswith(pfx) for pfx in _DENY_KEY_PREFIXES):
+            return True
+        peeled = False
+        for suf in _STACKED_SUFFIXES:
+            if cand.endswith(suf) and len(cand) > len(suf):
+                cand = cand[: -len(suf)].rstrip(". ")
+                peeled = True
+                break
+        if not peeled:
+            break
+    return False
 
 
 def _matches_deny_list(raw_path: str) -> bool:
@@ -99,10 +169,23 @@ def _matches_deny_list(raw_path: str) -> bool:
     if not parts:
         return False
 
-    # Block sensitive path pairs anywhere in path (case-insensitive)
+    # Block sensitive path pairs anywhere in path (case-insensitive, including stacked suffixes on target file)
     for idx in range(len(parts) - 1):
-        if (parts[idx], parts[idx + 1]) in _DENY_PATH_PAIRS:
+        p0, p1 = parts[idx], parts[idx + 1]
+        if (p0, p1) in _DENY_PATH_PAIRS:
             return True
+        cand = p1
+        for _ in range(4):
+            peeled = False
+            for suf in _STACKED_SUFFIXES:
+                if cand.endswith(suf) and len(cand) > len(suf):
+                    cand = cand[: -len(suf)].rstrip(". ")
+                    peeled = True
+                    if (p0, cand) in _DENY_PATH_PAIRS:
+                        return True
+                    break
+            if not peeled:
+                break
 
     # Block any directory or file segment matching .secrets*, .claude.json, or .env* (except .env.example)
     for part in parts:
@@ -117,16 +200,7 @@ def _matches_deny_list(raw_path: str) -> bool:
         ):
             return True
 
-    base = parts[-1]
-    if base in _ALLOW_ENV_EXCEPTIONS:
-        return False
-    if base in _DENY_EXACT_NAMES:
-        return True
-    if any(base.endswith(suf) for suf in _DENY_SUFFIXES):
-        return True
-    if any(base.startswith(pfx) for pfx in _DENY_KEY_PREFIXES):
-        return True
-    return False
+    return _matches_base_deny(parts[-1])
 
 
 matches_deny_list = _matches_deny_list

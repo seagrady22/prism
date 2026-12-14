@@ -1505,4 +1505,22 @@ def test_security_gate_facade_split_and_compatibility() -> None:
     assert sg.matches_deny_list(".env.example") is False
     assert sg.matches_deny_list(".aws/credentials") is True
     assert sg.matches_deny_list("prism/security_gate.py") is False
+    # Skeptic hardening: Windows ADS, trailing dots/spaces, stacked backup/archive suffixes, extra creds
+    for bad in (
+        ".env::$DATA",
+        "C:\\repo\\.env::$DATA",
+        ".env. ",
+        ".env.bak",
+        "secrets.json.bak",
+        "x.db.gz",
+        "prod.sqlite.bak.gz",
+        ".git-credentials",
+        ".pgpass",
+        ".kube/config",
+        ".docker/config.json",
+        "infra/prod.tfstate",
+        "infra/prod.tfstate.backup",
+    ):
+        assert sg.matches_deny_list(bad) is True, f"Expected security_gate to deny {bad!r}"
+    assert sg.matches_deny_list("src/app.py.bak") is False
 

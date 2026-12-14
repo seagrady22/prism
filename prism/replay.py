@@ -422,16 +422,40 @@ def _materialize_hermetic_snapshot(
     """
     dest.mkdir(parents=True, exist_ok=True)
     tar_path = dest.parent / "snapshot.tar"
-    subprocess.run(
-        ["git", "-C", str(repo), "archive", "--format=tar", "-o", str(tar_path), base_commit],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    with tarfile.open(tar_path, "r") as tf:
-        tf.extractall(dest, filter="data")
-    tar_path.unlink(missing_ok=True)
+    _filter_err = getattr(tarfile, "FilterError", tarfile.TarError)
+    try:
+        subprocess.run(
+            ["git", "-C", str(repo), "archive", "--format=tar", "-o", str(tar_path), base_commit],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            with tarfile.open(tar_path, "r") as tf:
+                if hasattr(tarfile, "data_filter"):
+                    tf.extractall(dest, filter="data")
+                else:
+                    dest_real = dest.resolve()
+                    safe_members = []
+                    for member in tf.getmembers():
+                        if member.issym() or member.islnk():
+                            raise RuntimeError(f"Refusing link member in git archive snapshot: {member.name!r}")
+                        m_path = Path(member.name)
+                        if m_path.is_absolute():
+                            raise RuntimeError(f"Refusing absolute member in git archive snapshot: {member.name!r}")
+                        target_real = (dest_real / m_path).resolve()
+                        try:
+                            target_real.relative_to(dest_real)
+                        except ValueError as exc:
+                            raise RuntimeError(f"Refusing escaping member in git archive snapshot: {member.name!r}") from exc
+                        if member.isfile() or member.isdir():
+                            safe_members.append(member)
+                    tf.extractall(dest, members=safe_members)
+        except (_filter_err, tarfile.TarError) as exc:
+            raise RuntimeError(f"Failed to extract hermetic git archive snapshot for {base_commit}: {exc}") from exc
+    finally:
+        tar_path.unlink(missing_ok=True)
 
     for sp in strip_paths:
         target = (dest / sp).resolve()

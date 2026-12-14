@@ -42,15 +42,15 @@ _PASSBAND_RX = re.compile(
     r"pytest\b|npm\s+test\b|pnpm\s+test\b|yarn\s+test\b|cargo\s+test\b|go\s+test\b|swift\s+test\b|xcodebuild\s+test\b|unittest\b|make\s+test\b|"
     r"exit\s+(?:code\s+)?0\b|0\s+fail(?:ed|ures?)?\b|"
     r"(?:all\s+)?tests?\s+(?:pass(?:es|ing)?|green)\b|suite\s+(?:pass(?:es|ing)?|green)\b|"
-    r"verify\s+(?:with|by|via|that|:)|verified\s+(?:with|by|via|against)\b|"
+    r"verify(?:\s*:\s*|\s+(?:with|by|via|that)\b)|verified\s+(?:with|by|via|against)\b|"
     r"assert(?:s|ing|ion)?\b)",
     re.IGNORECASE,
 )
-# No leading `\b` before `<=` / `≤` (both are non-word chars, so `\b<=` never matched after whitespace!)
+# No leading `\b` before `<=` / `≤` (both are non-word chars, so `\b<=` never matched after whitespace!),
+# and require an explicit cap unit so code comparisons like `if n <= 10` never falsely satisfy De-Esser.
 _DEESSER_RX = re.compile(
-    r"(?:(?:<=|≤)\s*\d+\s*(?:lines?|bullets?|words?|tokens?|toks?|tok|sentences?|chars?)\b|"
-    r"(?:<=|≤)\s*\d+(?=\s|$|[.,;)])|"
-    r"\b(?:under|max|at\s+most|no\s+more\s+than)\s+\d+\s*(?:lines?|bullets?|words?|tokens?|toks?|tok|sentences?)\b|"
+    r"(?:(?:<=|≤)\s*\d+\s*(?:lines?|bullets?|words?|tokens?|toks?|tok|sentences?|chars?|rows?|items?|cards?)\b|"
+    r"\b(?:under|max|at\s+most|no\s+more\s+than)\s+\d+\s*(?:lines?|bullets?|words?|tokens?|toks?|tok|sentences?|chars?|rows?|items?|cards?)\b|"
     r"\b(?:concise|succinct|brief|compress(?:ed)?|short\s+reply|no\s+prose|"
     r"3\s*options?|approve\s*/\s*(?:no|reject)\s*/\s*refine|recommended\s+pick|"
     r"one[- ]line|bullets?\s+only|table\s+only|json\s+only)\b|"

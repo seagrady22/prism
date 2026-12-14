@@ -119,9 +119,13 @@ class CodeGraph:
 
 
 def _is_test_rel(rel: str) -> bool:
-    parts = [p.lower() for p in rel.split("/")]
+    raw_parts = rel.replace("\\", "/").split("/")
+    parts = [p.lower() for p in raw_parts]
+    raw_name = raw_parts[-1]
     name = parts[-1]
-    if any(p in ("test", "tests", "__tests__", "spec") or p.endswith("tests") for p in parts[:-1]):
+    if any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1]):
+        return True
+    if any(rp.endswith("Tests") for rp in raw_parts[:-1]):
         return True
     if (
         name.startswith("test_")
@@ -130,8 +134,7 @@ def _is_test_rel(rel: str) -> bool:
         or name.endswith(".test.js")
         or name.endswith(".test.ts")
         or name.endswith(".spec.ts")
-        or name.endswith("tests.swift")
-        or name.endswith("test.swift")
+        or raw_name.endswith(("Tests.swift", "Test.swift"))
     ):
         return True
     return False
@@ -153,15 +156,39 @@ def _is_type_only_js_clause(clause: str) -> bool:
     return False
 
 
-def _extract_js_runtime_imports(txt: str) -> list[str]:
-    """Extract relative JS/TS import/export/require specifiers, skipping pure `import type` / `export type` edges."""
-    out: list[str] = []
+def _extract_js_imports_split(txt: str) -> tuple[list[str], list[str], set[str]]:
+    """Split JS/TS relative imports into `(runtime_specs, type_only_specs, type_only_symbols)`."""
+    runtime_specs: list[str] = []
+    type_only_specs: list[str] = []
+    type_only_syms: set[str] = set()
     for m in _JS_IMPORT_STMT_RX.finditer(txt):
         clause = m.group("clause")
+        spec = m.group("spec")
         if clause is not None and _is_type_only_js_clause(clause):
+            type_only_specs.append(spec)
+            for ident in _SYM_WORD_RX.findall(clause):
+                if ident not in ("type", "from"):
+                    type_only_syms.add(ident)
             continue
-        out.append(m.group("spec"))
-    return out
+        runtime_specs.append(spec)
+    return runtime_specs, type_only_specs, type_only_syms
+
+
+def _extract_js_runtime_imports(txt: str) -> list[str]:
+    """Extract relative JS/TS import/export/require specifiers, skipping pure `import type` / `export type` edges."""
+    runtime_specs, _, _ = _extract_js_imports_split(txt)
+    return runtime_specs
+
+
+def _strip_js_type_only_imports(txt: str) -> str:
+    """Remove pure `import type` / `export type` statements so type-only clauses do not pollute symbol scans."""
+    def _repl(m: re.Match[str]) -> str:
+        clause = m.group("clause")
+        if clause is not None and _is_type_only_js_clause(clause):
+            return ""
+        return m.group(0)
+
+    return _JS_IMPORT_STMT_RX.sub(_repl, txt)
 
 
 def _extract_swift_declared_types(txt: str, stem: str) -> set[str]:
@@ -1202,6 +1229,9 @@ def build_code_graph_from_sources(
         hits: Counter[int] = Counter()
         pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
         suf = pp.suffix.lower()
+        type_only_js_targets: set[int] = set()
+        runtime_js_targets: set[int] = set()
+        type_only_js_syms: set[str] = set()
         if suf == ".py":
             for base, subs in _extract_py_imports(txt, pp.as_posix()):
                 if not subs:
@@ -1216,9 +1246,8 @@ def build_code_graph_from_sources(
                     if j is not None and j != self_idx:
                         hits[j] += 1
         elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
-            for raw_imp in _extract_js_runtime_imports(txt):
+            def _resolve_in_mem_js(raw_imp: str) -> int | None:
                 cand_base = str(pp.parent.joinpath(raw_imp))
-                # Normalize simple ./ and ../ segments in POSIX space
                 norm_parts: list[str] = []
                 for part in cand_base.replace("\\", "/").split("/"):
                     if not part or part == ".":
@@ -1231,8 +1260,19 @@ def build_code_graph_from_sources(
                 for ext in ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.js"):
                     j = by_posix.get(norm_base + ext)
                     if j is not None and j != self_idx:
-                        hits[j] += 1
-                        break
+                        return j
+                return None
+
+            rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt)
+            for raw_imp in rt_specs:
+                j = _resolve_in_mem_js(raw_imp)
+                if j is not None:
+                    hits[j] += 1
+                    runtime_js_targets.add(j)
+            for raw_imp in type_specs:
+                j = _resolve_in_mem_js(raw_imp)
+                if j is not None:
+                    type_only_js_targets.add(j)
         elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
             for m in _CPP_INCLUDE_RX.finditer(txt):
                 inc = m.group(1)
@@ -1257,16 +1297,19 @@ def build_code_graph_from_sources(
                 if j is not None and j != self_idx:
                     hits[j] += 1
 
-        # Directed cross-file symbol references (covers Go, C/C++ across .c/.cc, Java, Rust, etc.,
-        # skipping languages with explicit import-only module graphs so `import type` stays zero-weight)
-        if unique_sym_owners and suf not in (".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
-            words = set(_SYM_WORD_RX.findall(txt))
+        # Directed cross-file symbol references (covers Go, C/C++, Java, Rust, Swift, TS->Rust/WASM, Py->C, etc.)
+        # Strip pure TS `import type` / `export type` clauses and their type-only targets/symbols so type-only
+        # barrels stay zero-weight while preserving genuine cross-language runtime symbol calls.
+        if unique_sym_owners:
+            sym_scan_txt = _strip_js_type_only_imports(txt) if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx") else txt
+            skip_targets = type_only_js_targets - runtime_js_targets
+            words = set(_SYM_WORD_RX.findall(sym_scan_txt)) - type_only_js_syms
             for w in words:
                 owners = unique_sym_owners.get(w)
                 if not owners:
                     continue
                 for j in owners:
-                    if j != self_idx:
+                    if j != self_idx and j not in skip_targets:
                         hits[j] += 1
         return hits
 

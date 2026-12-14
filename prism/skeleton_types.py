@@ -9,6 +9,7 @@ symbol for full backwards compatibility.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import importlib
 import re
 from typing import Any, Callable, Sequence
 
@@ -264,5 +265,9 @@ def register_core_extractor(name: str, fn: Callable[..., Any]) -> None:
 
 
 def get_core_extractor(name: str) -> Callable[..., Any] | None:
-    """Look up a registered core extractor/compressor callback without importing `prism.skeleton`."""
-    return _CORE_EXTRACTORS.get(name)
+    """Look up a registered core extractor/compressor callback, lazily loading `prism.skeleton` if needed."""
+    fn = _CORE_EXTRACTORS.get(name)
+    if fn is None:
+        importlib.import_module("prism.skeleton")
+        fn = _CORE_EXTRACTORS.get(name)
+    return fn

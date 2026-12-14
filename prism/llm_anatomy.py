@@ -386,9 +386,6 @@ def infer_llm_band(
 
 # ------------------------------------------------------------------ 2. Disjoint Skeleton Extraction
 
-_YAML_TOP_KEY_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*:(.*)$")
-_YAML_DOC_SEP_RX = re.compile(r"^---\s*$")
-
 
 def extract_yaml_skeleton(
     source: str,
