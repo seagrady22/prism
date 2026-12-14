@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v186"
+    assert PARSER_CACHE_VERSION == "prism-skel-v187"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6281,6 +6281,39 @@ def test_tier115_beancount_baml_robot_sieve_skript_extractors() -> None:
     skevs = extract_skeleton(sk, "core.sk")
     _assert_disjoint_invariants(skevs, len(sk.splitlines()))
     assert any("sk:on join" in e.event_id for e in skevs)
+
+
+def test_tier116_bazelrc_mps_bpmn_cdl_bend_extractors() -> None:
+    # 1. Build & Workspace Configs (.bazelrc/.dune/.work, #562)
+    bzl = "import %workspace%/common.bazelrc\nbuild:ci --jobs=8\ntest:ci --test_output=errors\n"
+    bevs = extract_skeleton(bzl, "ci.bazelrc")
+    _assert_disjoint_invariants(bevs, len(bzl.splitlines()))
+    assert any("ws:import" in e.event_id for e in bevs)
+
+    # 2. EDA Netlists & SAT/LP (.spice/.mps/.wcnf, #563)
+    mps = "NAME          TESTPROB\nROWS\n N  COST\nCOLUMNS\n    XONE COST 1\nRHS\n    RHS1 LIM1 5\nENDATA\n"
+    mevs = extract_skeleton(mps, "lp.mps")
+    _assert_disjoint_invariants(mevs, len(mps.splitlines()))
+    assert any("eda:ROWS" in e.event_id for e in mevs)
+
+    # 3. BPMN / DMN / UML / Ecore (.bpmn/.ecore/.xmi, #564)
+    bpmn = '<definitions id="d1">\n  <process id="p1">\n    <startEvent id="s1"/>\n  </process>\n</definitions>\n'
+    xevs = extract_skeleton(bpmn, "flow.bpmn")
+    _assert_disjoint_invariants(xevs, len(bpmn.splitlines()))
+    assert any("mod:process" in e.event_id for e in xevs)
+
+    # 4. NetCDF CDL & GNSS Geodesy (.cdl/.rinex/.sinex, #565)
+    cdl = "netcdf ocean {\ndimensions:\n  lat = 180;\nvariables:\n  float temp(lat);\ndata:\n  temp = 1.0;\n}\n"
+    cevs = extract_skeleton(cdl, "ocean.cdl")
+    _assert_disjoint_invariants(cevs, len(cdl.splitlines()))
+    assert any("geo:ocean" in e.event_id for e in cevs)
+
+    # 5. Modern Research/Parallel Langs (.bend/.hvm/.koka/.🔥, #566)
+    bend = "type Tree:\n  Node { ~l, ~r }\n  Leaf { val }\ndef sum(t):\n  fold t:\n    case Tree/Node: return t.l + t.r\n    case Tree/Leaf: return t.val\n"
+    revs = extract_skeleton(bend, "sum.bend")
+    _assert_disjoint_invariants(revs, len(bend.splitlines()))
+    assert any("ml:sum" in e.event_id for e in revs)
+
 
 
 
