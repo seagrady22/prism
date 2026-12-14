@@ -198,6 +198,11 @@ __all__ = [
     "extract_smithy_skeleton",
     "extract_flix_skeleton",
     "extract_astro_skeleton",
+    "extract_livescript_skeleton",
+    "extract_grain_skeleton",
+    "extract_gnuplot_skeleton",
+    "extract_rexx_skeleton",
+    "extract_d2_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -253,6 +258,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fnl", ".bsv", ".bal", ".qs", ".hy",
         ".coffee", ".moon", ".xq", ".xqy", ".xquery", ".xqm", ".xql", ".dats", ".sats", ".ceylon",
         ".slang", ".ncl", ".smithy", ".flix", ".astro",
+        ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3359,7 +3365,7 @@ _ZIG_FN_RX = re.compile(
 _ZIG_DECL_RX = re.compile(
     r"^(?:pub\s+)?(?:(?:export|extern|threadlocal|comptime)\s+)*(const|var)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
-_ZIG_CONTAINER_RX = re.compile(r"=\s*(?:(?:packed|extern)\s+)?(?:struct|enum|union|opaque)\b")
+_ZIG_CONTAINER_RX = re.compile(r"=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\s*\(\s*)?(?:(?:packed|extern)\s+)?(?:struct|enum|union|opaque)\b")
 _ZIG_TEST_RX = re.compile(r"^test\b")
 _ZIG_TEST_NAME_RX = re.compile(r'^test\s+(?:"((?:[^"\\]|\\.)*)"|([A-Za-z_][A-Za-z0-9_.]*))')
 
@@ -3667,10 +3673,11 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
         class_eid = unique(name, start)
         class_name = class_eid[len(path) + 2:]
         methods: list[tuple[int, int, int, str]] = []
-        depth = _bracket_delta(ml)
+        base_depth = _bracket_delta(ml)
+        depth = base_depth
         j = i + 1
         while j < end - 1:
-            m_meth = _ZIG_FN_RX.match(mlines[j]) if depth == 1 else None
+            m_meth = _ZIG_FN_RX.match(mlines[j]) if (base_depth > 0 and depth == base_depth) else None
             if not m_meth:
                 depth += _bracket_delta(mlines[j])
                 j += 1
@@ -4522,6 +4529,36 @@ def extract_astro_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_livescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_livescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_grain_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_grain_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnuplot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_gnuplot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rexx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_rexx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_d2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_d2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -4821,6 +4858,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_flix_skeleton(source, path, band=band)
     if suf == ".astro":
         return extract_astro_skeleton(source, path, band=band)
+    if suf == ".ls":
+        return extract_livescript_skeleton(source, path, band=band)
+    if suf == ".gr":
+        return extract_grain_skeleton(source, path, band=band)
+    if suf in (".gp", ".gnuplot"):
+        return extract_gnuplot_skeleton(source, path, band=band)
+    if suf in (".rex", ".rexx"):
+        return extract_rexx_skeleton(source, path, band=band)
+    if suf == ".d2":
+        return extract_d2_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

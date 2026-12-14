@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v51"
+    assert PARSER_CACHE_VERSION == "prism-skel-v53"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -46,6 +46,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".fnl", ".bsv", ".bal", ".qs", ".hy",
         ".coffee", ".moon", ".xq", ".xqy", ".xquery", ".xqm", ".xql", ".dats", ".sats", ".ceylon",
         ".slang", ".ncl", ".smithy", ".flix", ".astro",
+        ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2934,3 +2935,50 @@ def test_tier32_slang_nickel_smithy_flix_astro_extractors() -> None:
     je2 = extract_skeleton(jl_meta, "ops.jl")
     _assert_disjoint_invariants(je2, len(jl_meta.splitlines()))
     assert len(je2) == 1 and je2[0].start_line == 1 and je2[0].end_line == 7
+
+
+def test_tier33_livescript_grain_gnuplot_rexx_d2_extractors() -> None:
+    # 1. LiveScript (.ls)
+    ls = "require! <[ fs path ]>\nclass Parser\n  parse: (src) ->\n    src.split ' '\nrun = (x) -> x + 1\n"
+    levs = extract_skeleton(ls, "parser.ls")
+    _assert_disjoint_invariants(levs, len(ls.splitlines()))
+    assert levs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Parser.parse") and e.kind == "method" for e in levs)
+    assert any(e.event_id.endswith("::run") and e.kind == "func" for e in levs)
+
+    # 2. Grain (.gr)
+    gr = 'module Math\nfrom "list" include List\nprovide record Vec { x: Number, y: Number }\nprovide let add = (a, b) => {\n  a + b\n}\n'
+    gevs = extract_skeleton(gr, "math.gr")
+    _assert_disjoint_invariants(gevs, len(gr.splitlines()))
+    assert gevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Vec") and e.kind == "class" for e in gevs)
+    assert any(e.event_id.endswith("::add") and e.kind == "func" for e in gevs)
+
+    # 3. Gnuplot (.gp/.gnuplot)
+    gp = '# Plot\nset terminal png\nf(x) = a * x + b\n$DATA << EOD\n1 2\nEOD\nplot $DATA with lines\n'
+    gpevs = extract_skeleton(gp, "plot.gp")
+    _assert_disjoint_invariants(gpevs, len(gp.splitlines()))
+    assert any(e.event_id.endswith("::f") and e.kind == "func" for e in gpevs)
+    assert any(e.event_id.endswith("::DATA") for e in gpevs)
+
+    # 4. REXX / ooRexx (.rex/.rexx)
+    rx = '/* Header */\nsay "start"\nexit\nhelper:\n  return 42\n::class Stack\n::method push\n  return\n'
+    revs = extract_skeleton(rx, "stack.rexx")
+    _assert_disjoint_invariants(revs, len(rx.splitlines()))
+    assert any(e.event_id.endswith("::helper") and e.kind == "func" for e in revs)
+    assert any(e.event_id.endswith("::Stack.push") and e.kind == "method" for e in revs)
+
+    # 5. D2 (.d2)
+    d2 = 'vars: {\n  d2-config: { layout-engine: elk }\n}\napi: API Server {\n  auth: Auth\n}\napi -> db: SQL\n'
+    devs = extract_skeleton(d2, "arch.d2")
+    _assert_disjoint_invariants(devs, len(d2.splitlines()))
+    assert any(e.event_id.endswith("::vars") and e.kind == "class" for e in devs)
+    assert any(e.event_id.endswith("::api") and e.kind == "class" for e in devs)
+
+    # Wave 39 real-OSS regression: Zig wrapper-function container (`pub const Impl = sysgpu.Interface(struct { ... });`)
+    zig_wrap = "pub const Impl = sysgpu.Interface(struct {\n    pub fn init() void {\n        return;\n    }\n    pub fn deinit() void {\n        return;\n    }\n});\n"
+    zevs = extract_skeleton(zig_wrap, "main.zig")
+    _assert_disjoint_invariants(zevs, len(zig_wrap.splitlines()))
+    assert any(e.event_id.endswith("::Impl") and e.kind == "class" for e in zevs)
+    assert any(e.event_id.endswith("::Impl.init") and e.kind == "method" for e in zevs)
+    assert any(e.event_id.endswith("::Impl.deinit") and e.kind == "method" for e in zevs)
