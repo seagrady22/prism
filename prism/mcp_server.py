@@ -246,7 +246,7 @@ _DENY_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
 )
 _EXTRA_CPP_SUFFIXES: frozenset[str] = frozenset({".c", ".cxx", ".hh", ".hxx"})
 _JSX_SUFFIXES: frozenset[str] = frozenset({".tsx", ".jsx"})
-_MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown"})
+_MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".config"})
 _DIR_EXPAND_SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
