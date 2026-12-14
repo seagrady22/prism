@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v32"
+    assert PARSER_CACHE_VERSION == "prism-skel-v34"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -2267,3 +2267,93 @@ def test_tier23_wit_hlsl_webidl_pony_prolog_isabelle_100_languages() -> None:
     assert tevs[0].kind == "imports"
     assert any(e.event_id.endswith("::cap") and e.kind == "class" for e in tevs)
     assert any(e.event_id.endswith("::valid_vspace_inv") and e.kind == "func" for e in tevs)
+
+
+def test_tier24_gdscript_qml_rescript_fstar_p4_extractors() -> None:
+    # 1. GDScript (.gd)
+    gd = (
+        "extends Node3D\n"
+        "class_name IKNode\n"
+        "signal solved\n"
+        "class Joint:\n"
+        "  func solve():\n"
+        "    pass\n"
+        "func _process(dt):\n"
+        "  pass\n"
+    )
+    gevs = extract_skeleton(gd, "ik.gd")
+    _assert_disjoint_invariants(gevs, len(gd.splitlines()))
+    assert gevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Joint.solve") and e.kind == "method" for e in gevs)
+    assert any(e.event_id.endswith("::_process") and e.kind == "func" for e in gevs)
+
+    # 2. QML (.qml)
+    qml = (
+        "import QtQuick 2.15\n"
+        "Item {\n"
+        "  id: root\n"
+        "  property int count: 0\n"
+        "  function inc() {\n"
+        "    count += 1\n"
+        "  }\n"
+        "}\n"
+    )
+    qevs = extract_skeleton(qml, "Main.qml")
+    _assert_disjoint_invariants(qevs, len(qml.splitlines()))
+    assert qevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Item_root.inc") and e.kind == "method" for e in qevs)
+
+    # 3. ReScript (.res)
+    res = (
+        "open Belt\n"
+        "module Math = {\n"
+        "  type vec = {x: float, y: float}\n"
+        "  let norm = (v) => v.x +. v.y\n"
+        "}\n"
+    )
+    revs = extract_skeleton(res, "Math.res")
+    _assert_disjoint_invariants(revs, len(res.splitlines()))
+    assert revs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Math.norm") and e.kind == "method" for e in revs)
+
+    # 4. F* (.fst)
+    fst = (
+        "module Hacl.SHA3\n"
+        "open FStar.HyperStack\n"
+        "type state = int\n"
+        "val absorb: state -> state\n"
+        "let absorb s = s\n"
+    )
+    fevs = extract_skeleton(fst, "Hacl.SHA3.fst")
+    _assert_disjoint_invariants(fevs, len(fst.splitlines()))
+    assert fevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::state") and e.kind == "class" for e in fevs)
+    assert any(e.event_id.endswith("::absorb") and e.kind == "func" for e in fevs)
+
+    # 5. P4 (.p4)
+    p4 = (
+        "#include <core.p4>\n"
+        "header eth_t { bit<48> dst; }\n"
+        "control Ingress(inout eth_t h) {\n"
+        "  action drop() { mark_to_drop(); }\n"
+        "  apply { drop(); }\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(p4, "switch.p4")
+    _assert_disjoint_invariants(pevs, len(p4.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Ingress.drop") and e.kind == "method" for e in pevs)
+
+    # 6. Wave 30 real-OSS regressions:
+    # (a) GDScript multi-line signature closing `) -> void:` at indent 0 (`pixelorama_gd`)
+    gd_ml = "func update(\n\ta: int,\n) -> void:\n\tvar x = a\n\treturn\n"
+    gme = extract_skeleton(gd_ml, "CelTileMap.gd")
+    _assert_disjoint_invariants(gme, len(gd_ml.splitlines()))
+    assert any(e.event_id.endswith("::update") and e.end_line == 5 for e in gme)
+
+    # (b) P4 top-level `action` & inline `@SaiTable[...]` annotated `table` (`p4c_dataplane_p4`)
+    p4_reg = 'action encap() {\n  x = 1;\n}\ncontrol Acl() {\n  @SaiTable[name="acl"] table rule {\n    actions = { encap; }\n  }\n}\n'
+    p4e = extract_skeleton(p4_reg, "dash.p4")
+    _assert_disjoint_invariants(p4e, len(p4_reg.splitlines()))
+    assert any(e.event_id.endswith("::encap") and e.kind == "func" for e in p4e)
+    assert any(e.event_id.endswith("::Acl.rule") and e.kind == "method" for e in p4e)
