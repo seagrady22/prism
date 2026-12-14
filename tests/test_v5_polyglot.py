@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v46"
+    assert PARSER_CACHE_VERSION == "prism-skel-v49"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -44,6 +44,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".wl", ".wls", ".feature", ".bqn", ".red", ".reds", ".dot", ".gv",
         ".ua", ".ijs", ".pike", ".pmod", ".e", ".io",
         ".fnl", ".bsv", ".bal", ".qs", ".hy",
+        ".coffee", ".moon", ".xq", ".xqy", ".xquery", ".xqm", ".xql", ".dats", ".sats", ".ceylon",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2807,3 +2808,65 @@ def test_tier30_fennel_bluespec_ballerina_qsharp_hy_extractors() -> None:
     assert hevs[0].kind == "imports"
     assert any(e.event_id.endswith("::Vec") and e.kind == "class" for e in hevs)
     assert any(e.event_id.endswith("::main") and e.kind == "func" for e in hevs)
+
+
+def test_tier31_coffeescript_moonscript_xquery_ats_ceylon_extractors() -> None:
+    # 1. CoffeeScript (.coffee)
+    cf = "fs = require 'fs'\n# Lexer class\nclass Lexer\n  tokenize: (code) ->\n    code.split(' ')\nmain = (x) => x + 1\n"
+    cevs = extract_skeleton(cf, "lexer.coffee")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Lexer.tokenize") and e.kind == "method" for e in cevs)
+    assert any(e.event_id.endswith("::main") and e.kind == "func" for e in cevs)
+
+    # 2. MoonScript (.moon)
+    mn = "import insert from table\nclass Router\n  dispatch: (path) =>\n    path\nhelper = (x) -> x * 2\n"
+    mevs = extract_skeleton(mn, "router.moon")
+    _assert_disjoint_invariants(mevs, len(mn.splitlines()))
+    assert mevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Router.dispatch") and e.kind == "method" for e in mevs)
+    assert any(e.event_id.endswith("::helper") and e.kind == "func" for e in mevs)
+
+    # 3. XQuery (.xq/.xqm/.xql)
+    xq = 'xquery version "3.1";\nmodule namespace app = "http://demo/app";\ndeclare function app:sum($a, $b) {\n  $a + $b\n};\n'
+    xevs = extract_skeleton(xq, "app.xqm")
+    _assert_disjoint_invariants(xevs, len(xq.splitlines()))
+    assert any(e.event_id.endswith("::app_sum") and e.kind == "func" for e in xevs)
+
+    # 4. ATS2 (.dats/.sats)
+    ats = 'staload "prelude/SATS/integer.sats"\nfun fib (n: int): int =\n  if n <= 1 then n else fib(n - 1)\n'
+    aevs = extract_skeleton(ats, "fib.dats")
+    _assert_disjoint_invariants(aevs, len(ats.splitlines()))
+    assert aevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::fib") and e.kind == "func" for e in aevs)
+
+    # 5. Ceylon (.ceylon)
+    cy = "import ceylon.collection { HashMap }\nshared class Cache() {\n    shared Integer size() {\n        return 0;\n    }\n}\n"
+    yevs = extract_skeleton(cy, "Cache.ceylon")
+    _assert_disjoint_invariants(yevs, len(cy.splitlines()))
+    assert yevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Cache.size") and e.kind == "method" for e in yevs)
+
+    # Wave 37 real-OSS regressions: Ceylon multi-line docstrings + module descriptor,
+    # and Elixir multi-line @spec closing at base_indent + module-less config script.
+    cy_mod = '"\nMulti-line doc\n\n  class Fake() {}\n"\nby("Author")\nmodule demo.app "1.0" {\n  import ceylon.io "1.0";\n}\n'
+    cmevs = extract_skeleton(cy_mod, "module.ceylon")
+    _assert_disjoint_invariants(cmevs, len(cy_mod.splitlines()))
+    assert len(cmevs) == 1 and cmevs[0].start_line == 1 and cmevs[0].end_line == 9
+
+    ex_spec = (
+        'defmodule Demo do\n'
+        '  @doc """\n  Gets a record.\n  """\n'
+        '  @spec get(\n    id :: integer()\n  ) :: map()\n'
+        '  def get(id) do\n    %{id: id}\n  end\n'
+        'end\n'
+    )
+    eevs = extract_skeleton(ex_spec, "demo.ex")
+    _assert_disjoint_invariants(eevs, len(ex_spec.splitlines()))
+    get_ev = next(e for e in eevs if e.event_id.endswith("::Demo.get"))
+    assert get_ev.start_line == 2 and get_ev.end_line == 10
+
+    ex_cfg = 'allowed = [:Ecto]\n%{\n  configs: [\n    %{name: "default"}\n  ]\n}\n'
+    ecevs = extract_skeleton(ex_cfg, "credo.ex")
+    _assert_disjoint_invariants(ecevs, len(ex_cfg.splitlines()))
+    assert len(ecevs) == 2 and ecevs[-1].end_line == 6

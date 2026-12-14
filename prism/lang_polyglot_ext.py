@@ -417,14 +417,27 @@ def _attach_elixir_leading(lines: Sequence[str], masked: Sequence[str], idx: int
             if k >= floor and _EX_ATTR_RX.match(lines[k].strip()):
                 cur = k
                 continue
-        # Walk back over continuation lines of a multi-line `@spec` / `@doc` attribute (deeper indentation)
+        # Walk back over continuation lines of a multi-line `@spec` / `@doc` attribute
+        # (either deeper indent, or closing `)` / `]` / `}` / `::` / `|` at base_indent).
         prev_indent = len(lines[prev_idx]) - len(lines[prev_idx].lstrip())
-        if prev_indent > base_indent:
+        if prev_indent > base_indent or prev.startswith((")", "]", "}", "::", "|")):
             k = prev_idx - 1
-            while k >= floor and lines[k].strip() and (len(lines[k]) - len(lines[k].lstrip())) > base_indent:
-                k -= 1
-            if k >= floor and _EX_ATTR_RX.match(lines[k].strip()):
-                cur = k
+            while k >= floor:
+                ks = lines[k].strip()
+                if not ks:
+                    k -= 1
+                    continue
+                if _EX_ATTR_RX.match(ks):
+                    cur = k
+                    break
+                k_ind = len(lines[k]) - len(lines[k].lstrip())
+                if k_ind > base_indent or ks.startswith((")", "]", "}", "::", "|")):
+                    k -= 1
+                    continue
+                break
+            else:
+                break
+            if cur == k:
                 continue
         break
     return cur
@@ -611,6 +624,37 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
             i += 1
 
     _walk(0, n, "")
+    # Fallback for module-less Elixir config/script files (e.g. `.credo.exs`, `credo.ex`, `config.exs`)
+    if not events:
+        floor = 0
+        i = 0
+        while i < n:
+            ms = masked[i].strip()
+            if not ms:
+                i += 1
+                continue
+            st = _attach_elixir_leading(lines, masked, i, floor)
+            d_br = d_cu = d_pa = 0
+            end_i = i
+            started_delim = False
+            for j in range(i, n):
+                for ch in masked[j]:
+                    if ch == "[": d_br += 1; started_delim = True
+                    elif ch == "]" and d_br > 0: d_br -= 1
+                    elif ch == "{": d_cu += 1; started_delim = True
+                    elif ch == "}" and d_cu > 0: d_cu -= 1
+                    elif ch == "(": d_pa += 1; started_delim = True
+                    elif ch == ")" and d_pa > 0: d_pa -= 1
+                end_i = j
+                if d_br == 0 and d_cu == 0 and d_pa == 0:
+                    if started_delim or not masked[j].rstrip().endswith(("=", ",", "|>", "+", "-", "and", "or")):
+                        break
+            m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_?!]*)\s*=", lines[i])
+            nm = m_as.group(1) if m_as else f"config_L{i + 1}"
+            kind = "block" if (end_i - st >= 20) else "const"
+            events.append(_ev(path, unique(nm, st + 1), kind, st + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_i + 1
+            i = floor
     return tuple(events)
 
 
