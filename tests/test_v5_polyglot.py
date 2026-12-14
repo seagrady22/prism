@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v149"
+    assert PARSER_CACHE_VERSION == "prism-skel-v150"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -5263,10 +5263,12 @@ def test_tier92_rnc_sentinel_slurm_spice_bvh_extractors() -> None:
     assert any("rnc:start" in e.event_id for e in revs)
 
     # 2. Sentinel / HCL2 / Packer (.sentinel/.hcl2/.pkr, #443)
-    sen = 'import "tfplan/v2" as tfplan\nparam max_cost default 100\nmain = rule { true }\n'
+    sen = 'import "tfplan/v2" as tfplan\nparam max_cost default 100\ncheck_cost = func(x) {\n  return x < 100\n}\nmain = rule { check_cost(10) }\n'
     sevs = extract_skeleton(sen, "cost.sentinel")
     _assert_disjoint_invariants(sevs, len(sen.splitlines()))
     assert any("import:tfplan" in e.event_id for e in sevs)
+    assert any("func:check_cost" in e.event_id and e.kind == "func" for e in sevs)
+    assert any("rule:main" in e.event_id and e.kind == "func" for e in sevs)
 
     # 3. HPC Slurm/PBS/Condor (.slurm/.sbatch/.pbs/.condor, #444)
     sl = "#!/bin/bash\n#SBATCH --nodes=4\nmodule load mpi\nsrun ./app\n"
@@ -5285,6 +5287,39 @@ def test_tier92_rnc_sentinel_slurm_spice_bvh_extractors() -> None:
     bevs = extract_skeleton(bvh, "walk.bvh")
     _assert_disjoint_invariants(bevs, len(bvh.splitlines()))
     assert any("bvh:ROOT_Hips" in e.event_id for e in bevs) and any("bvh:MOTION" in e.event_id for e in bevs)
+
+
+def test_tier93_sam_jsonl_xspf_wix_spss_extractors() -> None:
+    # 1. SAM / FASTQ (.sam/.fastq/.fq, #447)
+    sam = "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\nread1\t0\tchr1\t10\t60\t4M\t*\t0\t0\tACGT\tIIII\n"
+    sevs = extract_skeleton(sam, "aln.sam")
+    _assert_disjoint_invariants(sevs, len(sam.splitlines()))
+    assert any("sam:HD" in e.event_id for e in sevs) and any("sam:alignments" in e.event_id for e in sevs)
+
+    # 2. JSONL / NDJSON / TFState (.jsonl/.ndjson/.tfstate, #448)
+    jl = '{"id": 1, "prompt": "hi"}\n{"id": 2, "prompt": "bye"}\n'
+    jevs = extract_skeleton(jl, "train.jsonl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert len(jevs) >= 1
+
+    # 3. SSA / XSPF / iCal (.ssa/.xspf/.ical, #449)
+    xspf = '<playlist version="1">\n  <trackList>\n    <track><location>a.mp3</location></track>\n  </trackList>\n</playlist>\n'
+    xevs = extract_skeleton(xspf, "mix.xspf")
+    _assert_disjoint_invariants(xevs, len(xspf.splitlines()))
+    assert len(xevs) >= 1
+
+    # 4. WiX / VCProj (.wixproj/.vcproj, #450!)
+    wix = '<Project>\n  <PropertyGroup><OutputName>App</OutputName></PropertyGroup>\n  <ItemGroup><Compile Include="Product.wxs"/></ItemGroup>\n</Project>\n'
+    wevs = extract_skeleton(wix, "installer.wixproj")
+    _assert_disjoint_invariants(wevs, len(wix.splitlines()))
+    assert len(wevs) >= 1
+
+    # 5. SPSS / dc / Joy (.sps/.dc/.joy, #451!)
+    sps = "GET FILE='data.sav'.\nCOMPUTE y = x * 2.\nFREQUENCIES VARIABLES=y.\n"
+    spevs = extract_skeleton(sps, "analysis.sps")
+    _assert_disjoint_invariants(spevs, len(sps.splitlines()))
+    assert len(spevs) >= 1
+
 
 
 

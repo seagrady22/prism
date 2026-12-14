@@ -498,6 +498,11 @@ __all__ = [
     "extract_hpc_batch_skeleton",
     "extract_spice_spectre_skeleton",
     "extract_bvh_vrml_skeleton",
+    "extract_sam_fastq_skeleton",
+    "extract_jsonl_tfstate_skeleton",
+    "extract_ssa_xspf_ical_skeleton",
+    "extract_wixproj_vcproj_skeleton",
+    "extract_spss_dc_joy_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -642,6 +647,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rnc", ".sentinel", ".hcl2", ".pkr",
         ".slurm", ".sbatch", ".pbs", ".condor",
         ".spi", ".scs", ".ngspice", ".bvh", ".vrml",
+        ".sam", ".fastq", ".fq", ".jsonl", ".ndjson", ".tfstate",
+        ".ssa", ".xspf", ".ical", ".wixproj", ".vcproj", ".sps", ".dc", ".joy",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6881,6 +6888,36 @@ def extract_bvh_vrml_skeleton(source: str, path: str, *, band: str | None = None
     return _fn(source, path, band=band)
 
 
+def extract_sam_fastq_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_sam_fastq_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jsonl_tfstate_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_jsonl_tfstate_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ssa_xspf_ical_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_ssa_xspf_ical_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wixproj_vcproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_wixproj_vcproj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spss_dc_joy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_spss_dc_joy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7780,6 +7817,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_spice_spectre_skeleton(source, path, band=band)
     if suf in (".bvh", ".vrml"):
         return extract_bvh_vrml_skeleton(source, path, band=band)
+    if suf in (".sam", ".fastq", ".fq"):
+        return extract_sam_fastq_skeleton(source, path, band=band)
+    if suf in (".jsonl", ".ndjson", ".tfstate"):
+        return extract_jsonl_tfstate_skeleton(source, path, band=band)
+    if suf in (".ssa", ".xspf", ".ical"):
+        return extract_ssa_xspf_ical_skeleton(source, path, band=band)
+    if suf in (".wixproj", ".vcproj"):
+        return extract_wixproj_vcproj_skeleton(source, path, band=band)
+    if suf in (".sps", ".dc", ".joy"):
+        return extract_spss_dc_joy_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

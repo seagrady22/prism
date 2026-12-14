@@ -119,6 +119,7 @@ def extract_rnc_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
 # 2. HashiCorp Sentinel / Packer HCL2 (.sentinel, .hcl2, .pkr)
 _SENT_RE = re.compile(r"^\s*(import|param|func|rule|main|source|build|variable|locals|packer)\b\s*\"?([A-Za-z0-9_.-]*)\"?")
+_SENT_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(func|rule)\b")
 
 
 def extract_sentinel_hcl2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -129,6 +130,11 @@ def extract_sentinel_hcl2_skeleton(source: str, path: str, *, band: str | None =
         if not st or st.startswith(("#", "//")):
             continue
         if (len(ln) - len(ln.lstrip())) <= 2:
+            ma = _SENT_ASSIGN_RE.match(ln)
+            if ma:
+                nm, kw = ma.group(1)[:30], ma.group(2)
+                anchors.append((idx + 1, "func", f"{kw}:{nm}", st))
+                continue
             m = _SENT_RE.match(ln)
             if m:
                 kw, nm = m.group(1), m.group(2)[:24] or f"L{idx+1}"
