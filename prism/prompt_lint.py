@@ -27,26 +27,41 @@ from prism.dsp_fx import (
 )
 from prism.skeleton import estimate_tokens, extract_file_skeleton
 
-__all__ = ["lint_prompt", "format_lint_report"]
+__all__ = ["lint_prompt", "lint_decision_card", "format_lint_report"]
 
 _SURFACE_RX = re.compile(
-    r"\b(?:in\s+[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?|worktree|branch|repo|cli|mcp|"
+    r"\b(?:in\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|"
+    r"in\s+[A-Za-z0-9_-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|go|swift|c|cc|cpp|h|hpp|md|json|yaml|yml|toml|sql|sh)\b|"
+    r"worktree|branch|repo(?:sitory)?|cli|mcp|"
     r"local\s+checkout|terminal|claude\s+code|antigravity)\b",
     re.IGNORECASE,
 )
 _PASSBAND_RX = re.compile(
-    r"\b(?:done\s+when|verify|verified|pytest|npm\s+test|cargo\s+test|go\s+test|"
-    r"pass(?:es|ing)?|assert|exit\s+0|returns?\s+|output(?:s)?\s+|expected|acceptance)\b",
+    r"\b(?:done\s+when\b|"
+    r"acceptance\s+(?:criteria|check|test)s?\b|"
+    r"pytest\b|npm\s+test\b|pnpm\s+test\b|yarn\s+test\b|cargo\s+test\b|go\s+test\b|swift\s+test\b|xcodebuild\s+test\b|unittest\b|make\s+test\b|"
+    r"exit\s+(?:code\s+)?0\b|0\s+fail(?:ed|ures?)?\b|"
+    r"(?:all\s+)?tests?\s+(?:pass(?:es|ing)?|green)\b|suite\s+(?:pass(?:es|ing)?|green)\b|"
+    r"verify\s+(?:with|by|via|that|:)|verified\s+(?:with|by|via|against)\b|"
+    r"assert(?:s|ing|ion)?\b)",
     re.IGNORECASE,
 )
+# No leading `\b` before `<=` / `≤` (both are non-word chars, so `\b<=` never matched after whitespace!)
 _DEESSER_RX = re.compile(
-    r"\b(?:<=\s*\d+\s*(?:lines?|bullets?|words?|tokens?|sentences?)|"
-    r"under\s+\d+\s*(?:lines?|words?|tokens?)|"
-    r"concise|succinct|brief|compress(?:ed)?|short\s+reply|no\s+prose|"
+    r"(?:(?:<=|≤)\s*\d+\s*(?:lines?|bullets?|words?|tokens?|toks?|tok|sentences?|chars?)\b|"
+    r"(?:<=|≤)\s*\d+(?=\s|$|[.,;)])|"
+    r"\b(?:under|max|at\s+most|no\s+more\s+than)\s+\d+\s*(?:lines?|bullets?|words?|tokens?|toks?|tok|sentences?)\b|"
+    r"\b(?:concise|succinct|brief|compress(?:ed)?|short\s+reply|no\s+prose|"
     r"3\s*options?|approve\s*/\s*(?:no|reject)\s*/\s*refine|recommended\s+pick|"
-    r"one[- ]line|bullets?\s+only|table\s+only|json\s+only)\b",
+    r"one[- ]line|bullets?\s+only|table\s+only|json\s+only)\b|"
+    r"\b(?:recommended\s+pick|pick)\s*:)",
     re.IGNORECASE,
 )
+_CARD_APPROVE_RX = re.compile(r"\bapprove\s*:", re.IGNORECASE)
+_CARD_REJECT_RX = re.compile(r"\b(?:reject|no|deny)\s*:", re.IGNORECASE)
+_CARD_REFINE_RX = re.compile(r"\brefine\s*:", re.IGNORECASE)
+_CARD_PICK_RX = re.compile(r"\b(?:recommended\s+pick|recommended|pick|rec)\s*:", re.IGNORECASE)
+_CARD_NUMBERED_OPT_RX = re.compile(r"(?:^|\n)\s*(?:[-*]\s*)?(?:[1-9][.)]|[A-Ca-c][.)]|Option\s+[1-9A-Ca-c]\s*:)", re.IGNORECASE)
 
 
 def lint_prompt(
@@ -78,8 +93,11 @@ def lint_prompt(
     neg_per_100 = round(100.0 * neg_count / max(1, tokens), 2) if tokens else 0.0
     has_stopband = neg_count >= 1
 
-    # Slot 4: De-Esser — output cap or structured 3-option escalation shape
-    deesser_hits = sorted({m.group(0).lower() for m in _DEESSER_RX.finditer(text)})
+    # Slot 4: De-Esser — output cap or structured 3-option escalation / decision card shape
+    deesser_hits = sorted({m.group(0).strip().lower() for m in _DEESSER_RX.finditer(text)})
+    has_card_trio = bool(_CARD_APPROVE_RX.search(text) and _CARD_REJECT_RX.search(text) and _CARD_REFINE_RX.search(text))
+    if has_card_trio and "approve/reject/refine" not in deesser_hits:
+        deesser_hits.append("approve/reject/refine")
     has_deesser = bool(deesser_hits)
 
     # Score (0..100): Anchor 30, Passband 25, Stopband 30, De-Esser 15
@@ -96,6 +114,9 @@ def lint_prompt(
         score += 20
     if has_deesser:
         score += 15
+    # Passband gate: a prompt/story with no concrete `Done when:` or verification check cannot score >= 65
+    if not has_passband:
+        score = min(score, 60)
 
     # Ultra-short unanchored penalty (<= 15 tokens without anchors/constraints)
     warnings: list[str] = []
@@ -153,6 +174,56 @@ def lint_prompt(
     return result
 
 
+def lint_decision_card(card: str, *, max_tokens: int = 55) -> dict[str, Any]:
+    """Lint an agent-to-human decision card (`<=55` tok, 3 options, recommended pick)."""
+    text = card.strip()
+    tokens = estimate_tokens(text) if text else 0
+    within_budget = 0 < tokens <= max_tokens
+
+    has_approve = bool(_CARD_APPROVE_RX.search(text))
+    has_reject = bool(_CARD_REJECT_RX.search(text))
+    has_refine = bool(_CARD_REFINE_RX.search(text))
+    labeled_count = int(has_approve) + int(has_reject) + int(has_refine)
+    numbered_count = len(_CARD_NUMBERED_OPT_RX.findall(text))
+    inline_trio = bool(re.search(r"\bapprove\s*/\s*(?:no|reject)\s*/\s*refine\b", text, re.IGNORECASE))
+    options_count = max(labeled_count, numbered_count, 3 if inline_trio else 0)
+    has_three_options = options_count >= 3
+
+    has_pick = bool(_CARD_PICK_RX.search(text)) or bool(re.search(r"\brecommended\s+pick\b", text, re.IGNORECASE))
+
+    score = 0
+    if within_budget:
+        score += 40
+    if has_three_options:
+        score += 35
+    if has_pick:
+        score += 25
+
+    warnings: list[str] = []
+    if tokens == 0:
+        warnings.append("Empty decision card.")
+    elif not within_budget:
+        warnings.append(f"Card exceeds token budget ({tokens} tok > {max_tokens} tok).")
+    if not has_three_options:
+        warnings.append(f"Need 3 explicit options (Approve / Reject / Refine or 3 numbered choices; found {options_count}).")
+    if not has_pick:
+        warnings.append("Missing recommended pick (`Pick:` or `Recommended:`).")
+
+    grade = "A" if score >= 85 else ("B" if score >= 65 else ("C" if score >= 45 else "D"))
+    return {
+        "ok": within_budget and has_three_options and has_pick,
+        "score": score,
+        "grade": grade,
+        "tokens": tokens,
+        "max_tokens": max_tokens,
+        "within_budget": within_budget,
+        "options_count": options_count,
+        "has_three_options": has_three_options,
+        "has_recommended_pick": has_pick,
+        "warnings": warnings,
+    }
+
+
 def format_lint_report(res: dict[str, Any]) -> str:
     """Compact human-readable summary (<= 10 lines)."""
     s = res["slots"]
@@ -186,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--diff", type=Path, help="Optional git diff file for prose-carrier vocoder truth audit.")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of compact text.")
     parser.add_argument("--strict", action="store_true", help="Exit 2 if score < 65.")
+    parser.add_argument("--card", action="store_true", help="Lint as a compact <=55-token 3-option decision card.")
+    parser.add_argument("--max-card-tokens", type=int, default=55, help="Max token budget for --card mode (default: 55).")
     args = parser.parse_args(argv)
 
     if args.file:
@@ -197,6 +270,23 @@ def main(argv: list[str] | None = None) -> int:
     else:
         text = args.prompt
         plabel = "prompt.md"
+
+    if args.card:
+        card_res = lint_decision_card(text, max_tokens=args.max_card_tokens)
+        if args.json:
+            print(json.dumps(card_res, indent=2))
+        else:
+            status = "OK" if card_res["ok"] else "FAIL"
+            print(
+                f"CARD LINT: {status} {card_res['grade']} ({card_res['score']}/100) | "
+                f"{card_res['tokens']}/{card_res['max_tokens']} tok | "
+                f"options={card_res['options_count']} · pick={'OK' if card_res['has_recommended_pick'] else 'MISS'}"
+            )
+            for w in card_res["warnings"]:
+                print(f"  - {w}")
+        if args.strict and not card_res["ok"]:
+            return 2
+        return 0
 
     diff_txt = args.diff.read_text(encoding="utf-8", errors="replace") if args.diff else ""
     dlabel = args.diff.name if args.diff else "landed.diff"

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from prism.prompt_lint import format_lint_report, lint_prompt, main
+from prism.prompt_lint import format_lint_report, lint_decision_card, lint_prompt, main
 
 
 def test_ultra_short_unanchored_prompt_flags_all_missing_slots() -> None:
@@ -61,3 +61,69 @@ def test_lint_prompt_with_diff_runs_prose_vocoder_audit(tmp_path: Path, capsys) 
     # Strict exit code 2 on weak prompt
     rc_bad = main(["do the thing", "--strict"])
     assert rc_bad == 2
+
+
+def test_deesser_matches_le_caps_and_decision_cards_without_leading_word_boundary() -> None:
+    """Bug 2c: `<=65 lines`, `<=55 tok`, `≤55`, and Approve/Reject/Refine + Pick cards match De-Esser."""
+    for cap_phrase in (
+        "Keep reply <=65 lines.",
+        "Keep card <=55 tok.",
+        "Keep under ≤55.",
+        "Approve: ship it\nReject: hold\nRefine: split\nPick: Approve",
+    ):
+        res = lint_prompt(
+            f"Update `api/foo.py`. Done when: pytest passes. Never touch `api/bar.py`. {cap_phrase}"
+        )
+        assert res["slots"]["deesser"]["present"] is True, f"De-Esser failed on {cap_phrase!r}"
+        assert res["score"] >= 85
+
+
+def test_passband_and_surface_tightening_scores_story_without_done_when_below_65() -> None:
+    """Bug 2c: bare `returns `/`pass`/`expected` and generic `in <word>` must not inflate score >=65."""
+    story_no_done_when = (
+        "Update `api/routers/time_review.py` so the endpoint returns JSON in the morning "
+        "when we pass the shift payload with expected fields. "
+        "Never touch `api/billing.py` and never mutate prod tables. "
+        "Keep reply <=65 lines."
+    )
+    res = lint_prompt(story_no_done_when)
+    assert res["slots"]["deesser"]["present"] is True
+    assert res["slots"]["passband"]["present"] is False
+    assert res["score"] < 65
+
+    # Generic `in <word>` must not award surface anchor
+    generic = lint_prompt("fix the bug in production where it returns expected pass values")
+    assert generic["slots"]["anchor"]["surface"] is False
+    assert generic["slots"]["anchor"]["present"] is False
+    assert generic["slots"]["passband"]["present"] is False
+
+
+def test_lint_decision_card_helper_and_cli(capsys) -> None:
+    """Bug 2c: `lint_decision_card` validates <=55 tok, 3 options, and recommended pick."""
+    good_card = (
+        "Deploy payroll fix?\n"
+        "Approve: merge & deploy now\n"
+        "Reject: hold until Monday\n"
+        "Refine: stage dry-run first\n"
+        "Pick: Approve"
+    )
+    ok_res = lint_decision_card(good_card)
+    assert ok_res["ok"] is True
+    assert ok_res["score"] == 100
+    assert ok_res["within_budget"] is True
+    assert ok_res["has_three_options"] is True
+    assert ok_res["has_recommended_pick"] is True
+
+    bad_card = "Should we deploy this change? " + ("extra filler detail " * 30)
+    bad_res = lint_decision_card(bad_card)
+    assert bad_res["ok"] is False
+    assert bad_res["within_budget"] is False
+    assert bad_res["has_three_options"] is False
+    assert bad_res["has_recommended_pick"] is False
+
+    rc = main(["--card", "--json", "--strict", good_card])
+    assert rc == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["ok"] is True
+    assert main(["--card", "--strict", bad_card]) == 2
+

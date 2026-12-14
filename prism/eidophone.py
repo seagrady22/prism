@@ -69,12 +69,38 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 _JS_IMPORT_RX = re.compile(
     r"""(?:(?:import|export)\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.[^'"]+)['"]"""
 )
+_JS_IMPORT_STMT_RX = re.compile(
+    r"""(?:(?:^|[;\n])[ \t]*(?P<kw>import|export)\s+(?P<clause>[^'";=]+?)\s+from\s+|"""
+    r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>\.[^'"]+)['"]"""
+)
+_JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
+_JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+[A-Za-z_$]")
 _CPP_INCLUDE_RX = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 _RUST_MOD_RX = re.compile(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.MULTILINE)
 _RUST_USE_RX = re.compile(r"\buse\s+(?:crate|super)::([A-Za-z0-9_:]+)")
+_SWIFT_DECL_RX = re.compile(
+    r"^(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)\n]*\))?\s+)*)"
+    r"(?:(?P<vis>public|private|fileprivate|internal|open)\s+)?"
+    r"(?:(?:final|indirect|nonisolated|convenience|required|override)\s+)*"
+    r"(?:struct|class|enum|protocol|actor|typealias)\s+([A-Z][A-Za-z0-9_]{2,63})\b",
+    re.MULTILINE,
+)
+_SWIFT_IDENT_RX = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,63})\b")
+_SWIFT_LINE_COMMENT_RX = re.compile(r"//[^\n]*")
+_SWIFT_STOP_TYPES: frozenset[str] = frozenset(
+    {
+        "View", "App", "Scene", "Body", "Error", "Result", "State", "Binding",
+        "Config", "Data", "Item", "Node", "Keys", "CodingKeys", "Coordinator",
+        "Preview", "Previews", "Builder", "Factory", "Helper", "Utils", "Types",
+        "Model", "Models", "Style", "Theme", "Color", "Font", "Text", "Image",
+        "String", "Int", "Double", "Float", "Bool", "Array", "Dictionary", "Set",
+        "Date", "URL", "UUID", "Task", "Actor", "MainActor", "Codable", "Hashable",
+        "Equatable", "Identifiable", "Sendable", "ObservableObject",
+    }
+)
 
 _SUPPORTED_GRAPH_EXTS: frozenset[str] = frozenset(
-    {".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs"}
+    {".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".swift"}
 )
 
 
@@ -95,11 +121,62 @@ class CodeGraph:
 def _is_test_rel(rel: str) -> bool:
     parts = [p.lower() for p in rel.split("/")]
     name = parts[-1]
-    if any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1]):
+    if any(p in ("test", "tests", "__tests__", "spec") or p.endswith("tests") for p in parts[:-1]):
         return True
-    if name.startswith("test_") or name.endswith("_test.py") or name.endswith(".test.mjs") or name.endswith(".test.js") or name.endswith(".test.ts") or name.endswith(".spec.ts"):
+    if (
+        name.startswith("test_")
+        or name.endswith("_test.py")
+        or name.endswith(".test.mjs")
+        or name.endswith(".test.js")
+        or name.endswith(".test.ts")
+        or name.endswith(".spec.ts")
+        or name.endswith("tests.swift")
+        or name.endswith("test.swift")
+    ):
         return True
     return False
+
+
+def _is_type_only_js_clause(clause: str) -> bool:
+    c = clause.strip()
+    if not c:
+        return False
+    if _JS_TYPE_PREFIX_RX.match(c):
+        return True
+    if c.startswith("{") and c.endswith("}"):
+        inner = c[1:-1].strip()
+        if not inner:
+            return True
+        specs = [s.strip() for s in inner.split(",") if s.strip()]
+        if specs and all(_JS_INLINE_TYPE_SPEC_RX.match(s) for s in specs):
+            return True
+    return False
+
+
+def _extract_js_runtime_imports(txt: str) -> list[str]:
+    """Extract relative JS/TS import/export/require specifiers, skipping pure `import type` / `export type` edges."""
+    out: list[str] = []
+    for m in _JS_IMPORT_STMT_RX.finditer(txt):
+        clause = m.group("clause")
+        if clause is not None and _is_type_only_js_clause(clause):
+            continue
+        out.append(m.group("spec"))
+    return out
+
+
+def _extract_swift_declared_types(txt: str, stem: str) -> set[str]:
+    """Extract top-level non-private Swift type/symbol names for cross-file module edge indexing."""
+    syms: set[str] = set()
+    for m in _SWIFT_DECL_RX.finditer(txt):
+        vis = m.group("vis")
+        if vis in ("private", "fileprivate"):
+            continue
+        name = m.group(2)
+        if name not in _SWIFT_STOP_TYPES:
+            syms.add(name)
+    if len(stem) >= 4 and stem[0].isupper() and stem not in _SWIFT_STOP_TYPES:
+        syms.add(stem)
+    return syms
 
 
 def _iter_repo_files(
@@ -226,6 +303,8 @@ def build_code_graph(
     by_res: dict[pathlib.Path, int] = {}
     by_basename: dict[str, list[int]] = defaultdict(list)
     rust_stem_to_idx: dict[str, int] = {}
+    swift_sym_owners: dict[str, set[int]] = defaultdict(set)
+    swift_sources_cache: dict[int, str] = {}
 
     for i, fp in enumerate(src_fps):
         rel = nodes[i]
@@ -238,13 +317,28 @@ def build_code_graph(
                 mod_to_idx[mod] = i
         elif suf == ".rs":
             rust_stem_to_idx[fp.stem] = i
+        elif suf == ".swift":
+            try:
+                stxt = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                stxt = ""
+            swift_sources_cache[i] = stxt
+            for sym in _extract_swift_declared_types(stxt, fp.stem):
+                swift_sym_owners[sym].add(i)
+
+    swift_sym_to_idx: dict[str, int] = {
+        sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
+    }
 
     def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
-        try:
-            txt = fp.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return hits
+        if self_idx is not None and self_idx in swift_sources_cache:
+            txt = swift_sources_cache[self_idx]
+        else:
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return hits
         suf = fp.suffix.lower()
         if suf == ".py":
             for base, subs in _extract_py_imports(txt, rel):
@@ -261,8 +355,8 @@ def build_code_graph(
                     if j is not None and j != self_idx:
                         hits[j] += 1
         elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
-            for m in _JS_IMPORT_RX.finditer(txt):
-                j = _resolve_rel_js(fp, m.group(1), by_res)
+            for raw_imp in _extract_js_runtime_imports(txt):
+                j = _resolve_rel_js(fp, raw_imp, by_res)
                 if j is not None and j != self_idx:
                     hits[j] += 1
         elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
@@ -284,6 +378,12 @@ def build_code_graph(
             for m in _RUST_USE_RX.finditer(txt):
                 top = m.group(1).split("::", 1)[0]
                 j = rust_stem_to_idx.get(top)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+        elif suf == ".swift" and swift_sym_to_idx:
+            clean = _SWIFT_LINE_COMMENT_RX.sub("", txt)
+            for sym in set(_SWIFT_IDENT_RX.findall(clean)):
+                j = swift_sym_to_idx.get(sym)
                 if j is not None and j != self_idx:
                     hits[j] += 1
         return hits
@@ -342,7 +442,11 @@ def build_code_graph(
                 stem = stem[:-5]
             elif stem.endswith(".test") or stem.endswith(".spec"):
                 stem = stem[:-5]
-            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".cpp", ".c"):
+            elif stem.endswith("Tests"):
+                stem = stem[:-5]
+            elif stem.endswith("Test"):
+                stem = stem[:-4]
+            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".cpp", ".c"):
                 cands = by_basename.get(stem + cand_ext, ())
                 if len(cands) == 1:
                     hits[cands[0]] += 1
@@ -1052,6 +1156,7 @@ def build_code_graph_from_sources(
     by_posix: dict[str, int] = {}
     by_basename: dict[str, list[int]] = defaultdict(list)
     rust_stem_to_idx: dict[str, int] = {}
+    swift_sym_owners: dict[str, set[int]] = defaultdict(set)
 
     for i, rel in enumerate(nodes):
         pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
@@ -1064,6 +1169,13 @@ def build_code_graph_from_sources(
                 mod_to_idx[mod] = i
         elif suf == ".rs":
             rust_stem_to_idx[pp.stem] = i
+        elif suf == ".swift":
+            for sym in _extract_swift_declared_types(sources_by_path.get(rel, ""), pp.stem):
+                swift_sym_owners[sym].add(i)
+
+    swift_sym_to_idx: dict[str, int] = {
+        sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
+    }
 
     # Build distinctive symbol -> defining file index map for cross-language directed edges
     sym_owners: dict[str, set[int]] = defaultdict(set)
@@ -1104,8 +1216,7 @@ def build_code_graph_from_sources(
                     if j is not None and j != self_idx:
                         hits[j] += 1
         elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
-            for m in _JS_IMPORT_RX.finditer(txt):
-                raw_imp = m.group(1)
+            for raw_imp in _extract_js_runtime_imports(txt):
                 cand_base = str(pp.parent.joinpath(raw_imp))
                 # Normalize simple ./ and ../ segments in POSIX space
                 norm_parts: list[str] = []
@@ -1139,9 +1250,16 @@ def build_code_graph_from_sources(
                 j = rust_stem_to_idx.get(top)
                 if j is not None and j != self_idx:
                     hits[j] += 1
+        elif suf == ".swift" and swift_sym_to_idx:
+            clean = _SWIFT_LINE_COMMENT_RX.sub("", txt)
+            for sym in set(_SWIFT_IDENT_RX.findall(clean)):
+                j = swift_sym_to_idx.get(sym)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
 
-        # Directed cross-file symbol references (covers Go, C/C++ across .c/.cc, Java, Rust, etc.)
-        if unique_sym_owners:
+        # Directed cross-file symbol references (covers Go, C/C++ across .c/.cc, Java, Rust, etc.,
+        # skipping languages with explicit import-only module graphs so `import type` stays zero-weight)
+        if unique_sym_owners and suf not in (".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
             words = set(_SYM_WORD_RX.findall(txt))
             for w in words:
                 owners = unique_sym_owners.get(w)
@@ -1167,10 +1285,10 @@ def build_code_graph_from_sources(
             for pref in ("test_",):
                 if stem.startswith(pref):
                     stem = stem[len(pref):]
-            for suff in ("_test", ".test", ".spec"):
+            for suff in ("_test", ".test", ".spec", "Tests", "Test"):
                 if stem.endswith(suff):
                     stem = stem[: -len(suff)]
-            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".go", ".cpp", ".cc", ".c"):
+            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".go", ".cpp", ".cc", ".c"):
                 cands = by_basename.get(stem + cand_ext, ())
                 if len(cands) == 1:
                     hits[cands[0]] += 1

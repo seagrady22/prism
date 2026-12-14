@@ -708,7 +708,7 @@ _CODE_EXTS: frozenset[str] = frozenset(
         ".ts", ".tsx", ".js", ".jsx", ".mjs", ".rs", ".sql", ".md", ".sh",
         ".s", ".asm", ".ld", ".lds", ".mk", ".kconfig", ".config",
         ".dts", ".dtsi", ".dtso", ".nix", ".bb", ".bbclass", ".spec",
-        ".ebuild", ".patch", ".diff", ".go", ".scm", ".yaml", ".yml", ".toml", ".json",
+        ".ebuild", ".patch", ".diff", ".go", ".swift", ".scm", ".yaml", ".yml", ".toml", ".json",
     }
 )
 _EXACT_TARGET_NAMES: frozenset[str] = frozenset(

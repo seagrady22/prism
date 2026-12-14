@@ -401,7 +401,19 @@ _OPEN_DECISION_RX = re.compile(
     re.IGNORECASE,
 )
 _DB_WRITE_CALL_RX = re.compile(
-    r"(?:\b(?!insert_or_assign\b)(?:insert|update|delete|upsert)_(?!(?:display|title|tasks|task_count|samples|scan|footer|metrics|progress|widths|status|state|weights|weight_version|weights_from_disk|token_table|class|ui|view|screen|widget|layout|bar|label|chart|theme|cached|cache|progress_widths|config|config_from_dict|pipeline_config|autoscaler|running_batch|teacher_ema|max_iops|selection|task_selection|button|frame|canvas|slider|text|tooltip|cursor|panel|window|dialog|menu)\b)[a-z0-9_]+\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_][a-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b)",
+    r"(?:\b(?!insert_or_assign\b)(?:insert|update|delete|upsert)_(?!(?:display|title|tasks|task_count|samples|scan|footer|metrics|progress|widths|status|state|weights|weight_version|weights_from_disk|token_table|class|ui|view|screen|widget|layout|bar|label|chart|theme|cached|cache|progress_widths|config|config_from_dict|pipeline_config|autoscaler|running_batch|teacher_ema|max_iops|selection|task_selection|button|frame|canvas|slider|text|textbox|htmlbox|image|link|page|pages|pdf|font|rect|shape|stream|line|polygon|tooltip|cursor|panel|window|dialog|menu)\b)[a-z0-9_]+\s*\(|\bINSERT\s+INTO\b|\bUPDATE\s+[a-z_][a-z0-9_]*\s+SET\b|\bDELETE\s+FROM\b)",
+    re.IGNORECASE,
+)
+_FS_UNLINK_RX = re.compile(
+    r"(?:\b(?:os\.(?:unlink|remove)|shutil\.rmtree)\s*\([^)\n]*\)|[A-Za-z0-9_.)\]]+\.\s*unlink\s*\([^)\n]*\))",
+    re.IGNORECASE,
+)
+_TEMP_UNLINK_RX = re.compile(
+    r"(?:\b(?:tmp|temp|staged|staging|tar_path|out_p|lock|pid)\w*\s*\.\s*unlink\s*\(|\b(?:os\.(?:unlink|remove)|shutil\.rmtree)\s*\(\s*(?:tmp|temp|staged|staging)\w*)",
+    re.IGNORECASE,
+)
+_DB_COMMIT_RX = re.compile(
+    r"\b(?:session|db|conn|connection|cur|cursor|tx)\s*\.\s*commit\s*\(|\bcommit_tx\s*\(",
     re.IGNORECASE,
 )
 _TX_GUARD_RX = re.compile(
@@ -476,7 +488,26 @@ def scan_non_atomic_writes(
             # Exclude the declaration header line so `fn insert_offer(...) { INSERT INTO ... }` counts as 1 write, not 2!
             body = "\n".join(lines[ev.start_line : ev.end_line])
             writes = _DB_WRITE_CALL_RX.findall(body)
-            if len(writes) >= 2 and not _TX_GUARD_RX.search(body):
+            non_temp_unlinks = [m.group(0) for m in _FS_UNLINK_RX.finditer(body) if not _TEMP_UNLINK_RX.search(m.group(0))]
+            has_db_commit = bool(_DB_COMMIT_RX.search(body))
+            if non_temp_unlinks and (writes or has_db_commit):
+                # DB transactions/commits cannot roll back a filesystem unlink across stores
+                findings.append(
+                    {
+                        "scar_type": "non_atomic_multi_write",
+                        "severity": "high",
+                        "file": path,
+                        "event_id": ev.event_id,
+                        "lines": f"L{ev.start_line}-L{ev.end_line}",
+                        "write_calls": len(non_temp_unlinks) + max(len(writes), 1 if has_db_commit else 0),
+                        "classification": "cross_store_unlink_db_commit",
+                        "detail": (
+                            f"{ev.event_id} combines filesystem unlink with DB write/commit "
+                            "across separate stores without two-phase compensation"
+                        ),
+                    }
+                )
+            elif len(writes) >= 2 and not _TX_GUARD_RX.search(body):
                 findings.append(
                     {
                         "scar_type": "non_atomic_multi_write",

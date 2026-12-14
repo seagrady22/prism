@@ -929,7 +929,7 @@ def scan_dataset_pipeline_scars(
         p_norm = path.replace("\\", "/")
         low_parts = [pt.lower() for pt in p_norm.split("/")]
         is_test = any(pt in ("tests", "test") for pt in low_parts[:-1]) or low_parts[-1].startswith("test_")
-        if is_test:
+        if is_test or Path(p_norm).suffix.lower() in (".md", ".markdown", ".rst", ".txt"):
             continue
 
         is_pipe = bool(_DATA_PIPELINE_PATH_RX.search(p_norm)) or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))

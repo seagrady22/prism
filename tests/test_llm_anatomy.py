@@ -412,3 +412,19 @@ def test_dataset_pipeline_scars_ignore_non_dataset_repos_and_python_decorators()
     scars = scan_dataset_pipeline_scars(non_dataset_sources)
     assert scars == [], f"Expected zero dataset pipeline scars on non-dataset repo, got: {scars}"
 
+
+def test_dataset_pipeline_scars_skip_markdown_and_prose_docs_for_pii() -> None:
+    """Prose docs (e.g. UPSTREAM_BUG_BRIEFS.md) quoting `pii` and `re.compile` must return 0 PII scars."""
+    doc_sources = {
+        "docs/proof_points/UPSTREAM_BUG_BRIEFS.md": (
+            "# Upstream PII Bug Brief\n\n"
+            "Found a PII scrubber bug where `re.compile(r'[a-z]+@example.com')` missed keys.\n"
+        ),
+        "docs/pii_notes.markdown": "PII regex notes: `re.compile(r'user@domain.org')`\n",
+        "docs/pii_policy.rst": "PII Policy\n==========\nUses `re.compile(r'email')`.\n",
+        "notes/pii_todo.txt": "Check pii scrubber re.compile email pattern\n",
+    }
+    scars = scan_dataset_pipeline_scars(doc_sources)
+    assert scars == [], f"Expected 0 dataset/PII scars on prose/doc files, got: {scars}"
+
+

@@ -216,3 +216,34 @@ def test_policy_and_open_decision_scanners_skip_unit_and_integration_tests() -> 
     assert scan_open_decisions(test_only) == []
 
 
+def test_non_atomic_write_calibration_excludes_pymupdf_draws_and_classifies_unlink_db_commit() -> None:
+    """Bug 2e: PyMuPDF `insert_text`/doc draws return 0 scars; file-unlink + DB-commit stays classified."""
+    from prism.autocomplete import scan_non_atomic_writes
+    from prism.skeleton import extract_skeleton
+
+    sources = {
+        "pdf/builder.py": (
+            "def render_invoice_pdf(doc, page, rect, lines):\n"
+            "    page.insert_text((72, 72), 'INVOICE')\n"
+            "    page.insert_textbox(rect, '\\n'.join(lines))\n"
+            "    doc.insert_page(0)\n"
+            "    return doc\n"
+        ),
+        "api/routers/payroll_cleanup.py": (
+            "def upload_staged(staged, session):\n"
+            "    staged.unlink(missing_ok=True)\n"
+            "    session.commit()\n"
+            "def delete_sgh(p, session):\n"
+            "    p.unlink()\n"
+            "    session.commit()\n"
+        ),
+    }
+    events = {p: extract_skeleton(s, p) for p, s in sources.items()}
+    findings = scan_non_atomic_writes(sources, events)
+    assert len(findings) == 1
+    assert findings[0]["file"] == "api/routers/payroll_cleanup.py"
+    assert "delete_sgh" in findings[0]["event_id"]
+    assert findings[0]["classification"] == "cross_store_unlink_db_commit"
+
+
+
