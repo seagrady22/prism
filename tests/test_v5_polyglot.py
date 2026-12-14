@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v192"
+    assert PARSER_CACHE_VERSION == "prism-skel-v193"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6465,6 +6465,39 @@ def test_ts_export_equals_and_declare_global_regressions() -> None:
     ids2 = {e.event_id for e in evs2}
     assert "index.ts::declare_global" in ids2
     assert "index.ts::declare_virtual_mod" in ids2
+
+
+def test_tier120_ipxe_nearley_mgf_blackbird_eos_extractors() -> None:
+    # 1. Bootloaders & Provisioning (.ipxe/.bu/.rsc/.junos/.sysctl, #582)
+    ipxe = "#!ipxe\n:start\nmenu Boot Menu\nitem linux Boot Linux\n:linux\nkernel vmlinuz\nboot\n"
+    ievs = extract_skeleton(ipxe, "boot.ipxe")
+    _assert_disjoint_invariants(ievs, len(ipxe.splitlines()))
+    assert any("boot:linux" in e.event_id for e in ievs)
+
+    # 2. Parser Generators & TTIR (.ne/.nearley/.treetop/.happy/.ttir, #583)
+    ne = '@builtin "whitespace.ne"\nmain -> expr {% id %}\nexpr -> number "+" number\n'
+    nevs = extract_skeleton(ne, "calc.ne")
+    _assert_disjoint_invariants(nevs, len(ne.splitlines()))
+    assert any("grm:expr" in e.event_id for e in nevs)
+
+    # 3. Mass-Spec MGF / AMBER / GenBank / PLINK (.mgf/.prmtop/.gbff/.ped, #584)
+    mgf = "BEGIN IONS\nTITLE=Scan 1\nPEPMASS=500.2\n100.1 50\nEND IONS\n"
+    mevs = extract_skeleton(mgf, "spec.mgf")
+    _assert_disjoint_invariants(mevs, len(mgf.splitlines()))
+    assert any("bio:BEGIN IONS" in e.event_id for e in mevs)
+
+    # 4. Quantum Photonics / Nuclear / Tecplot (.blackbird/.jaqal/.serpent/.tec, #585)
+    blk = "name gbs\nversion 1.0\ntarget gaussian (shots=100)\nSgate(0.5) | 0\nMeasureFock() | 0\n"
+    bevs = extract_skeleton(blk, "circ.blackbird")
+    _assert_disjoint_invariants(bevs, len(blk.splitlines()))
+    assert any("qph:gaussian" in e.event_id for e in bevs)
+
+    # 5. Switch Configs & Network ACLs (.eos/.nxos/.hba/.bind/.shorewall, #586)
+    eos = "vlan 100\n  name MGMT\ninterface Ethernet1\n  switchport access vlan 100\nrouter bgp 65001\n  neighbor 10.0.0.1 remote-as 65002\n"
+    eevs = extract_skeleton(eos, "sw.eos")
+    _assert_disjoint_invariants(eevs, len(eos.splitlines()))
+    assert any("acl:Ethernet1" in e.event_id for e in eevs)
+
 
 
 

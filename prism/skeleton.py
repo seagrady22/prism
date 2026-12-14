@@ -633,6 +633,11 @@ __all__ = [
     "extract_ttcn3_yin_sdl_telecom_skeleton",
     "extract_ecsv_spice_mtx_astro_skeleton",
     "extract_source2_gsc_condor_dvc_skeleton",
+    "extract_ipxe_butane_routeros_skeleton",
+    "extract_nearley_treetop_ttir_skeleton",
+    "extract_mgf_amber_genbank_bio_skeleton",
+    "extract_blackbird_serpent_tecplot_skeleton",
+    "extract_eos_nxos_hba_netacl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -898,6 +903,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ttcn", ".ttcn3", ".yin", ".sdl", ".msc", ".sipp", ".radius",
         ".ecsv", ".ipac", ".ds9", ".wcs", ".tls", ".tpc", ".fk", ".ik", ".mtx", ".phyloxml", ".nxs",
         ".vmat", ".vmdl", ".dmx", ".gsc", ".csc", ".acf", ".submit", ".dag", ".lsf", ".dvc", ".bpipe",
+        ".ipxe", ".pxe", ".grub", ".syslinux", ".preseed", ".autoyast", ".bu", ".fcc", ".rsc", ".junos", ".vyos", ".slapd", ".sysctl",
+        ".ne", ".nearley", ".treetop", ".happy", ".alex", ".sexpr", ".ttir",
+        ".mgf", ".msp", ".pqr", ".prmtop", ".frcmod", ".rtf", ".rxn", ".gbff", ".ffn", ".ped", ".bim", ".fam",
+        ".blackbird", ".jaqal", ".xir", ".mcnp", ".serpent", ".tec", ".neu", ".mae",
+        ".hba", ".bind", ".shorewall", ".eos", ".nxos", ".modprobe", ".plb",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8090,6 +8100,36 @@ def extract_source2_gsc_condor_dvc_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_ipxe_butane_routeros_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier120 import extract_ipxe_butane_routeros_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nearley_treetop_ttir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier120 import extract_nearley_treetop_ttir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mgf_amber_genbank_bio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier120 import extract_mgf_amber_genbank_bio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_blackbird_serpent_tecplot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier120 import extract_blackbird_serpent_tecplot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eos_nxos_hba_netacl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier120 import extract_eos_nxos_hba_netacl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9259,6 +9299,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ecsv_spice_mtx_astro_skeleton(source, path, band=band)
     if suf in (".vmat", ".vmdl", ".dmx", ".gsc", ".csc", ".acf", ".submit", ".dag", ".lsf", ".dvc", ".bpipe"):
         return extract_source2_gsc_condor_dvc_skeleton(source, path, band=band)
+    if suf in (".ipxe", ".pxe", ".grub", ".syslinux", ".preseed", ".autoyast", ".bu", ".fcc", ".rsc", ".junos", ".vyos", ".slapd", ".sysctl"):
+        return extract_ipxe_butane_routeros_skeleton(source, path, band=band)
+    if suf in (".ne", ".nearley", ".treetop", ".happy", ".alex", ".sexpr", ".ttir"):
+        return extract_nearley_treetop_ttir_skeleton(source, path, band=band)
+    if suf in (".mgf", ".msp", ".pqr", ".prmtop", ".frcmod", ".rtf", ".rxn", ".gbff", ".ffn", ".ped", ".bim", ".fam"):
+        return extract_mgf_amber_genbank_bio_skeleton(source, path, band=band)
+    if suf in (".blackbird", ".jaqal", ".xir", ".mcnp", ".serpent", ".tec", ".neu", ".mae"):
+        return extract_blackbird_serpent_tecplot_skeleton(source, path, band=band)
+    if suf in (".hba", ".bind", ".shorewall", ".eos", ".nxos", ".modprobe", ".plb"):
+        return extract_eos_nxos_hba_netacl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
