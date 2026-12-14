@@ -2823,7 +2823,14 @@ class PrismMCPServer:
         # OpenCV ocl.cpp bounded-slack best-fit packet reuse (<=12.5% oversize slack or exact hit)
         cache_hit, cached_res, cache_meta = self._packet_cache.get(pkt_cache_key, budget_tokens)
         if cache_hit and isinstance(cached_res, dict):
-            return {**cached_res, "packet_cache": cache_meta}
+            out_cached = {**cached_res, "packet_cache": cache_meta}
+            if skel_events and "node_delta" not in out_cached:
+                curr_nids, _ = compute_node_ids(skel_events, skel_sources)
+                with self._lock:
+                    prev_sub = {k: v for k, v in self._last_node_ids.items() if k in curr_nids}
+                    if prev_sub:
+                        out_cached["node_delta"] = diff_node_states(prev_sub, curr_nids).to_dict()
+            return out_cached
 
         if req_preset in KNOB_PRESETS:
             preset_name, preset_cfg = req_preset, dict(KNOB_PRESETS[req_preset])
