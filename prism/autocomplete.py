@@ -433,7 +433,7 @@ def scan_open_decisions(
     """Stage-1 Semantic Scar Scanner: locate unresolved TODO/FIXME/OPEN DECISION markers with exact file:line."""
     findings: list[dict[str, Any]] = []
     for path, src in sorted(sources_by_path.items()):
-        if infer_se_band(path) == "TEST":
+        if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
             continue
         for lineno, line in enumerate(src.splitlines(), start=1):
             m = _OPEN_DECISION_RX.search(line)
@@ -502,7 +502,7 @@ def scan_policy_scars(
     """Stage-1 Semantic Scar Scanner: structural security/boundary scars (deny-list-only, `$`-remote regex, unhalted body stream)."""
     findings: list[dict[str, Any]] = []
     for path, src in sorted(sources_by_path.items()):
-        if infer_se_band(path) == "TEST":
+        if infer_se_band(path) in ("TEST", "UNIT", "INTEGRATION"):
             continue
         lines = src.splitlines()
         # 1. Deny-list-only quarantine/policy check without enforced allow-list.

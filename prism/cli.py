@@ -22,6 +22,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+from prism.defects import assess_security_posture, scan_python_defects
 from prism.llm_anatomy import (
     audit_triad_repo_spectral,
     audit_yaml_task_saturation,
@@ -190,6 +191,8 @@ def run_repo_xray(
     }
     non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
     policy_scars = scan_policy_scars(sources, max_findings=10)
+    ast_defects = scan_python_defects(sources, max_findings=20)
+    security_posture = assess_security_posture(sources, top_hotspots=5)
 
     # Dependency graph spectral audit (for directories)
     spectral: dict[str, Any] | None = None
@@ -216,7 +219,7 @@ def run_repo_xray(
                 if sat["total_yaml_tasks"] >= 5:
                     yaml_saturation = sat
 
-    all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic]
+    all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic, *ast_defects]
     critical_count = sum(1 for s in all_scars if s.get("severity") == "critical")
     high_count = sum(1 for s in all_scars if s.get("severity") == "high")
 
@@ -271,9 +274,12 @@ def run_repo_xray(
             "dataset_pipeline_scars": dataset_scars[:10],
             "policy_scars": policy_scars[:8],
             "non_atomic_writes": non_atomic[:8],
+            "ast_defect_scars": ast_defects[:12],
             "eval_by_type": dict(Counter(s["scar_type"] for s in eval_scars)),
             "dataset_by_type": dict(Counter(s["scar_type"] for s in dataset_scars)),
+            "ast_by_type": dict(Counter(s["scar_type"] for s in ast_defects)),
         },
+        "security_posture": security_posture,
         "yaml_benchmark_saturation": yaml_saturation,
     }
 
@@ -335,8 +341,8 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
     else:
         shown = 0
-        for bucket in ("eval_grader_scars", "dataset_pipeline_scars", "policy_scars", "non_atomic_writes"):
-            for item in s[bucket]:
+        for bucket in ("ast_defect_scars", "eval_grader_scars", "dataset_pipeline_scars", "policy_scars", "non_atomic_writes"):
+            for item in s.get(bucket, ()):
                 if shown >= 12:
                     break
                 sev = str(item.get("severity", "medium")).upper()
@@ -345,11 +351,27 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
                 lines.append(f"              {item['detail']}")
                 shown += 1
 
+    posture = report.get("security_posture")
+    if posture is not None:
+        lines.extend(
+            [
+                "",
+                "4. SECURITY SPECTRUM POSTURE (12-POLE + 12-BAND SE EQ)",
+                f"   Posture grade     : {posture['posture_grade']} ({posture['posture_score']}/100 · R={posture['pressure_to_bnd_r']} · BND={posture['bnd_pct']}% · PRESS={posture['pressure_pct']}%)",
+                f"   Signal poles      : TRU={posture['tru_pct']}% · ERR={posture['err_pct']}% · ORD={posture['ord_pct']}% · H={posture['shannon_entropy_h']}",
+                f"   Boundary coverage : UNIT/INT={posture['unit_band_pct']}% · high-risk prod files={posture['high_risk_file_pct']}%",
+            ]
+        )
+        for hs in posture.get("hotspots", ())[:3]:
+            lines.append(
+                f"     - hotspot: {hs['file']} [{hs['band']}] (risk={hs['risk_score']}, R={hs['pressure_to_bnd_r']}, BND={hs['bnd_pct']}%)"
+            )
+
     if sat is not None:
         lines.extend(
             [
                 "",
-                "4. BENCHMARK SATURATION AUDIT (YAML TASKS)",
+                "5. BENCHMARK SATURATION AUDIT (YAML TASKS)",
                 f"   Total YAML tasks  : {sat['total_yaml_tasks']:,}",
                 f"   Saturated tasks   : {sat['saturated_yaml_tasks']:,} ({sat['saturated_share_of_total_pct']}% of all YAMLs)",
                 f"   Frontier-resistant: {sat['frontier_resistant_yaml_tasks']:,} ({sat['saturated_vs_resistant_pct']}% saturated-to-resistant share)",

@@ -196,3 +196,23 @@ def test_scanner_fp_hardening_run_transaction_on_commit_and_ml_config_updates() 
     assert tp_findings[0]["scar_type"] == "non_atomic_multi_write"
 
 
+def test_policy_and_open_decision_scanners_skip_unit_and_integration_tests() -> None:
+    """`infer_se_band` returns UNIT/INTEGRATION (not TEST), so test fixtures must be skipped cleanly."""
+    from prism.autocomplete import scan_open_decisions, scan_policy_scars
+
+    test_only = {
+        "tests/test_security_fixture.py": (
+            "# TODO: synthetic fixture\n"
+            "FORBIDDEN_SIBLINGS = {'evil'}\n"
+            "def f(req):\n"
+            "    req.on('data', lambda c: reject(Error('too large')))\n"
+        ),
+        "tests/integration/test_smoke.py": (
+            "# FIXME: smoke fixture\n"
+            "BLOCKED_HOSTS = ['127.0.0.1']\n"
+        ),
+    }
+    assert scan_policy_scars(test_only) == []
+    assert scan_open_decisions(test_only) == []
+
+
