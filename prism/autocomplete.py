@@ -25,6 +25,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from prism.demand_cache import evaluate_gut_feeling
+from prism.eidophone import build_code_graph
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
 from prism.recursive import (
     POLES_12,
@@ -48,6 +49,7 @@ __all__ = [
     "scan_open_decisions",
     "scan_non_atomic_writes",
     "scan_policy_scars",
+    "scan_open_triads",
     "autocomplete_repo",
 ]
 
@@ -533,6 +535,56 @@ def scan_policy_scars(
     return findings[:max_findings]
 
 
+def scan_open_triads(
+    root: str | pathlib.Path,
+    *,
+    include_subdirs: Sequence[str] | None = None,
+    min_degree: int = 4,
+    max_findings: int = 12,
+) -> list[dict[str, Any]]:
+    """Stage-1 Open-Triad Scanner: flag load-bearing production modules (`degree >= min_degree`)
+    that have ZERO direct or transitive test coverage (missing the `Test` vertex of their triad)."""
+    graph = build_code_graph(root, include_subdirs=include_subdirs)
+    if not graph.test_nodes:
+        return []
+    fwd: dict[int, list[int]] = {}
+    for u, v, _ in graph.directed_edges:
+        fwd.setdefault(u, []).append(v)
+    idx_by = {fn: i for i, fn in enumerate(graph.nodes)}
+    covered: set[int] = set()
+    stack: list[int] = []
+    for srcs in graph.test_to_src.values():
+        for s in srcs:
+            idx = idx_by.get(s)
+            if idx is not None and idx not in covered:
+                covered.add(idx)
+                stack.append(idx)
+    while stack:
+        u = stack.pop()
+        for v in fwd.get(u, ()):
+            if v not in covered:
+                covered.add(v)
+                stack.append(v)
+
+    findings: list[dict[str, Any]] = []
+    for i, fn in enumerate(graph.nodes):
+        if i in covered or fn.endswith("__init__.py"):
+            continue
+        deg = len(graph.undirected_adj[i])
+        if deg >= min_degree:
+            findings.append(
+                {
+                    "scar_type": "open_triad_untested_hub",
+                    "severity": "high",
+                    "file": fn,
+                    "degree": deg,
+                    "detail": f"Load-bearing module ({deg} static couplings) has 0 direct or transitive test coverage",
+                }
+            )
+    findings.sort(key=lambda r: (-r["degree"], r["file"]))
+    return findings[:max_findings]
+
+
 def autocomplete_repo(
     target_slug: str,
     target_root: str | pathlib.Path,
@@ -666,7 +718,8 @@ def autocomplete_repo(
     scars_non_atomic = scan_non_atomic_writes(sources, events_by_path)
     scars_policy = scan_policy_scars(sources)
     scars_open = scan_open_decisions(sources)
-    stage1_scars: list[dict[str, Any]] = [*scars_non_atomic, *scars_policy, *scars_open]
+    scars_triads = scan_open_triads(root, include_subdirs=include_subdirs)
+    stage1_scars: list[dict[str, Any]] = [*scars_non_atomic, *scars_policy, *scars_triads, *scars_open]
 
     py_sources = {p: txt for p, txt in sources.items() if p.endswith(".py")}
     py_to_cpp_report = (

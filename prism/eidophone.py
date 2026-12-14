@@ -36,6 +36,7 @@ from typing import Any, Mapping, Sequence
 __all__ = [
     "CodeGraph",
     "build_code_graph",
+    "find_rootless_cycles",
     "solve_laplacian_modes",
     "sweep_eidophone",
     "analyze_modal_mismatch",
@@ -588,6 +589,104 @@ def _pkg_bucket(rel_path: str) -> str:
     return parts[0]
 
 
+def find_rootless_cycles(graph: CodeGraph) -> dict[str, Any]:
+    """Tarjan SCC detector for symmetric ("rootless") dependency cycles in `graph.directed_edges`.
+
+    An acyclic DAG has an unambiguous root (Wave 0 -> Wave 1 -> Wave 2) and `asymmetry_ratio == 1.0`.
+    Strongly connected components of size >= 2 are rootless cycles that fuse modules into a single
+    coupled build clump; each cycle also names its lowest-weight feedback edge to cut.
+    """
+    n = len(graph.nodes)
+    if n == 0:
+        return {"cycle_count": 0, "asymmetry_ratio": 1.0, "cycles": []}
+
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    for u, v, w in graph.directed_edges:
+        adj[u].append((v, w))
+
+    # Iterative Tarjan SCC (immune to Python recursion limits on huge repos)
+    index_counter = 0
+    indices = [-1] * n
+    lowlink = [0] * n
+    on_stack = [False] * n
+    tarjan_stack: list[int] = []
+    raw_sccs: list[list[int]] = []
+
+    for start in range(n):
+        if indices[start] != -1:
+            continue
+        call_stack: list[tuple[int, int]] = [(start, 0)]
+        indices[start] = lowlink[start] = index_counter
+        index_counter += 1
+        tarjan_stack.append(start)
+        on_stack[start] = True
+
+        while call_stack:
+            v, edge_pos = call_stack[-1]
+            if edge_pos < len(adj[v]):
+                call_stack[-1] = (v, edge_pos + 1)
+                w, _ = adj[v][edge_pos]
+                if indices[w] == -1:
+                    indices[w] = lowlink[w] = index_counter
+                    index_counter += 1
+                    tarjan_stack.append(w)
+                    on_stack[w] = True
+                    call_stack.append((w, 0))
+                elif on_stack[w]:
+                    if indices[w] < lowlink[v]:
+                        lowlink[v] = indices[w]
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[v] < lowlink[parent]:
+                        lowlink[parent] = lowlink[v]
+                if lowlink[v] == indices[v]:
+                    comp: list[int] = []
+                    while True:
+                        w = tarjan_stack.pop()
+                        on_stack[w] = False
+                        comp.append(w)
+                        if w == v:
+                            break
+                    if len(comp) >= 2:
+                        raw_sccs.append(sorted(comp))
+
+    raw_sccs.sort(key=lambda c: (-len(c), c[0]))
+    cycle_edge_count = 0
+    cycles_out: list[dict[str, Any]] = []
+    for comp in raw_sccs:
+        cset = set(comp)
+        internal_edges = [
+            (w, graph.nodes[u], graph.nodes[v])
+            for u in comp
+            for v, w in adj[u]
+            if v in cset
+        ]
+        cycle_edge_count += len(internal_edges)
+        internal_edges.sort(key=lambda t: (t[0], t[1], t[2]))
+        weakest = internal_edges[0] if internal_edges else None
+        cycles_out.append(
+            {
+                "size": len(comp),
+                "files": [graph.nodes[i] for i in comp],
+                "internal_edges": len(internal_edges),
+                "weakest_feedback_edge": (
+                    {"src": weakest[1], "dst": weakest[2], "weight": weakest[0]} if weakest else None
+                ),
+            }
+        )
+
+    total_dir = len(graph.directed_edges)
+    asymmetry_ratio = round(1.0 - (cycle_edge_count / total_dir), 4) if total_dir > 0 else 1.0
+    return {
+        "cycle_count": len(cycles_out),
+        "cycle_nodes": sum(c["size"] for c in cycles_out),
+        "asymmetry_ratio": max(0.0, asymmetry_ratio),
+        "cycles": cycles_out,
+    }
+
+
 def sweep_eidophone(
     graph: CodeGraph,
     *,
@@ -596,6 +695,7 @@ def sweep_eidophone(
     lobe_threshold: float = 0.25,
 ) -> dict[str, Any]:
     """Vibrate the largest connected component of `graph` across resonant modes lambda_1..lambda_K."""
+    cycles_info = find_rootless_cycles(graph)
     if not graph.components:
         return {
             "root": graph.root,
@@ -609,6 +709,7 @@ def sweep_eidophone(
             "modes": [],
             "global_nodal_spine": [],
             "spectral_cells": {},
+            "rootless_cycles": cycles_info,
         }
 
     lcc = graph.components[0]
@@ -750,6 +851,7 @@ def sweep_eidophone(
         "modes": modes_out,
         "global_nodal_spine": spine_cands[:12],
         "spectral_cells": spectral_cells,
+        "rootless_cycles": cycles_info,
     }
 
 

@@ -143,6 +143,46 @@ def _expected_builds_for_batch(batch_size: int, p: float) -> float:
     return 1.0 + p_fail * (bisect_steps + 1.0)
 
 
+def _pack_by_common_tone(
+    tickets: Sequence[dict[str, Any]],
+    cap: int,
+) -> list[list[dict[str, Any]]]:
+    """Greedy Common-Tone Cache-Overlap packing: place tickets with maximum shared Tier-1 test
+    or dependency overlap into the same batch so they deduplicate test runs & share warm caches."""
+    if not tickets:
+        return []
+    remaining = list(tickets)
+    batches: list[list[dict[str, Any]]] = []
+    while remaining:
+        seed = remaining.pop(0)
+        batch = [seed]
+        batch_tests: set[str] = set(seed["affected_tests"])
+        batch_deps: set[str] = set(seed["dep_cone"])
+        batch_cells: set[str] = {seed["primary_cell"]}
+        while len(batch) < cap and remaining:
+            best_idx = 0
+            best_score = -1.0
+            for idx, cand in enumerate(remaining):
+                c_tests = set(cand["affected_tests"])
+                c_deps = set(cand["dep_cone"])
+                t_union = len(batch_tests | c_tests)
+                t_jacc = (len(batch_tests & c_tests) / t_union) if t_union > 0 else 0.0
+                d_union = len(batch_deps | c_deps)
+                d_jacc = (len(batch_deps & c_deps) / d_union) if d_union > 0 else 0.0
+                same_cell = 0.25 if cand["primary_cell"] in batch_cells else 0.0
+                score = 0.65 * t_jacc + 0.25 * d_jacc + same_cell
+                if score > best_score:
+                    best_score = score
+                    best_idx = idx
+            chosen = remaining.pop(best_idx)
+            batch.append(chosen)
+            batch_tests.update(chosen["affected_tests"])
+            batch_deps.update(chosen["dep_cone"])
+            batch_cells.add(chosen["primary_cell"])
+        batches.append(batch)
+    return batches
+
+
 def plan_minimal_builds(
     graph: CodeGraph,
     tickets: Sequence[Mapping[str, Any]],
@@ -151,6 +191,7 @@ def plan_minimal_builds(
     failure_rate_p: float = 0.05,
     max_green_batch: int = 10,
     nodal_spine_top_k: int = 8,
+    build_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Order `n` tickets into minimal-build waves & risk-stratified bulk-test batches.
 
@@ -226,6 +267,44 @@ def plan_minimal_builds(
             }
         )
 
+    # 1b. Detect 0-Common-Tone Multi-Lobe PR Split Candidates (single ticket spanning unrelated lobes)
+    split_warnings: list[dict[str, Any]] = []
+    for t in enriched:
+        if len(t["files"]) < 2:
+            continue
+        non_nodal_cells = sorted({c for c in t["cells"] if c not in ("nodal-spine", "unmapped")})
+        if len(non_nodal_cells) < 2:
+            continue
+        # Check if touched files share zero deps and zero tests across the cell boundary
+        per_file_deps = [compute_dependency_cone(graph, [f], _fwd_adj=fwd_adj) for f in t["files"]]
+        per_file_tests = [
+            set(compute_blast_cone(graph, [f], _rev_adj=rev_adj, _src_to_tests=src_to_tests)["affected_tests"])
+            for f in t["files"]
+        ]
+        disjoint_pair = None
+        for a_i in range(len(t["files"])):
+            for b_i in range(a_i + 1, len(t["files"])):
+                ca = cells_map.get(t["files"][a_i], "unmapped")
+                cb = cells_map.get(t["files"][b_i], "unmapped")
+                if ca == cb or ca in ("nodal-spine", "unmapped") or cb in ("nodal-spine", "unmapped"):
+                    continue
+                if not (per_file_deps[a_i] & per_file_deps[b_i]) and not (per_file_tests[a_i] & per_file_tests[b_i]):
+                    disjoint_pair = (t["files"][a_i], ca, t["files"][b_i], cb)
+                    break
+            if disjoint_pair:
+                break
+        if disjoint_pair:
+            split_warnings.append(
+                {
+                    "ticket_id": t["id"],
+                    "file_a": disjoint_pair[0],
+                    "cell_a": disjoint_pair[1],
+                    "file_b": disjoint_pair[2],
+                    "cell_b": disjoint_pair[3],
+                    "reason": "0 common deps & 0 common tests across distinct Eidophone lobes -> split into 2 parallel tickets",
+                }
+            )
+
     n = len(enriched)
 
     # 2. Build Ticket Invalidation DAG: edge i -> j iff ticket i modifies a dependency of ticket j
@@ -287,10 +366,22 @@ def plan_minimal_builds(
     for i, t in enumerate(enriched):
         by_wave[norm_wave[wave_of[i]]].append(t)
 
-    # 4. Optimal Risk-Stratified Batching inside each Wave (Dorfman / Hwang group testing)
+    # 4. Optimal Risk-Stratified, Tempo-Aware Batching inside each Wave (Dorfman / Hwang + Common-Tone packing)
     p_eff = max(0.0, min(0.5, float(failure_rate_p)))
-    k_star = max(1, min(8, int(round(1.0 / math.sqrt(max(p_eff, 0.005))))))
-    green_cap = max(1, min(max_green_batch, 2 * k_star))
+    raw_k_star = max(1, min(8, int(round(1.0 / math.sqrt(max(p_eff, 0.005))))))
+    # Tempo adjustment: fast-build repos (< 2s) favor small feedback batches (k <= 2); slow builds use full Dorfman k*
+    if build_seconds is not None and build_seconds < 2.0:
+        tempo_band = "presto"
+        k_star = min(raw_k_star, 2)
+        green_cap = min(max_green_batch, 4)
+    elif build_seconds is not None and build_seconds < 15.0:
+        tempo_band = "moderato"
+        k_star = raw_k_star
+        green_cap = max(1, min(max_green_batch, int(round(1.5 * k_star))))
+    else:
+        tempo_band = "largo" if build_seconds is not None else "default"
+        k_star = raw_k_star
+        green_cap = max(1, min(max_green_batch, 2 * k_star))
 
     waves_out: list[dict[str, Any]] = []
     total_batches = 0
@@ -300,7 +391,6 @@ def plan_minimal_builds(
 
     for w_idx in sorted(by_wave.keys()):
         wtickets = by_wave[w_idx]
-        # Sort by lane (RED first to lock high-blast spine, then AMBER by cell, then GREEN by cell)
         reds = sorted(
             (t for t in wtickets if t["lane"] == "RED_CANARY"),
             key=lambda t: (-t["blast_size"], t["id"]),
@@ -317,10 +407,10 @@ def plan_minimal_builds(
         raw_batches: list[tuple[str, list[dict[str, Any]]]] = []
         for t in reds:
             raw_batches.append(("RED_CANARY", [t]))
-        for start in range(0, len(ambers), k_star):
-            raw_batches.append(("AMBER_BATCH", ambers[start : start + k_star]))
-        for start in range(0, len(greens), green_cap):
-            raw_batches.append(("GREEN_BATCH", greens[start : start + green_cap]))
+        for grp in _pack_by_common_tone(ambers, k_star):
+            raw_batches.append(("AMBER_BATCH", grp))
+        for grp in _pack_by_common_tone(greens, green_cap):
+            raw_batches.append(("GREEN_BATCH", grp))
 
         batches_out: list[dict[str, Any]] = []
         for b_num, (lane, btickets) in enumerate(raw_batches, start=1):
@@ -376,27 +466,36 @@ def plan_minimal_builds(
     test_red = round(naive_test_runs / max(1, tier1_plus_tip), 2) if naive_test_runs > 0 else 1.0
     tier1_only_red = round(naive_test_runs / max(1, total_tier1_tests), 2) if naive_test_runs > 0 else 1.0
 
+    summary: dict[str, Any] = {
+        "naive_builds": naive_builds,
+        "clean_builds_p0": total_batches,
+        "clean_build_reduction_x": clean_red,
+        "expected_builds_at_p": round(total_expected_builds, 2),
+        "expected_build_reduction_x": build_red,
+        "total_test_suite_files": total_test_suite,
+        "naive_test_runs": naive_test_runs,
+        "tier1_affected_test_runs": total_tier1_tests,
+        "tier1_only_reduction_x": tier1_only_red,
+        "tier1_plus_wave_tip_tests": tier1_plus_tip,
+        "end_to_end_test_reduction_x": test_red,
+    }
+    if build_seconds is not None and build_seconds > 0:
+        summary["tempo_band"] = tempo_band
+        summary["naive_minutes"] = round((naive_builds * build_seconds) / 60.0, 2)
+        summary["expected_minutes"] = round((total_expected_builds * build_seconds) / 60.0, 2)
+        summary["minutes_saved"] = round(summary["naive_minutes"] - summary["expected_minutes"], 2)
+
     return {
         "root": graph.root,
         "ticket_count": n,
         "failure_rate_p": p_eff,
+        "tempo_band": tempo_band,
         "optimal_k_star": k_star,
         "green_batch_cap": green_cap,
         "nodal_spine_files": sorted(nodal_spine),
+        "split_warnings": split_warnings,
         "waves": waves_out,
-        "summary": {
-            "naive_builds": naive_builds,
-            "clean_builds_p0": total_batches,
-            "clean_build_reduction_x": clean_red,
-            "expected_builds_at_p": round(total_expected_builds, 2),
-            "expected_build_reduction_x": build_red,
-            "total_test_suite_files": total_test_suite,
-            "naive_test_runs": naive_test_runs,
-            "tier1_affected_test_runs": total_tier1_tests,
-            "tier1_only_reduction_x": tier1_only_red,
-            "tier1_plus_wave_tip_tests": tier1_plus_tip,
-            "end_to_end_test_reduction_x": test_red,
-        },
+        "summary": summary,
     }
 
 

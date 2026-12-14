@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from prism.autocomplete import scan_open_triads
 from prism.build_planner import compute_blast_cone, plan_minimal_builds, plan_repo_tickets
 from prism.eidophone import (
     analyze_modal_mismatch,
     build_code_graph,
+    find_rootless_cycles,
     solve_laplacian_modes,
     sweep_eidophone,
 )
@@ -133,3 +135,34 @@ def test_modal_mismatch_handles_non_git_dir_gracefully(tmp_path: Path) -> None:
     mm = analyze_modal_mismatch(tmp_path, g)
     assert mm["commits_scanned"] == 0
     assert mm["hidden_contracts"] == []
+
+
+def test_tarjan_rootless_cycles_tempo_kstar_split_warning_and_open_triads(tmp_path: Path) -> None:
+    _make_two_lobe_repo(tmp_path)
+    g = build_code_graph(tmp_path)
+    # Cliques a1..a4 and b1..b4 are mutually cyclic -> Tarjan detects 2 rootless SCCs with asymmetry_ratio < 1
+    cyc = find_rootless_cycles(g)
+    assert cyc["cycle_count"] == 2
+    assert cyc["asymmetry_ratio"] < 1.0
+    assert cyc["cycles"][0]["weakest_feedback_edge"] is not None
+
+    # Tempo-weighted k*: presto (0.2s build) shrinks green_batch_cap vs largo (60s build)
+    tickets = [
+        {"id": "T-SPLIT", "files": ["pkg/a2.py", "pkg/pure_leaf.py"], "risk": 0.15},
+        {"id": "T-B", "files": ["pkg/b2.py"], "risk": 0.15},
+    ]
+    presto = plan_minimal_builds(g, tickets, failure_rate_p=0.05, build_seconds=0.2)
+    largo = plan_minimal_builds(g, tickets, failure_rate_p=0.05, build_seconds=60.0)
+    assert presto["tempo_band"] == "presto"
+    assert largo["tempo_band"] == "largo"
+    assert presto["green_batch_cap"] < largo["green_batch_cap"]
+    assert largo["summary"]["minutes_saved"] >= 0.0
+    # T-SPLIT touches pkg/a2.py and isolated pkg/pure_leaf.py (0 common deps, 0 common tests) -> flagged!
+    assert any(w["ticket_id"] == "T-SPLIT" for w in presto["split_warnings"])
+
+    # Open Triad detector flags an untested degree>=4 hub cleanly
+    (tmp_path / "pkg" / "untested_hub.py").write_text("X = 1\n", encoding="utf-8")
+    for idx in range(4):
+        (tmp_path / "pkg" / f"u{idx}.py").write_text("from pkg import untested_hub\n", encoding="utf-8")
+    triads = scan_open_triads(tmp_path, min_degree=4)
+    assert any(t["file"] == "pkg/untested_hub.py" for t in triads)
