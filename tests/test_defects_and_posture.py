@@ -454,5 +454,20 @@ def test_tarfile_extractall_tracks_short_ast_binding_even_beside_zipfile() -> No
     assert len(hits) == 1
     assert hits[0]["line"] == 8
 
+    # Hand-validated member loop before extractall() (e.g., ouroboros install.py) is safe
+    guarded = {
+        "installer/safe_unpack.py": (
+            "import tarfile\nfrom pathlib import Path\n"
+            "def safe_unpack(arc, dst):\n"
+            "    with tarfile.open(arc) as handle:\n"
+            "        for m in handle.getmembers():\n"
+            "            if Path(m.name).is_absolute() or not (m.isdir() or m.isfile()):\n"
+            "                raise ValueError(m.name)\n"
+            "        handle.extractall(dst)\n"
+        )
+    }
+    assert [f for f in scan_python_defects(guarded) if f["scar_type"] == "tarfile_extractall_no_filter"] == []
+
+
 
 

@@ -694,7 +694,15 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 and not has_data_filter_guard
             ):
                 is_exact_tar = fn.value.id in tarfile_vars
-                if is_exact_tar or "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower():
+                # Check preceding 25 lines for an explicit member path + link/type validation loop
+                pre_window = "\n".join(lines[max(0, node.lineno - 26) : max(0, node.lineno - 1)])
+                has_hand_guard = (
+                    ("is_absolute" in pre_window or "isabs" in pre_window or "commonpath" in pre_window or "_safe_" in pre_window)
+                    and ("isfile" in pre_window or "isreg" in pre_window or "issym" in pre_window or "islnk" in pre_window)
+                )
+                if not has_hand_guard and (
+                    is_exact_tar or "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower()
+                ):
                     add(
                         "tarfile_extractall_no_filter",
                         "high",
@@ -719,7 +727,7 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     dumped = ast.dump(expr)
                     return "Safe" in dumped or "Base" in dumped
 
-                has_safe_loader = False
+                has_safe_loader = "# noqa: S506" in line_text(node.lineno)
                 for kw in node.keywords:
                     if kw.arg == "Loader" and _is_safe_loader_expr(kw.value):
                         has_safe_loader = True
