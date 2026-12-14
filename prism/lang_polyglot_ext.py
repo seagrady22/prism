@@ -722,7 +722,9 @@ _JL_TYPE_RX = re.compile(r"^\s*(?:(?:mutable\s+)?struct|(?:abstract|primitive)\s
 _JL_LEAD_MACRO_RX = re.compile(r"^(?:@[A-Za-z_][\w!.]*(?:\([^)]*\))?\s+)+")
 _JL_FUNC_RX = re.compile(
     r"^\s*(?:[\w.]+\.)*function\s+"
-    r"(?:([^\s(\[{,;:#\"'`=]+)\s*(?:\{[^}]*\})?\s*(?:\(|$|\s+end\b)|(?:\(\s*[^)]*\)\s*::\s*([^\s(\[{,;:#\"'`=]+)))"
+    r"(?:([^\s(\[{,;:#\"'`=]+)\s*(?:\{[^}]*\})?\s*(?:\(|$|\s+end\b)"
+    r"|(?:\(\s*[^:)]*::\s*([^\s(\[{,;:#\"'`=)]+)[^)]*\)\s*(?:\{[^}]*\})?\s*\()"
+    r"|(?:\(\s*[^)]*\)\s*::\s*([^\s(\[{,;:#\"'`=]+)))"
 )
 _JL_MACRO_RX = re.compile(r"^\s*macro\s+([^\s(\[{,;:#\"'`=]+)\b")
 _JL_KW_SKIP = frozenset({
@@ -992,7 +994,7 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
             s_unmac = _JL_LEAD_MACRO_RX.sub("", s)
             m_fn = _JL_FUNC_RX.match(s_unmac)
             if m_fn:
-                fname = m_fn.group(1) or m_fn.group(2) or "anonymous"
+                fname = m_fn.group(1) or m_fn.group(2) or m_fn.group(3) or "anonymous"
                 full_name = f"{prefix}.{fname}" if prefix else fname
                 kind = "method" if prefix else "func"
                 first = _attach_julia_leading(lines, i, floor)

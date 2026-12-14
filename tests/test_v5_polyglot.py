@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v97"
+    assert PARSER_CACHE_VERSION == "prism-skel-v99"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4015,6 +4015,49 @@ def test_tier57_gettext_fluent_ini_plist_nginx_extractors() -> None:
     nevs = extract_skeleton(ngx, "site.nginx")
     _assert_disjoint_invariants(nevs, len(ngx.splitlines()))
     assert any("http.upstream_api" in e.event_id for e in nevs) and any("http.server" in e.event_id for e in nevs)
+
+
+def test_tier58_desktop_winreg_bazel_hxml_msbuild_extractors() -> None:
+    # 1. Freedesktop (.desktop)
+    dsk = "[Desktop Entry]\nName=Prism\n\n[Desktop Action New]\nName=New\n"
+    devs = extract_skeleton(dsk, "prism.desktop")
+    _assert_disjoint_invariants(devs, len(dsk.splitlines()))
+    assert len(devs) == 2 and any("Desktop_Entry" in e.event_id for e in devs)
+
+    # 2. Windows Registry (.reg)
+    reg = 'Windows Registry Editor Version 5.00\n\n[HKEY_CURRENT_USER\\Software\\Prism]\n"On"=dword:1\n'
+    revs = extract_skeleton(reg, "tweak.reg")
+    _assert_disjoint_invariants(revs, len(reg.splitlines()))
+    assert revs[0].kind == "imports" and any("Prism" in e.event_id for e in revs)
+
+    # 3. Bazel (.bazel)
+    bzl = 'load("@rules_cc//cc:defs.bzl", "cc_library")\ncc_library(\n  name = "core",\n  srcs = ["a.cc"],\n)\n'
+    bevs = extract_skeleton(bzl, "BUILD.bazel")
+    _assert_disjoint_invariants(bevs, len(bzl.splitlines()))
+    assert bevs[0].kind == "imports" and any("cc_library:core" in e.event_id for e in bevs)
+
+    # 4. Haxe Build (.hxml)
+    hx = "-cp src\n--each\n--next\n-js out.js\n"
+    hevs = extract_skeleton(hx, "build.hxml")
+    _assert_disjoint_invariants(hevs, len(hx.splitlines()))
+    assert len(hevs) >= 2
+
+    # 5. MSBuild XML (.csproj/.props/.targets)
+    msb = '<Project Sdk="Microsoft.NET.Sdk">\n  <Import Project="Base.props" />\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n  </PropertyGroup>\n  <Target Name="Post">\n    <Message Text="ok" />\n  </Target>\n</Project>\n'
+    mevs = extract_skeleton(msb, "App.csproj")
+    _assert_disjoint_invariants(mevs, len(msb.splitlines()))
+    assert mevs[0].kind == "imports" and any("Target:Post" in e.event_id for e in mevs)
+
+    # Wave 64 regressions: Rust `//!` doc-only file & Julia callable-struct functor `function (obj::Type)(...)`
+    rs_doc = "//! # Example\n//! ```\n//! fn x() {}\n//! ```\n"
+    rde = extract_skeleton(rs_doc, "example.rs")
+    _assert_disjoint_invariants(rde, len(rs_doc.splitlines()))
+    assert len(rde) == 1 and rde[0].kind == "doc"
+
+    jl_functor = "function (imp::ImplicitFunction)(x::AbstractArray)\n    return imp.solver(x)\nend\n"
+    jfe = extract_skeleton(jl_functor, "callable.jl")
+    _assert_disjoint_invariants(jfe, len(jl_functor.splitlines()))
+    assert len(jfe) == 1 and "ImplicitFunction" in jfe[0].event_id
 
 
 

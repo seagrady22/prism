@@ -323,6 +323,11 @@ __all__ = [
     "extract_ini_cfg_skeleton",
     "extract_plist_pbxproj_skeleton",
     "extract_nginx_skeleton",
+    "extract_desktop_entry_skeleton",
+    "extract_winreg_skeleton",
+    "extract_bazel_skeleton",
+    "extract_hxml_skeleton",
+    "extract_msbuild_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -403,6 +408,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rq", ".sparql", ".ttl", ".cypher", ".cql", ".prql", ".service", ".timer", ".socket",
         ".vim", ".prisma", ".pkl", ".am", ".usda",
         ".po", ".pot", ".ftl", ".ini", ".cfg", ".plist", ".pbxproj", ".nginx",
+        ".desktop", ".reg", ".bazel", ".hxml", ".csproj", ".props", ".targets",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1822,6 +1828,15 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             events.append(
                 _make_event(path, f"{path}::__include_expr__", "block", 1, end_line, _clip(lines[first_code].strip()), lines, band)
             )
+        else:
+            first_any = next((idx for idx, ln in enumerate(lines) if ln.strip()), None)
+            if first_any is not None:
+                end_line = len(lines)
+                while end_line > first_any + 1 and not lines[end_line - 1].strip():
+                    end_line -= 1
+                events.append(
+                    _make_event(path, f"{path}::__module_doc__", "doc", 1, end_line, _clip(lines[first_any].strip()), lines, band)
+                )
     return tuple(events)
 
 
@@ -5479,6 +5494,36 @@ def extract_nginx_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_desktop_entry_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_desktop_entry_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_winreg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_winreg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bazel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_bazel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hxml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_hxml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_msbuild_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_msbuild_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6028,6 +6073,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_plist_pbxproj_skeleton(source, path, band=band)
     if suf == ".nginx":
         return extract_nginx_skeleton(source, path, band=band)
+    if suf == ".desktop":
+        return extract_desktop_entry_skeleton(source, path, band=band)
+    if suf == ".reg":
+        return extract_winreg_skeleton(source, path, band=band)
+    if suf == ".bazel":
+        return extract_bazel_skeleton(source, path, band=band)
+    if suf == ".hxml":
+        return extract_hxml_skeleton(source, path, band=band)
+    if suf in (".csproj", ".props", ".targets"):
+        return extract_msbuild_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
