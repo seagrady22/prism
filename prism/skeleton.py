@@ -101,6 +101,11 @@ __all__ = [
     "extract_powershell_skeleton",
     "extract_lean_skeleton",
     "extract_cmake_skeleton",
+    "extract_graphql_skeleton",
+    "extract_typst_skeleton",
+    "extract_vyper_skeleton",
+    "extract_move_skeleton",
+    "extract_cairo_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -128,7 +133,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-13 (Whitepaper..CMake = 50 universal OSS languages!)
+        # Tier 8-14 (Whitepaper..Cairo = 55 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
@@ -137,6 +142,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vhd", ".vhdl", ".cr", ".adb", ".ads", ".gleam",
         ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
         ".proto", ".ps1", ".psm1", ".lean", ".cmake",
+        ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -2644,6 +2650,26 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         ):
                             k = end_p + 1
                             continue
+                if tk.kind == "IDENT" and k > cur and k + 1 < hi and code_toks[k + 1].text == "(":
+                    # Lowercase attribute macro between return type and fn name, even across a newline:
+                    # `static void printflike(3, 4)\n format_log1(...) {` (tmux), `static void v_matchproto_(f)\n fn(...) {` (varnish)
+                    prev_t = code_toks[k - 1].text
+                    if prev_t not in ("::", "~") and not _CPP_CAPS_MACRO_RX.match(tk.text):
+                        end_p = _cpp_match_balanced(code_toks, k + 1, "(", ")", hi)
+                        j = end_p + 1
+                        while j < hi and (code_toks[j].kind == "PREPROC" or code_toks[j].text in ("*", "&", "const", "volatile")):
+                            j += 1
+                        if (
+                            j + 1 < hi
+                            and code_toks[j].kind == "IDENT"
+                            and code_toks[j].text not in _CPP_QUAL_KW
+                            and code_toks[j].text not in _CPP_ATTR_KW
+                            and not _cpp_is_attr_macro(code_toks[j].text)
+                            and not _CPP_CAPS_MACRO_RX.match(code_toks[j].text)
+                            and code_toks[j + 1].text == "("
+                        ):
+                            k = end_p + 1
+                            continue
                 if tk.kind == "IDENT" and tk.text == "operator":
                     op_name, k = _cpp_skip_operator_name(code_toks, k, hi)
                     continue
@@ -3622,6 +3648,36 @@ def extract_cmake_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_graphql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_graphql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_typst_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_typst_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vyper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_vyper_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_move_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_move_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cairo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_cairo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3727,6 +3783,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_lean_skeleton(source, path, band=band)
     if suf == ".cmake":
         return extract_cmake_skeleton(source, path, band=band)
+    if suf in (".graphql", ".gql"):
+        return extract_graphql_skeleton(source, path, band=band)
+    if suf == ".typ":
+        return extract_typst_skeleton(source, path, band=band)
+    if suf == ".vy":
+        return extract_vyper_skeleton(source, path, band=band)
+    if suf == ".move":
+        return extract_move_skeleton(source, path, band=band)
+    if suf == ".cairo":
+        return extract_cairo_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

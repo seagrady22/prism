@@ -20,13 +20,14 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v15"
+    assert PARSER_CACHE_VERSION == "prism-skel-v16"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
         ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
         ".proto", ".ps1", ".psm1", ".lean", ".cmake",
+        ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -1208,3 +1209,104 @@ def test_tier13_proto_powershell_lean_cmake_extractors() -> None:
     w19_evs = extract_skeleton(c_w19, "alloc.c")
     _assert_disjoint_invariants(w19_evs, len(c_w19.splitlines()))
     assert w19_evs[0].kind == "func" and w19_evs[0].event_id.endswith("::_mi_page_malloc_zero") and w19_evs[0].end_line == 3
+
+
+def test_tier14_graphql_typst_vyper_move_cairo_extractors() -> None:
+    # 1. GraphQL (.graphql)
+    gql_src = (
+        '"""\nA user node.\n\nSupports federation.\n"""\n'
+        "type User @key(fields: \"id\") {\n"
+        "  id: ID!\n"
+        "}\n\n"
+        "union SearchResult =\n"
+        "  | User\n"
+        "  | Post\n"
+    )
+    gevs = extract_skeleton(gql_src, "schema.graphql")
+    _assert_disjoint_invariants(gevs, len(gql_src.splitlines()))
+    assert any(e.event_id.endswith("::User") and e.kind == "class" and e.start_line == 1 for e in gevs)
+    assert any(e.event_id.endswith("::SearchResult") and e.kind == "const" for e in gevs)
+
+    # 2. Typst (.typ)
+    typ_src = (
+        '#import "vector.typ": add\n\n'
+        "#let draw-line(a, b) = {\n"
+        "  (a, b)\n"
+        "}\n\n"
+        "= Canvas API\n"
+        "Draws vector paths.\n"
+    )
+    tevs = extract_skeleton(typ_src, "draw.typ")
+    _assert_disjoint_invariants(tevs, len(typ_src.splitlines()))
+    assert tevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::draw-line") and e.kind == "func" for e in tevs)
+    assert any(e.kind == "heading" for e in tevs)
+
+    # 3. Vyper (.vy)
+    vy_src = (
+        "# pragma version ^0.4.0\n\n"
+        "struct Position:\n"
+        "    collateral: uint256\n\n"
+        "total_debt: public(uint256)\n\n"
+        "@external\n"
+        "def borrow(amount: uint256) -> bool:\n"
+        "    return True\n"
+    )
+    vevs = extract_skeleton(vy_src, "controller.vy")
+    _assert_disjoint_invariants(vevs, len(vy_src.splitlines()))
+    assert vevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Position") and e.kind == "class" for e in vevs)
+    assert any(e.event_id.endswith("::borrow") and e.kind == "func" and e.start_line == 8 for e in vevs)
+
+    # 4. Move (.move)
+    mv_src = (
+        "module sui::coin {\n"
+        "    use sui::balance::Balance;\n"
+        "    public struct Coin<phantom T> has key {\n"
+        "        value: Balance<T>,\n"
+        "    }\n"
+        "    public fun split<T>(self: &mut Coin<T>, amt: u64): u64 {\n"
+        "        amt\n"
+        "    }\n"
+        "}\n"
+    )
+    mevs = extract_skeleton(mv_src, "coin.move")
+    _assert_disjoint_invariants(mevs, len(mv_src.splitlines()))
+    assert any(e.event_id.endswith("::sui.coin.Coin") and e.kind == "class" for e in mevs)
+    assert any(e.event_id.endswith("::sui.coin.split") and e.kind == "method" for e in mevs)
+
+    # 5. Cairo (.cairo)
+    ca_src = (
+        "use core::array::ArrayTrait;\n\n"
+        "#[derive(Drop)]\n"
+        "pub struct FeltPair { a: felt252, b: felt252 }\n\n"
+        "impl PairImpl of PairTrait {\n"
+        "    fn sum(self: FeltPair) -> felt252 {\n"
+        "        self.a + self.b\n"
+        "    }\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(ca_src, "pair.cairo")
+    _assert_disjoint_invariants(cevs, len(ca_src.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::FeltPair") and e.kind == "class" and e.start_line == 3 for e in cevs)
+    assert any(e.event_id.endswith("::PairImpl.sum") and e.kind == "method" for e in cevs)
+
+    # 6. Wave 20 C regressions: lowercase pre-name attribute macros across newline (`tmux_c` printflike, `varnish_c` v_matchproto_)
+    c_w20 = (
+        "static void printflike(3, 4)\n"
+        "format_log1(void *es, const char *from, const char *fmt, ...)\n"
+        "{\n"
+        "  return;\n"
+        "}\n"
+        "static const struct step * v_matchproto_(vbf_state_f)\n"
+        "vbf_stp_mkbereq(void *wrk)\n"
+        "{\n"
+        "  return 0;\n"
+        "}\n"
+    )
+    w20_evs = extract_skeleton(c_w20, "format.c")
+    _assert_disjoint_invariants(w20_evs, len(c_w20.splitlines()))
+    assert [e.kind for e in w20_evs] == ["func", "func"]
+    assert w20_evs[0].event_id.endswith("::format_log1")
+    assert w20_evs[1].event_id.endswith("::vbf_stp_mkbereq")
