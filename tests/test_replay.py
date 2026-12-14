@@ -9,10 +9,13 @@ from pathlib import Path
 from prism.replay import (
     OutputSetSpec,
     ReplayArm,
+    _parse_agy_stream_line,
+    _parse_claude_stream_line,
     format_comparison_table,
     run_replay_suite,
     sanitized_replay_env,
 )
+from prism.watchdog import TrajectoryWatchdog, WatchdogConfig
 
 
 def _init_mini_repo(tmp_path: Path) -> tuple[Path, str, str]:
@@ -183,3 +186,153 @@ def test_replay_multi_horizon_output_sets_and_patch_delta(tmp_path: Path) -> Non
     assert "unused_extra" in pd["got_and_not_needed_symbols"]
     tbl = format_comparison_table([res])
     assert "OUTPUT HORIZON MATRIX" in tbl and "4-QUADRANT PATCH DELTA" in tbl
+
+
+def test_live_usage_accumulation_without_result_event() -> None:
+    """Usage emitted on assistant chunks must persist even when a run aborts before `result`."""
+    wd = TrajectoryWatchdog(WatchdogConfig(max_assistant_turns=10), goal="fix")
+    usage: dict[str, object] = {}
+    seen: set[str] = set()
+    per_msg: dict[str, dict[str, int]] = {}
+
+    # Two chunks for the same message id m1 (output_tokens grows on chunk 2, input stays constant)
+    ev1 = json.dumps({
+        "type": "assistant",
+        "message": {
+            "id": "m1",
+            "usage": {"input_tokens": 100, "cache_creation_input_tokens": 500, "cache_read_input_tokens": 2000, "output_tokens": 20},
+            "content": [{"type": "text", "text": "Inspecting module"}],
+        },
+    })
+    ev2 = json.dumps({
+        "type": "assistant",
+        "message": {
+            "id": "m1",
+            "usage": {"input_tokens": 100, "cache_creation_input_tokens": 500, "cache_read_input_tokens": 2000, "output_tokens": 75},
+            "content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}}],
+        },
+    })
+    ev3 = json.dumps({
+        "type": "assistant",
+        "message": {
+            "id": "m2",
+            "usage": {"input_tokens": 50, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 3000, "output_tokens": 60},
+            "content": [{"type": "text", "text": "Editing module"}],
+        },
+    })
+    for ev in (ev1, ev2, ev3):
+        _parse_claude_stream_line(ev, wd, "arm", usage, seen, per_msg, verbose=False)
+
+    assert usage["input_tokens"] == 150
+    assert usage["cache_creation_input_tokens"] == 500
+    assert usage["cache_read_input_tokens"] == 5000
+    assert usage["output_tokens"] == 135
+    assert usage["peak_context_tokens"] == 3050
+    assert usage["usage_source"] == "assistant_stream"
+
+
+def test_parse_agy_stream_line_normalizes_usage_and_tools() -> None:
+    wd = TrajectoryWatchdog(WatchdogConfig(max_assistant_turns=10), goal="fix")
+    usage: dict[str, object] = {}
+    state: dict[str, object] = {}
+    per_msg: dict[str, dict[str, int]] = {}
+
+    lines = [
+        json.dumps({"event": "init", "init": {"model": "gemini-4-carbon-low"}}),
+        json.dumps({
+            "event": "step_update",
+            "step_update": {"step_index": 1, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Checking "},
+        }),
+        json.dumps({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 1,
+                "state": "DONE",
+                "step_type": "agent_response",
+                "text_delta": "calc.py",
+                "usage": {"input_tokens": 1200, "output_tokens": 30, "thinking_tokens": 10, "cache_read_tokens": 400},
+            },
+        }),
+        json.dumps({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 2,
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "edit_file",
+                "tool_info": {"parameters": {"Path": "calc.py"}, "output": "Applied 1 edit"},
+            },
+        }),
+        json.dumps({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 3,
+                "state": "DONE",
+                "step_type": "tool",
+                "tool_name": "edit_file",
+                "tool_info": {"parameters": {"Path": "calc.py"}, "output": "Applied 1 edit"},
+            },
+        }),
+    ]
+    for ln in lines:
+        _parse_agy_stream_line(ln, wd, "agy_arm", usage, state, per_msg, verbose=False)
+
+    assert usage["resolved_model"] == "gemini-4-carbon-low"
+    assert usage["input_tokens"] == 1200
+    assert usage["cache_read_input_tokens"] == 400
+    assert usage["output_tokens"] == 30
+    assert usage["thinking_tokens"] == 10
+    assert usage["peak_context_tokens"] == 1600
+    # Consecutive edit success receipts must NOT trigger false stuck_tool_loops
+    assert wd.verdict().stuck_tool_loops == 0
+    assert wd.verdict().assistant_turns == 1
+    assert wd.verdict().tool_turns == 2
+
+
+def test_watchdog_stage2_state_packet_reset_recovers(tmp_path: Path) -> None:
+    """When Stage 1 trips the watchdog, Stage 2 starts fresh with the 6-line State Packet and passes."""
+    repo, base_sha, gold_sha = _init_mini_repo(tmp_path)
+
+    # Mock agent: Stage 1 stalls without fixing calc.py; Stage 2 sees FRESH CONTEXT CONTINUATION and fixes it!
+    two_stage_agent = tmp_path / "two_stage_agent.py"
+    two_stage_agent.write_text(
+        "import json, os, pathlib\n"
+        "p = os.environ['PRISM_REPLAY_PROMPT']\n"
+        "if 'FRESH CONTEXT CONTINUATION' not in p:\n"
+        "    for i in range(4):\n"
+        "        print(json.dumps({'type':'assistant','message':{'id':f's1_{i}','usage':{'input_tokens':100,'output_tokens':15},'content':[{'type':'text','text':f'wandering turn {i}'}]}}), flush=True)\n"
+        "else:\n"
+        "    pathlib.Path('calc.py').write_text('def add_fee(x: int) -> int:\\n    return x + 2\\n')\n"
+        "    print(json.dumps({'type':'assistant','message':{'id':'s2_1','usage':{'input_tokens':80,'output_tokens':25},'content':[{'type':'text','text':'Fixed calc.py from reset packet'}]}}), flush=True)\n"
+        "    print(json.dumps({'type':'result','usage':{'input_tokens':80,'output_tokens':25,'cache_read_input_tokens':0}}), flush=True)\n",
+        encoding="utf-8",
+    )
+
+    arm = ReplayArm(
+        name="reset_recovery",
+        prompt="Fix add_fee in calc.py to return x + 2. Never edit test_calc.py.",
+        max_turns=2,
+        watchdog_abort=True,
+        watchdog_config=WatchdogConfig(max_assistant_turns=2),
+        reset_on_watchdog_trip=True,
+        stage2_max_turns=4,
+    )
+    res = run_replay_suite(
+        repo,
+        base_sha,
+        [arm],
+        verify_cmd=f"{sys.executable} -c 'from calc import add_fee; assert add_fee(10) == 12'",
+        gold_commit=gold_sha,
+        custom_agent_cmd=[sys.executable, str(two_stage_agent)],
+        verbose=False,
+    )[0]
+    assert res.verify_passed is True
+    assert res.agent_usage["reset_triggered"] is True
+    assert res.agent_usage["stage1_turns"] == 2
+    assert res.agent_usage["stage2_turns"] == 1
+    assert res.assistant_turns == 3
+    # Combined usage from Stage 1 (2*100=200 in, 2*15=30 out) + Stage 2 (80 in, 25 out)
+    assert res.agent_usage["input_tokens"] == 280
+    assert res.agent_usage["output_tokens"] == 55
+    assert "reset_stage2_completed" in res.watchdog_reasons
+    assert "1. Goal:" in res.state_packet_reset and "6. Next:" in res.state_packet_reset

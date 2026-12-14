@@ -75,6 +75,14 @@ _STRIP_ENV_PREFIXES: tuple[str, ...] = (
 )
 
 
+_CLAUDE_ALLOWED_TOOLS: str = (
+    "Read,Edit,Write,Glob,Grep,"
+    "Bash(pytest:*),Bash(python3 -m pytest:*),Bash(python -m pytest:*),"
+    "Bash(git diff:*),Bash(git status:*),"
+    "Bash(wc:*),Bash(head:*),Bash(tail:*),Bash(sed -n:*),Bash(grep:*)"
+)
+
+
 @dataclass(frozen=True)
 class OutputSetSpec:
     """One held-out truth horizon / output set (e.g., O0 base, O1 first-pass, O2 skeptic, O3 HEAD)."""
@@ -98,6 +106,11 @@ class ReplayArm:
     watchdog_abort: bool = False
     watchdog_config: WatchdogConfig | None = None
     model: str = ""
+    agent_backend: str = ""
+    reset_on_watchdog_trip: bool = False
+    stage2_max_turns: int = 12
+    stage2_backend: str = ""
+    stage2_model: str = ""
 
 
 @dataclass
@@ -438,12 +451,69 @@ def _materialize_hermetic_snapshot(
     subprocess.run(["git", "-C", str(dest), "commit", "-q", "--no-verify", "-m", "prism replay base"], check=True)
 
 
+def _update_live_usage(
+    usage_out: dict[str, Any],
+    per_msg_usage: dict[str, dict[str, int]],
+    msg_key: str,
+    raw_usage: Mapping[str, Any],
+    *,
+    source: str,
+) -> None:
+    """Track per-turn token usage live so aborts/timeouts still preserve exact token telemetry."""
+    if not raw_usage:
+        return
+    in_t = int(raw_usage.get("input_tokens") or 0)
+    cc_t = int(raw_usage.get("cache_creation_input_tokens") or 0)
+    cr_t = int(raw_usage.get("cache_read_input_tokens") or raw_usage.get("cache_read_tokens") or 0)
+    out_t = int(raw_usage.get("output_tokens") or 0)
+    thk_t = int(raw_usage.get("thinking_tokens") or 0)
+
+    prev = per_msg_usage.get(msg_key)
+    if prev is None:
+        per_msg_usage[msg_key] = {
+            "input_tokens": in_t,
+            "cache_creation_input_tokens": cc_t,
+            "cache_read_input_tokens": cr_t,
+            "output_tokens": out_t,
+            "thinking_tokens": thk_t,
+        }
+    else:
+        prev["input_tokens"] = max(prev["input_tokens"], in_t)
+        prev["cache_creation_input_tokens"] = max(prev["cache_creation_input_tokens"], cc_t)
+        prev["cache_read_input_tokens"] = max(prev["cache_read_input_tokens"], cr_t)
+        prev["output_tokens"] = max(prev["output_tokens"], out_t)
+        prev["thinking_tokens"] = max(prev["thinking_tokens"], thk_t)
+
+    tot_in = sum(v["input_tokens"] for v in per_msg_usage.values())
+    tot_cc = sum(v["cache_creation_input_tokens"] for v in per_msg_usage.values())
+    tot_cr = sum(v["cache_read_input_tokens"] for v in per_msg_usage.values())
+    tot_out = sum(v["output_tokens"] for v in per_msg_usage.values())
+    tot_thk = sum(v["thinking_tokens"] for v in per_msg_usage.values())
+    peak_ctx = max(
+        (v["input_tokens"] + v["cache_creation_input_tokens"] + v["cache_read_input_tokens"])
+        for v in per_msg_usage.values()
+    )
+    usage_out.update(
+        {
+            "input_tokens": tot_in,
+            "cache_creation_input_tokens": tot_cc,
+            "cache_read_input_tokens": tot_cr,
+            "output_tokens": tot_out,
+            "peak_context_tokens": max(int(usage_out.get("peak_context_tokens") or 0), peak_ctx),
+            "usage_source": source,
+        }
+    )
+    if tot_thk:
+        usage_out["thinking_tokens"] = tot_thk
+
+
 def _parse_claude_stream_line(
     line: str,
     wd: TrajectoryWatchdog,
     arm_name: str,
     usage_out: dict[str, Any],
     seen_msg_ids: set[str],
+    per_msg_usage: dict[str, dict[str, int]],
     *,
     verbose: bool,
 ) -> tuple[bool, str]:
@@ -460,6 +530,10 @@ def _parse_claude_stream_line(
     if etype == "assistant":
         msg = ev.get("message") or {}
         mid = str(msg.get("id") or "")
+        mu = msg.get("usage") or {}
+        if mu:
+            ukey = mid if mid else f"anon_{len(per_msg_usage)}"
+            _update_live_usage(usage_out, per_msg_usage, ukey, mu, source="assistant_stream")
         content = msg.get("content") or []
         texts = []
         tools = []
@@ -514,17 +588,327 @@ def _parse_claude_stream_line(
         u = ev.get("usage") or {}
         usage_out.update(
             {
-                "input_tokens": u.get("input_tokens", 0),
-                "cache_creation_input_tokens": u.get("cache_creation_input_tokens", 0),
-                "cache_read_input_tokens": u.get("cache_read_input_tokens", 0),
-                "output_tokens": u.get("output_tokens", 0),
+                "input_tokens": u.get("input_tokens", usage_out.get("input_tokens", 0)),
+                "cache_creation_input_tokens": u.get(
+                    "cache_creation_input_tokens", usage_out.get("cache_creation_input_tokens", 0)
+                ),
+                "cache_read_input_tokens": u.get(
+                    "cache_read_input_tokens", usage_out.get("cache_read_input_tokens", 0)
+                ),
+                "output_tokens": u.get("output_tokens", usage_out.get("output_tokens", 0)),
                 "total_cost_usd": ev.get("total_cost_usd"),
                 "num_turns": ev.get("num_turns"),
                 "subtype": ev.get("subtype"),
                 "is_error": ev.get("is_error", False),
+                "usage_source": "result",
             }
         )
     return False, ""
+
+
+def _parse_agy_stream_line(
+    line: str,
+    wd: TrajectoryWatchdog,
+    arm_name: str,
+    usage_out: dict[str, Any],
+    agy_state: dict[str, Any],
+    per_msg_usage: dict[str, dict[str, int]],
+    *,
+    verbose: bool,
+) -> tuple[bool, str]:
+    """Feed one `agy -p --output-format stream-json` NDJSON event into Watchdog."""
+    line = line.strip()
+    if not line or not line.startswith("{"):
+        return False, ""
+    try:
+        ev = json.loads(line)
+    except json.JSONDecodeError:
+        return False, ""
+
+    evt = ev.get("event")
+    if evt == "init":
+        init_info = ev.get("init") or {}
+        if init_info.get("model"):
+            usage_out.setdefault("resolved_model", init_info["model"])
+        return False, ""
+
+    if evt == "step_update":
+        su = ev.get("step_update") or {}
+        idx = su.get("step_index")
+        stype = su.get("step_type")
+        state = su.get("state")
+        text_map: dict[Any, list[str]] = agy_state.setdefault("text_by_step", {})
+        done_steps: set[Any] = agy_state.setdefault("done_steps", set())
+        if su.get("text_delta"):
+            text_map.setdefault(idx, []).append(str(su["text_delta"]))
+        if state != "DONE" or idx in done_steps:
+            return False, ""
+        done_steps.add(idx)
+
+        if stype == "agent_response":
+            u = su.get("usage") or {}
+            if u:
+                _update_live_usage(usage_out, per_msg_usage, f"step_{idx}", u, source="step_stream")
+            txt = "".join(text_map.get(idx, ())).strip()
+            v = wd.observe("assistant", txt or f"(agent_step_{idx})")
+            if verbose:
+                tag = txt.replace("\n", " ")[:54] if txt else "(planning / tool call)"
+                print(
+                    f"  [{arm_name} | T{v.assistant_turns:02d}] ctx={v.context_tokens:>6,}t | "
+                    f"cum={v.cumulative_input_tokens:>8,}t | nov={v.rolling_novelty_pct:>5.1f}% | "
+                    f"stuck={v.stuck_tool_loops} | {v.status.upper():<4} | {tag}",
+                    flush=True,
+                )
+            return (v.status == "trip"), ", ".join(v.reasons)
+
+        if stype == "tool":
+            tinfo = su.get("tool_info") or {}
+            tname = str(su.get("tool_name") or tinfo.get("name") or "tool")
+            params = tinfo.get("parameters") or {}
+            path_hint = str(
+                params.get("Path")
+                or params.get("TargetFile")
+                or params.get("file_path")
+                or params.get("CommandLine")
+                or ""
+            )[:80]
+            out_str = str(tinfo.get("output") or "").strip()
+            low_out = out_str.lower()
+            is_edit = tname in (
+                "edit_file",
+                "write_file",
+                "replace_file_content",
+                "multi_replace_file_content",
+                "write_to_file",
+            )
+            if is_edit and "error" not in low_out and "fail" not in low_out:
+                obs = f"Updated {path_hint}: {out_str}"
+            elif tname in ("read_file", "view_file"):
+                obs = f"Read {path_hint}: {out_str}"
+            else:
+                obs = f"{tname}({path_hint}): {out_str}" if path_hint else f"{tname}: {out_str}"
+            v = wd.observe("tool", obs)
+            if verbose:
+                print(f"    [{arm_name} | tool] {tname}({path_hint[:46]})", flush=True)
+            return (v.status == "trip"), ", ".join(v.reasons)
+        return False, ""
+
+    if evt == "result":
+        res = ev.get("result") or {}
+        u = res.get("usage") or {}
+        usage_out.update(
+            {
+                "input_tokens": u.get("input_tokens", usage_out.get("input_tokens", 0)),
+                "cache_read_input_tokens": u.get(
+                    "cache_read_tokens",
+                    u.get("cache_read_input_tokens", usage_out.get("cache_read_input_tokens", 0)),
+                ),
+                "output_tokens": u.get("output_tokens", usage_out.get("output_tokens", 0)),
+                "thinking_tokens": u.get("thinking_tokens", usage_out.get("thinking_tokens", 0)),
+                "num_turns": res.get("num_turns"),
+                "status": res.get("status"),
+                "duration_seconds": res.get("duration_seconds"),
+                "usage_source": "result",
+            }
+        )
+    return False, ""
+
+
+def _build_stage2_reset_prompt(
+    original_prompt: str,
+    stage1_packet: str,
+    wt_dir: Path,
+) -> str:
+    """Build a fresh-context Stage-2 continuation prompt from Stage 1's 6-line State-Packet Reset."""
+    try:
+        diff_stat = subprocess.check_output(
+            ["git", "-C", str(wt_dir), "diff", "--stat"], text=True, errors="replace"
+        ).strip()
+    except subprocess.CalledProcessError:
+        diff_stat = ""
+    stat_block = diff_stat if diff_stat else "(no files modified yet)"
+    return (
+        "FRESH CONTEXT CONTINUATION AFTER WATCHDOG RESET.\n"
+        "A prior attempt hit its turn/loop budget and was frozen. Its verified edits remain in the working tree.\n\n"
+        f"{stage1_packet}\n\n"
+        f"CURRENT WORKING-TREE DIFF STAT:\n{stat_block}\n\n"
+        "ORIGINAL TASK SPECIFICATION:\n"
+        f"{original_prompt}\n\n"
+        "RULES FOR STAGE 2: Inspect the existing git diff first (do NOT repeat old exploratory reads), "
+        "fix any remaining gaps cleanly, run the verification tests, and finish concisely."
+    )
+
+
+def _run_backend_stage(
+    *,
+    backend: str,
+    model: str,
+    prompt: str,
+    max_turns: int,
+    wt_dir: Path,
+    env: Mapping[str, str],
+    wd: TrajectoryWatchdog,
+    arm_label: str,
+    watchdog_abort: bool,
+    custom_agent_cmd: Sequence[str] | None,
+    timeout_seconds: int,
+    verbose: bool,
+) -> tuple[dict[str, Any], bool, str]:
+    """Execute one agent session against `wt_dir` and stream telemetry into `wd`."""
+    usage_out: dict[str, Any] = {"backend": backend}
+    if model:
+        usage_out["model"] = model
+    seen_msg_ids: set[str] = set()
+    per_msg_usage: dict[str, dict[str, int]] = {}
+    agy_state: dict[str, Any] = {}
+    aborted = False
+    trip_reason = ""
+
+    if custom_agent_cmd:
+        cmd = list(custom_agent_cmd)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(wt_dir),
+            env={**env, "PRISM_REPLAY_PROMPT": prompt},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert proc.stdout is not None
+        deadline = time.monotonic() + timeout_seconds
+        for ln in proc.stdout:
+            tripped, reason = _parse_claude_stream_line(
+                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose
+            )
+            if not ln.strip().startswith("{") and ln.strip():
+                v = wd.observe("assistant", ln.strip())
+                if v.status == "trip":
+                    tripped, reason = True, ", ".join(v.reasons)
+            if tripped and watchdog_abort:
+                aborted = True
+                trip_reason = reason
+                proc.terminate()
+                break
+            if time.monotonic() > deadline:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return usage_out, aborted, trip_reason
+
+    if backend == "claude":
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            raise FileNotFoundError("`claude` CLI not found on PATH.")
+        cmd = [
+            claude_bin,
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-mode",
+            "acceptEdits",
+            "--allowedTools",
+            _CLAUDE_ALLOWED_TOOLS,
+            "--max-turns",
+            str(max_turns),
+        ]
+        if model:
+            cmd.extend(["--model", model])
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(wt_dir),
+            env=dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert proc.stdout is not None
+        deadline = time.monotonic() + timeout_seconds
+        for ln in proc.stdout:
+            tripped, reason = _parse_claude_stream_line(
+                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose
+            )
+            if tripped and watchdog_abort:
+                aborted = True
+                trip_reason = reason
+                proc.terminate()
+                break
+            if time.monotonic() > deadline:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return usage_out, aborted, trip_reason
+
+    if backend == "agy":
+        agy_bin = shutil.which("agy")
+        if not agy_bin:
+            raise FileNotFoundError("`agy` CLI not found on PATH.")
+        cmd = [
+            agy_bin,
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--mode",
+            "auto",
+            "--sandbox",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{max(30, int(timeout_seconds))}s",
+        ]
+        if model:
+            cmd.extend(["--model", model])
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(wt_dir),
+            env=dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert proc.stdout is not None
+        deadline = time.monotonic() + timeout_seconds
+        for ln in proc.stdout:
+            tripped, reason = _parse_agy_stream_line(
+                ln, wd, arm_label, usage_out, agy_state, per_msg_usage, verbose=verbose
+            )
+            if tripped and watchdog_abort:
+                aborted = True
+                trip_reason = reason
+                proc.terminate()
+                break
+            # Hard turn guard for `agy` (which has no native --max-turns flag)
+            if wd.verdict().assistant_turns >= max_turns:
+                aborted = True
+                trip_reason = f"max_turns:{max_turns}"
+                proc.terminate()
+                break
+            if time.monotonic() > deadline:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return usage_out, aborted, trip_reason
+
+    raise ValueError(f"Unsupported agent_backend: {backend!r}")
 
 
 def run_replay_arm(
@@ -575,85 +959,98 @@ def run_replay_arm(
         )
         wd.observe("user", effective_prompt)
         usage_out: dict[str, Any] = dict(prism_meta)
-        seen_msg_ids: set[str] = set()
         aborted = False
+        effective_backend = arm.agent_backend or agent_backend
+        stage1_packet = ""
+        stage2_wd: TrajectoryWatchdog | None = None
 
         if verbose:
             print(
                 f"\n=== REPLAY ARM `{arm.name}` | base={base_commit[:10]} (hermetic) | "
+                f"backend={effective_backend}{(':' + arm.model) if arm.model else ''} | "
                 f"prompt={prompt_tok}t (eff={eff_tok}t) | lint={lint_res['grade']}({lint_res['score']}) "
                 f"| prism={arm.use_prism} | dry_run={dry_run} ===",
                 flush=True,
             )
 
         if not dry_run:
-            if custom_agent_cmd:
-                cmd = list(custom_agent_cmd)
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(wt_dir),
-                    env={**env, "PRISM_REPLAY_PROMPT": effective_prompt},
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
+            s1_usage, s1_aborted, s1_reason = _run_backend_stage(
+                backend=effective_backend,
+                model=arm.model,
+                prompt=effective_prompt,
+                max_turns=arm.max_turns,
+                wt_dir=wt_dir,
+                env=env,
+                wd=wd,
+                arm_label=arm.name,
+                watchdog_abort=arm.watchdog_abort or arm.reset_on_watchdog_trip,
+                custom_agent_cmd=custom_agent_cmd,
+                timeout_seconds=timeout_seconds,
+                verbose=verbose,
+            )
+            usage_out.update(s1_usage)
+            aborted = s1_aborted
+            stage1_packet = wd.state_packet_reset()
+
+            # Stage-2 Watchdog State-Packet Reset Recovery (fresh context window on same worktree)
+            if arm.reset_on_watchdog_trip and s1_aborted:
+                s2_backend = arm.stage2_backend or effective_backend
+                s2_model = arm.stage2_model or arm.model
+                s2_prompt = _build_stage2_reset_prompt(arm.prompt, stage1_packet, wt_dir)
+                stage2_wd = TrajectoryWatchdog(
+                    config=WatchdogConfig(max_assistant_turns=arm.stage2_max_turns),
+                    goal=arm.prompt[:180],
                 )
-                assert proc.stdout is not None
-                for ln in proc.stdout:
-                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, seen_msg_ids, verbose=verbose)
-                    if not ln.strip().startswith("{") and ln.strip():
-                        wd.observe("assistant", ln.strip())
-                    if tripped and arm.watchdog_abort:
-                        aborted = True
-                        proc.terminate()
-                        break
-                proc.wait(timeout=timeout_seconds)
-            elif agent_backend == "claude":
-                claude_bin = shutil.which("claude")
-                if not claude_bin:
-                    raise FileNotFoundError("`claude` CLI not found on PATH.")
-                cmd = [
-                    claude_bin,
-                    "-p",
-                    effective_prompt,
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                    "--permission-mode",
-                    "acceptEdits",
-                    "--allowedTools",
-                    "Read,Edit,Write,Glob,Grep,Bash(pytest:*),Bash(python3 -m pytest:*),Bash(git diff:*),Bash(git status:*)",
-                    "--max-turns",
-                    str(arm.max_turns),
-                ]
-                if arm.model:
-                    cmd.extend(["--model", arm.model])
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(wt_dir),
+                stage2_wd.observe("user", s2_prompt)
+                if verbose:
+                    print(
+                        f"  >>> [{arm.name}] WATCHDOG TRIP ({s1_reason}) -> STAGE-2 FRESH RESET "
+                        f"({s2_backend}{(':' + s2_model) if s2_model else ''}, max_turns={arm.stage2_max_turns}) <<<",
+                        flush=True,
+                    )
+                s2_usage, s2_aborted, s2_reason = _run_backend_stage(
+                    backend=s2_backend,
+                    model=s2_model,
+                    prompt=s2_prompt,
+                    max_turns=arm.stage2_max_turns,
+                    wt_dir=wt_dir,
                     env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
+                    wd=stage2_wd,
+                    arm_label=f"{arm.name}:S2",
+                    watchdog_abort=False,
+                    custom_agent_cmd=custom_agent_cmd,
+                    timeout_seconds=timeout_seconds,
+                    verbose=verbose,
                 )
-                assert proc.stdout is not None
-                deadline = time.monotonic() + timeout_seconds
-                for ln in proc.stdout:
-                    tripped, _ = _parse_claude_stream_line(ln, wd, arm.name, usage_out, seen_msg_ids, verbose=verbose)
-                    if tripped and arm.watchdog_abort:
-                        aborted = True
-                        proc.terminate()
-                        break
-                    if time.monotonic() > deadline:
-                        aborted = True
-                        proc.terminate()
-                        break
-                try:
-                    proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-            else:
-                raise ValueError(f"Unsupported agent_backend: {agent_backend!r}")
+                # Combine Stage 1 + Stage 2 telemetry cleanly while keeping stage breakdowns
+                for k in (
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "output_tokens",
+                    "thinking_tokens",
+                ):
+                    v1 = int(s1_usage.get(k) or 0)
+                    v2 = int(s2_usage.get(k) or 0)
+                    if v1 or v2:
+                        usage_out[k] = v1 + v2
+                c1 = s1_usage.get("total_cost_usd")
+                c2 = s2_usage.get("total_cost_usd")
+                if c1 is not None or c2 is not None:
+                    usage_out["total_cost_usd"] = round(float(c1 or 0.0) + float(c2 or 0.0), 6)
+                usage_out["peak_context_tokens"] = max(
+                    int(s1_usage.get("peak_context_tokens") or 0),
+                    int(s2_usage.get("peak_context_tokens") or 0),
+                )
+                usage_out["reset_triggered"] = True
+                usage_out["stage1_trip_reason"] = s1_reason
+                usage_out["stage1_turns"] = wd.verdict().assistant_turns
+                usage_out["stage2_turns"] = stage2_wd.verdict().assistant_turns
+                usage_out["stage2_aborted"] = s2_aborted
+                usage_out["stage2_reason"] = s2_reason
+                usage_out["stage1_usage"] = s1_usage
+                usage_out["stage2_usage"] = s2_usage
+                aborted = s2_aborted
 
         # Inspect diff produced by the arm (before injecting held-out gold test files!)
         diff_txt, diff_files, ins, dels = _git_diff_stats(wt_dir)
@@ -733,6 +1130,16 @@ def run_replay_arm(
             verify_tail = str(last_h["tail"])
 
         v = wd.verdict()
+        total_asst_turns = v.assistant_turns + (stage2_wd.verdict().assistant_turns if stage2_wd else 0)
+        total_tool_turns = v.tool_turns + (stage2_wd.verdict().tool_turns if stage2_wd else 0)
+        final_nov = stage2_wd.verdict().rolling_novelty_pct if stage2_wd else v.rolling_novelty_pct
+        final_stuck = v.stuck_tool_loops + (stage2_wd.verdict().stuck_tool_loops if stage2_wd else 0)
+        final_status = stage2_wd.verdict().status if stage2_wd else v.status
+        final_reasons = (
+            tuple(v.reasons) + (("reset_stage2_completed",) if not aborted else ("reset_stage2_aborted",))
+            if stage2_wd
+            else v.reasons
+        )
         elapsed = round(time.monotonic() - t0, 2)
         return ReplayResult(
             arm_name=arm.name,
@@ -744,12 +1151,12 @@ def run_replay_arm(
             verify_exit_code=verify_rc,
             verify_tail=verify_tail,
             elapsed_seconds=elapsed,
-            assistant_turns=v.assistant_turns,
-            tool_turns=v.tool_turns,
-            rolling_novelty_pct=v.rolling_novelty_pct,
-            stuck_tool_loops=v.stuck_tool_loops,
-            watchdog_status=v.status,
-            watchdog_reasons=v.reasons,
+            assistant_turns=total_asst_turns,
+            tool_turns=total_tool_turns,
+            rolling_novelty_pct=final_nov,
+            stuck_tool_loops=final_stuck,
+            watchdog_status=final_status,
+            watchdog_reasons=final_reasons,
             watchdog_aborted=aborted,
             diff_files=diff_files,
             diff_lines_added=ins,
@@ -758,7 +1165,7 @@ def run_replay_arm(
             vocoder_excitation_pct=voc_exc,
             vocoder_blind_spots=voc_bs,
             agent_usage=usage_out,
-            state_packet_reset=wd.state_packet_reset(),
+            state_packet_reset=stage1_packet or wd.state_packet_reset(),
             output_horizons=horizon_results,
             patch_delta=patch_delta,
             worktree_kept=str(wt_dir) if keep_worktree else "",
@@ -862,25 +1269,45 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spec", type=Path, required=True, help="JSON replay spec file (repo, base_commit, verify_cmd, arms).")
     parser.add_argument("--dry-run", action="store_true", help="Create worktrees, lint prompts, run verify_cmd without calling an LLM.")
     parser.add_argument("--keep-worktrees", action="store_true")
-    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--out-json", type=Path, help="Optional path to save full JSON comparison report.")
     args = parser.parse_args(argv)
 
     spec = json.loads(args.spec.read_text(encoding="utf-8"))
     repo = Path(spec["repo"])
-    arms = [
-        ReplayArm(
-            name=a["name"],
-            prompt=a["prompt"],
-            use_prism=bool(a.get("use_prism", False)),
-            prism_paths=tuple(a.get("prism_paths", ())),
-            prism_budget_tokens=int(a.get("prism_budget_tokens", 1800)),
-            max_turns=int(a.get("max_turns", 20)),
-            watchdog_abort=bool(a.get("watchdog_abort", False)),
-            model=str(a.get("model", "")),
+    arms = []
+    for a in spec["arms"]:
+        wd_cfg = None
+        if isinstance(a.get("watchdog_config"), dict):
+            wc = a["watchdog_config"]
+            wd_cfg = WatchdogConfig(
+                max_assistant_turns=int(wc.get("max_assistant_turns", a.get("max_turns", 20))),
+                warn_assistant_turns=int(wc.get("warn_assistant_turns", 15)),
+                stuck_tool_jaccard=float(wc.get("stuck_tool_jaccard", 0.70)),
+                max_stuck_tool_loops=int(wc.get("max_stuck_tool_loops", 2)),
+                min_rolling_novelty_pct=float(wc.get("min_rolling_novelty_pct", 22.0)),
+                novelty_window=int(wc.get("novelty_window", 5)),
+                novelty_min_turns=int(wc.get("novelty_min_turns", 10)),
+                max_cumulative_tokens=int(wc.get("max_cumulative_tokens", 450_000)),
+            )
+        arms.append(
+            ReplayArm(
+                name=a["name"],
+                prompt=a["prompt"],
+                use_prism=bool(a.get("use_prism", False)),
+                prism_paths=tuple(a.get("prism_paths", ())),
+                prism_budget_tokens=int(a.get("prism_budget_tokens", 1800)),
+                max_turns=int(a.get("max_turns", 20)),
+                watchdog_abort=bool(a.get("watchdog_abort", False)),
+                watchdog_config=wd_cfg,
+                model=str(a.get("model", "")),
+                agent_backend=str(a.get("agent_backend", "")),
+                reset_on_watchdog_trip=bool(a.get("reset_on_watchdog_trip", False)),
+                stage2_max_turns=int(a.get("stage2_max_turns", 12)),
+                stage2_backend=str(a.get("stage2_backend", "")),
+                stage2_model=str(a.get("stage2_model", "")),
+            )
         )
-        for a in spec["arms"]
-    ]
     out_sets = [
         OutputSetSpec(
             name=o["name"],
