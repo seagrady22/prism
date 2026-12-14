@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v79"
+    assert PARSER_CACHE_VERSION == "prism-skel-v81"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3676,6 +3676,55 @@ def test_tier48_reasonml_gcode_sed_texinfo_bc_extractors() -> None:
     bevs = extract_skeleton(bc, "math.bc")
     _assert_disjoint_invariants(bevs, len(bc.splitlines()))
     assert any("fib" in e.event_id for e in bevs) and any("bc_main" in e.event_id for e in bevs)
+
+
+def test_tier49_ispc_futhark_vcl_gn_boogie_extractors() -> None:
+    # 1. Intel ISPC (.ispc)
+    ispc = '#include "m.isph"\nstruct Ray { float<3> o; };\nexport void trace(uniform int n) {\n  foreach (i = 0 ... n) {}\n}\n'
+    ievs = extract_skeleton(ispc, "trace.ispc")
+    _assert_disjoint_invariants(ievs, len(ispc.splitlines()))
+    assert ievs[0].kind == "imports" and any("trace" in e.event_id for e in ievs)
+
+    # 2. Futhark (.fut)
+    fut = 'import "lib"\nmodule R = {\n  type t = f32\n  def add (x: f32) = x\n}\nentry main (x: f32) = R.add x\n'
+    fevs = extract_skeleton(fut, "ops.fut")
+    _assert_disjoint_invariants(fevs, len(fut.splitlines()))
+    assert fevs[0].kind == "imports" and any("R.add" in e.event_id for e in fevs) and any("main" in e.event_id for e in fevs)
+
+    # 3. Varnish VCL (.vcl)
+    vcl = 'vcl 4.1;\nbackend origin { .host = "127.0.0.1"; }\nsub vcl_recv {\n  return (synth(200, {"{ok}"}));\n}\n'
+    vevs = extract_skeleton(vcl, "default.vcl")
+    _assert_disjoint_invariants(vevs, len(vcl.splitlines()))
+    assert vevs[0].kind == "imports" and any("vcl_recv" in e.event_id for e in vevs)
+
+    # 4. GN Build (.gn/.gni)
+    gn = 'import("//b.gni")\ndeclare_args() { x = true }\nsource_set("core") {\n  sources = [ "a.cc" ]\n}\n'
+    gevs = extract_skeleton(gn, "BUILD.gn")
+    _assert_disjoint_invariants(gevs, len(gn.splitlines()))
+    assert gevs[0].kind == "imports" and any("source_set:core" in e.event_id for e in gevs)
+
+    # 5. Boogie (.bpl) — including datatype, CIVL `pure procedure`, and SMT `{trigger}` inside `axiom`
+    bpl = (
+        "datatype Node<T> { Node(val: T) }\n"
+        "axiom (forall<T> x: T :: {f(x)}\n  f(x) == x);\n"
+        "pure procedure Bump(x: int) returns (r: int)\n"
+        "  requires x >= 0;\n  ensures r > x;\n{\n  r := x + 1;\n}\n"
+    )
+    bevs = extract_skeleton(bpl, "v.bpl")
+    _assert_disjoint_invariants(bevs, len(bpl.splitlines()))
+    assert any("Node" in e.event_id for e in bevs) and any("Bump" in e.event_id for e in bevs)
+    ax = [e for e in bevs if "axiom" in e.event_id][0]
+    assert ax.end_line == 3, f"Boogie SMT trigger truncated axiom: {ax}"
+
+    # 6. TS barrel re-exports + top-level script fallback (`react_fabric_ts`, `wudooh_ts`)
+    ts_barrel = "export { default as Foo } from './Foo'\nexport type { Bar } from './Bar'\n"
+    tbevs = extract_skeleton(ts_barrel, "index.ts")
+    _assert_disjoint_invariants(tbevs, len(ts_barrel.splitlines()))
+    assert tbevs and tbevs[0].kind == "imports"
+    ts_scr = "let n = 1;\nsetInterval(() => { n += 1; }, 100);\n"
+    tsevs = extract_skeleton(ts_scr, "run.ts")
+    _assert_disjoint_invariants(tsevs, len(ts_scr.splitlines()))
+    assert tsevs and tsevs[0].event_id.endswith("__script__")
 
 
 

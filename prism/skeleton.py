@@ -278,6 +278,11 @@ __all__ = [
     "extract_sed_skeleton",
     "extract_texinfo_skeleton",
     "extract_bc_skeleton",
+    "extract_ispc_skeleton",
+    "extract_futhark_skeleton",
+    "extract_vcl_skeleton",
+    "extract_gn_skeleton",
+    "extract_boogie_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -349,6 +354,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".org", ".sw", ".usf", ".ush", ".sdc", ".xdc", ".ron",
         ".vbs", ".au3", ".leo", ".huff", ".ebnf", ".abnf",
         ".re", ".rei", ".gcode", ".ngc", ".sed", ".texi", ".bc",
+        ".ispc", ".fut", ".vcl", ".gn", ".gni", ".bpl",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1222,23 +1228,30 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             i += 1
             continue
 
-        # Contiguous top-level `import ...` block
-        if not raw_ln[0].isspace() and _TS_IMPORT_RX.match(raw_ln):
+        # Contiguous top-level `import ...` or barrel `export { ... } from '...'` / `export * from '...'` block
+        is_reexport = bool(not raw_ln[0].isspace() and re.match(r"^export\s+(?:type\s+)?(?:\*|\{)", raw_ln))
+        if (not raw_ln[0].isspace() and _TS_IMPORT_RX.match(raw_ln)) or is_reexport:
             imp_start = i + 1
             imp_end = imp_start
             mods: list[str] = []
             k = i
             while k < len(lines):
-                if not lines[k].strip():
-                    # Bridge blank lines only if another import immediately follows
+                if not lines[k].strip() or lines[k].lstrip().startswith("//"):
+                    # Bridge blank/comment lines only if another import/re-export immediately follows
                     nxt = k + 1
-                    while nxt < len(lines) and not lines[nxt].strip():
+                    while nxt < len(lines) and (not lines[nxt].strip() or lines[nxt].lstrip().startswith("//")):
                         nxt += 1
-                    if nxt < len(lines) and not lines[nxt][0].isspace() and _TS_IMPORT_RX.match(lines[nxt]):
+                    if nxt < len(lines) and not lines[nxt][0].isspace() and (
+                        _TS_IMPORT_RX.match(lines[nxt])
+                        or re.match(r"^export\s+(?:type\s+)?(?:\*|\{)", lines[nxt])
+                    ):
                         k = nxt
                         continue
                     break
-                if not lines[k][0].isspace() and _TS_IMPORT_RX.match(lines[k]):
+                if not lines[k][0].isspace() and (
+                    _TS_IMPORT_RX.match(lines[k])
+                    or re.match(r"^export\s+(?:type\s+)?(?:\*|\{)", lines[k])
+                ):
                     one_end = _ts_import_end(lines, k)
                     chunk = "\n".join(lines[k:one_end])
                     for mm in _TS_IMPORT_FROM_RX.finditer(chunk):
@@ -1247,8 +1260,9 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                     k = one_end
                     continue
                 break
-            sig = _clip("imports: " + ", ".join(dict.fromkeys(mods))) if mods else _clip(raw_ln)
-            _add("imports", "imports", imp_start, imp_end, sig, band)
+            label = "exports" if is_reexport and not _TS_IMPORT_RX.match(raw_ln) else "imports"
+            sig = _clip(f"{label}: " + ", ".join(dict.fromkeys(mods))) if mods else _clip(raw_ln)
+            _add(label, "imports", imp_start, imp_end, sig, band)
             floor = max(floor, imp_end)
             i = max(i + 1, imp_end)
             continue
@@ -1367,6 +1381,10 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
         _add(name, kind, start, end, _clip(sig_head), ev_band)
         floor = max(floor, end)
         i = max(i + 1, end)
+    if not events:
+        first_nonblank = next((ln.strip() for ln in lines if ln.strip()), "")
+        if first_nonblank:
+            _add("__script__", "block", 1, len(lines), _clip(first_nonblank), band)
     return tuple(events)
 
 
@@ -5143,6 +5161,36 @@ def extract_bc_skeleton(source: str, path: str, *, band: str | None = None) -> t
     return _fn(source, path, band=band)
 
 
+def extract_ispc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_ispc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_futhark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_futhark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_vcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_gn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_boogie_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_boogie_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -5602,6 +5650,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_texinfo_skeleton(source, path, band=band)
     if suf == ".bc":
         return extract_bc_skeleton(source, path, band=band)
+    if suf == ".ispc":
+        return extract_ispc_skeleton(source, path, band=band)
+    if suf == ".fut":
+        return extract_futhark_skeleton(source, path, band=band)
+    if suf == ".vcl":
+        return extract_vcl_skeleton(source, path, band=band)
+    if suf in (".gn", ".gni"):
+        return extract_gn_skeleton(source, path, band=band)
+    if suf == ".bpl":
+        return extract_boogie_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
