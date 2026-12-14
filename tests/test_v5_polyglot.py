@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v43"
+    assert PARSER_CACHE_VERSION == "prism-skel-v45"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -42,6 +42,7 @@ def test_v5_version_and_27_language_suffixes() -> None:
         ".als", ".pml", ".fish", ".nut", ".cl",
         ".metal", ".janet", ".wren", ".as", ".factor",
         ".wl", ".wls", ".feature", ".bqn", ".red", ".reds", ".dot", ".gv",
+        ".ua", ".ijs", ".pike", ".pmod", ".e", ".io",
     ):
         assert ext in SUPPORTED_SKELETON_SUFFIXES
 
@@ -2717,3 +2718,54 @@ def test_tier28_wolfram_gherkin_bqn_red_dot_extractors() -> None:
     rce = extract_skeleton(rc_src, "warrior.red")
     _assert_disjoint_invariants(rce, len(rc_src.splitlines()))
     assert rce[0].kind == "block" and rce[0].end_line == 3
+
+
+def test_tier29_uiua_j_pike_eiffel_io_extractors() -> None:
+    # 1. Uiua (.ua)
+    ua = 'M ~ "math.ua"\n# Sum\nSumSq ← /+ ×.\n┌─╴Vec\n  Norm ← √/+×.\n└─╴\n'
+    uevs = extract_skeleton(ua, "vec.ua")
+    _assert_disjoint_invariants(uevs, len(ua.splitlines()))
+    assert uevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::SumSq") and e.kind == "func" for e in uevs)
+
+    # 2. J (.ijs)
+    j_src = "coclass 'stats'\nNB. Mean\nmean =: +/ % #\nstep =: 3 : 0\n  y + 1\n)\n"
+    jevs = extract_skeleton(j_src, "stats.ijs")
+    _assert_disjoint_invariants(jevs, len(j_src.splitlines()))
+    assert jevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::step") and e.kind == "func" and e.end_line == 6 for e in jevs)
+
+    # 3. Pike (.pike)
+    pike = "import Stdio;\nclass Server {\n  int run(int port) {\n    return port;\n  }\n}\n"
+    pevs = extract_skeleton(pike, "srv.pike")
+    _assert_disjoint_invariants(pevs, len(pike.splitlines()))
+    assert pevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Server.run") and e.kind == "method" for e in pevs)
+
+    # 4. Eiffel (.e)
+    eif = "class STACK\ninherit\n  ANY\nfeature -- Access\n  item: INTEGER\n    do\n      Result := 1\n    end\nend\n"
+    eevs = extract_skeleton(eif, "stack.e")
+    _assert_disjoint_invariants(eevs, len(eif.splitlines()))
+    assert any(e.event_id.endswith("::STACK") and e.kind == "class" for e in eevs)
+    assert any(e.event_id.endswith("::STACK.item") and e.kind == "method" for e in eevs)
+
+    # 5. Io (.io)
+    io_src = "Actor := Object clone do(\n  send := method(msg,\n    msg\n  )\n)\n"
+    ievs = extract_skeleton(io_src, "actor.io")
+    _assert_disjoint_invariants(ievs, len(io_src.splitlines()))
+    assert any(e.event_id.endswith("::Actor.send") and e.kind == "method" for e in ievs)
+
+    # 6. Wave 35 real-OSS regressions:
+    # (a) Eiffel multi-line `class\n\tMYSQLI_EXTERNALS` (`eiffelstudio_eiffel`, `gobo_eiffel`)
+    eif_ml = "note\n  description: \"demo\"\nclass\n\tMYSQLI_EXTERNALS\nfeature\n\tping\n\t\tdo\n\t\tend\nend\n"
+    eme = extract_skeleton(eif_ml, "mysqli.e")
+    _assert_disjoint_invariants(eme, len(eif_ml.splitlines()))
+    assert any(e.event_id.endswith("::MYSQLI_EXTERNALS") and e.kind == "class" for e in eme)
+    assert any(e.event_id.endswith("::MYSQLI_EXTERNALS.ping") and e.kind == "method" for e in eme)
+
+    # (b) Io qualified `Proto slot := method(...)` & `setSlot("name", ...)` (`backpacking_io`, `iolanguage_io`)
+    io_reg = 'Message firstLine := method(\n  self\n)\nObject setSlot("ok", method(1))\n'
+    ire = extract_skeleton(io_reg, "util.io")
+    _assert_disjoint_invariants(ire, len(io_reg.splitlines()))
+    assert any(e.event_id.endswith("::Message.firstLine") and e.kind == "func" for e in ire)
+    assert any(e.event_id.endswith("::Object.ok") and e.kind == "func" for e in ire)
