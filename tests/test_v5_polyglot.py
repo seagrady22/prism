@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v9"
+    assert PARSER_CACHE_VERSION == "prism-skel-v10"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -657,3 +657,83 @@ def test_wave13_sql_ocaml_lua_rust_regressions() -> None:
     _assert_disjoint_invariants(revs, len(rs_src.splitlines()))
     assert revs[0].kind == "imports" and revs[0].start_line == 1 and revs[0].end_line == 6
     assert revs[1].event_id.endswith("::Tracker")
+
+
+def test_tier8_erlang_clojure_and_cuda_extractors() -> None:
+    # 1. Erlang (.erl): module/export/include, record, macro, -spec + multi-clause func with char literals ($.)
+    erl_src = (
+        "-module(gen_statem).\n"
+        "-export([start/1, handle/2]).\n\n"
+        "-record(state, {data, mode = idle}).\n"
+        "-define(TIMEOUT, 5000).\n\n"
+        "%% Start state machine\n"
+        "-spec start(term()) -> {ok, pid()}.\n"
+        "start(Args) ->\n"
+        "    Sep = $.,\n"
+        "    {ok, {Args, Sep}}.\n\n"
+        "handle(ping, State) ->\n"
+        "    {pong, State};\n"
+        "handle(stop, _State) ->\n"
+        "    ok.\n"
+    )
+    eevs = extract_skeleton(erl_src, "gen_statem.erl")
+    _assert_disjoint_invariants(eevs, len(erl_src.splitlines()))
+    assert eevs[0].kind == "imports" and eevs[0].end_line == 2
+    assert any(e.event_id.endswith("::state") and e.kind == "class" for e in eevs)
+    assert any(e.event_id.endswith("::TIMEOUT") and e.kind == "const" for e in eevs)
+    start_ev = [e for e in eevs if e.event_id.endswith("::start")][0]
+    assert start_ev.start_line == 7 and start_ev.end_line == 11  # `$.` char literal must NOT end early!
+    handle_ev = [e for e in eevs if e.event_id.endswith("::handle")][0]
+    assert handle_ev.start_line == 13 and handle_ev.end_line == 16  # both clauses grouped!
+
+    # 2. Clojure (.cljc): ns, defprotocol, defrecord, defn with metadata & char literal `\)`
+    clj_src = (
+        "(ns datascript.db\n"
+        "  (:require [clojure.set :as set]))\n\n"
+        ";; Core protocol\n"
+        "(defprotocol ISearch\n"
+        "  (-search [data pattern]))\n\n"
+        "(defn ^:private parse-char [c]\n"
+        "  (= c \\)))\n\n"
+        "(defonce empty-db {:eavt []})\n"
+    )
+    cevs = extract_skeleton(clj_src, "db.cljc")
+    _assert_disjoint_invariants(cevs, len(clj_src.splitlines()))
+    assert cevs[0].kind == "imports" and cevs[0].end_line == 2
+    assert any(e.event_id.endswith("::ISearch") and e.kind == "class" and e.start_line == 4 for e in cevs)
+    fn_ev = [e for e in cevs if e.event_id.endswith("::parse-char")][0]
+    assert fn_ev.kind == "func" and fn_ev.end_line == 9  # `\`)` char literal must NOT close S-exp early!
+    assert any(e.event_id.endswith("::empty-db") and e.kind == "const" for e in cevs)
+
+    # 3. CUDA C++ (.cu/.cuh): __global__ + __launch_bounds__(256)
+    cu_src = (
+        "template <int BLOCK>\n"
+        "__global__ void __launch_bounds__(256, 2) flash_fwd_kernel(const float* q, float* out) {\n"
+        "    out[threadIdx.x] = q[threadIdx.x];\n"
+        "}\n"
+    )
+    kuevs = extract_skeleton(cu_src, "flash_fwd.cuh")
+    _assert_disjoint_invariants(kuevs, len(cu_src.splitlines()))
+    assert len(kuevs) == 1 and kuevs[0].kind == "func" and kuevs[0].end_line == 4
+
+    # 4. CUDA/C++ bare namespace macros (`CUB_NAMESPACE_BEGIN`) & template constraint macros (`DEAL_II_CXX20_REQUIRES`)
+    ns_cu = (
+        "CUB_NAMESPACE_BEGIN\n\n"
+        "namespace detail {\n"
+        "template <typename T>\n"
+        "DEAL_II_CXX20_REQUIRES((is_valid<T>))\n"
+        "const T& get_item(const T& x) {\n"
+        "  return x;\n"
+        "}\n"
+        "template <typename T>\n"
+        "struct CCCL_DEPRECATED_BECAUSE(\"use tuning\") DispatchRadixSort {\n"
+        "  static void Dispatch() {}\n"
+        "};\n"
+        "}\n\n"
+        "CUB_NAMESPACE_END\n"
+    )
+    nevs = extract_skeleton(ns_cu, "block_scan.cuh")
+    _assert_disjoint_invariants(nevs, len(ns_cu.splitlines()))
+    assert any(e.event_id.endswith("::detail.get_item") and e.kind == "func" for e in nevs)
+    assert any(e.event_id.endswith("::detail.DispatchRadixSort") and e.kind == "class" for e in nevs)
+    assert max((e.end_line - e.start_line + 1) for e in nevs if e.kind == "const") <= 2

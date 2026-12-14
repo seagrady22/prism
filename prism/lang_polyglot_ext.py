@@ -27,6 +27,8 @@ __all__ = [
     "extract_r_skeleton",
     "extract_haskell_skeleton",
     "extract_ocaml_skeleton",
+    "extract_erlang_skeleton",
+    "extract_clojure_skeleton",
 ]
 
 
@@ -1809,4 +1811,328 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
             i += 1
 
     _walk(0, n, "", 0)
+    return tuple(events)
+
+
+# =============================================================================
+# 7. Erlang (.erl, .hrl)
+# =============================================================================
+
+_ERL_DOT_END_RX = re.compile(r"(?<!\.)\.(?=\s|$)")
+_ERL_ATTR_RX = re.compile(r"^\s*-\s*([a-z][A-Za-z0-9_]*)\b")
+_ERL_NAME_ARG_RX = re.compile(r"^\s*-\s*[a-z][A-Za-z0-9_]*\s*\(\s*('[^']+'|[A-Za-z_][A-Za-z0-9_@]*)")
+_ERL_TYPE_ARG_RX = re.compile(r"^\s*-\s*(?:type|opaque|callback|spec)\s+('[^']+'|[a-z][A-Za-z0-9_@]*)")
+_ERL_FUNC_RX = re.compile(r"^('[^']+'|[a-z][A-Za-z0-9_@]*)\s*\(")
+_ERL_IMP_ATTRS = frozenset({"module", "export", "export_type", "import", "include", "include_lib", "behaviour", "behavior", "compile", "vsn", "on_load", "file", "dialyzer"})
+_ERL_DOC_ATTRS = frozenset({"spec", "doc", "moduledoc"})
+
+
+def _mask_erlang_lines(lines: Sequence[str]) -> list[str]:
+    """Blank `%` comments, `"..."` strings, `'...'` quoted atoms, and `$x` char literals while keeping line count."""
+    out: list[str] = []
+    in_dq = False
+    in_sq = False
+    for line in lines:
+        buf: list[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if in_dq:
+                if line[i] == "\\" and i + 1 < n:
+                    buf.append("  ")
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    in_dq = False
+                buf.append(" ")
+                i += 1
+                continue
+            if in_sq:
+                if line[i] == "\\" and i + 1 < n:
+                    buf.append("  ")
+                    i += 2
+                    continue
+                if line[i] == "'":
+                    in_sq = False
+                buf.append(" ")
+                i += 1
+                continue
+            ch = line[i]
+            if ch == "%":
+                buf.append(" " * (n - i))
+                break
+            if ch == "$" and i + 1 < n:
+                if line[i + 1] == "\\" and i + 2 < n:
+                    buf.append("   ")
+                    i += 3
+                else:
+                    buf.append("  ")
+                    i += 2
+                continue
+            if ch == '"':
+                in_dq = True
+                buf.append(" ")
+                i += 1
+                continue
+            if ch == "'":
+                in_sq = True
+                buf.append(" ")
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
+def _find_erlang_form_end(masked: Sequence[str], start_idx: int, n: int) -> int:
+    """Scan until the Erlang form terminator `.` followed by whitespace or EOL."""
+    for j in range(start_idx, n):
+        if _ERL_DOT_END_RX.search(masked[j]):
+            return j
+    return n - 1
+
+
+def extract_erlang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Erlang (.erl/.hrl): module/export/include headers, records, macros, types, and multi-clause functions."""
+    lines = source.splitlines()
+    if not lines:
+        return ()
+    b = band or infer_se_band(path)
+    masked = _mask_erlang_lines(lines)
+    unique = _make_unique()
+    events: list[SkeletonEvent] = []
+    n = len(lines)
+    floor = 0
+    pending_start: int | None = None
+    i = 0
+
+    while i < n:
+        ms = masked[i].strip()
+        if not ms:
+            i += 1
+            continue
+
+        m_attr = _ERL_ATTR_RX.match(ms)
+        if m_attr:
+            attr = m_attr.group(1)
+            end_idx = _find_erlang_form_end(masked, i, n)
+            if attr in _ERL_DOC_ATTRS:
+                if pending_start is None:
+                    pending_start = _attach_leading_comments(lines, i, floor, ("%",))
+                i = end_idx + 1
+                continue
+            if attr in _ERL_IMP_ATTRS:
+                st = pending_start if pending_start is not None else _attach_leading_comments(lines, i, floor, ("%",))
+                pending_start = None
+                cur_end = end_idx
+                j = end_idx + 1
+                while j < n:
+                    mj = masked[j].strip()
+                    if not mj:
+                        j += 1
+                        continue
+                    m2 = _ERL_ATTR_RX.match(mj)
+                    if m2 and m2.group(1) in _ERL_IMP_ATTRS:
+                        cur_end = _find_erlang_form_end(masked, j, n)
+                        j = cur_end + 1
+                        continue
+                    break
+                events.append(_ev(path, unique("imports", st + 1), "imports", st + 1, cur_end + 1, _sig_from_line(lines[i]), lines, b))
+                floor = cur_end + 1
+                i = cur_end + 1
+                continue
+            if attr == "record":
+                st = pending_start if pending_start is not None else _attach_leading_comments(lines, i, floor, ("%",))
+                pending_start = None
+                mn = _ERL_NAME_ARG_RX.match(lines[i])
+                rname = mn.group(1).strip("'") if mn else f"record@L{i + 1}"
+                events.append(_ev(path, unique(rname, st + 1), "class", st + 1, end_idx + 1, _sig_from_line(lines[i]), lines, band or "TYPES"))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+            if attr == "define":
+                st = pending_start if pending_start is not None else _attach_leading_comments(lines, i, floor, ("%",))
+                pending_start = None
+                mn = _ERL_NAME_ARG_RX.match(lines[i])
+                dname = mn.group(1).strip("'") if mn else f"define@L{i + 1}"
+                kind = "block" if (end_idx - st + 1) > 180 else "const"
+                events.append(_ev(path, unique(dname, st + 1), kind, st + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+            if attr in ("type", "opaque", "callback", "nominal"):
+                st = pending_start if pending_start is not None else _attach_leading_comments(lines, i, floor, ("%",))
+                pending_start = None
+                mt = _ERL_TYPE_ARG_RX.match(lines[i])
+                tname = mt.group(1).strip("'") if mt else f"{attr}@L{i + 1}"
+                events.append(_ev(path, unique(tname, st + 1), "const", st + 1, end_idx + 1, _sig_from_line(lines[i]), lines, band or "TYPES"))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+            if attr in ("ifdef", "ifndef", "else", "endif", "if", "elif"):
+                # Preprocessor guards wrap declarations; step past the directive line itself
+                i = end_idx + 1
+                continue
+            # Other module attribute
+            st = pending_start if pending_start is not None else _attach_leading_comments(lines, i, floor, ("%",))
+            pending_start = None
+            events.append(_ev(path, unique(attr, st + 1), "const", st + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        # Top-level function declaration at column 0 (all clauses end at `.`)
+        m_fn = _ERL_FUNC_RX.match(lines[i])
+        if m_fn:
+            fname = m_fn.group(1).strip("'")
+            st = pending_start if pending_start is not None else _attach_leading_comments(lines, i, floor, ("%",))
+            pending_start = None
+            end_idx = _find_erlang_form_end(masked, i, n)
+            events.append(_ev(path, unique(fname, st + 1), "func", st + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
+        i += 1
+
+    return tuple(events)
+
+
+# =============================================================================
+# 8. Clojure (.clj, .cljc, .cljs)
+# =============================================================================
+
+_CLJ_CHAR_RX = re.compile(r"\\(?:newline|space|tab|formfeed|backspace|return|u[0-9a-fA-F]{4}|o[0-7]{1,3}|.)")
+_CLJ_META_RX = re.compile(r"^\s*(?:\^\S+\s+|\^\{[^}]*\}\s+)*")
+_CLJ_HEAD_RX = re.compile(r"^\s*\(\s*([A-Za-z0-9_.*+!?/<>=:-]+)\s*(.*)$")
+_CLJ_SYM_RX = re.compile(r"([A-Za-z0-9_.*+!?/<>=:-]+)")
+_CLJ_FUNC_FORMS = frozenset({"defn", "defn-", "defmacro", "definline", "defmulti", "defmethod", "defmacro-"})
+_CLJ_CLASS_FORMS = frozenset({"defprotocol", "defrecord", "deftype", "definterface", "extend-type", "extend-protocol", "reify"})
+_CLJ_CONST_FORMS = frozenset({"def", "defonce", "defstruct", "declare"})
+
+
+def _mask_clojure_lines(lines: Sequence[str]) -> list[str]:
+    """Blank `;` comments, multi-line `"..."` / `#\"...\"` strings, and `\\x` character literals."""
+    out: list[str] = []
+    in_str = False
+    for line in lines:
+        buf: list[str] = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if in_str:
+                if line[i] == "\\" and i + 1 < n:
+                    buf.append("  ")
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    in_str = False
+                buf.append(" ")
+                i += 1
+                continue
+            ch = line[i]
+            if ch == ";":
+                buf.append(" " * (n - i))
+                break
+            if ch == "\\":
+                mc = _CLJ_CHAR_RX.match(line, i)
+                if mc:
+                    buf.append(" " * (mc.end() - i))
+                    i = mc.end()
+                    continue
+            if ch == '"':
+                in_str = True
+                buf.append(" ")
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
+def _find_sexp_end(masked: Sequence[str], start_idx: int, n: int) -> int:
+    """Find the closing line of a balanced top-level S-expression starting at `start_idx`."""
+    depth = 0
+    opened = False
+    for j in range(start_idx, n):
+        for ch in masked[j]:
+            if ch == "(":
+                opened = True
+                depth += 1
+            elif ch == ")" and opened:
+                depth -= 1
+                if depth == 0:
+                    return j
+        if opened and depth == 0:
+            return j
+    return n - 1
+
+
+def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Clojure (.clj/.cljc/.cljs): ns imports, defn/defmacro/defmethod, defprotocol/defrecord/deftype, and def/defonce."""
+    lines = source.splitlines()
+    if not lines:
+        return ()
+    b = band or infer_se_band(path)
+    masked = _mask_clojure_lines(lines)
+    unique = _make_unique()
+    events: list[SkeletonEvent] = []
+    n = len(lines)
+    floor = 0
+    i = 0
+
+    while i < n:
+        ms = masked[i].strip()
+        if not ms:
+            i += 1
+            continue
+        # Only parse top-level column-0 S-expressions (or reader conditional `#?(`)
+        if not (lines[i].startswith("(") or lines[i].startswith("#?(")):
+            i += 1
+            continue
+
+        first = _attach_leading_comments(lines, i, floor, (";",))
+        end_idx = _find_sexp_end(masked, i, n)
+        raw_head = lines[i][2:] if lines[i].startswith("#?(") else lines[i]
+        m_h = _CLJ_HEAD_RX.match(raw_head)
+        form = m_h.group(1) if m_h else "form"
+        rest = m_h.group(2) if m_h else ""
+        # Strip namespace qualifier on form (e.g., `clojure.core/defn`)
+        base_form = form.rsplit("/", 1)[-1]
+        # Find target symbol after optional metadata (`^:private`, `^{...}`), checking next line if needed
+        rest_clean = _CLJ_META_RX.sub("", rest)
+        m_sym = _CLJ_SYM_RX.match(rest_clean)
+        if not m_sym and i + 1 <= end_idx:
+            next_clean = _CLJ_META_RX.sub("", lines[i + 1].strip())
+            m_sym = _CLJ_SYM_RX.match(next_clean)
+        sym = m_sym.group(1) if m_sym else f"{base_form}@L{i + 1}"
+
+        span_len = end_idx - first + 1
+        if base_form in ("ns", "in-ns", "require", "use", "import"):
+            kind = "imports"
+            name = "imports" if base_form == "ns" else sym
+            ev_b = b
+        elif base_form in _CLJ_FUNC_FORMS:
+            kind = "method" if base_form == "defmethod" else "func"
+            name = sym
+            ev_b = b
+        elif base_form in _CLJ_CLASS_FORMS:
+            kind = "class"
+            name = sym
+            ev_b = band or "TYPES"
+        elif base_form in _CLJ_CONST_FORMS:
+            kind = "block" if span_len > 180 else "const"
+            name = sym
+            ev_b = b
+        else:
+            kind = "block"
+            name = f"{base_form}:{sym}" if m_sym and sym != base_form else base_form
+            ev_b = b
+
+        events.append(_ev(path, unique(name, first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, ev_b))
+        floor = end_idx + 1
+        i = end_idx + 1
+
     return tuple(events)

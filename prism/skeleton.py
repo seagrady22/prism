@@ -79,6 +79,8 @@ __all__ = [
     "extract_r_skeleton",
     "extract_haskell_skeleton",
     "extract_ocaml_skeleton",
+    "extract_erlang_skeleton",
+    "extract_clojure_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -94,7 +96,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
     {
         # Tier 1-4 (Original 9 languages)
         ".py", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".sql",
-        ".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl",
+        ".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl", ".cu", ".cuh",
         ".go", ".zig",
         # Tier 5 (Prism v5 — 10 new universal OSS languages = 19 total!)
         ".java", ".cs", ".kt", ".kts", ".swift",
@@ -106,8 +108,9 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8 (Whitepaper / Research Paper Grammar — Language #28!)
+        # Tier 8 (Whitepaper + Erlang + Clojure = 30 universal languages + CUDA C++!)
         ".tex", ".latex", ".bib", ".wp",
+        ".erl", ".hrl", ".clj", ".cljc", ".cljs",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
@@ -1399,8 +1402,8 @@ _CPP_MULTI_PUNCT = (
 )
 # ALL-CAPS function-like macro names (`G_DEFINE_TYPE_WITH_CODE`, `GDCLASS`, `UCLASS`, `CL_API_SUFFIX__VERSION_1_0`)
 _CPP_CAPS_MACRO_RX = re.compile(r"[A-Z_][A-Z0-9_]{2,}\Z")
-_CPP_SUFFIXES = frozenset({".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl"})
-_CPP_ATTR_KW = frozenset({"alignas", "__attribute__", "__declspec", "decltype", "noexcept", "sizeof", "alignof"})
+_CPP_SUFFIXES = frozenset({".h", ".hpp", ".cpp", ".cc", ".c", ".cxx", ".hxx", ".hh", ".inl", ".cu", ".cuh"})
+_CPP_ATTR_KW = frozenset({"alignas", "__attribute__", "__declspec", "__launch_bounds__", "decltype", "noexcept", "sizeof", "alignof"})
 _CPP_QUAL_KW = frozenset({"const", "volatile", "noexcept", "override", "final", "mutable", "throw"})
 # `__`-prefixed identifiers that are types / keywords / expressions, never a Linux/GCC/Sparse attribute macro
 _CPP_DUNDER_NON_ATTR = frozenset({
@@ -1678,7 +1681,7 @@ def _cpp_skip_attributes(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
             end_b = _cpp_match_balanced(toks, k, "[", "]", limit)
             k = end_b + 1
             continue
-        if t.kind == "IDENT" and t.text in ("alignas", "__attribute__", "__declspec") and k + 1 < limit and toks[k + 1].text == "(":
+        if t.kind == "IDENT" and t.text in ("alignas", "__attribute__", "__declspec", "__launch_bounds__") and k + 1 < limit and toks[k + 1].text == "(":
             end_p = _cpp_match_balanced(toks, k + 1, "(", ")", limit)
             k = end_p + 1
             continue
@@ -1876,6 +1879,10 @@ def _cpp_try_tag_decl(
             k = _cpp_skip_angles(toks, k, limit) + 1
             continue
         if t.kind == "IDENT":
+            if _CPP_CAPS_MACRO_RX.match(t.text) and k + 1 < limit and toks[k + 1].text == "(":
+                # Skip ALL-CAPS attribute/deprecation macro (`struct CCCL_DEPRECATED_BECAUSE("...") Foo`)
+                k = _cpp_match_balanced(toks, k + 1, "(", ")", limit) + 1
+                continue
             if t.text != "final":
                 name_parts.append(t.text)
             k += 1
@@ -2176,6 +2183,29 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 idx = close_b + 1
                 continue
 
+            # Bare ALL-CAPS namespace/guard marker on its own line (`CUB_NAMESPACE_BEGIN`, `DEAL_II_NAMESPACE_OPEN`, `QT_BEGIN_NAMESPACE`)
+            if (
+                not in_class
+                and t.kind == "IDENT"
+                and _CPP_CAPS_MACRO_RX.match(t.text)
+                and (idx + 1 >= hi or code_toks[idx + 1].start_line > t.end_line)
+            ):
+                nxt = idx + 1
+                while nxt < hi and code_toks[nxt].kind == "PREPROC":
+                    nxt += 1
+                is_ns_marker = t.text.endswith(("_BEGIN", "_END", "_OPEN", "_CLOSE", "_NAMESPACE", "_NS")) or (
+                    nxt >= hi
+                    or (
+                        code_toks[nxt].kind == "IDENT"
+                        and code_toks[nxt].text in ("namespace", "template", "class", "struct", "union", "enum", "using", "typedef", "extern")
+                    )
+                )
+                if is_ns_marker:
+                    add_ev(f"{prefix}{t.text}", "const", t.start_line, t.end_line, _cpp_sig_text(lines, t.start_line, t.end_line))
+                    floor = max(floor, t.end_line)
+                    idx += 1
+                    continue
+
             # namespace [inline] [a::b] { ... } or namespace alias = ...;
             if not in_class and (
                 (t.kind == "IDENT" and t.text == "namespace")
@@ -2251,6 +2281,19 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 else:
                     break
             cur = _cpp_skip_attributes(code_toks, cur, hi)
+            # Skip ALL-CAPS constraint/export macros right after `template <...>` (e.g., `DEAL_II_CXX20_REQUIRES((...))`)
+            while (
+                has_template
+                and cur + 1 < hi
+                and code_toks[cur].kind == "IDENT"
+                and _CPP_CAPS_MACRO_RX.match(code_toks[cur].text)
+                and code_toks[cur + 1].text == "("
+            ):
+                after_m = _cpp_match_balanced(code_toks, cur + 1, "(", ")", hi) + 1
+                if after_m < hi and code_toks[after_m].text not in (";", "{", "}"):
+                    cur = _cpp_skip_attributes(code_toks, after_m, hi)
+                else:
+                    break
             if cur >= hi:
                 break
 
@@ -3366,6 +3409,18 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_erlang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_erlang_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_polyglot_ext import extract_clojure_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3427,6 +3482,10 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_haskell_skeleton(source, path, band=band)
     if suf in (".ml", ".mli"):
         return extract_ocaml_skeleton(source, path, band=band)
+    if suf in (".erl", ".hrl"):
+        return extract_erlang_skeleton(source, path, band=band)
+    if suf in (".clj", ".cljc", ".cljs"):
+        return extract_clojure_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
