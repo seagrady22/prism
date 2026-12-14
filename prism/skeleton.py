@@ -642,7 +642,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rnc", ".sentinel", ".hcl2", ".pkr",
         ".slurm", ".sbatch", ".pbs", ".condor",
         ".spi", ".scs", ".ngspice", ".bvh", ".vrml",
-        ".kconfig", ".config", ".dts", ".dtsi", ".dtso",
+        ".kconfig", ".config", ".dts", ".dtsi", ".dtso", ".yaml", ".yml",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -6901,6 +6901,12 @@ def extract_devicetree_skeleton(source: str, path: str, *, band: str | None = No
     return _fn(source, path, band=band)
 
 
+def extract_yaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.llm_anatomy import extract_yaml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -7817,6 +7823,8 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         or _bn_low.startswith("config-")
     ):
         return extract_kernel_config_skeleton(source, path, band=band)
+    if suf in (".yaml", ".yml"):
+        return extract_yaml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
