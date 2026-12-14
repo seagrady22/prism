@@ -4,4 +4,9 @@ __pycache__/
 .venv/
 .wn_data/
 .prism_hub/
+.prism_tag_team/
+.prism_swarm/
 .DS_Store
+build/
+dist/
+*.egg-info/

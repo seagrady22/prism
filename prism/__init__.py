@@ -1,6 +1,6 @@
 """Prism: compress source files into token skeletons, and hand minimal packets to agents.
 
-- `prism.skeleton`: extract, compress and render Python, Markdown, TS/JS, Rust, and SQL
+- `prism.skeleton`: extract, compress and render Python, Markdown, TS/JS, Rust, SQL, and C/C++
   skeletons; keep KV-cache prefixes frozen (`FrozenPrefixSession`); hydrate exact spans.
 - `prism.bands`: the twelve bands and the per-band compressor the skeleton uses.
 - `prism.hub`: a local broker that builds node packets and runs agent CLIs (imported on first use).
@@ -30,6 +30,7 @@ from prism.skeleton import (
     compress_skeleton,
     estimate_tokens,
     extract_call_edges,
+    extract_cpp_skeleton,
     extract_file_skeleton,
     extract_markdown_skeleton,
     extract_python_skeleton,
@@ -67,6 +68,7 @@ __all__ = [
     "extract_ts_skeleton",
     "extract_rust_skeleton",
     "extract_sql_skeleton",
+    "extract_cpp_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
     "compress_skeleton",
@@ -83,6 +85,13 @@ __all__ = [
     "detect_installed_adapters",
     "build_minimal_node_packet",
     "render_hyper_workspace_script",
+    "run_repo_xray",
+    "format_xray_report",
+    "scan_eval_grader_scars",
+    "scan_dataset_pipeline_scars",
+    "scan_triad_gaps",
+    "measure_compression_density",
+    "audit_triad_repo_spectral",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -99,9 +108,24 @@ _HUB_EXPORTS = frozenset({
     "render_hyper_workspace_script",
 })
 
+_CLI_EXPORTS = frozenset({"run_repo_xray", "format_xray_report"})
+_LLM_ANATOMY_EXPORTS = frozenset({
+    "scan_eval_grader_scars",
+    "scan_dataset_pipeline_scars",
+    "scan_triad_gaps",
+    "measure_compression_density",
+    "audit_triad_repo_spectral",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
         from prism import hub
         return getattr(hub, name)
+    if name in _CLI_EXPORTS:
+        from prism import cli
+        return getattr(cli, name)
+    if name in _LLM_ANATOMY_EXPORTS:
+        from prism import llm_anatomy
+        return getattr(llm_anatomy, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

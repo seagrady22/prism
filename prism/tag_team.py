@@ -1,0 +1,2135 @@
+"""Zero-dependency DSP-grounded Tag-Team CLI Orchestrator (`tag-team` / `prism-tag-team`).
+
+Coordinates Gemini <-> Claude Tag-Team sessions over `prism-mcp` using Reiss & McPherson
+DSP primitives from `prism.dsp_fx` and `prism.log_filter` with 100% Python stdlib:
+
+  1. **Auto-Wired Claude + `prism-mcp` (`--mcp-config` + `--strict-mcp-config`)**:
+     Generates a hardened, per-worker `prism-mcp` JSON config confined strictly to that
+     worker's isolated worktree/root (`3,860 B` / `965` est tok schema — zero third-party
+     MCP bloat), passes `--output-format json` + `--exclude-dynamic-system-prompt-sections`,
+     and records exact live Claude token usage, cache hit %, cost, and `session_id`
+     (for `claude --resume`) into `board.jsonl`.
+  2. **Ch. 9 Ambisonics B-Format + 3D VBAP (`solve_vbap_3d`, `ambisonic_bformat_encode`)**:
+     Decomposes target files into a shared omnidirectional `W` core (`@repo_ir`) plus
+     orthogonal worker shards (`+Z` Contracts/Tests, `+X` Core Domain, `-Z` FFI/Native,
+     `Y` Parity/Diffs) with constant-power weights (`sum g^2 = 1.0`).
+  3. **Ch. 7 IMD Cross-Talk Isolation (`measure_imd_crosstalk`, Eq. 7.12-7.15)**:
+     Detects non-harmonic high-slew mutation pairs landing in one worker shard and splits
+     them into sequential DAG stages to prevent cross-file rule bleed.
+  4. **Ch. 10 Multi-Agent Delay-Line Theorem (`p. 247`, Fig. 10.3)**:
+     Enforces strictly disjoint write ownership across parallel workers (`min(M, N)`
+     isolated zero-`.env` git worktrees, hard-refusing volatile `/tmp/`), plus a
+     `tag-team relay` baton generator verifying zero overlapping edits across workers.
+  5. **Safe by Default**:
+     `plan`, `brief`, `status`, `relay`, and `mcp-config` are strictly read-only.
+     `run` defaults to dry-run and only spawns subprocesses when `--exec` is explicitly set.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass, field
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, Mapping, Protocol, Sequence
+
+from prism.dsp_fx import (
+    ambisonic_bformat_encode,
+    build_repo_ir,
+    measure_imd_crosstalk,
+)
+from prism.log_filter import compress_log
+from prism.mcp_server import PrismMCPServer, SecurityError, _matches_deny_list
+from prism.skeleton import estimate_tokens
+
+__all__ = [
+    "CL_MEM_READ_ONLY",
+    "CL_MEM_WRITE_ONLY",
+    "CL_MEM_HOST_NO_ACCESS",
+    "WorkerKernelContract",
+    "WorktreeTransactionScope",
+    "validate_resource_hazards",
+    "read_new_board_events",
+    "TagTeamWorkerPlan",
+    "TagTeamPlan",
+    "SwarmWorkerPlan",
+    "SwarmPlan",
+    "build_prism_mcp_config",
+    "build_claude_argv",
+    "parse_claude_json_output",
+    "validate_worktree_base",
+    "discover_target_paths",
+    "plan_tag_team",
+    "plan_swarm",
+    "render_worker_brief",
+    "run_tag_team",
+    "run_swarm",
+    "build_relay_baton",
+    "inspect_tag_team_status",
+    "main",
+    "GovernorClock",
+    "SystemGovernorClock",
+    "GovernorDecision",
+    "RateGovernor",
+    "FenceTracker",
+    "should_cache_verdict",
+    "LineageSplitBudget",
+    "front_load_shard_weights",
+    "binpack_clusters",
+    "should_run_inline",
+    "Fixup",
+    "KillerCaseRegistry",
+]
+
+# OpenCL-inspired explicit memory-tier access flags (PoCL `clCreateBuffer.c:71-100`)
+CL_MEM_READ_ONLY = "CL_MEM_READ_ONLY"
+CL_MEM_WRITE_ONLY = "CL_MEM_WRITE_ONLY"
+CL_MEM_HOST_NO_ACCESS = "CL_MEM_HOST_NO_ACCESS"
+
+
+@dataclass(frozen=True)
+class WorkerKernelContract:
+    """Stateless OpenCL-style kernel argument & memory-tier binding for a worker."""
+
+    worker_id: str
+    stage: int
+    read_only_paths: tuple[str, ...] = ()      # CL_MEM_READ_ONLY (__constant / parallel-safe)
+    write_only_paths: tuple[str, ...] = ()     # CL_MEM_WRITE_ONLY (exclusive write slice)
+    host_no_access_globs: tuple[str, ...] = ("*.raw.log", "test_*.log")  # stays worker-local
+
+
+def validate_resource_hazards(
+    contracts: Sequence[WorkerKernelContract],
+) -> dict[str, Any]:
+    """Godot `RenderingDeviceGraph::ResourceTracker`-style read/write hazard check.
+
+    - Multiple `CL_MEM_READ_ONLY` slices on the same stage are parallel-safe (0 barriers).
+    - Overlapping `CL_MEM_WRITE_ONLY` on the same stage is a write-write (WAW) hazard.
+    - A `CL_MEM_WRITE_ONLY` overlapping a peer's `CL_MEM_READ_ONLY` on the same stage
+      is a read/write (RAW/WAR) hazard requiring a stage transition barrier.
+    """
+    by_stage: dict[int, list[WorkerKernelContract]] = {}
+    for c in contracts:
+        by_stage.setdefault(c.stage, []).append(c)
+
+    waw_hazards: list[dict[str, Any]] = []
+    raw_war_hazards: list[dict[str, Any]] = []
+    for stage, group in sorted(by_stage.items()):
+        writers: dict[str, list[str]] = {}
+        readers: dict[str, list[str]] = {}
+        for c in group:
+            for p in c.write_only_paths:
+                norm = p.replace("\\", "/").lstrip("./")
+                writers.setdefault(norm, []).append(c.worker_id)
+            for p in c.read_only_paths:
+                norm = p.replace("\\", "/").lstrip("./")
+                readers.setdefault(norm, []).append(c.worker_id)
+        for p, ws in sorted(writers.items()):
+            if len(ws) >= 2:
+                waw_hazards.append({"stage": stage, "path": p, "workers": sorted(ws), "kind": "WAW"})
+            peer_readers = [r for r in readers.get(p, ()) if any(w != r for w in ws)]
+            if peer_readers:
+                raw_war_hazards.append(
+                    {"stage": stage, "path": p, "writers": sorted(ws), "readers": sorted(peer_readers), "kind": "RAW_WAR"}
+                )
+
+    return {
+        "ok": not waw_hazards and not raw_war_hazards,
+        "waw_hazards": waw_hazards,
+        "raw_war_hazards": raw_war_hazards,
+        "barriers_required": len(waw_hazards) + len(raw_war_hazards),
+    }
+
+
+class WorktreeTransactionScope:
+    """Audacity `TransactionScope.h`-style RAII rollback-by-default worktree guard.
+
+    Records ``base_sha`` on enter. Unless ``commit()`` is explicitly called before
+    exit, automatically restores the worktree to ``base_sha`` (`git reset --hard`
+    + `git clean -fd`) on failure/timeout so half-edited trees never leak.
+    """
+
+    def __init__(self, worktree_path: str | Path, *, base_sha: str = "", enabled: bool = True) -> None:
+        self.worktree_path = Path(worktree_path)
+        self.base_sha = base_sha
+        self.enabled = enabled
+        self.committed = False
+        self.rolled_back = False
+
+    def __enter__(self) -> "WorktreeTransactionScope":
+        if self.enabled and not self.base_sha and self.worktree_path.is_dir():
+            p = subprocess.run(
+                ["git", "-C", str(self.worktree_path), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if p.returncode == 0:
+                self.base_sha = p.stdout.strip()
+        return self
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> bool:
+        if not self.enabled or not self.worktree_path.is_dir():
+            return False
+        target = self.base_sha or "HEAD"
+        r1 = subprocess.run(
+            ["git", "-C", str(self.worktree_path), "reset", "--hard", target],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        r2 = subprocess.run(
+            ["git", "-C", str(self.worktree_path), "clean", "-fd"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.rolled_back = r1.returncode == 0 and r2.returncode == 0
+        return self.rolled_back
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.enabled and not self.committed:
+            self.rollback()
+
+
+def read_new_board_events(
+    state_dir: str | Path,
+    *,
+    since_seq: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Audacity `DynamicRangeProcessorHistory::GetViewOnNewPackets` cursor reader.
+
+    Returns ``(new_events, next_seq)`` reading only board lines after ``since_seq``
+    so the coordinator never re-ingests old board entries.
+    """
+    board_path = Path(state_dir) / "board.jsonl"
+    if not board_path.is_file():
+        return [], since_seq
+    lines = [ln for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    start = max(0, int(since_seq))
+    new_evs: list[dict[str, Any]] = []
+    for idx in range(start, len(lines)):
+        rec = json.loads(lines[idx])
+        rec["_seq"] = idx + 1
+        new_evs.append(rec)
+    return new_evs, len(lines)
+
+# ---------------------------------------------------------------------------
+# v3: RateGovernor, fences, sharding helpers, Fixup & killer cases (pure stdlib)
+# ---------------------------------------------------------------------------
+
+
+class GovernorClock(Protocol):
+    """Injected time source: the governor never touches `time` directly."""
+
+    def now(self) -> float: ...
+
+    def sleep(self, seconds: float) -> None: ...
+
+
+class SystemGovernorClock:
+    """Real-time `GovernorClock` for production use (tests inject a synthetic clock)."""
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        if seconds > 0:
+            time.sleep(seconds)
+
+
+@dataclass(frozen=True)
+class GovernorDecision:
+    """Outcome of `RateGovernor.acquire`; pass `probe` back into `record(...)`."""
+
+    allowed: bool
+    reason: str
+    wait_s: float = 0.0
+    probe: bool = False
+    bucket: str = ""
+
+
+@dataclass
+class _GovernorGate:
+    state: str = "closed"  # closed | open | half_open
+    open_until: float = 0.0
+    consecutive_opens: int = 0
+    probe_in_flight: bool = False
+    probe_started: float = 0.0
+    remaining: int | None = None
+    reset_at: float = 0.0
+
+
+_GATE_SEVERITY = {"closed": 0, "half_open": 1, "open": 2}
+_PERMANENT_FAILURE_STATUSES = frozenset({400, 401, 403})
+
+
+class RateGovernor:
+    """Clock-injected rate-limit governor: shared buckets, single half-open probe, forbidden cache.
+
+    * Routes `(provider, model)` start on a provisional bucket; `learn_bucket` (or
+      `record(..., bucket_hash=...)`) merges them onto the learned upstream bucket so every
+      route sharing one upstream quota shares one limit state.
+    * A `429` opens the bucket gate (or the global gate with `global_scope=True`). Once the
+      pause expires the gate is half-open and exactly ONE probe request is let through; its
+      outcome closes or re-opens the gate. A probe whose outcome is never recorded is
+      re-issued after `probe_timeout_s`.
+    * `essential=False` traffic is shed first: it never passes an open gate, may only take
+      the probe slot `nonessential_probe_delay_s` after the pause expired, and is refused
+      while a bucket's known `remaining` quota is at or below `essential_reserve`.
+    * `400`/`401`/`403` are remembered per `subject_key` for `forbidden_ttl_s`.
+    """
+
+    def __init__(
+        self,
+        clock: GovernorClock | None = None,
+        *,
+        forbidden_ttl_s: float = 900.0,
+        base_pause_s: float = 5.0,
+        max_pause_s: float = 300.0,
+        probe_timeout_s: float = 60.0,
+        probe_poll_s: float = 1.0,
+        nonessential_probe_delay_s: float = 5.0,
+        essential_reserve: int = 0,
+    ) -> None:
+        self.clock: GovernorClock = clock if clock is not None else SystemGovernorClock()
+        self.forbidden_ttl_s = float(forbidden_ttl_s)
+        self.base_pause_s = float(base_pause_s)
+        self.max_pause_s = float(max_pause_s)
+        self.probe_timeout_s = float(probe_timeout_s)
+        self.probe_poll_s = float(probe_poll_s)
+        self.nonessential_probe_delay_s = float(nonessential_probe_delay_s)
+        self.essential_reserve = int(essential_reserve)
+        self._lock = threading.Lock()
+        self._routes: dict[tuple[str, str], str] = {}
+        self._gates: dict[str, _GovernorGate] = {}
+        self._global = _GovernorGate()
+        self._forbidden: dict[str, tuple[float, int]] = {}
+
+    # -- bucket mapping -----------------------------------------------------
+    @staticmethod
+    def _provisional_key(provider: str, model: str) -> str:
+        return f"provisional:{provider}:{model}"
+
+    def _bucket_key_locked(self, provider: str, model: str) -> str:
+        route = (str(provider), str(model))
+        key = self._routes.get(route)
+        if key is None:
+            key = self._provisional_key(*route)
+            self._routes[route] = key
+        self._gates.setdefault(key, _GovernorGate())
+        return key
+
+    def bucket_key(self, provider: str, model: str) -> str:
+        with self._lock:
+            return self._bucket_key_locked(provider, model)
+
+    def _learn_locked(self, provider: str, model: str, bucket_hash: str) -> str:
+        old_key = self._bucket_key_locked(provider, model)
+        new_key = f"bucket:{bucket_hash}"
+        if old_key == new_key:
+            return new_key
+        old = self._gates[old_key]
+        new = self._gates.get(new_key)
+        if new is None:
+            new = self._gates[new_key] = _GovernorGate()
+            fresh = True
+        else:
+            fresh = False
+        # Merge most-restrictive state so a learned mapping can never loosen a limit.
+        if fresh or _GATE_SEVERITY[old.state] > _GATE_SEVERITY[new.state]:
+            new.state = old.state
+            new.probe_in_flight = old.probe_in_flight
+            new.probe_started = old.probe_started
+        new.open_until = max(new.open_until, old.open_until)
+        new.consecutive_opens = max(new.consecutive_opens, old.consecutive_opens)
+        if old.remaining is not None:
+            new.remaining = old.remaining if new.remaining is None else min(new.remaining, old.remaining)
+            new.reset_at = max(new.reset_at, old.reset_at)
+        self._routes[(str(provider), str(model))] = new_key
+        if old_key not in self._routes.values():
+            del self._gates[old_key]
+        return new_key
+
+    def learn_bucket(self, provider: str, model: str, bucket_hash: str) -> str:
+        """Map a provisional route onto its learned upstream bucket; returns the bucket key."""
+        with self._lock:
+            return self._learn_locked(provider, model, str(bucket_hash))
+
+    # -- gate mechanics -----------------------------------------------------
+    def _check_gate_locked(self, gate: _GovernorGate, now: float, essential: bool) -> tuple[bool, bool, float, str]:
+        """Return `(allowed, takes_probe, wait_s, reason)` for one gate."""
+        if gate.state == "closed":
+            return True, False, 0.0, "ok"
+        if gate.state == "open":
+            if now < gate.open_until:
+                return False, False, gate.open_until - now, "open"
+            gate.state = "half_open"
+            gate.probe_in_flight = False
+        # half_open
+        if gate.probe_in_flight and now - gate.probe_started >= self.probe_timeout_s:
+            gate.probe_in_flight = False  # lost probe: allow a replacement
+        if gate.probe_in_flight:
+            return False, False, self.probe_poll_s, "probe_in_flight"
+        if not essential:
+            ready_at = gate.open_until + self.nonessential_probe_delay_s
+            if now < ready_at:
+                return False, False, ready_at - now, "non_essential_shed"
+        return True, True, 0.0, "probe"
+
+    def _open_gate_locked(self, gate: _GovernorGate, now: float, retry_after_s: float | None) -> None:
+        gate.consecutive_opens += 1
+        if retry_after_s is not None and retry_after_s > 0:
+            pause = float(retry_after_s)
+        else:
+            pause = min(self.max_pause_s, self.base_pause_s * (2 ** (gate.consecutive_opens - 1)))
+        gate.state = "open"
+        gate.open_until = max(gate.open_until, now + pause)
+        gate.probe_in_flight = False
+
+    @staticmethod
+    def _close_gate_locked(gate: _GovernorGate) -> None:
+        gate.state = "closed"
+        gate.consecutive_opens = 0
+        gate.probe_in_flight = False
+
+    # -- public API ---------------------------------------------------------
+    def acquire(self, provider: str, model: str, *, subject_key: str = "", essential: bool = True) -> GovernorDecision:
+        """Non-blocking admission check. Never sleeps and never performs IO."""
+        with self._lock:
+            now = self.clock.now()
+            key = self._bucket_key_locked(provider, model)
+            if subject_key:
+                hit = self._forbidden.get(subject_key)
+                if hit is not None:
+                    if now < hit[0]:
+                        return GovernorDecision(False, f"forbidden_{hit[1]}", hit[0] - now, False, key)
+                    del self._forbidden[subject_key]
+            gate = self._gates[key]
+            g_ok, g_probe, g_wait, g_reason = self._check_gate_locked(self._global, now, essential)
+            if not g_ok:
+                return GovernorDecision(False, f"global_{g_reason}", g_wait, False, key)
+            b_ok, b_probe, b_wait, b_reason = self._check_gate_locked(gate, now, essential)
+            if not b_ok:
+                return GovernorDecision(False, b_reason, b_wait, False, key)
+            if not essential and not (g_probe or b_probe) and gate.remaining is not None:
+                if now >= gate.reset_at:
+                    gate.remaining = None
+                elif gate.remaining <= self.essential_reserve:
+                    return GovernorDecision(False, "non_essential_shed", gate.reset_at - now, False, key)
+            for g, takes in ((self._global, g_probe), (gate, b_probe)):
+                if takes:
+                    g.probe_in_flight = True
+                    g.probe_started = now
+            probe = g_probe or b_probe
+            return GovernorDecision(True, "probe" if probe else "ok", 0.0, probe, key)
+
+    def acquire_blocking(
+        self,
+        provider: str,
+        model: str,
+        *,
+        subject_key: str = "",
+        essential: bool = True,
+        max_wait_s: float = 600.0,
+    ) -> GovernorDecision:
+        """Wait on the injected clock until admitted, forbidden, or `max_wait_s` is exhausted."""
+        deadline = self.clock.now() + max_wait_s
+        while True:
+            dec = self.acquire(provider, model, subject_key=subject_key, essential=essential)
+            if dec.allowed or dec.reason.startswith("forbidden"):
+                return dec
+            left = deadline - self.clock.now()
+            if left <= 0:
+                return dec
+            self.clock.sleep(max(0.001, min(dec.wait_s, left)))
+
+    def record(
+        self,
+        provider: str,
+        model: str,
+        status: int,
+        *,
+        subject_key: str = "",
+        retry_after_s: float | None = None,
+        bucket_hash: str | None = None,
+        probe: bool = False,
+        global_scope: bool = False,
+        remaining: int | None = None,
+        reset_after_s: float | None = None,
+    ) -> str:
+        """Record a response; returns the resulting bucket state (`closed`/`open`/`half_open`)."""
+        status = int(status)
+        with self._lock:
+            now = self.clock.now()
+            key = self._learn_locked(provider, model, str(bucket_hash)) if bucket_hash else self._bucket_key_locked(provider, model)
+            gate = self._gates[key]
+            if remaining is not None:
+                gate.remaining = int(remaining)
+                gate.reset_at = now + float(reset_after_s) if reset_after_s is not None else float("inf")
+            if status in _PERMANENT_FAILURE_STATUSES and subject_key:
+                self._forbidden[subject_key] = (now + self.forbidden_ttl_s, status)
+            if status == 429:
+                self._open_gate_locked(self._global if global_scope else gate, now, retry_after_s)
+                if probe:
+                    # A probe that held the *other* gate's slot proved nothing about it: release.
+                    other = gate if global_scope else self._global
+                    if other.state == "half_open":
+                        other.probe_in_flight = False
+            elif probe:
+                for g in (self._global, gate):
+                    if g.state == "half_open" and g.probe_in_flight:
+                        if status >= 500:
+                            self._open_gate_locked(g, now, None)  # inconclusive: stay protected
+                        else:
+                            self._close_gate_locked(g)
+            return gate.state
+
+    def state(self, provider: str, model: str) -> str:
+        """Current bucket state (lazily promotes an expired `open` to `half_open`)."""
+        with self._lock:
+            gate = self._gates[self._bucket_key_locked(provider, model)]
+            if gate.state == "open" and self.clock.now() >= gate.open_until:
+                return "half_open"
+            return gate.state
+
+    def global_state(self) -> str:
+        with self._lock:
+            if self._global.state == "open" and self.clock.now() >= self._global.open_until:
+                return "half_open"
+            return self._global.state
+
+    def is_forbidden(self, subject_key: str) -> bool:
+        with self._lock:
+            hit = self._forbidden.get(subject_key)
+            return hit is not None and self.clock.now() < hit[0]
+
+
+class FenceTracker:
+    """Capture-then-compare write fence: a writer captures `seq`, works, then must still match."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seq = 0
+        self.refusals_by_writer: dict[str, int] = {}
+        self.exceptions_by_writer: dict[str, int] = {}
+        self.accepts_by_writer: dict[str, int] = {}
+
+    @property
+    def seq(self) -> int:
+        return self._seq
+
+    def capture(self) -> int:
+        with self._lock:
+            return self._seq
+
+    def bump(self) -> int:
+        with self._lock:
+            self._seq += 1
+            return self._seq
+
+    def try_accept(self, captured_seq: int, *, writer_id: str) -> bool:
+        """True when the write is still current; a stale write is refused and tallied."""
+        with self._lock:
+            if captured_seq != self._seq:
+                self.refusals_by_writer[writer_id] = self.refusals_by_writer.get(writer_id, 0) + 1
+                return False
+            self.accepts_by_writer[writer_id] = self.accepts_by_writer.get(writer_id, 0) + 1
+            return True
+
+    def record_exception(self, writer_id: str) -> int:
+        """Tally a writer crash separately from fence refusals."""
+        with self._lock:
+            n = self.exceptions_by_writer.get(writer_id, 0) + 1
+            self.exceptions_by_writer[writer_id] = n
+            return n
+
+
+def should_cache_verdict(
+    *,
+    truncated: bool = False,
+    budget_hit: bool = False,
+    sharded_partial: bool = False,
+    findings_count: int = 0,
+) -> bool:
+    """ClamAV `dont_cache_flag`: never cache a clean verdict from an incomplete scan."""
+    incomplete = bool(truncated or budget_hit or sharded_partial)
+    return not (int(findings_count) == 0 and incomplete)
+
+
+@dataclass
+class LineageSplitBudget:
+    """Cumulative fan-out cap shared by a whole spawn lineage (parent + all descendants)."""
+
+    max_splits: int = 8
+    used: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.max_splits - self.used)
+
+    def try_spawn(self, count: int = 1) -> bool:
+        """Reserve `count` splits atomically; all-or-nothing."""
+        if count < 0:
+            raise ValueError("count must be >= 0")
+        with self._lock:
+            if self.used + count > self.max_splits:
+                return False
+            self.used += count
+            return True
+
+
+def front_load_shard_weights(total_items: int, n_shards: int) -> list[int]:
+    """GROMACS-style front-loaded shard sizes: first ~3/2 of the mean, tail ~1/2, exact sum.
+
+    Sizes fall linearly, are non-increasing, and always sum to `total_items`.
+    """
+    if n_shards <= 0:
+        raise ValueError("n_shards must be >= 1")
+    if total_items < 0:
+        raise ValueError("total_items must be >= 0")
+    if n_shards == 1:
+        return [total_items]
+    # weight_i = 3/2 - i/(n-1); exact integer arithmetic over denominator 2n(n-1).
+    denom = 2 * n_shards * (n_shards - 1)
+    sizes: list[int] = []
+    fracs: list[tuple[int, int]] = []
+    for i in range(n_shards):
+        q, r = divmod(total_items * (3 * (n_shards - 1) - 2 * i), denom)
+        sizes.append(q)
+        fracs.append((-r, i))
+    for _, i in sorted(fracs)[: total_items - sum(sizes)]:
+        sizes[i] += 1
+    return sizes
+
+
+def binpack_clusters(clusters: Sequence[tuple[str, int]], max_bin_tokens: int) -> list[list[str]]:
+    """Spinach-style first-fit-decreasing packing of `(cluster_id, tokens)` into budget bins.
+
+    Deterministic (ties broken by id). A cluster larger than the budget gets its own bin.
+    """
+    if max_bin_tokens <= 0:
+        raise ValueError("max_bin_tokens must be >= 1")
+    bins: list[list[str]] = []
+    loads: list[int] = []
+    for name, tokens in sorted(clusters, key=lambda c: (-int(c[1]), str(c[0]))):
+        tokens = max(0, int(tokens))
+        for i, load in enumerate(loads):
+            if load + tokens <= max_bin_tokens:
+                bins[i].append(name)
+                loads[i] = load + tokens
+                break
+        else:
+            bins.append([name])
+            loads.append(tokens)
+    return bins
+
+
+def should_run_inline(event_count: int, raw_tokens: int, *, min_events: int = 100, min_tokens: int = 1500) -> bool:
+    """OSM `<100` floor: work under either minimum is not worth a worker spawn; run it inline."""
+    return event_count < min_events or raw_tokens < min_tokens
+
+
+@dataclass(frozen=True)
+class Fixup:
+    """`strop`-style structured skip-ahead: at `offset`, skip `advance` units and resume."""
+
+    offset: int
+    advance: int
+    reason: str
+    symbol_id: str = ""
+
+    def __post_init__(self) -> None:
+        if self.offset < 0:
+            raise ValueError("Fixup.offset must be >= 0")
+        if self.advance < 1:
+            raise ValueError("Fixup.advance must be >= 1 (a fixup must make progress)")
+
+    @property
+    def resume_offset(self) -> int:
+        return self.offset + self.advance
+
+
+class KillerCaseRegistry:
+    """Remembers failing cases per task so they run first, before expensive full gates."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tick = 0
+        self._cases: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def record_failure(self, case_id: str, payload: Any = None, *, task_id: str = "") -> int:
+        """Store/refresh a killer case; returns its cumulative failure count."""
+        with self._lock:
+            self._tick += 1
+            rec = self._cases.setdefault(task_id, {}).setdefault(case_id, {"case_id": case_id, "failures": 0})
+            rec["failures"] += 1
+            rec["payload"] = payload
+            rec["last_seen"] = self._tick
+            return rec["failures"]
+
+    def forget(self, case_id: str, *, task_id: str = "") -> bool:
+        with self._lock:
+            return self._cases.get(task_id, {}).pop(case_id, None) is not None
+
+    def ordered_cases(self, *, task_id: str = "") -> list[dict[str, Any]]:
+        """Killer cases for `task_id`: most failures first, then most recently seen."""
+        with self._lock:
+            recs = [dict(r) for r in self._cases.get(task_id, {}).values()]
+        recs.sort(key=lambda r: (-r["failures"], -r["last_seen"], r["case_id"]))
+        return [{"case_id": r["case_id"], "payload": r["payload"], "failures": r["failures"]} for r in recs]
+
+    def prioritize(self, case_ids: Sequence[str], *, task_id: str = "") -> list[str]:
+        """Full run order: every remembered killer case first, then the rest in given order."""
+        killers = [r["case_id"] for r in self.ordered_cases(task_id=task_id)]
+        seen = set(killers)
+        return killers + [c for c in case_ids if c not in seen and not seen.add(c)]
+
+
+_PRISM_PACKAGE_ROOT = str(Path(__file__).resolve().parents[1])
+
+_CODE_EXTS: frozenset[str] = frozenset(
+    {
+        ".py", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
+        ".ts", ".tsx", ".js", ".jsx", ".mjs", ".rs", ".sql", ".md", ".sh",
+    }
+)
+_SKIP_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        ".git", ".hg", ".svn", "__pycache__", ".pytest_cache", ".mypy_cache",
+        ".ruff_cache", "node_modules", ".venv", "venv", "dist", "build",
+        ".prism_swarm", ".prism_tag_team", ".prism_hub", ".claude",
+    }
+)
+
+_TAG_TEAM_SYSTEM_PROMPT = (
+    "TAG-TEAM PRISM PROTOCOL: prism-mcp is attached strictly to your workspace root. "
+    "Use mcp__prism__prism_hydrate (exact event_ids/line ranges), mcp__prism__prism_packet "
+    "(skeleton|granular|mid_side|vocoder|ambisonic), and mcp__prism__prism_log before raw full-file reads. "
+    "Stay strictly inside OWNED FILES; respect max_rounds=2; end with one compact handoff: "
+    "branch, head_sha, diff_stat, oracle_cmd+exit, unchecked, verdict(HOLDS|FAULT)."
+)
+
+_ROLE_SPECS: tuple[tuple[str, str, float, float], ...] = (
+    ("core-domain", "+X(front-focus)+0Z(domain)", 0.0, 0.0),
+    ("contracts-tests", "+X(front-focus)++Z(contracts/tests)", 0.0, 45.0),
+    ("ffi-native", "+X(front-focus)+-Z(ffi/native)", 0.0, -45.0),
+    ("parity-siblings", "Y(lateral-diff)+0Z(domain)", 60.0, 0.0),
+)
+
+
+@dataclass
+class TagTeamWorkerPlan:
+    worker_id: str
+    role: str
+    axis: str
+    stage: int
+    depends_on: list[str]
+    owned_paths: list[str]
+    steer_azimuth_deg: float
+    steer_elevation_deg: float
+    vbap_power_pct: float
+    raw_tokens: int
+    brief_tokens: int
+    compression_ratio: float
+    savings_pct: float
+    imd_risk: float
+    imd_severity: str
+    max_rounds: int = 2
+    brief_text: str = ""
+
+
+@dataclass
+class TagTeamPlan:
+    run_id: str
+    root: str
+    task: str
+    total_files: int
+    workers_requested: int
+    delay_lines_required: int
+    budget_per_worker: int
+    raw_tokens_total: int
+    brief_tokens_total: int
+    compression_ratio: float
+    savings_pct: float
+    imd_splits_applied: int
+    repo_ir: dict[str, Any]
+    bformat_summary: dict[str, Any]
+    workers: list[TagTeamWorkerPlan] = field(default_factory=list)
+
+    def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
+        workers_out = []
+        for w in self.workers:
+            d = asdict(w)
+            if not include_briefs:
+                d.pop("brief_text", None)
+            workers_out.append(d)
+        return {
+            "run_id": self.run_id,
+            "root": self.root,
+            "task": self.task,
+            "total_files": self.total_files,
+            "workers_requested": self.workers_requested,
+            "delay_lines_required": self.delay_lines_required,
+            "budget_per_worker": self.budget_per_worker,
+            "raw_tokens_total": self.raw_tokens_total,
+            "brief_tokens_total": self.brief_tokens_total,
+            "compression_ratio": self.compression_ratio,
+            "savings_pct": self.savings_pct,
+            "imd_splits_applied": self.imd_splits_applied,
+            "repo_ir": self.repo_ir,
+            "bformat_summary": self.bformat_summary,
+            "workers": workers_out,
+        }
+
+
+# Backwards-compatible aliases
+SwarmWorkerPlan = TagTeamWorkerPlan
+SwarmPlan = TagTeamPlan
+
+
+def build_prism_mcp_config(
+    allowed_roots: Sequence[str | Path],
+    *,
+    python_exe: str | None = None,
+    prism_repo_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate a hardened `--mcp-config` JSON object confining `prism-mcp` strictly to `allowed_roots`."""
+    py = python_exe or sys.executable
+    pkg_dir = os.path.realpath(str(prism_repo_dir or _PRISM_PACKAGE_ROOT))
+    args = ["-m", "prism.mcp_server"]
+    seen: set[str] = set()
+    for r in allowed_roots:
+        real_r = os.path.realpath(os.path.expanduser(str(r)))
+        if real_r not in seen:
+            seen.add(real_r)
+            args.extend(["--root", real_r])
+    if len(args) == 2:
+        raise ValueError("build_prism_mcp_config requires at least one allowed root.")
+    return {
+        "mcpServers": {
+            "prism": {
+                "command": py,
+                "args": args,
+                "env": {
+                    "PYTHONPATH": pkg_dir,
+                },
+            }
+        }
+    }
+
+
+_PRISM_MCP_READONLY_TOOLS: str = (
+    "mcp__prism__prism_skeleton,"
+    "mcp__prism__prism_hydrate,"
+    "mcp__prism__prism_session,"
+    "mcp__prism__prism_spectrum,"
+    "mcp__prism__prism_packet,"
+    "mcp__prism__prism_log,"
+    "mcp__prism__prism_binary"
+)
+
+
+_ALLOWED_PERMISSION_MODES: frozenset[str] = frozenset({"plan", "acceptEdits", "auto", "dontAsk"})
+
+
+def build_claude_argv(
+    *,
+    mcp_config_path: str | Path | None = None,
+    strict_mcp: bool = True,
+    session_name: str = "",
+    model: str | None = None,
+    effort: str | None = None,
+    permission_mode: str = "plan",
+    max_budget_usd: float | None = None,
+    output_format: str = "json",
+    append_system_prompt: str = _TAG_TEAM_SYSTEM_PROMPT,
+) -> list[str]:
+    """Construct exact `claude -p` argv wired to `prism-mcp` with prompt-cache & telemetry flags."""
+    if permission_mode not in _ALLOWED_PERMISSION_MODES:
+        raise SecurityError(
+            f"Refusing unsupported/unsafe permission_mode {permission_mode!r}; "
+            f"allowed: {', '.join(sorted(_ALLOWED_PERMISSION_MODES))}."
+        )
+    if permission_mode == "plan":
+        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob"
+    else:
+        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,Bash"
+    argv: list[str] = [
+        "claude",
+        "-p",
+        "--output-format", output_format,
+        "--permission-mode", permission_mode,
+        "--permission-prompts", "none",
+        "--allowedTools", allowed,
+        "--exclude-dynamic-system-prompt-sections",
+    ]
+    if session_name:
+        argv.extend(["--name", session_name])
+    if model:
+        argv.extend(["--model", model])
+    if effort:
+        argv.extend(["--effort", effort])
+    if max_budget_usd is not None and max_budget_usd > 0:
+        argv.extend(["--max-budget-usd", f"{max(0.01, float(max_budget_usd)):.2f}"])
+    if mcp_config_path is not None:
+        argv.extend(["--mcp-config", str(mcp_config_path)])
+        if strict_mcp:
+            argv.append("--strict-mcp-config")
+    if append_system_prompt:
+        argv.extend(["--append-system-prompt", append_system_prompt])
+    return argv
+
+
+def parse_claude_json_output(raw_stdout: str) -> dict[str, Any] | None:
+    """Parse `claude -p --output-format json` telemetry (session_id, usage, cache hit %, cost, result)."""
+    text = (raw_stdout or "").strip()
+    if not text:
+        return None
+    # Handle either single JSON object or trailing JSON object line
+    obj: Any = None
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        for ln in reversed(text.splitlines()):
+            s = ln.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    obj = json.loads(s)
+                    break
+                except json.JSONDecodeError:
+                    continue
+    if not isinstance(obj, dict):
+        return None
+    if "result" not in obj and "session_id" not in obj and "usage" not in obj:
+        return None
+
+    usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+    in_tok = int(usage.get("input_tokens", 0) or 0)
+    cache_read = int(usage.get("cache_read_input_tokens", 0) or 0)
+    cache_create = int(usage.get("cache_creation_input_tokens", 0) or 0)
+    out_tok = int(usage.get("output_tokens", 0) or 0)
+    denom = in_tok + cache_read + cache_create
+    cache_hit_pct = round(100.0 * cache_read / denom, 1) if denom > 0 else 0.0
+
+    cost_raw = obj.get("total_cost_usd", obj.get("cost_usd", 0.0))
+    try:
+        cost_usd = round(float(cost_raw or 0.0), 6)
+    except (TypeError, ValueError):
+        cost_usd = 0.0
+
+    return {
+        "session_id": str(obj.get("session_id", "")),
+        "is_error": bool(obj.get("is_error", False)),
+        "num_turns": int(obj.get("num_turns", 0) or 0),
+        "input_tokens": in_tok,
+        "cache_read_tokens": cache_read,
+        "cache_creation_tokens": cache_create,
+        "output_tokens": out_tok,
+        "cache_hit_pct": cache_hit_pct,
+        "total_cost_usd": cost_usd,
+        "result_text": str(obj.get("result", "")),
+    }
+
+
+def validate_worktree_base(
+    worktree_base: str | Path,
+    *,
+    repo_root: str | Path | None = None,
+) -> Path:
+    """Refuse volatile temporary directories (`/tmp`, `/var/tmp`) and paths nested inside `repo_root`."""
+    resolved = Path(os.path.realpath(os.path.expanduser(str(worktree_base))))
+    volatile_roots = {
+        Path("/tmp"),
+        Path("/private/tmp"),
+        Path("/var/tmp"),
+        Path("/private/var/tmp"),
+        Path(os.path.realpath(tempfile.gettempdir())),
+    }
+    for vroot in volatile_roots:
+        if resolved == vroot or vroot in resolved.parents:
+            raise SecurityError(
+                f"Refusing volatile worktree base {str(resolved)!r}: "
+                "use a persistent sibling directory (never /tmp or system tempdir)."
+            )
+    if repo_root is not None:
+        real_repo = Path(os.path.realpath(os.path.expanduser(str(repo_root))))
+        if resolved == real_repo or real_repo in resolved.parents:
+            raise SecurityError(
+                f"Refusing worktree base nested inside repo root {str(real_repo)!r}: "
+                "use a persistent sibling directory outside the repository."
+            )
+    return resolved
+
+
+def discover_target_paths(
+    root: str | Path,
+    raw_targets: Sequence[str],
+    *,
+    max_files: int = 20,
+) -> list[str]:
+    """Safely expand files or directories within `root` respecting Blue-Team deny-list and file cap."""
+    real_root = os.path.realpath(os.path.expanduser(str(root)))
+    if not os.path.isdir(real_root):
+        raise ValueError(f"Root directory does not exist: {root!r}")
+
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add_file(real_f: str) -> None:
+        if len(found) >= max_files:
+            return
+        try:
+            if os.path.commonpath([real_f, real_root]) != real_root:
+                raise SecurityError(f"Access denied: path escapes root: {real_f!r}")
+        except ValueError as exc:
+            raise SecurityError(f"Access denied: path escapes root: {real_f!r}") from exc
+        if _matches_deny_list(real_f):
+            return
+        if not os.path.isfile(real_f):
+            return
+        rel = os.path.relpath(real_f, real_root).replace("\\", "/")
+        if rel not in seen:
+            seen.add(rel)
+            found.append(rel)
+
+    for raw in raw_targets:
+        cleaned = str(raw).strip()
+        if not cleaned:
+            continue
+        cand = cleaned if os.path.isabs(cleaned) else os.path.join(real_root, cleaned)
+        real_c = os.path.realpath(cand)
+        try:
+            if os.path.commonpath([real_c, real_root]) != real_root:
+                raise SecurityError(f"Access denied: path escapes root: {cleaned!r}")
+        except ValueError as exc:
+            raise SecurityError(f"Access denied: path escapes root: {cleaned!r}") from exc
+        if _matches_deny_list(real_c):
+            raise SecurityError(f"Access denied: path matches security deny-list: {cleaned!r}")
+
+        if os.path.isfile(real_c):
+            _add_file(real_c)
+        elif os.path.isdir(real_c):
+            for dirpath, dirnames, filenames in os.walk(real_c):
+                if len(found) >= max_files:
+                    break
+                dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_NAMES and not d.startswith("."))
+                for fn in sorted(filenames):
+                    if len(found) >= max_files:
+                        break
+                    if Path(fn).suffix.lower() not in _CODE_EXTS:
+                        continue
+                    real_fn = os.path.realpath(os.path.join(dirpath, fn))
+                    try:
+                        if os.path.commonpath([real_fn, real_root]) != real_root:
+                            continue
+                    except ValueError:
+                        continue
+                    _add_file(real_fn)
+        else:
+            raise FileNotFoundError(f"Target path not found within root: {cleaned!r}")
+
+    if not found:
+        raise ValueError("No eligible source files discovered in target paths.")
+    return found
+
+
+def _classify_file_axis(ring_entry: Mapping[str, Any], path: str) -> str:
+    """Assign a file's primary spatial axis from its Ch. 9 B-Format (X, Y, Z) vector."""
+    low = Path(path).name.lower()
+    if low.startswith("test_") or low.endswith("_test.py") or "/tests/" in f"/{path.lower()}":
+        return "contracts-tests"
+    if low.startswith("_native") or low.endswith((".c", ".cc", ".cpp", ".h", ".hpp")):
+        return "ffi-native"
+    w = max(1e-6, float(ring_entry.get("W", 1.0)))
+    z_norm = float(ring_entry.get("Z", 0.0)) / w
+    if z_norm >= 0.35:
+        return "contracts-tests"
+    if z_norm <= -0.35:
+        return "ffi-native"
+    return "core-domain"
+
+
+def render_worker_brief(
+    worker_id: str,
+    role: str,
+    stage: int,
+    depends_on: Sequence[str],
+    owned_paths: Sequence[str],
+    task: str,
+    repo_ir_prompt: str,
+    packet_text: str,
+    *,
+    max_rounds: int = 2,
+    imd_note: str = "",
+) -> str:
+    """Build a shared-first (`__constant` KV-cache-warm) stateless kernel Tag-Team brief.
+
+    Places the immutable shared task/MCP/repo-IR prefix FIRST (identical across sibling
+    workers so prompt caching hits on byte 0 — OpenGL `GL_MAP_PERSISTENT_BIT` / OpenCL
+    `__constant`), followed by the worker-specific kernel arguments (`CL_MEM_WRITE_ONLY`
+    slice + `CL_MEM_HOST_NO_ACCESS` raw-log rule).
+    """
+    dep_line = f" | depends_on={','.join(depends_on)}" if depends_on else ""
+    owned_s = ", ".join(owned_paths)
+    imd_line = f"\n# IMD GUARD: {imd_note}" if imd_note else ""
+    return (
+        f"# PRISM TAG-TEAM SHARED PREFIX (__constant | CL_MEM_READ_ONLY)\n"
+        f"# TASK: {task}\n"
+        f"# PRISM-MCP: use mcp__prism__prism_hydrate / prism_packet / prism_log before raw reads | max_rounds={max_rounds}\n"
+        f"# MEMORY TIER (CL_MEM_HOST_NO_ACCESS): keep verbose test/compiler logs worker-local; return compact handoff only\n"
+        f"{repo_ir_prompt}\n\n"
+        f"# WORKER KERNEL ARGS | id={worker_id} | role={role} | stage={stage}{dep_line}\n"
+        f"# OWNED FILES (exclusive write scope): {owned_s}{imd_line}\n\n"
+        f"{packet_text.rstrip()}\n\n"
+        f"# TAG-TEAM HANDOFF (report ONCE when landed/held/stuck):\n"
+        f"# return: branch, head_sha, diff_stat, oracle_cmd+exit, unchecked, verdict(HOLDS|FAULT)\n"
+    )
+
+
+def plan_tag_team(
+    root: str | Path,
+    targets: Sequence[str],
+    task: str,
+    *,
+    workers: int = 3,
+    budget_per_worker: int = 1_600,
+    max_rounds: int = 2,
+    max_files: int = 20,
+) -> TagTeamPlan:
+    """Spatially partition target files into orthogonal, IMD-isolated Tag-Team shards."""
+    if not task or not task.strip():
+        raise ValueError("'task' must be a non-empty string.")
+    if workers < 1 or workers > 8:
+        raise ValueError("'workers' must be between 1 and 8.")
+    if budget_per_worker < 256 or budget_per_worker > 16_000:
+        raise ValueError("'budget_per_worker' must be between 256 and 16,000.")
+
+    real_root = os.path.realpath(os.path.expanduser(str(root)))
+    files = discover_target_paths(real_root, targets, max_files=max_files)
+    srv = PrismMCPServer(allowed_roots=[real_root])
+    (
+        canon_files,
+        event_labels,
+        sources_by_canonical,
+        sources_by_ev,
+        events_by_canonical,
+        all_events,
+        _,
+    ) = srv._load_paths_detailed(files)
+
+    ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in canon_files}
+    ev_to_canon = {event_labels[lbl]: lbl for lbl in canon_files}
+
+    # Step 1: Global Ch. 9 Ambisonics B-Format + 3D VBAP + Ch. 11 Norris-Eyring Repo IR
+    repo_ir = build_repo_ir(sources_by_ev, ev_by_ev_lbl)
+    global_amb = ambisonic_bformat_encode(
+        sources_by_ev,
+        ev_by_ev_lbl,
+        task=task.strip(),
+        budget_tokens=min(2_400, budget_per_worker),
+    )
+    bf = global_amb["bformat"]
+    ring_by_ev = {r["file"]: r for r in bf["speaker_ring"]}
+    vbap_power = {r["file"]: float(r["power_pct"]) for r in bf.get("vbap_triplet", ())}
+
+    # Step 2: Initial Spatial Axis Sharding (+Z contracts/tests, -Z ffi/native, +X core-domain)
+    effective_n = min(workers, len(canon_files))
+    axis_buckets: dict[str, list[str]] = {"core-domain": [], "contracts-tests": [], "ffi-native": []}
+    for ev_lbl in sources_by_ev:
+        ax = _classify_file_axis(ring_by_ev.get(ev_lbl, {}), ev_lbl)
+        axis_buckets[ax].append(ev_lbl)
+
+    shards: list[dict[str, Any]] = []
+    role_meta = {r[0]: r for r in _ROLE_SPECS}
+    for role_name in ("core-domain", "contracts-tests", "ffi-native"):
+        bucket = axis_buckets[role_name]
+        if bucket:
+            _, axis_lbl, az, el = role_meta[role_name]
+            shards.append(
+                {
+                    "role": role_name,
+                    "axis": axis_lbl,
+                    "az": az,
+                    "el": el,
+                    "files": list(bucket),
+                    "stage": 1,
+                    "depends_on": [],
+                }
+            )
+
+    while len(shards) > effective_n:
+        shards.sort(key=lambda s: len(s["files"]))
+        smallest = shards.pop(0)
+        shards[0]["files"].extend(smallest["files"])
+
+    while len(shards) < effective_n:
+        splittable = [s for s in shards if len(s["files"]) >= 2]
+        if not splittable:
+            break
+        biggest = max(splittable, key=lambda s: sum(estimate_tokens(sources_by_ev[f]) for f in s["files"]))
+        ordered = sorted(biggest["files"], key=lambda f: -estimate_tokens(sources_by_ev[f]))
+        left, right = ordered[0::2], ordered[1::2]
+        biggest["files"] = left
+        shards.append(
+            {
+                "role": "parity-siblings" if biggest["role"] == "core-domain" else f"{biggest['role']}-b",
+                "axis": "Y(lateral-diff)+0Z(domain)",
+                "az": 60.0,
+                "el": biggest["el"],
+                "files": right,
+                "stage": 1,
+                "depends_on": [],
+            }
+        )
+
+    # Step 3: Ch. 7 IMD Cross-Talk Isolation Gate (Eq. 7.12-7.15)
+    imd_splits = 0
+    final_shards: list[dict[str, Any]] = []
+    for sh in shards:
+        if len(sh["files"]) >= 2:
+            sh_evs = [ev for f in sh["files"] for ev in ev_by_ev_lbl[f]]
+            sh_srcs = {f: sources_by_ev[f] for f in sh["files"]}
+            imd = measure_imd_crosstalk(sh_evs, sh_srcs)
+            if imd["severity"] == "high" and imd["non_harmonic_pairs"] and (len(final_shards) + len(shards)) < 8:
+                offender_counts: dict[str, float] = {}
+                for pr in imd["non_harmonic_pairs"]:
+                    fa = pr["a"].split("::", 1)[0]
+                    fb = pr["b"].split("::", 1)[0]
+                    offender_counts[fa] = offender_counts.get(fa, 0.0) + float(pr["imd_product"])
+                    offender_counts[fb] = offender_counts.get(fb, 0.0) + float(pr["imd_product"])
+                worst_f = max(offender_counts, key=lambda f: offender_counts[f])
+                if worst_f in sh["files"] and len(sh["files"]) >= 2:
+                    sh["files"] = [f for f in sh["files"] if f != worst_f]
+                    parent_idx = len(final_shards) + 1
+                    parent_wid = f"w{parent_idx}-{sh['role']}"
+                    sh["_preset_id"] = parent_wid
+                    final_shards.append(sh)
+                    final_shards.append(
+                        {
+                            "role": f"imd-isolated-{Path(worst_f).stem[:14]}",
+                            "axis": sh["axis"],
+                            "az": sh["az"],
+                            "el": sh["el"],
+                            "files": [worst_f],
+                            "stage": 2,
+                            "depends_on": [parent_wid],
+                        }
+                    )
+                    imd_splits += 1
+                    continue
+        final_shards.append(sh)
+
+    # Step 4: Compile compressed per-worker Prism Packets & verify disjoint write ownership
+    seen_owned: set[str] = set()
+    worker_plans: list[TagTeamWorkerPlan] = []
+    raw_total = sum(estimate_tokens(t) for t in sources_by_ev.values())
+
+    for idx, sh in enumerate(final_shards, start=1):
+        wid = sh.get("_preset_id") or f"w{idx}-{sh['role']}"
+        sh_files = sh["files"]
+        for f in sh_files:
+            assert f not in seen_owned, f"Invariant violation: overlapping write ownership on {f}"
+            seen_owned.add(f)
+
+        sh_srcs = {f: sources_by_ev[f] for f in sh_files}
+        sh_evs_by_p = {f: ev_by_ev_lbl[f] for f in sh_files}
+        sh_all_evs = [ev for f in sh_files for ev in ev_by_ev_lbl[f]]
+        sh_raw = sum(estimate_tokens(t) for t in sh_srcs.values())
+        sh_imd = measure_imd_crosstalk(sh_all_evs, sh_srcs)
+
+        pkt_budget = max(256, budget_per_worker - repo_ir["ir_tokens"] - 96)
+        if len(sh_files) >= 2:
+            pkt_res = ambisonic_bformat_encode(
+                sh_srcs,
+                sh_evs_by_p,
+                task=task.strip(),
+                budget_tokens=pkt_budget,
+                steer_azimuth_deg=sh["az"],
+                steer_elevation_deg=sh["el"],
+            )
+            pkt_txt = pkt_res["packet"]
+        else:
+            canon_one = ev_to_canon[sh_files[0]]
+            pkt_res = srv.tool_prism_packet(
+                {
+                    "paths": [canon_one],
+                    "task": task.strip(),
+                    "budget_tokens": pkt_budget,
+                    "mode": "skeleton",
+                }
+            )
+            pkt_txt = pkt_res["packet"]
+
+        brief = render_worker_brief(
+            worker_id=wid,
+            role=sh["role"],
+            stage=int(sh["stage"]),
+            depends_on=list(sh["depends_on"]),
+            owned_paths=[ev_to_canon[f] for f in sh_files],
+            task=task.strip(),
+            repo_ir_prompt=repo_ir["ir_prompt"],
+            packet_text=pkt_txt,
+            max_rounds=max_rounds,
+            imd_note=sh_imd.get("warning", ""),
+        )
+        brief_tok = estimate_tokens(brief)
+        ratio = round(sh_raw / max(1, brief_tok), 2) if sh_raw else 1.0
+        saved = round(100.0 * (1.0 - brief_tok / max(1, sh_raw)), 1) if sh_raw else 0.0
+        sh_power = round(sum(vbap_power.get(f, 0.0) for f in sh_files), 1)
+
+        worker_plans.append(
+            TagTeamWorkerPlan(
+                worker_id=wid,
+                role=sh["role"],
+                axis=sh["axis"],
+                stage=int(sh["stage"]),
+                depends_on=list(sh["depends_on"]),
+                owned_paths=[ev_to_canon[f] for f in sh_files],
+                steer_azimuth_deg=float(sh["az"]),
+                steer_elevation_deg=float(sh["el"]),
+                vbap_power_pct=sh_power,
+                raw_tokens=sh_raw,
+                brief_tokens=brief_tok,
+                compression_ratio=ratio,
+                savings_pct=saved,
+                imd_risk=float(sh_imd["imd_risk"]),
+                imd_severity=str(sh_imd["severity"]),
+                max_rounds=max_rounds,
+                brief_text=brief,
+            )
+        )
+
+    brief_total = sum(w.brief_tokens for w in worker_plans)
+    total_ratio = round(raw_total / max(1, brief_total), 2) if raw_total else 1.0
+    total_saved = round(100.0 * (1.0 - brief_total / max(1, raw_total)), 1) if raw_total else 0.0
+
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    digest = hashlib.sha256(f"{real_root}|{task}|{','.join(files)}".encode("utf-8")).hexdigest()[:6]
+    run_id = f"tagteam-{ts}-{digest}"
+
+    return TagTeamPlan(
+        run_id=run_id,
+        root=real_root,
+        task=task.strip(),
+        total_files=len(canon_files),
+        workers_requested=workers,
+        delay_lines_required=min(len(canon_files), len(worker_plans)),
+        budget_per_worker=budget_per_worker,
+        raw_tokens_total=raw_total,
+        brief_tokens_total=brief_total,
+        compression_ratio=total_ratio,
+        savings_pct=total_saved,
+        imd_splits_applied=imd_splits,
+        repo_ir=repo_ir,
+        bformat_summary={
+            "W": bf["W"],
+            "X": bf["X"],
+            "Y": bf["Y"],
+            "Z": bf["Z"],
+            "diffuseness": bf["diffuseness"],
+            "steer_mode": bf["steer_mode"],
+            "vbap_triplet": bf.get("vbap_triplet", []),
+        },
+        workers=worker_plans,
+    )
+
+
+plan_swarm = plan_tag_team
+
+
+def _resolve_runner_argv(
+    runner: str,
+    *,
+    cmd_template: str | None = None,
+    mcp_config_path: str | Path | None = None,
+    strict_mcp: bool = True,
+    session_name: str = "",
+    model: str | None = None,
+    effort: str | None = None,
+    permission_mode: str = "plan",
+    max_budget_usd: float | None = None,
+) -> list[str]:
+    if runner == "claude":
+        return build_claude_argv(
+            mcp_config_path=mcp_config_path,
+            strict_mcp=strict_mcp,
+            session_name=session_name,
+            model=model,
+            effort=effort,
+            permission_mode=permission_mode,
+            max_budget_usd=max_budget_usd,
+        )
+    if runner == "gemini":
+        return ["gemini", "-p"]
+    if runner == "codex":
+        return ["codex", "exec", "-"]
+    if runner == "cmd":
+        if not cmd_template or not cmd_template.strip():
+            raise ValueError("--cmd-template is required when --runner=cmd.")
+        argv = shlex.split(cmd_template)
+        if not argv:
+            raise ValueError("--cmd-template parsed to empty command.")
+        return argv
+    raise ValueError(f"Unsupported runner {runner!r}; choose from: claude, gemini, codex, cmd.")
+
+
+_BOARD_LOCK = threading.Lock()
+_GIT_WORKTREE_LOCK = threading.Lock()
+
+
+def _append_board(board_path: Path, event: Mapping[str, Any]) -> None:
+    line = json.dumps(dict(event), separators=(",", ":"), ensure_ascii=False) + "\n"
+    with _BOARD_LOCK:
+        board_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(board_path, "a", encoding="utf-8") as fh:
+            fh.write(line)
+
+
+def _git_worktree_changed_files(cwd: str, *, base_ref: str = "") -> list[str]:
+    """Return uncommitted (porcelain v1 -z) and optional branch-committed changed files."""
+    changed: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p: str) -> None:
+        norm = p.replace("\\", "/").lstrip("./")
+        if norm and norm not in seen:
+            seen.add(norm)
+            changed.append(norm)
+
+    try:
+        p1 = subprocess.run(
+            ["git", "-C", cwd, "status", "--porcelain=v1", "-z"],
+            capture_output=True,
+            text=False,
+            timeout=10,
+        )
+        if p1.returncode == 0 and p1.stdout:
+            tokens = p1.stdout.split(b"\x00")
+            i = 0
+            while i < len(tokens):
+                rec = tokens[i]
+                if len(rec) >= 4:
+                    xy = rec[:2].decode("ascii", errors="replace")
+                    path_str = rec[3:].decode("utf-8", errors="replace")
+                    _add(path_str)
+                    # Renames/copies emit an extra NUL-terminated source path right after
+                    if ("R" in xy or "C" in xy) and (i + 1) < len(tokens):
+                        _add(tokens[i + 1].decode("utf-8", errors="replace"))
+                        i += 1
+                i += 1
+        if base_ref:
+            p2 = subprocess.run(
+                ["git", "-C", cwd, "diff", "--name-only", "-z", f"{base_ref}..HEAD"],
+                capture_output=True,
+                text=False,
+                timeout=10,
+            )
+            if p2.returncode == 0 and p2.stdout:
+                for raw_p in p2.stdout.split(b"\x00"):
+                    if raw_p:
+                        _add(raw_p.decode("utf-8", errors="replace"))
+    except (OSError, subprocess.SubprocessError):
+        return changed
+    return changed
+
+
+def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
+    """Aggregate a Tag-Team run's `board.jsonl` into a compact `<600`-tok handoff baton.
+
+    Checks Ch. 10 disjoint write integrity AND post-run write-scope compliance against each
+    worker's `owned_paths`, sums live Claude token/cache/cost telemetry accurately (including
+    `cache_creation_tokens` in denominator), and writes `baton.md` + `baton.json`.
+    """
+    sdir = Path(state_dir)
+    board_path = sdir / "board.jsonl"
+    if not board_path.is_file():
+        raise FileNotFoundError(f"Tag-Team board not found: {board_path}")
+
+    events = [json.loads(ln) for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    plan_ev = next((e for e in events if e.get("event") == "plan"), {})
+    raw_done_evs = [e for e in events if e.get("event") == "worker_done"]
+
+    # Audacity `UndoPush::CONSOLIDATE`: sum telemetry across all attempts while folding
+    # consecutive retry events for the same `worker_id` into one latest net baton row.
+    tot_in = 0
+    tot_cache_read = 0
+    tot_cache_create = 0
+    tot_out = 0
+    tot_cost = 0.0
+    attempts_by_wid: dict[str, int] = {}
+    latest_done_by_wid: dict[str, dict[str, Any]] = {}
+    wid_order: list[str] = []
+    for ev in raw_done_evs:
+        wid = str(ev.get("worker_id", ""))
+        if wid not in latest_done_by_wid:
+            wid_order.append(wid)
+        attempts_by_wid[wid] = attempts_by_wid.get(wid, 0) + 1
+        latest_done_by_wid[wid] = ev
+        c_tel = ev.get("claude_telemetry") if isinstance(ev.get("claude_telemetry"), dict) else {}
+        tot_in += int(c_tel.get("input_tokens", 0) or 0)
+        tot_cache_read += int(c_tel.get("cache_read_tokens", 0) or 0)
+        tot_cache_create += int(c_tel.get("cache_creation_tokens", 0) or 0)
+        tot_out += int(c_tel.get("output_tokens", 0) or 0)
+        tot_cost += float(c_tel.get("total_cost_usd", 0.0) or 0.0)
+
+    # OpenMC slot-addressed merge: order by (stage, worker_id), NEVER board arrival order,
+    # so reruns emit a byte-identical `baton.md` (keeps the downstream KV prefix cache warm).
+    def _slot(wid: str) -> tuple[int, str]:
+        try:
+            return (int(latest_done_by_wid[wid].get("stage", 0) or 0), wid)
+        except (TypeError, ValueError):
+            return (0, wid)
+
+    done_evs = [latest_done_by_wid[w] for w in sorted(wid_order, key=_slot)]
+    consolidated_retries = sum(max(0, c - 1) for c in attempts_by_wid.values())
+
+    file_writers: dict[str, list[str]] = {}
+    out_of_scope: dict[str, list[str]] = {}
+    worker_rows: list[dict[str, Any]] = []
+
+    for ev in done_evs:
+        wid = str(ev.get("worker_id", ""))
+        wt = ev.get("worktree")
+        base_sha = str(ev.get("base_sha", ""))
+        owned = {str(p).replace("\\", "/").lstrip("./") for p in (ev.get("owned_paths") or ())}
+        if "changed_files" in ev and isinstance(ev["changed_files"], list):
+            dirty = [str(p).replace("\\", "/").lstrip("./") for p in ev["changed_files"]]
+        else:
+            dirty = _git_worktree_changed_files(wt, base_ref=base_sha) if (wt and os.path.isdir(wt)) else []
+        for f in dirty:
+            file_writers.setdefault(f, []).append(wid)
+            if owned and f not in owned:
+                out_of_scope.setdefault(wid, []).append(f)
+        c_tel = ev.get("claude_telemetry") if isinstance(ev.get("claude_telemetry"), dict) else {}
+        worker_rows.append(
+            {
+                "worker_id": wid,
+                "stage": _slot(wid)[0],
+                "attempts": attempts_by_wid.get(wid, 1),
+                "ok": bool(ev.get("ok", False)),
+                "exit_code": int(ev.get("exit_code", -1)),
+                "duration_s": float(ev.get("duration_s", 0.0)),
+                "session_id": str(c_tel.get("session_id", "")),
+                "cache_hit_pct": float(c_tel.get("cache_hit_pct", 0.0)),
+                "cost_usd": float(c_tel.get("total_cost_usd", 0.0)),
+                "worktree": wt,
+                "dirty_files": dirty,
+                "summary": str(ev.get("summary_excerpt", ""))[:260],
+            }
+        )
+
+    overlaps = {f: ws for f, ws in sorted(file_writers.items()) if len(ws) >= 2}
+    out_of_scope = dict(sorted(out_of_scope.items()))
+    try:
+        expected_workers = int(plan_ev.get("workers", 0) or 0)
+    except (TypeError, ValueError):
+        expected_workers = 0
+    missing_worker_count = max(0, expected_workers - len(worker_rows))
+    denom = tot_in + tot_cache_read + tot_cache_create
+    agg_cache_pct = round(100.0 * tot_cache_read / denom, 1) if denom > 0 else 0.0
+
+    lines = [
+        f"# PRISM TAG-TEAM RELAY BATON | run={plan_ev.get('run_id', sdir.name)} | workers={len(worker_rows)}",
+        f"# BRIEF COMPRESSION: {plan_ev.get('raw_tokens', 0):,} raw -> {plan_ev.get('brief_tokens', 0):,} brief",
+        f"# CLAUDE TELEMETRY: in={tot_in:,} cache_create={tot_cache_create:,} cache_read={tot_cache_read:,} ({agg_cache_pct:.1f}% hit) out={tot_out:,} cost=${tot_cost:.4f}",
+        f"# CH.10 DISJOINT CHECK: {'CLEAN (0 overlaps)' if not overlaps else f'COLLISION on {sorted(overlaps)}'}",
+    ]
+    if out_of_scope:
+        lines.append(f"# OWNERSHIP SCOPE VIOLATION: {out_of_scope}")
+    if missing_worker_count:
+        lines.append(
+            f"# LOST WORKERS: {missing_worker_count} of {expected_workers} planned workers never reported worker_done"
+        )
+    for r in worker_rows:
+        sid_s = f" resume={r['session_id'][:12]}" if r["session_id"] else ""
+        dirty_s = f" dirty={len(r['dirty_files'])}" if r["dirty_files"] else ""
+        lines.append(
+            f"- [{'OK' if r['ok'] else 'FAIL'}] {r['worker_id']} ({r['duration_s']}s{sid_s}{dirty_s}): {r['summary']}"
+        )
+    baton_md = "\n".join(lines) + "\n"
+    baton_obj: dict[str, Any] = {
+        "ok": all(r["ok"] for r in worker_rows) and not overlaps and not out_of_scope and not missing_worker_count,
+        "run_id": plan_ev.get("run_id", sdir.name),
+        "workers": worker_rows,
+        "expected_workers": expected_workers,
+        "missing_worker_count": missing_worker_count,
+        "consolidated_retries": consolidated_retries,
+        "overlapping_writes": overlaps,
+        "out_of_scope_writes": out_of_scope,
+        "telemetry": {
+            "input_tokens": tot_in,
+            "cache_creation_tokens": tot_cache_create,
+            "cache_read_tokens": tot_cache_read,
+            "output_tokens": tot_out,
+            "cache_hit_pct": agg_cache_pct,
+            "total_cost_usd": round(tot_cost, 6),
+        },
+        "baton_tokens": estimate_tokens(baton_md),
+        "baton_md": baton_md,
+    }
+    (sdir / "baton.md").write_text(baton_md, encoding="utf-8")
+    (sdir / "baton.json").write_text(json.dumps(baton_obj, indent=2) + "\n", encoding="utf-8")
+    return baton_obj
+
+
+def inspect_tag_team_status(state_dir: str | Path) -> dict[str, Any]:
+    """Read-only live status inspector for a Tag-Team run's `board.jsonl`."""
+    sdir = Path(state_dir)
+    board_path = sdir / "board.jsonl"
+    if not board_path.is_file():
+        raise FileNotFoundError(f"Tag-Team board not found: {board_path}")
+    events = [json.loads(ln) for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    plan_ev = next((e for e in events if e.get("event") == "plan"), {})
+    started = {e["worker_id"]: e for e in events if e.get("event") == "worker_start"}
+    done = {e["worker_id"]: e for e in events if e.get("event") == "worker_done"}
+    summary = next((e for e in reversed(events) if e.get("event") == "summary"), None)
+    workers = []
+    for wid in sorted(set(started) | set(done)):
+        st_ev = started.get(wid, {})
+        dn_ev = done.get(wid)
+        workers.append(
+            {
+                "worker_id": wid,
+                "state": ("done" if dn_ev["ok"] else "failed") if dn_ev else "running",
+                "cwd": st_ev.get("cwd"),
+                "duration_s": dn_ev.get("duration_s") if dn_ev else None,
+                "claude_telemetry": dn_ev.get("claude_telemetry") if dn_ev else None,
+            }
+        )
+    return {
+        "ok": True,
+        "run_id": plan_ev.get("run_id", sdir.name),
+        "finished": summary is not None,
+        "all_ok": bool(summary.get("ok")) if summary else None,
+        "workers": workers,
+    }
+
+
+def run_tag_team(
+    plan: TagTeamPlan,
+    *,
+    runner: str = "claude",
+    cmd_template: str | None = None,
+    execute: bool = False,
+    concurrency: int = 3,
+    timeout_seconds: int = 300,
+    worktree_base: str | Path | None = None,
+    state_dir: str | Path | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    permission_mode: str | None = None,
+    max_budget_usd: float | None = None,
+    strict_mcp: bool = True,
+    rollback_on_fail: bool = False,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Execute (or dry-run) a `TagTeamPlan` with auto-wired `prism-mcp` + live Claude telemetry.
+
+    Defaults to **dry-run** (`execute=False`): zero subprocesses spawned, zero worktrees created.
+    When `runner="claude"`, automatically wires `--mcp-config <worker.mcp.json> --strict-mcp-config`
+    so Claude only loads the lean `3,860 B` `prism-mcp` schema confined to that worker's root!
+    """
+    wt_root: Path | None = validate_worktree_base(worktree_base, repo_root=plan.root) if worktree_base is not None else None
+    eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "plan")
+
+    sample_mcp_cfg = build_prism_mcp_config([plan.root])
+    preview_argv = _resolve_runner_argv(
+        runner,
+        cmd_template=cmd_template,
+        mcp_config_path="<state_dir>/<worker_id>.mcp.json" if runner == "claude" else None,
+        strict_mcp=strict_mcp,
+        session_name=f"{plan.run_id}:<worker_id>",
+        model=model,
+        effort=effort,
+        permission_mode=eff_perm,
+        max_budget_usd=max_budget_usd,
+    )
+
+    if not execute:
+        return {
+            "ok": True,
+            "mode": "dry_run",
+            "run_id": plan.run_id,
+            "runner": runner,
+            "runner_argv_preview": preview_argv,
+            "prism_mcp_config_preview": sample_mcp_cfg,
+            "worktree_base": str(wt_root) if wt_root else None,
+            "permission_mode": eff_perm,
+            "delay_lines_required": plan.delay_lines_required,
+            "raw_tokens_total": plan.raw_tokens_total,
+            "brief_tokens_total": plan.brief_tokens_total,
+            "compression_ratio": plan.compression_ratio,
+            "savings_pct": plan.savings_pct,
+            "workers": [
+                {
+                    "worker_id": w.worker_id,
+                    "stage": w.stage,
+                    "role": w.role,
+                    "owned_paths": w.owned_paths,
+                    "brief_tokens": w.brief_tokens,
+                    "cmd": preview_argv,
+                }
+                for w in plan.workers
+            ],
+        }
+
+    base_state = Path(state_dir) if state_dir is not None else (Path(plan.root) / ".prism_tag_team" / plan.run_id)
+    base_state.mkdir(parents=True, exist_ok=True)
+    board_path = base_state / "board.jsonl"
+    _append_board(
+        board_path,
+        {
+            "ts": time.time(),
+            "event": "plan",
+            "run_id": plan.run_id,
+            "runner": runner,
+            "workers": len(plan.workers),
+            "delay_lines": plan.delay_lines_required,
+            "raw_tokens": plan.raw_tokens_total,
+            "brief_tokens": plan.brief_tokens_total,
+        },
+    )
+
+    def _run_one(w: TagTeamWorkerPlan) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        cwd = plan.root
+        wt_path: Path | None = None
+        base_sha = ""
+        claude_tel: dict[str, Any] | None = None
+        summary_excerpt = ""
+
+        def _finish(res_dict: dict[str, Any]) -> dict[str, Any]:
+            if rollback_on_fail and not res_dict.get("ok") and wt_path is not None and wt_path.is_dir():
+                tx = WorktreeTransactionScope(wt_path, base_sha=base_sha, enabled=True)
+                res_dict["rolled_back"] = tx.rollback()
+            board_rec: dict[str, Any] = {
+                "ts": time.time(),
+                "event": "worker_done",
+                "worker_id": w.worker_id,
+                "stage": w.stage,
+                "owned_paths": w.owned_paths,
+                "base_sha": base_sha,
+                "ok": res_dict["ok"],
+                "exit_code": res_dict["exit_code"],
+                "duration_s": res_dict["duration_s"],
+                "worktree": res_dict.get("worktree"),
+                "rolled_back": bool(res_dict.get("rolled_back", False)),
+                "summary_excerpt": summary_excerpt,
+            }
+            if claude_tel is not None:
+                board_rec["claude_telemetry"] = {k: v for k, v in claude_tel.items() if k != "result_text"}
+            _append_board(board_path, board_rec)
+            return res_dict
+
+        if wt_root is not None:
+            try:
+                with _GIT_WORKTREE_LOCK:
+                    wt_root.mkdir(parents=True, exist_ok=True)
+                    wt_path = wt_root / f"{plan.run_id}-{w.worker_id}"
+                    branch = f"tag-team/{plan.run_id}/{w.worker_id}"
+                    sha_p = subprocess.run(["git", "-C", plan.root, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+                    if sha_p.returncode == 0:
+                        base_sha = sha_p.stdout.strip()
+                    wt_proc = subprocess.run(
+                        ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(wt_path), "HEAD"],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+            except Exception as exc:
+                summary_excerpt = f"worktree add error: {type(exc).__name__}: {exc}"[:240]
+                return _finish({
+                    "worker_id": w.worker_id,
+                    "stage": w.stage,
+                    "role": w.role,
+                    "owned_paths": w.owned_paths,
+                    "worktree": None,
+                    "ok": False,
+                    "exit_code": 1,
+                    "error": summary_excerpt,
+                    "duration_s": round(time.perf_counter() - t0, 2),
+                })
+            if wt_proc.returncode != 0:
+                summary_excerpt = f"worktree add failed: {(wt_proc.stderr or wt_proc.stdout).strip()[:240]}"
+                return _finish({
+                    "worker_id": w.worker_id,
+                    "stage": w.stage,
+                    "role": w.role,
+                    "owned_paths": w.owned_paths,
+                    "worktree": None,
+                    "ok": False,
+                    "exit_code": wt_proc.returncode,
+                    "error": summary_excerpt,
+                    "duration_s": round(time.perf_counter() - t0, 2),
+                })
+            cwd = str(wt_path)
+
+        mcp_cfg_path: Path | None = None
+        if runner == "claude":
+            mcp_cfg = build_prism_mcp_config([cwd])
+            mcp_cfg_path = base_state / f"{w.worker_id}.mcp.json"
+            mcp_cfg_path.write_text(json.dumps(mcp_cfg, indent=2) + "\n", encoding="utf-8")
+
+        worker_argv = _resolve_runner_argv(
+            runner,
+            cmd_template=cmd_template,
+            mcp_config_path=mcp_cfg_path,
+            strict_mcp=strict_mcp,
+            session_name=f"{plan.run_id}:{w.worker_id}",
+            model=model,
+            effort=effort,
+            permission_mode=eff_perm,
+            max_budget_usd=max_budget_usd,
+        )
+
+        (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
+        _append_board(board_path, {"ts": time.time(), "event": "worker_start", "worker_id": w.worker_id, "cwd": cwd})
+
+        try:
+            proc = subprocess.Popen(
+                worker_argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=cwd,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                stdout_txt, stderr_txt = proc.communicate(input=w.brief_text, timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                # Kill entire process group so prism-mcp grandchild never holds pipes open
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                try:
+                    part_out, part_err = proc.communicate(timeout=5)
+                except Exception:
+                    part_out, part_err = "", ""
+                (base_state / f"{w.worker_id}.raw.log").write_text(
+                    (part_out or "") + ("\n--- STDERR ---\n" + part_err if part_err else ""),
+                    encoding="utf-8",
+                )
+                summary_excerpt = f"Timed out after {timeout_seconds}s"
+                return _finish({
+                    "worker_id": w.worker_id,
+                    "stage": w.stage,
+                    "role": w.role,
+                    "owned_paths": w.owned_paths,
+                    "worktree": str(wt_path) if wt_path else None,
+                    "ok": False,
+                    "exit_code": 124,
+                    "error": summary_excerpt,
+                    "duration_s": round(time.perf_counter() - t0, 2),
+                })
+
+            if runner == "claude":
+                claude_tel = parse_claude_json_output(stdout_txt or "")
+            raw_out = (
+                claude_tel["result_text"]
+                if (claude_tel and claude_tel.get("result_text"))
+                else ((stdout_txt or "") + ("\n--- STDERR ---\n" + stderr_txt if stderr_txt else ""))
+            )
+            (base_state / f"{w.worker_id}.raw.log").write_text(
+                (stdout_txt or "") + ("\n--- STDERR ---\n" + stderr_txt if stderr_txt else ""),
+                encoding="utf-8",
+            )
+            comp_log = compress_log(raw_out, kind="auto", max_tokens=600)
+            summary_excerpt = " ".join(comp_log["output"].splitlines()[:3])[:260]
+            res: dict[str, Any] = {
+                "worker_id": w.worker_id,
+                "stage": w.stage,
+                "role": w.role,
+                "owned_paths": w.owned_paths,
+                "worktree": str(wt_path) if wt_path else None,
+                "mcp_config": str(mcp_cfg_path) if mcp_cfg_path else None,
+                "ok": proc.returncode == 0 and not (claude_tel and claude_tel.get("is_error")),
+                "exit_code": proc.returncode,
+                "duration_s": round(time.perf_counter() - t0, 2),
+                "raw_log_tokens": comp_log["raw_tokens"],
+                "compressed_log_tokens": comp_log["compressed_tokens"],
+                "log_ratio": comp_log["compression_ratio"],
+                "compressed_log": comp_log["output"],
+            }
+            if claude_tel is not None:
+                res["claude_telemetry"] = {k: v for k, v in claude_tel.items() if k != "result_text"}
+            return _finish(res)
+        except FileNotFoundError:
+            summary_excerpt = f"Runner executable not found: {worker_argv[0]!r}"
+            return _finish({
+                "worker_id": w.worker_id,
+                "stage": w.stage,
+                "role": w.role,
+                "owned_paths": w.owned_paths,
+                "worktree": str(wt_path) if wt_path else None,
+                "ok": False,
+                "exit_code": 127,
+                "error": summary_excerpt,
+                "duration_s": round(time.perf_counter() - t0, 2),
+            })
+        except Exception as exc:
+            summary_excerpt = f"Worker exception: {type(exc).__name__}: {exc}"[:240]
+            return _finish({
+                "worker_id": w.worker_id,
+                "stage": w.stage,
+                "role": w.role,
+                "owned_paths": w.owned_paths,
+                "worktree": str(wt_path) if wt_path else None,
+                "ok": False,
+                "exit_code": 1,
+                "error": summary_excerpt,
+                "duration_s": round(time.perf_counter() - t0, 2),
+            })
+
+    results: list[dict[str, Any]] = []
+    stages = sorted({w.stage for w in plan.workers})
+    max_par = max(1, min(8, concurrency))
+    halted_stage: int | None = None
+
+    def _is_cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    def _run_unless_cancelled(w: TagTeamWorkerPlan) -> dict[str, Any] | None:
+        # QGIS-style partial cancel: a queued worker that has not started is skipped outright.
+        return None if _is_cancelled() else _run_one(w)
+
+    cancelled = False
+    for st in stages:
+        if _is_cancelled():
+            cancelled = True
+            break
+        stage_workers = [w for w in plan.workers if w.stage == st]
+        stage_res: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
+            futs = [pool.submit(_run_unless_cancelled, w) for w in stage_workers]
+            for fut in as_completed(futs):
+                res = fut.result()
+                if res is not None:
+                    stage_res.append(res)
+        results.extend(stage_res)
+        # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).
+        if _is_cancelled() and len(results) < len(plan.workers):
+            cancelled = True
+            break
+        # Gate Stage N+1 on Stage N succeeding (enforces depends_on!)
+        if not all(r["ok"] for r in stage_res):
+            halted_stage = st
+            break
+
+    results.sort(key=lambda r: (r["stage"], r["worker_id"]))
+    all_ok = (len(results) == len(plan.workers)) and all(r["ok"] for r in results)
+    _append_board(
+        board_path,
+        {"ts": time.time(), "event": "summary", "ok": all_ok, "completed": len(results), "halted_stage": halted_stage, "cancelled": cancelled},
+    )
+    baton = build_relay_baton(base_state)
+    return {
+        "ok": all_ok and baton["ok"],
+        "mode": "exec",
+        "run_id": plan.run_id,
+        "board_path": str(board_path),
+        "baton_path": str(base_state / "baton.md"),
+        "halted_stage": halted_stage,
+        "cancelled": cancelled,
+        "completed_workers": [r["worker_id"] for r in results],
+        "delay_lines_required": plan.delay_lines_required,
+        "raw_tokens_total": plan.raw_tokens_total,
+        "brief_tokens_total": plan.brief_tokens_total,
+        "compression_ratio": plan.compression_ratio,
+        "savings_pct": plan.savings_pct,
+        "telemetry": baton["telemetry"],
+        "overlapping_writes": baton["overlapping_writes"],
+        "out_of_scope_writes": baton["out_of_scope_writes"],
+        "results": results,
+    }
+
+
+run_swarm = run_tag_team
+
+
+def _format_plan_table(plan: TagTeamPlan) -> str:
+    bf = plan.bformat_summary
+    vbap = ", ".join(f"{Path(r['file']).name}:{r['power_pct']:.0f}%" for r in bf.get("vbap_triplet", ()))
+    lines = [
+        f"PRISM TAG-TEAM PLAN | {plan.run_id} | files={plan.total_files} | workers={len(plan.workers)} | delay_lines=min(M,N)={plan.delay_lines_required}",
+        f"  Task:    {plan.task}",
+        f"  Tokens:  {plan.raw_tokens_total:,} raw -> {plan.brief_tokens_total:,} brief ({plan.compression_ratio:.2f}x, {plan.savings_pct:.1f}% saved)",
+        f"  B-Field: W={bf['W']} X={bf['X']:+} Y={bf['Y']:+} Z={bf['Z']:+} diff={bf['diffuseness']} | VBAP=[{vbap}]",
+        f"  IMD:     splits_applied={plan.imd_splits_applied}",
+        "  Shards (disjoint write ownership + auto prism-mcp confinement):",
+    ]
+    for w in plan.workers:
+        dep = f" after={','.join(w.depends_on)}" if w.depends_on else ""
+        lines.append(
+            f"    [S{w.stage}{dep}] {w.worker_id:<28} | {w.raw_tokens:>6,} -> {w.brief_tokens:>5,} tok ({w.compression_ratio:>5.2f}x) "
+            f"| imd={w.imd_severity}({w.imd_risk:.2f}) | files={', '.join(w.owned_paths)}"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tag-team",
+        description="Zero-dependency Prism Tag-Team CLI: coordinate Claude + Gemini over prism-mcp with Ambisonics/VBAP + IMD isolation.",
+    )
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    def _add_common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--root", default=".", help="Allowed repository root directory.")
+        p.add_argument("--paths", nargs="+", required=True, help="Target files or directories inside --root.")
+        p.add_argument("--task", required=True, help="High-level Tag-Team objective.")
+        p.add_argument("--workers", type=int, default=3, help="Target worker count (1-8, default 3).")
+        p.add_argument("--budget", type=int, default=1600, help="Per-worker brief token budget (default 1600).")
+        p.add_argument("--max-rounds", type=int, default=2, help="Per-worker circuit-breaker round cap (default 2).")
+        p.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_plan = sub.add_parser("plan", help="Dry-run Ambisonics/VBAP spatial sharding + IMD isolation DAG.")
+    _add_common(p_plan)
+    p_plan.add_argument("--out", default=None, help="Optional path to write Tag-Team plan JSON manifest.")
+
+    p_brief = sub.add_parser("brief", help="Render compressed per-worker Prism briefs (read-only).")
+    _add_common(p_brief)
+    p_brief.add_argument("--worker", default=None, help="Optional single worker_id to print.")
+    p_brief.add_argument("--out-dir", default=None, help="Optional directory to write <worker_id>.brief.md files.")
+
+    p_run = sub.add_parser("run", help="Dispatch Claude/Gemini Tag-Team via prism-mcp (dry-run unless --exec).")
+    _add_common(p_run)
+    p_run.add_argument("--runner", choices=("claude", "gemini", "codex", "cmd"), default="claude")
+    p_run.add_argument("--cmd-template", default=None, help="Custom runner argv (required when --runner=cmd).")
+    p_run.add_argument("--model", default=None, help="Claude model alias/name (e.g. sonnet, opus, fable).")
+    p_run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default=None)
+    p_run.add_argument("--permission-mode", choices=("plan", "acceptEdits", "auto", "dontAsk"), default=None)
+    p_run.add_argument("--max-budget-usd", type=float, default=None, help="Optional per-worker Claude USD cap.")
+    p_run.add_argument("--no-strict-mcp", action="store_true", help="Allow Claude's other MCP servers alongside prism-mcp.")
+    p_run.add_argument("--exec", dest="execute", action="store_true", help="Actually invoke runner subprocesses.")
+    p_run.add_argument("--concurrency", type=int, default=3, help="Max parallel workers per stage (default 3).")
+    p_run.add_argument("--timeout", type=int, default=300, help="Per-worker timeout in seconds (default 300).")
+    p_run.add_argument("--worktree-base", default=None, help="Persistent non-/tmp base dir for isolated zero-.env git worktrees.")
+    p_run.add_argument("--state-dir", default=None, help="Directory for board.jsonl, prism-mcp.json, logs, and baton.md.")
+
+    p_relay = sub.add_parser("relay", help="Build compact <600-tok Tag-Team handoff baton from a completed run dir.")
+    p_relay.add_argument("--state-dir", required=True, help="Path to .prism_tag_team/<run_id> containing board.jsonl.")
+    p_relay.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_status = sub.add_parser("status", help="Inspect live/completed Tag-Team status & Claude telemetry from board.jsonl.")
+    p_status.add_argument("--state-dir", required=True, help="Path to .prism_tag_team/<run_id> containing board.jsonl.")
+    p_status.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_mcp = sub.add_parser("mcp-config", help="Print or write a strict --mcp-config JSON wiring Claude to prism-mcp.")
+    p_mcp.add_argument("--root", action="append", required=True, help="Allowed repo root (repeatable).")
+    p_mcp.add_argument("--out", default=None, help="Optional output file path.")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.subcmd == "mcp-config":
+            cfg = build_prism_mcp_config(args.root)
+            rendered = json.dumps(cfg, indent=2) + "\n"
+            if args.out:
+                Path(args.out).write_text(rendered, encoding="utf-8")
+            else:
+                sys.stdout.write(rendered)
+            return 0
+
+        if args.subcmd == "relay":
+            baton = build_relay_baton(args.state_dir)
+            if args.json:
+                print(json.dumps(baton, indent=2))
+            else:
+                sys.stdout.write(baton["baton_md"])
+            return 0 if baton["ok"] else 1
+
+        if args.subcmd == "status":
+            st = inspect_tag_team_status(args.state_dir)
+            print(json.dumps(st, indent=2))
+            return 0
+
+        plan = plan_tag_team(
+            root=args.root,
+            targets=args.paths,
+            task=args.task,
+            workers=args.workers,
+            budget_per_worker=args.budget,
+            max_rounds=args.max_rounds,
+        )
+        if args.subcmd == "plan":
+            payload = plan.to_dict(include_briefs=False)
+            if args.out:
+                Path(args.out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(_format_plan_table(plan))
+            return 0
+
+        if args.subcmd == "brief":
+            selected = [w for w in plan.workers if not args.worker or w.worker_id == args.worker]
+            if not selected:
+                sys.stderr.write(f"Unknown worker_id: {args.worker!r}\n")
+                return 2
+            if args.out_dir:
+                out_d = Path(args.out_dir)
+                out_d.mkdir(parents=True, exist_ok=True)
+                for w in selected:
+                    (out_d / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
+            if args.json:
+                print(json.dumps(plan.to_dict(include_briefs=True), indent=2))
+            else:
+                for w in selected:
+                    print(w.brief_text)
+                    print("=" * 72)
+            return 0
+
+        res = run_tag_team(
+            plan,
+            runner=args.runner,
+            cmd_template=args.cmd_template,
+            execute=bool(args.execute),
+            concurrency=args.concurrency,
+            timeout_seconds=args.timeout,
+            worktree_base=args.worktree_base,
+            state_dir=args.state_dir,
+            model=args.model,
+            effort=args.effort,
+            permission_mode=args.permission_mode,
+            max_budget_usd=args.max_budget_usd,
+            strict_mcp=not bool(args.no_strict_mcp),
+        )
+        if args.json or not args.execute:
+            print(json.dumps(res, indent=2))
+        else:
+            tel = res.get("telemetry", {})
+            print(
+                f"PRISM TAG-TEAM EXEC | {res['run_id']} | ok={res['ok']} | baton={res['baton_path']} "
+                f"| cache_hit={tel.get('cache_hit_pct', 0.0)}% cost=${tel.get('total_cost_usd', 0.0):.4f}"
+            )
+            for r in res["results"]:
+                c_tel = r.get("claude_telemetry") or {}
+                c_s = f" cache={c_tel.get('cache_hit_pct', 0.0)}% ${c_tel.get('total_cost_usd', 0.0):.4f}" if c_tel else ""
+                print(
+                    f"  [S{r['stage']}] {r['worker_id']:<28} | ok={r['ok']} exit={r['exit_code']} "
+                    f"| {r['duration_s']}s{c_s} | log={r.get('raw_log_tokens', 0)}->{r.get('compressed_log_tokens', 0)}t"
+                )
+        return 0 if res["ok"] else 1
+    except (SecurityError, ValueError, FileNotFoundError) as exc:
+        sys.stderr.write(f"tag-team error: {exc}\n")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

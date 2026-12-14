@@ -6,7 +6,11 @@ that session had; treat it as a lead to re-check, not a finding.
 
 Where a note names code, the research code now lives in [`lab/`](../lab/README.md). The
 zero-dependency product core is [`prism/skeleton.py`](../prism/skeleton.py),
-[`prism/bands.py`](../prism/bands.py), and [`prism/hub.py`](../prism/hub.py).
+[`prism/bands.py`](../prism/bands.py), [`prism/hub.py`](../prism/hub.py),
+[`prism/mcp_server.py`](../prism/mcp_server.py), [`prism/keys.py`](../prism/keys.py),
+[`prism/recursive.py`](../prism/recursive.py), [`prism/synth.py`](../prism/synth.py),
+[`prism/dsp_fx.py`](../prism/dsp_fx.py), [`prism/log_filter.py`](../prism/log_filter.py),
+and [`prism/binary_xray.py`](../prism/binary_xray.py).
 
 ## Index
 
@@ -22,3 +26,4 @@ zero-dependency product core is [`prism/skeleton.py`](../prism/skeleton.py),
 | [07-skeletons-sidechaining-and-multiband.md](07-skeletons-sidechaining-and-multiband.md) | Pre-LLM Token Skeletons, multiband limiting, sidechain ducking, and exact-span hydration |
 | [08-synthesthesia-and-bidirectional-visual-cueing.md](08-synthesthesia-and-bidirectional-visual-cueing.md) | Synthesthesia DSP primitives, Reverse-Prism visual cues, and bias-free spatial attention pointers |
 | [09-improv-and-tempo.md](09-improv-and-tempo.md) | Bounded improvisation (`Minor` form vs. `Major` solo), tempo, rhythmic pumping, and anti-rush governor |
+| [10-reiss-mcpherson-dsp-and-hermitian-prism.md](10-reiss-mcpherson-dsp-and-hermitian-prism.md) | Reiss & McPherson DSP FX chain (Anti-Alias, Unmask EQ, Lookahead Soft-Knee, Mid/Side, Channel Vocoder, Ring-Mod Diff, Doppler, Repo IR), 4-Key Transposition, Binary SSA DAG & Hermitian Synergy |

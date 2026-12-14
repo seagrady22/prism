@@ -1,0 +1,2387 @@
+"""Reiss & McPherson Digital Audio Effects Engine for Prism (100% pure stdlib).
+
+Implements DSP primitives mapped directly from *Audio Effects: Theory, Implementation
+and Application* (Joshua D. Reiss & Andrew P. McPherson, CRC Press, 2015), verified
+against TOC pp. iv-vii and Ch. 12 Audio Production (pp. 293-304):
+
+  1. **Ch. 7 Anti-Aliasing Oversampling Filter (`measure_event_slew`, `apply_anti_alias_oversample`)**:
+     Detects high slew-rate / branch-dense / mutation-dense spans exceeding the Nyquist
+     compression ceiling (p. 180) and pins/oversamples them at the front of the chain
+     (Ch. 12 p. 298 #1) to prevent semantic aliasing (LLM hallucination / 4x rework).
+  2. **Ch. 12 Pre-Compression Noise Gate & Split-Band De-Esser (`apply_split_band_deesser`)**:
+     Fig. 12.10 (pp. 294-295), Order Summary #2 (p. 298), & Fig. 12.14a (pp. 300-301):
+     compresses sibilant structural chatter (`const`/`imports`/`doc`/boilerplate) in its
+     own split band and gates zero-relevance noise floors BEFORE compression so monolith
+     noise never starves real business logic.
+  3. **Ch. 4 & Ch. 12 Dynamic Unmasking EQ `H(w, L)` (`apply_cross_adaptive_unmask`)**:
+     Reiss's multi-track unmasking + Ch. 12 Dynamic EQ (pp. 302-303): when >= 2 files
+     collide in the same SE band, notch depth scales monotonically with band level L_w
+     on masked companions while leaving dominant tracks & pinned harmonics intact.
+  4. **Ch. 6 & Ch. 12 Lookahead Soft-Knee + Sidechain HPF + Parallel Upward Compression
+     (`apply_lookahead_soft_knee`)**:
+     Soft-knee gain curve (Ch. 6 p. 141) + Sidechain High-Pass (Ch. 12 p. 301) + Parallel
+     dry+wet upward boost (Ch. 12 pp. 298-299, Fig. 12.12) lifting lean companion files
+     without crushing hot-path transients.
+  5. **Ch. 9 Mid/Side (`M/S`) Stereo Matrix (`mid_side_encode`)**:
+     Decomposes >= 2 correlated files into Mid (shared imports, identical blocks, shared
+     signature contracts emitted ONCE) and Side (per-file unique deltas + compact diffs),
+     reporting Stereo Width W in [0, 1].
+  6. **Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Difference Sideband (`vocoder_cross_synth`)**:
+     Extracts the 12-band spectral envelope + symbol excitation from a Modulator file
+     (e.g. failing test / spec / diff) and shapes Carrier implementation files through it,
+     isolating high-slew unexcited carrier symbols as `f_carrier - f_modulator`.
+  7. **Ch. 11 Convolution Repo IR (`build_repo_ir`)**, **Ch. 2-3 IIR Comb Notch
+     (`comb_notch_note`)**, & **Ch. 10 Spatial Doppler Shift (`doppler_trajectory_shift`)**.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+import difflib
+import hashlib
+import math
+from pathlib import Path
+import re
+from typing import Any, Mapping, Sequence
+
+from prism.bands import SE_BIN_KEYS
+from prism.skeleton import (
+    CompressedEvent,
+    CompressedSkeleton,
+    SkeletonEvent,
+    _terms,
+    estimate_tokens,
+    extract_call_edges,
+    score_task_relevance,
+)
+
+__all__ = [
+    "measure_event_slew",
+    "measure_imd_crosstalk",
+    "apply_anti_alias_oversample",
+    "apply_split_band_deesser",
+    "apply_cross_adaptive_unmask",
+    "apply_lookahead_soft_knee",
+    "update_session_envelope",
+    "mid_side_encode",
+    "solve_vbap_3d",
+    "ambisonic_bformat_encode",
+    "vocoder_cross_synth",
+    "build_repo_ir",
+    "comb_notch_note",
+    "doppler_trajectory_shift",
+    "KNOB_PRESETS",
+    "select_knob_preset",
+    "compute_frame_stats",
+    "should_passthrough_cost_based",
+    "compute_token_ledger",
+]
+
+# ---------------------------------------------------------------------------
+# Ch. 7 (p. 180): Slew-Rate Curvature & Anti-Aliasing Oversampling Filter
+# ---------------------------------------------------------------------------
+
+_BRANCH_RX = re.compile(
+    r"\b(?:if|elif|else|except|finally|match|case|switch|catch|for|while)\b|&&|\|\||\?[^?]"
+)
+_GUARD_RX = re.compile(
+    r"\b(?:raise|assert|throw|abort|exit|nullptr|EINVAL|errno|return\s+(?:None|False|0|nullptr|-1))\b"
+)
+_MUTATION_RX = re.compile(
+    r"\b(?:global|nonlocal|ctypes|CDLL|c_void_p|reinterpret_cast|DELETE|UPDATE|INSERT|"
+    r"COMMIT|ROLLBACK|subprocess|environ|mutex|atomic|volatile|unsafe|memcpy|memmove)\b"
+)
+_IMPORT_LINE_RX = re.compile(
+    r"^\s*(?:import\s+|from\s+\S+\s+import\s+|#include\s+[<\"])"
+)
+_CALL_IDENT_RX = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,48})\s*\(")
+_ATTR_IDENT_RX = re.compile(r"\.([A-Za-z_][A-Za-z0-9_]{2,48})\b")
+_IDENT_RX = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,48})\b")
+
+_PINNED_REASONS: frozenset[str] = frozenset(
+    {"sidechain_key", "fm_modulator", "focus", "anti_alias"}
+)
+_CODE_KINDS: frozenset[str] = frozenset(
+    {"func", "async_func", "method", "class"}
+)
+_MOD_STOP: frozenset[str] = frozenset(
+    {
+        "def", "class", "return", "none", "true", "false", "self", "cls", "assert",
+        "pytest", "test", "import", "from", "with", "pass", "raise", "except", "try",
+        "elif", "else", "for", "while", "async", "await", "yield", "lambda", "and",
+        "not", "str", "int", "float", "bool", "dict", "list", "set", "tuple", "any",
+        "path", "len", "range", "print", "type", "isinstance", "getattr", "setattr",
+    }
+)
+
+
+def _rebuild_comp(comp: CompressedSkeleton, items: Sequence[CompressedEvent]) -> CompressedSkeleton:
+    raw_by_b: dict[str, int] = {}
+    comp_by_b: dict[str, int] = {}
+    for ce in items:
+        raw_by_b[ce.event.band] = raw_by_b.get(ce.event.band, 0) + ce.event.raw_tokens
+        comp_by_b[ce.event.band] = comp_by_b.get(ce.event.band, 0) + ce.tokens_used
+    comp_tot = sum(comp_by_b.values())
+    raw_tot = comp.raw_total_tokens
+    return CompressedSkeleton(
+        events=tuple(items),
+        raw_total_tokens=raw_tot,
+        compressed_total_tokens=comp_tot,
+        compression_ratio=round(raw_tot / max(1, comp_tot), 2),
+        per_band_raw=raw_by_b,
+        per_band_compressed=comp_by_b,
+        sidechain_active=comp.sidechain_active,
+    )
+
+
+def _slice_event_body(ev: SkeletonEvent, source_text: str) -> str:
+    if not source_text:
+        return ""
+    lines = source_text.splitlines()
+    s = max(0, ev.start_line - 1)
+    e = min(len(lines), ev.end_line)
+    return "\n".join(lines[s:e])
+
+
+def measure_event_slew(ev: SkeletonEvent, source_text: str) -> dict[str, Any]:
+    """Measure local nonlinear slew rate (branch/guard/mutation density) for a SkeletonEvent.
+
+    Reiss & McPherson Ch. 6: spans exceeding the Nyquist slew ceiling risk semantic
+    aliasing (hallucinated edge cases / rework) if aggressively downsampled.
+    """
+    body = _slice_event_body(ev, source_text)
+    non_empty = [ln for ln in body.splitlines() if ln.strip() and not ln.strip().startswith(("#", "//", "/*", "*"))]
+    body_lines = max(1, len(non_empty))
+    joined = "\n".join(non_empty)
+
+    branches = len(_BRANCH_RX.findall(joined))
+    guards = len(_GUARD_RX.findall(joined))
+    mutations = len(_MUTATION_RX.findall(joined))
+    # Weighted transient energy: guards & FFI/DB mutations alias harder than plain loops
+    transients = branches + int(round(1.5 * guards)) + int(round(2.0 * mutations))
+    slew_rate = round(transients / body_lines, 3)
+    nyquist_exceeded = (
+        ev.kind in _CODE_KINDS
+        and body_lines >= 4
+        and ((slew_rate >= 0.30 and transients >= 3) or (mutations >= 2 and transients >= 4))
+    )
+    return {
+        "event_id": ev.event_id,
+        "body_lines": body_lines,
+        "branches": branches,
+        "guards": guards,
+        "mutations": mutations,
+        "transients": transients,
+        "slew_rate": slew_rate,
+        "nyquist_exceeded": nyquist_exceeded,
+    }
+
+
+def apply_anti_alias_oversample(
+    comp: CompressedSkeleton,
+    sources_by_path: Mapping[str, str],
+    *,
+    task: str = "",
+    max_oversample_tokens: int = 260,
+    max_upgrades: int = 5,
+    headroom_tokens: int | None = None,
+) -> tuple[CompressedSkeleton, dict[str, Any]]:
+    """Ch. 6 Anti-Aliasing Oversampling Filter: promote Nyquist-exceeding spans to prevent rework."""
+    if not comp.events:
+        return comp, {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
+
+    events = [ce.event for ce in comp.events]
+    rel = score_task_relevance(events, task, include_path_terms=True) if task.strip() else [0.0] * len(events)
+
+    slew_rows: list[tuple[int, dict[str, Any], float]] = []
+    max_slew = 0.0
+    hotspots: list[dict[str, Any]] = []
+    for idx, ce in enumerate(comp.events):
+        if ce.event.kind not in _CODE_KINDS:
+            continue
+        src = sources_by_path.get(ce.event.path, "")
+        m = measure_event_slew(ce.event, src)
+        if m["slew_rate"] > max_slew:
+            max_slew = m["slew_rate"]
+        if m["nyquist_exceeded"]:
+            hotspots.append({"event_id": ce.event.event_id, "slew_rate": m["slew_rate"], "transients": m["transients"]})
+            slew_rows.append((idx, m, rel[idx]))
+
+    hotspots.sort(key=lambda r: (-r["slew_rate"], -r["transients"], r["event_id"]))
+    if not slew_rows:
+        return comp, {
+            "oversampled": 0,
+            "oversampled_ids": [],
+            "nyquist_hotspots": [],
+            "max_slew_rate": round(max_slew, 3),
+        }
+
+    # Rank candidates by combined relevance + slew curvature
+    slew_rows.sort(key=lambda r: (-(1.0 + 2.5 * r[2]) * r[1]["slew_rate"], -r[1]["transients"]))
+
+    items = list(comp.events)
+    oversampled_ids: list[str] = []
+    added_tokens = 0
+    for idx, m, r_score in slew_rows:
+        if len(oversampled_ids) >= max_upgrades:
+            break
+        ce = items[idx]
+        if ce.reason == "synergy_duck" or ce.mode == "full":
+            continue
+        # Only oversample task-relevant or structurally adjacent spans when a task is set
+        in_scope = (not task.strip()) or (r_score > 0.0) or (ce.reason in ("reverb_1hop", "neighbor_guard", "synergy_fuse", "focus"))
+        if not in_scope:
+            continue
+
+        ev = ce.event
+        if ce.mode == "addr":
+            # Promote addr -> full only if compact & directly relevant; else addr -> stub
+            if ev.raw_tokens <= max_oversample_tokens and (r_score >= 0.25 or ce.reason in ("synergy_fuse", "focus")):
+                new_mode, new_tok = "full", ev.raw_tokens
+            else:
+                new_mode, new_tok = "stub", ev.stub_tokens
+        elif ce.mode == "stub" and ev.raw_tokens <= max_oversample_tokens and (r_score > 0.0 or ce.reason in ("reverb_1hop", "synergy_fuse", "focus")):
+            new_mode, new_tok = "full", ev.raw_tokens
+        else:
+            continue
+
+        delta = max(0, new_tok - ce.tokens_used)
+        if headroom_tokens is not None and (added_tokens + delta) > headroom_tokens:
+            # Try degrading full target to stub if that still upgrades addr -> stub inside headroom
+            if ce.mode == "addr" and new_mode == "full":
+                stub_delta = max(0, ev.stub_tokens - ce.tokens_used)
+                if added_tokens + stub_delta <= headroom_tokens:
+                    new_mode, new_tok, delta = "stub", ev.stub_tokens, stub_delta
+                else:
+                    continue
+            else:
+                continue
+
+        items[idx] = CompressedEvent(ev, new_mode, new_tok, "anti_alias")
+        added_tokens += delta
+        oversampled_ids.append(ev.event_id)
+
+    rebuilt = _rebuild_comp(comp, items) if oversampled_ids else comp
+    return rebuilt, {
+        "oversampled": len(oversampled_ids),
+        "oversampled_ids": oversampled_ids,
+        "nyquist_hotspots": hotspots[:6],
+        "max_slew_rate": round(max_slew, 3),
+    }
+
+
+_GENERIC_HARMONIC_LEAVES: frozenset[str] = frozenset(
+    {
+        "main", "run", "init", "__init__", "get", "set", "handle", "process",
+        "execute", "build", "parse", "load", "save", "read", "write", "update",
+        "check", "validate", "render", "format", "helper", "wrapper", "close",
+    }
+)
+
+
+def measure_imd_crosstalk(
+    events: Sequence[SkeletonEvent],
+    sources_by_path: Mapping[str, str],
+    *,
+    max_pairs: int = 6,
+) -> dict[str, Any]:
+    """Ch. 7 (p. 177, Eq. 7.12-7.15) Intermodulation Distortion (IMD) Cross-Talk Guard.
+
+    When two non-harmonically related high-slew nonlinear spans (distinct files with no
+    direct call-graph edge and no shared contract) enter one nonlinear context window
+    simultaneously, cross-terms `sin(f1)*sin(f2) -> f1 +/- f2` create discordant
+    intermodulation (LLM cross-file rule bleed / hallucination). Measures pairwise
+    non-harmonic `s_i * s_j` cross-talk energy and flags isolation candidates.
+    """
+    hotspots_by_path: dict[str, list[tuple[SkeletonEvent, float, int]]] = defaultdict(list)
+    for ev in events:
+        if ev.kind not in _CODE_KINDS:
+            continue
+        m = measure_event_slew(ev, sources_by_path.get(ev.path, ""))
+        if m["nyquist_exceeded"]:
+            hotspots_by_path[ev.path].append((ev, float(m["slew_rate"]), int(m["transients"])))
+
+    if len(hotspots_by_path) < 2:
+        return {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
+
+    # Keep top-4 hotspots PER FILE (capped at 16 total) so one noisy monolith never starves cross-file pairs
+    per_file_top: list[tuple[SkeletonEvent, float, int]] = []
+    for plist in hotspots_by_path.values():
+        plist.sort(key=lambda h: (-h[1], -h[2], h[0].event_id))
+        per_file_top.extend(plist[:4])
+    per_file_top.sort(key=lambda h: (-h[1], -h[2], h[0].event_id))
+    top_h = per_file_top[:16]
+    # Guarantee >= 2 distinct files survive the global 16-item cap
+    if len({h[0].path for h in top_h}) < 2:
+        first_p = top_h[0][0].path
+        other = next((h for h in per_file_top if h[0].path != first_p), None)
+        if other is not None:
+            top_h[-1] = other
+
+    edges = extract_call_edges([h[0] for h in top_h], sources_by_path)
+
+    pairs: list[dict[str, Any]] = []
+    total_imd = 0.0
+    for i in range(len(top_h)):
+        ev_a, s_a, _ = top_h[i]
+        leaf_a = _leaf_name(ev_a)
+        for j in range(i + 1, len(top_h)):
+            ev_b, s_b, _ = top_h[j]
+            if ev_a.path == ev_b.path:
+                continue
+            # Harmonic coupling check: direct call edge OR non-generic shared contract name
+            leaf_b = _leaf_name(ev_b)
+            shared_contract = (
+                leaf_a == leaf_b
+                and leaf_a.lower() not in _GENERIC_HARMONIC_LEAVES
+                and len(leaf_a) >= 5
+            )
+            is_harmonic = (
+                ev_b.event_id in edges.get(ev_a.event_id, ())
+                or ev_a.event_id in edges.get(ev_b.event_id, ())
+                or shared_contract
+            )
+            if is_harmonic:
+                continue
+            product = round(s_a * s_b, 3)
+            total_imd += product
+            pairs.append(
+                {
+                    "a": ev_a.event_id,
+                    "b": ev_b.event_id,
+                    "bands": f"{ev_a.band} x {ev_b.band}",
+                    "imd_product": product,
+                }
+            )
+
+    pairs.sort(key=lambda r: (-r["imd_product"], r["a"], r["b"]))
+    total_imd = round(total_imd, 3)
+    if total_imd >= 3.0:
+        sev = "high"
+    elif total_imd >= 0.8:
+        sev = "moderate"
+    elif total_imd > 0.0:
+        sev = "low"
+    else:
+        sev = "none"
+
+    out: dict[str, Any] = {
+        "imd_risk": total_imd,
+        "severity": sev,
+        "non_harmonic_pairs": pairs[:max_pairs],
+    }
+    if sev in ("moderate", "high") and pairs:
+        out["warning"] = (
+            f"Ch. 7 IMD cross-talk ({sev}, risk={total_imd:.2f}): {len(pairs)} non-harmonic "
+            "high-slew pair(s) share this window; hydrate or edit sequentially to avoid rule bleed."
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Ch. 12 (pp. 294-295, 298, 300-301): Pre-Compression Noise Gate & Split-Band De-Esser
+# ---------------------------------------------------------------------------
+
+_SIBILANT_KINDS: frozenset[str] = frozenset({"const", "imports", "doc"})
+_SIBILANT_BANDS: frozenset[str] = frozenset({"IMPORTS", "BOILERPLATE", "DOCS", "DATA"})
+
+
+def apply_split_band_deesser(
+    comp: CompressedSkeleton,
+    budget_tokens: int,
+    *,
+    task: str = "",
+    addr_floor_cap_ratio: float = 0.45,
+    addr_floor_cap_min: int = 240,
+) -> tuple[CompressedSkeleton, list[str], dict[str, Any]]:
+    """Ch. 12 Fig. 12.10 & Fig. 12.14a: Split-Band De-Esser + Pre-Compression Noise Gate.
+
+    `addr_floor_cap_ratio` / `addr_floor_cap_min` are live knobs (see `KNOB_PRESETS`): the `[addr]`
+    floor may take at most `max(addr_floor_cap_min, addr_floor_cap_ratio * budget_tokens)` tokens
+    before the gate starts dropping the lowest-relevance tail.
+
+    Runs BEFORE Dynamic EQ and Soft-Knee Compression (Order Summary #2, p. 298):
+      1. Split-Band De-Esser (Fig. 12.14a, p. 300): isolates sibilant structural chatter
+         (`const`/`imports`/`doc` or `IMPORTS`/`BOILERPLATE`/`DOCS`/`DATA` with zero task
+         relevance) and compresses ONLY that band to `addr` without touching real logic.
+      2. Pre-Compression Noise Gate (Fig. 12.10, pp. 294-295): when zero-relevance `[addr]`
+         background noise alone exceeds 40% of `budget_tokens` (e.g. a 300-event monolith),
+         gates lowest-priority zero-relevance noise BEFORE compression so compressor passes
+         never crush wanted `[full]`/`[stub]` signal to keep irrelevant constants alive.
+         Always keeps >= 2 entries per file and never gates pinned/fused/task/anti-alias spans.
+    """
+    if not comp.events or budget_tokens <= 0:
+        return comp, [], {"deessed_events": 0, "gated_events": 0, "tokens_saved": 0}
+
+    events = [ce.event for ce in comp.events]
+    # Pure symbol/body relevance (no path-name bleed!) so a matching filename never shields 30 unrelated constants
+    rel_sym = score_task_relevance(events, task, include_path_terms=False) if task.strip() else [0.0] * len(events)
+    peak_rel = max(rel_sym, default=0.0)
+    # Adaptive Noise Gate threshold T_gate (Ch. 6 & Ch. 12 Fig. 12.10): room hiss sits above 0.0!
+    gate_thresh = min(0.18, 0.25 * peak_rel) if peak_rel > 0.0 else 0.0
+
+    items = list(comp.events)
+    deessed = 0
+    tokens_saved = 0
+
+    # Stage 1: Split-Band De-Esser — compress unreferenced sibilant bands (`full`/`stub` -> `addr`)
+    sibilant_tok = sum(
+        ce.tokens_used
+        for i, ce in enumerate(items)
+        if (ce.event.kind in _SIBILANT_KINDS or ce.event.band in _SIBILANT_BANDS)
+        and rel_sym[i] <= gate_thresh
+        and ce.reason not in _PINNED_REASONS
+    )
+    deess_active = comp.compressed_total_tokens > int(0.85 * budget_tokens) or sibilant_tok > int(0.25 * budget_tokens)
+    if deess_active:
+        for i, ce in enumerate(items):
+            if ce.mode == "addr" or ce.reason in _PINNED_REASONS or ce.reason in ("synergy_fuse", "reverb_1hop"):
+                continue
+            is_sibilant = ce.event.kind in _SIBILANT_KINDS or ce.event.band in _SIBILANT_BANDS
+            if is_sibilant and rel_sym[i] <= gate_thresh and ce.event.addr_tokens < ce.tokens_used:
+                tokens_saved += ce.tokens_used - ce.event.addr_tokens
+                items[i] = CompressedEvent(ce.event, "addr", ce.event.addr_tokens, "deess_notch")
+                deessed += 1
+
+    # Stage 2: Pre-Compression Noise Gate — guarantee addr floor never swamps >=55% of budget
+    # (Ch. 12 Fig. 12.10 + p. 298 #2: gate lowest-signal tail BEFORE compression so wanted code stays [full]/[stub])
+    gated_ids: list[str] = []
+    addr_floor_tok = sum(ce.event.addr_tokens for ce in items)
+    noise_ceiling = max(240, int(0.35 * budget_tokens))
+    addr_floor_cap = max(int(addr_floor_cap_min), int(addr_floor_cap_ratio * budget_tokens))
+    _signal_reasons = frozenset({"synergy_fuse", "reverb_1hop", "neighbor_guard", "task", "bus_hub", "parallel_upward"})
+
+    # Tier-A candidates: below adaptive gate threshold T_gate (room hiss)
+    # Tier-B fallback (only if addr floor STILL exceeds 45% of budget, e.g. 100+ weak-keyword matches in a monolith):
+    # non-pinned lowest-relevance tail so direct signal retains >=55% of budget for [full]/[stub]!
+    over_floor = addr_floor_tok > addr_floor_cap
+    noise_candidates = [
+        i
+        for i, ce in enumerate(items)
+        if ce.reason not in _PINNED_REASONS
+        and ce.reason not in _signal_reasons
+        and (
+            (
+                rel_sym[i] <= gate_thresh
+                and (ce.mode == "addr" or ce.event.kind in _SIBILANT_KINDS or (over_floor and ce.mode == "stub"))
+            )
+            or over_floor
+        )
+    ]
+    noise_tok = sum(items[i].tokens_used for i in noise_candidates if rel_sym[i] <= gate_thresh)
+
+    if (over_floor or (comp.compressed_total_tokens > budget_tokens and noise_tok > noise_ceiling)) and noise_candidates:
+        file_counts = Counter(ce.event.path for ce in items)
+        # Gate lowest-value noise first: below-threshold room hiss before weak tail, sibilants before code, lowest rel first
+        noise_candidates.sort(
+            key=lambda i: (
+                0 if rel_sym[i] <= gate_thresh else 1,
+                0 if items[i].reason in ("synergy_duck", "deess_notch", "unmask_notch") else 1,
+                0 if items[i].event.kind in _SIBILANT_KINDS else 1,
+                round(rel_sym[i], 3),
+                0 if items[i].mode == "addr" else 1,
+                items[i].event.novelty_crest,
+                -items[i].tokens_used,
+            )
+        )
+        drop_mask = [False] * len(items)
+        target_addr_cut = max(0, addr_floor_tok - addr_floor_cap)
+        target_tok_cut = max(0, noise_tok - noise_ceiling)
+        freed_addr = 0
+        freed_tok = 0
+        for idx in noise_candidates:
+            if freed_addr >= target_addr_cut and (rel_sym[idx] > gate_thresh or freed_tok >= target_tok_cut):
+                break
+            p = items[idx].event.path
+            # Always keep at least 2 entries per file for orientation
+            if file_counts[p] <= 2:
+                continue
+            drop_mask[idx] = True
+            file_counts[p] -= 1
+            freed_addr += items[idx].event.addr_tokens
+            freed_tok += items[idx].tokens_used
+            tokens_saved += items[idx].tokens_used
+            gated_ids.append(items[idx].event.event_id)
+
+        if gated_ids:
+            items = [ce for i, ce in enumerate(items) if not drop_mask[i]]
+
+    rebuilt = _rebuild_comp(comp, items) if (deessed or gated_ids) else comp
+    return rebuilt, gated_ids, {
+        "deessed_events": deessed,
+        "gated_events": len(gated_ids),
+        "tokens_saved": tokens_saved,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch. 4 & Ch. 12 (pp. 302-303): Cross-Adaptive Dynamic Unmasking EQ H(w, L)
+# ---------------------------------------------------------------------------
+
+
+def apply_cross_adaptive_unmask(
+    comp: CompressedSkeleton,
+    *,
+    anchor_path: str = "",
+    task: str = "",
+    collision_floor_tokens: int = 100,
+) -> tuple[CompressedSkeleton, dict[str, Any]]:
+    """Ch. 4 & Ch. 12 Dynamic Unmasking EQ H(w, L): level-dependent notch on colliding companion bands."""
+    paths = {ce.event.path for ce in comp.events}
+    if len(paths) < 2:
+        return comp, {"notched_events": 0, "colliding_bands": [], "tokens_unmasked": 0}
+
+    events = [ce.event for ce in comp.events]
+    rel = score_task_relevance(events, task, include_path_terms=True) if task.strip() else [0.0] * len(events)
+
+    # Accumulate active energy (full/stub tokens) and priority score per (band, path)
+    band_file_tok: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    band_file_score: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for i, ce in enumerate(comp.events):
+        if ce.mode == "addr" or ce.reason in ("synergy_duck", "deess_notch"):
+            continue
+        b, p = ce.event.band, ce.event.path
+        band_file_tok[b][p] += ce.tokens_used
+        pin_bonus = 3.0 if ce.reason in _PINNED_REASONS else (1.0 if p == anchor_path else 0.0)
+        band_file_score[b][p] += rel[i] + pin_bonus + 0.001 * ce.tokens_used
+
+    colliding_bands: list[str] = []
+    dominant_for_band: dict[str, str] = {}
+    for b, file_map in band_file_tok.items():
+        heavy = [p for p, tok in file_map.items() if tok >= collision_floor_tokens]
+        if len(heavy) >= 2:
+            dom = max(heavy, key=lambda p: (band_file_score[b][p], p == anchor_path, file_map[p]))
+            colliding_bands.append(b)
+            dominant_for_band[b] = dom
+
+    if not colliding_bands:
+        return comp, {"notched_events": 0, "colliding_bands": [], "tokens_unmasked": 0}
+
+    items = list(comp.events)
+    notched = 0
+    tokens_saved = 0
+    dynamic_depths: dict[str, float] = {}
+
+    # Ch. 12 pp. 302-303 Dynamic EQ H(w, L): notch attenuation depth grows monotonically with band level L_w
+    for b in sorted(colliding_bands):
+        dom = dominant_for_band[b]
+        by_companion: dict[str, list[int]] = defaultdict(list)
+        for i, ce in enumerate(items):
+            if ce.event.band != b or ce.event.path == dom:
+                continue
+            if ce.reason in _PINNED_REASONS or ce.reason in ("synergy_fuse", "reverb_1hop", "synergy_duck", "deess_notch"):
+                continue
+            if rel[i] >= 0.45:
+                continue
+            if ce.mode in ("full", "stub"):
+                by_companion[ce.event.path].append(i)
+
+        for p, idxs in by_companion.items():
+            band_tok = band_file_tok[b].get(p, 0)
+            if band_tok < collision_floor_tokens:
+                continue
+            # Normalized level L_w >= 1.0 -> describing-function depth D(w, L) in [0.35, 0.95]
+            level_ratio = band_tok / max(1.0, float(collision_floor_tokens))
+            depth = min(0.95, max(0.35, 1.0 - 1.0 / (1.0 + max(0.0, level_ratio - 0.5))))
+            dynamic_depths[b] = max(dynamic_depths.get(b, 0.0), round(depth, 2))
+            target_cut = max(1, int(round(band_tok * depth)))
+            cut_so_far = 0
+            # Lowest relevance and largest bloated events notched first
+            idxs.sort(key=lambda i: (round(rel[i], 4), -items[i].tokens_used))
+            for i in idxs:
+                if cut_so_far >= target_cut:
+                    break
+                ce = items[i]
+                ev = ce.event
+                if ce.mode == "full":
+                    if ev.stub_tokens < ce.tokens_used:
+                        saved = ce.tokens_used - ev.stub_tokens
+                        items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, "unmask_notch")
+                        tokens_saved += saved
+                        cut_so_far += saved
+                        notched += 1
+                    elif rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
+                        saved = ce.tokens_used - ev.addr_tokens
+                        items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
+                        tokens_saved += saved
+                        cut_so_far += saved
+                        notched += 1
+                elif ce.mode == "stub" and level_ratio >= 1.5 and rel[i] <= 0.0 and ev.addr_tokens < ce.tokens_used:
+                    saved = ce.tokens_used - ev.addr_tokens
+                    items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, "unmask_notch")
+                    tokens_saved += saved
+                    cut_so_far += saved
+                    notched += 1
+
+    rebuilt = _rebuild_comp(comp, items) if notched else comp
+    out_meta: dict[str, Any] = {
+        "notched_events": notched,
+        "colliding_bands": sorted(colliding_bands),
+        "tokens_unmasked": tokens_saved,
+    }
+    if dynamic_depths:
+        out_meta["dynamic_depth"] = dynamic_depths
+    return rebuilt, out_meta
+
+
+# ---------------------------------------------------------------------------
+# Ch. 6 (p. 141) & Ch. 12 (pp. 298-301): Lookahead Soft-Knee + Sidechain HPF + Parallel Upward
+# ---------------------------------------------------------------------------
+
+
+def _return_to_threshold_excess_db(x: float, threshold: float = 1.0) -> float:
+    """Ch. 6 (p. 155, Eq. 6.18, Fig. 6.9b) Return-to-threshold log-domain detector excess (dB).
+
+    `threshold` is linear amplitude T_lin > 0 (corresponding to 10^(T_dB/20) in Eq. 6.18).
+    Biases the detector at T_lin (`x_L = max(0, |x| - T_lin)`) and adds T_lin back before
+    log conversion (`20*log10(x_L + T_lin) - 20*log10(T_lin)`), giving 0 dB below threshold
+    with zero attack charging lag and smooth release.
+    """
+    t_lin = float(threshold)
+    if t_lin <= 0.0:
+        raise ValueError("'threshold' must be > 0 (linear amplitude).")
+    x_l = max(0.0, abs(float(x)) - t_lin)
+    x_g = 20.0 * math.log10(x_l + t_lin)
+    t_db = 20.0 * math.log10(t_lin)
+    return round(max(0.0, x_g - t_db), 3)
+
+
+def _soft_knee_gain(x: float, threshold: float = 1.0, ratio: float = 4.0, knee: float = 0.25) -> float:
+    """Reiss & McPherson Ch. 6 (p. 146 Eq. 6.4) soft-knee transfer curve with Eq. 6.18 threshold bias."""
+    if x <= 0.0:
+        return 1.0
+    half_w = knee / 2.0
+    if x <= threshold - half_w:
+        y = x
+    elif x >= threshold + half_w:
+        y = threshold + (x - threshold) / ratio
+    else:
+        diff = x - threshold + half_w
+        y = x + ((1.0 / ratio) - 1.0) * (diff * diff) / (2.0 * max(1e-6, knee))
+    return max(0.05, min(1.0, y / x))
+
+
+def update_session_envelope(
+    state: dict[str, Any],
+    delta_tokens: int,
+    *,
+    turn_budget_tokens: int = 320,
+    tau_attack_turns: float = 1.0,
+    tau_release_fast: float = 3.0,
+    tau_release_slow: float = 6.0,
+    ratio: float = 4.0,
+    knee: float = 0.25,
+) -> dict[str, Any]:
+    """Ch. 6 (pp. 146-155, Eq. 6.4, 6.7, 6.14, 6.16, 6.18) Branching Envelope Follower.
+
+    Tracks per-turn session token pressure `x_L = delta_tokens / turn_budget_tokens`:
+      - Step-invariant coefficients (Eq. 6.7): `alpha = exp(-1 / tau)` (click-free!).
+      - Level-corrected branching peak detector (Eq. 6.14): fast attack when `x_L > y_prev`,
+        smooth release when `x_L <= y_prev`.
+      - SSL-style dual auto-release (p. 149): lengthens `tau_R` from `tau_release_fast` to
+        `tau_release_slow` during sustained multi-turn bloat (`sustained_hot >= 2`), preventing
+        oscillation/pumping.
+      - Feedforward soft-knee gain reduction (Eq. 6.4 & 6.16) returns `recommended_budget_scale`
+        in `[0.25, 1.0]` without ever mutating the frozen prefix.
+    """
+    x_l = max(0.0, float(delta_tokens) / max(1.0, float(turn_budget_tokens)))
+    y_prev = float(state.get("level", 0.0))
+    sustained_hot = int(state.get("sustained_hot", 0))
+
+    if x_l > 1.0:
+        sustained_hot += 1
+    else:
+        sustained_hot = max(0, sustained_hot - 1)
+
+    alpha_a = math.exp(-1.0 / max(0.1, tau_attack_turns))
+    tau_r = tau_release_slow if sustained_hot >= 2 else tau_release_fast
+    alpha_r = math.exp(-1.0 / max(0.1, tau_r))
+
+    if x_l > y_prev:
+        y_l = alpha_a * y_prev + (1.0 - alpha_a) * x_l
+        phase = "attack"
+    elif x_l < y_prev:
+        y_l = alpha_r * y_prev + (1.0 - alpha_r) * x_l
+        phase = "release"
+    else:
+        y_l = y_prev
+        phase = "steady"
+
+    gain = _soft_knee_gain(y_l, threshold=1.0, ratio=ratio, knee=knee)
+    excess_db = _return_to_threshold_excess_db(y_l, threshold=1.0)
+    gr_db = round(max(0.0, -20.0 * math.log10(max(1e-3, gain))), 2)
+
+    state["level"] = round(y_l, 4)
+    state["sustained_hot"] = sustained_hot
+    state["phase"] = phase
+    state["tau_release_turns"] = tau_r
+    state["excess_db"] = excess_db
+    state["gain_reduction_db"] = gr_db
+    state["recommended_budget_scale"] = round(max(0.25, min(1.0, gain)), 3)
+    return dict(state)
+
+
+def apply_lookahead_soft_knee(
+    comp: CompressedSkeleton,
+    budget_tokens: int,
+    *,
+    task: str = "",
+    ratio: float = 4.0,
+    knee_width: float = 0.25,
+    full_promote_raw_cap: int = 220,
+    hysteresis_margin: float = 0.0,
+) -> tuple[CompressedSkeleton, dict[str, Any]]:
+    """Ch. 6 Lookahead Soft-Knee + Ch. 12 Sidechain HPF (p. 301) & Parallel Upward Boost (pp. 298-299).
+
+    `hysteresis_margin` (OpenMC-style dead-band, off at `0.0`): when the frame is over budget by at
+    most `budget_tokens * hysteresis_margin` tokens, nothing is demoted, so a one-token edit near the
+    budget line cannot flip tiers (and bust a KV cache) from one turn to the next.
+
+    `full_promote_raw_cap` is a live knob (see `KNOB_PRESETS`): the parallel upward boost lifts a
+    `stub` to `full` only when its source is at most that many tokens.
+    """
+    paths = list(dict.fromkeys(ce.event.path for ce in comp.events))
+    if len(paths) < 2:
+        return comp, {"active": False, "ratio": ratio, "knee": knee_width, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
+
+    events = [ce.event for ce in comp.events]
+    rel = score_task_relevance(events, task, include_path_terms=True) if task.strip() else [0.0] * len(events)
+
+    # Lookahead Pass with Ch. 12 p. 301 Sidechain High-Pass (ignore sibilant/gated bass noise in weight)
+    file_idxs: dict[str, list[int]] = defaultdict(list)
+    file_tok: dict[str, int] = defaultdict(int)
+    file_weight: dict[str, float] = {}
+    file_floor: dict[str, int] = {}
+
+    for i, ce in enumerate(comp.events):
+        p = ce.event.path
+        file_idxs[p].append(i)
+        file_tok[p] += ce.tokens_used
+
+    for p in paths:
+        idxs = file_idxs[p]
+        ducked_only = all(comp.events[i].reason in ("synergy_duck", "deess_notch") for i in idxs)
+        # Sidechain HPF: compute RMS task relevance over substantive (non-sibilant) symbols
+        hpf_idxs = [
+            i for i in idxs
+            if comp.events[i].event.kind not in _SIBILANT_KINDS
+            and comp.events[i].reason not in ("synergy_duck", "deess_notch", "unmask_notch")
+        ] or idxs
+        rms_rel = math.sqrt(sum((rel[i] * rel[i]) for i in hpf_idxs) / max(1, len(hpf_idxs)))
+        pin_boost = sum(
+            1.2 if comp.events[i].reason in _PINNED_REASONS else (0.5 if comp.events[i].reason in ("synergy_fuse", "reverb_1hop") else 0.0)
+            for i in hpf_idxs
+        )
+        base = 0.05 if ducked_only else 0.20
+        file_weight[p] = base + 2.0 * rms_rel + min(3.0, pin_boost)
+        shortest = min(comp.events[i].event.stub_tokens for i in idxs)
+        file_floor[p] = min(file_tok[p], max(24, shortest))
+
+    total_w = sum(file_weight.values()) or 1.0
+    fair_shares = {p: max(float(file_floor[p]), budget_tokens * (file_weight[p] / total_w)) for p in paths}
+
+    items = list(comp.events)
+    demoted = 0
+    parallel_boosted = 0
+    per_file_gr_db: dict[str, float] = {}
+
+    # Downward Soft-Knee Pass (when total exceeds budget)
+    # Ch. 12 p. 301 Water-Filling Anti-Punching: lean files already <= fair_share stay UNTOUCHED
+    # (0.0 dB GR); only bloated over-share files absorb the remaining budget compression!
+    overage = comp.compressed_total_tokens - budget_tokens
+    in_dead_band = hysteresis_margin > 0 and 0 < overage <= budget_tokens * hysteresis_margin
+    if overage > 0 and not in_dead_band:
+        under_paths = [p for p in paths if file_tok[p] <= fair_shares[p]]
+        over_paths = [p for p in paths if file_tok[p] > fair_shares[p]]
+        locked_tok = sum(file_tok[p] for p in under_paths)
+        over_budget = max(sum(file_floor[p] for p in over_paths), budget_tokens - locked_tok)
+
+        raw_targets: dict[str, float] = {}
+        for p in over_paths:
+            overshoot = file_tok[p] / max(1.0, fair_shares[p])
+            gain = _soft_knee_gain(overshoot, threshold=1.0, ratio=ratio, knee=knee_width)
+            raw_targets[p] = max(float(file_floor[p]), file_tok[p] * gain)
+
+        sum_over = sum(raw_targets.values()) or 1.0
+        over_scale = min(1.0, over_budget / sum_over) if over_paths else 1.0
+        file_quota: dict[str, int] = {}
+        for p in under_paths:
+            file_quota[p] = file_tok[p]
+        for p in over_paths:
+            file_quota[p] = max(file_floor[p], int(round(raw_targets[p] * over_scale)))
+
+        for p in paths:
+            quota = file_quota[p]
+            curr = sum(items[i].tokens_used for i in file_idxs[p])
+            orig_p = curr
+            if curr <= quota:
+                per_file_gr_db[p] = 0.0
+                continue
+
+            def _ev_pri(i: int) -> tuple[int, int, float, int]:
+                ce = items[i]
+                pinned = 2 if ce.reason in _PINNED_REASONS else (1 if ce.reason in ("synergy_fuse", "reverb_1hop", "neighbor_guard") else 0)
+                substantive = 0 if ce.event.kind in _SIBILANT_KINDS else 1
+                return (pinned, substantive, round(rel[i], 4), -ce.tokens_used)
+
+            # Pass A: full -> stub inside over-quota file
+            for i in sorted([k for k in file_idxs[p] if items[k].mode == "full" and items[k].reason not in _PINNED_REASONS], key=_ev_pri):
+                if curr <= quota:
+                    break
+                ev = items[i].event
+                curr -= max(0, items[i].tokens_used - ev.stub_tokens)
+                items[i] = CompressedEvent(ev, "stub", ev.stub_tokens, items[i].reason)
+                demoted += 1
+
+            # Pass B: stub -> addr inside over-quota file (keep >= 1 stub per non-ducked file)
+            stubs = [k for k in file_idxs[p] if items[k].mode == "stub" and items[k].reason not in _PINNED_REASONS]
+            if curr > quota and len(stubs) > 1:
+                for i in sorted(stubs, key=_ev_pri)[:-1]:
+                    if curr <= quota:
+                        break
+                    ev = items[i].event
+                    curr -= max(0, items[i].tokens_used - ev.addr_tokens)
+                    items[i] = CompressedEvent(ev, "addr", ev.addr_tokens, items[i].reason)
+                    demoted += 1
+
+            gr = -20.0 * math.log10(max(1e-3, curr / max(1, orig_p)))
+            per_file_gr_db[p] = round(max(0.0, gr), 2)
+
+    # Ch. 12 pp. 298-299 (Fig. 12.12) Parallel Upward Compression:
+    # Lift quiet/under-threshold companion files (curr < fair_share) when budget headroom remains,
+    # preserving quiet invariants without disturbing loud hot-path peaks!
+    curr_total = sum(ce.tokens_used for ce in items)
+    headroom = budget_tokens - curr_total
+    if headroom >= 24:
+        for p in paths:
+            if headroom < 24:
+                break
+            p_idxs = file_idxs[p]
+            if all(items[i].reason in ("synergy_duck", "deess_notch") for i in p_idxs):
+                continue
+            curr_p = sum(items[i].tokens_used for i in p_idxs)
+            if curr_p >= fair_shares[p]:
+                continue
+            # Pick top substantive compressed symbol in this quiet file to upward-boost
+            cands = [
+                i for i in p_idxs
+                if items[i].mode in ("addr", "stub")
+                and items[i].event.kind in _CODE_KINDS
+                and items[i].reason not in ("synergy_duck", "deess_notch")
+                and (not task.strip() or rel[i] > 0.0)
+            ]
+            if not cands:
+                continue
+            cands.sort(key=lambda i: (-rel[i], -items[i].event.novelty_crest))
+            for i in cands[:2]:
+                ev = items[i].event
+                target_mode = "full" if (items[i].mode == "stub" and ev.raw_tokens <= full_promote_raw_cap) else ("stub" if items[i].mode == "addr" else None)
+                if target_mode is None:
+                    continue
+                target_tok = ev.raw_tokens if target_mode == "full" else ev.stub_tokens
+                delta = target_tok - items[i].tokens_used
+                if delta <= 0 or delta > headroom or (curr_p + delta) > fair_shares[p] * 1.15:
+                    continue
+                items[i] = CompressedEvent(ev, target_mode, target_tok, "parallel_upward")
+                curr_p += delta
+                headroom -= delta
+                parallel_boosted += 1
+
+    changed = demoted > 0 or parallel_boosted > 0
+    rebuilt = _rebuild_comp(comp, items) if changed else comp
+    total_gr_db = -20.0 * math.log10(max(1e-3, rebuilt.compressed_total_tokens / max(1, comp.compressed_total_tokens)))
+    return rebuilt, {
+        "active": changed,
+        "ratio": ratio,
+        "knee": knee_width,
+        "detector_mode": "return_to_threshold_eq6_18",
+        "gain_reduction_db": round(max(0.0, total_gr_db), 2),
+        "demoted_events": demoted,
+        "parallel_boosted": parallel_boosted,
+        "per_file_gr_db": {k: v for k, v in per_file_gr_db.items() if v > 0.0},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch. 9 (p. 213): Mid/Side (M/S) Stereo Matrix for Correlated Files / Swarms
+# ---------------------------------------------------------------------------
+
+
+def _norm_body_hash(text: str) -> str:
+    norm_lines = [
+        re.sub(r"\s+", " ", ln.strip())
+        for ln in text.splitlines()
+        if ln.strip() and not ln.strip().startswith(("#", "//"))
+    ]
+    return hashlib.sha256("\n".join(norm_lines).encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def _leaf_name(ev: SkeletonEvent) -> str:
+    return ev.event_id.split("::", 1)[-1]
+
+
+def mid_side_encode(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    *,
+    task: str = "",
+    budget_tokens: int = 2_000,
+) -> dict[str, Any]:
+    """Ch. 10 Mid/Side (`M/S`) Matrix: emit shared core ONCE (Mid) and unique deltas per channel (Side)."""
+    paths = list(sources_by_path.keys())
+    raw_total = sum(estimate_tokens(t) for t in sources_by_path.values())
+    if len(paths) < 2:
+        raise ValueError("mode='mid_side' requires at least 2 paths to decompose Mid (shared) vs Side (delta).")
+
+    # 1. Shared Imports/Includes (Mid) vs Unique Imports (Side)
+    imports_by_file: dict[str, list[str]] = {}
+    import_counts: Counter[str] = Counter()
+    for p in paths:
+        seen_p: set[str] = set()
+        imp_list: list[str] = []
+        for ln in sources_by_path[p].splitlines():
+            if _IMPORT_LINE_RX.match(ln):
+                norm = " ".join(ln.strip().split())
+                if norm not in seen_p:
+                    seen_p.add(norm)
+                    imp_list.append(norm)
+                    import_counts[norm] += 1
+        imports_by_file[p] = imp_list
+
+    shared_imports = sorted(ln for ln, c in import_counts.items() if c >= 2)
+    shared_import_set = set(shared_imports)
+
+    # 2. Group code/doc events by normalized body hash (Identical Mid) and leaf symbol name (Shared Contract)
+    by_hash: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
+    by_leaf: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
+    all_evs: list[SkeletonEvent] = []
+    for p in paths:
+        src = sources_by_path[p]
+        for ev in events_by_path.get(p, ()):
+            if ev.kind == "imports":
+                continue
+            body = _slice_event_body(ev, src)
+            h = _norm_body_hash(body)
+            by_hash[h].append((p, ev, body))
+            by_leaf[_leaf_name(ev)].append((p, ev, body))
+            all_evs.append(ev)
+
+    rel_map: dict[str, float] = {}
+    if task.strip() and all_evs:
+        scores = score_task_relevance(all_evs, task, include_path_terms=True)
+        rel_map = {ev.event_id: sc for ev, sc in zip(all_evs, scores)}
+
+    mid_identical_ids: set[str] = set()
+    mid_blocks: list[str] = []
+    shared_identical_count = 0
+
+    if shared_imports:
+        imp_preview = "\n".join(shared_imports[:18])
+        more = f"\n# (+{len(shared_imports) - 18} more shared imports)" if len(shared_imports) > 18 else ""
+        mid_blocks.append(f"## MID · Shared Imports ({len(shared_imports)} common across >=2 files)\n{imp_preview}{more}")
+
+    # Identical blocks across >= 2 distinct files -> emit ONCE in Mid
+    ident_groups: list[tuple[float, str, list[tuple[str, SkeletonEvent, str]]]] = []
+    for h, grp in by_hash.items():
+        distinct_files = {p for p, _, _ in grp}
+        if len(distinct_files) >= 2:
+            pri = max(rel_map.get(ev.event_id, 0.0) for _, ev, _ in grp)
+            ident_groups.append((pri, h, grp))
+    ident_groups.sort(key=lambda x: (-x[0], -len(x[2]), x[2][0][1].event_id))
+
+    for _, _, grp in ident_groups:
+        shared_identical_count += 1
+        locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for p, ev, _ in grp[:4])
+        rep_p, rep_ev, rep_body = grp[0]
+        for _, ev, _ in grp:
+            mid_identical_ids.add(ev.event_id)
+        # Keep compact stub if huge, full if concise
+        content = rep_body if estimate_tokens(rep_body) <= 140 else rep_ev.signature
+        mid_blocks.append(f"## MID · Identical `{_leaf_name(rep_ev)}` [{locs}]\n{content}")
+
+    # Shared symbol names with DIVERGENT implementations -> shared signature in Mid, unified diff in Side
+    divergent_ids: set[str] = set()
+    divergent_diffs: dict[str, list[str]] = defaultdict(list)
+    shared_divergent_count = 0
+
+    for leaf, grp in sorted(by_leaf.items()):
+        # Skip ones already captured identically across all occurrences
+        rem = [(p, ev, b) for p, ev, b in grp if ev.event_id not in mid_identical_ids]
+        distinct_files = list(dict.fromkeys(p for p, _, _ in rem))
+        if len(distinct_files) < 2:
+            continue
+        shared_divergent_count += 1
+        base_p, base_ev, base_body = rem[0]
+        locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for p, ev, _ in rem[:4])
+        mid_blocks.append(f"## MID · Shared Contract `{leaf}` [{locs}]\n{base_ev.signature}")
+        for p, ev, body in rem:
+            divergent_ids.add(ev.event_id)
+        # Compute compact symmetric diff against base_p for each subsequent channel
+        base_lines = base_body.splitlines()
+        for p, ev, body in rem[1:]:
+            diff_lines = list(
+                difflib.unified_diff(
+                    base_lines,
+                    body.splitlines(),
+                    fromfile=f"{base_p}:{leaf}",
+                    tofile=f"{p}:{leaf}",
+                    n=1,
+                    lineterm="",
+                )
+            )
+            if diff_lines:
+                clipped = diff_lines[:24]
+                if len(diff_lines) > 24:
+                    clipped.append(f"... (+{len(diff_lines) - 24} diff lines; hydrate {ev.event_id})")
+                divergent_diffs[p].append("\n".join(clipped))
+
+    # 3. Side Channels: unique symbols + divergent diffs per file
+    side_blocks_by_file: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    for p in paths:
+        uniq_imp = [ln for ln in imports_by_file[p] if ln not in shared_import_set]
+        if uniq_imp:
+            side_blocks_by_file[p].append((0.1, f"# unique imports ({len(uniq_imp)}): " + "; ".join(uniq_imp[:6])))
+        for diff_txt in divergent_diffs.get(p, ()):
+            side_blocks_by_file[p].append((2.0, diff_txt))
+        for ev in events_by_path.get(p, ()):
+            if ev.kind == "imports" or ev.event_id in mid_identical_ids or ev.event_id in divergent_ids:
+                continue
+            src = sources_by_path[p]
+            body = _slice_event_body(ev, src)
+            r_sc = rel_map.get(ev.event_id, 0.0)
+            slew = measure_event_slew(ev, src)
+            pri = 1.5 * r_sc + (0.45 if slew["nyquist_exceeded"] else 0.0) + 0.1 * ev.novelty_crest
+            if (r_sc > 0.15 or slew["nyquist_exceeded"]) and estimate_tokens(body) <= 130:
+                blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE full]\n{body}"
+            else:
+                blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE stub]\n{ev.signature}"
+            side_blocks_by_file[p].append((pri, blk))
+        side_blocks_by_file[p].sort(key=lambda x: -x[0])
+
+    # 4. Pack Mid + Side cleanly under budget_tokens
+    task_hdr = f" | task: {task[:120]}" if task.strip() else ""
+    header = f"# PRISM MID/SIDE (M/S) MATRIX | channels={len(paths)} ({', '.join(paths)}){task_hdr}\n"
+    avail = max(80, budget_tokens - estimate_tokens(header) - 56)
+    mid_cap = max(64, int(avail * 0.55))
+
+    emitted_mid: list[str] = []
+    mid_tok_used = 0
+    truncated = False
+    for blk in mid_blocks:
+        t = estimate_tokens(blk) + 4
+        if mid_tok_used + t > mid_cap and emitted_mid:
+            truncated = True
+            continue
+        emitted_mid.append(blk)
+        mid_tok_used += t
+
+    side_budget = max(48, avail - mid_tok_used)
+    per_side_cap = max(32, side_budget // len(paths))
+    emitted_side_sections: list[str] = []
+    side_tok_used = 0
+    for p in paths:
+        sec_hdr = f"## SIDE · {p} (unique delta)"
+        sec_lines = [sec_hdr]
+        used_p = estimate_tokens(sec_hdr) + 4
+        for _, blk in side_blocks_by_file[p]:
+            t = estimate_tokens(blk) + 2
+            if used_p + t > per_side_cap and len(sec_lines) > 1:
+                truncated = True
+                break
+            sec_lines.append(blk)
+            used_p += t
+        if len(sec_lines) == 1:
+            sec_lines.append("(identical to Mid — zero unique Side delta)")
+        sec_txt = "\n".join(sec_lines)
+        side_tok_used += estimate_tokens(sec_txt)
+        emitted_side_sections.append(sec_txt)
+
+    mid_body = "\n\n".join(emitted_mid) if emitted_mid else "(No shared Mid structure detected — channels are orthogonal.)"
+    side_body = "\n\n".join(emitted_side_sections)
+    mid_tokens = estimate_tokens(mid_body) if emitted_mid else 0
+    side_tokens = max(0, side_tok_used)
+    stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
+
+    body = f"{mid_body}\n\n{side_body}"
+    pkt_tok = estimate_tokens(header + "\n" + body) + 40
+    packet = ""
+    for _ in range(5):
+        ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+        saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+        footer = (
+            f"\n# PRISM M/S FOOTER | raw={raw_total:,} tok -> ms={pkt_tok:,} tok ({ratio:.2f}x, {saved:.1f}% saved) "
+            f"| mid={mid_tokens:,} tok, side={side_tokens:,} tok, width={stereo_width:.3f} "
+            f"| shared_imports={len(shared_imports)}, identical={shared_identical_count}, divergent={shared_divergent_count}"
+        )
+        packet = f"{header}\n{body}\n{footer}\n"
+        counted = estimate_tokens(packet)
+        if counted == pkt_tok:
+            break
+        pkt_tok = counted
+
+    ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+    saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+    return {
+        "raw_tokens": raw_total,
+        "packet_tokens": pkt_tok,
+        "compression_ratio": ratio,
+        "savings_pct": saved,
+        "mid_tokens": mid_tokens,
+        "side_tokens": side_tokens,
+        "stereo_width": stereo_width,
+        "shared_imports": len(shared_imports),
+        "shared_identical_blocks": shared_identical_count,
+        "shared_divergent_symbols": shared_divergent_count,
+        "truncated": truncated,
+        "packet": packet,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Difference Sideband
+# ---------------------------------------------------------------------------
+
+
+def vocoder_cross_synth(
+    modulator_label: str,
+    modulator_text: str,
+    modulator_events: Sequence[SkeletonEvent],
+    carrier_sources: Mapping[str, str],
+    carrier_events: Sequence[SkeletonEvent],
+    *,
+    task: str = "",
+    budget_tokens: int = 2_000,
+) -> dict[str, Any]:
+    """Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator).
+
+    Modulator's 12-band envelope + symbol resonances gate the Carrier events; high-slew
+    carrier functions receiving zero excitation surface as ``ring_diff_untested``.
+    """
+    mod_plus_task = f"{modulator_text}\n{task}"
+    raw_carrier_tok = sum(estimate_tokens(t) for t in carrier_sources.values())
+    raw_mod_tok = estimate_tokens(modulator_text) if modulator_text else 0
+    raw_total = raw_carrier_tok + (raw_mod_tok if modulator_label not in carrier_sources else 0)
+
+    # 1. Extract 12-band spectral envelope from Modulator
+    band_raw: Counter[str] = Counter()
+    for ev in modulator_events:
+        band_raw[ev.band] += max(1, ev.raw_tokens)
+    max_b = max(band_raw.values()) if band_raw else 1
+    envelope: dict[str, float] = {b: round(band_raw.get(b, 0) / max_b, 3) for b in SE_BIN_KEYS}
+
+    # 2. Extract Modulator excitation lexicon (called symbols, attrs, identifiers, stems)
+    mod_calls = {m.group(1).lower() for m in _CALL_IDENT_RX.finditer(mod_plus_task)} - _MOD_STOP
+    mod_attrs = {m.group(1).lower() for m in _ATTR_IDENT_RX.finditer(mod_plus_task)} - _MOD_STOP
+    mod_idents = {m.group(1).lower() for m in _IDENT_RX.finditer(mod_plus_task)} - _MOD_STOP
+    mod_terms = {t for t in _terms(mod_plus_task) if len(t) >= 3 and t not in _MOD_STOP}
+
+    # Compute IDF across carrier events and high-pass filter out DC/common-mode domain nouns (>35% DF)
+    n_carr = max(1, len(carrier_events))
+    df: Counter[str] = Counter()
+    for ev in carrier_events:
+        for t in ev.body_terms:
+            if t in mod_terms:
+                df[t] += 1
+    rare_mod_terms = {t for t in mod_terms if (df.get(t, 0) / n_carr) <= 0.35}
+
+    # 3. Multiply Modulator envelope onto every Carrier event + isolate Ring-Mod difference sideband
+    scored: list[dict[str, Any]] = []
+    ring_diff_untested: list[dict[str, Any]] = []
+
+    for ev in carrier_events:
+        src = carrier_sources.get(ev.path, "")
+        leaf = _leaf_name(ev).split(".")[-1].lower()
+        # Cross-band harmonic coupling: direct symbol resonance isn't crushed when
+        # modulator is TEST/DOCS and carrier is BUSINESS/API/DB; matching band boosts it further.
+        band_gain = 0.65 + 0.55 * envelope.get(ev.band, 0.0)
+
+        sym_res = 0.0
+        direct_hit = False
+        hit_reasons: list[str] = []
+        if leaf in mod_calls:
+            sym_res += 3.0
+            direct_hit = True
+            hit_reasons.append(f"call:{leaf}")
+        elif leaf in mod_attrs or leaf in mod_idents:
+            sym_res += 2.2
+            direct_hit = True
+            hit_reasons.append(f"sym:{leaf}")
+
+        term_overlap = ev.body_terms & rare_mod_terms
+        if term_overlap:
+            idf_sum = sum(math.log((n_carr + 1.5) / (df.get(t, 0) + 0.5)) for t in term_overlap)
+            sym_res += min(2.0, 0.35 * idf_sum / math.sqrt(max(1, len(ev.body_terms))))
+
+        excitation = round(band_gain * sym_res, 3)
+        slew = measure_event_slew(ev, src)
+        # Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator): high-slew carrier code unreferenced by modulator
+        if ev.kind in _CODE_KINDS and not direct_hit and excitation < 0.45 and (slew["nyquist_exceeded"] or slew["transients"] >= 3):
+            ring_diff_untested.append(
+                {
+                    "event_id": ev.event_id,
+                    "band": ev.band,
+                    "slew_rate": slew["slew_rate"],
+                    "transients": slew["transients"],
+                    "raw_tokens": ev.raw_tokens,
+                }
+            )
+        scored.append(
+            {
+                "event": ev,
+                "excitation": excitation,
+                "band_gain": round(band_gain, 3),
+                "slew": slew,
+                "reasons": hit_reasons,
+            }
+        )
+
+    ring_diff_untested.sort(key=lambda r: (-r["slew_rate"], -r["transients"], -r["raw_tokens"]))
+    scored.sort(key=lambda r: (-r["excitation"], -r["slew"]["slew_rate"], r["event"].path, r["event"].start_line))
+
+    # 4. Pack excited Carrier spans under strict budget_tokens
+    active_bands = sorted([(b, v) for b, v in envelope.items() if v > 0.0], key=lambda x: -x[1])[:5]
+    env_str = ", ".join(f"{b}={v:.2f}" for b, v in active_bands) if active_bands else "flat"
+    header = (
+        f"# PRISM CHANNEL VOCODER | modulator={modulator_label} | carriers={len(carrier_sources)} "
+        f"| envelope=[{env_str}]\n"
+    )
+    avail = max(80, budget_tokens - estimate_tokens(header) - 80)
+
+    blocks: list[str] = []
+    used = 0
+    included_full = 0
+    included_stub = 0
+    gated_count = 0
+    truncated = False
+
+    for row in scored:
+        ev = row["event"]
+        exc = row["excitation"]
+        src = carrier_sources.get(ev.path, "")
+        if exc >= 1.25 and (used + ev.raw_tokens + 16 <= avail or not blocks):
+            body = _slice_event_body(ev, src)
+            blk = f"## VOCODER [full · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})\n{body}"
+            t = estimate_tokens(blk) + 2
+            if used + t <= avail or not blocks:
+                blocks.append(blk)
+                used += t
+                included_full += 1
+                continue
+        if exc >= 0.30:
+            blk = f"# VOCODER [stub · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}) :: {ev.signature}"
+            t = estimate_tokens(blk) + 2
+            if used + t <= avail or not blocks:
+                blocks.append(blk)
+                used += t
+                included_stub += 1
+                continue
+            truncated = True
+        else:
+            gated_count += 1
+
+    # Append compact Ring-Mod difference sideband (untested high-slew paths)
+    ring_note = ""
+    if ring_diff_untested:
+        top_u = ", ".join(f"{r['event_id']}(slew={r['slew_rate']:.2f})" for r in ring_diff_untested[:6])
+        ring_note = f"\n# @ring_diff_untested (f_carrier - f_modulator, {len(ring_diff_untested)} high-slew): {top_u}"
+
+    body_txt = ("\n\n".join(blocks) if blocks else "(No carrier symbols excited by modulator.)") + ring_note
+    pkt_tok = estimate_tokens(header + "\n" + body_txt) + 42
+    packet = ""
+    for _ in range(5):
+        ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+        saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+        footer = (
+            f"\n# PRISM VOCODER FOOTER | raw={raw_total:,} tok -> vocoded={pkt_tok:,} tok "
+            f"({ratio:.2f}x, {saved:.1f}% saved) | full={included_full}, stub={included_stub}, "
+            f"gated={gated_count}, ring_diff_untested={len(ring_diff_untested)}"
+        )
+        packet = f"{header}\n{body_txt}\n{footer}\n"
+        counted = estimate_tokens(packet)
+        if counted == pkt_tok:
+            break
+        pkt_tok = counted
+
+    ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+    saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+    return {
+        "modulator": modulator_label,
+        "carriers": sorted(carrier_sources.keys()),
+        "envelope": {b: v for b, v in active_bands},
+        "raw_tokens": raw_total,
+        "packet_tokens": pkt_tok,
+        "compression_ratio": ratio,
+        "savings_pct": saved,
+        "excited_full": included_full,
+        "excited_stub": included_stub,
+        "gated_events": gated_count,
+        "ring_diff_untested": ring_diff_untested[:12],
+        "truncated": truncated,
+        "packet": packet,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch. 11: Convolution Repo Impulse Response (IR) + Ch. 2-3 IIR Comb Notch
+# ---------------------------------------------------------------------------
+
+
+def build_repo_ir(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    *,
+    additive_duality: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ch. 11 Convolution Repo Impulse Response: <=160-token architectural room fingerprint."""
+    band_tok: Counter[str] = Counter()
+    walls: list[dict[str, Any]] = []
+    leaf_files: dict[str, set[str]] = defaultdict(set)
+    has_tests = False
+    has_impl = False
+
+    for p, txt in sources_by_path.items():
+        low_p = p.lower()
+        if "test" in Path(low_p).name:
+            has_tests = True
+        else:
+            has_impl = True
+        evs = events_by_path.get(p, ())
+        max_slew = 0.0
+        hot_count = 0
+        for ev in evs:
+            band_tok[ev.band] += max(1, ev.raw_tokens)
+            if ev.kind in _CODE_KINDS:
+                leaf_files[_leaf_name(ev)].add(p)
+                m = measure_event_slew(ev, txt)
+                if m["slew_rate"] > max_slew:
+                    max_slew = m["slew_rate"]
+                if m["nyquist_exceeded"]:
+                    hot_count += 1
+        walls.append(
+            {
+                "path": p,
+                "est_tokens": estimate_tokens(txt),
+                "max_slew_rate": round(max_slew, 3),
+                "nyquist_hotspots": hot_count,
+            }
+        )
+
+    tot_b = sum(band_tok.values()) or 1
+    room_modes = [
+        {"band": b, "share_pct": round(100.0 * c / tot_b, 1)}
+        for b, c in band_tok.most_common(3)
+    ]
+    walls.sort(key=lambda w: (-w["nyquist_hotspots"], -w["max_slew_rate"], -w["est_tokens"]))
+    top_walls = walls[:3]
+
+    cavities: list[str] = []
+    if additive_duality and isinstance(additive_duality.get("open_gaps"), list):
+        cavities = [str(g.get("band")) for g in additive_duality["open_gaps"][:4] if g.get("band")]
+    else:
+        for b in ("TESTS", "CONTRACT", "TYPES", "BUILD"):
+            if band_tok.get(b, 0) == 0:
+                cavities.append(b)
+
+    shared_sym_ratio = (
+        sum(1 for fs in leaf_files.values() if len(fs) >= 2) / max(1, len(leaf_files))
+        if len(sources_by_path) >= 2
+        else 0.0
+    )
+    # Ch. 11 pp. 254-255 (Eq. 11.1-11.2) Norris-Eyring acoustic absorption alpha & RT60 (hops to -60 dB):
+    # Higher coupling (shared_sym_ratio + hotspots) => lower absorption alpha => longer RT60 reverberation!
+    total_hot = sum(w["nyquist_hotspots"] for w in walls)
+    total_ev_count = sum(len(events_by_path.get(p, ())) for p in sources_by_path) or 1
+    coupling = min(0.85, 0.55 * shared_sym_ratio + 0.35 * min(1.0, total_hot / max(4.0, total_ev_count * 0.25)))
+    absorption_alpha = round(max(0.15, min(0.95, 1.0 - coupling)), 3)
+    # Norris-Eyring: (1 - alpha)^n = 10^-6 => n_60 = -6 / log10(1 - alpha) (in abstract reflection hops)
+    rt60_hops = round(min(12.0, -6.0 / math.log10(max(1e-4, 1.0 - absorption_alpha))) / 3.0, 2)
+
+    if len(sources_by_path) >= 8:
+        rec_fx = "granular"
+    elif has_tests and has_impl and len(sources_by_path) >= 2:
+        rec_fx = "vocoder"
+    elif len(sources_by_path) >= 4 and shared_sym_ratio >= 0.12:
+        rec_fx = "ambisonic"
+    elif shared_sym_ratio >= 0.20:
+        rec_fx = "mid_side"
+    else:
+        rec_fx = "skeleton+anti_alias"
+
+    modes_s = ", ".join(f"{m['band']}({m['share_pct']:.0f}%)" for m in room_modes) or "none"
+    walls_s = ", ".join(
+        f"{Path(w['path']).name}[{w['est_tokens']}t,slew={w['max_slew_rate']:.2f},hot={w['nyquist_hotspots']}]"
+        for w in top_walls
+    ) or "none"
+    cav_s = ", ".join(cavities) if cavities else "none"
+    ir_prompt = (
+        f"@repo_ir[files={len(sources_by_path)}, alpha={absorption_alpha:.2f}, rt60={rt60_hops:.1f}h, fx={rec_fx}]\n"
+        f"  modes: {modes_s}\n"
+        f"  walls(anti_alias): {walls_s}\n"
+        f"  cavities: {cav_s}"
+    )
+    return {
+        "files": len(sources_by_path),
+        "room_modes": room_modes,
+        "hard_walls": top_walls,
+        "cavities": cavities,
+        "shared_symbol_ratio": round(shared_sym_ratio, 3),
+        "absorption_alpha": absorption_alpha,
+        "rt60_hops": rt60_hops,
+        "recommended_fx": rec_fx,
+        "ir_tokens": estimate_tokens(ir_prompt),
+        "ir_prompt": ir_prompt,
+    }
+
+
+def comb_notch_note(
+    note: str,
+    prior_seen_lines: set[str],
+    *,
+    min_line_chars: int = 24,
+) -> tuple[str, int]:
+    """Ch. 2-3 IIR Comb Filter (`1 - z^-D`): cancel repeated boilerplate lines across session turns."""
+    if not note or not note.strip():
+        return note, 0
+    out_lines: list[str] = []
+    cancelled = 0
+    for ln in note.splitlines():
+        norm = " ".join(ln.strip().split())
+        if len(norm) >= min_line_chars and norm in prior_seen_lines:
+            cancelled += 1
+            continue
+        if len(norm) >= min_line_chars:
+            prior_seen_lines.add(norm)
+        out_lines.append(ln)
+    if cancelled:
+        out_lines.append(f"@comb_notch[cancelled={cancelled} repeated line(s) from prior turns]")
+    return "\n".join(out_lines), cancelled
+
+
+# ---------------------------------------------------------------------------
+# Ch. 9 (pp. 220-221, Eq. 9.13-9.16, Fig. 9.5): First-Order Ambisonics B-Format (W, X, Y, Z)
+# ---------------------------------------------------------------------------
+
+_ELEVATION_UP_RX = re.compile(
+    r"\b(?:contract|schema|type|types|invariant|guard|test|tests|spec|rule|rules|assert|verify|oracle|interface|protocol|api)\b",
+    re.IGNORECASE,
+)
+_ELEVATION_DOWN_RX = re.compile(
+    r"\b(?:ffi|ctypes|cdll|native|wasm|cpp|c\+\+|abi|sql|db|storage|loader|memory|malloc|unsafe|slew|binary|asm|register)\b",
+    re.IGNORECASE,
+)
+_LATERAL_DIFF_RX = re.compile(
+    r"\b(?:diff|compare|comparison|drift|diverge|divergence|parity|vs|versus|across|migrate|migration|port|normalize|sibling|siblings)\b",
+    re.IGNORECASE,
+)
+_BAND_ELEVATION: dict[str, float] = {
+    "CONTRACT": 1.0,
+    "TYPES": 0.95,
+    "PROCESS": 0.90,
+    "TESTS": 0.65,
+    "LEDGER": 0.60,
+    "BUSINESS": 0.0,
+    "MODEL": 0.05,
+    "MODELS": 0.05,
+    "ROUTING": 0.10,
+    "UI": 0.15,
+    "CORE": 0.0,
+    "DATA": -0.55,
+    "STORAGE": -0.65,
+    "DOCS": -0.45,
+    "BUILD": -0.75,
+    "FFI": -1.0,
+    "NATIVE": -1.0,
+    "BOILERPLATE": -0.85,
+    "IMPORTS": -0.90,
+}
+
+
+def _event_elevation_z(ev: SkeletonEvent, body: str) -> float:
+    """Map an event to vertical abstraction elevation z = sin(theta) in [-1.0, +1.0]."""
+    if ev.kind in ("imports",):
+        return -0.90
+    if ev.kind == "doc":
+        return -0.45
+    base_z = _BAND_ELEVATION.get(ev.band, 0.0)
+    low_p = ev.path.replace("\\", "/").lower()
+    base_name = Path(low_p).name
+    is_test_file = (
+        base_name.startswith("test_")
+        or base_name.endswith(("_test.py", "_test.ts", "_test.js", ".test.ts", ".test.js", "_test.cpp"))
+        or "/tests/" in f"/{low_p}"
+    )
+    if is_test_file:
+        return max(base_z, 0.65)
+    if base_name.startswith("_native") or low_p.endswith((".c", ".cc", ".cpp", ".h", ".hpp")):
+        return min(base_z, -0.85)
+    if _MUTATION_RX.search(body):
+        return min(base_z, -0.75)
+    return base_z
+
+
+def _infer_bformat_steering(task: str) -> tuple[float, float, str]:
+    """Derive Ambisonic virtual-microphone steering (azimuth_deg psi, elevation_deg theta, label)."""
+    up_hits = len(_ELEVATION_UP_RX.findall(task))
+    down_hits = len(_ELEVATION_DOWN_RX.findall(task))
+    lat_hits = len(_LATERAL_DIFF_RX.findall(task))
+
+    if up_hits > down_hits and up_hits > 0:
+        elev_deg = 45.0
+        z_tag = "+Z(contracts/tests)"
+    elif down_hits > up_hits and down_hits > 0:
+        elev_deg = -45.0
+        z_tag = "-Z(ffi/native)"
+    else:
+        elev_deg = 0.0
+        z_tag = "0Z(domain)"
+
+    if lat_hits > 0:
+        azim_deg = 60.0
+        xy_tag = "Y(lateral-diff)"
+    else:
+        azim_deg = 0.0
+        xy_tag = "+X(front-focus)"
+
+    return azim_deg, elev_deg, f"{xy_tag}+{z_tag}"
+
+
+def _solve_3x3(
+    c0: tuple[float, float, float],
+    c1: tuple[float, float, float],
+    c2: tuple[float, float, float],
+    p: tuple[float, float, float],
+) -> tuple[float, float, float] | None:
+    """Exact pure-stdlib 3x3 linear solve L * g = p via Cramer's rule (Ch. 9 Eq. 9.11)."""
+    def _det(a: tuple[float, float, float], b: tuple[float, float, float], c: tuple[float, float, float]) -> float:
+        return (
+            a[0] * (b[1] * c[2] - b[2] * c[1])
+            - b[0] * (a[1] * c[2] - a[2] * c[1])
+            + c[0] * (a[1] * b[2] - a[2] * b[1])
+        )
+
+    d = _det(c0, c1, c2)
+    if abs(d) < 1e-6:
+        return None
+    return (_det(p, c1, c2) / d, _det(c0, p, c2) / d, _det(c0, c1, p) / d)
+
+
+def solve_vbap_3d(
+    speaker_vectors: Mapping[str, tuple[float, float, float]],
+    target_vec: tuple[float, float, float],
+) -> list[dict[str, Any]]:
+    """Ch. 9 (pp. 216-219, Eq. 9.8-9.12) Vector Base Amplitude Panning (3D VBAP).
+
+    Solves `g = L^-1 * p` (Eq. 9.11) over unit file vectors `l_n, l_m, l_k` and normalizes
+    to constant power `sqrt(g_n^2 + g_m^2 + g_k^2) = 1` (Eq. 9.12, eliminating the linear
+    cross-fade 'hole in the middle'). Falls back cleanly to Eq. 9.8 2D constant-power
+    panning for 2 files or degenerate collinear layouts.
+    """
+    names = list(speaker_vectors.keys())
+    if not names:
+        return []
+    if len(names) == 1:
+        return [{"file": names[0], "gain": 1.0, "power_pct": 100.0, "fallback": False}]
+
+    px, py, pz = target_vec
+    if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
+        px, py, pz = 1.0, 0.0, 0.0
+    p_norm = math.sqrt(px * px + py * py + pz * pz)
+    degenerate_target = p_norm < 1e-9
+    p = (1.0, 0.0, 0.0) if degenerate_target else (px / p_norm, py / p_norm, pz / p_norm)
+
+    # Normalize each speaker vector to unit length on the sphere
+    unit_vecs: dict[str, tuple[float, float, float]] = {}
+    for idx, nm in enumerate(names):
+        vx, vy, vz = speaker_vectors[nm]
+        if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+            vn = 0.0
+        else:
+            vn = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if vn < 1e-6:
+            ang = 2.0 * math.pi * idx / len(names)
+            unit_vecs[nm] = (math.cos(ang), math.sin(ang), 0.0)
+        else:
+            unit_vecs[nm] = (vx / vn, vy / vn, vz / vn)
+
+    if len(names) >= 3 and not degenerate_target:
+        # Rank top 8 speakers closest to p so triplet search stays strictly bounded O(1)
+        ranked = sorted(
+            names,
+            key=lambda nm: -(unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2]),
+        )[:8]
+        best_triplet: tuple[float, tuple[str, str, str], tuple[float, float, float]] | None = None
+        for i in range(len(ranked)):
+            for j in range(i + 1, len(ranked)):
+                for k in range(j + 1, len(ranked)):
+                    n0, n1, n2 = ranked[i], ranked[j], ranked[k]
+                    sol = _solve_3x3(unit_vecs[n0], unit_vecs[n1], unit_vecs[n2], p)
+                    if sol is None:
+                        continue
+                    g0, g1, g2 = sol
+                    if g0 >= -1e-4 and g1 >= -1e-4 and g2 >= -1e-4:
+                        g0, g1, g2 = max(0.0, g0), max(0.0, g1), max(0.0, g2)
+                        gn = math.sqrt(g0 * g0 + g1 * g1 + g2 * g2)
+                        if gn < 1e-6:
+                            continue
+                        ng = (g0 / gn, g1 / gn, g2 / gn)
+                        # Prefer tightest enclosing cone (highest weighted cosine similarity to p)
+                        align = sum(
+                            ng[m] * (unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2])
+                            for m, nm in enumerate((n0, n1, n2))
+                        )
+                        if best_triplet is None or align > best_triplet[0]:
+                            best_triplet = (align, (n0, n1, n2), ng)
+        if best_triplet is not None:
+            _, trip_names, trip_g = best_triplet
+            rows = [
+                {"file": nm, "gain": round(g, 4), "power_pct": round(100.0 * g * g, 1), "fallback": False}
+                for nm, g in zip(trip_names, trip_g)
+            ]
+            rows.sort(key=lambda r: (-r["gain"], r["file"]))
+            return rows
+
+    # Constant-power cosine-similarity fallback (sum g^2 == 1, explicitly flagged fallback=True)
+    scored = sorted(
+        names,
+        key=lambda nm: -(unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2]),
+    )[: min(3, len(names))]
+    raw_g = [
+        max(0.05, 0.5 + 0.5 * (unit_vecs[nm][0] * p[0] + unit_vecs[nm][1] * p[1] + unit_vecs[nm][2] * p[2]))
+        for nm in scored
+    ]
+    gn = math.sqrt(sum(g * g for g in raw_g)) or 1.0
+    rows = [
+        {"file": nm, "gain": round(g / gn, 4), "power_pct": round(100.0 * (g / gn) ** 2, 1), "fallback": True}
+        for nm, g in zip(scored, raw_g)
+    ]
+    rows.sort(key=lambda r: (-r["gain"], r["file"]))
+    return rows
+
+
+def ambisonic_bformat_encode(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]],
+    *,
+    task: str = "",
+    budget_tokens: int = 2_000,
+    steer_azimuth_deg: float | None = None,
+    steer_elevation_deg: float | None = None,
+) -> dict[str, Any]:
+    """Ch. 9 (pp. 220-221, Eq. 9.13-9.16) First-Order 3D Ambisonics B-Format (W, X, Y, Z).
+
+    Generalizes 2-channel Mid/Side to arbitrary N-file swarms by encoding the codebase into
+    a rotation-invariant omnidirectional core (W) + 3 directional dipoles (X front focus,
+    Y lateral cross-file divergence, Z vertical abstraction layer) and decoding through a
+    steered virtual cardioid microphone M(psi, theta) under `budget_tokens`.
+    """
+    paths = list(sources_by_path.keys())
+    if not paths:
+        raise ValueError("mode='ambisonic' requires at least 1 path.")
+    raw_total = sum(estimate_tokens(t) for t in sources_by_path.values())
+
+    auto_az, auto_el, steer_label = _infer_bformat_steering(task)
+    az_deg = auto_az if steer_azimuth_deg is None else max(-180.0, min(180.0, float(steer_azimuth_deg)))
+    el_deg = auto_el if steer_elevation_deg is None else max(-90.0, min(90.0, float(steer_elevation_deg)))
+    psi = math.radians(az_deg)
+    theta = math.radians(el_deg)
+
+    # Unit steering vector u = (cos(theta)cos(psi), cos(theta)sin(psi), sin(theta))
+    ux = math.cos(theta) * math.cos(psi)
+    uy = math.cos(theta) * math.sin(psi)
+    uz = math.sin(theta)
+
+    # 1. Shared Imports & Event Grouping for W (Omnidirectional) vs Y (Lateral Divergence)
+    import_counts: Counter[str] = Counter()
+    for p in paths:
+        seen_p: set[str] = set()
+        for ln in sources_by_path[p].splitlines():
+            if _IMPORT_LINE_RX.match(ln):
+                norm = " ".join(ln.strip().split())
+                if norm not in seen_p:
+                    seen_p.add(norm)
+                    import_counts[norm] += 1
+    shared_imports = sorted(ln for ln, c in import_counts.items() if c >= 2)
+
+    by_hash: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
+    by_leaf: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
+    all_recs: list[tuple[int, str, SkeletonEvent, str, str]] = []
+    for f_idx, p in enumerate(paths):
+        src = sources_by_path[p]
+        for ev in events_by_path.get(p, ()):
+            if ev.kind == "imports":
+                continue
+            body = _slice_event_body(ev, src)
+            h = _norm_body_hash(body)
+            by_hash[h].append((p, ev, body))
+            by_leaf[_leaf_name(ev)].append((p, ev, body))
+            all_recs.append((f_idx, p, ev, body, h))
+
+    all_evs = [r[2] for r in all_recs]
+    rel_list = score_task_relevance(all_evs, task, include_path_terms=True) if (task.strip() and all_evs) else [0.0] * len(all_evs)
+    peak_rel = max(rel_list, default=1.0) or 1.0
+
+    # Identify identical multi-file hashes (pure W) and divergent shared code contracts (W signature + Y diffs)
+    identical_hashes = {h for h, grp in by_hash.items() if len({p for p, _, _ in grp}) >= 2}
+    divergent_leaves = {
+        leaf
+        for leaf, grp in by_leaf.items()
+        if leaf != "__doc__"
+        and any(ev.kind in _CODE_KINDS for _, ev, _ in grp)
+        and len({p for p, _, _ in grp}) >= 2
+        and len({_norm_body_hash(b) for _, _, b in grp}) >= 2
+    }
+
+    # 2. Project every event onto the 3D B-Format Sphere (Eq. 9.14-9.16) & accumulate (W, X, Y, Z)
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    w_sum = 0.0
+    x_sum = 0.0
+    y_sum = 0.0
+    z_sum = 0.0
+    n_files = max(1, len(paths))
+    scored_events: list[dict[str, Any]] = []
+    per_file_ring: list[dict[str, Any]] = []
+    file_energy: dict[str, list[float]] = {p: [0.0, 0.0, 0.0, 0.0] for p in paths}
+
+    for idx, (f_idx, p, ev, body, h) in enumerate(all_recs):
+        mass = math.log2(2.0 + max(1, ev.raw_tokens))
+        norm_rel = rel_list[idx] / peak_rel if peak_rel > 0.0 else 0.0
+        slew = measure_event_slew(ev, sources_by_path[p]) if ev.kind in _CODE_KINDS else {"slew_rate": 0.0, "nyquist_exceeded": False}
+        slew_boost = 0.35 if slew["nyquist_exceeded"] else 0.0
+
+        z_val = _event_elevation_z(ev, body)
+        horiz = math.sqrt(max(0.0, 1.0 - z_val * z_val))
+        is_identical = h in identical_hashes
+        is_divergent = _leaf_name(ev) in divergent_leaves
+
+        # Speaker-ring angle phi_n = 2*pi*n/N (Ch. 9 Eq. 9.15-9.16) modulated by task focus & divergence
+        ring_sign = 1.0 if (f_idx % 2 == 0) else -1.0
+        x_raw = min(1.0, norm_rel + slew_boost) if not is_identical else 0.15 * norm_rel
+        y_raw = (0.95 if is_divergent else (0.0 if is_identical else 0.45)) * ring_sign
+        xy_norm = math.hypot(x_raw, y_raw) or 1.0
+        x_val = horiz * (x_raw / xy_norm)
+        y_val = horiz * (y_raw / xy_norm)
+
+        w_sum += inv_sqrt2 * mass
+        x_sum += mass * x_val
+        y_sum += mass * y_val
+        z_sum += mass * z_val
+
+        fe = file_energy[p]
+        fe[0] += inv_sqrt2 * mass
+        fe[1] += mass * x_val
+        fe[2] += mass * abs(y_val)
+        fe[3] += mass * z_val
+
+        # Virtual cardioid decode gain: M(psi, theta) = 0.35 * W + 0.65 * (u . v)
+        # Note: Y uses |y_val| * sin(psi) so lateral steering elevates both left & right divergent siblings!
+        cardioid = 0.35 * inv_sqrt2 + 0.65 * (x_val * ux + abs(y_val) * abs(uy) + z_val * uz)
+        # Ch. 8 p. 211 Transient Phase Lock: high-slew hotspots retain cardioid priority
+        decode_gain = cardioid + (0.28 if slew["nyquist_exceeded"] else 0.0) + 0.40 * norm_rel
+
+        scored_events.append(
+            {
+                "path": p,
+                "ev": ev,
+                "body": body,
+                "hash": h,
+                "rel": norm_rel,
+                "slew": slew,
+                "x": x_val,
+                "y": y_val,
+                "z": z_val,
+                "is_identical": is_identical,
+                "is_divergent": is_divergent,
+                "decode_gain": round(decode_gain, 4),
+            }
+        )
+
+    for f_idx, p in enumerate(paths):
+        fe = file_energy[p]
+        phi_deg = round((360.0 * f_idx) / n_files, 1)
+        per_file_ring.append(
+            {
+                "file": p,
+                "ring_azimuth_deg": phi_deg,
+                "W": round(fe[0], 2),
+                "X": round(fe[1], 2),
+                "Y": round(fe[2], 2),
+                "Z": round(fe[3], 2),
+            }
+        )
+
+    # Ch. 9 Eq. 9.9-9.12 3D VBAP: solve constant-power active triplet g = L^-1 * p (sum g^2 = 1)
+    # Give each file a distinct speaker azimuth perturbation so parallel files span a clean 3D cone
+    vbap_speakers: dict[str, tuple[float, float, float]] = {}
+    for f_idx, p in enumerate(paths):
+        fe = file_energy[p]
+        ang = 2.0 * math.pi * f_idx / n_files
+        vbap_speakers[p] = (
+            fe[1] + 0.15 * math.cos(ang),
+            fe[2] * (1.0 if f_idx % 2 == 0 else -1.0) + 0.15 * math.sin(ang),
+            fe[3],
+        )
+    vbap_triplet = solve_vbap_3d(vbap_speakers, (ux, uy, uz))
+    vbap_gain_by_file = {r["file"]: float(r["gain"]) for r in vbap_triplet}
+    if vbap_gain_by_file:
+        for rec in scored_events:
+            rec["decode_gain"] = round(rec["decode_gain"] + 0.25 * vbap_gain_by_file.get(rec["path"], 0.0), 4)
+
+    intensity = math.sqrt(x_sum * x_sum + y_sum * y_sum + z_sum * z_sum)
+    diffuseness = round(max(0.0, min(1.0, 1.0 - intensity / (math.sqrt(2.0) * w_sum + 1e-6))), 3)
+
+    # 3. Decode the 4 B-Format Channels (W, X, Y, Z) under strict budget_tokens
+    ir_meta = build_repo_ir(sources_by_path, events_by_path)
+    vbap_s = ", ".join(f"{Path(r['file']).name}:{r['power_pct']:.0f}%" for r in vbap_triplet)
+    header = (
+        f"# PRISM AMBISONIC B-FORMAT + 3D VBAP (Ch. 9 Eq. 9.9-9.16) | files={len(paths)} "
+        f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg:{steer_label}) | diffuseness={diffuseness:.2f}\n"
+        f"# B-FIELD: W={w_sum:.1f} X={x_sum:+.1f} Y={y_sum:+.1f} Z={z_sum:+.1f} "
+        f"| VBAP=[{vbap_s}] | alpha={ir_meta['absorption_alpha']:.2f} rt60={ir_meta['rt60_hops']:.1f}h\n"
+    )
+    avail = max(120, budget_tokens - estimate_tokens(header) - 56)
+
+    # Allocate channel shares dynamically from steering vector (psi, theta)
+    w_share = 0.25 if len(paths) >= 2 else 0.10
+    if abs(az_deg) >= 35.0:
+        x_share, y_share, z_share = 0.22, 0.38, 0.15
+    elif abs(el_deg) >= 25.0:
+        x_share, y_share, z_share = 0.25, 0.18, 0.32
+    else:
+        x_share, y_share, z_share = 0.40, 0.20, 0.15
+
+    w_cap = max(48, int(avail * w_share))
+    x_cap = max(64, int(avail * x_share))
+    y_cap = max(48, int(avail * y_share))
+    z_cap = max(48, int(avail * z_share))
+
+    emitted_ids: set[str] = set()
+    truncated = False
+
+    # --- Channel W: Omnidirectional Shared Core (Imports, Identical Blocks, Shared Contract Formants) ---
+    w_blocks: list[str] = []
+    w_used = 0
+    if shared_imports:
+        imp_blk = "## W · Shared Imports (" + str(len(shared_imports)) + ")\n" + "\n".join(shared_imports[:12])
+        if len(shared_imports) > 12:
+            imp_blk += f"\n# (+{len(shared_imports) - 12} more)"
+        t = estimate_tokens(imp_blk)
+        if w_used + t <= w_cap or not w_blocks:
+            w_blocks.append(imp_blk)
+            w_used += t
+
+    ident_count = 0
+    for h in sorted(identical_hashes, key=lambda hh: -len(by_hash[hh])):
+        grp = by_hash[h]
+        p0, ev0, body0 = grp[0]
+        hosts = ", ".join(sorted({p for p, _, _ in grp}))
+        blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{ev0.signature}"
+        if ev0.raw_tokens <= 80 and w_used + estimate_tokens(body0) + 12 <= w_cap:
+            blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{body0}"
+        t = estimate_tokens(blk)
+        if w_used + t > w_cap and w_blocks:
+            truncated = True
+            break
+        w_blocks.append(blk)
+        w_used += t
+        ident_count += 1
+        for _, ev_m, _ in grp:
+            emitted_ids.add(ev_m.event_id)
+
+    div_formant_lines: list[str] = []
+    for leaf in sorted(divergent_leaves):
+        grp = by_leaf[leaf]
+        p0, ev0, _ = grp[0]
+        hosts = ", ".join(sorted({Path(p).name for p, _, _ in grp}))
+        div_formant_lines.append(f"- `{leaf}` ({hosts}): {ev0.signature.splitlines()[0][:100]}")
+    if div_formant_lines:
+        f_blk = "## W · Shared Contract Formants (" + str(len(div_formant_lines)) + ")\n" + "\n".join(div_formant_lines[:10])
+        t = estimate_tokens(f_blk)
+        if w_used + t <= w_cap + 40 or not w_blocks:
+            w_blocks.append(f_blk)
+            w_used += t
+
+    # --- Channel X: Front Focus Lobe (Steered Direct Signal + Transient Phase-Locked Hotspots) ---
+    x_blocks: list[str] = []
+    x_used = 0
+    x_cands = [
+        r for r in scored_events
+        if r["ev"].event_id not in emitted_ids and r["ev"].kind in _CODE_KINDS
+    ]
+    x_cands.sort(key=lambda r: (-r["decode_gain"], -r["rel"], -r["slew"]["slew_rate"], r["ev"].event_id))
+    for r in x_cands:
+        ev = r["ev"]
+        slew_tag = f" slew={r['slew']['slew_rate']:.2f}!" if r["slew"]["nyquist_exceeded"] else ""
+        # Full body when compact and fits X lobe; else crisp signature stub
+        full_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag})\n{r['body']}"
+        stub_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag}) [stub]\n{ev.signature}"
+        t_full = estimate_tokens(full_blk)
+        t_stub = estimate_tokens(stub_blk)
+        if ev.raw_tokens <= 280 and x_used + t_full <= x_cap:
+            x_blocks.append(full_blk)
+            x_used += t_full
+            emitted_ids.add(ev.event_id)
+        elif x_used + t_stub <= x_cap:
+            x_blocks.append(stub_blk)
+            x_used += t_stub
+            emitted_ids.add(ev.event_id)
+        elif x_blocks:
+            truncated = True
+            break
+
+    # --- Channel Y: Lateral Divergence Lobe (Cross-File Diffs & Unique Sibling Deltas) ---
+    y_blocks: list[str] = []
+    y_used = 0
+    div_diffs_emitted = 0
+    for leaf in sorted(divergent_leaves, key=lambda lf: -max(r["decode_gain"] for r in scored_events if _leaf_name(r["ev"]) == lf)):
+        grp = by_leaf[leaf]
+        p0, ev0, body0 = grp[0]
+        diff_parts: list[str] = []
+        for p_k, ev_k, body_k in grp[1:]:
+            ud = list(
+                difflib.unified_diff(
+                    body0.splitlines(),
+                    body_k.splitlines(),
+                    fromfile=Path(p0).name,
+                    tofile=Path(p_k).name,
+                    n=1,
+                    lineterm="",
+                )
+            )
+            if ud:
+                diff_parts.append("\n".join(ud[:24]))
+        if not diff_parts:
+            continue
+        blk = f"### Y · Divergent `{leaf}`\n" + "\n".join(diff_parts)
+        rem_y = max(32, y_cap - y_used)
+        if estimate_tokens(blk) > rem_y:
+            if y_blocks:
+                truncated = True
+                break
+            max_chars = max(96, rem_y * 4 - 24)
+            blk = blk[:max_chars].rstrip() + "\n... [diff clipped to Y budget]"
+            truncated = True
+        t = estimate_tokens(blk)
+        y_blocks.append(blk)
+        y_used += t
+        div_diffs_emitted += 1
+
+    # Add top unique per-file sibling signatures to Y if headroom remains
+    y_cands = [
+        r for r in scored_events
+        if r["ev"].event_id not in emitted_ids and r["ev"].kind in _CODE_KINDS and not r["is_identical"]
+    ]
+    y_cands.sort(key=lambda r: (-abs(r["y"]), -r["decode_gain"], r["ev"].event_id))
+    for r in y_cands:
+        ev = r["ev"]
+        blk = f"- `Y` {ev.event_id} (L{ev.start_line}-L{ev.end_line}, y={r['y']:+.2f}): {ev.signature.splitlines()[0][:110]}"
+        t = estimate_tokens(blk)
+        if y_used + t > y_cap:
+            truncated = True
+            break
+        y_blocks.append(blk)
+        y_used += t
+        emitted_ids.add(ev.event_id)
+
+    # --- Channel Z: Vertical Abstraction Lobe (+Z Contracts/Tests or -Z FFI/Native Boundaries) ---
+    z_blocks: list[str] = []
+    z_used = 0
+    z_dir = 1.0 if el_deg >= 0.0 else -1.0
+    z_cands = [
+        r for r in scored_events
+        if r["ev"].event_id not in emitted_ids and abs(r["z"]) >= 0.45 and r["ev"].kind in _CODE_KINDS
+    ]
+    # Prefer elevation-aligned boundaries (or highest |z| extremes when horizontal)
+    z_cands.sort(
+        key=lambda r: (
+            -(r["z"] * z_dir) if abs(el_deg) >= 15.0 else -abs(r["z"]),
+            -r["decode_gain"],
+            r["ev"].event_id,
+        )
+    )
+    for r in z_cands:
+        ev = r["ev"]
+        layer = "+Z" if r["z"] > 0 else "-Z"
+        if abs(el_deg) >= 25.0 and (r["z"] * z_dir) > 0.4 and ev.raw_tokens <= 180 and z_used + ev.raw_tokens + 16 <= z_cap:
+            blk = f"### {layer} · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f})\n{r['body']}"
+        else:
+            blk = f"- `{layer}` [{ev.band}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f}): {ev.signature.splitlines()[0][:100]}"
+        t = estimate_tokens(blk)
+        if z_used + t > z_cap:
+            truncated = True
+            break
+        z_blocks.append(blk)
+        z_used += t
+        emitted_ids.add(ev.event_id)
+
+    sections: list[str] = []
+    if w_blocks:
+        sections.append("\n\n".join(w_blocks))
+    if x_blocks:
+        sections.append("## X · Front Focus Lobe (Direct Steered Signal)\n" + "\n\n".join(x_blocks))
+    if y_blocks:
+        sections.append("## Y · Lateral Divergence Lobe (Cross-File Diffs & Siblings)\n" + "\n".join(y_blocks))
+    if z_blocks:
+        sections.append("## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)\n" + "\n".join(z_blocks))
+
+    body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
+    pkt_tok = estimate_tokens(header + "\n" + body_txt) + 40
+    packet = ""
+    for _ in range(5):
+        ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+        saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+        footer = (
+            f"\n# PRISM AMBISONIC FOOTER | raw={raw_total:,} tok -> packet={pkt_tok:,} tok "
+            f"({ratio:.2f}x, {saved:.1f}% saved) | W={w_used}t X={x_used}t Y={y_used}t Z={z_used}t "
+            f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg) | diff={diffuseness:.2f} | hydrate via prism_hydrate"
+        )
+        packet = f"{header}\n{body_txt}\n{footer}\n"
+        counted = estimate_tokens(packet)
+        if counted == pkt_tok:
+            break
+        pkt_tok = counted
+
+    ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
+    saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
+    return {
+        "raw_tokens": raw_total,
+        "packet_tokens": pkt_tok,
+        "compression_ratio": ratio,
+        "savings_pct": saved,
+        "truncated": truncated,
+        "bformat": {
+            "W": round(w_sum, 2),
+            "X": round(x_sum, 2),
+            "Y": round(y_sum, 2),
+            "Z": round(z_sum, 2),
+            "diffuseness": diffuseness,
+            "steer_azimuth_deg": az_deg,
+            "steer_elevation_deg": el_deg,
+            "steer_mode": steer_label,
+            "shared_imports": len(shared_imports),
+            "shared_identical_blocks": ident_count,
+            "divergent_diffs": div_diffs_emitted,
+            "vbap_triplet": vbap_triplet,
+            "speaker_ring": per_file_ring,
+        },
+        "channel_tokens": {"W": w_used, "X": x_used, "Y": y_used, "Z": z_used},
+        "packet": packet,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ch. 10 (pp. 242-247, Eq. 10.12-10.25, Fig. 10.3): General Vector Doppler & Multi-Agent Delay Lines
+# ---------------------------------------------------------------------------
+
+
+def doppler_trajectory_shift(
+    turn_index: int,
+    active_ids: Sequence[str],
+    event_last_turn: dict[str, int],
+    *,
+    c_turns: float = 4.0,
+    event_bands: Mapping[str, str] | None = None,
+    last_band_ref: list[str] | None = None,
+    source_velocities: Mapping[str, float] | None = None,
+    stale_paths: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Ch. 10 General Vector Doppler (Eq. 10.12, 10.16, 10.25) + Ch. 8 (p. 211) Chirp Tracker.
+
+    Reiss & McPherson Ch. 10:
+      - Moving listener (`v_ls`, agent focus velocity) + moving source (`v_sl`, file/repo churn):
+        `w_l / w_s = (c + v_ls) / (c - v_sl)` (Eq. 10.16)
+        `dD(t)/dt = -(v_ls + v_sl) / (c - v_sl)` (Eq. 10.25)
+      - **Blue-shift (`factor > 1.0`, `dD/dt < 0`)**: approaching symbol -> oversample.
+      - **Red-shift (`factor < 1.0`, `dD/dt > 0`)**: receding untouched symbol -> decay horizon.
+      - **Sonic-Boom Collision (`v_sl -> c` while `v_ls > 0`)**: active symbol's source file
+        mutated on disk while agent approaches -> immediate re-hydrate / conflict guard!
+    """
+    if c_turns <= 0.0:
+        raise ValueError("'c_turns' must be > 0.")
+
+    active_set = set(active_ids)
+    stale_norm = {sp.replace("\\", "/").lstrip("./") for sp in stale_paths}
+    blue_shifted: list[dict[str, Any]] = []
+    red_shifted: list[dict[str, Any]] = []
+    collisions: list[dict[str, Any]] = []
+
+    for eid in active_ids:
+        prev_t = event_last_turn.get(eid)
+        if prev_t is None:
+            v_ls = 0.50 * c_turns * 0.65
+        else:
+            dt = max(1, turn_index - prev_t)
+            v_ls = min(0.60 * c_turns, c_turns / (dt + 1.0))
+
+        # Source velocity v_sl from explicit churn map or normalized full-path stale match
+        ev_path = eid.split("::", 1)[0].replace("\\", "/").lstrip("./")
+        v_sl = 0.0
+        if source_velocities and eid in source_velocities:
+            v_sl = float(source_velocities[eid])
+        elif source_velocities and ev_path in source_velocities:
+            v_sl = float(source_velocities[ev_path])
+        elif stale_norm and ev_path in stale_norm:
+            v_sl = 0.75 * c_turns
+
+        v_sl_clamped = max(-0.85 * c_turns, min(0.85 * c_turns, v_sl))
+        denom = max(0.15 * c_turns, c_turns - v_sl_clamped)
+        # Eq. 10.16: w_l / w_s = (c + v_ls) / (c - v_sl)
+        factor = round((c_turns + v_ls) / denom, 3)
+        # Eq. 10.25: dD/dt = -(v_ls + v_sl) / (c - v_sl)
+        dd_dt = round(-(v_ls + v_sl_clamped) / denom, 3)
+        row: dict[str, Any] = {
+            "event_id": eid,
+            "shift_factor": factor,
+            "delay_growth_rate": dd_dt,
+            "action": "rehydrate_conflict" if v_sl_clamped >= 0.5 * c_turns else ("oversample" if factor >= 1.0 else "decay_horizon"),
+        }
+        blue_shifted.append(row)
+        if v_sl_clamped >= 0.5 * c_turns:
+            collisions.append(
+                {
+                    "event_id": eid,
+                    "source_velocity": round(v_sl_clamped, 3),
+                    "shift_factor": factor,
+                    "delay_growth_rate": dd_dt,
+                }
+            )
+        event_last_turn[eid] = turn_index
+
+    # Evict very old untouched symbols (> 8 * c_turns) to keep history O(bounded)
+    prune_age = max(16, int(round(8.0 * c_turns)))
+    for eid, last_t in list(event_last_turn.items()):
+        if eid in active_set:
+            continue
+        age = turn_index - last_t
+        if age > prune_age:
+            del event_last_turn[eid]
+            continue
+        if age >= 2:
+            # Receding listener (v_ls < 0 => dD/dt > 0, factor < 1.0)
+            factor = round(1.0 / (1.0 + age / c_turns), 3)
+            dd_dt = round(1.0 - factor, 3)
+            red_shifted.append(
+                {
+                    "event_id": eid,
+                    "age_turns": age,
+                    "shift_factor": factor,
+                    "delay_growth_rate": dd_dt,
+                    "action": "decay_horizon",
+                }
+            )
+
+    blue_shifted.sort(key=lambda r: (-r["shift_factor"], r["event_id"]))
+    red_shifted.sort(key=lambda r: (r["shift_factor"], r["event_id"]))
+
+    chirp_crossing: dict[str, Any] | None = None
+    if event_bands and active_ids and last_band_ref is not None:
+        cur_bands = [event_bands[eid] for eid in active_ids if eid in event_bands]
+        if cur_bands:
+            dom_band = Counter(cur_bands).most_common(1)[0][0]
+            prev_band = last_band_ref[0] if last_band_ref else ""
+            if prev_band and dom_band != prev_band:
+                chirp_crossing = {
+                    "from_band": prev_band,
+                    "to_band": dom_band,
+                    "phase_reset_guard": True,
+                }
+            if last_band_ref:
+                last_band_ref[0] = dom_band
+            else:
+                last_band_ref.append(dom_band)
+
+    out: dict[str, Any] = {
+        "turn_index": turn_index,
+        "c_turns": c_turns,
+        "blue_shifted": blue_shifted[:8],
+        "red_shifted": red_shifted[:8],
+    }
+    if collisions:
+        out["sonic_boom_collisions"] = collisions[:6]
+    if chirp_crossing is not None:
+        out["chirp_crossing"] = chirp_crossing
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Live knob presets (S / M / L by raw input size) + Audacity-style FrameStats
+# ---------------------------------------------------------------------------
+
+KNOB_PRESETS: dict[str, dict[str, float | int]] = {
+    # "S": < 10k raw tokens -- small slices can afford a generous addr floor and big full promotions
+    "S": {
+        "addr_floor_cap_ratio": 0.55,
+        "addr_floor_cap_min": 240,
+        "aa_min_headroom": 0,
+        "collision_floor_tokens": 60,
+        "full_promote_raw_cap": 320,
+        "reverb_reserve_ratio": 0.05,
+    },
+    # "M": 10k-50k raw tokens -- the historical hard-coded defaults
+    "M": {
+        "addr_floor_cap_ratio": 0.45,
+        "addr_floor_cap_min": 240,
+        "aa_min_headroom": 120,
+        "collision_floor_tokens": 100,
+        "full_promote_raw_cap": 220,
+        "reverb_reserve_ratio": 0.08,
+    },
+    # "L": > 50k raw tokens -- monoliths: tight addr floor, small promotions, larger reserves
+    "L": {
+        "addr_floor_cap_ratio": 0.30,
+        "addr_floor_cap_min": 160,
+        "aa_min_headroom": 180,
+        "collision_floor_tokens": 160,
+        "full_promote_raw_cap": 140,
+        "reverb_reserve_ratio": 0.10,
+    },
+}
+_KNOB_S_MAX_RAW = 10_000
+_KNOB_M_MAX_RAW = 50_000
+
+
+def select_knob_preset(raw_tokens: int) -> tuple[str, dict[str, float | int]]:
+    """The preset for an input of `raw_tokens`: `"S"` under 10k, `"M"` for 10k-50k, `"L"` above 50k.
+
+    Returns `(name, knobs)`; `knobs` is a copy, so callers may override single values.
+    """
+    raw = max(0, int(raw_tokens))
+    name = "S" if raw < _KNOB_S_MAX_RAW else ("M" if raw <= _KNOB_M_MAX_RAW else "L")
+    return name, dict(KNOB_PRESETS[name])
+
+
+def compute_frame_stats(
+    comp: CompressedSkeleton,
+    sources_by_path: Mapping[str, str],
+    *,
+    gated_count: int = 0,
+    unparsed_raw_tokens: int | None = None,
+    parsed_paths: Sequence[str] | None = None,
+    anchor_ids: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Audacity-style `FrameStats` of one compressed frame: what was kept, dropped, and how honestly.
+
+    - `full_kept` / `stub_kept` / `addr_kept`: entries per mode; `gated_count`: entries gated out.
+    - `parsed_raw_tokens`: tokens of the files that produced at least one entry (their whole source
+      when it is in `sources_by_path`, else the entries' own source tokens).
+    - `unparsed_raw_tokens`: tokens of files that produced no entry at all. Pass an explicit int
+      (including `0` when all files parsed cleanly even if some were later gated/demoted), or leave
+      `None` to auto-count `sources_by_path` files absent from `comp`.
+    - `effective_compression_ratio`: `parsed_raw_tokens / compressed tokens`. Unparsed tokens are
+      NEVER in it: a file the parser dropped silently saved nothing and must not inflate the ratio.
+    - `peak_slew`: highest `measure_event_slew` rate among the kept code entries.
+    - `anchors_preserved`: every id of `anchor_ids` (or a member of it, for a class id) is still in
+      the frame. True when there are no anchors.
+    """
+    modes = Counter(ce.mode for ce in comp.events)
+    by_path_raw: dict[str, int] = defaultdict(int)
+    for ce in comp.events:
+        by_path_raw[ce.event.path] += ce.event.raw_tokens
+
+    known_parsed = set(parsed_paths) if parsed_paths is not None else set(by_path_raw.keys())
+    parsed_raw = 0
+    for path in known_parsed:
+        src = sources_by_path.get(path)
+        parsed_raw += estimate_tokens(src) if src else by_path_raw.get(path, 0)
+    auto_unparsed = sum(
+        estimate_tokens(src) for path, src in sources_by_path.items() if path not in known_parsed and src and src.strip()
+    )
+    unparsed = auto_unparsed if unparsed_raw_tokens is None else max(0, int(unparsed_raw_tokens))
+
+    compressed_tokens = sum(ce.tokens_used for ce in comp.events)
+    ratio = round(parsed_raw / compressed_tokens, 2) if compressed_tokens > 0 and parsed_raw > 0 else 0.0
+
+    peak_slew = 0.0
+    for ce in comp.events:
+        src = sources_by_path.get(ce.event.path)
+        if src and ce.event.kind in _CODE_KINDS:
+            peak_slew = max(peak_slew, float(measure_event_slew(ce.event, src)["slew_rate"]))
+
+    kept_ids = {ce.event.event_id for ce in comp.events}
+    anchors = [a for a in anchor_ids if a]
+    anchors_preserved = all(
+        a in kept_ids or any(k.startswith(a + ".") or k.startswith(a + "@") for k in kept_ids) for a in anchors
+    )
+
+    return {
+        "full_kept": modes.get("full", 0),
+        "stub_kept": modes.get("stub", 0),
+        "addr_kept": modes.get("addr", 0),
+        "gated_count": max(0, int(gated_count)),
+        "unparsed_raw_tokens": unparsed,
+        "parsed_raw_tokens": parsed_raw,
+        "compressed_tokens": compressed_tokens,
+        "effective_compression_ratio": ratio,
+        "peak_slew": round(peak_slew, 3),
+        "anchors_preserved": anchors_preserved,
+    }
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL-style cost-based passthrough + SQL-Ledger zero-sum token ledger
+# ---------------------------------------------------------------------------
+
+
+def should_passthrough_cost_based(
+    raw_tokens: int,
+    skel_tokens: int,
+    *,
+    expected_hydrate_fraction: float = 0.35,
+    roundtrip_overhead_tokens: int = 180,
+) -> tuple[bool, dict[str, Any]]:
+    """Whether to send a file raw, like a planner choosing a sequential scan over an index scan.
+
+    - `seq_cost`: the raw file, read once (`raw_tokens`).
+    - `index_cost`: the skeleton, plus the share of the file expected to be hydrated afterwards
+      (`raw_tokens * expected_hydrate_fraction`), plus the fixed cost of that extra round trip.
+
+    Returns `(seq_cost <= index_cost, costs)`; `savings_if_indexed` is `seq_cost - index_cost`
+    (negative when the skeleton route costs more).
+    """
+    seq_cost = max(0, int(raw_tokens))
+    index_cost = max(0, int(skel_tokens)) + int(round(seq_cost * expected_hydrate_fraction)) + int(roundtrip_overhead_tokens)
+    return seq_cost <= index_cost, {
+        "seq_cost": seq_cost,
+        "index_cost": index_cost,
+        "savings_if_indexed": seq_cost - index_cost,
+    }
+
+
+def compute_token_ledger(
+    raw_tokens: int,
+    *,
+    full_tokens: int,
+    stub_tokens: int,
+    addr_tokens: int,
+    unparsed_tokens: int = 0,
+) -> dict[str, Any]:
+    """Double-entry token ledger of one frame: every raw token is accounted for, so the rows sum to 0.
+
+    Rows are signed: `+raw` (what came in), then `-full`, `-stub`, `-addr`, `-unparsed` (where it
+    went) and `-elided` (the rest: tokens left out). When the outputs exceed `raw` (headers and
+    stub lines cost tokens the source did not have), `elided` is 0 and a positive `overflow` row
+    books the excess, so `sum(entry["signed_tokens"]) == 0` always holds (`balanced`).
+    """
+    raw = max(0, int(raw_tokens))
+    spent = {
+        "full": max(0, int(full_tokens)),
+        "stub": max(0, int(stub_tokens)),
+        "addr": max(0, int(addr_tokens)),
+        "unparsed": max(0, int(unparsed_tokens)),
+    }
+    accounted = sum(spent.values())
+    elided = max(0, raw - accounted)
+    overflow = max(0, accounted - raw)
+    entries: list[dict[str, Any]] = [{"account": "raw", "signed_tokens": raw}]
+    entries.extend({"account": name, "signed_tokens": -tok} for name, tok in spent.items())
+    entries.append({"account": "elided", "signed_tokens": -elided})
+    if overflow:
+        entries.append({"account": "overflow", "signed_tokens": overflow})
+    total = sum(e["signed_tokens"] for e in entries)
+    return {
+        "entries": entries,
+        "raw_tokens": raw,
+        "accounted_tokens": accounted,
+        "elided_tokens": elided,
+        "overflow_tokens": overflow,
+        "sum_signed_tokens": total,
+        "balanced": total == 0,
+    }

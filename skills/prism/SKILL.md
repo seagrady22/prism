@@ -1,45 +1,34 @@
 ---
 name: prism
-description: "Pre-LLM token compression (Multiband + Sidechain Token Skeletons, lossless span hydration, 12-band SE EQ) and minimal-node dispatch via Prism Hub. Activate when the user mentions prism, asks to compress/skeletonize files before reading, benchmark token savings, or dispatch minimal Claude/Antigravity nodes."
+description: "Pre-LLM token compression via prism-mcp (token skeletons, byte-exact hydration, frozen-prefix sessions, budgeted packets) across Claude Code and Antigravity. Activate for /prism, large files (>150L/>400 tok), docs/codebase/*.md, or multi-file packets."
 ---
 
-# `/prism` — Token Skeletons, Sidechain Focus & Minimal-Node Dispatch
+# `/prism` — Token Skeletons, Exact Hydration & Budgeted Packets
 
-Keep every prompt lean: **reason on the Token Skeleton first, hydrate exact spans only when editing, and treat user visual/positional pointers as bias-free focus coordinates.**
+Keep context lean across **Claude Code** and **Antigravity** (model-agnostic — never pin model version IDs).
 
-## 1. Pre-Compress Before Reading Raw Files
+## 1. Primary Interface: `prism-mcp` (`mcp__prism-mcp__*`)
 
-When given code (`.py`, `.ts`/`.tsx`/`.js`/`.jsx`, `.rs`, `.sql`) or Markdown files for a task, compress them locally (zero LLM tokens, pure Python stdlib) before opening full file bodies:
+- **Prism vs. raw `Read`:**
+  - **`> 150` lines (`> 400` tok), `>= 3` files, or `docs/codebase/*.md`:** call `prism_skeleton` (`4,000`-tok default cap; `> 10k`-tok `.md` defaults to headings TOC) or `prism_packet` first.
+  - **`<= 400` est. tokens or exact pre-edit lines:** raw `Read` directly (`prism_skeleton`/`prism_packet` also auto raw-passthrough `<= 400` tok).
+  - **Process agreements & UI JSX:** read `AGENTS.md` raw by seat (never blind-skeletonize safety rules); always `prism_hydrate` or raw `Read` before editing `.tsx`/`.jsx` JSX.
+  - **Keys / Formats:** Code (Python, C/C++, TS/JS/TSX, Rust, SQL), Process/Contract (`.md` rules/clauses), Ledger/Ops (`.jsonl`/`.json`/`.ledger` conservation + anomalies), Silicon (`prism_binary`).
+- **7 Read-Only MCP Tools (`< 1,000` tok schema):**
+  - `prism_skeleton(paths, task?, sidechain_key_ids?, band_gains?, max_tokens=4000, passthrough_below_tokens=400)` — addressed map; `<= 400` tok raw; multi-file shared-bus ducking; large `.md` (<= 2.5 MB) TOC.
+  - `prism_hydrate(path, event_ids?, lines?, include_constants=false, allow_large=false)` — **mandatory before ANY edit**; exact spans, line ranges (`["10-45"]`), or constants (guards `> 3,000`-tok containers).
+  - `prism_session(op="start"|"delta"|"status"|"close", ...)` — frozen-prefix session; `delta` returns `delta_text` + `stale_files`.
+  - `prism_packet(paths, task, budget_tokens=4000, sidechain_key_ids?)` — task-ranked packet with shared-bus ducking & `omitted_event_ids`.
+  - `prism_spectrum(paths)` — doc/context metrics (`BND%`, `H_lex`, `R`, ratio); never a code gate.
+  - `prism_log(text?|path?, kind="auto", max_tokens=1200)` — compress pytest/compiler/diff/bash logs `10-40x` (CLI: `... 2>&1 | python3 -m prism.log_filter`).
+  - `prism_binary(path, k=6, top_n=5)` — Binary Prism X-Ray (`.wasm`/`.dylib`/`.so`/`.o`): lane entropy & masked composites.
+- **Zero `lab.knobs` ceremony:** never run `python -m lab.knobs` mid-ticket.
 
-- **CLI Quick Skeleton:** `python3 -m prism <files or folders> [--task "..."] [--key <event_id>] [--focus <event_id>]`.
-- **Frozen-Prefix KV-Cache Session:** Use `prism.FrozenPrefixSession(events, sources, sidechain_key_ids=..., task=...)` → `turn_one()` → `append_delta(hydrate_ids=..., focus_cue_ids=..., note=...)` so Turn-1 bytes stay 100% cache-intact (`0.10×` read) and 1-hop call-graph neighbors stay protected at `[stub]`. Call `reset_prefix(...)` only across phase/model switches.
-- **Sidechain Ducking (Focus Pointer):** Pass `sidechain_key_ids=[event_id]` so that key stays `[full]` while surrounding bands duck to 1-line addresses.
-  - Treat positional cues as **bias-free spatial impulses**: focus full attention at that coordinate without inventing or confirming unverified hypotheses.
-- **Exact Lossless Hydration:** Before editing any stubbed symbol, call `prism.skeleton.hydrate_spans(events, sources, [event_id])` to pull the exact raw lines—never guess missing lines from a stub.
+## 2. Fallback (Windows, Unregistered Hosts & Helper Agents)
 
-## 1a. Live Agent Knobs & Optimization Telemetry (`lab.knobs`)
+- Use `Grep` + ranged `Read`, or CLI: `PYTHONPATH="$PRISM_ROOT" python3 -m prism <files> [--task "..."] [--key <event_id>]`.
 
-You have direct access to Prism's 12-band EQ, ADSR phase, U-curve tier routing, mechanical gates, sidechain ducking, and hydration knobs—and every adjustment is logged (metadata only, zero raw source, `0600` private permissions) so we can mine what optimization patterns actually win:
+## 3. Blue-Team Data & Architecture Boundaries
 
-- `python3 -m lab.knobs turn --session <ID> --agent claude|ag --files ... [--problem "..."] [--phase attack|decay|sustain|release] [--risk-preset auto|lean_pocket|seam_shield|decompressed_focus|surgical_duck] [--tier high|mid|fast] [--eq DEVOPS=0.0 UNIT=1.5] [--duck <event_id>] [--escalate <failure_id>] [--cue <event_id> --intuition "..."]`
-- `python3 -m lab.knobs risk --files ... [--rework-mult 6.0] [--ringing]` *(12-pole rework risk check + compares `lean_pocket`, `seam_shield`, `decompressed_focus`, and `surgical_duck` before compressing blindly)*
-- `python3 -m lab.knobs hydrate --session <ID> --agent claude|ag --files ... --ids <event_id>` *(logs exact band over-compression misses)*
-- `python3 -m lab.knobs gate --session <ID> --agent claude|ag -- pytest -q` *(runs real local mechanical gate and records verdict)*
-- `python3 -m lab.knobs outcome --session <ID> --agent claude|ag --status done|error|waiting_input --solution "..." [--intuition "..."]`
-- `python3 -m lab.knobs analyze` / `review --sort saved|ratio|compute|intuition|hydrations|moves|recent [--only-human]` *(mines band tuning, U-curve compute units, over-compression tax, and sortable Problem/Solution/Intuition history)*
-
-## 2. Minimal-Node Orchestration (`prism.hub`)
-
-Use the local HTTP/JSON broker (`python3 -m prism.hub`) when coordinating multi-step or cross-agent slices:
-
-- `python3 -m prism.hub hyper --repo <repo> --out <repo>/.prism_hub/launch_hyper.sh` — generate the mouse-enabled Hyper/tmux Control Deck.
-- `add <ID> "<title>" --agent claude|ag|ag-sdk --files ...` — pre-compresses files and attaches 1-hop `--links-to` neighbor `found` notes.
-- `duck <ID> <event_id>` — fire sidechain ducking on a live node.
-- `dispatch <ID> [--pane | --dry-run]` — wake a fresh ephemeral worker context (`<= 350k` lifetime).
-- `ASK: <question>` — if blocked on a human call, emit one crisp `ASK:` line and stop; `answer <ID> "<reply>"` injects the decision with sidechain priority.
-
-## 3. Clean Consumer Boundary & Model Compatibility
-
-- **Harness & model agnostic:** Works identically in Claude Code (Opus / Sonnet / Haiku—never hardcode model version strings so upgrades like newer Opus releases drop in automatically) and Google Antigravity (Desktop & `agy` CLI).
-- Consuming repositories import `prism` as an external library/CLI (`prism-tokens` or `PRISM_ROOT`)—never copy-paste Prism's compression engine into downstream repos.
-- Report real measured compression numbers (`raw -> pkt`, ratio, hydrated spans); never extrapolate unmeasured token savings.
+- **Confinement & deny-list:** `prism-mcp` confines `realpath` to `PRISM_ALLOWED_ROOTS` (`os.pathsep`: `:` POSIX, `;` Windows) or `--root`, and unconditionally refuses `.env`, `.env.*` (except `.env.example`), `.claude/projects`, `.claude.json`, `.secrets*`, keys/certs (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_*`), SQLite DBs (`*.db*`, `*.sqlite*`), and tabular/doc files (`*.xlsx`, `*.xlsm`, `*.xls`, `*.csv`, `*.tsv`, `*.pdf`, `*.parquet`, `*.docx`, `*.doc`) so `bin/peek.py` PII gates are never bypassed.
+- **Harness split & One Home:** Antigravity reads committed repo files only (never `~/.claude/projects/**/*.jsonl`); consuming repos call `prism-mcp` or import external `PRISM_ROOT` — never vendor Prism.

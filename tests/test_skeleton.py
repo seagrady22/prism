@@ -361,3 +361,382 @@ def test_frozen_prefix_session_keeps_kv_cache_byte_stable_across_turns():
     # Intentional reset across phase switch marks prefix_intact=False and bumps prefix_busts
     t4 = sess.reset_prefix(sidechain_key_ids=("prism/skeleton.py::hydrate_spans",))
     assert t4.prefix_intact is False and sess.prefix_busts == 1
+
+
+CPP_HEADER = r'''#pragma once
+
+// Exact IEEE-754 header preamble comment.
+// Second preamble line.
+#pragma STDC FP_CONTRACT OFF
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
+
+namespace demo::math {
+
+enum class Mode : std::uint8_t {
+    Exact = 0,
+    Fast = 1,
+};
+
+struct Pair {
+    double hi;
+    double lo;
+};
+
+inline constexpr std::size_t kTableLen = 2;
+inline constexpr std::array<Pair, kTableLen> kPairs = {{
+    {1.0, 0.0},
+    {2.0, 0.5},
+}};
+
+static_assert(kTableLen == 2, "expected two pairs");
+
+/* Multi-line block comment with fake braces { } and fake class Fake {} */
+template <typename T>
+requires std::integral<T>
+class Accumulator {
+public:
+    explicit constexpr Accumulator(T init) noexcept : acc_{init}, count_(0) {
+        // String and raw string braces must never break brace matching:
+        const char* s = "not { a } block // nope";
+        const char ch = '}';
+        const char* raw = R"tag( } { /* fake */ )tag";
+        (void)s; (void)ch; (void)raw;
+    }
+
+    constexpr ~Accumulator() noexcept = default;
+
+    constexpr void add(T x) noexcept {
+        acc_ += x;
+        ++count_;
+    }
+
+    constexpr T operator()(T delta) const noexcept { return acc_ + delta; }
+
+    explicit constexpr operator bool() const noexcept { return count_ > 0; }
+
+private:
+    T acc_{};
+    std::size_t count_ = 0;
+};
+
+// Multi-line free function with trailing return type.
+inline auto combine_pairs(std::span<const Pair> xs,
+                          Mode mode) noexcept
+    -> std::optional<double> {
+    if (xs.empty()) {
+        return std::nullopt;
+    }
+    double sum = 0.0;
+    for (const auto& p : xs) {
+        sum += mode == Mode::Exact ? (p.hi + p.lo) : p.hi;
+    }
+    return sum;
+}
+
+} // namespace demo::math
+'''
+
+C_ABI_HEADER = r'''#ifndef DEMO_CABI_H
+#define DEMO_CABI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define DEMO_MAX_LEN 64u
+#define DEMO_CLAMP(x, lo, hi) \
+    ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct DemoState {
+    double total;
+    uint32_t count;
+} DemoState;
+
+typedef struct {
+    int32_t code;
+} DemoAnonTag;
+
+enum DemoStatus {
+    DEMO_OK = 0,
+    DEMO_ERR = 1,
+};
+
+struct DemoNode;
+
+struct DemoNode* demo_alloc_node(int32_t code);
+
+int32_t demo_eval(const DemoState* st,
+                  size_t len,
+                  double* out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+'''
+
+CPP_IMPL = r'''#include "demo_cabi.h"
+
+namespace {
+
+inline double helper_scale(double x) noexcept {
+    return x * 2.0;
+}
+
+} // namespace
+
+class Widget {
+public:
+    void reset() noexcept;
+};
+
+void Widget::reset() noexcept {
+    const int n = 1'000;
+    (void)n;
+}
+
+void RemoteWidget::ping() noexcept {
+    return;
+}
+
+extern "C" {
+
+int32_t demo_eval(const DemoState* st,
+                  size_t len,
+                  double* out) {
+    if (!st || !out) {
+        return DEMO_ERR;
+    }
+    *out = helper_scale(st->total) + static_cast<double>(len);
+    return DEMO_OK;
+}
+
+} // extern "C"
+'''
+
+
+def test_cpp_header_extracts_all_constructs_with_exact_non_overlapping_spans():
+    from prism import SUPPORTED_SKELETON_SUFFIXES, extract_cpp_skeleton
+
+    assert {".h", ".hpp", ".cpp", ".cc"} <= SUPPORTED_SKELETON_SUFFIXES
+    events = extract_skeleton(CPP_HEADER, "include/demo/math_core.hpp")
+    assert events == extract_cpp_skeleton(CPP_HEADER, "include/demo/math_core.hpp")
+
+    by_short = {e.event_id.split("::", 1)[1]: e for e in events}
+    expected_syms = {
+        "__doc__",
+        "imports",
+        "demo.math",
+        "demo.math.Mode",
+        "demo.math.Pair",
+        "demo.math.kTableLen",
+        "demo.math.kPairs",
+        "demo.math.Accumulator",
+        "demo.math.Accumulator.Accumulator",
+        "demo.math.Accumulator.~Accumulator",
+        "demo.math.Accumulator.add",
+        "demo.math.Accumulator.operator()",
+        "demo.math.Accumulator.operator_bool",
+        "demo.math.Accumulator._fields",
+        "demo.math.combine_pairs",
+    }
+    assert expected_syms <= set(by_short)
+    assert any(s.startswith("demo.math.static_assert@L") for s in by_short)
+
+    # Exact kinds & bands
+    assert by_short["__doc__"].kind == "doc"
+    assert by_short["imports"].kind == "imports"
+    assert by_short["demo.math"].kind == "block"
+    assert by_short["demo.math.Mode"].kind == "class" and by_short["demo.math.Mode"].band == "TYPES"
+    assert by_short["demo.math.Pair"].kind == "class" and by_short["demo.math.Pair"].band == "TYPES"
+    assert by_short["demo.math.kPairs"].kind == "const"
+    assert by_short["demo.math.Accumulator"].kind == "class"
+    assert by_short["demo.math.Accumulator.add"].kind == "method"
+    assert by_short["demo.math.combine_pairs"].kind == "func"
+
+    # Zero line overlaps across all emitted spans
+    covered = [ln for e in events for ln in range(e.start_line, e.end_line + 1)]
+    assert len(covered) == len(set(covered)), "C++ spans must never overlap"
+
+    # Exact lossless hydration for class (including trailing private fields & closing `};`),
+    # namespace (including closing brace), multi-line constexpr, and multi-line function
+    lines = CPP_HEADER.splitlines()
+    for ev in events:
+        (sp,) = hydrate_spans(events, {"include/demo/math_core.hpp": CPP_HEADER}, [ev.event_id])
+        assert sp.source == "\n".join(lines[sp.start_line - 1 : sp.end_line])
+
+    (acc_span,) = hydrate_spans(events, {"include/demo/math_core.hpp": CPP_HEADER}, ["include/demo/math_core.hpp::demo.math.Accumulator"])
+    assert "/* Multi-line block comment" in acc_span.source
+    assert "std::size_t count_ = 0;" in acc_span.source
+    assert acc_span.source.rstrip().endswith("};")
+
+    (ns_span,) = hydrate_spans(events, {"include/demo/math_core.hpp": CPP_HEADER}, ["include/demo/math_core.hpp::demo.math"])
+    assert ns_span.source.startswith("namespace demo::math {")
+    assert ns_span.source.rstrip().endswith("} // namespace demo::math")
+
+    (fn_span,) = hydrate_spans(events, {"include/demo/math_core.hpp": CPP_HEADER}, ["include/demo/math_core.hpp::demo.math.combine_pairs"])
+    assert "// Multi-line free function" in fn_span.source
+    assert "return sum;" in fn_span.source and fn_span.source.rstrip().endswith("}")
+
+
+def test_c_abi_header_and_cpp_impl_call_edges_and_frozen_prefix():
+    from prism.skeleton import FrozenPrefixSession, extract_call_edges
+
+    h_ev = extract_skeleton(C_ABI_HEADER, "include/demo_cabi.h")
+    cpp_ev = extract_skeleton(CPP_IMPL, "src/demo_cabi.cc")
+    h_syms = {e.event_id.split("::", 1)[1]: e for e in h_ev}
+    cpp_syms = {e.event_id.split("::", 1)[1]: e for e in cpp_ev}
+
+    # Include guard DEMO_CABI_H is skipped; real #define constants & multi-line macro are extracted
+    assert "DEMO_CABI_H" not in h_syms
+    assert "DEMO_MAX_LEN" in h_syms and h_syms["DEMO_MAX_LEN"].kind == "const"
+    assert "DEMO_CLAMP" in h_syms and h_syms["DEMO_CLAMP"].end_line > h_syms["DEMO_CLAMP"].start_line
+    assert "extern_c" in h_syms and h_syms["extern_c"].kind == "block"
+    assert {"DemoState", "DemoAnonTag", "DemoStatus"} <= set(h_syms)
+    assert all(h_syms[k].band == "TYPES" for k in ("DemoState", "DemoAnonTag", "DemoStatus"))
+    # Elaborated return type `struct DemoNode* demo_alloc_node(...)` is a func, NOT a struct!
+    assert "demo_alloc_node" in h_syms and h_syms["demo_alloc_node"].kind == "func"
+    assert "demo_eval" in h_syms and h_syms["demo_eval"].kind == "func"
+
+    # In-class method decl + out-of-line member definitions, anonymous namespace, extern "C" in .cc
+    assert "anonymous_namespace" in cpp_syms
+    assert "helper_scale" in cpp_syms and cpp_syms["helper_scale"].kind == "func"
+    assert "Widget" in cpp_syms and cpp_syms["Widget"].kind == "class"
+    assert "Widget.reset" in cpp_syms and cpp_syms["Widget.reset"].kind == "method"
+    assert "Widget.reset@L16" in cpp_syms and cpp_syms["Widget.reset@L16"].kind == "func"
+    assert "RemoteWidget.ping" in cpp_syms and cpp_syms["RemoteWidget.ping"].kind == "func"
+    assert "extern_c" in cpp_syms and "demo_eval" in cpp_syms
+
+    # Cross-file call edges & FrozenPrefixSession lossless hydration
+    sources = {"include/demo_cabi.h": C_ABI_HEADER, "src/demo_cabi.cc": CPP_IMPL}
+    all_ev = h_ev + cpp_ev
+    edges = extract_call_edges(all_ev, sources)
+    assert "src/demo_cabi.cc::demo_eval" in edges["src/demo_cabi.cc::helper_scale"]
+    assert "src/demo_cabi.cc::demo_eval" in edges["include/demo_cabi.h::DemoState"]
+
+    sess = FrozenPrefixSession(all_ev, sources, sidechain_key_ids=("src/demo_cabi.cc::helper_scale",))
+    t1 = sess.turn_one()
+    t2 = sess.append_delta(hydrate_ids=("include/demo_cabi.h::DemoState", "src/demo_cabi.cc::demo_eval"))
+    assert t1.prefix_intact and t2.prefix_intact
+    assert t2.prompt_text.startswith(t1.prompt_text)
+    assert "typedef struct DemoState" in t2.prompt_text
+    assert "helper_scale(st->total)" in t2.prompt_text
+
+    # C++ test file band classification
+    assert infer_se_band("tests/math_core_test.cpp") == "UNIT"
+    assert infer_se_band("native/billing_test.cc") == "UNIT"
+
+
+def test_cli_walks_cpp_and_c_files_and_compresses(tmp_path, capsys, monkeypatch):
+    (tmp_path / "include").mkdir()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "include" / "math_core.hpp").write_text(CPP_HEADER, encoding="utf-8")
+    (tmp_path / "include" / "demo_cabi.h").write_text(C_ABI_HEADER, encoding="utf-8")
+    (tmp_path / "src" / "demo_cabi.cc").write_text(CPP_IMPL, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["include", "src", "--task", "combine pairs exact mode"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("# PRISM SKELETON: ")
+    assert "[MODEL:full] include/math_core.hpp::demo.math.combine_pairs" in out
+    assert "include/demo_cabi.h::DemoState" in out
+    assert "src/demo_cabi.cc::demo_eval" in out
+
+
+TSX_COMPONENT = '''import Link from "next/link";
+import { type FuelContract } from "@/lib/api";
+
+/**
+ * Module doc comment describing fuel contracts UI.
+ */
+
+function money(n: number | null) {
+  if (n == null) return "—";
+  return `$${n.toFixed(4)}`;
+}
+
+/** Threshold near the band. */
+const NEAR = 0.25;
+
+function Standing({ c }: { c: FuelContract }) {
+  const room = c.headroom ?? 0;
+  const near = room <= NEAR;
+  return (
+    <p
+      className={`mt-3 ${
+        near ? "border-amber-300" : "border-gray-200"
+      }`}
+    >
+      Today's room: {money(room)}
+    </p>
+  );
+}
+
+const TONE: Record<FuelContract["status"], string> = {
+  billed: "emerald",
+  unbilled: "red",
+};
+
+function findingTone(ok: boolean): "danger" | "warning" | "neutral" {
+  return ok ? "neutral" : "danger";
+}
+
+function Group({
+  title,
+  items,
+}: {
+  title: string;
+  items: FuelContract[];
+}) {
+  if (items.length === 0) return null;
+  return (
+    <section>
+      <h3>{title.replace(/\\.$/, "")}</h3>
+      {items.map((c) => (
+        <Standing key={c.job} c={c} />
+      ))}
+    </section>
+  );
+}
+'''
+
+
+def test_ts_tsx_extractor_handles_destructured_typed_props_templates_and_imports():
+    from prism.skeleton import extract_ts_skeleton
+
+    evs = extract_ts_skeleton(TSX_COMPONENT, "ui/components/FuelContracts.tsx")
+    by_sym = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert {
+        "imports",
+        "__doc__",
+        "money",
+        "NEAR",
+        "Standing",
+        "TONE",
+        "findingTone",
+        "Group",
+    } <= set(by_sym)
+
+    # Zero line overlaps across all emitted spans
+    covered = [ln for e in evs for ln in range(e.start_line, e.end_line + 1)]
+    assert len(covered) == len(set(covered)), "TSX spans must never overlap"
+
+    # Destructured typed props must NEVER truncate to 1-line stubs!
+    lines = TSX_COMPONENT.splitlines()
+    for sym in ("Standing", "Group", "findingTone", "money", "TONE"):
+        (sp,) = hydrate_spans(evs, {"ui/components/FuelContracts.tsx": TSX_COMPONENT}, [by_sym[sym].event_id])
+        assert sp.source == "\n".join(lines[sp.start_line - 1 : sp.end_line])
+        assert sp.end_line > sp.start_line
+        assert sp.source.rstrip().endswith(("}", "};"))
+
+    (st_sp,) = hydrate_spans(evs, {"ui/components/FuelContracts.tsx": TSX_COMPONENT}, [by_sym["Standing"].event_id])
+    assert "Today's room" in st_sp.source and "</p>" in st_sp.source
+    (grp_sp,) = hydrate_spans(evs, {"ui/components/FuelContracts.tsx": TSX_COMPONENT}, [by_sym["Group"].event_id])
+    assert "</section>" in grp_sp.source and "replace" in grp_sp.source

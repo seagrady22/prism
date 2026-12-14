@@ -1,0 +1,987 @@
+"""Tests for Prism v5 Universal 19-Language Skeleton Extractors (10 new languages)."""
+from __future__ import annotations
+
+import pytest
+
+from prism.demand_cache import PARSER_CACHE_VERSION
+from prism.mcp_server import SERVER_VERSION
+from prism.skeleton import SUPPORTED_SKELETON_SUFFIXES, SkeletonEvent, extract_skeleton
+
+
+def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int) -> None:
+    assert len(evs) > 0
+    prev_end = 0
+    for ev in evs:
+        assert 1 <= ev.start_line <= ev.end_line <= total_lines, f"bad span: {ev}"
+        assert ev.start_line > prev_end, f"overlap/order violation: {ev.start_line} <= {prev_end} on {ev}"
+        assert ev.signature.strip(), f"empty signature on {ev}"
+        prev_end = ev.end_line
+
+
+def test_v5_version_and_27_language_suffixes() -> None:
+    assert SERVER_VERSION == "0.6.2"
+    assert PARSER_CACHE_VERSION == "prism-skel-v13"
+    for ext in (
+        ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
+        ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
+        ".hs", ".ml", ".mli",
+    ):
+        assert ext in SUPPORTED_SKELETON_SUFFIXES
+
+
+def test_java_csharp_kotlin_swift_extractors() -> None:
+    java_src = (
+        "package org.demo;\nimport java.util.List;\n\n"
+        "/** Broker record. */\n"
+        "public class Broker {\n"
+        "    public int send(String msg) {\n"
+        "        return msg.length();\n"
+        "    }\n"
+        "}\n"
+    )
+    jevs = extract_skeleton(java_src, "Broker.java")
+    _assert_disjoint_invariants(jevs, len(java_src.splitlines()))
+    assert any("Broker.send" in e.event_id for e in jevs)
+
+    cs_src = (
+        "using System;\nnamespace Demo {\n"
+        "  public class Engine {\n"
+        "    public int Run(string x) {\n"
+        "      return x.Length;\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cs_src, "Engine.cs")
+    _assert_disjoint_invariants(cevs, len(cs_src.splitlines()))
+    assert any("Engine.Run" in e.event_id for e in cevs)
+
+    kt_src = (
+        "package demo\nimport kotlin.math.max\n\n"
+        "class Router {\n"
+        "    suspend fun dispatch(path: String): Int {\n"
+        "        return path.length\n"
+        "    }\n"
+        "}\n"
+    )
+    kevs = extract_skeleton(kt_src, "Router.kt")
+    _assert_disjoint_invariants(kevs, len(kt_src.splitlines()))
+    assert any("Router.dispatch" in e.event_id for e in kevs)
+
+    sw_src = (
+        "import Foundation\n\n"
+        "public struct Request {\n"
+        "    public func parse() -> Int {\n"
+        "        return 1\n"
+        "    }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sw_src, "Request.swift")
+    _assert_disjoint_invariants(sevs, len(sw_src.splitlines()))
+    assert any("Request.parse" in e.event_id for e in sevs)
+
+
+def test_php_ruby_shell_fortran_matlab_perl_extractors() -> None:
+    php_src = (
+        "<?php\nnamespace App\\Http;\nuse App\\Kernel;\n\n"
+        "/** Request router. */\n"
+        "class Router {\n"
+        "    public const VERSION = 1;\n"
+        "    public function dispatch(string $uri): int {\n"
+        "        return strlen($uri);\n"
+        "    }\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(php_src, "Router.php")
+    _assert_disjoint_invariants(pevs, len(php_src.splitlines()))
+    assert any("Router.dispatch" in e.event_id for e in pevs)
+
+    rb_src = (
+        "require 'json'\n\n"
+        "module Billing\n"
+        "  class Ledger\n"
+        "    def self.balance(rows)\n"
+        "      rows.sum { |r| r[:amount] }\n"
+        "    end\n"
+        "    def post(x)\n"
+        "      return 0 if x.nil?\n"
+        "      x + 1\n"
+        "    end\n"
+        "  end\n"
+        "end\n"
+    )
+    revs = extract_skeleton(rb_src, "ledger.rb")
+    _assert_disjoint_invariants(revs, len(rb_src.splitlines()))
+    assert any("Billing.Ledger.self.balance" in e.event_id for e in revs)
+    assert any("Billing.Ledger.post" in e.event_id for e in revs)
+
+    sh_src = (
+        "#!/usr/bin/env bash\n"
+        "source ./common.sh\n"
+        "export MAX_RETRIES=3\n"
+        "# Resolve node version\n"
+        "nvm_resolve_version() {\n"
+        "  local v=\"${1:-lts}\"\n"
+        "  echo \"${v}\"\n"
+        "}\n"
+    )
+    shevs = extract_skeleton(sh_src, "nvm.sh")
+    _assert_disjoint_invariants(shevs, len(sh_src.splitlines()))
+    assert any("nvm_resolve_version" in e.event_id for e in shevs)
+
+    f90_src = (
+        "! Quantum energy kernel\n"
+        "MODULE qs_energy\n"
+        "  USE kinds, ONLY: dp\n"
+        "  TYPE :: grid_t\n"
+        "    INTEGER :: n\n"
+        "  END TYPE grid_t\n"
+        "CONTAINS\n"
+        "  SUBROUTINE compute_scf(n)\n"
+        "    INTEGER, INTENT(IN) :: n\n"
+        "  END SUBROUTINE compute_scf\n"
+        "END MODULE qs_energy\n"
+    )
+    fevs = extract_skeleton(f90_src, "qs_energy.F90")
+    _assert_disjoint_invariants(fevs, len(f90_src.splitlines()))
+    assert any("qs_energy.compute_scf" in e.event_id for e in fevs)
+
+    mat_src = (
+        "% Propagate spin state\n"
+        "function rho = step(L, rho, dt)\n"
+        "  sub = rho(1:end);\n"
+        "  if dt > 0\n"
+        "    rho = L * sub;\n"
+        "  end\n"
+        "end\n"
+        "function y = helper(x)\n"
+        "  y = x' * x;\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(mat_src, "step.m")
+    _assert_disjoint_invariants(mevs, len(mat_src.splitlines()))
+    assert [e.event_id for e in mevs] == ["step.m::step", "step.m::helper"]
+    assert mevs[0].end_line == 7  # `rho(1:end)` inside parens MUST NOT close `function` early!
+
+    pl_src = (
+        "package GL;\n"
+        "use strict;\n"
+        "use warnings;\n\n"
+        "# Post double-entry transaction\n"
+        "sub post_transaction {\n"
+        "    my ($self, $form) = @_;\n"
+        "    return 1;\n"
+        "}\n"
+    )
+    plevs = extract_skeleton(pl_src, "GL.pm")
+    _assert_disjoint_invariants(plevs, len(pl_src.splitlines()))
+    assert any("GL.post_transaction" in e.event_id for e in plevs)
+
+
+def test_python_whitespace_only_docstring_does_not_crash() -> None:
+    src = 'def f():\n    """   \n    """\n    return 1\n'
+    evs = extract_skeleton(src, "numba_edge.py")
+    assert len(evs) == 1
+    assert evs[0].event_id == "numba_edge.py::f"
+
+
+def test_fortran_end_if_and_matlab_nested_function_regressions() -> None:
+    # Regression caught on cp2k/src/qs_scf.F: END IF inside SUBROUTINE must NOT close the subroutine early
+    ftn = (
+        "MODULE qs_demo\n"
+        "  USE kinds, ONLY: dp\n"
+        "CONTAINS\n"
+        "  SUBROUTINE scf_step(flag)\n"
+        "    LOGICAL :: flag\n"
+        "    IF (flag) THEN\n"
+        "      CALL inner_work()\n"
+        "    END IF\n"
+        "    DO i = 1, 10\n"
+        "      CALL inner_work()\n"
+        "    END DO\n"
+        "  END SUBROUTINE scf_step\n"
+        "END MODULE qs_demo\n"
+    )
+    fevs = extract_skeleton(ftn, "qs_demo.F")
+    _assert_disjoint_invariants(fevs, len(ftn.splitlines()))
+    scf_ev = [e for e in fevs if e.event_id.endswith("::qs_demo.scf_step")][0]
+    assert scf_ev.start_line == 4 and scf_ev.end_line == 12
+
+    # Regression caught on spinach/kernel/hamiltonian.m: nested function inside end-terminated function
+    mat = (
+        "function H = build_ham(x)\n"
+        "  y = x + 1;\n"
+        "  function tick()\n"
+        "    disp(y);\n"
+        "  end\n"
+        "  H = y * 2;\n"
+        "end\n"
+        "function z = helper(a)\n"
+        "  z = a + 1;\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(mat, "ham.m")
+    _assert_disjoint_invariants(mevs, len(mat.splitlines()))
+    assert [e.event_id for e in mevs] == ["ham.m::build_ham", "ham.m::helper"]
+    assert mevs[0].end_line == 7
+
+
+def test_tier6_scala_dart_lua_elixir_julia_r_extractors() -> None:
+    scala_src = (
+        "package org.apache.spark.scheduler\n"
+        "import scala.collection.mutable\n\n"
+        "/** DAG stage scheduler. */\n"
+        "private[spark] class DAGScheduler(val maxRetries: Int) {\n"
+        "  private val stageMap = mutable.Map.empty[Int, String]\n"
+        "  def submitStage(id: Int): Unit = {\n"
+        "    stageMap(id) = \"\"\"running\"\"\"\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(scala_src, "DAGScheduler.scala")
+    _assert_disjoint_invariants(sevs, len(scala_src.splitlines()))
+    assert any("DAGScheduler.submitStage" in e.event_id for e in sevs)
+
+    dart_src = (
+        "import 'dart:ui';\n\n"
+        "/// Layout box node.\n"
+        "abstract class RenderBox {\n"
+        "  static const double minExtent = 0.0;\n"
+        "  double get width => minExtent;\n"
+        "  void performLayout() {\n"
+        "    final s = r'raw $not_interp';\n"
+        "  }\n"
+        "}\n"
+    )
+    devs = extract_skeleton(dart_src, "box.dart")
+    _assert_disjoint_invariants(devs, len(dart_src.splitlines()))
+    assert any("RenderBox.performLayout" in e.event_id for e in devs)
+    assert any("RenderBox.width" in e.event_id for e in devs)
+
+    lua_src = (
+        "local util = require('vim.util')\n"
+        "local M = {}\n\n"
+        "--[[ Multi-line doc comment ]]\n"
+        "function M.dispatch(req)\n"
+        "  if req then\n"
+        "    for i = 1, 3 do\n"
+        "      util.log(i)\n"
+        "    end\n"
+        "  end\n"
+        "  return true\n"
+        "end\n"
+    )
+    levs = extract_skeleton(lua_src, "client.lua")
+    _assert_disjoint_invariants(levs, len(lua_src.splitlines()))
+    assert any("M.dispatch" in e.event_id for e in levs)
+
+    ex_src = (
+        "defmodule Phoenix.Router do\n"
+        "  alias Phoenix.Conn\n"
+        "  @doc \"\"\"Match incoming path.\"\"\"\n"
+        "  def match_path(conn, path) do\n"
+        "    if path == \"/\" do\n"
+        "      :ok\n"
+        "    end\n"
+        "  end\n"
+        "  def ping(_conn), do: :pong\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex_src, "router.ex")
+    _assert_disjoint_invariants(xevs, len(ex_src.splitlines()))
+    assert any("Phoenix.Router.match_path" in e.event_id for e in xevs)
+    assert any("Phoenix.Router.ping" in e.event_id for e in xevs)
+
+    jl_src = (
+        "module OptCore\n"
+        "using LinearAlgebra\n"
+        "mutable struct AffExpr\n"
+        "  constant::Float64\n"
+        "end\n"
+        "\"\"\"Evaluate affine form.\"\"\"\n"
+        "function evaluate(a::AffExpr, x::Vector{Float64})\n"
+        "  s = x[1:end]\n"
+        "  return a.constant + sum(s)\n"
+        "end\n"
+        "scale(a::AffExpr, k) = a.constant * k\n"
+        "end\n"
+    )
+    jevs = extract_skeleton(jl_src, "aff_expr.jl")
+    _assert_disjoint_invariants(jevs, len(jl_src.splitlines()))
+    assert any("OptCore.evaluate" in e.event_id for e in jevs)
+    assert any("OptCore.scale" in e.event_id for e in jevs)
+    eval_ev = [e for e in jevs if e.event_id.endswith("OptCore.evaluate")][0]
+    assert eval_ev.end_line == 10  # `x[1:end]` inside [...] MUST NOT close function early!
+
+    r_src = (
+        "library(methods)\n\n"
+        "#' Fast radix sort wrapper\n"
+        "forderv <- function(x, sort = TRUE) {\n"
+        "  if (sort) {\n"
+        "    return(order(x))\n"
+        "  }\n"
+        "  x\n"
+        "}\n"
+    )
+    revs = extract_skeleton(r_src, "data.table.R")
+    _assert_disjoint_invariants(revs, len(r_src.splitlines()))
+    assert any("forderv" in e.event_id for e in revs)
+
+
+def test_wave9_real_oss_parser_regressions() -> None:
+    # 1. Vue 3 TypeScript: uninitialized `export let activeSub: T | undefined` (ASI, no `;` or `=`)
+    ts_src = (
+        "export let activeSub: Subscriber | undefined\n\n"
+        "export enum EffectFlags {\n  ACTIVE = 1 << 0,\n}\n\n"
+        "export class ReactiveEffect {\n  run() { return 1 }\n}\n"
+    )
+    tevs = extract_skeleton(ts_src, "effect.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    active_ev = [e for e in tevs if e.event_id.endswith("::activeSub")][0]
+    assert active_ev.start_line == 1 and active_ev.end_line == 1
+    assert any(e.event_id.endswith("::EffectFlags") for e in tevs)
+    assert any(e.event_id.endswith("::ReactiveEffect") for e in tevs)
+
+    # 2. TimescaleDB SQL: CREATE OR REPLACE AGGREGATE with @extschema@ and $$ body
+    sql_src = (
+        "-- Bookend aggregate\n"
+        "CREATE OR REPLACE AGGREGATE @extschema@.first(anyelement, \"any\") (\n"
+        "    SFUNC = _ts.first_sfunc,\n"
+        "    STYPE = internal\n"
+        ");\n\n"
+        "CREATE OR REPLACE FUNCTION @extschema@.helper() RETURNS void AS $$\n"
+        "BEGIN\n"
+        "    PERFORM 1;\n"
+        "END;\n"
+        "$$ LANGUAGE plpgsql;\n"
+    )
+    sevs = extract_skeleton(sql_src, "bookend.sql")
+    _assert_disjoint_invariants(sevs, len(sql_src.splitlines()))
+    assert len(sevs) == 2 and sevs[0].start_line == 1 and sevs[0].end_line == 5
+    assert sevs[1].start_line == 7 and sevs[1].end_line == 11
+
+    # 3. R data.table: quoted S3 operator function `"[.data.table" = function(...)`
+    r_s3 = (
+        '"[.data.table" = function(x, i, j) {\n'
+        '  if (missing(i)) return(x)\n'
+        '  x\n'
+        '}\n'
+    )
+    revs = extract_skeleton(r_s3, "data.table.R")
+    _assert_disjoint_invariants(revs, len(r_s3.splitlines()))
+    assert len(revs) == 1 and revs[0].event_id == "data.table.R::[.data.table" and revs[0].end_line == 4
+
+    # 4. Julia compiler: Unicode operator `⊑` + nested parens `@nospecialize(a)`
+    jl_uni = (
+        'tmerge_field(::JLTypeLattice, @nospecialize(a), @nospecialize(b)) = nothing\n'
+        '"""Lattice order."""\n'
+        '⊑(𝕃::AbstractLattice, a, b) = a === b\n'
+    )
+    jevs = extract_skeleton(jl_uni, "abstractlattice.jl")
+    _assert_disjoint_invariants(jevs, len(jl_uni.splitlines()))
+    assert [e.event_id for e in jevs] == ["abstractlattice.jl::tmerge_field", "abstractlattice.jl::⊑"]
+    assert jevs[1].start_line == 2 and jevs[1].end_line == 3
+
+    # 5. Elixir stdlib/Phoenix: standalone `@moduledoc` + `@doc ~S\"\"\"` attached across blank line
+    ex_doc = (
+        'defmodule Demo do\n'
+        '  @moduledoc """\n'
+        '  Module overview.\n'
+        '  """\n\n'
+        '  @doc ~S"""\n'
+        '  Parse string.\n'
+        '  """\n\n'
+        '  def parse(s) do\n'
+        '    s\n'
+        '  end\n'
+        'end\n'
+    )
+    xevs = extract_skeleton(ex_doc, "demo.ex")
+    _assert_disjoint_invariants(xevs, len(ex_doc.splitlines()))
+    assert any(e.event_id.endswith("Demo.__doc__") for e in xevs)
+    parse_ev = [e for e in xevs if e.event_id.endswith("Demo.parse")][0]
+    assert parse_ev.start_line == 6 and parse_ev.end_line == 12
+
+
+def test_tier7_haskell_and_ocaml_extractors() -> None:
+    hs_src = (
+        "-- | Pure zipper stack.\n"
+        "module XMonad.StackSet (\n"
+        "    Stack(..),\n"
+        "    focusUp\n"
+        ") where\n\n"
+        "import qualified Data.Map as M\n"
+        "import Data.List (find)\n\n"
+        "-- | Non-empty cursor.\n"
+        "data Stack a = Stack { focus :: !a, up :: [a], down :: [a] }\n"
+        "  deriving (Show, Eq)\n\n"
+        "-- | Move focus up.\n"
+        "focusUp :: Stack a -> Stack a\n"
+        "focusUp (Stack t [] rs) = Stack t (reverse rs) []\n"
+        "focusUp (Stack t (l:ls) rs) = Stack l ls (t:rs)\n"
+    )
+    hevs = extract_skeleton(hs_src, "StackSet.hs")
+    _assert_disjoint_invariants(hevs, len(hs_src.splitlines()))
+    assert any("XMonad.StackSet" in e.event_id for e in hevs)
+    assert any("StackSet.hs::imports" == e.event_id for e in hevs)
+    assert any("StackSet.hs::Stack" == e.event_id for e in hevs)
+    fup = [e for e in hevs if e.event_id == "StackSet.hs::focusUp"][0]
+    assert fup.start_line == 14 and fup.end_line == 17  # grouped type sig + both clauses!
+
+    ml_src = (
+        "open Stdlib\n"
+        "open Printf\n\n"
+        "(** Memo node state. *)\n"
+        "type state =\n"
+        "  | Running\n"
+        "  | Done of int\n\n"
+        "module Cache = struct\n"
+        "  let empty = []\n"
+        "  let rec lookup k = function\n"
+        "    | [] -> None\n"
+        "    | (k', v) :: tl -> if k = k' then Some v else lookup k tl\n"
+        "end\n\n"
+        "let eval x = x + 1\n"
+    )
+    mevs = extract_skeleton(ml_src, "memo.ml")
+    _assert_disjoint_invariants(mevs, len(ml_src.splitlines()))
+    assert any("memo.ml::imports" == e.event_id for e in mevs)
+    assert any("memo.ml::state" == e.event_id for e in mevs)
+    assert any("memo.ml::Cache.lookup" == e.event_id for e in mevs)
+    assert any("memo.ml::eval" == e.event_id for e in mevs)
+
+
+def test_wave10_11_real_oss_parser_regressions() -> None:
+    # 1. Semgrep OCaml: multi-line string inside `(* ... *)` comment + `let () =` (dune)
+    ml_bug = (
+        'let () =\n'
+        '  print_endline "init"\n\n'
+        'let search x =\n'
+        '  (* eg:\n'
+        '     " - focus-metavariable:\n'
+        '         - $A\n'
+        '         - $B"*)\n'
+        '  x + 1\n\n'
+        'let after_comment y = y * 2\n'
+    )
+    mevs = extract_skeleton(ml_bug, "Match_search_mode.ml")
+    _assert_disjoint_invariants(mevs, len(ml_bug.splitlines()))
+    assert any(e.event_id.endswith("::after_comment") for e in mevs)
+    assert any(e.event_id.endswith("::_unit") for e in mevs)
+
+    # 2. Riverpod Dart: generic method `NewT map<NewT>({...})`
+    dart_gen = (
+        "sealed class AsyncValue<T> {\n"
+        "  NewT map<NewT>({required NewT Function(T) data}) {\n"
+        "    return data(value);\n"
+        "  }\n"
+        "}\n"
+    )
+    devs = extract_skeleton(dart_gen, "async_value.dart")
+    _assert_disjoint_invariants(devs, len(dart_gen.splitlines()))
+    assert any(e.event_id.endswith("::AsyncValue.map") for e in devs)
+
+    # 3. Sidekiq Ruby: setter `def queues=(val)` must NOT be treated as endless 1-line method
+    rb_set = (
+        "class Capsule\n"
+        "  def queues=(val)\n"
+        "    @queues = val\n"
+        "    @weights = {}\n"
+        "  end\n"
+        "end\n"
+    )
+    revs = extract_skeleton(rb_set, "capsule.rb")
+    _assert_disjoint_invariants(revs, len(rb_set.splitlines()))
+    q_ev = [e for e in revs if e.event_id.endswith("::Capsule.queues=")][0]
+    assert q_ev.start_line == 2 and q_ev.end_line == 5
+
+    # 4. Mojolicious Perl: `has` attribute + trailing POD block
+    pl_mojo = (
+        "package Mojo::IOLoop;\n"
+        "use Mojo::Base -base;\n"
+        "has max_accepts => 0;\n"
+        "sub start { return 1; }\n"
+        "1;\n\n"
+        "=encoding utf8\n\n"
+        "=head1 NAME\n\n"
+        "Mojo::IOLoop - Minimalistic event loop\n\n"
+        "=cut\n"
+    )
+    pevs = extract_skeleton(pl_mojo, "IOLoop.pm")
+    _assert_disjoint_invariants(pevs, len(pl_mojo.splitlines()))
+    assert any(e.event_id.endswith("::Mojo::IOLoop.max_accepts") for e in pevs)
+    assert any(e.kind == "doc" for e in pevs)
+
+    # 5. GHC Haskell: standalone `{- Note [...] ... -}` doc block
+    hs_note = (
+        "module Simpl where\n\n"
+        "{- Note [Seed the in-scope set]\n"
+        "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n"
+        "Line 1 of note.\n"
+        "Line 2 of note.\n"
+        "Line 3 of note.\n"
+        "-}\n\n"
+        "simpl :: Int -> Int\n"
+        "simpl x = x + 1\n"
+    )
+    hevs = extract_skeleton(hs_note, "Simplify.hs")
+    _assert_disjoint_invariants(hevs, len(hs_note.splitlines()))
+    assert any(e.kind == "doc" and "Seed_the_in_scope_set" in e.event_id for e in hevs)
+
+
+def test_mcp_dir_expand_allows_java_package_named_build_under_src(tmp_path) -> None:
+    from prism.mcp_server import PrismMCPServer
+
+    # Caught on bazel_java: `src/main/java/com/google/devtools/build/skyframe/` was pruned by `build`
+    pkg_dir = tmp_path / "src" / "main" / "java" / "com" / "google" / "devtools" / "build" / "skyframe"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "Eval.java").write_text("public class Eval { public int run() { return 1; } }\n")
+    out_dir = tmp_path / "build"
+    out_dir.mkdir()
+    (out_dir / "Generated.java").write_text("public class Generated {}\n")
+
+    srv = PrismMCPServer([str(tmp_path)])
+    res = srv.tool_prism_packet({"paths": ["."], "task": "Eval", "budget_tokens": 2000})
+    assert "Eval.java" in res["packet"]
+    assert "Generated.java" not in res["packet"]
+
+
+def test_wave12_cpp_requires_ifdef_dual_sig_and_camelcase_macro_regressions() -> None:
+    # 1. Drake C++20 `requires scalar_predicate<T>::is_bool` trailing constraint
+    drake_src = (
+        "template <typename T>\n"
+        "void Plant<T>::CalcContact(int x) const\n"
+        "  requires scalar_predicate<T>::is_bool\n"
+        "{\n"
+        "  return;\n"
+        "}\n"
+        "void next_fn() { return; }\n"
+    )
+    devs = extract_skeleton(drake_src, "multibody_plant.cc")
+    _assert_disjoint_invariants(devs, len(drake_src.splitlines()))
+    assert [e.kind for e in devs] == ["func", "func"]
+    assert devs[0].end_line == 6
+
+    # 2. seL4 C `#ifdef ... #else ... #endif` dual function header
+    sel4_src = (
+        "#ifdef CONFIG_KERNEL_MCS\n"
+        "void doReplyTransfer(int a, int b)\n"
+        "#else\n"
+        "void doReplyTransfer(int a, int b, int c)\n"
+        "#endif\n"
+        "{\n"
+        "  return;\n"
+        "}\n"
+        "void after_fn(void) { return; }\n"
+    )
+    sevs = extract_skeleton(sel4_src, "thread.c")
+    _assert_disjoint_invariants(sevs, len(sel4_src.splitlines()))
+    assert any(e.event_id.endswith("::doReplyTransfer") and e.kind == "func" and e.end_line == 8 for e in sevs)
+    assert any(e.event_id.endswith("::after_fn") and e.kind == "func" for e in sevs)
+
+    # 3. PETSc semicolon-free CamelCase top-level macro `MatGetDiagonalMarkers(SeqAIJ, 1)`
+    petsc_src = (
+        "MatGetDiagonalMarkers(SeqAIJ, 1)\n\n"
+        "static int MatSeqAIJSetType(int x)\n"
+        "{\n"
+        "  return x + 1;\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(petsc_src, "aij.c")
+    _assert_disjoint_invariants(pevs, len(petsc_src.splitlines()))
+    assert pevs[0].event_id.endswith("::MatGetDiagonalMarkers") and pevs[0].end_line == 1
+    assert pevs[1].event_id.endswith("::MatSeqAIJSetType") and pevs[1].kind == "func"
+
+
+def test_wave13_sql_ocaml_lua_rust_regressions() -> None:
+    # 1. pgvector SQL: CREATE OPERATOR <sym>, OPERATOR CLASS, CAST, COMMENT ON
+    sql_src = (
+        "CREATE OPERATOR <-> (\n"
+        "  LEFTARG = vector, RIGHTARG = vector, PROCEDURE = l2_distance\n"
+        ");\n"
+        "COMMENT ON FUNCTION l2_distance(vector, vector) IS 'Euclidean';\n"
+        "CREATE OPERATOR CLASS vector_l2_ops FOR TYPE vector USING hnsw AS\n"
+        "  OPERATOR 1 <-> (vector, vector) FOR ORDER BY float_ops;\n"
+        "CREATE CAST (vector AS real[]) WITH FUNCTION vector_to_float4(vector, int4, bool);\n"
+    )
+    sevs = extract_skeleton(sql_src, "vector.sql")
+    _assert_disjoint_invariants(sevs, len(sql_src.splitlines()))
+    assert len(sevs) == 4
+    assert any("<->" in e.event_id for e in sevs)
+    assert any("vector_l2_ops" in e.event_id for e in sevs)
+
+    # 2. Jane Street Base OCaml: `open!`, `include struct ... end`, `let[@zero_alloc]`, `let[@tail_mod_cons] rec`
+    ml_src = (
+        "open! Import\n\n"
+        "include struct\n"
+        "  type ('k, 'v) t = { mutable length : int }\n"
+        "  let construct length = { length }\n"
+        "end\n\n"
+        "let[@zero_alloc] nth_or_null t n = n\n"
+        "let[@tail_mod_cons] rec append_loop l1 l2 = l2\n"
+    )
+    mevs = extract_skeleton(ml_src, "hashtbl.ml")
+    _assert_disjoint_invariants(mevs, len(ml_src.splitlines()))
+    assert any(e.event_id.endswith("::construct") for e in mevs)
+    assert any(e.event_id.endswith("::nth_or_null") for e in mevs)
+    assert any(e.event_id.endswith("::append_loop") for e in mevs)
+
+    # 3. OpenResty lua-resty-core: `ffi.cdef[[ ... ]]` inside top-level `if` block
+    lua_src = (
+        "local ffi = require 'ffi'\n"
+        "if subsystem == 'http' then\n"
+        "    ffi.cdef[[\n"
+        "int ngx_http_lua_ffi_shdict_get(void *zone);\n"
+        "    ]]\n"
+        "end\n"
+        "function _M.get(zone, key)\n"
+        "    return nil\n"
+        "end\n"
+    )
+    levs = extract_skeleton(lua_src, "shdict.lua")
+    _assert_disjoint_invariants(levs, len(lua_src.splitlines()))
+    assert any("ffi.cdef" in e.event_id and e.start_line == 3 and e.end_line == 5 for e in levs)
+    assert any(e.event_id.endswith("::_M.get") for e in levs)
+
+    # 4. wgpu Rust: multi-line `use` / `pub(crate) use` import blocks coalesced cleanly
+    rs_src = (
+        "use crate::{\n"
+        "    binding_model, command,\n"
+        "};\n"
+        "pub(crate) use buffer::{\n"
+        "    BufferTracker,\n"
+        "};\n\n"
+        "pub struct Tracker {}\n"
+    )
+    revs = extract_skeleton(rs_src, "track/mod.rs")
+    _assert_disjoint_invariants(revs, len(rs_src.splitlines()))
+    assert revs[0].kind == "imports" and revs[0].start_line == 1 and revs[0].end_line == 6
+    assert revs[1].event_id.endswith("::Tracker")
+
+
+def test_tier8_erlang_clojure_and_cuda_extractors() -> None:
+    # 1. Erlang (.erl): module/export/include, record, macro, -spec + multi-clause func with char literals ($.)
+    erl_src = (
+        "-module(gen_statem).\n"
+        "-export([start/1, handle/2]).\n\n"
+        "-record(state, {data, mode = idle}).\n"
+        "-define(TIMEOUT, 5000).\n\n"
+        "%% Start state machine\n"
+        "-spec start(term()) -> {ok, pid()}.\n"
+        "start(Args) ->\n"
+        "    Sep = $.,\n"
+        "    {ok, {Args, Sep}}.\n\n"
+        "handle(ping, State) ->\n"
+        "    {pong, State};\n"
+        "handle(stop, _State) ->\n"
+        "    ok.\n"
+    )
+    eevs = extract_skeleton(erl_src, "gen_statem.erl")
+    _assert_disjoint_invariants(eevs, len(erl_src.splitlines()))
+    assert eevs[0].kind == "imports" and eevs[0].end_line == 2
+    assert any(e.event_id.endswith("::state") and e.kind == "class" for e in eevs)
+    assert any(e.event_id.endswith("::TIMEOUT") and e.kind == "const" for e in eevs)
+    start_ev = [e for e in eevs if e.event_id.endswith("::start")][0]
+    assert start_ev.start_line == 7 and start_ev.end_line == 11  # `$.` char literal must NOT end early!
+    handle_ev = [e for e in eevs if e.event_id.endswith("::handle")][0]
+    assert handle_ev.start_line == 13 and handle_ev.end_line == 16  # both clauses grouped!
+
+    # 2. Clojure (.cljc): ns, defprotocol, defrecord, defn with metadata & char literal `\)`
+    clj_src = (
+        "(ns datascript.db\n"
+        "  (:require [clojure.set :as set]))\n\n"
+        ";; Core protocol\n"
+        "(defprotocol ISearch\n"
+        "  (-search [data pattern]))\n\n"
+        "(defn ^:private parse-char [c]\n"
+        "  (= c \\)))\n\n"
+        "(defonce empty-db {:eavt []})\n"
+    )
+    cevs = extract_skeleton(clj_src, "db.cljc")
+    _assert_disjoint_invariants(cevs, len(clj_src.splitlines()))
+    assert cevs[0].kind == "imports" and cevs[0].end_line == 2
+    assert any(e.event_id.endswith("::ISearch") and e.kind == "class" and e.start_line == 4 for e in cevs)
+    fn_ev = [e for e in cevs if e.event_id.endswith("::parse-char")][0]
+    assert fn_ev.kind == "func" and fn_ev.end_line == 9  # `\`)` char literal must NOT close S-exp early!
+    assert any(e.event_id.endswith("::empty-db") and e.kind == "const" for e in cevs)
+
+    # 3. CUDA C++ (.cu/.cuh): __global__ + __launch_bounds__(256)
+    cu_src = (
+        "template <int BLOCK>\n"
+        "__global__ void __launch_bounds__(256, 2) flash_fwd_kernel(const float* q, float* out) {\n"
+        "    out[threadIdx.x] = q[threadIdx.x];\n"
+        "}\n"
+    )
+    kuevs = extract_skeleton(cu_src, "flash_fwd.cuh")
+    _assert_disjoint_invariants(kuevs, len(cu_src.splitlines()))
+    assert len(kuevs) == 1 and kuevs[0].kind == "func" and kuevs[0].end_line == 4
+
+    # 4. CUDA/C++ bare namespace macros (`CUB_NAMESPACE_BEGIN`) & template constraint macros (`DEAL_II_CXX20_REQUIRES`)
+    ns_cu = (
+        "CUB_NAMESPACE_BEGIN\n\n"
+        "namespace detail {\n"
+        "template <typename T>\n"
+        "DEAL_II_CXX20_REQUIRES((is_valid<T>))\n"
+        "const T& get_item(const T& x) {\n"
+        "  return x;\n"
+        "}\n"
+        "template <typename T>\n"
+        "struct CCCL_DEPRECATED_BECAUSE(\"use tuning\") DispatchRadixSort {\n"
+        "  static void Dispatch() {}\n"
+        "};\n"
+        "}\n\n"
+        "CUB_NAMESPACE_END\n"
+    )
+    nevs = extract_skeleton(ns_cu, "block_scan.cuh")
+    _assert_disjoint_invariants(nevs, len(ns_cu.splitlines()))
+    assert any(e.event_id.endswith("::detail.get_item") and e.kind == "func" for e in nevs)
+    assert any(e.event_id.endswith("::detail.DispatchRadixSort") and e.kind == "class" for e in nevs)
+    assert max((e.end_line - e.start_line + 1) for e in nevs if e.kind == "const") <= 2
+
+
+def test_tier9_solidity_systemverilog_and_nim_extractors() -> None:
+    # 1. Solidity (.sol): pragma/import, contract container, modifier, function, struct, event
+    sol_src = (
+        "// SPDX-License-Identifier: MIT\n"
+        "pragma solidity ^0.8.24;\n"
+        "import {IPoolManager} from './IPoolManager.sol';\n\n"
+        "contract PoolManager {\n"
+        "    struct Slot0 { uint160 sqrtPriceX96; }\n"
+        "    event Swap(address indexed sender);\n\n"
+        "    modifier onlyUnlocked() {\n"
+        "        _;\n"
+        "    }\n\n"
+        "    /// Execute swap\n"
+        "    function swap(int256 amount) external onlyUnlocked returns (int256) {\n"
+        "        return amount;\n"
+        "    }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sol_src, "PoolManager.sol")
+    _assert_disjoint_invariants(sevs, len(sol_src.splitlines()))
+    assert sevs[0].kind == "imports" and sevs[0].end_line == 3
+    assert any(e.event_id.endswith("::PoolManager") and e.kind == "class" and e.container_end_line == 17 for e in sevs)
+    assert any(e.event_id.endswith("::PoolManager.swap") and e.kind == "method" and e.start_line == 13 for e in sevs)
+
+    # 2. SystemVerilog (.sv): module container, localparam, always_ff, function
+    sv_src = (
+        "`include \"prim_assert.sv\"\n"
+        "module ibex_core #(\n"
+        "  parameter int XLEN = 32\n"
+        ") (\n"
+        "  input logic clk_i\n"
+        ");\n"
+        "  localparam int WIDTH = 32;\n"
+        "  function automatic logic [31:0] add1(input logic [31:0] x);\n"
+        "    return x + 1;\n"
+        "  endfunction\n"
+        "  always_ff @(posedge clk_i) begin : reg_stage\n"
+        "    q <= d;\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    vevs = extract_skeleton(sv_src, "ibex_core.sv")
+    _assert_disjoint_invariants(vevs, len(sv_src.splitlines()))
+    assert vevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::ibex_core") and e.kind == "class" and e.container_end_line == 14 for e in vevs)
+    assert any(e.event_id.endswith("::ibex_core.add1") and e.kind == "method" for e in vevs)
+    assert any(e.event_id.endswith("::ibex_core.reg_stage") for e in vevs)
+
+    # 3. Nim (.nim): import, multi-type section, proc with nested #[ ]# comment
+    nim_src = (
+        "import std/[tables, sequtils]\n\n"
+        "type\n"
+        "  NodeKind* = enum\n"
+        "    nkInt, nkCall\n"
+        "  PNode* = ref object\n"
+        "    kind*: NodeKind\n\n"
+        "## Evaluate expression\n"
+        "proc semExpr*(n: PNode): PNode =\n"
+        "  #[ nested #[ comment ]# ]#\n"
+        "  result = n\n"
+    )
+    nmevs = extract_skeleton(nim_src, "sem.nim")
+    _assert_disjoint_invariants(nmevs, len(nim_src.splitlines()))
+    assert nmevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::NodeKind") and e.kind == "class" for e in nmevs)
+    assert any(e.event_id.endswith("::PNode") and e.kind == "class" for e in nmevs)
+    assert any(e.event_id.endswith("::semExpr") and e.kind == "func" and e.start_line == 9 and e.end_line == 12 for e in nmevs)
+
+    # 4. Wave 15 regressions: Nim col-0 `): Ret =` multi-line proc sig + C inline macro attributes (`METHODDEF`, `BROTLI_MODEL`, `LZ4_PACK`)
+    nim_ml = (
+        "proc addBlock*(\n"
+        "  self: ref Processor\n"
+        "): bool {.async.} =\n"
+        "  result = true\n"
+    )
+    nm2 = extract_skeleton(nim_ml, "block_processor.nim")
+    _assert_disjoint_invariants(nm2, len(nim_ml.splitlines()))
+    assert len(nm2) == 1 and nm2[0].end_line == 4
+
+    c_inline_macros = (
+        "METHODDEF(int) decompress_onepass(int x);\n"
+        "static BROTLI_MODEL(\"small\") int kSeed[2] = {1, 2};\n"
+        "LZ4_PACK(typedef struct { int u16; }) LZ4_unalign16;\n"
+        "static int *deadlock_graph ABSL_GUARDED_BY(mu) ABSL_PT_GUARDED_BY(mu);\n"
+    )
+    cevs = extract_skeleton(c_inline_macros, "codec.c")
+    _assert_disjoint_invariants(cevs, len(c_inline_macros.splitlines()))
+    assert len(cevs) == 4
+
+
+def test_tier10_lisp_groovy_fsharp_extractors() -> None:
+    # 1. Lisp / Emacs Lisp / Racket
+    el_src = (
+        "(require 'magit-section)\n\n"
+        ";; Refresh status\n"
+        "(defun magit-refresh (arg)\n"
+        "  (when (eq arg ?\\()\n"
+        "    t))\n\n"
+        "(defvar magit-status-hook nil)\n"
+    )
+    eevs = extract_skeleton(el_src, "magit-status.el")
+    _assert_disjoint_invariants(eevs, len(el_src.splitlines()))
+    assert eevs[0].kind == "imports"
+    fn_ev = [e for e in eevs if e.event_id.endswith("::magit-refresh")][0]
+    assert fn_ev.start_line == 3 and fn_ev.end_line == 6  # `?\(` char lit must not close S-exp early!
+    assert any(e.event_id.endswith("::magit-status-hook") and e.kind == "const" for e in eevs)
+
+    # 2. Groovy
+    grv_src = (
+        "package nextflow\n"
+        "import groovy.transform.CompileStatic\n\n"
+        "@CompileStatic\n"
+        "class Session {\n"
+        "    def start(int n) {\n"
+        "        return n + 1\n"
+        "    }\n"
+        "}\n"
+    )
+    gevs = extract_skeleton(grv_src, "Session.groovy")
+    _assert_disjoint_invariants(gevs, len(grv_src.splitlines()))
+    assert gevs[0].kind == "imports" and gevs[0].end_line == 2
+    assert any(e.event_id.endswith("::Session") and e.kind == "class" and e.container_end_line == 9 for e in gevs)
+    assert any(e.event_id.endswith("::Session.start") and e.kind == "method" for e in gevs)
+
+    # 3. F#
+    fs_src = (
+        "module FSharp.Compiler.Optimizer\n"
+        "open System.Collections.Generic\n\n"
+        "type OptEnv =\n"
+        "    { InlineLimit: int }\n\n"
+        "module Inner =\n"
+        "    let rec optimize env expr =\n"
+        "        expr\n"
+    )
+    fevs = extract_skeleton(fs_src, "Optimizer.fs")
+    _assert_disjoint_invariants(fevs, len(fs_src.splitlines()))
+    assert any(e.event_id.endswith("::OptEnv") and e.kind == "class" for e in fevs)
+    assert any(e.event_id.endswith("::Inner.optimize") and e.kind == "method" for e in fevs)
+
+    # 4. Wave 16 C/C++ regressions: MicroPython wrapped fn, TinyCC ElfW(Phdr), Nix ctor `#if` before `,`
+    c_w16 = (
+        "mp_vm_return_kind_t MICROPY_WRAP(mp_execute_bytecode)(int x) {\n"
+        "  return x;\n"
+        "}\n"
+        "static ElfW(Phdr) *fill_phdr(ElfW(Phdr) *ph) {\n"
+        "  return ph;\n"
+        "}\n"
+        "EvalState::EvalState(int a)\n"
+        "  : x{a}\n"
+        "#if USE_GC\n"
+        "  , y(a)\n"
+        "#endif\n"
+        "{\n"
+        "}\n"
+    )
+    wevs = extract_skeleton(c_w16, "eval.cc")
+    _assert_disjoint_invariants(wevs, len(c_w16.splitlines()))
+    assert [e.kind for e in wevs] == ["func", "func", "func"]
+    assert wevs[0].event_id.endswith("::mp_execute_bytecode")
+    assert wevs[1].event_id.endswith("::fill_phdr")
+    assert wevs[2].event_id.endswith("::EvalState.EvalState") and wevs[2].end_line == 13
+
+
+def test_tier11_vhdl_crystal_ada_gleam_extractors() -> None:
+    # 1. VHDL (.vhd)
+    vhdl_src = (
+        "library ieee;\n"
+        "use ieee.std_logic_1164.all;\n\n"
+        "entity alu is\n"
+        "  port (clk : in std_ulogic);\n"
+        "end entity alu;\n\n"
+        "architecture rtl of alu is\n"
+        "  signal acc : std_ulogic;\n"
+        "begin\n"
+        "  alu_proc: process(clk)\n"
+        "  begin\n"
+        "    acc <= clk;\n"
+        "  end process alu_proc;\n"
+        "end architecture rtl;\n"
+    )
+    vevs = extract_skeleton(vhdl_src, "alu.vhd")
+    _assert_disjoint_invariants(vevs, len(vhdl_src.splitlines()))
+    assert vevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::alu.rtl.alu_proc") and e.kind == "func" for e in vevs)
+
+    # 2. Crystal (.cr)
+    cr_src = (
+        'require "./fiber"\n\n'
+        "class Channel(T)\n"
+        "  def send(value : T)\n"
+        "    return if value.nil?\n"
+        "    value\n"
+        "  end\n"
+        "end\n"
+    )
+    cevs = extract_skeleton(cr_src, "channel.cr")
+    _assert_disjoint_invariants(cevs, len(cr_src.splitlines()))
+    assert cevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Channel.send") and e.kind == "method" and e.end_line == 7 for e in cevs)
+
+    # 3. Ada (.adb)
+    ada_src = (
+        "with Ada.Text_IO;\n"
+        "package body Solver is\n"
+        "  procedure Solve(X : Integer) is\n"
+        "  begin\n"
+        "    null;\n"
+        "  end Solve;\n"
+        "end Solver;\n"
+    )
+    aevs = extract_skeleton(ada_src, "solver.adb")
+    _assert_disjoint_invariants(aevs, len(ada_src.splitlines()))
+    assert aevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Solver.Solve") and e.kind == "method" for e in aevs)
+
+    # 4. Gleam (.gleam)
+    glm_src = (
+        "import gleam/order\n\n"
+        "pub type Dict(k, v)\n\n"
+        "/// Map list values\n"
+        "pub fn map(list: List(a), fun: fn(a) -> b) -> List(b) {\n"
+        "  do_map(list, fun, [])\n"
+        "}\n"
+    )
+    gevs = extract_skeleton(glm_src, "list.gleam")
+    _assert_disjoint_invariants(gevs, len(glm_src.splitlines()))
+    assert gevs[0].kind == "imports"
+    assert any(e.event_id.endswith("::Dict") and e.kind == "class" for e in gevs)
+    assert any(e.event_id.endswith("::map") and e.kind == "func" and e.start_line == 5 and e.end_line == 8 for e in gevs)
+
+    # 5. Wave 17 C regressions: Microsoft SAL `_Success_(...)` & inline anonymous `enum { ... }` return type
+    c_w17 = (
+        "_Must_inspect_result_\n"
+        "_Success_(return == 0)\n"
+        "int QuicConnAlloc(int x) {\n"
+        "  return x;\n"
+        "}\n"
+        "static enum { BM_OK, BM_ERR } try_migrate(int a) {\n"
+        "  return BM_OK;\n"
+        "}\n"
+    )
+    w17_evs = extract_skeleton(c_w17, "connection.c")
+    _assert_disjoint_invariants(w17_evs, len(c_w17.splitlines()))
+    assert [e.kind for e in w17_evs] == ["func", "func"]
+    assert w17_evs[0].event_id.endswith("::QuicConnAlloc")
+    assert w17_evs[1].event_id.endswith("::try_migrate")

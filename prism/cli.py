@@ -1,0 +1,492 @@
+"""Prism unified CLI (`prism xray`, `prism skeleton`, `prism mcp`, `prism mcp-config`, ...).
+
+Zero external dependencies (100% Python stdlib).
+Designed for a 60-second "AHA" onboarding experience on any local repository:
+
+    prism xray .                  # Compression ratio, dependency cycles, untested hubs & scars
+    prism xray . --llm --json     # Include LLM eval/dataset scar audit + machine-readable JSON
+    prism xray . --fail-on-critical  # CI pre-flight gate (non-zero exit on critical scars)
+    prism skeleton src/ --task "auth"
+    prism mcp --root .            # Launch <1k-token 7-tool stdio MCP server
+    prism mcp-config              # Print ready-to-paste Claude Code / Cursor / Antigravity config
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import shutil
+import sys
+import time
+from typing import Any, Mapping, Sequence
+
+from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+from prism.llm_anatomy import (
+    audit_triad_repo_spectral,
+    audit_yaml_task_saturation,
+    extract_llm_skeleton,
+    measure_compression_density,
+    scan_dataset_pipeline_scars,
+    scan_eval_grader_scars,
+)
+from prism.skeleton import SUPPORTED_SKELETON_SUFFIXES
+
+__all__ = [
+    "run_repo_xray",
+    "format_xray_report",
+    "render_mcp_config",
+    "xray_main",
+    "main",
+]
+
+_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "env",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "target",
+        "dist",
+        "build",
+        ".next",
+        ".nuxt",
+        "vendor",
+        ".prism_hub",
+        ".prism_tag_team",
+    }
+)
+
+_XRAY_EXTS: frozenset[str] = frozenset(SUPPORTED_SKELETON_SUFFIXES) | {".cu", ".cuh", ".yaml", ".yml"}
+_LLM_HINT_MARKERS: tuple[str, ...] = (
+    "lm_eval",
+    "eval_harness",
+    "exact_match",
+    "humaneval",
+    "swebench",
+    "swe_bench",
+    "livecodebench",
+    "inspect_ai",
+    "datatrove",
+    "dolma",
+    "minhash",
+    "decontaminat",
+    "tokenizer",
+    "chat_template",
+    "grpo",
+    "rlhf",
+    "sft",
+    "mixture_of_experts",
+    "pii_redac",
+    "synthetic_data",
+)
+
+
+def _collect_xray_sources(
+    root: Path,
+    *,
+    max_files: int = 400,
+    max_file_bytes: int = 260_000,
+) -> dict[str, str]:
+    cands: list[Path] = []
+    if root.is_file():
+        cands = [root]
+        base = root.parent
+    else:
+        base = root
+        for fp in root.rglob("*"):
+            if not fp.is_file() or fp.is_symlink():
+                continue
+            rel_parts = fp.relative_to(root).parts
+            if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):
+                continue
+            if fp.suffix.lower() not in _XRAY_EXTS and not fp.name.lower().endswith(".wp.txt"):
+                continue
+            try:
+                sz = fp.stat().st_size
+            except OSError:
+                continue
+            if sz == 0 or sz > max_file_bytes:
+                continue
+            cands.append(fp)
+
+    cands.sort(key=lambda p: p.relative_to(base).as_posix())
+    if len(cands) > max_files:
+        # Prioritize code files over large YAML/MD fan-outs
+        code_first = [p for p in cands if p.suffix.lower() not in (".yaml", ".yml", ".md", ".markdown")]
+        cfg_docs = [p for p in cands if p.suffix.lower() in (".yaml", ".yml", ".md", ".markdown")]
+        chosen: list[Path] = []
+        cap_code = int(max_files * 0.75)
+        if len(code_first) <= cap_code:
+            chosen.extend(code_first)
+        else:
+            step = max(1, len(code_first) // cap_code)
+            chosen.extend(code_first[::step][:cap_code])
+        rem = max_files - len(chosen)
+        if cfg_docs and rem > 0:
+            step_d = max(1, len(cfg_docs) // rem)
+            chosen.extend(cfg_docs[::step_d][:rem])
+        cands = sorted(chosen, key=lambda p: p.relative_to(base).as_posix())
+
+    out: dict[str, str] = {}
+    for fp in cands:
+        rel = fp.relative_to(base).as_posix()
+        try:
+            out[rel] = fp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return out
+
+
+def _detect_llm_repo(root: Path, sources: dict[str, str]) -> bool:
+    joined_paths = " ".join(sources.keys()).lower()
+    if any(m in joined_paths for m in _LLM_HINT_MARKERS):
+        return True
+    sample_hits = 0
+    for txt in list(sources.values())[:60]:
+        low = txt[:1500].lower()
+        if any(m in low for m in _LLM_HINT_MARKERS):
+            sample_hits += 1
+            if sample_hits >= 2:
+                return True
+    return False
+
+
+def _find_yaml_tasks_dir(root: Path) -> Path | None:
+    for rel in ("lm_eval/tasks", "tasks", "evals/tasks"):
+        cand = root / rel
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def run_repo_xray(
+    target: str | Path = ".",
+    *,
+    max_files: int = 400,
+    min_degree: int = 4,
+    include_llm: bool | None = None,
+) -> dict[str, Any]:
+    """Run a complete, zero-dep, zero-LLM X-Ray on any local directory or repository."""
+    t0 = time.monotonic()
+    root = Path(target).resolve()
+    if not root.exists():
+        raise FileNotFoundError(f"Path does not exist: {target}")
+
+    sources = _collect_xray_sources(root, max_files=max_files)
+    compression = measure_compression_density(sources, hydrate_sample_n=12)
+
+    # Structural & security scars
+    events_by_path = {
+        p: extract_llm_skeleton(src, p, reclassify_bands=False)
+        for p, src in sources.items()
+    }
+    non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
+    policy_scars = scan_policy_scars(sources, max_findings=10)
+
+    # Dependency graph spectral audit (for directories)
+    spectral: dict[str, Any] | None = None
+    if root.is_dir():
+        spectral = audit_triad_repo_spectral(
+            root,
+            slug=root.name,
+            max_files=max(max_files, 1000),
+            min_degree=min_degree,
+            max_open_triads=10,
+        )
+
+    llm_active = bool(include_llm) if include_llm is not None else _detect_llm_repo(root, sources)
+    eval_scars: list[dict[str, Any]] = []
+    dataset_scars: list[dict[str, Any]] = []
+    yaml_saturation: dict[str, Any] | None = None
+    if llm_active:
+        eval_scars = scan_eval_grader_scars(sources, max_findings=25)
+        dataset_scars = scan_dataset_pipeline_scars(sources, max_findings=25)
+        if root.is_dir():
+            tdir = _find_yaml_tasks_dir(root)
+            if tdir is not None:
+                sat = audit_yaml_task_saturation(tdir)
+                if sat["total_yaml_tasks"] >= 5:
+                    yaml_saturation = sat
+
+    all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic]
+    critical_count = sum(1 for s in all_scars if s.get("severity") == "critical")
+    high_count = sum(1 for s in all_scars if s.get("severity") == "high")
+
+    return {
+        "target": str(root),
+        "repo_name": root.name,
+        "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+        "files_scanned": len(sources),
+        "compression": {
+            "files_parsed": compression["files_parsed"],
+            "total_events": compression["total_events"],
+            "raw_tokens": compression["raw_file_tokens"],
+            "stub_tokens": compression["stub_skeleton_tokens"],
+            "multiband_tokens": compression["multiband_compressed_tokens"],
+            "stub_ratio": compression["stub_compression_ratio"],
+            "multiband_ratio": compression["multiband_compression_ratio"],
+            "boilerplate_reducible_pct": compression["boilerplate_reducible_pct"],
+            "hydration_lossless_pct": compression["hydration_lossless_pct"],
+            "top_languages": [
+                {
+                    "language": lang,
+                    "files": rec["files"],
+                    "raw_tokens": rec["raw_tokens"],
+                    "stub_ratio": rec["stub_compression_ratio"],
+                }
+                for lang, rec in list(compression["per_language"].items())[:6]
+            ],
+        },
+        "architecture": (
+            {
+                "nodes": spectral["nodes_count"],
+                "tests": spectral["test_nodes_count"],
+                "lcc_size": spectral["lcc_size"],
+                "fiedler_value": spectral["fiedler_value"],
+                "natural_subsystems_k": spectral["eigengap_k"],
+                "dependency_cycles": spectral["rootless_cycles"]["cycle_count"],
+                "cycle_nodes": spectral["rootless_cycles"]["cycle_nodes"],
+                "top_cycles": spectral["rootless_cycles"]["top_cycles"][:3],
+                "load_bearing_core": spectral["global_nodal_spine"][:5],
+                "untested_hubs_count": spectral["open_triads_count"],
+                "untested_hubs": spectral["open_triads"][:6],
+            }
+            if spectral is not None
+            else None
+        ),
+        "llm_audit_active": llm_active,
+        "scars": {
+            "total": len(all_scars),
+            "critical": critical_count,
+            "high": high_count,
+            "eval_grader_scars": eval_scars[:10],
+            "dataset_pipeline_scars": dataset_scars[:10],
+            "policy_scars": policy_scars[:8],
+            "non_atomic_writes": non_atomic[:8],
+            "eval_by_type": dict(Counter(s["scar_type"] for s in eval_scars)),
+            "dataset_by_type": dict(Counter(s["scar_type"] for s in dataset_scars)),
+        },
+        "yaml_benchmark_saturation": yaml_saturation,
+    }
+
+
+def format_xray_report(report: Mapping[str, Any]) -> str:
+    """Render a crisp, plain-English 60-second terminal report from `run_repo_xray`."""
+    c = report["compression"]
+    a = report.get("architecture")
+    s = report["scars"]
+    sat = report.get("yaml_benchmark_saturation")
+
+    lines: list[str] = [
+        f"PRISM X-RAY · {report['repo_name']} ({report['files_scanned']} files · {report['elapsed_ms']} ms · zero external deps)",
+        "=" * 78,
+        "",
+        "1. TOKEN COMPRESSION (LOSSLESS SKELETON)",
+        f"   Raw tokens        : {c['raw_tokens']:,} ({c['total_events']:,} symbols across {c['files_parsed']} files)",
+        f"   Stub skeleton     : {c['stub_tokens']:,} tokens ({c['stub_ratio']}x compression · {c['boilerplate_reducible_pct']}% boilerplate reducible)",
+        f"   Multiband (12-bin): {c['multiband_tokens']:,} tokens ({c['multiband_ratio']}x compression)",
+        f"   Lossless hydration: {c['hydration_lossless_pct']}% exact line-span match verified",
+    ]
+    if c["top_languages"]:
+        lang_str = ", ".join(
+            f"{row['language']} {row['stub_ratio']}x ({row['files']}f)"
+            for row in c["top_languages"][:5]
+        )
+        lines.append(f"   Top languages     : {lang_str}")
+
+    if a is not None:
+        lines.extend(
+            [
+                "",
+                "2. ARCHITECTURE & DEPENDENCY GRAPH",
+                f"   Graph shape       : {a['nodes']} source modules · {a['tests']} test files · {a['lcc_size']}-node core · Fiedler={a['fiedler_value']} (K*={a['natural_subsystems_k']})",
+                f"   Dependency cycles : {a['dependency_cycles']} cycle(s) spanning {a['cycle_nodes']} module(s)",
+            ]
+        )
+        for cyc in a["top_cycles"]:
+            chain = " <-> ".join(cyc["files"][:4])
+            if len(cyc["files"]) > 4:
+                chain += f" (+{len(cyc['files']) - 4} more)"
+            cut = cyc.get("weakest_feedback_edge")
+            cut_txt = f" | cut: {cut['src']} -> {cut['dst']}" if cut else ""
+            lines.append(f"     - [{cyc['size']} files] {chain}{cut_txt}")
+        if a["load_bearing_core"]:
+            core_str = ", ".join(f"{x['file']} (deg {x['degree']})" for x in a["load_bearing_core"][:4])
+            lines.append(f"   Load-bearing core : {core_str}")
+        lines.append(f"   Untested hubs     : {a['untested_hubs_count']} high-coupling module(s) with 0 test reachability")
+        for hub in a["untested_hubs"][:5]:
+            lines.append(f"     - {hub['file']} (deg {hub['degree']}, {hub['hub_role']})")
+
+    lines.extend(
+        [
+            "",
+            f"3. DETERMINISTIC CODE & AI-STACK SCARS ({s['total']} found: {s['critical']} critical, {s['high']} high)",
+        ]
+    )
+    if s["total"] == 0:
+        lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
+    else:
+        shown = 0
+        for bucket in ("eval_grader_scars", "dataset_pipeline_scars", "policy_scars", "non_atomic_writes"):
+            for item in s[bucket]:
+                if shown >= 12:
+                    break
+                sev = str(item.get("severity", "medium")).upper()
+                loc = f"{item.get('file', '?')}:{item.get('line', item.get('lines', 1))}"
+                lines.append(f"   [{sev:8s}] {item['scar_type']} @ {loc}")
+                lines.append(f"              {item['detail']}")
+                shown += 1
+
+    if sat is not None:
+        lines.extend(
+            [
+                "",
+                "4. BENCHMARK SATURATION AUDIT (YAML TASKS)",
+                f"   Total YAML tasks  : {sat['total_yaml_tasks']:,}",
+                f"   Saturated tasks   : {sat['saturated_yaml_tasks']:,} ({sat['saturated_share_of_total_pct']}% of all YAMLs)",
+                f"   Frontier-resistant: {sat['frontier_resistant_yaml_tasks']:,} ({sat['saturated_vs_resistant_pct']}% saturated-to-resistant share)",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "Next step: run `prism mcp-config` to attach Prism's <1k-token MCP server to Claude Code / Cursor / Antigravity.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_mcp_config(root: str | Path = ".", *, client: str = "all") -> str:
+    """Render ready-to-paste MCP server setup snippets for popular coding agents."""
+    root_str = str(Path(root).resolve())
+    sibling_bin = Path(sys.executable).parent / "prism-mcp"
+    prism_mcp_bin = str(sibling_bin) if sibling_bin.is_file() else shutil.which("prism-mcp")
+    if prism_mcp_bin:
+        cmd = prism_mcp_bin
+        args = ["--root", root_str]
+        claude_cmd = f"claude mcp add prism -- {prism_mcp_bin} --root {root_str}"
+    else:
+        cmd = sys.executable
+        args = ["-m", "prism.mcp_server", "--root", root_str]
+        claude_cmd = f"claude mcp add prism -- {sys.executable} -m prism.mcp_server --root {root_str}"
+
+    mcp_json = json.dumps(
+        {"mcpServers": {"prism": {"command": cmd, "args": args}}},
+        indent=2,
+    )
+
+    if client == "claude":
+        return claude_cmd
+    if client in ("cursor", "antigravity", "json"):
+        return mcp_json
+    return (
+        "# 1. Claude Code (one-line CLI install)\n"
+        f"{claude_cmd}\n\n"
+        "# 2. Cursor (.cursor/mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
+        f"{mcp_json}\n"
+    )
+
+
+def xray_main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="prism xray",
+        description="Run a zero-dep 60-second token compression, dependency-cycle, and scar X-Ray.",
+    )
+    ap.add_argument("path", nargs="?", default=".", help="Repository or folder to scan (default: .)")
+    ap.add_argument("--max-files", type=int, default=400, help="Max files to sample (default: 400)")
+    ap.add_argument("--min-degree", type=int, default=4, help="Min coupling degree for untested hub alerts")
+    ap.add_argument("--llm", action="store_true", help="Force LLM eval & dataset pipeline scar scanners")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
+    ap.add_argument(
+        "--fail-on-critical",
+        action="store_true",
+        help="Exit with status 1 if any critical scar is detected (CI gate mode)",
+    )
+    args = ap.parse_args(list(argv) if argv is not None else None)
+
+    report = run_repo_xray(
+        args.path,
+        max_files=max(1, args.max_files),
+        min_degree=max(1, args.min_degree),
+        include_llm=True if args.llm else None,
+    )
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_xray_report(report))
+
+    if args.fail_on_critical and report["scars"]["critical"] > 0:
+        return 1
+    return 0
+
+
+def _mcp_config_main(argv: Sequence[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="prism mcp-config",
+        description="Print ready-to-paste MCP server setup for Claude Code, Cursor, and Antigravity.",
+    )
+    ap.add_argument("--root", default=".", help="Workspace root directory (default: .)")
+    ap.add_argument(
+        "--client",
+        choices=("all", "claude", "cursor", "antigravity", "json"),
+        default="all",
+    )
+    args = ap.parse_args(list(argv))
+    print(render_mcp_config(args.root, client=args.client))
+    return 0
+
+
+def _print_help() -> None:
+    print(
+        "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
+        "Commands:\n"
+        "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
+        "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...')\n"
+        "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server\n"
+        "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
+        "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"
+        "  prism hub                Launch local agent brokerage & Control Deck\n\n"
+        "Shortcut: `prism <file_or_dir> [--task '...']` runs `skeleton` directly."
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw or raw[0] in ("-h", "--help", "help"):
+        _print_help()
+        return 0
+
+    cmd, rest = raw[0], raw[1:]
+    if cmd in ("xray", "audit"):
+        return xray_main(rest)
+    if cmd == "mcp-config":
+        return _mcp_config_main(rest)
+    if cmd == "skeleton":
+        from prism.skeleton import main as skel_main
+        return int(skel_main(rest) or 0)
+    if cmd == "mcp":
+        from prism.mcp_server import main as mcp_main
+        return int(mcp_main(rest) or 0)
+    if cmd == "log":
+        from prism.log_filter import main as log_main
+        return int(log_main(rest) or 0)
+    if cmd == "hub":
+        from prism.hub import main as hub_main
+        return int(hub_main(rest) or 0)
+
+    # Backward-compatible shortcut: `python -m prism src/ --task "..."`
+    from prism.skeleton import main as skel_main
+    return int(skel_main(raw) or 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
