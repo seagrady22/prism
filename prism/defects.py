@@ -279,6 +279,9 @@ def _char_class_contains_literal(cc: str, lit_atom: str) -> bool:
             return lit_atom in body
         return ch in body or lit_atom in body
     if len(lit_atom) == 1 and lit_atom not in ".^$":
+        if lit_atom == "-":
+            # Inside [...], '-' is a range operator unless leading, trailing, or escaped (`\-`).
+            return body.startswith("-") or body.endswith("-") or "\\-" in body
         return lit_atom in body
     return False
 

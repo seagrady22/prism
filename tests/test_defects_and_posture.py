@@ -264,9 +264,14 @@ def test_redos_nested_quantifier_detector_tp_and_fp_guards() -> None:
             "OK5 = re.compile(r'[a+b*]+')\n"
             "OK6 = re.compile(r'^(?:\\.\\d+)*$')\n"
             "OK7 = re.compile(r'^(?:(?:public|private)\\s+)*fn$')\n"
+            "OK8 = re.compile(r'([a-z]+-)+[0-9]+')\n"
         )
     }
     assert [f for f in scan_python_defects(safe) if f["scar_type"] == "redos_nested_quantifier"] == []
+
+    # Literal hyphen at edge of charclass IS ambiguous and must still be flagged
+    bad_hyphen = {"parsers/region.py": "import re\nBAD = re.compile(r'([a-z-]+-)+[0-9]+')\n"}
+    assert len([f for f in scan_python_defects(bad_hyphen) if f["scar_type"] == "redos_nested_quantifier"]) == 1
 
     # Verify the 7 real O(2^n) ReDoS bugs fixed in Prism's own parsers stay strictly linear (<50ms on 5k chars)
     import time
