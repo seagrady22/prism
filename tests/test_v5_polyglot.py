@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v104"
+    assert PARSER_CACHE_VERSION == "prism-skel-v106"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -4154,6 +4154,38 @@ def test_tier61_lef_haproxy_razor_xliff_avsc_extractors() -> None:
     aevs = extract_skeleton(avsc, "user.avsc")
     _assert_disjoint_invariants(aevs, len(avsc.splitlines()))
     assert aevs[0].kind == "imports" and any("avro_fields" in e.event_id for e in aevs)
+
+
+def test_tier62_owl_n3_ass_tmux_nuspec_extractors() -> None:
+    # 1. OWL / RDF XML (.owl/.rdf) — both prefixed & default-xmlns unprefixed tags
+    owl = '<?xml version="1.0"?>\n<rdf:RDF xmlns="http://www.w3.org/2002/07/owl#">\n  <Class rdf:about="#Person">\n    <rdfs:label>Person</rdfs:label>\n  </Class>\n</rdf:RDF>\n'
+    oevs = extract_skeleton(owl, "onto.owl")
+    _assert_disjoint_invariants(oevs, len(owl.splitlines()))
+    assert oevs[0].kind == "imports" and any("Class:Person" in e.event_id for e in oevs)
+
+    # 2. Notation3 (.n3) — IRI `#` fragments inside `<...>` & `"..."` plus `[` blank-node proofs
+    n3 = '@prefix ex: <http://example.org/#>.\n[ a ex:Proof; ex:uri "http://ex/#x" ].\n{ ?x a ex:Man } => { ?x a ex:Mortal }.\n'
+    nevs = extract_skeleton(n3, "logic.n3")
+    _assert_disjoint_invariants(nevs, len(n3.splitlines()))
+    assert nevs[0].kind == "imports" and len(nevs) == 3 and nevs[1].end_line == 2
+
+    # 3. SubStation Alpha (.ass)
+    ass = "[Script Info]\nTitle: Demo\n[V4+ Styles]\nStyle: Default,Arial,20\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n"
+    sevs = extract_skeleton(ass, "sub.ass")
+    _assert_disjoint_invariants(sevs, len(ass.splitlines()))
+    assert len(sevs) >= 3
+
+    # 4. Tmux (.tmux)
+    tmx = "set -g mouse on\nbind-key r source-file ~/.tmux.conf\n"
+    tevs = extract_skeleton(tmx, "plugin.tmux")
+    _assert_disjoint_invariants(tevs, len(tmx.splitlines()))
+    assert len(tevs) >= 1
+
+    # 5. NuGet Package Spec (.nuspec)
+    nus = '<?xml version="1.0"?>\n<package>\n  <metadata>\n    <id>Demo</id>\n  </metadata>\n  <files>\n    <file src="a.dll" target="lib" />\n  </files>\n</package>\n'
+    uevs = extract_skeleton(nus, "demo.nuspec")
+    _assert_disjoint_invariants(uevs, len(nus.splitlines()))
+    assert any("metadata" in e.event_id for e in uevs) and any("files" in e.event_id for e in uevs)
 
 
 

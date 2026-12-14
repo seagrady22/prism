@@ -343,6 +343,11 @@ __all__ = [
     "extract_razor_skeleton",
     "extract_xliff_skeleton",
     "extract_avsc_skeleton",
+    "extract_owl_rdf_skeleton",
+    "extract_n3_skeleton",
+    "extract_ass_subtitle_skeleton",
+    "extract_tmux_skeleton",
+    "extract_nuspec_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -427,6 +432,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".svg", ".patch", ".diff", ".sln", ".csh", ".tcsh", ".ksh", ".pri", ".qmake",
         ".podspec", ".vtt", ".srt", ".pod", ".sty", ".cls", ".tptp", ".ax",
         ".lef", ".def", ".sdf", ".haproxy", ".caddy", ".razor", ".cshtml", ".xliff", ".avsc",
+        ".owl", ".rdf", ".n3", ".ass", ".tmux", ".nuspec",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5632,6 +5638,36 @@ def extract_avsc_skeleton(source: str, path: str, *, band: str | None = None) ->
     return _fn(source, path, band=band)
 
 
+def extract_owl_rdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_owl_rdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_n3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_n3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ass_subtitle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_ass_subtitle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tmux_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_tmux_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nuspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_nuspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -6221,6 +6257,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_xliff_skeleton(source, path, band=band)
     if suf == ".avsc":
         return extract_avsc_skeleton(source, path, band=band)
+    if suf in (".owl", ".rdf"):
+        return extract_owl_rdf_skeleton(source, path, band=band)
+    if suf == ".n3":
+        return extract_n3_skeleton(source, path, band=band)
+    if suf == ".ass":
+        return extract_ass_subtitle_skeleton(source, path, band=band)
+    if suf == ".tmux":
+        return extract_tmux_skeleton(source, path, band=band)
+    if suf == ".nuspec":
+        return extract_nuspec_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
