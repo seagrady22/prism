@@ -618,6 +618,11 @@ __all__ = [
     "extract_bpmn_ecore_xmi_skeleton",
     "extract_cdl_rinex_sinex_skeleton",
     "extract_bend_hvm_koka_skeleton",
+    "extract_sby_fpga_formal_skeleton",
+    "extract_jcamp_pdbqt_molden_skeleton",
+    "extract_eclass_systemd_aux_skeleton",
+    "extract_osu_sm_chart_music_skeleton",
+    "extract_modula3_seed7_lagda_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -868,6 +873,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".bpmn", ".dmn", ".cmmn", ".uml", ".xmi", ".ecore", ".genmodel", ".emf", ".fo",
         ".cdl", ".rinex", ".rnx", ".ionex", ".antex", ".sinex", ".snx", ".votable",
         ".bend", ".hvm", ".koka", ".unison", ".austral", ".grain", ".fennel", ".coconut", ".\U0001f525",
+        ".sby", ".cst", ".fdc", ".viper", ".dafny",
+        ".jdx", ".jcamp", ".pdbqt", ".psf", ".fchk", ".molden", ".wfn", ".wfx", ".cube",
+        ".eclass", ".automount", ".swap", ".nspawn", ".preset", ".tmpfiles", ".sysusers", ".udev", ".flatpakref",
+        ".sm", ".bms", ".bme", ".bml", ".osu", ".chart", ".tun", ".pae",
+        ".m3", ".i3", ".ig", ".mg", ".sd7", ".s7i", ".lagda", ".txr", ".shen", ".lil", ".r3", ".bel", ".lid", ".hats",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -7957,6 +7967,36 @@ def extract_bend_hvm_koka_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_sby_fpga_formal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier117 import extract_sby_fpga_formal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jcamp_pdbqt_molden_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier117 import extract_jcamp_pdbqt_molden_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eclass_systemd_aux_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier117 import extract_eclass_systemd_aux_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_osu_sm_chart_music_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier117 import extract_osu_sm_chart_music_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_modula3_seed7_lagda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier117 import extract_modula3_seed7_lagda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9096,6 +9136,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cdl_rinex_sinex_skeleton(source, path, band=band)
     if suf in (".bend", ".hvm", ".koka", ".unison", ".austral", ".grain", ".fennel", ".coconut", ".\U0001f525"):
         return extract_bend_hvm_koka_skeleton(source, path, band=band)
+    if suf in (".sby", ".cst", ".fdc", ".viper", ".dafny"):
+        return extract_sby_fpga_formal_skeleton(source, path, band=band)
+    if suf in (".jdx", ".jcamp", ".pdbqt", ".psf", ".fchk", ".molden", ".wfn", ".wfx", ".cube"):
+        return extract_jcamp_pdbqt_molden_skeleton(source, path, band=band)
+    if suf in (".eclass", ".automount", ".swap", ".nspawn", ".preset", ".tmpfiles", ".sysusers", ".udev", ".flatpakref"):
+        return extract_eclass_systemd_aux_skeleton(source, path, band=band)
+    if suf in (".sm", ".bms", ".bme", ".bml", ".osu", ".chart", ".tun", ".pae"):
+        return extract_osu_sm_chart_music_skeleton(source, path, band=band)
+    if suf in (".m3", ".i3", ".ig", ".mg", ".sd7", ".s7i", ".lagda", ".txr", ".shen", ".lil", ".r3", ".bel", ".lid", ".hats"):
+        return extract_modula3_seed7_lagda_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

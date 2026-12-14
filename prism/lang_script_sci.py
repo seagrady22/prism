@@ -852,17 +852,21 @@ def extract_shell_skeleton(source: str, path: str, *, band: str | None = None) -
 # =============================================================================
 
 _FTN_USE_RX = re.compile(r"^\s*USE\b", re.I)
-_FTN_MOD_RX = re.compile(r"^\s*(MODULE|PROGRAM|SUBMODULE)\s+(?!PROCEDURE\b)([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
+_FTN_MOD_RX = re.compile(
+    r"^\s*(?:(MODULE|PROGRAM)\s+(?!PROCEDURE\b)|(SUBMODULE)\s*\([^)]+\)\s*)([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.I,
+)
 _FTN_PROC_RX = re.compile(
-    r"^\s*(?:(?:PURE|IMPURE|ELEMENTAL|RECURSIVE|MODULE|NON_RECURSIVE)\s+)*"
+    r"^\s*(?:(?:(?:PURE|IMPURE|ELEMENTAL|RECURSIVE|MODULE|NON_RECURSIVE)\s+)*"
     r"(?:(?:INTEGER|REAL|DOUBLE\s+(?:PRECISION|COMPLEX)|COMPLEX|LOGICAL|CHARACTER|TYPE|CLASS)\s*(?:\*\d+|\([^)]*\))?\s+)?"
-    r"(SUBROUTINE|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    r"(SUBROUTINE|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"|MODULE\s+(PROCEDURE)\s+([A-Za-z_][A-Za-z0-9_]*)\s*$)",
     re.I,
 )
 _FTN_TYPE_RX = re.compile(r"^\s*TYPE\s*(?:,\s*[^:]+)?::\s*([A-Za-z_][A-Za-z0-9_]*)\b|^\s*TYPE\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", re.I)
 _FTN_IFACE_RX = re.compile(r"^\s*(?:ABSTRACT\s+)?INTERFACE\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
 _FTN_END_RX = re.compile(
-    r"^\s*(?:\d+\s+)?END(?:\s*(MODULE|PROGRAM|SUBMODULE|SUBROUTINE|FUNCTION|TYPE|INTERFACE)\b|\s*$)",
+    r"^\s*(?:\d+\s+)?END(?:\s*(MODULE|PROGRAM|SUBMODULE|SUBROUTINE|FUNCTION|PROCEDURE|TYPE|INTERFACE)\b|\s*$)",
     re.I,
 )
 
@@ -893,9 +897,9 @@ def _find_fortran_end(cleaned: Sequence[str], start_idx: int, limit_idx: int, ta
         if not s:
             continue
         # Nested procedure or type of same kind
-        if target_u in ("SUBROUTINE", "FUNCTION"):
+        if target_u in ("SUBROUTINE", "FUNCTION", "PROCEDURE"):
             m_nested = _FTN_PROC_RX.match(s)
-            if m_nested and m_nested.group(1).upper() == target_u:
+            if m_nested and (m_nested.group(1) or m_nested.group(3) or "").upper() == target_u:
                 depth += 1
                 continue
         if target_u == "TYPE" and _FTN_TYPE_RX.match(s):
@@ -907,7 +911,7 @@ def _find_fortran_end(cleaned: Sequence[str], start_idx: int, limit_idx: int, ta
         m_end = _FTN_END_RX.match(s)
         if m_end:
             end_kw = (m_end.group(1) or "").upper()
-            if end_kw == target_u or (not end_kw and depth == 1 and target_u in ("SUBROUTINE", "FUNCTION", "PROGRAM", "MODULE")):
+            if end_kw == target_u or (not end_kw and depth == 1 and target_u in ("SUBROUTINE", "FUNCTION", "PROCEDURE", "PROGRAM", "MODULE", "SUBMODULE")):
                 depth -= 1
                 if depth == 0:
                     return j
@@ -960,7 +964,7 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
 
             m_mod = _FTN_MOD_RX.match(s)
             if m_mod and not prefix:
-                kw, mname = m_mod.group(1), m_mod.group(2)
+                kw, mname = (m_mod.group(1) or m_mod.group(2)), m_mod.group(3)
                 first = _attach_leading_comments(lines, i, floor, comment_prefixes)
                 close_idx = _find_fortran_end(cleaned, i, end_lim, kw)
                 hdr_idx = len(events)
@@ -1033,7 +1037,8 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
 
             m_proc = _FTN_PROC_RX.match(s)
             if m_proc:
-                kw, pname = m_proc.group(1), m_proc.group(2)
+                kw = m_proc.group(1) or m_proc.group(3)
+                pname = m_proc.group(2) or m_proc.group(4)
                 full_name = f"{prefix}.{pname}" if prefix else pname
                 kind = "method" if prefix else "func"
                 first = _attach_leading_comments(lines, i, floor, comment_prefixes)

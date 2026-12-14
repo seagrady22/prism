@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v187"
+    assert PARSER_CACHE_VERSION == "prism-skel-v189"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6313,6 +6313,59 @@ def test_tier116_bazelrc_mps_bpmn_cdl_bend_extractors() -> None:
     revs = extract_skeleton(bend, "sum.bend")
     _assert_disjoint_invariants(revs, len(bend.splitlines()))
     assert any("ml:sum" in e.event_id for e in revs)
+
+
+def test_tier117_sby_jcamp_eclass_osu_modula3_extractors() -> None:
+    # 1. SymbiYosys / Gowin CST / Synplify FDC / Viper / Dafny (.sby/.cst/.fdc/.viper/.dafny, #567)
+    sby = "[tasks]\nbmc\n[options]\nmode bmc\n[engines]\nsmtbmc z3\n[script]\nread -formal top.sv\n"
+    sevs = extract_skeleton(sby, "top.sby")
+    _assert_disjoint_invariants(sevs, len(sby.splitlines()))
+    assert any("sby:engines" in e.event_id for e in sevs)
+
+    # 2. JCAMP-DX / PDBQT / Molden / Gaussian FCHK (.jdx/.pdbqt/.molden/.fchk, #568)
+    jdx = "##TITLE=Ethanol\n##JCAMP-DX=4.24\n##XYDATA=(X++(Y..Y))\n450 100 99\n##END=\n"
+    jevs = extract_skeleton(jdx, "ir.jdx")
+    _assert_disjoint_invariants(jevs, len(jdx.splitlines()))
+    assert any("chem:TITLE" in e.event_id for e in jevs)
+
+    # 3. Gentoo Eclass & Systemd Aux (.eclass/.automount/.nspawn/.tmpfiles, #569)
+    ec = "# @ECLASS: meson.eclass\nmeson_src_configure() {\n  echo ok\n}\nEXPORT_FUNCTIONS src_configure\n"
+    eevs = extract_skeleton(ec, "meson.eclass")
+    _assert_disjoint_invariants(eevs, len(ec.splitlines()))
+    assert any("ec:meson_src_configure" in e.event_id for e in eevs)
+
+    # 4. Rhythm Beatmaps & Microtonal (.osu/.sm/.bms/.chart/.tun, #570)
+    osu = "osu file format v14\n[General]\nAudioFilename: a.mp3\n[HitObjects]\n256,192,1000,1,0\n"
+    oevs = extract_skeleton(osu, "map.osu")
+    _assert_disjoint_invariants(oevs, len(osu.splitlines()))
+    assert any("rhy:HitObjects" in e.event_id for e in oevs)
+
+    # 5. Modula-3 / Seed7 / Literate Agda / TXR / Shen (.m3/.i3/.sd7/.lagda/.txr, #571)
+    m3 = "MODULE Main;\nIMPORT IO;\nPROCEDURE Run() =\nBEGIN\n  IO.Put(\"ok\");\nEND Run;\nEND Main.\n"
+    mevs = extract_skeleton(m3, "Main.m3")
+    _assert_disjoint_invariants(mevs, len(m3.splitlines()))
+    assert any("pl:Run" in e.event_id for e in mevs)
+
+
+def test_fortran2008_submodule_and_module_procedure_regression() -> None:
+    # Wave 123 real-OSS heal: Fortran 2008 SUBMODULE (parent) name + MODULE PROCEDURE ... END PROCEDURE (morfeus_source_f90)
+    fsrc = (
+        "SUBMODULE (tools_mesh) rd_exodus_impl\n"
+        "  implicit none\n"
+        "contains\n"
+        "  module procedure rd_exodus_mesh\n"
+        "    integer :: n\n"
+        "    n = 42\n"
+        "  end procedure rd_exodus_mesh\n"
+        "END SUBMODULE rd_exodus_impl\n"
+    )
+    fevs = extract_skeleton(fsrc, "rd_exodus.f90")
+    _assert_disjoint_invariants(fevs, len(fsrc.splitlines()))
+    ids = {e.event_id for e in fevs}
+    assert "rd_exodus.f90::rd_exodus_impl" in ids
+    assert "rd_exodus.f90::rd_exodus_impl.rd_exodus_mesh" in ids
+
+
 
 
 
