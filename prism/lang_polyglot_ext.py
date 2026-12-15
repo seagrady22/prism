@@ -717,10 +717,11 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = close_idx + 1
                 continue
 
-            # Compile-time module-body multi-line sigil constants (`@safe_modules ~w( ... )a` or `words = ~w(...)`)
+            # Compile-time module-body multi-line sigil or plain heredoc constants
+            # (`@safe_modules ~w( ... )a`, `@mix_template """..."""`, `words = ~w(...)`)
             m_sigil = (
                 re.match(
-                    r"""^\s*(?:@([a-z_][A-Za-z0-9_?!]*)\s+|([a-z_][A-Za-z0-9_?!]*)\s*=\s*)~([A-Za-z])(\"{3}|'{3}|[\(\[\{<])""",
+                    r"""^\s*(?:@([a-z_][A-Za-z0-9_?!]*)\s+|([a-z_][A-Za-z0-9_?!]*)\s*=\s*)(?:~([A-Za-z])(\"{3}|'{3}|[\(\[\{<])|(\"{3}|'{3}))""",
                     lines[i],
                 )
                 if prefix and not _EX_ATTR_RX.match(lines[i])
@@ -728,8 +729,8 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
             )
             if m_sigil:
                 aname = m_sigil.group(1) or m_sigil.group(2)
-                sig_ch = m_sigil.group(3)
-                delim = m_sigil.group(4)
+                sig_ch = m_sigil.group(3) or ""
+                delim = m_sigil.group(4) or m_sigil.group(5)
                 full_name = f"{prefix}.{aname}" if prefix else aname
                 first = _attach_elixir_leading(lines, masked, i, floor)
                 end_idx = i

@@ -1008,6 +1008,11 @@ __all__ = [
     "extract_vs_filters_keil_uvproj_skeleton",
     "extract_arpa_ngram_htk_mlf_skeleton",
     "extract_cvrplib_vrp_pdn_pbn_skeleton",
+    "extract_altera_ahdl_quartus_skeleton",
+    "extract_xilinx_edk_mhs_xco_skeleton",
+    "extract_calibre_svrf_cadence_drf_skeleton",
+    "extract_unity_inputactions_blockdiag_skeleton",
+    "extract_monit_vsprops_gimp_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1710,6 +1715,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".filters", ".uvproj",
         ".arpa", ".mlf",
         ".vrp", ".pdn", ".pbn",
+        ".tdf", ".vwf", ".bsf",
+        ".mhs", ".xco", ".pao",
+        ".svrf", ".drf",
+        ".inputactions", ".diag",
+        ".monitrc", ".vsprops", ".ggr", ".vbr",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2720,20 +2730,22 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             continue
 
         if raw_ln[0].isspace():
-            i += 1
-            continue
-
-        # Top-level TS/Angular/NestJS/AssemblyScript decorator (`@Component({...})`, `@lazy export const ...`)
-        decl_ln = raw_ln
-        if re.match(r"^@[A-Za-z_$][\w$.]*", raw_ln):
-            m_inline = re.match(r"^(?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?\s+)+(.+)$", raw_ln)
-            if m_inline and (_TS_DECL_RX.match(m_inline.group(1)) or _TS_AMBIENT_RX.match(m_inline.group(1))):
-                decl_ln = m_inline.group(1)
-            else:
-                if pending_dec_start is None:
-                    pending_dec_start = i
-                i = max(i + 1, _ts_decorator_end(lines, i))
+            if not (stripped.startswith("export ") and _TS_DECL_RX.match(stripped)):
+                i += 1
                 continue
+            decl_ln = stripped
+        else:
+            # Top-level TS/Angular/NestJS/AssemblyScript decorator (`@Component({...})`, `@lazy export const ...`)
+            decl_ln = raw_ln
+            if re.match(r"^@[A-Za-z_$][\w$.]*", raw_ln):
+                m_inline = re.match(r"^(?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?\s+)+(.+)$", raw_ln)
+                if m_inline and (_TS_DECL_RX.match(m_inline.group(1)) or _TS_AMBIENT_RX.match(m_inline.group(1))):
+                    decl_ln = m_inline.group(1)
+                else:
+                    if pending_dec_start is None:
+                        pending_dec_start = i
+                    i = max(i + 1, _ts_decorator_end(lines, i))
+                    continue
 
         m = _TS_DECL_RX.match(decl_ln)
         if not m:
@@ -11291,6 +11303,36 @@ def extract_cvrplib_vrp_pdn_pbn_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_altera_ahdl_quartus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier195 import extract_altera_ahdl_quartus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xilinx_edk_mhs_xco_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier195 import extract_xilinx_edk_mhs_xco_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_calibre_svrf_cadence_drf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier195 import extract_calibre_svrf_cadence_drf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_unity_inputactions_blockdiag_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier195 import extract_unity_inputactions_blockdiag_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_monit_vsprops_gimp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier195 import extract_monit_vsprops_gimp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13316,6 +13358,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_arpa_ngram_htk_mlf_skeleton(source, path, band=band)
     if suf in (".vrp", ".pdn", ".pbn"):
         return extract_cvrplib_vrp_pdn_pbn_skeleton(source, path, band=band)
+    if suf in (".tdf", ".vwf", ".bsf"):
+        return extract_altera_ahdl_quartus_skeleton(source, path, band=band)
+    if suf in (".mhs", ".xco", ".pao"):
+        return extract_xilinx_edk_mhs_xco_skeleton(source, path, band=band)
+    if suf in (".svrf", ".drf"):
+        return extract_calibre_svrf_cadence_drf_skeleton(source, path, band=band)
+    if suf in (".inputactions", ".diag"):
+        return extract_unity_inputactions_blockdiag_skeleton(source, path, band=band)
+    if suf in (".monitrc", ".vsprops", ".ggr", ".vbr"):
+        return extract_monit_vsprops_gimp_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

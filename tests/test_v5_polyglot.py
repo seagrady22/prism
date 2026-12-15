@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v310"
+    assert PARSER_CACHE_VERSION == "prism-skel-v312"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10157,6 +10157,69 @@ def test_wave200_scala_ctor_blocks_and_php_obj_call_chain() -> None:
     pevs = extract_skeleton(ph, ".php-cs-fixer.dist.php")
     _assert_disjoint_invariants(pevs, len(ph.splitlines()))
     assert any(e.kind == "block" and "config.setFinder" in e.event_id and e.end_line == 6 for e in pevs), pevs
+
+
+def test_tier195_extractors() -> None:
+    """Tier-195 (#957-#961 -> 961 Universal Languages, Prism v24.2)."""
+    # 1. Altera AHDL (.tdf, #957)
+    td = 'INCLUDE "lpm_add_sub.inc";\nSUBDESIGN adder (a[7..0], b[7..0] : INPUT; q[7..0] : OUTPUT;)\nBEGIN\n  q[] = a[] + b[];\nEND;\n'
+    tevs = extract_skeleton(td, "adder.tdf")
+    _assert_disjoint_invariants(tevs, len(td.splitlines()))
+    assert any("tdf:subdesign_adder" in e.event_id for e in tevs), tevs
+
+    # 2. Xilinx EDK (.mhs, #958)
+    mh = "BEGIN microblaze\n PARAMETER INSTANCE = mb_0\nEND\nBEGIN axi_uartlite\n PARAMETER INSTANCE = uart_0\nEND\n"
+    mevs = extract_skeleton(mh, "system.mhs")
+    _assert_disjoint_invariants(mevs, len(mh.splitlines()))
+    assert any("mhs:ip_microblaze" in e.event_id for e in mevs), mevs
+
+    # 3. Calibre SVRF (.svrf, #959)
+    sv = "LAYER M1 10\nM1.W.1 {\n  @ Min width 0.14\n  INT M1 < 0.14\n}\n"
+    sevs = extract_skeleton(sv, "drc.svrf")
+    _assert_disjoint_invariants(sevs, len(sv.splitlines()))
+    assert any("svrf:rule_M1.W.1" in e.event_id for e in sevs), sevs
+
+    # 4. Unity InputActions + Blockdiag (.inputactions/.diag, #960)
+    ia = '{\n  "name": "PlayerControls",\n  "maps": [\n    {\n      "name": "Gameplay",\n      "actions": []\n    }\n  ],\n  "controlSchemes": []\n}\n'
+    ievs = extract_skeleton(ia, "player.inputactions")
+    _assert_disjoint_invariants(ievs, len(ia.splitlines()))
+    assert any("inputactions:maps_name" in e.event_id for e in ievs), ievs
+    dg = "blockdiag {\n  A -> B;\n  group web {\n    C -> D;\n  }\n}\n"
+    devs = extract_skeleton(dg, "arch.diag")
+    _assert_disjoint_invariants(devs, len(dg.splitlines()))
+    assert any("diag:group_web" in e.event_id for e in devs), devs
+
+    # 5. Monit Process Supervisor (.monitrc, #961)
+    mo = 'set daemon 30\ncheck process nginx with pidfile /run/nginx.pid\n  start program = "/etc/init.d/nginx start"\ninclude /etc/monit.d/*\n'
+    moevs = extract_skeleton(mo, "services.monitrc")
+    _assert_disjoint_invariants(moevs, len(mo.splitlines()))
+    assert any("monitrc:check_process_nginx" in e.event_id for e in moevs), moevs
+
+
+def test_wave201_ts_indented_export_and_elixir_heredoc_attr() -> None:
+    """Wave 201 core heals: TS indented top-level `export` declarations & Elixir plain `@attr \"\"\"...\"\"\"` heredocs."""
+    ts = (
+        "export const A = { x: 1 } as const;\n\n"
+        "  export const B = {\n"
+        "    items: ['one', 'two'],\n"
+        "  };\n"
+    )
+    tevs = extract_skeleton(ts, "defs.ts")
+    _assert_disjoint_invariants(tevs, len(ts.splitlines()))
+    assert any("defs.ts::B" == e.event_id and e.end_line == 5 for e in tevs), tevs
+
+    ex = (
+        "defmodule Demo.New do\n"
+        '  @mix_template """\n'
+        "  defmodule Inner do\n"
+        "  end\n"
+        '  """\n'
+        "  def run, do: @mix_template\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "new.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    assert any("Demo.New.mix_template" in e.event_id and e.end_line == 5 for e in eevs), eevs
 
 
 
