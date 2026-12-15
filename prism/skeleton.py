@@ -1158,6 +1158,11 @@ __all__ = [
     "extract_clangd_re_wmi_skeleton",
     "extract_menu_res_parslet_skeleton",
     "extract_py_env_pkg_spec_skeleton",
+    "extract_wm_rofi_dunst_skeleton",
+    "extract_hb_sparse_medit_skeleton",
+    "extract_lut_sxml_bencode_skeleton",
+    "extract_tinker_hin_rsmi_skeleton",
+    "extract_cdxj_mail_rsync_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2011,6 +2016,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".clangd", ".ghidra", ".idapython", ".wmi",
         ".mnu", ".rh", ".plate", ".parslet",
         ".conda", ".pip", ".poetry", ".uv", ".hatch", ".pdm", ".rye", ".flit",
+        ".rasi", ".dunstrc", ".picom", ".compton", ".i3config", ".swayconfig", ".openbox", ".fluxbox", ".icewm",
+        ".hb", ".rua", ".psa", ".rsa", ".cua", ".medit",
+        ".lut", ".sxml", ".bencode",
+        ".txyz", ".hin", ".rsmi", ".nwc", ".qcout", ".gout",
+        ".cdxj", ".surt", ".weechat", ".irssi", ".mutt", ".msmtprc", ".isyncrc", ".rsyncd",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2462,7 +2472,10 @@ _TS_ANON_DEFAULT_RX = re.compile(r"^export\s+default\s*(?:[\{\[\(]|new\b|[A-Za-z
 _TS_AMBIENT_RX = re.compile(r"^declare\s+(?:(global)|module\s+[\"']([^\"']+)[\"']|module\s+([A-Za-z_$][A-Za-z0-9_$.]*))\s*\{")
 _TS_SUITE_RX = re.compile(r"^(describe|suite|context|test|it)(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\(")
 _TS_NS_ASSIGN_RX = re.compile(
-    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(?:(class|function)\b|(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>)"
+    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(?:(class|function)\b|(?:<[^>]*>\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>)"
+)
+_TS_NS_ASSIGN_HEAD_RX = re.compile(
+    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:async\s*)?(?:\(|<|$)"
 )
 _TS_IIFE_OR_CALL_RX = re.compile(
     r"^(?:(?:(?:void|await)\s+|[!;~+-]\s*)?\(\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)|angular\.module\s*\(|\$\s*\()"
@@ -3253,13 +3266,29 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 i = max(i + 1, end)
                 continue
             mns = _TS_NS_ASSIGN_RX.match(raw_ln)
+            ns_sig_ln = stripped
+            if not mns and _TS_NS_ASSIGN_HEAD_RX.match(raw_ln.split("//", 1)[0].rstrip()):
+                # Multi-line namespace property function/arrow/class: `assert.arrayLength =\n  (a, b) => { ... };`
+                parts = [raw_ln.split("//", 1)[0].strip()]
+                for k in range(i + 1, min(len(lines), i + 6)):
+                    nxt_c = lines[k].split("//", 1)[0].strip()
+                    if not nxt_c or (not lines[k].startswith((" ", "\t")) and not nxt_c.startswith((")", ">", "=>"))):
+                        break
+                    parts.append(nxt_c)
+                    joined = " ".join(parts)
+                    mns = _TS_NS_ASSIGN_RX.match(joined)
+                    if mns:
+                        ns_sig_ln = joined
+                        break
+                    if ";" in nxt_c or "{" in nxt_c:
+                        break
             if mns:
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
                 n_kw = mns.group(3) or "const"
                 end = _ts_find_decl_end(lines, i, n_kw)
                 n_kind = "class" if mns.group(3) == "class" else ("async_func" if mns.group(2) else "func")
-                sig = f"{stripped}  // {doc}" if doc else stripped
+                sig = f"{ns_sig_ln}  // {doc}" if doc else ns_sig_ln
                 _add(mns.group(1), n_kind, start, end, _clip(sig), band)
                 floor = max(floor, end)
                 i = max(i + 1, end)
@@ -5475,6 +5504,18 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         continue
                     if (
                         at.kind == "IDENT"
+                        and _CPP_CAPS_MACRO_RX.match(at.text)
+                        and after + 1 < hi
+                        and code_toks[after + 1].text == "("
+                        and not (not in_class and paren_idx - 1 == cur and _CPP_CAPS_MACRO_RX.match(code_toks[cur].text))
+                    ):
+                        # Trailing ALL-CAPS attribute macro with arguments after parameter list:
+                        # `static void ICCComputeMD5(...) JPEGLI_NO_SANITIZE("unsigned-integer-overflow") {`
+                        # `void Lock() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mu_) const {`
+                        after = _cpp_match_balanced(code_toks, after + 1, "(", ")", hi) + 1
+                        continue
+                    if (
+                        at.kind == "IDENT"
                         and (_CPP_CAPS_MACRO_RX.match(at.text) or ("_" in at.text and at.text not in ("if", "for", "while", "switch", "return")))
                         and after + 1 < hi
                         and (
@@ -5484,7 +5525,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                                 # two stacked macros: `fn(...) CV_NOEXCEPT CV_OVERRIDE {` or `mi_attr_noexcept mi_attr_cold {`
                                 (_CPP_CAPS_MACRO_RX.match(code_toks[after + 1].text) or "_" in code_toks[after + 1].text)
                                 and after + 2 < hi
-                                and code_toks[after + 2].text in ("{", ";", ":", "try")
+                                and code_toks[after + 2].text in ("{", ";", ":", "try", "(")
                             )
                         )
                     ):
@@ -12814,6 +12855,36 @@ def extract_py_env_pkg_spec_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_wm_rofi_dunst_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier225 import extract_wm_rofi_dunst_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hb_sparse_medit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier225 import extract_hb_sparse_medit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lut_sxml_bencode_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier225 import extract_lut_sxml_bencode_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tinker_hin_rsmi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier225 import extract_tinker_hin_rsmi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cdxj_mail_rsync_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier225 import extract_cdxj_mail_rsync_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15141,6 +15212,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_menu_res_parslet_skeleton(source, path, band=band)
     if suf in (".conda", ".pip", ".poetry", ".uv", ".hatch", ".pdm", ".rye", ".flit"):
         return extract_py_env_pkg_spec_skeleton(source, path, band=band)
+    if suf in (".rasi", ".dunstrc", ".picom", ".compton", ".i3config", ".swayconfig", ".openbox", ".fluxbox", ".icewm"):
+        return extract_wm_rofi_dunst_skeleton(source, path, band=band)
+    if suf in (".hb", ".rua", ".psa", ".rsa", ".cua", ".medit"):
+        return extract_hb_sparse_medit_skeleton(source, path, band=band)
+    if suf in (".lut", ".sxml", ".bencode"):
+        return extract_lut_sxml_bencode_skeleton(source, path, band=band)
+    if suf in (".txyz", ".hin", ".rsmi", ".nwc", ".qcout", ".gout"):
+        return extract_tinker_hin_rsmi_skeleton(source, path, band=band)
+    if suf in (".cdxj", ".surt", ".weechat", ".irssi", ".mutt", ".msmtprc", ".isyncrc", ".rsyncd"):
+        return extract_cdxj_mail_rsync_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

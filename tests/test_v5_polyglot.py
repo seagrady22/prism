@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v361"
+    assert PARSER_CACHE_VERSION == "prism-skel-v363"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11636,12 +11636,96 @@ def test_tier224_extractors() -> None:
     revs = extract_skeleton(rh, "app.rh")
     _assert_disjoint_invariants(revs, len(rh.splitlines()))
     assert len(revs) >= 2, revs
+    # Strided tail anchors past cap 45 prevent degenerate multi-part splitting on large .rh headers
+    big_rh = "\n".join(f"#define VK_ITEM_{k} 0x{k:02X}" for k in range(1, 350)) + "\n"
+    brevs = extract_skeleton(big_rh, "winuser.rh")
+    _assert_disjoint_invariants(brevs, len(big_rh.splitlines()))
+    assert all("part" not in e.event_id for e in brevs), [e.event_id for e in brevs if "part" in e.event_id]
+    assert max(e.end_line - e.start_line + 1 for e in brevs) <= 130
 
     # 5. Python Packaging & Env Specs (.pip/.conda/.uv, #1106)
     pip = "numpy==1.26.4\nscipy>=1.13.0\n"
     pevs = extract_skeleton(pip, "reqs.pip")
     _assert_disjoint_invariants(pevs, len(pip.splitlines()))
     assert len(pevs) >= 2, pevs
+
+
+def test_tier225_extractors() -> None:
+    """Tier-225 (#1107-#1111 -> 1,111 Universal Languages, Prism v27.2)."""
+    # 1. Rofi/Dunst/Picom & WM Configs (.rasi/.dunstrc, #1107)
+    rasi = "* {\n  bg: #1e1e2e;\n}\nwindow {\n  width: 50%;\n}\n"
+    revs = extract_skeleton(rasi, "theme.rasi")
+    _assert_disjoint_invariants(revs, len(rasi.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 2. Harwell-Boeing Sparse Matrix & Medit Mesh (.medit/.hb, #1108)
+    med = "MeshVersionFormatted 2\nDimension 3\nVertices\n8\nEnd\n"
+    mevs = extract_skeleton(med, "cube.medit")
+    _assert_disjoint_invariants(mevs, len(med.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 3. Color Grading LUT & SXML/Bencode (.lut/.sxml, #1109)
+    lut = 'TITLE "Kodak"\nLUT_3D_SIZE 17\n0.0 0.0 0.0\n'
+    levs = extract_skeleton(lut, "film.lut")
+    _assert_disjoint_invariants(levs, len(lut.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. Tinker XYZ / HyperChem HIN / QChem Out (.hin/.txyz, #1110)
+    hin = "forcefield amber\nmol 1\natom 1 - O ** - 0.0\nendmol 1\n"
+    hevs = extract_skeleton(hin, "water.hin")
+    _assert_disjoint_invariants(hevs, len(hin.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 5. Web Archive CDXJ/SURT & Unix Mail/IRC/Rsyncd (.rsyncd/.cdxj, #1111)
+    rs = "[backup]\npath = /srv/backup\n[mirror]\npath = /srv/mirror\n"
+    cevs = extract_skeleton(rs, "rsync.rsyncd")
+    _assert_disjoint_invariants(cevs, len(rs.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_cpp_trailing_attr_macro_and_ts_multiline_ns_assign() -> None:
+    """Core Heals #16 & #17: C++ post-param attr macros with args & TS multi-line ns property arrows."""
+    cpp = (
+        "namespace detail {\n"
+        "static void ICCComputeMD5(const int* data, int sum[16])\n"
+        '    JPEGLI_NO_SANITIZE("unsigned-integer-overflow") {\n'
+        "  sum[0] = data[0];\n"
+        "}\n"
+        "static void NextHelper(int x)\n"
+        "    ABSL_EXCLUSIVE_LOCKS_REQUIRED(mu_) const {\n"
+        "  (void)x;\n"
+        "}\n"
+        "}  // namespace detail\n"
+    )
+    cevs = extract_skeleton(cpp, "cms_internal.h")
+    _assert_disjoint_invariants(cevs, len(cpp.splitlines()))
+    funcs = {e.event_id.split("::", 1)[1]: e for e in cevs if e.kind == "func"}
+    assert "detail.ICCComputeMD5" in funcs, funcs
+    assert "detail.NextHelper" in funcs, funcs
+    assert funcs["detail.ICCComputeMD5"].end_line == 5
+
+    ts = (
+        "export function assert(ctx: string) {\n"
+        "  return ctx;\n"
+        "}\n"
+        "assert.arrayLength =\n"
+        "  (array: any[], min: number, max = min) =>\n"
+        "  (context: string) => {\n"
+        "    if (array.length < min || array.length > max) {\n"
+        "      throw new Error(context);\n"
+        "    }\n"
+        "  };\n"
+        "assert.asyncCheck =\n"
+        "  async (val: string) => {\n"
+        "    return val.length;\n"
+        "  };\n"
+    )
+    tevs = extract_skeleton(ts, "assert.ts")
+    _assert_disjoint_invariants(tevs, len(ts.splitlines()))
+    by_name = {e.event_id.split("::", 1)[1]: e for e in tevs}
+    assert "assert.arrayLength" in by_name and by_name["assert.arrayLength"].kind == "func", by_name
+    assert "assert.asyncCheck" in by_name and by_name["assert.asyncCheck"].kind == "async_func", by_name
+    assert by_name["assert.arrayLength"].start_line == 4 and by_name["assert.arrayLength"].end_line == 10
 
 
 

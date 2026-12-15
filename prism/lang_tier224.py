@@ -178,10 +178,10 @@ def extract_menu_res_parslet_skeleton(source: str, path: str, *, band: str | Non
     ext = os.path.splitext(path)[1].lower().lstrip(".") or "mnu"
     anchors: list[tuple[int, str, str, str]] = []
     for i, ln in enumerate(lines, 1):
-        if len(anchors) >= 45:
-            break
         m = _MN_RX.match(ln)
         if m:
+            if len(anchors) >= 45 and (i - anchors[-1][0]) < 120:
+                continue
             if m.group(1):
                 anchors.append((i, "block", f"sec_{_slug(m.group(1))}", ln))
             elif m.group(2):
