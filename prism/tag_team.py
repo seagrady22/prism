@@ -853,6 +853,8 @@ class TagTeamPlan:
     repo_ir: dict[str, Any]
     bformat_summary: dict[str, Any]
     workers: list[TagTeamWorkerPlan] = field(default_factory=list)
+    hinge_contracts: list[dict[str, Any]] = field(default_factory=list)
+    evolutionary_ms: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -876,6 +878,8 @@ class TagTeamPlan:
             "imd_splits_applied": self.imd_splits_applied,
             "repo_ir": self.repo_ir,
             "bformat_summary": self.bformat_summary,
+            "hinge_contracts": self.hinge_contracts,
+            "evolutionary_ms": self.evolutionary_ms,
             "workers": workers_out,
         }
 
@@ -1795,6 +1799,43 @@ def plan_tag_team(
             )
         )
 
+    from prism.bio_primitives import compute_git_evolutionary_ms, find_fiedler_hinge_scissors
+    from prism.eidophone import build_code_graph_from_sources
+
+    hinge_info = find_fiedler_hinge_scissors(sources_by_ev, ev_by_ev_lbl, top_k=6)
+    hinge_contracts = hinge_info.get("hinge_scissors", [])
+    cg_evo = build_code_graph_from_sources(sources_by_ev, events_by_path=ev_by_ev_lbl)
+    fan_in_map: dict[str, int] = {}
+    for _, dst_i, _ in cg_evo.directed_edges:
+        fn_dst = cg_evo.nodes[dst_i]
+        fan_in_map[fn_dst] = fan_in_map.get(fn_dst, 0) + 1
+    evo_ms = compute_git_evolutionary_ms(
+        real_root,
+        list(sources_by_ev.keys()),
+        max_commits=80,
+        call_fan_in=fan_in_map,
+    )
+    heme_set = {r["file"] for r in evo_ms.get("heme_core", ())}
+
+    # Annotate worker briefs with any owned Heme-Core / Fiedler hinge seams
+    hinge_by_file: dict[str, list[str]] = {}
+    for hc in hinge_contracts:
+        hinge_by_file.setdefault(hc["file"], []).append(hc["event_id"])
+    for wp in worker_plans:
+        guards_extra: list[str] = []
+        owned_heme = [p for p in wp.owned_paths if p in heme_set]
+        if owned_heme:
+            guards_extra.append(f"HEME_CORE(low-churn/high-fan-in): {', '.join(owned_heme[:3])}")
+        owned_hinges = [eid for p in wp.owned_paths for eid in hinge_by_file.get(p, ())][:3]
+        if owned_hinges:
+            guards_extra.append(f"FIEDLER_HINGE(preserve ABI): {', '.join(owned_hinges)}")
+        if guards_extra:
+            wp.brief_text = wp.brief_text.replace(
+                "# TAG-TEAM HANDOFF",
+                "# BIO-GUARD: " + " | ".join(guards_extra) + "\n# TAG-TEAM HANDOFF",
+                1,
+            )
+
     brief_total = sum(w.brief_tokens for w in worker_plans)
     total_ratio = round(raw_total / max(1, brief_total), 2) if raw_total else 1.0
     total_saved = round(100.0 * (1.0 - brief_total / max(1, raw_total)), 1) if raw_total else 0.0
@@ -1828,6 +1869,13 @@ def plan_tag_team(
             "vbap_triplet": bf.get("vbap_triplet", []),
         },
         workers=worker_plans,
+        hinge_contracts=hinge_contracts,
+        evolutionary_ms={
+            "git_available": evo_ms.get("git_available", False),
+            "commits_scanned": evo_ms.get("commits_scanned", 0),
+            "heme_core": evo_ms.get("heme_core", [])[:8],
+            "outer_shell": evo_ms.get("outer_shell", [])[:8],
+        },
     )
 
 

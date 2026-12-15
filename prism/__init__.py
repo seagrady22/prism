@@ -132,6 +132,19 @@ __all__ = [
     "identify_driver",
     "evaluate_leave_one_out",
     "format_fingerprint_report",
+    "extract_stop_brakes",
+    "audit_stop_brake_survival",
+    "apply_stop_brake_pinning",
+    "classify_line_blast_slot",
+    "score_diff_blast_radius",
+    "tokenize_unicode_morphemes",
+    "blind_laplacian_poles",
+    "compute_3d_contact_12x12",
+    "find_fiedler_hinge_scissors",
+    "compute_git_evolutionary_ms",
+    "check_diff_touches_heme_core",
+    "splice_interleaved_log",
+    "splice_mixed_source",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -208,6 +221,21 @@ _FINGERPRINTS_EXPORTS = frozenset({
     "evaluate_leave_one_out",
     "format_fingerprint_report",
 })
+_BIO_PRIMITIVES_EXPORTS = frozenset({
+    "extract_stop_brakes",
+    "audit_stop_brake_survival",
+    "apply_stop_brake_pinning",
+    "classify_line_blast_slot",
+    "score_diff_blast_radius",
+    "tokenize_unicode_morphemes",
+    "blind_laplacian_poles",
+    "compute_3d_contact_12x12",
+    "find_fiedler_hinge_scissors",
+    "compute_git_evolutionary_ms",
+    "check_diff_touches_heme_core",
+    "splice_interleaved_log",
+    "splice_mixed_source",
+})
 
 
 def __getattr__(name: str):
@@ -238,4 +266,7 @@ def __getattr__(name: str):
     if name in _FINGERPRINTS_EXPORTS:
         from prism import fingerprints
         return getattr(fingerprints, name)
+    if name in _BIO_PRIMITIVES_EXPORTS:
+        from prism import bio_primitives
+        return getattr(bio_primitives, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

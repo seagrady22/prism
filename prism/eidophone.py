@@ -39,6 +39,9 @@ __all__ = [
     "build_code_graph_from_sources",
     "compute_graph_spectrum",
     "find_rootless_cycles",
+    "find_fiedler_hinge_scissors",
+    "tokenize_unicode_morphemes",
+    "blind_laplacian_poles",
     "solve_laplacian_modes",
     "sweep_eidophone",
     "analyze_modal_mismatch",
@@ -1471,6 +1474,10 @@ def compute_graph_spectrum(
         else None
     )
 
+    hinge_scissors: list[dict[str, Any]] = []
+    if events_by_path and sym_eido is not None and sym_eido.get("lcc_size", 0) >= 3:
+        hinge_scissors = find_fiedler_hinge_scissors(sources_by_path, events_by_path, top_k=4).get("hinge_scissors", [])
+
     sym_freqs = sym_eido.get("resonant_frequencies", []) if sym_eido else []
     out: dict[str, Any] = {
         "graph_basis": graph_basis,
@@ -1490,7 +1497,232 @@ def compute_graph_spectrum(
         "dependency_cycles": cycles_compact,
         "untested_hubs": untested_hubs,
         "primary_oscillator": primary_osc,
+        "hinge_scissors": hinge_scissors,
     }
     if len(file_graph.test_nodes) == 0 and untested_hubs:
         out["untested_hubs_note"] = "no test files were included in paths; hubs reflect degree >= 2 with 0 test coverage in slice"
     return out
+
+
+# ---------------------------------------------------------------------------
+# Bio-Borrowed Spectral Primitives (Pure Leaf — Zero prism.* Imports)
+# ---------------------------------------------------------------------------
+
+_UNI_MORPHEME_RX = re.compile(
+    r"[A-Za-z_\u00C0-\u024F][A-Za-z0-9_\u00C0-\u024F]*"
+    r"|\d+(?:\.\d+)?"
+    r"|[\u4E00-\u9FFF]+"        # Kanji/Hanzi content stems
+    r"|[\u3040-\u309F]"         # Hiragana single-char grammatical particles (は/が/を/に/の/と/で)
+    r"|[\u30A0-\u30FF]+"        # Katakana loanwords
+    r"|<=|>=|!=|==|->|::"
+    r"|[{}()\[\]:;,=<>!+\-*/|&?。「」、，；：（）【】]"
+)
+
+
+def tokenize_unicode_morphemes(text: str) -> list[str]:
+    """Pure-stdlib Unicode morpheme tokenizer separating CJK stems, Kana particles, Latin, and operators."""
+    if not text:
+        return []
+    out: list[str] = []
+    for tok in _UNI_MORPHEME_RX.findall(text):
+        out.append(tok.lower() if tok[0].isascii() or ("\u00c0" <= tok[0] <= "\u024f") else tok)
+    return out
+
+
+def blind_laplacian_poles(
+    text: str,
+    *,
+    window: int = 2,
+    max_vocab: int = 64,
+) -> dict[str, Any]:
+    """Zero-dictionary structural vs. payload separation via Graph Laplacian (Prism H-13 fix)."""
+    toks = tokenize_unicode_morphemes(text)
+    if len(toks) < 8:
+        return {
+            "total_morphemes": len(toks),
+            "vocab_size": len(set(toks)),
+            "fiedler_lambda": 0.0,
+            "blind_bnd_pct": 0.0,
+            "blind_ent_pct": 100.0 if toks else 0.0,
+            "structural_tokens": [],
+            "payload_tokens": [],
+            "script_profile": "short",
+        }
+
+    non_ascii = sum(1 for t in toks if not t.isascii())
+    has_cjk = any("\u3040" <= ch <= "\u9fff" for t in toks for ch in t)
+    script = "cjk_mixed" if has_cjk else ("non_ascii_latin" if non_ascii > 0 else "ascii")
+
+    counts = Counter(toks)
+    vocab = [t for t, _ in counts.most_common(max_vocab)]
+    v2i = {t: i for i, t in enumerate(vocab)}
+    v_n = len(vocab)
+
+    edge_w: dict[tuple[int, int], float] = defaultdict(float)
+    neighbors: list[set[int]] = [set() for _ in range(v_n)]
+    n_toks = len(toks)
+    for i, t1 in enumerate(toks):
+        u = v2i.get(t1)
+        if u is None:
+            continue
+        hi = min(n_toks, i + window + 1)
+        for j in range(i + 1, hi):
+            v = v2i.get(toks[j])
+            if v is not None and v != u:
+                a, b = (u, v) if u < v else (v, u)
+                edge_w[(a, b)] += 1.0 / (j - i)
+                neighbors[u].add(v)
+                neighbors[v].add(u)
+
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(v_n)]
+    for (a, b), w in edge_w.items():
+        adj[a].append((b, w))
+        adj[b].append((a, w))
+
+    seen: set[int] = set()
+    best_comp: list[int] = []
+    for start in range(v_n):
+        if start in seen or not adj[start]:
+            continue
+        comp: list[int] = []
+        stack = [start]
+        seen.add(start)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nb, _ in adj[cur]:
+                if nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+        if len(comp) > len(best_comp):
+            best_comp = comp
+
+    best_comp.sort()
+    lam2 = 0.0
+    fiedler_map: dict[int, float] = {}
+    if len(best_comp) >= 3:
+        remap = {orig: idx for idx, orig in enumerate(best_comp)}
+        sub_adj = [
+            tuple((remap[nb], w) for nb, w in adj[orig] if nb in remap)
+            for orig in best_comp
+        ]
+        evals, evecs, _ = solve_laplacian_modes(sub_adj, num_modes=3)
+        if evals:
+            lam2 = round(float(evals[0]), 4)
+            vec = evecs[0]
+            for idx, orig in enumerate(best_comp):
+                fiedler_map[orig] = float(vec[idx])
+
+    max_f = max((abs(v) for v in fiedler_map.values()), default=1.0) or 1.0
+    max_deg = max((len(nb) for nb in neighbors), default=1) or 1
+    struct_scores: list[tuple[float, str, int, int, float]] = []
+    for i, tok in enumerate(vocab):
+        deg = len(neighbors[i])
+        freq = counts[tok]
+        f_val = fiedler_map.get(i, max_f)
+        centrality = 1.0 - min(1.0, abs(f_val) / max_f)
+        breadth = deg / max_deg
+        score = (0.60 * breadth + 0.40 * centrality) if freq >= 2 else 0.0
+        struct_scores.append((score, tok, freq, deg, round(f_val, 4)))
+
+    struct_scores.sort(key=lambda r: (-r[0], -r[2], r[1]))
+
+    struct_set: set[str] = set()
+    for sc, tok, freq, deg, _ in struct_scores:
+        if freq >= 2 and (sc >= 0.52 or (len(tok) == 1 and not tok.isalnum() and deg >= 2)):
+            struct_set.add(tok)
+
+    bnd_occ = sum(counts[t] for t in struct_set)
+    blind_bnd_pct = round(100.0 * bnd_occ / max(1, n_toks), 2)
+    payload_list = [
+        {"token": tok, "freq": freq, "fiedler": fv}
+        for _, tok, freq, _, fv in struct_scores
+        if tok not in struct_set
+    ]
+    struct_list = [
+        {"token": tok, "freq": freq, "deg": deg, "score": round(sc, 3), "fiedler": fv}
+        for sc, tok, freq, deg, fv in struct_scores
+        if tok in struct_set
+    ]
+
+    return {
+        "total_morphemes": n_toks,
+        "vocab_size": len(counts),
+        "fiedler_lambda": lam2,
+        "blind_bnd_pct": blind_bnd_pct,
+        "blind_ent_pct": round(100.0 - blind_bnd_pct, 2),
+        "structural_tokens": struct_list[:12],
+        "payload_tokens": payload_list[:12],
+        "script_profile": script,
+    }
+
+
+def find_fiedler_hinge_scissors(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[Any]],
+    *,
+    top_k: int = 6,
+) -> dict[str, Any]:
+    """Blindly detect active-site hinge functions bridging the two Fiedler halves of a codebase."""
+    sym_graph = _build_symbol_graph(sources_by_path, events_by_path)
+    n_nodes = len(sym_graph.nodes)
+    if n_nodes < 3 or not sym_graph.components:
+        return {"fiedler_lambda": 0.0, "lcc_size": 0, "hinge_scissors": [], "lobe_counts": [0, 0]}
+
+    lcc = sorted(sym_graph.components[0])
+    if len(lcc) < 3:
+        return {"fiedler_lambda": 0.0, "lcc_size": len(lcc), "hinge_scissors": [], "lobe_counts": [len(lcc), 0]}
+
+    remap = {orig: i for i, orig in enumerate(lcc)}
+    sub_adj = [
+        tuple((remap[v], w) for v, w in sym_graph.undirected_adj[orig] if v in remap)
+        for orig in lcc
+    ]
+    evals, evecs, _ = solve_laplacian_modes(sub_adj, num_modes=2)
+    if not evals:
+        return {"fiedler_lambda": 0.0, "lcc_size": len(lcc), "hinge_scissors": [], "lobe_counts": [len(lcc), 0]}
+
+    lam2 = round(float(evals[0]), 4)
+    fiedler = evecs[0]
+    neg_cnt = sum(1 for v in fiedler if v < 0.0)
+    pos_cnt = len(fiedler) - neg_cnt
+
+    cross_deg: Counter[int] = Counter()
+    cross_span: dict[int, float] = defaultdict(float)
+    cross_partners: dict[int, list[str]] = defaultdict(list)
+
+    for u_sub, nbrs in enumerate(sub_adj):
+        fu = fiedler[u_sub]
+        for v_sub, w in nbrs:
+            fv = fiedler[v_sub]
+            if (fu < 0.0 and fv >= 0.0) or (fu >= 0.0 and fv < 0.0):
+                cross_deg[u_sub] += 1
+                cross_span[u_sub] += w * abs(fu - fv)
+                if len(cross_partners[u_sub]) < 4:
+                    cross_partners[u_sub].append(sym_graph.nodes[lcc[v_sub]])
+
+    scissors: list[dict[str, Any]] = []
+    for u_sub, cdeg in cross_deg.items():
+        orig = lcc[u_sub]
+        eid = sym_graph.nodes[orig]
+        fu = fiedler[u_sub]
+        hinge_score = round(cdeg * (1.0 + cross_span[u_sub]) / (0.15 + abs(fu)), 3)
+        scissors.append(
+            {
+                "event_id": eid,
+                "file": eid.split("::", 1)[0],
+                "fiedler": round(fu, 4),
+                "lobe": "neg" if fu < 0.0 else "pos",
+                "cross_lobe_edges": cdeg,
+                "hinge_score": hinge_score,
+                "bridges_to": cross_partners[u_sub],
+            }
+        )
+
+    scissors.sort(key=lambda r: (-r["hinge_score"], -r["cross_lobe_edges"], r["event_id"]))
+    return {
+        "fiedler_lambda": lam2,
+        "lcc_size": len(lcc),
+        "lobe_counts": [neg_cnt, pos_cnt],
+        "hinge_scissors": scissors[:top_k],
+    }

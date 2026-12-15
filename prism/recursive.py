@@ -414,6 +414,13 @@ def recursive_prism(
         bins_out[p1] = entry
 
     flat_144.sort(key=lambda r: (-r["tokens"], r["bin"]))
+    ent_share = (d1_token_counts.get("ENT", 0) / max(1, total_tokens))
+    has_non_ascii = any(ord(ch) > 127 for ch in text[:4096])
+    blind_lap: dict[str, Any] | None = None
+    if has_non_ascii or (ent_share >= 0.85 and d1_token_counts.get("BND", 0) == 0):
+        from prism.eidophone import blind_laplacian_poles
+        blind_lap = blind_laplacian_poles(text)
+
     result: dict[str, Any] = {
         "max_depth": max_depth,
         "content_sha": content_hash,
@@ -428,6 +435,8 @@ def recursive_prism(
         "top_144_cells": flat_144[:12],
         "bins": bins_out,
     }
+    if blind_lap is not None:
+        result["blind_laplacian"] = blind_lap
 
     with _MEMO_LOCK:
         _RECURSIVE_MEMO[cache_key] = result

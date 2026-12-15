@@ -248,12 +248,31 @@ def compress_log(
     if resolved_kind not in ("pytest", "compiler", "diff", "bash"):
         raise ValueError("'kind' must be one of: auto, pytest, compiler, diff, bash.")
 
+    from prism.bio_primitives import score_diff_blast_radius, splice_interleaved_log
+
+    spliced_tracks = 0
+    blast_radius: dict[str, Any] | None = None
+
+    if resolved_kind != "diff":
+        sp = splice_interleaved_log(cleaned)
+        if sp["spliced"]:
+            spliced_tracks = int(sp["track_count"])
+            lines = sp["rendered"].splitlines()
+
     if resolved_kind == "pytest":
         kept, dropped = _compress_pytest(lines)
     elif resolved_kind == "compiler":
         kept, dropped = _compress_compiler(lines)
     elif resolved_kind == "diff":
         kept, dropped = _compress_diff(lines)
+        blast_radius = score_diff_blast_radius(cleaned)
+        alerts = blast_radius.get("sickle_cell_alerts", [])
+        if alerts:
+            top_al = "; ".join(f"{a['file']}:{','.join(a['reasons'][:2])}" for a in alerts[:3])
+            kept = [
+                f"# @slot2_blast ({blast_radius['blast_risk']}): {len(alerts)} polarity flip(s) [{top_al}] | wobble={blast_radius['wobble_ratio_pct']}%",
+                *kept,
+            ]
     else:
         kept, dropped = _compress_bash(lines)
 
@@ -261,10 +280,10 @@ def compress_log(
     comp_tokens = estimate_tokens(compressed_text)
     ratio = round(raw_tokens / max(1, comp_tokens), 2) if raw_tokens else 1.0
     savings_pct = round(100.0 * (1.0 - comp_tokens / max(1, raw_tokens)), 1) if raw_tokens else 0.0
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "kind": resolved_kind,
-        "raw_lines": len(lines),
+        "raw_lines": len(cleaned.splitlines()),
         "kept_lines": len(kept),
         "dropped_lines": dropped,
         "raw_tokens": raw_tokens,
@@ -274,6 +293,11 @@ def compress_log(
         "clipped": clipped,
         "output": compressed_text,
     }
+    if spliced_tracks > 0:
+        out["spliced_tracks"] = spliced_tracks
+    if blast_radius is not None:
+        out["blast_radius"] = blast_radius
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

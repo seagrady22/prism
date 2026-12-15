@@ -321,12 +321,26 @@ def measure_event_slew(ev: SkeletonEvent, source_text: str) -> dict[str, Any]:
     body_lines = max(1, len(non_empty))
     joined = "\n".join(non_empty)
 
+    from prism.bio_primitives import classify_line_blast_slot
+
+    slot2_lines = 0
+    slot3_lines = 0
+    for raw_ln in body.splitlines():
+        if not raw_ln.strip():
+            continue
+        sl, _ = classify_line_blast_slot(raw_ln)
+        if sl == 2:
+            slot2_lines += 1
+        elif sl == 3:
+            slot3_lines += 1
+
     branches = len(_BRANCH_RX.findall(joined))
     guards = len(_GUARD_RX.findall(joined))
     mutations = len(_MUTATION_RX.findall(joined))
     # Weighted transient energy: guards & FFI/DB mutations alias harder than plain loops
     transients = branches + int(round(1.5 * guards)) + int(round(2.0 * mutations))
     slew_rate = round(transients / body_lines, 3)
+    slot2_density = round(slot2_lines / body_lines, 3)
     nyquist_exceeded = (
         ev.kind in _CODE_KINDS
         and body_lines >= 4
@@ -340,6 +354,9 @@ def measure_event_slew(ev: SkeletonEvent, source_text: str) -> dict[str, Any]:
         "mutations": mutations,
         "transients": transients,
         "slew_rate": slew_rate,
+        "slot2_switches": slot2_lines,
+        "slot3_wobble": slot3_lines,
+        "slot2_density": slot2_density,
         "nyquist_exceeded": nyquist_exceeded,
     }
 

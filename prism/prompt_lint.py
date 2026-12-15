@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from prism.bio_primitives import audit_stop_brake_survival, score_diff_blast_radius
 from prism.dsp_fx import (
     _PROSE_BACKTICK_RX,
     _PROSE_FILE_RX,
@@ -79,6 +80,7 @@ def lint_prompt(
     diff_text: str = "",
     diff_label: str = "landed.diff",
     prompt_label: str = "prompt.md",
+    compressed_prompt: str = "",
 ) -> dict[str, Any]:
     """Score a prompt (0..100) against the 4-part Signal-Dense Prompt Contract."""
     text = prompt.strip()
@@ -176,6 +178,15 @@ def lint_prompt(
         "warnings": warnings,
     }
 
+    if compressed_prompt.strip():
+        brake_audit = audit_stop_brake_survival(text, compressed_prompt, mode="prose")
+        result["stop_brake_survival"] = brake_audit
+        if brake_audit["watchdog_alert"]:
+            result["warnings"].append(
+                f"Stop-brake compression loss ({brake_audit['survived_brakes']}/{brake_audit['raw_brakes']} "
+                f"brakes survived = {brake_audit['survival_pct']}%): re-pin dropped invariants before dispatch."
+            )
+
     if diff_text.strip():
         diff_evs = extract_file_skeleton(diff_text, diff_label)
         prompt_evs = extract_file_skeleton(text, prompt_label)
@@ -190,6 +201,7 @@ def lint_prompt(
             carrier_mode="prose",
         )
         result["vocoder_audit"] = voc.get("prose_audit", {})
+        result["diff_blast"] = score_diff_blast_radius(diff_text)
 
     return result
 
@@ -266,6 +278,17 @@ def format_lint_report(res: dict[str, Any]) -> str:
             f"waste={va.get('unexcited_waste_tokens', 0)} tok | "
             f"blind_spots({va.get('prompt_blind_spot_count', 0)}): {bs}"
         )
+    db = res.get("diff_blast")
+    if db and db.get("sickle_cell_alerts"):
+        lines.append(
+            f"  * Slot-2 blast ({db['blast_risk']}): {len(db['sickle_cell_alerts'])} polarity flip(s) | "
+            f"wobble={db['wobble_ratio_pct']}%"
+        )
+    sb = res.get("stop_brake_survival")
+    if sb:
+        lines.append(
+            f"  * Stop-brake survival: {sb['survived_brakes']}/{sb['raw_brakes']} ({sb['survival_pct']}%)"
+        )
     return "\n".join(lines)
 
 
@@ -275,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--file", type=Path, help="Read prompt/story markdown from a file.")
     parser.add_argument("--stdin", action="store_true", help="Read prompt text from stdin.")
     parser.add_argument("--diff", type=Path, help="Optional git diff file for prose-carrier vocoder truth audit.")
+    parser.add_argument("--compressed", type=Path, help="Optional compressed prompt file to audit STOP-brake survival.")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of compact text.")
     parser.add_argument("--strict", action="store_true", help="Exit 2 if score < 65.")
     parser.add_argument("--card", action="store_true", help="Lint as a compact <=55-token 3-option decision card.")
@@ -310,8 +334,9 @@ def main(argv: list[str] | None = None) -> int:
 
     diff_txt = args.diff.read_text(encoding="utf-8", errors="replace") if args.diff else ""
     dlabel = args.diff.name if args.diff else "landed.diff"
+    comp_txt = args.compressed.read_text(encoding="utf-8", errors="replace") if args.compressed else ""
 
-    res = lint_prompt(text, diff_text=diff_txt, diff_label=dlabel, prompt_label=plabel)
+    res = lint_prompt(text, diff_text=diff_txt, diff_label=dlabel, prompt_label=plabel, compressed_prompt=comp_txt)
     if args.json:
         print(json.dumps(res, indent=2))
     else:

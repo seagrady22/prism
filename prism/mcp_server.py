@@ -2556,9 +2556,13 @@ class PrismMCPServer:
             "files": per_file,
         }
         if closure:
+            from prism.bio_primitives import compute_3d_contact_12x12, find_fiedler_hinge_scissors
+
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             out_spec["additive_duality"] = analyze_additive_duality(sources_by_ev, ev_by_ev_lbl)
             out_spec["repo_ir"] = build_repo_ir(sources_by_ev, ev_by_ev_lbl, additive_duality=out_spec["additive_duality"])
+            out_spec["contacts_3d"] = compute_3d_contact_12x12(sources_by_ev, ev_by_ev_lbl)
+            out_spec["hinge_scissors"] = find_fiedler_hinge_scissors(sources_by_ev, ev_by_ev_lbl, top_k=4)
             if len(files) >= 2:
                 out_spec["imd_crosstalk"] = measure_imd_crosstalk(all_events, sources_by_ev)
         if audit_mode in ("xray", "llm"):
@@ -2943,6 +2947,19 @@ class PrismMCPServer:
                     headroom_tokens=aa_headroom,
                 )
 
+            # [5b] Bio Stop-Brake Survival Gate ("Moderna Trap" Guard): pin compact brake-heavy spans within headroom
+            stop_brake_info: dict[str, Any] | None = None
+            from prism.bio_primitives import apply_stop_brake_pinning
+
+            sb_headroom = max(0, skel_body_budget - comp.compressed_total_tokens)
+            comp, stop_brake_info = apply_stop_brake_pinning(
+                comp,
+                skel_sources,
+                max_pins=3,
+                max_pin_tokens=200,
+                headroom_tokens=sb_headroom,
+            )
+
             shared_bus_active = comp.sidechain_active and multi_file_bus_duck
 
             # [6] Final Budget Ceiling Limiter — hold back S/M/L reverb reserve so Halo isn't starved to 0!
@@ -3247,6 +3264,8 @@ class PrismMCPServer:
             result["gut_feeling"] = gut_info
         if node_delta_info is not None:
             result["node_delta"] = node_delta_info
+        if "stop_brake_info" in locals() and stop_brake_info is not None and stop_brake_info.get("raw_brakes", 0) > 0:
+            result["stop_brake_gate"] = stop_brake_info
         if len(omitted_ids) > 50:
             result["omitted_event_ids_truncated"] = True
         if synergy_summary_pkt is not None:
