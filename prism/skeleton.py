@@ -888,6 +888,11 @@ __all__ = [
     "extract_gemtext_texinfo_skeleton",
     "extract_gohtml_install_skeleton",
     "extract_formal_gxl_ipe_skeleton",
+    "extract_diagram_papyrus_sbgn_skeleton",
+    "extract_tex_clo_fd_tikz_skeleton",
+    "extract_godot_dialogue_aslx_skeleton",
+    "extract_vax_macro32_bliss_apl_skeleton",
+    "extract_vhost_proxy_xrdml_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1434,6 +1439,14 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".thtml", ".vsl", ".ftl2", ".fsscript", ".install", ".hpack",
         ".mcf", ".pctl", ".rodin", ".bpo", ".bpr", ".gxl", ".eqntott",
         ".ipe", ".asyncapi", ".candump", ".ers", ".e00", ".bna",
+        ".dio", ".notation", ".uml2", ".sbgn", ".cx", ".cx2",
+        ".vcg", ".xgml", ".xu", ".emx", ".epx",
+        ".clo", ".fd", ".lco", ".mkii", ".tkz", ".gplt", ".grace",
+        ".dialogue", ".aslx", ".import", ".rpym", ".i6",
+        ".overrideController", ".physicMaterial",
+        ".mar", ".m32", ".bliss", ".mms", ".cld", ".apls", ".ijt",
+        ".vhost", ".aliases", ".firewalld", ".envoy", ".traefik",
+        ".qmail", ".xrdml", ".fcf",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10286,6 +10299,36 @@ def extract_formal_gxl_ipe_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_diagram_papyrus_sbgn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier171 import extract_diagram_papyrus_sbgn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tex_clo_fd_tikz_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier171 import extract_tex_clo_fd_tikz_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_godot_dialogue_aslx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier171 import extract_godot_dialogue_aslx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vax_macro32_bliss_apl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier171 import extract_vax_macro32_bliss_apl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vhost_proxy_xrdml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier171 import extract_vhost_proxy_xrdml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11975,6 +12018,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".ipe", ".asyncapi", ".candump", ".ers", ".e00", ".bna",
     ):
         return extract_formal_gxl_ipe_skeleton(source, path, band=band)
+    if suf in (".dio", ".notation", ".uml2", ".sbgn", ".cx", ".cx2", ".vcg", ".xgml", ".xu", ".emx", ".epx"):
+        return extract_diagram_papyrus_sbgn_skeleton(source, path, band=band)
+    if suf in (".clo", ".fd", ".lco", ".mkii", ".tkz", ".gplt", ".grace"):
+        return extract_tex_clo_fd_tikz_skeleton(source, path, band=band)
+    if suf in (".dialogue", ".aslx", ".import", ".rpym", ".i6", ".overridecontroller", ".physicmaterial"):
+        return extract_godot_dialogue_aslx_skeleton(source, path, band=band)
+    if suf in (".mar", ".m32", ".bliss", ".mms", ".cld", ".apls", ".ijt"):
+        return extract_vax_macro32_bliss_apl_skeleton(source, path, band=band)
+    if suf in (".vhost", ".aliases", ".firewalld", ".envoy", ".traefik", ".qmail", ".xrdml", ".fcf"):
+        return extract_vhost_proxy_xrdml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

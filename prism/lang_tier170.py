@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 
 from prism.lang_tier12 import _mk
 from prism.skeleton import SkeletonEvent, infer_se_band
@@ -50,8 +51,9 @@ FORMAL_GXL_IPE_SUFFIXES: frozenset[str] = frozenset({
 
 
 def _slug(raw: str, default: str = "item") -> str:
-    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw.strip()).strip("_.-")
-    return (s[:48] or default)
+    norm = unicodedata.normalize("NFKD", raw.strip()).encode("ascii", "ignore").decode("ascii")
+    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", norm).strip("_.-")
+    return (s[:64] or default)
 
 
 def _make_ev(lines: list[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None) -> SkeletonEvent:

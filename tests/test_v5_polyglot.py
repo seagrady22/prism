@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v268"
+    assert PARSER_CACHE_VERSION == "prism-skel-v269"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8808,6 +8808,46 @@ def test_tier170_extractors() -> None:
     pevs = extract_skeleton(pc, "mutex.pctl")
     _assert_disjoint_invariants(pevs, len(pc.splitlines()))
     assert any("pctl:formula_deadlock" in e.event_id for e in pevs)
+
+    # Unicode NFKD heading slug preservation (Wave 176 Worker 1 QA heal)
+    ugm = "## Los móviles y ordenadores como habitaciones (segunda parte)\n=> /p2\n"
+    ugevs = extract_skeleton(ugm, "post.gmi")
+    _assert_disjoint_invariants(ugevs, len(ugm.splitlines()))
+    assert any("gmi:h2_Los_moviles_y_ordenadores_como_habitaciones_segunda_parte" in e.event_id for e in ugevs)
+
+
+def test_tier171_extractors() -> None:
+    """Tier-171 (#837-#841 -> 841 Universal Languages, Prism v21.8)."""
+    # 1. Draw.io .dio / Papyrus / SBGN (#837)
+    di = '<mxfile>\n  <diagram id="d1" name="Pipeline">\n    <mxGraphModel>\n    </mxGraphModel>\n  </diagram>\n</mxfile>\n'
+    devs = extract_skeleton(di, "arch.dio")
+    _assert_disjoint_invariants(devs, len(di.splitlines()))
+    assert any("dio:diagram_d1" in e.event_id for e in devs)
+
+    # 2. LaTeX .clo/.fd/.lco & Gnuplot (#838)
+    cl = '\\ProvidesFile{size10.clo}\n\\renewcommand\\normalsize{\\fontsize{10}{12}\\selectfont}\n'
+    cevs = extract_skeleton(cl, "size10.clo")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert any("clo:ProvidesFile_size10.clo" in e.event_id for e in cevs)
+
+    # 3. Godot Dialogue Manager .dialogue & Quest .aslx (#839)
+    dl = '~ start\nGuard: Halt!\n- Bribe => bribe\n~ bribe\nGuard: Fine.\n'
+    gdevs = extract_skeleton(dl, "intro.dialogue")
+    _assert_disjoint_invariants(gdevs, len(dl.splitlines()))
+    assert any("dialogue:node_start" in e.event_id for e in gdevs)
+
+    # 4. VAX MACRO-32 .mar & BLISS (#840)
+    mr = '.TITLE BOOT\n.PSECT CODE,EXE\n.ENTRY START,^M<>\n  RET\n'
+    mevs = extract_skeleton(mr, "boot.mar")
+    _assert_disjoint_invariants(mevs, len(mr.splitlines()))
+    assert any("mar:entry_START" in e.event_id for e in mevs)
+
+    # 5. Apache .vhost & XRDML (#841)
+    vh = '<VirtualHost *:443>\n  ServerName example.org\n  <Location /api>\n    ProxyPass http://127.0.0.1:8080\n  </Location>\n</VirtualHost>\n'
+    vevs = extract_skeleton(vh, "app.vhost")
+    _assert_disjoint_invariants(vevs, len(vh.splitlines()))
+    assert any("vhost:location_api" in e.event_id for e in vevs)
+
 
 
 
