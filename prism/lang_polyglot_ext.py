@@ -1435,6 +1435,12 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                     end_idx = _find_paren_end(masked, i, end_lim)
                 elif s.count("[") > s.count("]"):
                     end_idx = _find_bracket_end(masked, i, end_lim)
+                elif lines[i].count('"""') % 2 == 1:
+                    end_idx = i + 1
+                    while end_idx < end_lim and '"""' not in lines[end_idx]:
+                        end_idx += 1
+                    if end_idx >= end_lim:
+                        end_idx = end_lim - 1
                 else:
                     end_idx = i
                 events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
@@ -1442,7 +1448,7 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = end_idx + 1
                 continue
 
-            # Standalone Julia `@doc """...""" sym` documentation macro
+            # Standalone Julia `@doc """...""" sym` or preceding `@doc doc"""..."""\nfunction ...`
             if _JL_ATDOC_RX.match(lines[i]):
                 first = _attach_julia_leading(lines, i, floor)
                 open_pos = lines[i].find('"""')
@@ -1468,6 +1474,10 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                     full_name = f"{prefix}.{dname}" if prefix else dname
                     events.append(_ev(path, unique(full_name, first + 1), "doc", first + 1, end_idx + 1, f"@doc {tail[:80]}", lines, b))
                     floor = end_idx + 1
+                    i = end_idx + 1
+                    continue
+                if not tail:
+                    # Leave `floor` intact so `_attach_julia_leading` on the following decl absorbs `@doc [doc]"""..."""`
                     i = end_idx + 1
                     continue
 

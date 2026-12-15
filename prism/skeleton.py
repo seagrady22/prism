@@ -1143,6 +1143,11 @@ __all__ = [
     "extract_man_spec_sec_skeleton",
     "extract_qchem_basis_orca_skeleton",
     "extract_gsea_phylo_bio_skeleton",
+    "extract_clixml_aip_xml_skeleton",
+    "extract_dwt_lbi_edml_skeleton",
+    "extract_latex_glg_brf_lai_skeleton",
+    "extract_chem_can_inchikey_skeleton",
+    "extract_axd_legend_cnv_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1981,6 +1986,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".1p", ".3p", ".3pm", ".3tcl", ".3ssl", ".3curses", ".3x",
         ".basis", ".ecp", ".engrad", ".hess", ".g96",
         ".gmt", ".gmx", ".gct", ".codeml", ".haps",
+        ".clixml", ".aip",
+        ".dwt", ".lbi", ".edml",
+        ".glg", ".brf", ".lai",
+        ".can", ".inchikey",
+        ".axd", ".legend", ".cnv",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12694,6 +12704,36 @@ def extract_gsea_phylo_bio_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_clixml_aip_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier222 import extract_clixml_aip_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dwt_lbi_edml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier222 import extract_dwt_lbi_edml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_latex_glg_brf_lai_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier222 import extract_latex_glg_brf_lai_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_chem_can_inchikey_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier222 import extract_chem_can_inchikey_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_axd_legend_cnv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier222 import extract_axd_legend_cnv_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14989,6 +15029,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_qchem_basis_orca_skeleton(source, path, band=band)
     if suf in (".gmt", ".gmx", ".gct", ".codeml", ".haps"):
         return extract_gsea_phylo_bio_skeleton(source, path, band=band)
+    if suf in (".clixml", ".aip"):
+        return extract_clixml_aip_xml_skeleton(source, path, band=band)
+    if suf in (".dwt", ".lbi", ".edml"):
+        return extract_dwt_lbi_edml_skeleton(source, path, band=band)
+    if suf in (".glg", ".brf", ".lai"):
+        return extract_latex_glg_brf_lai_skeleton(source, path, band=band)
+    if suf in (".can", ".inchikey"):
+        return extract_chem_can_inchikey_skeleton(source, path, band=band)
+    if suf in (".axd", ".legend", ".cnv"):
+        return extract_axd_legend_cnv_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

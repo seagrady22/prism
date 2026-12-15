@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v356"
+    assert PARSER_CACHE_VERSION == "prism-skel-v358"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11499,6 +11499,64 @@ def test_scala_ctor_fluent_stmt_heal() -> None:
     ids = {e.event_id.split("::")[-1]: e.kind for e in evs}
     assert "Dominators.Schema.dominate" in ids, ids
     assert any(k.startswith("Dominators.Schema.init_L") and v == "block" for k, v in ids.items()), ids
+
+
+def test_tier222_extractors() -> None:
+    """Tier-222 (#1092-#1096 -> 1,096 Universal Languages, Prism v26.9)."""
+    # 1. PowerShell CliXML / AIP (.clixml/.aip, #1092)
+    cx = '<Objs Version="1.1.0.1">\n  <Obj RefId="0"><S>ok</S></Obj>\n</Objs>\n'
+    cevs = extract_skeleton(cx, "out.clixml")
+    _assert_disjoint_invariants(cevs, len(cx.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. Dreamweaver Template/Library & Entity Developer (.dwt/.lbi/.edml, #1093)
+    dwt = '<!-- TemplateBeginEditable name="head" -->\n<title>x</title>\n<!-- TemplateBeginEditable name="body" -->\n'
+    devs = extract_skeleton(dwt, "page.dwt")
+    _assert_disjoint_invariants(devs, len(dwt.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 3. LaTeX Glossaries/Backref & Libtool Installed (.glg/.brf/.lai, #1094)
+    brf = "\\backcite {knuth84}{{1}{1}{section.1}}\n\\backcite {lamport94}{{2}{2}{section.2}}\n"
+    bevs = extract_skeleton(brf, "paper.brf")
+    _assert_disjoint_invariants(bevs, len(brf.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. Chemical Canonical SMILES & InChIKey (.can/.inchikey, #1095)
+    can = "CCO ethanol\nc1ccccc1 benzene\n"
+    mevs = extract_skeleton(can, "mols.can")
+    _assert_disjoint_invariants(mevs, len(can.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 5. ASP.NET HTTP Handlers & Sea-Bird CNV (.axd/.legend/.cnv, #1096)
+    cnv = "* Sea-Bird SBE 9 Data File:\n* NAME = cast01\n*END*\n1.0 2.0\n"
+    oevs = extract_skeleton(cnv, "cast.cnv")
+    _assert_disjoint_invariants(oevs, len(cnv.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+
+def test_julia_triple_quote_const_and_atdoc_heal() -> None:
+    """Wave 228 real-OSS heal (staticcompiler_jl + quantecon_jl): `const X = \"\"\"...\"\"\"` & `@doc doc\"\"\"...\"\"\"`."""
+    src = (
+        'const LLVM_IR = raw"""\n'
+        "define i32 @foo() {\n"
+        "  ret i32 0\n"
+        "}\n"
+        '"""\n'
+        "\n"
+        '@doc doc"""\n'
+        "    solve(x)\n"
+        "Solve the robust LQ problem.\n"
+        '"""\n'
+        "function solve(x)\n"
+        "    return x + 1\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "robustlq.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::")[-1]: e for e in evs}
+    assert by_id["LLVM_IR"].start_line == 1 and by_id["LLVM_IR"].end_line == 5, evs
+    assert by_id["solve"].start_line == 7 and by_id["solve"].end_line == 13, evs
+    assert not any("@doc_L" in k for k in by_id), by_id
 
 
 
