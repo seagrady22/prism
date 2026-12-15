@@ -838,6 +838,11 @@ __all__ = [
     "extract_wayland_wm_conky_desktop_skeleton",
     "extract_xpp_pta_linker_script_skeleton",
     "extract_bio_neuro_astro_spec_skeleton",
+    "extract_vsix_dgml_aspnet_xml_skeleton",
+    "extract_fem_openfoam_pvtk_skeleton",
+    "extract_tick_painless_bi_query_skeleton",
+    "extract_sva_fpga_timing_ddf_skeleton",
+    "extract_music_dsl_vb_designer_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1312,6 +1317,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".conky", ".conkyrc", ".fvwm", ".fvwm2rc", ".jwm", ".jwmrc", ".hyprland", ".sway", ".niri", ".sxhkd", ".polybar", ".rofi", ".wofi", ".waybar", ".dunst", ".kitty", ".alacritty", ".wezterm",
         ".xpp", ".xpo", ".axpp", ".cal", ".timedot", ".timeclock", ".prices", ".price", ".gld", ".lcf", ".dld", ".gal", ".pal",
         ".vhdr", ".vmrk", ".agp", ".psl", ".lav", ".domtbl", ".afg", ".srx", ".gdl", ".sex", ".swarp", ".scamp", ".psfex",
+        ".vsixmanifest", ".vstemplate", ".snippet", ".dgml", ".cd", ".asax", ".asa", ".skin", ".browser", ".htc",
+        ".fbd", ".frd", ".pvtu", ".pvtp", ".pvts", ".smesh", ".case", ".nastran", ".abaqus", ".dyna", ".pch",
+        ".blockmeshdict", ".snappyhexmeshdict", ".controldict", ".fvschemes", ".fvsolution",
+        ".tick", ".kapacitor", ".painless", ".kusto", ".xmla", ".malloynb", ".rel", ".pbip", ".pbir", ".elastic", ".solr",
+        ".sva", ".twr", ".twx", ".ddf", ".cdf", ".wsh", ".rbt",
+        ".chuck", ".supercollider", ".lilypond", ".dsr", ".dob", ".pag", ".dca", ".vbe",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9825,6 +9836,36 @@ def extract_bio_neuro_astro_spec_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_vsix_dgml_aspnet_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier161 import extract_vsix_dgml_aspnet_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fem_openfoam_pvtk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier161 import extract_fem_openfoam_pvtk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tick_painless_bi_query_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier161 import extract_tick_painless_bi_query_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sva_fpga_timing_ddf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier161 import extract_sva_fpga_timing_ddf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_music_dsl_vb_designer_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier161 import extract_music_dsl_vb_designer_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11404,6 +11445,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_xpp_pta_linker_script_skeleton(source, path, band=band)
     if suf in (".vhdr", ".vmrk", ".agp", ".psl", ".lav", ".domtbl", ".afg", ".srx", ".gdl", ".sex", ".swarp", ".scamp", ".psfex"):
         return extract_bio_neuro_astro_spec_skeleton(source, path, band=band)
+    if suf in (".vsixmanifest", ".vstemplate", ".snippet", ".dgml", ".cd", ".asax", ".asa", ".skin", ".browser", ".htc"):
+        return extract_vsix_dgml_aspnet_xml_skeleton(source, path, band=band)
+    if suf in (".fbd", ".frd", ".pvtu", ".pvtp", ".pvts", ".smesh", ".case", ".nastran", ".abaqus", ".dyna", ".pch", ".blockmeshdict", ".snappyhexmeshdict", ".controldict", ".fvschemes", ".fvsolution"):
+        return extract_fem_openfoam_pvtk_skeleton(source, path, band=band)
+    if suf in (".tick", ".kapacitor", ".painless", ".kusto", ".xmla", ".malloynb", ".rel", ".pbip", ".pbir", ".elastic", ".solr"):
+        return extract_tick_painless_bi_query_skeleton(source, path, band=band)
+    if suf in (".sva", ".twr", ".twx", ".ddf", ".cdf", ".wsh", ".rbt"):
+        return extract_sva_fpga_timing_ddf_skeleton(source, path, band=band)
+    if suf in (".chuck", ".supercollider", ".lilypond", ".dsr", ".dob", ".pag", ".dca", ".vbe"):
+        return extract_music_dsl_vb_designer_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

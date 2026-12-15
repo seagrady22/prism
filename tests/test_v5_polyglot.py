@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v253"
+    assert PARSER_CACHE_VERSION == "prism-skel-v254"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8332,6 +8332,38 @@ def test_swift_multiline_generic_and_cpp_attributed_namespace() -> None:
     _assert_disjoint_invariants(cevs, len(cpp.splitlines()))
     assert any("coasync.detail.frame" in e.event_id for e in cevs)
     assert any("resume" in e.event_id for e in cevs)
+
+
+def test_tier161_vsix_pvtu_tick_sva_vb6_extractors() -> None:
+    # 1. Visual Studio VSIX, Templates, Snippets & DGML (.vsixmanifest/.dgml/.snippet, #787)
+    vx = '<PackageManifest Version="2.0.0">\n  <Metadata>\n    <Identity Id="Prism.Ext" Version="1.0"/>\n  </Metadata>\n</PackageManifest>\n'
+    vevs = extract_skeleton(vx, "ext.vsixmanifest")
+    _assert_disjoint_invariants(vevs, len(vx.splitlines()))
+    assert any("vs:Identity_Prism.Ext" in e.event_id for e in vevs)
+
+    # 2. CalculiX/Nastran/OpenFOAM FEM & Parallel VTK (.pvtu/.fbd/.case, #788)
+    pv = '<VTKFile type="PUnstructuredGrid">\n  <PUnstructuredGrid>\n    <Piece Source="part_0.vtu"/>\n  </PUnstructuredGrid>\n</VTKFile>\n'
+    pevs = extract_skeleton(pv, "mesh.pvtu")
+    _assert_disjoint_invariants(pevs, len(pv.splitlines()))
+    assert any("pvtk:Piece_part_0.vtu" in e.event_id for e in pevs)
+
+    # 3. InfluxDB TICKscript, Painless, Kusto & Rel (.tick/.painless/.kusto/.rel, #789)
+    tk = 'dbrp "telegraf"."autogen"\nvar data = stream\n    |from()\n        .measurement(\'cpu\')\n    |alert()\n        .crit(lambda: "usage" > 90)\n'
+    tevs = extract_skeleton(tk, "cpu.tick")
+    _assert_disjoint_invariants(tevs, len(tk.splitlines()))
+    assert any("tick:node_alert" in e.event_id for e in tevs)
+
+    # 4. SystemVerilog Assertions, FPGA Timing & CAB/DDF (.sva/.twr/.ddf, #790)
+    sv = "checker bus_chk(clk, req, ack);\n  property req_ack;\n    @(posedge clk) req |-> ##[1:4] ack;\n  endproperty\n  assert property (req_ack);\nendchecker\n"
+    sevs = extract_skeleton(sv, "bus.sva")
+    _assert_disjoint_invariants(sevs, len(sv.splitlines()))
+    assert any("sva:property_req_ack" in e.event_id for e in sevs)
+
+    # 5. Music DSL Aliases & VB6 Text Designers (.chuck/.dsr/.dob, #791)
+    vb = 'VERSION 5.00\nBegin VB.UserDocument DocMain\nEnd\nPrivate Sub UserDocument_Show()\n  MsgBox "Hi"\nEnd Sub\n'
+    bevs = extract_skeleton(vb, "form.dob")
+    _assert_disjoint_invariants(bevs, len(vb.splitlines()))
+    assert any("vb:fn_UserDocument_Show" in e.event_id for e in bevs)
 
 
 
