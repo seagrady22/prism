@@ -843,6 +843,11 @@ __all__ = [
     "extract_tick_painless_bi_query_skeleton",
     "extract_sva_fpga_timing_ddf_skeleton",
     "extract_music_dsl_vb_designer_skeleton",
+    "extract_maya_ies_3d_ascii_skeleton",
+    "extract_cas_maxima_gauss_spss_skeleton",
+    "extract_sgml_s1000d_avpr_skeleton",
+    "extract_devops_iac_ignore_xcode_skeleton",
+    "extract_mainframe_natural_label_dsl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1323,6 +1328,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".tick", ".kapacitor", ".painless", ".kusto", ".xmla", ".malloynb", ".rel", ".pbip", ".pbir", ".elastic", ".solr",
         ".sva", ".twr", ".twx", ".ddf", ".cdf", ".wsh", ".rbt",
         ".chuck", ".supercollider", ".lilypond", ".dsr", ".dob", ".pag", ".dca", ".vbe",
+        ".ma", ".ies", ".ldt", ".eulumdat", ".vta", ".iqe", ".nff", ".vismat", ".vrmat", ".lws",
+        ".maxima", ".maple", ".mathematica", ".singular", ".fricas", ".cadabra", ".gss", ".gauss", ".spss", ".stata", ".eviews", ".sagews", ".mws",
+        ".sgml", ".sgm", ".s1000d", ".bits", ".avpr", ".netconf", ".restconf", ".gnmi",
+        ".podfile", ".berksfile", ".cheffile", ".puppetfile", ".eyaml", ".hiera", ".inspec", ".kitchen", ".molecule", ".playbook", ".inventory", ".waypoint", ".vsconfig",
+        ".xcbkptlist", ".xccheckout", ".xcworkspace", ".pbxuser",
+        ".npmignore", ".hgignore", ".cvsignore", ".bzrignore", ".p4ignore", ".rgignore", ".fdignore", ".agignore", ".stignore",
+        ".natural", ".nsl", ".nsd", ".focus", ".focexec", ".ispf", ".pco", ".sqb", ".exec", ".tspl", ".cpcl", ".lftp", ".rclone",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9866,6 +9878,36 @@ def extract_music_dsl_vb_designer_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_maya_ies_3d_ascii_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier162 import extract_maya_ies_3d_ascii_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cas_maxima_gauss_spss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier162 import extract_cas_maxima_gauss_spss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sgml_s1000d_avpr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier162 import extract_sgml_s1000d_avpr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_devops_iac_ignore_xcode_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier162 import extract_devops_iac_ignore_xcode_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mainframe_natural_label_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier162 import extract_mainframe_natural_label_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11455,6 +11497,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_sva_fpga_timing_ddf_skeleton(source, path, band=band)
     if suf in (".chuck", ".supercollider", ".lilypond", ".dsr", ".dob", ".pag", ".dca", ".vbe"):
         return extract_music_dsl_vb_designer_skeleton(source, path, band=band)
+    if suf in (".ma", ".ies", ".ldt", ".eulumdat", ".vta", ".iqe", ".nff", ".vismat", ".vrmat", ".lws"):
+        return extract_maya_ies_3d_ascii_skeleton(source, path, band=band)
+    if suf in (".maxima", ".maple", ".mathematica", ".singular", ".fricas", ".cadabra", ".gss", ".gauss", ".spss", ".stata", ".eviews", ".sagews", ".mws"):
+        return extract_cas_maxima_gauss_spss_skeleton(source, path, band=band)
+    if suf in (".sgml", ".sgm", ".s1000d", ".bits", ".avpr", ".netconf", ".restconf", ".gnmi"):
+        return extract_sgml_s1000d_avpr_skeleton(source, path, band=band)
+    if suf in (".podfile", ".berksfile", ".cheffile", ".puppetfile", ".eyaml", ".hiera", ".inspec", ".kitchen", ".molecule", ".playbook", ".inventory", ".waypoint", ".vsconfig", ".xcbkptlist", ".xccheckout", ".xcworkspace", ".pbxuser", ".npmignore", ".hgignore", ".cvsignore", ".bzrignore", ".p4ignore", ".rgignore", ".fdignore", ".agignore", ".stignore"):
+        return extract_devops_iac_ignore_xcode_skeleton(source, path, band=band)
+    if suf in (".natural", ".nsl", ".nsd", ".focus", ".focexec", ".ispf", ".pco", ".sqb", ".exec", ".tspl", ".cpcl", ".lftp", ".rclone"):
+        return extract_mainframe_natural_label_dsl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v254"
+    assert PARSER_CACHE_VERSION == "prism-skel-v255"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8364,6 +8364,38 @@ def test_tier161_vsix_pvtu_tick_sva_vb6_extractors() -> None:
     bevs = extract_skeleton(vb, "form.dob")
     _assert_disjoint_invariants(bevs, len(vb.splitlines()))
     assert any("vb:fn_UserDocument_Show" in e.event_id for e in bevs)
+
+
+def test_tier162_maya_maxima_sgml_podfile_natural_extractors() -> None:
+    # 1. Maya ASCII, Photometric IES & 3D ASCII (.ma/.ies/.vta, #792)
+    ma = 'requires maya "2024";\ncreateNode transform -n "root";\ncreateNode mesh -n "bodyShape" -p "root";\n'
+    mevs = extract_skeleton(ma, "rig.ma")
+    _assert_disjoint_invariants(mevs, len(ma.splitlines()))
+    assert any("maya:createNode_bodyShape" in e.event_id for e in mevs)
+
+    # 2. Computer Algebra & Econometrics (.maxima/.maple/.gss, #793)
+    mx = "square(x) := x^2;\ncube(x) := x^3;\n"
+    xevs = extract_skeleton(mx, "poly.maxima")
+    _assert_disjoint_invariants(xevs, len(mx.splitlines()))
+    assert any("cas:cube" in e.event_id for e in xevs)
+
+    # 3. SGML, S1000D, BITS & Avro Protocol (.sgml/.avpr, #794)
+    sg = '<!DOCTYPE book PUBLIC "-//OASIS//DTD DocBook V4.1//EN">\n<book id="manual">\n  <chapter id="intro">\n    <title>Hi</title>\n  </chapter>\n</book>\n'
+    sevs = extract_skeleton(sg, "guide.sgml")
+    _assert_disjoint_invariants(sevs, len(sg.splitlines()))
+    assert any("sgml:chapter_intro" in e.event_id for e in sevs)
+
+    # 4. DevOps IaC Manifests, Xcode Breakpoints & Ignore Specs (.podfile/.xcbkptlist, #795)
+    pf = "target 'MyApp' do\n  pod 'Alamofire', '~> 5.8'\nend\n"
+    pevs = extract_skeleton(pf, "app.podfile")
+    _assert_disjoint_invariants(pevs, len(pf.splitlines()))
+    assert any("iac:pod_Alamofire" in e.event_id for e in pevs)
+
+    # 5. Mainframe Natural/FOCUS/ISPF & Thermal Label DSLs (.natural/.tspl, #796)
+    nt = "DEFINE DATA\nLOCAL\n1 #X (I4)\nEND-DEFINE\nDEFINE SUBROUTINE CALC\n  ADD 1 TO #X\nEND-SUBROUTINE\n"
+    nevs = extract_skeleton(nt, "prog.natural")
+    _assert_disjoint_invariants(nevs, len(nt.splitlines()))
+    assert any("mf:DEFINE_SUBROUTINE_CALC" in e.event_id for e in nevs)
 
 
 
