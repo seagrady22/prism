@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v347"
+    assert PARSER_CACHE_VERSION == "prism-skel-v349"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11218,6 +11218,63 @@ def test_haskell_haddock_blank_and_inlinable_pragma_heal() -> None:
     assert len(fn_evs) == 1, fn_evs
     assert fn_evs[0].event_id.endswith("::oneOf")
     assert fn_evs[0].start_line == 3 and fn_evs[0].end_line == 9, fn_evs[0]
+
+
+def test_tier217_extractors() -> None:
+    """Tier-217 (#1067-#1071 -> 1,071 Universal Languages, Prism v26.4)."""
+    # 1. Noir ZK / Reach / EVM LLL (.noir, #1067)
+    nr = "struct Proof { x: Field }\nfn main(x: Field) {\n  assert(x != 0);\n}\n"
+    nevs = extract_skeleton(nr, "zk.noir")
+    _assert_disjoint_invariants(nevs, len(nr.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 2. Probabilistic Programming (.webppl, #1068)
+    wp = "var model = function() {\n  var p = beta(1, 1);\n  return flip(p);\n};\n"
+    wevs = extract_skeleton(wp, "coin.webppl")
+    _assert_disjoint_invariants(wevs, len(wp.splitlines()))
+    assert len(wevs) >= 1, wevs
+
+    # 3. CafeOBJ / Mozart (.cafeobj, #1069)
+    co = "mod! NAT {\n  op 0 : -> Nat\n  eq s(0) = 1 .\n}\n"
+    cevs = extract_skeleton(co, "nat.cafeobj")
+    _assert_disjoint_invariants(cevs, len(co.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 4. Linux Kernel Module Symvers / AMPL NL (.symvers, #1070)
+    sv = "0x12345678\tprintk\tvmlinux\tEXPORT_SYMBOL\n0x87654321\tkmalloc\tvmlinux\tEXPORT_SYMBOL\n"
+    sevs = extract_skeleton(sv, "Module.symvers")
+    _assert_disjoint_invariants(sevs, len(sv.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. Full-Name Alt Source (.pascal, #1071)
+    ps = "program Sort;\nprocedure QuickSort(n: Integer);\nbegin\nend;\n"
+    pevs = extract_skeleton(ps, "sort.pascal")
+    _assert_disjoint_invariants(pevs, len(ps.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_cpp20_export_module_class_heal() -> None:
+    """Wave 223 real-OSS heal (peredvizhnikov_engine_cpp): C++20 `export template<...> class` descends into methods."""
+    src = (
+        "export module demo;\n"
+        "export namespace pe {\n"
+        "export\n"
+        "template <typename T>\n"
+        "class TracedAtomic {\n"
+        "public:\n"
+        "  T load() const { return val_; }\n"
+        "  void store(T v) { val_ = v; }\n"
+        "private:\n"
+        "  T val_;\n"
+        "};\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "atomic_trace.cpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert "pe.TracedAtomic" in ids, ids
+    assert "pe.TracedAtomic.load" in ids and "pe.TracedAtomic.store" in ids, ids
+    assert not any(e.kind == "const" and e.event_id.endswith("TracedAtomic") for e in evs), evs
 
 
 

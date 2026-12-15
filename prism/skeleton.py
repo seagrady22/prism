@@ -1118,6 +1118,11 @@ __all__ = [
     "extract_oai_marc_acronym_skeleton",
     "extract_fwf_adv_sbx_skeleton",
     "extract_plg_at_simulink_skeleton",
+    "extract_noir_reach_lll_skeleton",
+    "extract_ppl_probabilistic_skeleton",
+    "extract_cafeobj_mozart_skeleton",
+    "extract_symvers_ampl_nl_skeleton",
+    "extract_fullname_alt_src_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1930,6 +1935,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".oai", ".marc", ".acn", ".acr",
         ".fwf", ".adv", ".sbx",
         ".plg", ".at", ".acausal", ".simulink",
+        ".noir", ".reach", ".lll",
+        ".webppl", ".church", ".anglican", ".hakaru", ".dice", ".psi",
+        ".cafeobj", ".mozart",
+        ".symvers", ".nl", ".osr",
+        ".pascal", ".modula", ".smalltalk", ".ocaml", ".crystal", ".vlang", ".spitbol",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4773,12 +4783,47 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         idx += 1
                         continue
 
-            # namespace [inline] [a::b] { ... } or namespace alias = ...;
-            if not in_class and (
-                (t.kind == "IDENT" and t.text == "namespace")
-                or (t.kind == "IDENT" and t.text == "inline" and idx + 1 < hi and code_toks[idx + 1].text == "namespace")
+            # C++20 `export { ... }` module export block
+            if (
+                not in_class
+                and t.kind == "IDENT"
+                and t.text == "export"
+                and idx + 1 < hi
+                and code_toks[idx + 1].text == "{"
             ):
-                k = idx + (2 if t.text == "inline" else 1)
+                open_b = idx + 1
+                close_b = _cpp_match_balanced(code_toks, open_b, "{", "}", hi)
+                open_line = code_toks[open_b].start_line
+                close_line = code_toks[close_b].end_line
+                s_line, doc = attached_doc(t.start_line, floor)
+                sig = _clip("export {" + (f"  // {doc}" if doc else ""))
+                if open_line >= close_line:
+                    add_ev(f"{prefix}export@L{s_line}", "block", s_line, close_line, sig, container_end_line=close_line)
+                    floor = max(floor, close_line)
+                    idx = close_b + 1
+                    continue
+                before_len = len(events)
+                hdr_idx = len(events)
+                add_ev(f"{prefix}export@L{s_line}", "block", s_line, open_line, sig, container_end_line=close_line)
+                hdr_added = len(events) > before_len
+                parse_scope(open_b + 1, close_b, prefix=prefix, in_class=False, floor=open_line)
+                if hdr_added and len(events) == before_len + 1:
+                    ev = events[hdr_idx]
+                    events[hdr_idx] = _make_event(path, ev.event_id, "block", ev.start_line, close_line, sig, lines, default_band, container_end_line=close_line)
+                floor = max(floor, close_line)
+                idx = close_b + 1
+                continue
+
+            # [export] [inline] namespace [a::b] { ... } or namespace alias = ...;
+            ns_tok_idx = idx
+            if not in_class and t.kind == "IDENT" and t.text == "export" and idx + 1 < hi:
+                ns_tok_idx = idx + 1
+            nt = code_toks[ns_tok_idx] if ns_tok_idx < hi else t
+            if not in_class and (
+                (nt.kind == "IDENT" and nt.text == "namespace")
+                or (nt.kind == "IDENT" and nt.text == "inline" and ns_tok_idx + 1 < hi and code_toks[ns_tok_idx + 1].text == "namespace")
+            ):
+                k = ns_tok_idx + (2 if nt.text == "inline" else 1)
                 ns_parts: list[str] = []
                 while k < hi:
                     tk = code_toks[k]
@@ -4848,9 +4893,17 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 idx = k + 1
                 continue
 
-            # Track optional `template <...> [requires ...]` prefix
+            # Track optional C++20 `export` and `template <...> [requires ...]` prefix
             decl_start = idx
             cur = idx
+            if (
+                not in_class
+                and cur + 1 < hi
+                and code_toks[cur].kind == "IDENT"
+                and code_toks[cur].text == "export"
+                and not (code_toks[cur + 1].kind == "IDENT" and code_toks[cur + 1].text in ("module", "import"))
+            ):
+                cur += 1
             has_template = False
             while cur < hi and code_toks[cur].kind == "IDENT" and code_toks[cur].text == "template":
                 if cur + 1 < hi and code_toks[cur + 1].text == "<":
@@ -12403,6 +12456,36 @@ def extract_plg_at_simulink_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_noir_reach_lll_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier217 import extract_noir_reach_lll_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ppl_probabilistic_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier217 import extract_ppl_probabilistic_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cafeobj_mozart_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier217 import extract_cafeobj_mozart_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_symvers_ampl_nl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier217 import extract_symvers_ampl_nl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fullname_alt_src_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier217 import extract_fullname_alt_src_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14648,6 +14731,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_fwf_adv_sbx_skeleton(source, path, band=band)
     if suf in (".plg", ".at", ".acausal", ".simulink"):
         return extract_plg_at_simulink_skeleton(source, path, band=band)
+    if suf in (".noir", ".reach", ".lll"):
+        return extract_noir_reach_lll_skeleton(source, path, band=band)
+    if suf in (".webppl", ".church", ".anglican", ".hakaru", ".dice", ".psi"):
+        return extract_ppl_probabilistic_skeleton(source, path, band=band)
+    if suf in (".cafeobj", ".mozart"):
+        return extract_cafeobj_mozart_skeleton(source, path, band=band)
+    if suf in (".symvers", ".nl", ".osr"):
+        return extract_symvers_ampl_nl_skeleton(source, path, band=band)
+    if suf in (".pascal", ".modula", ".smalltalk", ".ocaml", ".crystal", ".vlang", ".spitbol"):
+        return extract_fullname_alt_src_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
