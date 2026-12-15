@@ -19,6 +19,7 @@ logs, not results.
 | `wordnet_lab.py`, `wordnet_duolingo.py` | Real 4-language Open Multilingual WordNet 1.4 (`EN`, `ES`, `FR`, `JA`) Graph Laplacian & k-core experiments, read from `.wn_data/` at the repo root. |
 | `libticket.py`, `libagreement.py` | Typed algebraic ticket DAG (`libticket`) and 3D+4D linker-style governance engine (`libagreement`) pilots with standalone invariant test suites. |
 | `cpp_study.py`, `cross_domain_study.py` | Old vs. Modern C++20 Three-Space (`OOP → ASM → Binary`) entropy & $P_4$ study ([Note 13](../notes/13-cpp-asm-binary-case-study.md)) and 6-domain longitudinal $N \to P$ + `EN ↔ Latin ↔ Kanji` probe ([Note 14](../notes/14-cross-domain-n-to-p-and-language-probe.md)). |
+| `evolution_matrix.py` | Pure-stdlib `v0 → vN` longitudinal evolution runner across isolated `git archive` snapshots, 2×2 Language Breadth × Skeptic Hardening factorial, and pipeline feature ablations ([`docs/PRISM_EVOLUTION_MATRIX.md`](../docs/PRISM_EVOLUTION_MATRIX.md)). `python3 -m lab.evolution_matrix --repo . --md-out docs/PRISM_EVOLUTION_MATRIX.md`. |
 
 ## Running it
 

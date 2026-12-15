@@ -47,6 +47,7 @@ flowchart LR
 | [**Defensive Primitives**](DEFENSIVE_PRIMITIVES.md) | Stage-1 AST defect scanner & White-Light 6-pair security refraction playbook (`prism/defects.py`, `prism/security_gate.py`). | Security & reviewers |
 | [**Open Prompt & Trajectory Benchmarks**](open-prompt-and-trajectory-benchmarks.md) | Signal-Dense Prompt Linter (`prism.prompt_lint`), Rabbit-Hole Circuit Breaker (`prism.watchdog`), and Counterfactual Replay (`prism.replay`). | Agent engineers |
 | [**LLM Triad Audit**](LLM_TRIAD_AUDIT.md) | Reproducible 21-repo LLM / Dataset / Eval structural triad audit (`prism.llm_anatomy`). | ML & eval engineers |
+| [**Evolution & Skeptic Matrix (`v0 → vN`)**](PRISM_EVOLUTION_MATRIX.md) | Reproducible `v0 → vN` longitudinal matrix across git history, 2×2 Language Breadth × Skeptic Hardening factorial, and pipeline feature ablations (`lab/evolution_matrix.py`). | Engineering & benchmarks |
 | [**Roadmap & Open Tickets**](ROADMAP.md) | Canonical backlog: `PRISM-001`..`004`, Research Track (`PRISM-H11`..`H13`), and the GEX C++20/WASM companion track. | Contributors & planners |
 
 ---
@@ -55,13 +56,13 @@ flowchart LR
 
 | Capability | Status | Exact Module / Ticket |
 |---|---|---|
-| Zero-dependency polyglot skeletonizer (`566` languages, `0` import cycles via `prism/skeleton_types.py`) & `prism xray` CLI | **Shipped (`v0.3.0`)** | [`prism/skeleton.py`](../prism/skeleton.py), [`prism/skeleton_types.py`](../prism/skeleton_types.py), [`prism/cli.py`](../prism/cli.py) |
+| Zero-dependency polyglot skeletonizer (`1,206` languages / `5,703` suffixes, `0` import cycles via `prism/skeleton_types.py`) & `prism xray` CLI | **Shipped (`main`)** | [`prism/skeleton.py`](../prism/skeleton.py), [`prism/skeleton_types.py`](../prism/skeleton_types.py), [`prism/cli.py`](../prism/cli.py) |
 | Pure-stdlib stdio MCP Server (`prism-mcp`), `security_gate.py`, 12-Band SE Multiband Rack & byte-locked `FrozenPrefixSession` | **Shipped (`v0.3.0`)** | [`prism/mcp_server.py`](../prism/mcp_server.py), [`prism/security_gate.py`](../prism/security_gate.py), [`prism/bands.py`](../prism/bands.py) |
 | White-Light Security Refraction, Stage-1 AST defect scanner, causal bug timelapse & Reiss/McPherson DSP FX (`Mid/Side`, `Vocoder`, `Ring-Diff`) | **Shipped (`v0.3.0`)** | [`prism/defects.py`](../prism/defects.py), [`prism/timelapse.py`](../prism/timelapse.py), [`prism/dsp_fx.py`](../prism/dsp_fx.py) |
 | Signal-Dense Prompt Linter, Rabbit-Hole Circuit Breaker Watchdog, Counterfactual Replay & proportional multi-file budgeting | **Shipped (`v0.3.0`)** | [`prism/prompt_lint.py`](../prism/prompt_lint.py), [`prism/watchdog.py`](../prism/watchdog.py), [`prism/replay.py`](../prism/replay.py) |
-| Blue-Team hardened loopback HTTP Hub (`prism.hub`), Linux kernel extractors & Tag-Team runner | **Shipped (`v0.3.0`)** | [`prism/hub.py`](../prism/hub.py), [`prism/lang_linux_kernel.py`](../prism/lang_linux_kernel.py), [`prism/tag_team.py`](../prism/tag_team.py) |
-| Typed algebraic ticket & governance pilots (`libticket`, `libagreement`), 4/7/12-band spectroscopy, soft-saturation envelopes, ASCII fluid lab, C++ 3-Space & 6-Domain $N \to P$ studies | **Shipped (`lab/`)** | [`lab/libticket.py`](../lab/libticket.py), [`lab/libagreement.py`](../lab/libagreement.py), [`lab/spectrum.py`](../lab/spectrum.py), [`lab/envelope.py`](../lab/envelope.py), [`lab/cpp_study.py`](../lab/cpp_study.py), [`lab/cross_domain_study.py`](../lab/cross_domain_study.py) |
-| Universal 786+ language pack merge (`feat/prism-mcp` Tier-117..161+) | **Queued (`v0.4.0`)** | Branch `origin/feat/prism-mcp` |
+| Blue-Team hardened loopback HTTP Hub (`prism.hub`), Linux kernel extractors & 3-Model Tag-Team (`claude` + `gemini` + `codex` / GPT-6.3 Astra) | **Shipped (`main`)** | [`prism/hub.py`](../prism/hub.py), [`prism/lang_linux_kernel.py`](../prism/lang_linux_kernel.py), [`prism/tag_team.py`](../prism/tag_team.py) |
+| Typed algebraic ticket & governance pilots (`libticket`, `libagreement`), `v0 → vN` Evolution Matrix (`lab/evolution_matrix.py`), 4/7/12-band spectroscopy, soft-saturation envelopes, ASCII fluid lab, C++ 3-Space & 6-Domain $N \to P$ studies | **Shipped (`lab/`)** | [`lab/evolution_matrix.py`](../lab/evolution_matrix.py), [`lab/libticket.py`](../lab/libticket.py), [`lab/libagreement.py`](../lab/libagreement.py), [`lab/spectrum.py`](../lab/spectrum.py), [`lab/envelope.py`](../lab/envelope.py), [`lab/cpp_study.py`](../lab/cpp_study.py), [`lab/cross_domain_study.py`](../lab/cross_domain_study.py) |
+| Universal 1,206-language pack merge (`feat/prism-mcp` Tier-117..244) | **Shipped (`main`)** | United at `829f756` (`0` cycles, `752/752` green) |
 | Zero-dep 2-pane broker monitor (`prism/monitor.py`), Reverse-Prism `POST /cue` + SSE `/events`, Anti-Rush tempo governor & Research Track (`PRISM-H11`..`H13`) | **Planned** | [`ROADMAP.md`](ROADMAP.md) (`PRISM-001`, `PRISM-003`, `PRISM-004`, `PRISM-H11`..`H13`) |
 
 ---
