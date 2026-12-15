@@ -77,7 +77,13 @@ def test_prism_xray_end_to_end_json_and_ci_gate(tmp_path: Path, capsys) -> None:
 def test_prism_mcp_config_and_backward_compat_skeleton(tmp_path: Path, capsys) -> None:
     cfg = render_mcp_config(tmp_path, client="all")
     assert "claude mcp add prism" in cfg
+    assert "codex mcp add prism" in cfg
+    assert "[mcp_servers.prism]" in cfg
     assert '"mcpServers"' in cfg
+
+    codex_cfg = render_mcp_config(tmp_path, client="codex")
+    assert "codex mcp add prism" in codex_cfg
+    assert "[mcp_servers.prism]" in codex_cfg
 
     json_only = render_mcp_config(tmp_path, client="cursor")
     data = json.loads(json_only)

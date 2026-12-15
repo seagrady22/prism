@@ -410,24 +410,38 @@ def render_mcp_config(root: str | Path = ".", *, client: str = "all") -> str:
         cmd = prism_mcp_bin
         args = ["--root", root_str]
         claude_cmd = f"claude mcp add prism -- {prism_mcp_bin} --root {root_str}"
+        codex_cmd = f"codex mcp add prism -- {prism_mcp_bin} --root {root_str}"
     else:
         cmd = sys.executable
         args = ["-m", "prism.mcp_server", "--root", root_str]
         claude_cmd = f"claude mcp add prism -- {sys.executable} -m prism.mcp_server --root {root_str}"
+        codex_cmd = f"codex mcp add prism -- {sys.executable} -m prism.mcp_server --root {root_str}"
 
     mcp_json = json.dumps(
         {"mcpServers": {"prism": {"command": cmd, "args": args}}},
         indent=2,
     )
+    codex_toml = (
+        "[mcp_servers.prism]\n"
+        f"command = {json.dumps(cmd)}\n"
+        f"args = [{', '.join(json.dumps(a) for a in args)}]\n"
+        "enabled = true"
+    )
 
     if client == "claude":
         return claude_cmd
+    if client == "codex":
+        return f"{codex_cmd}\n\n# Or add to ~/.codex/config.toml:\n{codex_toml}"
     if client in ("cursor", "antigravity", "json"):
         return mcp_json
     return (
         "# 1. Claude Code (one-line CLI install)\n"
         f"{claude_cmd}\n\n"
-        "# 2. Cursor (.cursor/mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
+        "# 2. OpenAI Codex CLI (GPT-6.3 Astra)\n"
+        f"{codex_cmd}\n\n"
+        "#    Or in ~/.codex/config.toml:\n"
+        f"{codex_toml}\n\n"
+        "# 3. Cursor (.cursor/mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
         f"{mcp_json}\n"
     )
 
@@ -468,12 +482,12 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
 def _mcp_config_main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="prism mcp-config",
-        description="Print ready-to-paste MCP server setup for Claude Code, Cursor, and Antigravity.",
+        description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, and Antigravity.",
     )
     ap.add_argument("--root", default=".", help="Workspace root directory (default: .)")
     ap.add_argument(
         "--client",
-        choices=("all", "claude", "cursor", "antigravity", "json"),
+        choices=("all", "claude", "codex", "cursor", "antigravity", "json"),
         default="all",
     )
     args = ap.parse_args(list(argv))

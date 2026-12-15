@@ -164,7 +164,7 @@ for sp in spans:
 | `python3 -m prism.hub deck --port 7742` | Attach an interactive `prism>` Control Deck shell to a running broker. |
 | `python3 -m prism.hub status --port 7742` | Inspect registered nodes, compression ratios, harness health, and open asks. |
 | `python3 -m prism.hub add <ID> "<title>" --files ... --agent claude --done-when "..."` | Register a minimal-context node and precompute its compressed packet. |
-| `python3 -m prism.hub dispatch <ID> [--dry-run]` | Dispatch a node through its configured local adapter (`claude`, `ag`, `ag-sdk`). |
+| `python3 -m prism.hub dispatch <ID> [--dry-run]` | Dispatch a node through its configured local adapter (`claude`, `codex`, `ag`, `ag-sdk`). |
 | `python3 -m prism.hub ask <ID> "<question>"` | Post a worker question to the Hub inbox. |
 | `python3 -m prism.hub answer <ID|ASK_ID> "<answer>"` | Answer a waiting worker from the single operator deck. |
 

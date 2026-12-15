@@ -175,6 +175,23 @@ DEFAULT_ADAPTERS: dict[str, AgentAdapter] = {
         interactive_cmd="claude -p < {prompt_file}",
         install_hint="Install Claude Code CLI (~/.local/bin/claude)",
     ),
+    "codex": AgentAdapter(
+        name="codex",
+        binary="codex",
+        headless_argv=(
+            "codex",
+            "exec",
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            'approval_policy="never"',
+            "-m",
+            "gpt-6.3-astra",
+            "-",
+        ),
+        interactive_cmd="codex exec --sandbox workspace-write -c 'approval_policy=\"never\"' -m gpt-6.3-astra - < {prompt_file}",
+        install_hint="Install OpenAI Codex CLI (`npm i -g @openai/codex`)",
+    ),
     "ag": AgentAdapter(
         name="ag",
         binary="agy",

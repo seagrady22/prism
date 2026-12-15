@@ -1,14 +1,23 @@
 """Zero-dependency DSP-grounded Tag-Team CLI Orchestrator (`tag-team` / `prism-tag-team`).
 
-Coordinates Gemini <-> Claude Tag-Team sessions over `prism-mcp` using Reiss & McPherson
-DSP primitives from `prism.dsp_fx` and `prism.log_filter` with 100% Python stdlib:
+Coordinates Gemini <-> Claude <-> Codex (GPT-6.3 Astra) Tag-Team sessions over `prism-mcp`
+using Reiss & McPherson DSP primitives from `prism.dsp_fx` and `prism.log_filter` with
+100% Python stdlib:
 
-  1. **Auto-Wired Claude + `prism-mcp` (`--mcp-config` + `--strict-mcp-config`)**:
-     Generates a hardened, per-worker `prism-mcp` JSON config confined strictly to that
-     worker's isolated worktree/root (`3,860 B` / `965` est tok schema — zero third-party
-     MCP bloat), passes `--output-format json` + `--exclude-dynamic-system-prompt-sections`,
-     and records exact live Claude token usage, cache hit %, cost, and `session_id`
-     (for `claude --resume`) into `board.jsonl`.
+  1. **Auto-Wired Claude & Codex + `prism-mcp`**:
+     - Claude (`--mcp-config` + `--strict-mcp-config`): generates a hardened, per-worker
+       `prism-mcp` JSON config confined strictly to that worker's isolated worktree/root
+       (`3,860 B` / `965` est tok schema — zero third-party MCP bloat), passes
+       `--output-format json` + `--exclude-dynamic-system-prompt-sections`, and records exact
+       live token usage, cache hit %, cost, and `session_id` (for `claude --resume`) into
+       `board.jsonl`.
+     - Codex / GPT-6.3 Astra (`codex exec --json`): injects per-worker confined `prism-mcp`
+       via inline `-c mcp_servers.prism.*` TOML overrides (saving a companion
+       `<worker>.codex.mcp.toml` audit file and disabling extraneous `~/.codex/config.toml`
+       servers under `strict_mcp`), enforces `--sandbox read-only|workspace-write` (refusing
+       `danger-full-access`), and normalizes cumulative OpenAI JSONL telemetry
+       (`thread_id`, uncached vs `cached_input_tokens`, cache hit %, estimated cost) into
+       `board.jsonl` and `baton.md`.
   2. **Ch. 9 Ambisonics B-Format + 3D VBAP (`solve_vbap_3d`, `ambisonic_bformat_encode`)**:
      Decomposes target files into a shared omnidirectional `W` core (`@repo_ir`) plus
      orthogonal worker shards (`+Z` Contracts/Tests, `+X` Core Domain, `-Z` FFI/Native,
@@ -34,6 +43,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import subprocess
@@ -65,9 +75,14 @@ __all__ = [
     "TagTeamPlan",
     "SwarmWorkerPlan",
     "SwarmPlan",
+    "DEFAULT_CODEX_MODEL",
+    "resolve_codex_model",
     "build_prism_mcp_config",
+    "build_prism_codex_mcp_toml",
     "build_claude_argv",
+    "build_codex_argv",
     "parse_claude_json_output",
+    "parse_codex_jsonl_output",
     "validate_worktree_base",
     "discover_target_paths",
     "plan_tag_team",
@@ -744,6 +759,34 @@ _TAG_TEAM_SYSTEM_PROMPT = (
     "branch, head_sha, diff_stat, oracle_cmd+exit, unchecked, verdict(HOLDS|FAULT)."
 )
 
+_CODEX_TAG_TEAM_INSTRUCTIONS = (
+    "TAG-TEAM PRISM PROTOCOL: the `prism` MCP server is attached strictly to your workspace root. "
+    "Use `prism_hydrate` (exact event_ids/line ranges), `prism_packet` "
+    "(skeleton|granular|mid_side|vocoder|ambisonic), and `prism_log` before raw full-file reads. "
+    "Stay strictly inside OWNED FILES; respect max_rounds=2; end with one compact handoff: "
+    "branch, head_sha, diff_stat, oracle_cmd+exit, unchecked, verdict(HOLDS|FAULT)."
+)
+
+DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
+
+_CODEX_MODEL_ALIASES: dict[str, str] = {
+    "astra": "gpt-6.3-astra",
+    "gpt-6.3-astra": "gpt-6.3-astra",
+    "sol": "gpt-6.2-sol",
+    "gpt-6.2-sol": "gpt-6.2-sol",
+}
+
+# List API rates (USD per 1M tokens): (uncached_input, cached_input, output).
+# Used only when Codex CLI JSONL omits an explicit cost figure; unknown models stay 0.0.
+_CODEX_MODEL_PRICING_PER_1M: dict[str, tuple[float, float, float]] = {
+    "gpt-6.3-astra": (8.0, 0.40, 40.0),
+    "gpt-6.2-sol": (8.0, 0.40, 40.0),
+}
+
+_ALLOWED_CODEX_SANDBOX_MODES: frozenset[str] = frozenset({"read-only", "workspace-write"})
+_TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_CODEX_MCP_TABLE_RE = re.compile(r"^\s*\[mcp_servers\.([A-Za-z0-9_-]+)\]\s*$")
+
 _ROLE_SPECS: tuple[tuple[str, str, float, float], ...] = (
     ("core-domain", "+X(front-focus)+0Z(domain)", 0.0, 0.0),
     ("contracts-tests", "+X(front-focus)++Z(contracts/tests)", 0.0, 45.0),
@@ -853,6 +896,88 @@ def build_prism_mcp_config(
     }
 
 
+def _toml_str(value: str) -> str:
+    """Serialize a Python string as a valid, injection-safe TOML 1.0 basic string."""
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _toml_key(key: str) -> str:
+    k = str(key)
+    return k if _TOML_BARE_KEY_RE.match(k) else _toml_str(k)
+
+
+def _toml_str_array(items: Sequence[str]) -> str:
+    return "[" + ", ".join(_toml_str(x) for x in items) + "]"
+
+
+def _toml_inline_table(mapping: Mapping[str, str]) -> str:
+    pairs = ", ".join(f"{_toml_key(k)} = {_toml_str(v)}" for k, v in mapping.items())
+    return "{ " + pairs + " }" if pairs else "{}"
+
+
+def resolve_codex_model(model: str | None = None) -> str:
+    """Resolve friendly Codex model aliases (defaulting to `gpt-6.3-astra`)."""
+    cleaned = (model or "").strip()
+    if not cleaned:
+        return DEFAULT_CODEX_MODEL
+    return _CODEX_MODEL_ALIASES.get(cleaned.lower(), cleaned)
+
+
+def build_prism_codex_mcp_toml(
+    allowed_roots: Sequence[str | Path],
+    *,
+    python_exe: str | None = None,
+    prism_repo_dir: str | Path | None = None,
+) -> str:
+    """Generate a hardened `[mcp_servers.prism]` TOML block confined strictly to `allowed_roots`."""
+    srv_cfg = build_prism_mcp_config(
+        allowed_roots,
+        python_exe=python_exe,
+        prism_repo_dir=prism_repo_dir,
+    )["mcpServers"]["prism"]
+    lines = [
+        "[mcp_servers.prism]",
+        f"command = {_toml_str(srv_cfg['command'])}",
+        f"args = {_toml_str_array(srv_cfg['args'])}",
+        f"env = {_toml_inline_table(srv_cfg['env'])}",
+        "enabled = true",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _discover_codex_other_mcp_servers(config_path: str | Path | None = None) -> tuple[str, ...]:
+    """Read non-`prism` `[mcp_servers.<name>]` names from `~/.codex/config.toml` for strict isolation."""
+    cfg_path = Path(config_path) if config_path is not None else (Path.home() / ".codex" / "config.toml")
+    if not cfg_path.is_file():
+        return ()
+    try:
+        raw_bytes = cfg_path.read_bytes()
+    except OSError:
+        return ()
+    names: list[str] = []
+    try:
+        import tomllib  # Python 3.11+ stdlib
+
+        parsed = tomllib.loads(raw_bytes.decode("utf-8", errors="replace"))
+        mcp_tbl = parsed.get("mcp_servers")
+        if isinstance(mcp_tbl, dict):
+            for k in sorted(mcp_tbl):
+                if isinstance(k, str) and k != "prism" and _TOML_BARE_KEY_RE.match(k):
+                    names.append(k)
+        return tuple(names)
+    except Exception:
+        # Python 3.10 fallback or non-strict TOML
+        seen: set[str] = set()
+        for line in raw_bytes.decode("utf-8", errors="replace").splitlines():
+            m = _CODEX_MCP_TABLE_RE.match(line)
+            if m:
+                name = m.group(1)
+                if name != "prism" and name not in seen:
+                    seen.add(name)
+                    names.append(name)
+        return tuple(sorted(names))
+
+
 _PRISM_MCP_READONLY_TOOLS: str = (
     "mcp__prism__prism_skeleton,"
     "mcp__prism__prism_hydrate,"
@@ -916,6 +1041,238 @@ def build_claude_argv(
     return argv
 
 
+def build_codex_argv(
+    *,
+    allowed_roots: Sequence[str | Path] | None = None,
+    python_exe: str | None = None,
+    prism_repo_dir: str | Path | None = None,
+    model: str | None = DEFAULT_CODEX_MODEL,
+    effort: str | None = None,
+    permission_mode: str = "plan",
+    readonly: bool = False,
+    sandbox: str | None = None,
+    disable_mcp_servers: Sequence[str] = (),
+    ephemeral: bool = False,
+    output_schema_path: str | Path | None = None,
+    skip_git_repo_check: bool = False,
+    developer_instructions: str = _CODEX_TAG_TEAM_INSTRUCTIONS,
+) -> list[str]:
+    """Construct hardened `codex exec --json` argv wired to `prism-mcp` for GPT-6.3 Astra."""
+    if permission_mode not in _ALLOWED_PERMISSION_MODES:
+        raise SecurityError(
+            f"Refusing unsupported/unsafe permission_mode {permission_mode!r}; "
+            f"allowed: {', '.join(sorted(_ALLOWED_PERMISSION_MODES))}."
+        )
+    if sandbox is not None:
+        if sandbox not in _ALLOWED_CODEX_SANDBOX_MODES:
+            raise SecurityError(
+                f"Refusing unsupported/unsafe Codex sandbox mode {sandbox!r}; "
+                f"allowed: {', '.join(sorted(_ALLOWED_CODEX_SANDBOX_MODES))}."
+            )
+        eff_sandbox = sandbox
+    elif readonly or permission_mode in ("plan", "dontAsk"):
+        eff_sandbox = "read-only"
+    else:
+        eff_sandbox = "workspace-write"
+
+    resolved_model = resolve_codex_model(model)
+    argv: list[str] = [
+        "codex",
+        "exec",
+        "--json",
+        "--sandbox", eff_sandbox,
+        "-c", 'approval_policy="never"',
+        "-m", resolved_model,
+    ]
+    if effort:
+        codex_effort = "xhigh" if effort == "max" else str(effort)
+        argv.extend(["-c", f"model_reasoning_effort={_toml_str(codex_effort)}"])
+    if ephemeral:
+        argv.append("--ephemeral")
+    if skip_git_repo_check:
+        argv.append("--skip-git-repo-check")
+    if output_schema_path is not None:
+        argv.extend(["--output-schema", str(output_schema_path)])
+    if allowed_roots:
+        srv_cfg = build_prism_mcp_config(
+            allowed_roots,
+            python_exe=python_exe,
+            prism_repo_dir=prism_repo_dir,
+        )["mcpServers"]["prism"]
+        argv.extend(
+            [
+                "-c", f"mcp_servers.prism.command={_toml_str(srv_cfg['command'])}",
+                "-c", f"mcp_servers.prism.args={_toml_str_array(srv_cfg['args'])}",
+                "-c", f"mcp_servers.prism.env={_toml_inline_table(srv_cfg['env'])}",
+                "-c", "mcp_servers.prism.enabled=true",
+            ]
+        )
+    for srv_name in disable_mcp_servers:
+        clean_name = str(srv_name).strip()
+        if clean_name and clean_name != "prism" and _TOML_BARE_KEY_RE.match(clean_name):
+            argv.extend(["-c", f"mcp_servers.{clean_name}.enabled=false"])
+    if developer_instructions:
+        argv.extend(["-c", f"developer_instructions={_toml_str(developer_instructions)}"])
+    argv.append("-")
+    return argv
+
+
+def _extract_codex_item_text(item: Mapping[str, Any]) -> str:
+    txt = item.get("text")
+    if isinstance(txt, str) and txt.strip():
+        return txt.strip()
+    content = item.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for blk in content:
+            if isinstance(blk, dict):
+                t = blk.get("text")
+                if isinstance(t, str) and t.strip():
+                    parts.append(t.strip())
+        if parts:
+            return "\n".join(parts)
+    return ""
+
+
+def parse_codex_jsonl_output(
+    raw_stdout: str,
+    *,
+    model: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse `codex exec --json` JSONL stream into normalized Prism Tag-Team telemetry.
+
+    Important OpenAI/Codex protocol invariants preserved here:
+      1. `turn.completed.usage` is cumulative across turns in a session (take final/max,
+         never sum across turns).
+      2. `cached_input_tokens` is a subset of `input_tokens`; we normalize `input_tokens`
+         to **uncached input tokens** so `input_tokens + cache_read_tokens == raw_input_tokens`
+         and `build_relay_baton()` never double-counts cached tokens.
+      3. `turn.failed`, `error`, or a started session with zero `turn.completed` events sets
+         `is_error = True`.
+    """
+    text = (raw_stdout or "").strip()
+    if not text:
+        return None
+
+    events: list[dict[str, Any]] = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not (s.startswith("{") and s.endswith("}")):
+            continue
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("type"), str):
+            events.append(obj)
+
+    if not events:
+        return None
+
+    recognized = {
+        "thread.started",
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "item.started",
+        "item.updated",
+        "item.completed",
+        "error",
+    }
+    if not any(ev.get("type") in recognized for ev in events):
+        return None
+
+    thread_id = ""
+    turns_started = 0
+    turns_completed = 0
+    raw_in_tok = 0
+    cached_in_tok = 0
+    out_tok = 0
+    agent_messages: list[str] = []
+    error_messages: list[str] = []
+    saw_failure = False
+
+    for ev in events:
+        etype = ev.get("type", "")
+        if etype == "thread.started":
+            tid = ev.get("thread_id")
+            if isinstance(tid, str) and tid:
+                thread_id = tid
+        elif etype == "turn.started":
+            turns_started += 1
+        elif etype == "item.completed":
+            item = ev.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                msg = _extract_codex_item_text(item)
+                if msg:
+                    agent_messages.append(msg)
+        elif etype == "turn.completed":
+            turns_completed += 1
+            usage = ev.get("usage")
+            if isinstance(usage, dict):
+                # Cumulative session usage: keep latest/monotonic maximum, never sum across turns
+                cur_in = int(usage.get("input_tokens", 0) or 0)
+                cur_cached = int(usage.get("cached_input_tokens", 0) or 0)
+                cur_out = int(usage.get("output_tokens", 0) or 0)
+                raw_in_tok = max(raw_in_tok, cur_in)
+                cached_in_tok = max(cached_in_tok, cur_cached)
+                out_tok = max(out_tok, cur_out)
+        elif etype == "turn.failed":
+            saw_failure = True
+            err = ev.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                error_messages.append(str(err["message"]))
+            elif isinstance(err, str) and err:
+                error_messages.append(err)
+        elif etype == "error":
+            saw_failure = True
+            if ev.get("message"):
+                error_messages.append(str(ev["message"]))
+
+    # Normalize cached_input_tokens (subset of input_tokens) -> uncached input + cache_read
+    cache_read = min(max(0, cached_in_tok), max(0, raw_in_tok))
+    uncached_in = max(0, raw_in_tok - cache_read)
+    cache_hit_pct = round(100.0 * cache_read / raw_in_tok, 1) if raw_in_tok > 0 else 0.0
+
+    resolved_model = resolve_codex_model(model) if model is not None else ""
+    rates = _CODEX_MODEL_PRICING_PER_1M.get(resolved_model)
+    if rates is not None:
+        in_rate, cache_rate, out_rate = rates
+        cost_usd = round(
+            (uncached_in * in_rate + cache_read * cache_rate + out_tok * out_rate) / 1_000_000.0,
+            6,
+        )
+        cost_estimated = True
+    else:
+        cost_usd = 0.0
+        cost_estimated = False
+
+    incomplete_stream = (turns_started > 0 or bool(thread_id)) and turns_completed == 0
+    is_error = saw_failure or incomplete_stream
+    err_msg = "; ".join(error_messages) if error_messages else ("Codex stream ended before turn.completed" if incomplete_stream else "")
+    result_text = "\n\n".join(agent_messages) if agent_messages else err_msg
+
+    return {
+        "runner": "codex",
+        "provider": "openai",
+        "model": resolved_model,
+        "thread_id": thread_id,
+        "session_id": thread_id,
+        "is_error": is_error,
+        "error_message": err_msg,
+        "num_turns": turns_completed or turns_started,
+        "raw_input_tokens": raw_in_tok,
+        "input_tokens": uncached_in,
+        "cache_read_tokens": cache_read,
+        "cache_creation_tokens": 0,
+        "output_tokens": out_tok,
+        "cache_hit_pct": cache_hit_pct,
+        "total_cost_usd": cost_usd,
+        "cost_estimated": cost_estimated,
+        "result_text": result_text,
+    }
+
+
 def parse_claude_json_output(raw_stdout: str) -> dict[str, Any] | None:
     """Parse `claude -p --output-format json` telemetry (session_id, usage, cache hit %, cost, result)."""
     text = (raw_stdout or "").strip()
@@ -954,6 +1311,8 @@ def parse_claude_json_output(raw_stdout: str) -> dict[str, Any] | None:
         cost_usd = 0.0
 
     return {
+        "runner": "claude",
+        "provider": "anthropic",
         "session_id": str(obj.get("session_id", "")),
         "is_error": bool(obj.get("is_error", False)),
         "num_turns": int(obj.get("num_turns", 0) or 0),
@@ -1378,13 +1737,18 @@ def _resolve_runner_argv(
     *,
     cmd_template: str | None = None,
     mcp_config_path: str | Path | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
     strict_mcp: bool = True,
+    disable_mcp_servers: Sequence[str] = (),
     session_name: str = "",
     model: str | None = None,
     effort: str | None = None,
     permission_mode: str = "plan",
     readonly: bool = False,
     max_budget_usd: float | None = None,
+    ephemeral: bool = False,
+    output_schema_path: str | Path | None = None,
+    skip_git_repo_check: bool = False,
 ) -> list[str]:
     if runner == "claude":
         return build_claude_argv(
@@ -1400,7 +1764,17 @@ def _resolve_runner_argv(
     if runner == "gemini":
         return ["gemini", "-p"]
     if runner == "codex":
-        return ["codex", "exec", "-"]
+        return build_codex_argv(
+            allowed_roots=allowed_roots,
+            model=model or DEFAULT_CODEX_MODEL,
+            effort=effort,
+            permission_mode=permission_mode,
+            readonly=readonly,
+            disable_mcp_servers=disable_mcp_servers if strict_mcp else (),
+            ephemeral=ephemeral,
+            output_schema_path=output_schema_path,
+            skip_git_repo_check=skip_git_repo_check,
+        )
     if runner == "cmd":
         if not cmd_template or not cmd_template.strip():
             raise ValueError("--cmd-template is required when --runner=cmd.")
@@ -1471,12 +1845,22 @@ def _git_worktree_changed_files(cwd: str, *, base_ref: str = "") -> list[str]:
     return changed
 
 
+def _extract_worker_telemetry(ev: Mapping[str, Any]) -> dict[str, Any]:
+    """Return normalized per-worker telemetry dict across Claude, Codex, and legacy boards."""
+    for key in ("runner_telemetry", "claude_telemetry", "codex_telemetry"):
+        val = ev.get(key)
+        if isinstance(val, dict) and val:
+            return val
+    return {}
+
+
 def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     """Aggregate a Tag-Team run's `board.jsonl` into a compact `<600`-tok handoff baton.
 
     Checks Ch. 10 disjoint write integrity AND post-run write-scope compliance against each
-    worker's `owned_paths`, sums live Claude token/cache/cost telemetry accurately (including
-    `cache_creation_tokens` in denominator), and writes `baton.md` + `baton.json`.
+    worker's `owned_paths`, sums live Claude/Codex token/cache/cost telemetry accurately
+    (including `cache_creation_tokens` in denominator and normalized Codex uncached vs
+    cached input tokens), and writes `baton.md` + `baton.json`.
     """
     sdir = Path(state_dir)
     board_path = sdir / "board.jsonl"
@@ -1494,6 +1878,7 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     tot_cache_create = 0
     tot_out = 0
     tot_cost = 0.0
+    runners_seen: set[str] = set()
     attempts_by_wid: dict[str, int] = {}
     latest_done_by_wid: dict[str, dict[str, Any]] = {}
     wid_order: list[str] = []
@@ -1503,12 +1888,15 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
             wid_order.append(wid)
         attempts_by_wid[wid] = attempts_by_wid.get(wid, 0) + 1
         latest_done_by_wid[wid] = ev
-        c_tel = ev.get("claude_telemetry") if isinstance(ev.get("claude_telemetry"), dict) else {}
-        tot_in += int(c_tel.get("input_tokens", 0) or 0)
-        tot_cache_read += int(c_tel.get("cache_read_tokens", 0) or 0)
-        tot_cache_create += int(c_tel.get("cache_creation_tokens", 0) or 0)
-        tot_out += int(c_tel.get("output_tokens", 0) or 0)
-        tot_cost += float(c_tel.get("total_cost_usd", 0.0) or 0.0)
+        w_tel = _extract_worker_telemetry(ev)
+        if w_tel:
+            r_name = str(w_tel.get("runner") or ("codex" if ev.get("codex_telemetry") else "claude"))
+            runners_seen.add(r_name)
+        tot_in += int(w_tel.get("input_tokens", 0) or 0)
+        tot_cache_read += int(w_tel.get("cache_read_tokens", 0) or 0)
+        tot_cache_create += int(w_tel.get("cache_creation_tokens", 0) or 0)
+        tot_out += int(w_tel.get("output_tokens", 0) or 0)
+        tot_cost += float(w_tel.get("total_cost_usd", 0.0) or 0.0)
 
     # OpenMC slot-addressed merge: order by (stage, worker_id), NEVER board arrival order,
     # so reruns emit a byte-identical `baton.md` (keeps the downstream KV prefix cache warm).
@@ -1538,7 +1926,7 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
             file_writers.setdefault(f, []).append(wid)
             if owned and f not in owned:
                 out_of_scope.setdefault(wid, []).append(f)
-        c_tel = ev.get("claude_telemetry") if isinstance(ev.get("claude_telemetry"), dict) else {}
+        w_tel = _extract_worker_telemetry(ev)
         worker_rows.append(
             {
                 "worker_id": wid,
@@ -1547,9 +1935,9 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
                 "ok": bool(ev.get("ok", False)),
                 "exit_code": int(ev.get("exit_code", -1)),
                 "duration_s": float(ev.get("duration_s", 0.0)),
-                "session_id": str(c_tel.get("session_id", "")),
-                "cache_hit_pct": float(c_tel.get("cache_hit_pct", 0.0)),
-                "cost_usd": float(c_tel.get("total_cost_usd", 0.0)),
+                "session_id": str(w_tel.get("session_id") or w_tel.get("thread_id") or ""),
+                "cache_hit_pct": float(w_tel.get("cache_hit_pct", 0.0)),
+                "cost_usd": float(w_tel.get("total_cost_usd", 0.0)),
                 "worktree": wt,
                 "dirty_files": dirty,
                 "summary": str(ev.get("summary_excerpt", ""))[:260],
@@ -1566,10 +1954,18 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     denom = tot_in + tot_cache_read + tot_cache_create
     agg_cache_pct = round(100.0 * tot_cache_read / denom, 1) if denom > 0 else 0.0
 
+    plan_runner = str(plan_ev.get("runner") or "")
+    if runners_seen == {"codex"} or (not runners_seen and plan_runner == "codex"):
+        tel_label = "CODEX TELEMETRY"
+    elif not runners_seen or runners_seen == {"claude"}:
+        tel_label = "CLAUDE TELEMETRY"
+    else:
+        tel_label = "RUNNER TELEMETRY"
+
     lines = [
         f"# PRISM TAG-TEAM RELAY BATON | run={plan_ev.get('run_id', sdir.name)} | workers={len(worker_rows)}",
         f"# BRIEF COMPRESSION: {plan_ev.get('raw_tokens', 0):,} raw -> {plan_ev.get('brief_tokens', 0):,} brief",
-        f"# CLAUDE TELEMETRY: in={tot_in:,} cache_create={tot_cache_create:,} cache_read={tot_cache_read:,} ({agg_cache_pct:.1f}% hit) out={tot_out:,} cost=${tot_cost:.4f}",
+        f"# {tel_label}: in={tot_in:,} cache_create={tot_cache_create:,} cache_read={tot_cache_read:,} ({agg_cache_pct:.1f}% hit) out={tot_out:,} cost=${tot_cost:.4f}",
         f"# CH.10 DISJOINT CHECK: {'CLEAN (0 overlaps)' if not overlaps else f'COLLISION on {sorted(overlaps)}'}",
     ]
     if out_of_scope:
@@ -1625,13 +2021,16 @@ def inspect_tag_team_status(state_dir: str | Path) -> dict[str, Any]:
     for wid in sorted(set(started) | set(done)):
         st_ev = started.get(wid, {})
         dn_ev = done.get(wid)
+        w_tel = _extract_worker_telemetry(dn_ev) if dn_ev else None
         workers.append(
             {
                 "worker_id": wid,
                 "state": ("done" if dn_ev["ok"] else "failed") if dn_ev else "running",
                 "cwd": st_ev.get("cwd"),
                 "duration_s": dn_ev.get("duration_s") if dn_ev else None,
+                "runner_telemetry": w_tel or None,
                 "claude_telemetry": dn_ev.get("claude_telemetry") if dn_ev else None,
+                "codex_telemetry": dn_ev.get("codex_telemetry") if dn_ev else None,
             }
         )
     return {
@@ -1659,39 +2058,55 @@ def run_tag_team(
     readonly: bool | None = None,
     max_budget_usd: float | None = None,
     strict_mcp: bool = True,
+    ephemeral: bool = False,
+    output_schema_path: str | Path | None = None,
+    skip_git_repo_check: bool = False,
     rollback_on_fail: bool = False,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Execute (or dry-run) a `TagTeamPlan` with auto-wired `prism-mcp` + live Claude telemetry.
+    """Execute (or dry-run) a `TagTeamPlan` with auto-wired `prism-mcp` + live telemetry.
 
     Defaults to **dry-run** (`execute=False`): zero subprocesses spawned, zero worktrees created.
-    When `runner="claude"`, automatically wires `--mcp-config <worker.mcp.json> --strict-mcp-config`
-    so Claude only loads the lean `3,860 B` `prism-mcp` schema confined to that worker's root!
+    - When `runner="claude"`, wires `--mcp-config <worker.mcp.json> --strict-mcp-config`
+      so Claude only loads the lean `3,860 B` `prism-mcp` schema confined to that worker's root.
+    - When `runner="codex"`, wires inline `-c mcp_servers.prism.*` TOML overrides confined
+      to that worker's root (defaulting to `gpt-6.3-astra`), disables unrelated `~/.codex/config.toml`
+      MCP servers under `strict_mcp=True`, writes `<worker>.codex.mcp.toml`, and parses
+      `codex exec --json` JSONL telemetry into `board.jsonl`.
     """
     wt_root: Path | None = validate_worktree_base(worktree_base, repo_root=plan.root) if worktree_base is not None else None
     eff_readonly = bool(readonly) if readonly is not None else (wt_root is None and permission_mode in (None, "plan", "dontAsk"))
     eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "dontAsk")
+    codex_disable_mcps: tuple[str, ...] = _discover_codex_other_mcp_servers() if (runner == "codex" and strict_mcp) else ()
+    codex_model = resolve_codex_model(model) if runner == "codex" else None
 
     sample_mcp_cfg = build_prism_mcp_config([plan.root])
+    sample_codex_toml = build_prism_codex_mcp_toml([plan.root]) if runner == "codex" else None
     preview_argv = _resolve_runner_argv(
         runner,
         cmd_template=cmd_template,
         mcp_config_path="<state_dir>/<worker_id>.mcp.json" if runner == "claude" else None,
+        allowed_roots=[plan.root] if runner == "codex" else None,
         strict_mcp=strict_mcp,
+        disable_mcp_servers=codex_disable_mcps,
         session_name=f"{plan.run_id}:<worker_id>",
-        model=model,
+        model=codex_model if runner == "codex" else model,
         effort=effort,
         permission_mode=eff_perm,
         readonly=eff_readonly,
         max_budget_usd=max_budget_usd,
+        ephemeral=ephemeral,
+        output_schema_path=output_schema_path,
+        skip_git_repo_check=skip_git_repo_check,
     )
 
     if not execute:
-        return {
+        dry_res: dict[str, Any] = {
             "ok": True,
             "mode": "dry_run",
             "run_id": plan.run_id,
             "runner": runner,
+            "model": codex_model if runner == "codex" else model,
             "runner_argv_preview": preview_argv,
             "prism_mcp_config_preview": sample_mcp_cfg,
             "worktree_base": str(wt_root) if wt_root else None,
@@ -1713,6 +2128,9 @@ def run_tag_team(
                 for w in plan.workers
             ],
         }
+        if sample_codex_toml is not None:
+            dry_res["codex_mcp_toml_preview"] = sample_codex_toml
+        return dry_res
 
     base_state = Path(state_dir) if state_dir is not None else (Path(plan.root) / ".prism_tag_team" / plan.run_id)
     base_state.mkdir(parents=True, exist_ok=True)
@@ -1736,7 +2154,7 @@ def run_tag_team(
         cwd = plan.root
         wt_path: Path | None = None
         base_sha = ""
-        claude_tel: dict[str, Any] | None = None
+        worker_tel: dict[str, Any] | None = None
         summary_excerpt = ""
 
         def _finish(res_dict: dict[str, Any]) -> dict[str, Any]:
@@ -1757,8 +2175,13 @@ def run_tag_team(
                 "rolled_back": bool(res_dict.get("rolled_back", False)),
                 "summary_excerpt": summary_excerpt,
             }
-            if claude_tel is not None:
-                board_rec["claude_telemetry"] = {k: v for k, v in claude_tel.items() if k != "result_text"}
+            if worker_tel is not None:
+                tel_clean = {k: v for k, v in worker_tel.items() if k != "result_text"}
+                board_rec["runner_telemetry"] = tel_clean
+                if runner == "claude":
+                    board_rec["claude_telemetry"] = tel_clean
+                elif runner == "codex":
+                    board_rec["codex_telemetry"] = tel_clean
             _append_board(board_path, board_rec)
             return res_dict
 
@@ -1810,18 +2233,26 @@ def run_tag_team(
             mcp_cfg = build_prism_mcp_config([cwd])
             mcp_cfg_path = base_state / f"{w.worker_id}.mcp.json"
             mcp_cfg_path.write_text(json.dumps(mcp_cfg, indent=2) + "\n", encoding="utf-8")
+        elif runner == "codex":
+            mcp_cfg_path = base_state / f"{w.worker_id}.codex.mcp.toml"
+            mcp_cfg_path.write_text(build_prism_codex_mcp_toml([cwd]), encoding="utf-8")
 
         worker_argv = _resolve_runner_argv(
             runner,
             cmd_template=cmd_template,
-            mcp_config_path=mcp_cfg_path,
+            mcp_config_path=mcp_cfg_path if runner == "claude" else None,
+            allowed_roots=[cwd] if runner == "codex" else None,
             strict_mcp=strict_mcp,
+            disable_mcp_servers=codex_disable_mcps,
             session_name=f"{plan.run_id}:{w.worker_id}",
-            model=model,
+            model=codex_model if runner == "codex" else model,
             effort=effort,
             permission_mode=eff_perm,
             readonly=eff_readonly,
             max_budget_usd=max_budget_usd,
+            ephemeral=ephemeral,
+            output_schema_path=output_schema_path,
+            skip_git_repo_check=skip_git_repo_check,
         )
 
         (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
@@ -1867,10 +2298,12 @@ def run_tag_team(
                 })
 
             if runner == "claude":
-                claude_tel = parse_claude_json_output(stdout_txt or "")
+                worker_tel = parse_claude_json_output(stdout_txt or "")
+            elif runner == "codex":
+                worker_tel = parse_codex_jsonl_output(stdout_txt or "", model=codex_model)
             raw_out = (
-                claude_tel["result_text"]
-                if (claude_tel and claude_tel.get("result_text"))
+                worker_tel["result_text"]
+                if (worker_tel and worker_tel.get("result_text"))
                 else ((stdout_txt or "") + ("\n--- STDERR ---\n" + stderr_txt if stderr_txt else ""))
             )
             (base_state / f"{w.worker_id}.raw.log").write_text(
@@ -1886,7 +2319,7 @@ def run_tag_team(
                 "owned_paths": w.owned_paths,
                 "worktree": str(wt_path) if wt_path else None,
                 "mcp_config": str(mcp_cfg_path) if mcp_cfg_path else None,
-                "ok": proc.returncode == 0 and not (claude_tel and claude_tel.get("is_error")),
+                "ok": proc.returncode == 0 and not (worker_tel and worker_tel.get("is_error")),
                 "exit_code": proc.returncode,
                 "duration_s": round(time.perf_counter() - t0, 2),
                 "raw_log_tokens": comp_log["raw_tokens"],
@@ -1894,8 +2327,13 @@ def run_tag_team(
                 "log_ratio": comp_log["compression_ratio"],
                 "compressed_log": comp_log["output"],
             }
-            if claude_tel is not None:
-                res["claude_telemetry"] = {k: v for k, v in claude_tel.items() if k != "result_text"}
+            if worker_tel is not None:
+                tel_clean = {k: v for k, v in worker_tel.items() if k != "result_text"}
+                res["runner_telemetry"] = tel_clean
+                if runner == "claude":
+                    res["claude_telemetry"] = tel_clean
+                elif runner == "codex":
+                    res["codex_telemetry"] = tel_clean
             return _finish(res)
         except FileNotFoundError:
             summary_excerpt = f"Runner executable not found: {worker_argv[0]!r}"
@@ -2013,7 +2451,7 @@ def _format_plan_table(plan: TagTeamPlan) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tag-team",
-        description="Zero-dependency Prism Tag-Team CLI: coordinate Claude + Gemini over prism-mcp with Ambisonics/VBAP + IMD isolation.",
+        description="Zero-dependency Prism Tag-Team CLI: coordinate Claude + Gemini + Codex (GPT-6.3 Astra) over prism-mcp with Ambisonics/VBAP + IMD isolation.",
     )
     sub = parser.add_subparsers(dest="subcmd", required=True)
 
@@ -2036,39 +2474,46 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_brief.add_argument("--worker", default=None, help="Optional single worker_id to print.")
     p_brief.add_argument("--out-dir", default=None, help="Optional directory to write <worker_id>.brief.md files.")
 
-    p_run = sub.add_parser("run", help="Dispatch Claude/Gemini Tag-Team via prism-mcp (dry-run unless --exec).")
+    p_run = sub.add_parser("run", help="Dispatch Claude/Gemini/Codex (GPT-6.3 Astra) Tag-Team via prism-mcp (dry-run unless --exec).")
     _add_common(p_run)
     p_run.add_argument("--runner", choices=("claude", "gemini", "codex", "cmd"), default="claude")
     p_run.add_argument("--cmd-template", default=None, help="Custom runner argv (required when --runner=cmd).")
-    p_run.add_argument("--model", default=None, help="Claude model alias/name (e.g. sonnet, opus, fable).")
+    p_run.add_argument("--model", default=None, help="Model alias/name (Claude: sonnet/opus/fable; Codex: astra/gpt-6.3-astra/sol).")
     p_run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default=None)
     p_run.add_argument("--permission-mode", choices=("plan", "acceptEdits", "auto", "dontAsk"), default=None)
-    p_run.add_argument("--readonly", action="store_true", help="Force read-only tool allowlist (no Edit/Write/Bash) without plan-mode ExitPlanMode traps.")
+    p_run.add_argument("--readonly", action="store_true", help="Force read-only tool allowlist / Codex read-only sandbox.")
     p_run.add_argument("--max-budget-usd", type=float, default=None, help="Optional per-worker Claude USD cap.")
-    p_run.add_argument("--no-strict-mcp", action="store_true", help="Allow Claude's other MCP servers alongside prism-mcp.")
+    p_run.add_argument("--no-strict-mcp", action="store_true", help="Allow other MCP servers alongside prism-mcp.")
+    p_run.add_argument("--ephemeral", action="store_true", help="Codex: pass --ephemeral (do not persist session rollout files).")
+    p_run.add_argument("--output-schema", default=None, help="Codex: optional JSON schema file path passed to --output-schema.")
+    p_run.add_argument("--skip-git-repo-check", action="store_true", help="Codex: pass --skip-git-repo-check for non-git directories.")
     p_run.add_argument("--exec", dest="execute", action="store_true", help="Actually invoke runner subprocesses.")
     p_run.add_argument("--concurrency", type=int, default=3, help="Max parallel workers per stage (default 3).")
     p_run.add_argument("--timeout", type=int, default=300, help="Per-worker timeout in seconds (default 300).")
     p_run.add_argument("--worktree-base", default=None, help="Persistent non-/tmp base dir for isolated zero-.env git worktrees.")
-    p_run.add_argument("--state-dir", default=None, help="Directory for board.jsonl, prism-mcp.json, logs, and baton.md.")
+    p_run.add_argument("--state-dir", default=None, help="Directory for board.jsonl, prism-mcp config, logs, and baton.md.")
 
     p_relay = sub.add_parser("relay", help="Build compact <600-tok Tag-Team handoff baton from a completed run dir.")
     p_relay.add_argument("--state-dir", required=True, help="Path to .prism_tag_team/<run_id> containing board.jsonl.")
     p_relay.add_argument("--json", action="store_true", help="Emit JSON output.")
 
-    p_status = sub.add_parser("status", help="Inspect live/completed Tag-Team status & Claude telemetry from board.jsonl.")
+    p_status = sub.add_parser("status", help="Inspect live/completed Tag-Team status & runner telemetry from board.jsonl.")
     p_status.add_argument("--state-dir", required=True, help="Path to .prism_tag_team/<run_id> containing board.jsonl.")
     p_status.add_argument("--json", action="store_true", help="Emit JSON output.")
 
-    p_mcp = sub.add_parser("mcp-config", help="Print or write a strict --mcp-config JSON wiring Claude to prism-mcp.")
+    p_mcp = sub.add_parser("mcp-config", help="Print or write a hardened prism-mcp config (JSON for Claude, TOML for Codex).")
     p_mcp.add_argument("--root", action="append", required=True, help="Allowed repo root (repeatable).")
+    p_mcp.add_argument("--format", choices=("json", "toml"), default="json", help="Output format: json (Claude) or toml (Codex).")
     p_mcp.add_argument("--out", default=None, help="Optional output file path.")
 
     args = parser.parse_args(argv)
     try:
         if args.subcmd == "mcp-config":
-            cfg = build_prism_mcp_config(args.root)
-            rendered = json.dumps(cfg, indent=2) + "\n"
+            if args.format == "toml":
+                rendered = build_prism_codex_mcp_toml(args.root)
+            else:
+                cfg = build_prism_mcp_config(args.root)
+                rendered = json.dumps(cfg, indent=2) + "\n"
             if args.out:
                 Path(args.out).write_text(rendered, encoding="utf-8")
             else:
@@ -2140,6 +2585,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             readonly=True if args.readonly else None,
             max_budget_usd=args.max_budget_usd,
             strict_mcp=not bool(args.no_strict_mcp),
+            ephemeral=bool(args.ephemeral),
+            output_schema_path=args.output_schema,
+            skip_git_repo_check=bool(args.skip_git_repo_check),
         )
         if args.json or not args.execute:
             print(json.dumps(res, indent=2))
@@ -2150,8 +2598,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"| cache_hit={tel.get('cache_hit_pct', 0.0)}% cost=${tel.get('total_cost_usd', 0.0):.4f}"
             )
             for r in res["results"]:
-                c_tel = r.get("claude_telemetry") or {}
-                c_s = f" cache={c_tel.get('cache_hit_pct', 0.0)}% ${c_tel.get('total_cost_usd', 0.0):.4f}" if c_tel else ""
+                w_tel = r.get("runner_telemetry") or r.get("claude_telemetry") or r.get("codex_telemetry") or {}
+                c_s = f" cache={w_tel.get('cache_hit_pct', 0.0)}% ${w_tel.get('total_cost_usd', 0.0):.4f}" if w_tel else ""
                 print(
                     f"  [S{r['stage']}] {r['worker_id']:<28} | ok={r['ok']} exit={r['exit_code']} "
                     f"| {r['duration_s']}s{c_s} | log={r.get('raw_log_tokens', 0)}->{r.get('compressed_log_tokens', 0)}t"

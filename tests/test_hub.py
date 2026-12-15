@@ -106,4 +106,6 @@ def test_http_server_and_hyper_launcher_round_trip(tmp_path):
     assert "Already inside tmux session" in script
     assert "CLAUDE NODE SLOT" in script
     assert "ANTIGRAVITY NODE SLOT" in script
-    assert isinstance(detect_installed_adapters(), dict)
+    adapters = detect_installed_adapters()
+    assert isinstance(adapters, dict)
+    assert "codex" in adapters

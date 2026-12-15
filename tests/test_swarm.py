@@ -9,13 +9,18 @@ import pytest
 from prism.dsp_fx import doppler_trajectory_shift, update_session_envelope
 from prism.mcp_server import SecurityError
 from prism.tag_team import (
+    DEFAULT_CODEX_MODEL,
     build_claude_argv,
+    build_codex_argv,
+    build_prism_codex_mcp_toml,
     build_prism_mcp_config,
     build_relay_baton,
     inspect_tag_team_status,
     main as swarm_main,
     parse_claude_json_output,
+    parse_codex_jsonl_output,
     plan_swarm,
+    resolve_codex_model,
     run_swarm,
     validate_worktree_base,
 )
@@ -388,3 +393,238 @@ def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: P
     assert res["halted_stage"] == 1
     assert all(r["stage"] == 1 for r in res["results"])
     assert Path(res["baton_path"]).is_file()
+
+
+def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> None:
+    import tomllib
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text(CORE_A, encoding="utf-8")
+
+    # 1. Model alias resolution defaults cleanly to GPT-6.3 Astra without locking out custom models
+    assert DEFAULT_CODEX_MODEL == "gpt-6.3-astra"
+    assert resolve_codex_model(None) == "gpt-6.3-astra"
+    assert resolve_codex_model("astra") == "gpt-6.3-astra"
+    assert resolve_codex_model("sol") == "gpt-6.2-sol"
+    assert resolve_codex_model("gpt-6.4-preview") == "gpt-6.4-preview"
+
+    # 2. Hardened TOML config parses cleanly with stdlib tomllib and confines --root to repo
+    toml_txt = build_prism_codex_mcp_toml([repo])
+    parsed_toml = tomllib.loads(toml_txt)
+    srv = parsed_toml["mcp_servers"]["prism"]
+    assert srv["enabled"] is True
+    assert "-m" in srv["args"] and "prism.mcp_server" in srv["args"]
+    assert str(repo.resolve()) in srv["args"]
+    assert "PYTHONPATH" in srv["env"]
+
+    # 3. build_codex_argv enforces sandbox security & wires prism-mcp + strict server disables
+    with pytest.raises(SecurityError, match="sandbox"):
+        build_codex_argv(sandbox="danger-full-access")
+    with pytest.raises(SecurityError, match="permission_mode"):
+        build_codex_argv(permission_mode="bypassPermissions")
+
+    ro_argv = build_codex_argv(
+        allowed_roots=[repo],
+        model="astra",
+        effort="max",
+        permission_mode="plan",
+        disable_mcp_servers=["noisy_db", "prism"],
+        ephemeral=True,
+        output_schema_path=tmp_path / "handoff.schema.json",
+        skip_git_repo_check=True,
+    )
+    assert ro_argv[:3] == ["codex", "exec", "--json"]
+    assert ro_argv[ro_argv.index("--sandbox") + 1] == "read-only"
+    assert ro_argv[ro_argv.index("-m") + 1] == "gpt-6.3-astra"
+    assert 'approval_policy="never"' in ro_argv
+    assert 'model_reasoning_effort="xhigh"' in ro_argv
+    assert "--ephemeral" in ro_argv
+    assert "--skip-git-repo-check" in ro_argv
+    assert ro_argv[ro_argv.index("--output-schema") + 1] == str(tmp_path / "handoff.schema.json")
+    assert "mcp_servers.prism.enabled=true" in ro_argv
+    assert "mcp_servers.noisy_db.enabled=false" in ro_argv
+    assert "mcp_servers.prism.enabled=false" not in ro_argv
+    assert ro_argv[-1] == "-"
+
+    rw_argv = build_codex_argv(allowed_roots=[repo], permission_mode="acceptEdits")
+    assert rw_argv[rw_argv.index("--sandbox") + 1] == "workspace-write"
+
+    # 4. JSONL telemetry parser: cumulative multi-turn usage + cached_input_tokens subset normalization
+    jsonl_ok = "\n".join(
+        [
+            "preflight diagnostic line (ignored)",
+            json.dumps({"type": "thread.started", "thread_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10000, "cached_input_tokens": 8000, "output_tokens": 50}}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "VERDICT: HOLDS via prism_hydrate"}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 24763, "cached_input_tokens": 24448, "output_tokens": 122}}),
+        ]
+    )
+    tel = parse_codex_jsonl_output(jsonl_ok, model="astra")
+    assert tel is not None
+    assert tel["is_error"] is False
+    assert tel["thread_id"] == "0199a213-81c0-7800-8aa1-bbab2a035a53"
+    assert tel["session_id"] == tel["thread_id"]
+    assert tel["num_turns"] == 2
+    # Cumulative (not 10000+24763) and normalized (uncached = 24763 - 24448 = 315)
+    assert tel["raw_input_tokens"] == 24763
+    assert tel["cache_read_tokens"] == 24448
+    assert tel["input_tokens"] == 315
+    assert tel["cache_creation_tokens"] == 0
+    assert tel["output_tokens"] == 122
+    assert tel["cache_hit_pct"] == 98.7
+    expected_cost = round((315 * 8.0 + 24448 * 0.40 + 122 * 40.0) / 1_000_000.0, 6)
+    assert tel["total_cost_usd"] == expected_cost
+    assert tel["cost_estimated"] is True
+    assert "VERDICT: HOLDS" in tel["result_text"]
+
+    # Unknown model does not fabricate pricing
+    tel_unknown = parse_codex_jsonl_output(jsonl_ok, model="custom-future-model")
+    assert tel_unknown is not None and tel_unknown["total_cost_usd"] == 0.0 and tel_unknown["cost_estimated"] is False
+
+    # turn.failed and truncated stream both flip is_error=True
+    jsonl_fail = "\n".join(
+        [
+            json.dumps({"type": "thread.started", "thread_id": "t-fail"}),
+            json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "turn.failed", "error": {"message": "stream ended unexpectedly"}}),
+        ]
+    )
+    tel_fail = parse_codex_jsonl_output(jsonl_fail, model="astra")
+    assert tel_fail is not None and tel_fail["is_error"] is True and "stream ended" in tel_fail["error_message"]
+
+    jsonl_trunc = json.dumps({"type": "thread.started", "thread_id": "t-trunc"}) + "\n" + json.dumps({"type": "turn.started"})
+    tel_trunc = parse_codex_jsonl_output(jsonl_trunc, model="astra")
+    assert tel_trunc is not None and tel_trunc["is_error"] is True
+
+    # 5. CLI `tag-team mcp-config --format toml` emits valid TOML
+    toml_out = tmp_path / "codex.prism.toml"
+    assert swarm_main(["mcp-config", "--root", str(repo), "--format", "toml", "--out", str(toml_out)]) == 0
+    assert "prism" in tomllib.loads(toml_out.read_text(encoding="utf-8"))["mcp_servers"]
+
+
+def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text(CORE_A, encoding="utf-8")
+    (repo / "test_a.py").write_text(TEST_ORACLE, encoding="utf-8")
+
+    plan = plan_swarm(root=repo, targets=["a.py", "test_a.py"], task="audit billing rate", workers=2, budget_per_worker=1000)
+
+    # Dry-run preview includes gpt-6.3-astra argv and TOML snippet
+    dry = run_swarm(plan, runner="codex", execute=False)
+    assert dry["ok"] is True and dry["mode"] == "dry_run"
+    assert dry["model"] == "gpt-6.3-astra"
+    assert dry["runner_argv_preview"][:3] == ["codex", "exec", "--json"]
+    assert "[mcp_servers.prism]" in dry["codex_mcp_toml_preview"]
+
+    # Fake `codex` binary on PATH verifies end-to-end exec, per-worker TOML, JSONL telemetry, and baton
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_codex = fake_bin / "codex"
+    fake_codex.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "brief = sys.stdin.read()\n"
+        "assert 'PRISM TAG-TEAM SHARED PREFIX' in brief\n"
+        "assert 'gpt-6.3-astra' in sys.argv\n"
+        "assert any('mcp_servers.prism.command=' in a for a in sys.argv)\n"
+        "if os.environ.get('FAKE_CODEX_FAIL') == '1':\n"
+        "    print(json.dumps({'type': 'thread.started', 'thread_id': 'codex-fail-01'}))\n"
+        "    print(json.dumps({'type': 'turn.started'}))\n"
+        "    print(json.dumps({'type': 'turn.failed', 'error': {'message': 'simulated turn failure'}}))\n"
+        "    sys.exit(0)\n"
+        "print(json.dumps({'type': 'thread.started', 'thread_id': 'codex-thr-123456'}))\n"
+        "print(json.dumps({'type': 'turn.started'}))\n"
+        "print(json.dumps({'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'VERDICT: HOLDS (astra)'}}))\n"
+        "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 20000, 'cached_input_tokens': 18000, 'output_tokens': 100}}))\n",
+        encoding="utf-8",
+    )
+    fake_codex.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ.get('PATH', '')}" if (os := __import__('os')) else str(fake_bin))
+
+    state_dir = tmp_path / "codex_state"
+    executed = run_swarm(plan, runner="codex", model="astra", effort="high", execute=True, state_dir=state_dir)
+    assert executed["ok"] is True
+    assert len(executed["results"]) == 2
+    for r in executed["results"]:
+        assert r["ok"] is True
+        assert r["mcp_config"] and Path(r["mcp_config"]).name.endswith(".codex.mcp.toml")
+        assert r["codex_telemetry"]["cache_hit_pct"] == 90.0
+        assert r["runner_telemetry"]["input_tokens"] == 2000
+        assert r["runner_telemetry"]["cache_read_tokens"] == 18000
+
+    baton = build_relay_baton(state_dir)
+    assert baton["ok"] is True
+    assert "# CODEX TELEMETRY:" in baton["baton_md"]
+    assert "resume=codex-thr-12" in baton["baton_md"]
+    assert baton["telemetry"]["input_tokens"] == 4000
+    assert baton["telemetry"]["cache_read_tokens"] == 36000
+    assert baton["telemetry"]["cache_hit_pct"] == 90.0
+
+    st = inspect_tag_team_status(state_dir)
+    assert st["finished"] is True and st["all_ok"] is True
+    assert all(w["codex_telemetry"]["thread_id"] == "codex-thr-123456" for w in st["workers"])
+
+    # turn.failed with exit code 0 MUST still fail the worker & run
+    monkeypatch.setenv("FAKE_CODEX_FAIL", "1")
+    fail_dir = tmp_path / "codex_fail_state"
+    failed = run_swarm(plan, runner="codex", execute=True, state_dir=fail_dir)
+    assert failed["ok"] is False
+    assert all(r["ok"] is False for r in failed["results"])
+
+    # Mixed Claude + Codex board aggregates accurately under # RUNNER TELEMETRY:
+    mix_dir = tmp_path / "mixed_board"
+    mix_dir.mkdir()
+    mixed_events = [
+        {"event": "plan", "run_id": "mix-1", "workers": 2, "raw_tokens": 5000, "brief_tokens": 500},
+        {
+            "event": "worker_done",
+            "worker_id": "w1-claude",
+            "stage": 1,
+            "owned_paths": ["a.py"],
+            "changed_files": ["a.py"],
+            "ok": True,
+            "exit_code": 0,
+            "duration_s": 1.0,
+            "summary_excerpt": "claude ok",
+            "claude_telemetry": {
+                "runner": "claude",
+                "session_id": "claude-s1",
+                "input_tokens": 100,
+                "cache_creation_tokens": 100,
+                "cache_read_tokens": 800,
+                "output_tokens": 50,
+                "total_cost_usd": 0.02,
+            },
+        },
+        {
+            "event": "worker_done",
+            "worker_id": "w2-codex",
+            "stage": 1,
+            "owned_paths": ["test_a.py"],
+            "changed_files": ["test_a.py"],
+            "ok": True,
+            "exit_code": 0,
+            "duration_s": 1.2,
+            "summary_excerpt": "codex ok",
+            "codex_telemetry": {
+                "runner": "codex",
+                "session_id": "codex-t2",
+                "input_tokens": 100,
+                "cache_creation_tokens": 0,
+                "cache_read_tokens": 900,
+                "output_tokens": 50,
+                "total_cost_usd": 0.01,
+            },
+        },
+    ]
+    (mix_dir / "board.jsonl").write_text("\n".join(json.dumps(e) for e in mixed_events) + "\n", encoding="utf-8")
+    mix_baton = build_relay_baton(mix_dir)
+    assert mix_baton["ok"] is True
+    assert "# RUNNER TELEMETRY:" in mix_baton["baton_md"]
+    # Total denom = (100+100+800) + (100+0+900) = 2000; cache_read = 1700 => 85.0%
+    assert mix_baton["telemetry"]["cache_hit_pct"] == 85.0
+    assert mix_baton["telemetry"]["total_cost_usd"] == 0.03
