@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v281"
+    assert PARSER_CACHE_VERSION == "prism-skel-v283"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9236,6 +9236,71 @@ def test_kotlin_multiline_ctor_annot_and_elixir_multiline_do_map() -> None:
     eevs = extract_skeleton(ex, "fixtures.ex")
     _assert_disjoint_invariants(eevs, len(ex.splitlines()))
     assert any(e.event_id.endswith("::Fixtures.generic") and e.start_line == 2 and e.end_line == 8 for e in eevs), eevs
+
+
+def test_tier178_extractors() -> None:
+    """Tier-178 (#872-#876 -> 876 Universal Languages, Prism v22.5)."""
+    # 1. Kaitai Struct & TextProto (.ksy/.txtpb, #872)
+    ks = "meta:\n  id: elf\nseq:\n  - id: magic\ntypes:\n  header:\n    seq:\n      - id: bits\n"
+    kevs = extract_skeleton(ks, "elf.ksy")
+    _assert_disjoint_invariants(kevs, len(ks.splitlines()))
+    assert any("ksy:type_header" in e.event_id for e in kevs)
+
+    # 2. Swift Module Interface & dconf (.swiftinterface/.dconf, #873)
+    sw = "import Swift\npublic struct Span {\n  public func count() -> Int\n}\n"
+    sevs = extract_skeleton(sw, "Core.swiftinterface")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any("swiftinterface:struct_Span" in e.event_id for e in sevs)
+
+    # 3. Soot JVM IR (.jimple/.shimple, #874)
+    jm = "public class Main extends java.lang.Object {\n  public static void main(java.lang.String[]) {\n    return;\n  }\n}\n"
+    jevs = extract_skeleton(jm, "Main.jimple")
+    _assert_disjoint_invariants(jevs, len(jm.splitlines()))
+    assert any("jimple:main" in e.event_id for e in jevs)
+
+    # 4. Kakoune Script (.kak, #875)
+    kk = "provide-module lsp %{\n  define-command lsp-hover %{ nop }\n}\n"
+    kkevs = extract_skeleton(kk, "lsp.kak")
+    _assert_disjoint_invariants(kkevs, len(kk.splitlines()))
+    assert any("kak:define-command_lsp-hover" in e.event_id for e in kkevs)
+
+    # 5. CPLEX OPL / Xpress Mosel / NPL (.opl/.mosel/.npl, #876)
+    op = "tuple Food { string name; float cost; }\nminimize sum(f in Foods) f.cost;\n"
+    oevs = extract_skeleton(op, "diet.opl")
+    _assert_disjoint_invariants(oevs, len(op.splitlines()))
+    assert any("opl:tuple_Food" in e.event_id for e in oevs)
+
+
+def test_julia_standalone_docstring_and_haskell_comma_first_module_export() -> None:
+    """Wave 184 heals: Julia standalone `\"\"\"...\"\"\"\\nSym` docstrings + Haskell comma-first col-0 module export lists."""
+    jl = (
+        '"""\n'
+        "`LatticePresets` submodule docs.\n"
+        '"""\n'
+        "LatticePresets\n\n"
+        '"""\n'
+        "Doc for `add`.\n"
+        '"""\n'
+        "function add(x, y)\n"
+        "    return x + y\n"
+        "end\n"
+    )
+    jevs = extract_skeleton(jl, "docstrings.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any(e.kind == "doc" and e.event_id.endswith("::doc:LatticePresets") and e.start_line == 1 and e.end_line == 4 for e in jevs), jevs
+    assert any(e.kind == "func" and e.event_id.endswith("::add") and e.start_line == 6 and e.end_line == 11 for e in jevs), jevs
+
+    hs = (
+        "module Prometheus (\n"
+        "    registerIO\n"
+        ",   register\n"
+        ",   Counter\n"
+        ") where\n"
+        "import Data.Text\n"
+    )
+    hevs = extract_skeleton(hs, "Prometheus.hs")
+    _assert_disjoint_invariants(hevs, len(hs.splitlines()))
+    assert any(e.event_id.endswith("::Prometheus") and e.start_line == 1 and e.end_line == 5 for e in hevs), hevs
 
 
 

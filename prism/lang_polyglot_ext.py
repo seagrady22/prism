@@ -1160,7 +1160,49 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
         floor = start_i
         i = start_i
         while i < end_lim:
+            raw_s = lines[i].lstrip()
             s = masked[i].strip()
+            # Standalone Julia docstring attached to a bare symbol (`"""..."""\nSymbolName`)
+            if not s and re.match(r'^(?:[A-Za-z_]*""")', raw_s):
+                open_pos = lines[i].find('"""')
+                rest_same = lines[i][open_pos + 3 :]
+                if '"""' in rest_same:
+                    end_doc = i
+                else:
+                    end_doc = i + 1
+                    while end_doc < end_lim and '"""' not in lines[end_doc]:
+                        end_doc += 1
+                if end_doc < end_lim:
+                    nxt = end_doc + 1
+                    while nxt < end_lim and not lines[nxt].strip():
+                        nxt += 1
+                    if nxt < end_lim:
+                        nxt_m = masked[nxt].strip()
+                        nxt_unmac = _JL_LEAD_MACRO_RX.sub("", nxt_m)
+                        is_decl = (
+                            not nxt_m
+                            or bool(_JL_MOD_RX.match(nxt_m))
+                            or bool(_JL_TYPE_RX.match(nxt_unmac))
+                            or bool(_JL_FUNC_RX.match(nxt_unmac))
+                            or bool(_JL_MACRO_RX.match(nxt_m))
+                            or bool(_JL_CONST_RX.match(nxt_m))
+                            or bool(_JL_IMP_RX.match(nxt_unmac))
+                            or bool(_match_julia_short_fn(nxt_m))
+                            or bool(re.match(r"^[A-Za-z_][A-Za-z0-9_!]*\s*=(?![=>])", nxt_m))
+                            or bool(re.match(r"^(?:end|else|elseif|catch|finally)\b", nxt_m))
+                            or bool(_JL_OPEN_RX.search(nxt_m))
+                        )
+                        if not is_decl and re.match(r"^[A-Za-z_(:@]", nxt_m):
+                            # Attach any multi-line signature target (e.g. `foo(\n  x\n)`)
+                            tgt_end = _find_paren_end(masked, nxt, end_lim) if nxt_m.count("(") > nxt_m.count(")") else nxt
+                            sym_tok = re.split(r"[\s,;(#]+", lines[nxt].strip(), maxsplit=1)[0].strip("()\"'") or f"L{nxt + 1}"
+                            dname = f"doc:{sym_tok}"
+                            full_name = f"{prefix}.{dname}" if prefix else dname
+                            first = _attach_julia_leading(lines, i, floor)
+                            events.append(_ev(path, unique(full_name, first + 1), "doc", first + 1, tgt_end + 1, _sig_from_line(f'"""...""" {lines[nxt].strip()}'), lines, b))
+                            floor = tgt_end + 1
+                            i = tgt_end + 1
+                            continue
             if not s:
                 i += 1
                 continue
@@ -1842,7 +1884,7 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
                     end_idx = j
                     if re.search(r"\bwhere\b", masked[j]):
                         break
-                    if masked[j].strip() and not lines[j][0].isspace() and not lines[j].startswith((")", "where")):
+                    if masked[j].strip() and not lines[j][0].isspace() and not lines[j].startswith((")", ",", "where")):
                         end_idx = j - 1
                         break
             events.append(_ev(path, unique(mname, first + 1), "class", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))

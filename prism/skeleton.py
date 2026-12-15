@@ -923,6 +923,11 @@ __all__ = [
     "extract_nwscript_lslp_adv3_rgss_skeleton",
     "extract_akoma_ruleml_dxl_ixbrl_skeleton",
     "extract_karel_plcopen_velocity_skeleton",
+    "extract_kaitai_txtpb_schema_skeleton",
+    "extract_swiftiface_dconf_pssc_skeleton",
+    "extract_soot_jimple_stratego_skeleton",
+    "extract_kakoune_rpmspec_shellrc_skeleton",
+    "extract_opl_mosel_npl_telecom_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1518,6 +1523,14 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".akn", ".akomantoso", ".legalxml", ".ruleml", ".swrl", ".rif",
         ".dxl", ".doors", ".eastadl", ".ixbrl", ".txf",
         ".kl", ".tc6", ".udt", ".fb", ".sfc", ".vcstool", ".eco", ".ect", ".etajs", ".velocity",
+        ".ksy", ".kaitai", ".txtpb", ".prototext", ".proto3", ".flatbuffers",
+        ".hive", ".piglatin", ".pql", ".splunk",
+        ".swiftinterface", ".pssc", ".dconf", ".nsis", ".pol", ".mobileprovision", ".appimage",
+        ".jimple", ".shimple", ".grimp", ".baf", ".thir", ".stratego", ".sdf2",
+        ".kak", ".rpmspec", ".cshrc", ".tcshrc", ".kshrc", ".spacemacs",
+        ".formula", ".cask", ".scoop", ".choco", ".drv",
+        ".opl", ".mosel", ".modelica", ".scilab", ".octave", ".npl",
+        ".svtest", ".dmarc", ".dkim", ".sip", ".rtsp", ".diameter", ".yang-patch",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10580,6 +10593,36 @@ def extract_karel_plcopen_velocity_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_kaitai_txtpb_schema_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier178 import extract_kaitai_txtpb_schema_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_swiftiface_dconf_pssc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier178 import extract_swiftiface_dconf_pssc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_soot_jimple_stratego_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier178 import extract_soot_jimple_stratego_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kakoune_rpmspec_shellrc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier178 import extract_kakoune_rpmspec_shellrc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opl_mosel_npl_telecom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier178 import extract_opl_mosel_npl_telecom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12369,6 +12412,25 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_akoma_ruleml_dxl_ixbrl_skeleton(source, path, band=band)
     if suf in (".kl", ".tc6", ".udt", ".fb", ".sfc", ".vcstool", ".eco", ".ect", ".etajs", ".velocity"):
         return extract_karel_plcopen_velocity_skeleton(source, path, band=band)
+    if suf in (
+        ".ksy", ".kaitai", ".txtpb", ".prototext", ".proto3", ".flatbuffers",
+        ".hive", ".piglatin", ".pql", ".splunk",
+    ):
+        return extract_kaitai_txtpb_schema_skeleton(source, path, band=band)
+    if suf in (".swiftinterface", ".pssc", ".dconf", ".nsis", ".pol", ".mobileprovision", ".appimage"):
+        return extract_swiftiface_dconf_pssc_skeleton(source, path, band=band)
+    if suf in (".jimple", ".shimple", ".grimp", ".baf", ".thir", ".stratego", ".sdf2"):
+        return extract_soot_jimple_stratego_skeleton(source, path, band=band)
+    if suf in (
+        ".kak", ".rpmspec", ".cshrc", ".tcshrc", ".kshrc", ".spacemacs",
+        ".formula", ".cask", ".scoop", ".choco", ".drv",
+    ):
+        return extract_kakoune_rpmspec_shellrc_skeleton(source, path, band=band)
+    if suf in (
+        ".opl", ".mosel", ".modelica", ".scilab", ".octave", ".npl",
+        ".svtest", ".dmarc", ".dkim", ".sip", ".rtsp", ".diameter", ".yang-patch",
+    ):
+        return extract_opl_mosel_npl_telecom_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
