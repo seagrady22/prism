@@ -1103,6 +1103,11 @@ __all__ = [
     "extract_xyce_kicad_pads_skeleton",
     "extract_trelby_highland_sfen_skeleton",
     "extract_latex_aux_index_skeleton",
+    "extract_jaxb_ktm_jav_skeleton",
+    "extract_omp_acc_kokkos_raja_skeleton",
+    "extract_taichi_triton_kernel_skeleton",
+    "extract_kea_notmuch_cfg_skeleton",
+    "extract_stylex_play_rats_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1900,6 +1905,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".xyce", ".kicad", ".pads",
         ".trelby", ".highland", ".sfen",
         ".aux", ".lof", ".lot", ".blg", ".ilg",
+        ".xjc", ".ktm", ".jav",
+        ".omp", ".acc", ".kokkos", ".raja",
+        ".taichi", ".triton",
+        ".kea", ".notmuch",
+        ".stylex", ".play", ".rats",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2800,6 +2810,144 @@ def _ts_import_end(lines: Sequence[str], start_idx: int) -> int:
     return start_idx + 1
 
 
+def _ts_extract_obj_methods(
+    lines: Sequence[str],
+    start_idx: int,
+    end_line: int,
+) -> list[tuple[int, int, str, str, str]]:
+    """Unpack top-level TS/JS method-object literals (`export const api = { fn: (...) => ... }`).
+
+    Returns ``[(start_1b, end_1b, prop_name, kind, sig_line), ...]`` ONLY when the
+    declaration opens an object literal containing >= 3 depth-1 function/method
+    properties; otherwise returns ``[]`` so pure data lookup tables stay untouched.
+    """
+    tok_iter = _ts_scan_tokens(lines, start_idx)
+    seen_eq = False
+    open_brace_li: int | None = None
+    pre_depth = 0
+    for li, tok in tok_iter:
+        if li >= end_line:
+            return []
+        if not seen_eq:
+            if tok in ("(", "[", "{"):
+                pre_depth += 1
+            elif tok in (")", "]", "}") and pre_depth > 0:
+                pre_depth -= 1
+            elif tok == "=" and pre_depth == 0:
+                seen_eq = True
+            elif tok == ";" and pre_depth == 0:
+                return []
+            continue
+        if tok == "{":
+            open_brace_li = li
+            break
+        if tok in ("[", "(", ";", "=>"):
+            return []
+    if open_brace_li is None:
+        return []
+
+    brace = 1
+    paren = 0
+    brack = 0
+    cur_start: int | None = None
+    cur_end: int = open_brace_li
+    cur_toks: list[str] = []
+    raw_props: list[tuple[int, int, list[str]]] = []
+
+    def _flush() -> None:
+        nonlocal cur_start, cur_end, cur_toks
+        if cur_start is not None and cur_toks:
+            raw_props.append((cur_start, cur_end, cur_toks))
+        cur_start = None
+        cur_toks = []
+
+    for li, tok in tok_iter:
+        if li >= end_line:
+            break
+        if brace == 1 and paren == 0 and brack == 0:
+            if tok == "}":
+                _flush()
+                brace = 0
+                break
+            if tok == ",":
+                cur_end = li
+                _flush()
+                continue
+        if cur_start is None and tok not in ("}", ","):
+            cur_start = li
+        if cur_start is not None:
+            cur_end = li
+            if len(cur_toks) < 64:
+                cur_toks.append(tok)
+        if tok == "{":
+            brace += 1
+        elif tok == "}":
+            brace -= 1
+            if brace <= 0:
+                _flush()
+                break
+        elif tok == "(":
+            paren += 1
+        elif tok == ")":
+            paren = max(0, paren - 1)
+        elif tok == "[":
+            brack += 1
+        elif tok == "]":
+            brack = max(0, brack - 1)
+
+    _skip_kw = frozenset({"if", "for", "while", "switch", "catch", "return", "throw", "new", "typeof", "void"})
+
+    def _is_id(t: str) -> bool:
+        return bool(t) and (t[0].isalpha() or t[0] in ("_", "$")) and t not in ("STR", "NUM", "REGEX")
+
+    parsed: list[tuple[int, int, str, str, str]] = []
+    method_cnt = 0
+    for s_li, e_li, toks in raw_props:
+        if not toks or s_li <= open_brace_li:
+            continue
+        prop_name = ""
+        kind = "const"
+        if len(toks) >= 3 and _is_id(toks[0]) and toks[1] == ":":
+            prop_name = toks[0]
+            rhs = toks[2:]
+            is_async = bool(rhs and rhs[0] == "async")
+            r = rhs[1:] if is_async else rhs
+            if r and (
+                r[0] == "function"
+                or (r[0] in ("(", "<") and "=>" in r)
+                or (len(r) >= 2 and _is_id(r[0]) and r[1] == "=>")
+            ):
+                kind = "async_func" if is_async else "func"
+                method_cnt += 1
+        else:
+            idx0 = 0
+            is_async = False
+            if toks[0] == "async" and len(toks) >= 3:
+                is_async = True
+                idx0 = 1
+            elif toks[0] in ("get", "set") and len(toks) >= 3 and _is_id(toks[1]):
+                idx0 = 1
+            if idx0 < len(toks) and _is_id(toks[idx0]) and toks[idx0] not in _skip_kw:
+                rest = toks[idx0 + 1 :]
+                if rest and rest[0] in ("(", "<") and "{" in rest:
+                    prop_name = toks[idx0]
+                    kind = "async_func" if is_async else "func"
+                    method_cnt += 1
+        if not prop_name:
+            continue
+        s1, e1 = s_li + 1, min(end_line, e_li + 1)
+        if parsed and s1 <= parsed[-1][1]:
+            # Same-line sibling property: extend previous span to preserve strict disjointness
+            prev = parsed[-1]
+            parsed[-1] = (prev[0], max(prev[1], e1), prev[2], prev[3], prev[4])
+            continue
+        parsed.append((s1, e1, prop_name, kind, lines[s_li].strip()))
+
+    if method_cnt < 3 or not parsed:
+        return []
+    return parsed
+
+
 def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract top-level imports, module doc, functions, components, classes, interfaces & types from TS/TSX/JS/JSX."""
     lines = source.splitlines()
@@ -2812,12 +2960,33 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
     pending_dec_start: int | None = None
     i = 0
 
-    def _add(name: str, kind: str, start: int, end: int, sig: str, ev_band: str | None = None) -> None:
+    def _add(
+        name: str,
+        kind: str,
+        start: int,
+        end: int,
+        sig: str,
+        ev_band: str | None = None,
+        *,
+        container_end_line: int = 0,
+    ) -> None:
         eid = f"{path}::{name}"
         if eid in seen:
             eid = f"{eid}@L{start}"
         seen.add(eid)
-        events.append(_make_event(path, eid, kind, start, end, sig, lines, ev_band))
+        events.append(
+            _make_event(
+                path,
+                eid,
+                kind,
+                start,
+                end,
+                sig,
+                lines,
+                ev_band,
+                container_end_line=container_end_line,
+            )
+        )
 
     def _attached_comment_start(decl_idx: int, min_line: int) -> tuple[int, str]:
         """Include immediately preceding standalone `//` or `/* ... */` comment lines."""
@@ -3063,6 +3232,15 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
         sig_head = raw_ln.strip()
         if doc and len(sig_head) < 72:
             sig_head = f"{sig_head}  // {doc}"
+        if kind == "const" and kw in ("const", "let", "var") and (end - start + 1) >= 80:
+            obj_props = _ts_extract_obj_methods(lines, i, end)
+            if obj_props and obj_props[0][0] > start:
+                _add(name, "class", start, obj_props[0][0] - 1, _clip(sig_head), ev_band, container_end_line=end)
+                for p_start, p_end, p_name, p_kind, p_sig in obj_props:
+                    _add(f"{name}.{p_name}", p_kind, p_start, p_end, _clip(p_sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
         _add(name, kind, start, end, _clip(sig_head), ev_band)
         floor = max(floor, end)
         i = max(i + 1, end)
@@ -12115,6 +12293,36 @@ def extract_latex_aux_index_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_jaxb_ktm_jav_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier214 import extract_jaxb_ktm_jav_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_omp_acc_kokkos_raja_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier214 import extract_omp_acc_kokkos_raja_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_taichi_triton_kernel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier214 import extract_taichi_triton_kernel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kea_notmuch_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier214 import extract_kea_notmuch_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_stylex_play_rats_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier214 import extract_stylex_play_rats_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14330,6 +14538,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_trelby_highland_sfen_skeleton(source, path, band=band)
     if suf in (".aux", ".lof", ".lot", ".blg", ".ilg"):
         return extract_latex_aux_index_skeleton(source, path, band=band)
+    if suf in (".xjc", ".ktm", ".jav"):
+        return extract_jaxb_ktm_jav_skeleton(source, path, band=band)
+    if suf in (".omp", ".acc", ".kokkos", ".raja"):
+        return extract_omp_acc_kokkos_raja_skeleton(source, path, band=band)
+    if suf in (".taichi", ".triton"):
+        return extract_taichi_triton_kernel_skeleton(source, path, band=band)
+    if suf in (".kea", ".notmuch"):
+        return extract_kea_notmuch_cfg_skeleton(source, path, band=band)
+    if suf in (".stylex", ".play", ".rats"):
+        return extract_stylex_play_rats_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

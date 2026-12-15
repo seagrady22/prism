@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v342"
+    assert PARSER_CACHE_VERSION == "prism-skel-v344"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11079,6 +11079,60 @@ def test_tier213_extractors() -> None:
     aevs = extract_skeleton(ax, "paper.aux")
     _assert_disjoint_invariants(aevs, len(ax.splitlines()))
     assert len(aevs) >= 2, aevs
+
+
+def test_tier214_extractors() -> None:
+    """Tier-214 (#1052-#1056 -> 1,056 Universal Languages, Prism v26.1)."""
+    # 1. JAXB Binding / Alt Java (.xjc, #1052)
+    xj = '<jxb:bindings version="3.0">\n  <jxb:globalBindings/>\n</jxb:bindings>\n'
+    xevs = extract_skeleton(xj, "bind.xjc")
+    _assert_disjoint_invariants(xevs, len(xj.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+    # 2. OpenMP / OpenACC / Kokkos / RAJA (.omp, #1053)
+    om = "#pragma omp parallel for\nvoid gemm(float *a) {\n  a[0] = 1.0f;\n}\n"
+    oevs = extract_skeleton(om, "gemm.omp")
+    _assert_disjoint_invariants(oevs, len(om.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 3. Taichi / Triton Accelerator Kernel (.triton, #1054)
+    tt = "@triton.jit\ndef add_kernel(x, y):\n  return x + y\n"
+    tevs = extract_skeleton(tt, "add.triton")
+    _assert_disjoint_invariants(tevs, len(tt.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 4. Kea DHCP / Notmuch Config (.notmuch, #1055)
+    nm = "[database]\npath=/mail\n[user]\nname=Demo\n"
+    nevs = extract_skeleton(nm, "mail.notmuch")
+    _assert_disjoint_invariants(nevs, len(nm.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 5. StyleX / Play / RATS Econometrics (.rats, #1056)
+    rt = "calendar(q) 1990:1\nprocedure run_var\n  linreg y\nend\n"
+    revs = extract_skeleton(rt, "var.rats")
+    _assert_disjoint_invariants(revs, len(rt.splitlines()))
+    assert len(revs) >= 3, revs
+
+
+def test_ts_method_object_literal_heal() -> None:
+    """Wave 220 real-OSS heal (neoread_ts): large `export const api = { ... }` unpacks method props."""
+    body_lines = ["export const api = {"]
+    for idx in range(1, 21):
+        body_lines.extend([
+            f"  fetchItem{idx}: async (id: string): Promise<string> => {{",
+            f"    const url = `/api/items/${{id}}/{idx}`;",
+            f"    return url;",
+            "  },",
+        ])
+    body_lines.append("};")
+    src = "\n".join(body_lines) + "\n"
+    evs = extract_skeleton(src, "api.ts")
+    _assert_disjoint_invariants(evs, len(body_lines))
+    assert evs[0].kind == "class" and evs[0].event_id.endswith("::api"), evs[:3]
+    fn_ids = [e.event_id.split("::")[-1] for e in evs if e.kind in ("func", "async_func")]
+    assert len(fn_ids) == 20 and "api.fetchItem1" in fn_ids and "api.fetchItem20" in fn_ids, fn_ids
+    max_span = max(e.end_line - e.start_line + 1 for e in evs)
+    assert max_span <= 10, max_span
 
 
 
