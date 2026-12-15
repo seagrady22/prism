@@ -718,6 +718,11 @@ __all__ = [
     "extract_automotive_capl_odx_diag_skeleton",
     "extract_ling_fst_praat_hunspell_skeleton",
     "extract_bio_neuroml_bngl_kappa_skeleton",
+    "extract_radio_seismo_epanet_skeleton",
+    "extract_retro_68k_8080_chiptune_skeleton",
+    "extract_process_calc_mcrl2_sygus_skeleton",
+    "extract_if_zil_tads3_narrative_skeleton",
+    "extract_net_ios_mikrotik_p4info_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1068,6 +1073,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".capl", ".cin", ".odx-d", ".odx-c", ".odx-e", ".odx-f", ".odx-v", ".fibex", ".cdd", ".ecuc", ".ncf",
         ".lexc", ".twolc", ".xfst", ".foma", ".praat", ".aff", ".dic",
         ".neuroml", ".lems", ".bngl", ".bnl", ".kappa", ".ka", ".antimony", ".copasi", ".cps",
+        ".adif", ".adi", ".cabrillo", ".cbr", ".quakeml", ".stationxml", ".fdsn", ".epanet",
+        ".s68", ".x68", ".m68", ".a80", ".i80", ".asm68k", ".vasm", ".ppmck", ".tic",
+        ".mcrl2", ".lnt", ".svl", ".fm", ".hol", ".z3", ".sygus",
+        ".zil", ".t3", ".tw2", ".cscript", ".chscript", ".quest", ".qsp", ".inform", ".mud",
+        ".ios", ".quagga", ".mikrotik", ".p4info", ".rpki", ".roa",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8804,6 +8814,36 @@ def extract_bio_neuroml_bngl_kappa_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_radio_seismo_epanet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier137 import extract_radio_seismo_epanet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_retro_68k_8080_chiptune_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier137 import extract_retro_68k_8080_chiptune_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_process_calc_mcrl2_sygus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier137 import extract_process_calc_mcrl2_sygus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_if_zil_tads3_narrative_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier137 import extract_if_zil_tads3_narrative_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_net_ios_mikrotik_p4info_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier137 import extract_net_ios_mikrotik_p4info_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10143,6 +10183,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ling_fst_praat_hunspell_skeleton(source, path, band=band)
     if suf in (".neuroml", ".lems", ".bngl", ".bnl", ".kappa", ".ka", ".antimony", ".copasi", ".cps"):
         return extract_bio_neuroml_bngl_kappa_skeleton(source, path, band=band)
+    if suf in (".adif", ".adi", ".cabrillo", ".cbr", ".quakeml", ".stationxml", ".fdsn", ".epanet"):
+        return extract_radio_seismo_epanet_skeleton(source, path, band=band)
+    if suf in (".s68", ".x68", ".m68", ".a80", ".i80", ".asm68k", ".vasm", ".ppmck", ".tic"):
+        return extract_retro_68k_8080_chiptune_skeleton(source, path, band=band)
+    if suf in (".mcrl2", ".lnt", ".svl", ".fm", ".hol", ".z3", ".sygus"):
+        return extract_process_calc_mcrl2_sygus_skeleton(source, path, band=band)
+    if suf in (".zil", ".t3", ".tw2", ".cscript", ".chscript", ".quest", ".qsp", ".inform", ".mud"):
+        return extract_if_zil_tads3_narrative_skeleton(source, path, band=band)
+    if suf in (".ios", ".quagga", ".mikrotik", ".p4info", ".rpki", ".roa"):
+        return extract_net_ios_mikrotik_p4info_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

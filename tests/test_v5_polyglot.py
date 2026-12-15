@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v217"
+    assert PARSER_CACHE_VERSION == "prism-skel-v218"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7268,6 +7268,38 @@ def test_tier136_nle_qec_capl_fst_bionetgen_extractors() -> None:
     bevs = extract_skeleton(bngl, "egfr.bngl")
     _assert_disjoint_invariants(bevs, len(bngl.splitlines()))
     assert any("bngl:reaction_rules" in e.event_id for e in bevs)
+
+
+def test_tier137_adif_68k_mcrl2_zil_p4info_extractors() -> None:
+    # 1. Amateur Radio / Seismology / EPANET (.adi/.stationxml/.epanet, #667)
+    epanet = "[TITLE]\nNet1\n[JUNCTIONS]\nJ1 100 0\n[PIPES]\nP1 R1 J1 1000\n"
+    eevs = extract_skeleton(epanet, "net1.epanet")
+    _assert_disjoint_invariants(eevs, len(epanet.splitlines()))
+    assert any("epanet:PIPES" in e.event_id for e in eevs)
+
+    # 2. Retro 68k/8080 Assembly & Chiptune (.s68/.a80/.tic, #668)
+    s68 = "    SECTION code\nSTART:\n    MOVE.L #$2000,A7\n    RTS\n"
+    aevs = extract_skeleton(s68, "boot.s68")
+    _assert_disjoint_invariants(aevs, len(s68.splitlines()))
+    assert any("lbl:START" in e.event_id for e in aevs)
+
+    # 3. Process Algebra & SyGuS (.mcrl2/.lnt/.sygus, #669)
+    mcrl = "sort D = struct d1 | d2;\nact r, s : D;\nproc S = r(d1) . S;\ninit S;\n"
+    mevs = extract_skeleton(mcrl, "abp.mcrl2")
+    _assert_disjoint_invariants(mevs, len(mcrl.splitlines()))
+    assert any("mcrl2:proc" in e.event_id for e in mevs)
+
+    # 4. Interactive Fiction ZIL / TADS3 / Twine2 (.zil/.t3/.tw2, #670)
+    zil = '<GLOBAL SCORE 0>\n<ROOM WEST-OF-HOUSE (DESC "West")>\n<ROUTINE GO () <RTRUE>>\n'
+    zevs = extract_skeleton(zil, "zork.zil")
+    _assert_disjoint_invariants(zevs, len(zil.splitlines()))
+    assert any("zil:routine_GO" in e.event_id for e in zevs)
+
+    # 5. Network Router OS & P4Info/RPKI (.ios/.mikrotik/.p4info, #671)
+    p4 = 'pkg_info {\n  arch: "v1model"\n}\ntables {\n  preamble {\n    name: "MyIngress.ipv4_lpm"\n  }\n}\n'
+    pevs = extract_skeleton(p4, "l3.p4info")
+    _assert_disjoint_invariants(pevs, len(p4.splitlines()))
+    assert any("p4:tables.MyIngress.ipv4_lpm" in e.event_id for e in pevs)
 
 
 
