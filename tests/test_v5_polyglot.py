@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v267"
+    assert PARSER_CACHE_VERSION == "prism-skel-v268"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8775,6 +8775,40 @@ def test_cpp20_trailing_parenthesized_requires_clause_body() -> None:
     ids = [e.event_id.split("::")[-1] for e in evs]
     assert "BoxTree.Create" in ids, ids
     assert "BoxTree.measure" in ids, ids
+
+
+def test_tier170_extractors() -> None:
+    """Tier-170 (#832-#836 -> 836 Universal Languages, Prism v21.7)."""
+    # 1. ColdFusion / CFML (.cfc/.cfm/.cfml, #832)
+    cf = 'component accessors="true" {\n  property string name;\n  public array function listUsers() {\n    return [];\n  }\n}\n'
+    cevs = extract_skeleton(cf, "UserService.cfc")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert any("cfc:listUsers" in e.event_id for e in cevs)
+
+    # 2. Maya MEL & 3ds Max MacroScript (.mel/.mcr, #833)
+    ml = 'source "commonUtil.mel";\nglobal proc string buildRig(string $root) {\n  return $root;\n}\n'
+    mevs = extract_skeleton(ml, "rigTools.mel")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    assert any("mel:proc_buildRig" in e.event_id for e in mevs)
+
+    # 3. Gemini Gemtext & Texinfo (.gmi/.gemtext/.txi, #834)
+    gm = "# Capsule Home\n=> /about.gmi About\n```python\nprint(1)\n```\n## Posts\n=> /p1.gmi Post 1\n"
+    gevs = extract_skeleton(gm, "index.gmi")
+    _assert_disjoint_invariants(gevs, len(gm.splitlines()))
+    assert any("gmi:h1_Capsule_Home" in e.event_id for e in gevs)
+
+    # 4. Go HTML Templates & Package Install Hooks (.gohtml/.install, #835)
+    gh = '{{define "header"}}\n<header id="top">Hi</header>\n{{end}}\n{{define "body"}}\n<main id="content">Body</main>\n{{end}}\n'
+    hevs = extract_skeleton(gh, "layout.gohtml")
+    _assert_disjoint_invariants(hevs, len(gh.splitlines()))
+    assert any("gohtml:define_header" in e.event_id for e in hevs)
+
+    # 5. Formal PRISM .pctl, mCRL2 .mcf, GXL & Ipe (.pctl/.mcf/.ipe/.gxl, #836)
+    pc = 'const int N = 4;\nformula deadlock = "deadlock";\nP>=1 [ F "elected" ]\n'
+    pevs = extract_skeleton(pc, "mutex.pctl")
+    _assert_disjoint_invariants(pevs, len(pc.splitlines()))
+    assert any("pctl:formula_deadlock" in e.event_id for e in pevs)
+
 
 
 

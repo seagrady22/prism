@@ -883,6 +883,11 @@ __all__ = [
     "extract_bmfont_gimp_palette_ctf_skeleton",
     "extract_fpga_bmm_mmi_jlink_mxproject_skeleton",
     "extract_ci_linter_nycrc_url_adm_skeleton",
+    "extract_cfml_component_skeleton",
+    "extract_mel_macro_skeleton",
+    "extract_gemtext_texinfo_skeleton",
+    "extract_gohtml_install_skeleton",
+    "extract_formal_gxl_ipe_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1422,6 +1427,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".nycrc", ".mocharc", ".jestrc", ".phpcs", ".checkstyle", ".pmd", ".spotbugs", ".findbugs",
         ".sonar-project", ".cirrus", ".bitrise", ".codemagic", ".renovate", ".dependabot", ".codecov",
         ".url", ".mfl", ".adm",
+        ".cfm", ".cfc", ".cfml", ".cfs", ".lucee", ".cfscript", ".cfconfig",
+        ".mel", ".mcr", ".msx", ".maxscript", ".shelves",
+        ".gmi", ".gemtext", ".txi", ".tiddlywiki", ".twee3", ".owlx",
+        ".gohtml", ".gotext", ".blazor", ".shtml", ".dhtml", ".jhtml",
+        ".thtml", ".vsl", ".ftl2", ".fsscript", ".install", ".hpack",
+        ".mcf", ".pctl", ".rodin", ".bpo", ".bpr", ".gxl", ".eqntott",
+        ".ipe", ".asyncapi", ".candump", ".ers", ".e00", ".bna",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10244,6 +10256,36 @@ def extract_ci_linter_nycrc_url_adm_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_cfml_component_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier170 import extract_cfml_component_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mel_macro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier170 import extract_mel_macro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gemtext_texinfo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier170 import extract_gemtext_texinfo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gohtml_install_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier170 import extract_gohtml_install_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_formal_gxl_ipe_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier170 import extract_formal_gxl_ipe_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11917,6 +11959,22 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".url", ".mfl", ".adm",
     ):
         return extract_ci_linter_nycrc_url_adm_skeleton(source, path, band=band)
+    if suf in (".cfm", ".cfc", ".cfml", ".cfs", ".lucee", ".cfscript", ".cfconfig"):
+        return extract_cfml_component_skeleton(source, path, band=band)
+    if suf in (".mel", ".mcr", ".msx", ".maxscript", ".shelves"):
+        return extract_mel_macro_skeleton(source, path, band=band)
+    if suf in (".gmi", ".gemtext", ".txi", ".tiddlywiki", ".twee3", ".owlx"):
+        return extract_gemtext_texinfo_skeleton(source, path, band=band)
+    if suf in (
+        ".gohtml", ".gotext", ".blazor", ".shtml", ".dhtml", ".jhtml",
+        ".thtml", ".vsl", ".ftl2", ".fsscript", ".install", ".hpack",
+    ):
+        return extract_gohtml_install_skeleton(source, path, band=band)
+    if suf in (
+        ".mcf", ".pctl", ".rodin", ".bpo", ".bpr", ".gxl", ".eqntott",
+        ".ipe", ".asyncapi", ".candump", ".ers", ".e00", ".bna",
+    ):
+        return extract_formal_gxl_ipe_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
