@@ -1388,6 +1388,18 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
+            # Top-level Julia multi-line parenthesized macro calls (`@docapode("Name", ..., begin ... end)`)
+            m_pmac = re.match(r"^\s*((?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!]*)\s*\(", s)
+            if m_pmac and s.count("(") > s.count(")"):
+                first = _attach_julia_leading(lines, i, floor)
+                close_idx = _find_paren_end(masked, i, end_lim)
+                bname = f"{m_pmac.group(1)}_L{i + 1}"
+                full_name = f"{prefix}.{bname}" if prefix else bname
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
             # Top-level Julia value/problem assignments (`sa1sys = let ... end`, `prob = ODEProblem(...)`)
             m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_!]*)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_!]*)*\s*=(?![=>])", s)
             if m_as and m_as.group(1) not in _JL_KW_SKIP:

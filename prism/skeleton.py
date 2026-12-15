@@ -948,6 +948,11 @@ __all__ = [
     "extract_freefem_cas_skeleton",
     "extract_jass_wurst_game_skeleton",
     "extract_cmm_kind_frege_logica_skeleton",
+    "extract_guido_mml_tracker_skeleton",
+    "extract_lofar_spice_radio_astro_skeleton",
+    "extract_modflow_swan_hydro_skeleton",
+    "extract_telecom_radius_enterprise_skeleton",
+    "extract_esoteric_robotics_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1587,6 +1592,14 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".nbtdoc", ".sqs", ".sc2bank", ".trident", ".byond",
         ".cmm", ".kind", ".kind2", ".fr", ".logica", ".malloysql", ".core",
         ".hcr", ".flambda", ".minizinc", ".ballerina", ".kics2",
+        ".gmn", ".guido", ".mck", ".mucom", ".amk", ".ald", ".famistudio", ".dnm", ".furnace",
+        ".parset", ".skymodel", ".bbs", ".lsm", ".crtf", ".sclk", ".nnw",
+        ".kepler", ".aips", ".gildas", ".greg", ".clic", ".miriad", ".parseltongue",
+        ".mfsim", ".tdis", ".npf", ".ic", ".chd", ".riv", ".ghb",
+        ".rcha", ".evta", ".ims", ".oc", ".swn", ".pcg", ".nwt",
+        ".raddict", ".asddlsx", ".asfc", ".auradoc", ".bnddir", ".pnlgrp", ".mnucmd", ".cim", ".lwc",
+        ".ws", ".snusp", ".arnoldc", ".cow", ".ski", ".iota", ".jot",
+        ".kfd", ".melfa", ".mb4", ".mb5", ".pg",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10808,6 +10821,36 @@ def extract_cmm_kind_frege_logica_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_guido_mml_tracker_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier183 import extract_guido_mml_tracker_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lofar_spice_radio_astro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier183 import extract_lofar_spice_radio_astro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_modflow_swan_hydro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier183 import extract_modflow_swan_hydro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_telecom_radius_enterprise_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier183 import extract_telecom_radius_enterprise_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_esoteric_robotics_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier183 import extract_esoteric_robotics_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12704,6 +12747,25 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".hcr", ".flambda", ".minizinc", ".ballerina", ".kics2",
     ):
         return extract_cmm_kind_frege_logica_skeleton(source, path, band=band)
+    if suf in (".gmn", ".guido", ".mck", ".mucom", ".amk", ".ald", ".famistudio", ".dnm", ".furnace"):
+        return extract_guido_mml_tracker_skeleton(source, path, band=band)
+    if suf in (
+        ".parset", ".skymodel", ".bbs", ".lsm", ".crtf", ".sclk", ".nnw",
+        ".kepler", ".aips", ".gildas", ".greg", ".clic", ".miriad", ".parseltongue",
+    ):
+        return extract_lofar_spice_radio_astro_skeleton(source, path, band=band)
+    if suf in (
+        ".mfsim", ".tdis", ".npf", ".ic", ".chd", ".riv", ".ghb",
+        ".rcha", ".evta", ".ims", ".oc", ".swn", ".pcg", ".nwt",
+    ):
+        return extract_modflow_swan_hydro_skeleton(source, path, band=band)
+    if suf in (".raddict", ".asddlsx", ".asfc", ".auradoc", ".bnddir", ".pnlgrp", ".mnucmd", ".cim", ".lwc"):
+        return extract_telecom_radius_enterprise_skeleton(source, path, band=band)
+    if suf in (
+        ".ws", ".snusp", ".arnoldc", ".cow", ".ski", ".iota", ".jot",
+        ".kfd", ".melfa", ".mb4", ".mb5", ".pg",
+    ):
+        return extract_esoteric_robotics_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

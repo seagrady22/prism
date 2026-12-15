@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v291"
+    assert PARSER_CACHE_VERSION == "prism-skel-v293"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9567,6 +9567,61 @@ def test_wave188_elixir_multiline_do_colon_ocaml_nested_struct_scala3_given_with
     sids = [e.event_id for e in sevs]
     assert any("SVAApi.posedge" in i for i in sids), sids
     assert any("SVAApi.negedge" in i for i in sids), sids
+
+
+def test_tier183_extractors() -> None:
+    """Tier-183 (#897-#901 -> HISTORIC 901 UNIVERSAL LANGUAGES!!, Prism v23.0)."""
+    # 1. GUIDO Music Notation & Chiptune MML (.gmn/.famistudio, #897)
+    gmn = '{\n[ \\title<"Prelude"> \\clef<"g"> c/4 d e f ],\n[ \\clef<"f"> c1/2 g0 ]\n}\n'
+    gevs = extract_skeleton(gmn, "bach.gmn")
+    _assert_disjoint_invariants(gevs, len(gmn.splitlines()))
+    assert any("gmn:voice_1" in e.event_id for e in gevs)
+
+    # 2. ASTRON LOFAR Radio Astronomy (.parset/.skymodel, #898)
+    ps = "msin = L12345.MS\nsteps = [preflagger, gaincal]\ngaincal.caltype = diagonal\n"
+    pevs = extract_skeleton(ps, "dp3.parset")
+    _assert_disjoint_invariants(pevs, len(ps.splitlines()))
+    assert any("parset:gaincal" in e.event_id for e in pevs)
+
+    # 3. MODFLOW-6 Groundwater Hydrology (.mfsim/.tdis, #899)
+    mf = "BEGIN OPTIONS\n  MEMORY_PRINT_OPTION ALL\nEND OPTIONS\nBEGIN TIMING\n  TDIS6 sim.tdis\nEND TIMING\n"
+    mevs = extract_skeleton(mf, "sim.mfsim")
+    _assert_disjoint_invariants(mevs, len(mf.splitlines()))
+    assert any("mfsim:TIMING" in e.event_id for e in mevs)
+
+    # 4. FreeRADIUS & Enterprise Telecom (.raddict, #900)
+    rd = "$INCLUDE dictionary.rfc2865\nVENDOR Example 9999\nATTRIBUTE Example-Role 1 string\n"
+    revs = extract_skeleton(rd, "dict.raddict")
+    _assert_disjoint_invariants(revs, len(rd.splitlines()))
+    assert any("raddict:vendor_Example" in e.event_id for e in revs)
+
+    # 5. ArnoldC & KUKA/MELFA Robotics (.arnoldc/.kfd, #901)
+    ar = "LISTEN TO ME VERY CAREFULLY greet\n  TALK TO THE HAND \"hi\"\nHASTA LA VISTA, BABY\nIT'S SHOWTIME\n  DO IT NOW greet\nYOU HAVE BEEN TERMINATED\n"
+    aevs = extract_skeleton(ar, "hello.arnoldc")
+    _assert_disjoint_invariants(aevs, len(ar.splitlines()))
+    assert any("arnoldc:greet" in e.event_id for e in aevs)
+
+
+def test_julia_multiline_paren_macro_block() -> None:
+    """Wave 189 real-OSS heal (decapodes_jl): top-level/module multi-line `@macro(\n ... \n)` calls."""
+    jl = (
+        "module Physics\n"
+        "using DiagrammaticEquations\n"
+        '@docapode("Ficks Law"\n'
+        '  ,"url"\n'
+        "  ,ficks_law\n"
+        "  ,begin\n"
+        "    C::Form0\n"
+        "  end\n"
+        ")\n"
+        "end\n"
+    )
+    evs = extract_skeleton(jl, "Physics.jl")
+    _assert_disjoint_invariants(evs, len(jl.splitlines()))
+    mac = [e for e in evs if "@docapode" in e.event_id]
+    assert mac and mac[0].start_line == 3 and mac[0].end_line == 9, evs
+
+
 
 
 
