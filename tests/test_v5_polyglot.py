@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v258"
+    assert PARSER_CACHE_VERSION == "prism-skel-v260"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8501,6 +8501,69 @@ def test_tier164_defold_arend_uxml_sgdc_coredns_extractors() -> None:
     cevs = extract_skeleton(cf, "Corefile.coredns")
     _assert_disjoint_invariants(cevs, len(cf.splitlines()))
     assert any("netcfg:.:53" in e.event_id for e in cevs)
+
+
+def test_tier165_asam_sublime_intellij_eda_daw_extractors() -> None:
+    # 1. ASAM OpenDRIVE/OpenSCENARIO, Webots & ARGoS (.xodr/.wbt/.argos, #807)
+    od = '<OpenDRIVE>\n  <header revMajor="1" name="hwy"/>\n  <road name="main_lane" id="1" length="500"/>\n</OpenDRIVE>\n'
+    oevs = extract_skeleton(od, "highway.xodr")
+    _assert_disjoint_invariants(oevs, len(od.splitlines()))
+    assert any("asam:road_main_lane" in e.event_id for e in oevs)
+
+    # 2. Sublime Text / TextMate Grammars & VS Code Workspace (.sublime-syntax/.tmlanguage, #808)
+    sb = 'name: MiniRust\nscope: source.minirust\ncontexts:\n  main:\n    - match: "\\bfn\\b"\n'
+    sevs = extract_skeleton(sb, "rust.sublime-syntax")
+    _assert_disjoint_invariants(sevs, len(sb.splitlines()))
+    assert any("sublime:ctx_main" in e.event_id for e in sevs)
+
+    # 3. JetBrains IntelliJ, Eclipse, Xcode Themes & hOCR (.iml/.project/.hocr, #809)
+    im = '<module type="JAVA_MODULE">\n  <component name="NewModuleRootManager"/>\n</module>\n'
+    ievs = extract_skeleton(im, "app.iml")
+    _assert_disjoint_invariants(ievs, len(im.splitlines()))
+    assert any("ide:component_NewModuleRootManager" in e.event_id for e in ievs)
+
+    # 4. EDA / FPGA / MCU Embedded Projects & PCB Lihata (.xise/.lht/.cprj, #810)
+    lh = "ha:pcb-rnd-board-v8 {\n  ha:data {\n    li:layers {\n    }\n  }\n}\n"
+    levs = extract_skeleton(lh, "board.lht")
+    _assert_disjoint_invariants(levs, len(lh.splitlines()))
+    assert any("lht:ha_pcb-rnd-board-v8" in e.event_id for e in levs)
+
+    # 5. Audio DAW / Max Gen~ DSP / Carla / Hydrogen (.gendsp/.carxp/.h2song, #811)
+    cx = '<CARLA-PROJECT VERSION="2.5">\n  <EngineSettings/>\n  <Plugin/>\n</CARLA-PROJECT>\n'
+    cevs = extract_skeleton(cx, "rack.carxp")
+    _assert_disjoint_invariants(cevs, len(cx.splitlines()))
+    assert any("daw:CARLA-PROJECT" in e.event_id for e in cevs)
+
+
+def test_ts_conditional_return_object_type_and_kotlin_context_receiver_prefix() -> None:
+    # Wave 171 Heal #1: TypeScript conditional return type `? { ... } : { ... }` must not truncate function body (ink_picture_ts).
+    ts_src = (
+        'export function useImage<T extends "pixels" | "png">(mode: T): T extends "png"\n'
+        '  ? { imageData: Uint8Array; error: boolean }\n'
+        '  : { imageData: string; error: boolean } {\n'
+        '  const ok = true;\n'
+        '  return { imageData: "" as any, error: !ok };\n'
+        '}\n'
+    )
+    tevs = extract_skeleton(ts_src, "useImage.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    assert any(e.event_id.endswith("::useImage") and e.start_line == 1 and e.end_line == 6 for e in tevs)
+
+    # Wave 171 Heal #2: Kotlin `context(KeyNamespace)` receiver prefix preserves attached KDoc above `fun` (anvil_kt).
+    kt_src = (
+        "package org.example\n"
+        "\n"
+        "/**\n"
+        " * Builds a key inside KeyNamespace.\n"
+        " */\n"
+        "context(KeyNamespace)\n"
+        "inline fun <reified T : Any> buildSimple(): T {\n"
+        "  return error(\"todo\")\n"
+        "}\n"
+    )
+    kevs = extract_skeleton(kt_src, "KeyBuilding.kt")
+    _assert_disjoint_invariants(kevs, len(kt_src.splitlines()))
+    assert any(e.event_id.endswith("::buildSimple") and e.start_line == 3 and e.end_line == 9 for e in kevs)
 
 
 

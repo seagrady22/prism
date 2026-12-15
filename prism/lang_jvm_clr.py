@@ -890,6 +890,25 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                     run = i if run < 0 else run
                     i = p_end + 1
                     continue
+            if lang == "kotlin" and re.match(r"^context\s*\(", stripped):
+                # Kotlin 1.9/2.0 context receivers `context(A, B)` sit between KDoc and `fun`/`class`
+                c_end, c_depth = i, 0
+                c_ok = False
+                while c_end < hi:
+                    for ch in ml[c_end]:
+                        if ch == "(":
+                            c_depth += 1
+                        elif ch == ")":
+                            c_depth -= 1
+                    if c_depth <= 0:
+                        tail = ml[c_end].rsplit(")", 1)[-1].strip()
+                        c_ok = not tail
+                        break
+                    c_end += 1
+                if c_ok:
+                    run = i if run < 0 else run
+                    i = c_end + 1
+                    continue
             first = i if run < 0 else run
             run = -1
             if top and import_rx.match(stripped):

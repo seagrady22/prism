@@ -858,6 +858,11 @@ __all__ = [
     "extract_unity_uxml_timeline_shaderinc_skeleton",
     "extract_idtech_rf_sgdc_elmer_skeleton",
     "extract_cloud_procfile_coredns_snyk_sys_skeleton",
+    "extract_asam_opendrive_webots_argos_skeleton",
+    "extract_sublime_textmate_vscode_ws_skeleton",
+    "extract_intellij_eclipse_xcode_hocr_skeleton",
+    "extract_eda_xilinx_cmsis_lihata_skeleton",
+    "extract_daw_gendsp_carla_hydrogen_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1364,6 +1369,16 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".procfile", ".snyk", ".coredns", ".dnsmasq", ".ntpd", ".ptp4l", ".gpsd", ".limits",
         ".nsswitch", ".dracut", ".refind", ".multipath", ".sepa", ".bazelignore",
         ".stylelintignore", ".cfignore", ".gcloudignore", ".vercelignore", ".slugignore", ".ebignore",
+        ".xodr", ".xosc", ".wbt", ".argos", ".htr", ".vsk",
+        ".sublime-syntax", ".sublime-build", ".sublime-project", ".sublime-keymap",
+        ".sublime-settings", ".sublime-snippet", ".sublime-completions",
+        ".tmlanguage", ".tmtheme", ".tmpreferences", ".tmsnippet",
+        ".vscodeignore", ".code-workspace", ".code-snippets",
+        ".iml", ".ipr", ".iws", ".project", ".factorypath", ".prefs",
+        ".xcsettings", ".xccolortheme", ".dvtcolortheme", ".idekeybindings",
+        ".webloc", ".hocr", ".bookmap",
+        ".xise", ".cprj", ".csolution", ".uvoptx", ".eww", ".lht", ".qsch", ".kicad_prl", ".titxt",
+        ".gendsp", ".maxhelp", ".carxp", ".aup", ".h2song", ".h2drumkit", ".h2pattern", ".xmz", ".kx",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1828,7 +1843,7 @@ _TS_REGEX_PRECEDERS = frozenset({
     "+", "-", "*", "%", ">", "=>", "return", "case", "throw", "in", "of",
     "typeof", "void", "delete", "await", "yield", "else", "do",
 })
-_TS_RETURN_TYPE_BRACE_PRECEDERS = frozenset({":", "|", "&", "<", ",", "(", "[", "=>", "extends"})
+_TS_RETURN_TYPE_BRACE_PRECEDERS = frozenset({":", "|", "&", "<", ",", "(", "[", "=>", "extends", "?"})
 _TS_CONTINUATION_TAIL = frozenset({"=", "=>", "+", "-", "*", "/", "?", ":", "|", "&", ",", ".", "(", "{", "[", "<"})
 _TS_CONTINUATION_LEAD = (".", "?", ":", "|", "&", "=>", ")", "}", "]")
 
@@ -10031,6 +10046,36 @@ def extract_cloud_procfile_coredns_snyk_sys_skeleton(source: str, path: str, *, 
     return _fn(source, path, band=band)
 
 
+def extract_asam_opendrive_webots_argos_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier165 import extract_asam_opendrive_webots_argos_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sublime_textmate_vscode_ws_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier165 import extract_sublime_textmate_vscode_ws_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_intellij_eclipse_xcode_hocr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier165 import extract_intellij_eclipse_xcode_hocr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eda_xilinx_cmsis_lihata_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier165 import extract_eda_xilinx_cmsis_lihata_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_daw_gendsp_carla_hydrogen_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier165 import extract_daw_gendsp_carla_hydrogen_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11650,6 +11695,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_idtech_rf_sgdc_elmer_skeleton(source, path, band=band)
     if suf in (".procfile", ".snyk", ".coredns", ".dnsmasq", ".ntpd", ".ptp4l", ".gpsd", ".limits", ".nsswitch", ".dracut", ".refind", ".multipath", ".sepa", ".bazelignore", ".stylelintignore", ".cfignore", ".gcloudignore", ".vercelignore", ".slugignore", ".ebignore"):
         return extract_cloud_procfile_coredns_snyk_sys_skeleton(source, path, band=band)
+    if suf in (".xodr", ".xosc", ".wbt", ".argos", ".htr", ".vsk"):
+        return extract_asam_opendrive_webots_argos_skeleton(source, path, band=band)
+    if suf in (".sublime-syntax", ".sublime-build", ".sublime-project", ".sublime-keymap", ".sublime-settings", ".sublime-snippet", ".sublime-completions", ".tmlanguage", ".tmtheme", ".tmpreferences", ".tmsnippet", ".vscodeignore", ".code-workspace", ".code-snippets"):
+        return extract_sublime_textmate_vscode_ws_skeleton(source, path, band=band)
+    if suf in (".iml", ".ipr", ".iws", ".project", ".factorypath", ".prefs", ".xcsettings", ".xccolortheme", ".dvtcolortheme", ".idekeybindings", ".webloc", ".hocr", ".bookmap"):
+        return extract_intellij_eclipse_xcode_hocr_skeleton(source, path, band=band)
+    if suf in (".xise", ".cprj", ".csolution", ".uvoptx", ".eww", ".lht", ".qsch", ".kicad_prl", ".titxt"):
+        return extract_eda_xilinx_cmsis_lihata_skeleton(source, path, band=band)
+    if suf in (".gendsp", ".maxhelp", ".carxp", ".aup", ".h2song", ".h2drumkit", ".h2pattern", ".xmz", ".kx"):
+        return extract_daw_gendsp_carla_hydrogen_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
