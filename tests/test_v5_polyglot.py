@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v392"
+    assert PARSER_CACHE_VERSION == "prism-skel-v394"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12596,6 +12596,68 @@ def test_ts_inline_comment_multiline_generic_fluent_const_heal25() -> None:
     assert any(i.endswith("::Widget") for i in ids), ids
     assert any(i.endswith("::listItems") for i in ids), ids
     assert any(i.endswith("::app") for i in ids), ids
+
+
+def test_tier247_extractors() -> None:
+    # 1. Foundry Nuke VFX Node-Graph & Premiere/DaVinci XML (.nuke/.prproj/.drp, #1217)
+    nk = 'set cut_paste_input [stack 0]\nRead {\n file plate.exr\n}\nGrade {\n gain 1.2\n}\n'
+    nevs = extract_skeleton(nk, "comp.nuke")
+    _assert_disjoint_invariants(nevs, len(nk.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 2. EnSight Case, Parallel VTK ImageData & VTK.js (.encas/.pvti/.vtkjs, #1218)
+    pv = '<VTKFile type="PImageData">\n  <PImageData WholeExtent="0 10 0 10 0 10">\n    <Piece Source="part0.vti"/>\n  </PImageData>\n</VTKFile>\n'
+    pevs = extract_skeleton(pv, "grid.pvti")
+    _assert_disjoint_invariants(pevs, len(pv.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 3. Polyglot Grammar & Parser-Combinator Specs (.textx/.javacc/.chumsky, #1219)
+    tx = "Model:\n  entities+=Entity;\nEntity:\n  'entity' name=ID;\n"
+    tevs = extract_skeleton(tx, "dsl.textx")
+    _assert_disjoint_invariants(tevs, len(tx.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 4. Xilinx Vivado XCIX, Apple XCAssets & Snapcraft (.xcix/.xcassets/.snap, #1220)
+    sn = 'exports[`Button renders 1`] = `\n<button>OK</button>\n`;\nexports[`Button disabled 1`] = `\n<button disabled />\n`;\n'
+    sevs = extract_skeleton(sn, "Button.test.snap")
+    _assert_disjoint_invariants(sevs, len(sn.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. NEURON Computational Neuroscience HOC, NeuroML2 & KEGG/TraML (.hoc/.nml2, #1221)
+    hc = 'load_file("nrngui.hoc")\nbegintemplate PyramidalCell\npublic soma\ncreate soma\nproc init() {\n  soma L = 20\n}\nendtemplate PyramidalCell\n'
+    hevs = extract_skeleton(hc, "cell.hoc")
+    _assert_disjoint_invariants(hevs, len(hc.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+
+def test_java_cs_static_brace_init_field_heal26() -> None:
+    j_src = (
+        "public class ExcelFormula {\n"
+        "    public static String [] $Formulas = {\n"
+        '        "ABS(",\n'
+        '        "SUM("\n'
+        "    };\n"
+        "    public static void run() {}\n"
+        "}\n"
+    )
+    jevs = extract_skeleton(j_src, "ExcelFormula.java")
+    _assert_disjoint_invariants(jevs, len(j_src.splitlines()))
+    jids = [e.event_id for e in jevs]
+    assert any(i.endswith("::ExcelFormula.$Formulas") for i in jids), jids
+
+    cs_src = (
+        "public class Registry {\n"
+        "    public static string[] Items = new[] {\n"
+        '        "alpha",\n'
+        '        "beta"\n'
+        "    };\n"
+        "    public static void Run() {}\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cs_src, "Registry.cs")
+    _assert_disjoint_invariants(cevs, len(cs_src.splitlines()))
+    cids = [e.event_id for e in cevs]
+    assert any(i.endswith("::Registry.Items") for i in cids), cids
 
 
 

@@ -644,9 +644,9 @@ def _classify_semi(h: str, cls: str, ckind: str, has_body: bool, cs: bool):  # -
     def field(pre: str, initialized: bool):
         words = pre.split()
         if cs:
-            is_const = "const" in words or ("static" in words and "readonly" in words)
+            is_const = "const" in words or ("static" in words and ("readonly" in words or (initialized and has_body)))
         else:
-            is_const = ("static" in words and "final" in words) or (ckind == "interface" and initialized)
+            is_const = ("static" in words and ("final" in words or (initialized and has_body))) or (ckind == "interface" and initialized)
         m_name = _FIELD_NAME_RX.search(pre.strip().rstrip(";").rstrip())
         if not (cls and is_const and m_name and len(words) >= 2):
             return None

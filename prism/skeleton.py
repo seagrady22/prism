@@ -1268,6 +1268,11 @@ __all__ = [
     "extract_spice_lsk_bsx_skeleton",
     "extract_xrechnung_hl7v2_mt942_skeleton",
     "extract_mitre_capec_tuf_skeleton",
+    "extract_nuke_vfx_nle_skeleton",
+    "extract_ensight_pvti_vtkjs_skeleton",
+    "extract_textx_parser_comb_skeleton",
+    "extract_xcix_xcassets_snap_skeleton",
+    "extract_neuron_hoc_neuroml_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2239,6 +2244,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".lsk", ".bsx",
         ".xrechnung", ".facturx", ".hl7v2", ".mt942", ".ynab",
         ".capec", ".cwe", ".cybox", ".mitre", ".tuf", ".notary",
+        ".nuke", ".prproj", ".drp",
+        ".encas", ".pvti", ".vtkjs",
+        ".textx", ".javacc", ".parsimonious", ".pyparsing", ".chumsky", ".nom", ".winnow",
+        ".xcix", ".xcassets", ".snap",
+        ".hoc", ".nml2", ".kegg", ".traml",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13770,6 +13780,36 @@ def extract_mitre_capec_tuf_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_nuke_vfx_nle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier247 import extract_nuke_vfx_nle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ensight_pvti_vtkjs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier247 import extract_ensight_pvti_vtkjs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_textx_parser_comb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier247 import extract_textx_parser_comb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xcix_xcassets_snap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier247 import extract_xcix_xcassets_snap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_neuron_hoc_neuroml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier247 import extract_neuron_hoc_neuroml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16317,6 +16357,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_xrechnung_hl7v2_mt942_skeleton(source, path, band=band)
     if suf in (".capec", ".cwe", ".cybox", ".mitre", ".tuf", ".notary"):
         return extract_mitre_capec_tuf_skeleton(source, path, band=band)
+    if suf in (".nuke", ".prproj", ".drp"):
+        return extract_nuke_vfx_nle_skeleton(source, path, band=band)
+    if suf in (".encas", ".pvti", ".vtkjs"):
+        return extract_ensight_pvti_vtkjs_skeleton(source, path, band=band)
+    if suf in (".textx", ".javacc", ".parsimonious", ".pyparsing", ".chumsky", ".nom", ".winnow"):
+        return extract_textx_parser_comb_skeleton(source, path, band=band)
+    if suf in (".xcix", ".xcassets", ".snap"):
+        return extract_xcix_xcassets_snap_skeleton(source, path, band=band)
+    if suf in (".hoc", ".nml2", ".kegg", ".traml"):
+        return extract_neuron_hoc_neuroml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
