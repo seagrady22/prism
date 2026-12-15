@@ -898,6 +898,11 @@ __all__ = [
     "extract_bicepparam_vsct_delphi_skeleton",
     "extract_wesl_bh_modest_skeleton",
     "extract_pmml_wkt2_toolchain_skeleton",
+    "extract_sap_hana_abap_rap_skeleton",
+    "extract_libreoffice_scribus_icml_skeleton",
+    "extract_quantum_xsf_dftb_mzid_skeleton",
+    "extract_eda_ipc2581_spice_skeleton",
+    "extract_systemd_policy_xoml_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1458,6 +1463,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".wesl", ".bh", ".modest", ".pgcl", ".pbes", ".lps", ".pnpro", ".gspn",
         ".pmml", ".xrff", ".exb", ".trs", ".kaf", ".wkt2", ".ecql",
         ".rust-toolchain", ".sdkmanrc", ".resolved",
+        ".asddls", ".asbdef", ".acds", ".hdbtable", ".hdbview", ".hdbprocedure",
+        ".hdbcalculationview", ".xsjs", ".xsjslib", ".xsodata", ".hdiconfig", ".hdinamespace",
+        ".xcu", ".xcs", ".xcd", ".xba", ".xdl", ".sla", ".abw", ".icml", ".xliff2",
+        ".xsf", ".axsf", ".bxsf", ".hsd", ".g09", ".g16", ".mzid", ".mztab",
+        ".ipc2581", ".d356", ".meas", ".tran", ".noise", ".stat",
+        ".journald", ".logind", ".timesyncd", ".coredump", ".strongswan",
+        ".wireguard", ".kyverno", ".trivy", ".checkov", ".xoml", ".obojson",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10370,6 +10382,36 @@ def extract_pmml_wkt2_toolchain_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_sap_hana_abap_rap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier173 import extract_sap_hana_abap_rap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_libreoffice_scribus_icml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier173 import extract_libreoffice_scribus_icml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_quantum_xsf_dftb_mzid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier173 import extract_quantum_xsf_dftb_mzid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eda_ipc2581_spice_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier173 import extract_eda_ipc2581_spice_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemd_policy_xoml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier173 import extract_systemd_policy_xoml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12079,6 +12121,22 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_wesl_bh_modest_skeleton(source, path, band=band)
     if suf in (".pmml", ".xrff", ".exb", ".trs", ".kaf", ".wkt2", ".ecql", ".rust-toolchain", ".sdkmanrc", ".resolved"):
         return extract_pmml_wkt2_toolchain_skeleton(source, path, band=band)
+    if suf in (
+        ".asddls", ".asbdef", ".acds", ".hdbtable", ".hdbview", ".hdbprocedure",
+        ".hdbcalculationview", ".xsjs", ".xsjslib", ".xsodata", ".hdiconfig", ".hdinamespace",
+    ):
+        return extract_sap_hana_abap_rap_skeleton(source, path, band=band)
+    if suf in (".xcu", ".xcs", ".xcd", ".xba", ".xdl", ".sla", ".abw", ".icml", ".xliff2"):
+        return extract_libreoffice_scribus_icml_skeleton(source, path, band=band)
+    if suf in (".xsf", ".axsf", ".bxsf", ".hsd", ".g09", ".g16", ".mzid", ".mztab"):
+        return extract_quantum_xsf_dftb_mzid_skeleton(source, path, band=band)
+    if suf in (".ipc2581", ".d356", ".meas", ".tran", ".noise", ".stat"):
+        return extract_eda_ipc2581_spice_skeleton(source, path, band=band)
+    if suf in (
+        ".journald", ".logind", ".timesyncd", ".coredump", ".strongswan",
+        ".wireguard", ".kyverno", ".trivy", ".checkov", ".xoml", ".obojson",
+    ):
+        return extract_systemd_policy_xoml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

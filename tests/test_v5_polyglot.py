@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v271"
+    assert PARSER_CACHE_VERSION == "prism-skel-v273"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8916,6 +8916,74 @@ def test_ruby_visibility_def_and_haskell_string_gaps_splices() -> None:
     _assert_disjoint_invariants(hevs, len(hs.splitlines()))
     hids = [e.event_id.split("::")[-1] for e in hevs]
     assert "main" in hids and "splice_singletonsOnly" in hids, hids
+
+
+def test_tier173_extractors() -> None:
+    """Tier-173 (#847-#851 -> HISTORIC 851 Universal Languages!! Prism v22.0)."""
+    # 1. SAP HANA CDS / ABAP RAP (.asddls/.hdbtable/.xsjs, #847)
+    sp = "define root view entity ZI_Order as select from zorders {\n  key order_id\n}\n"
+    spevs = extract_skeleton(sp, "zi_order.asddls")
+    _assert_disjoint_invariants(spevs, len(sp.splitlines()))
+    assert any("asddls:ZI_Order" in e.event_id for e in spevs)
+
+    # 2. LibreOffice XCU / Scribus SLA / ICML (.xcu/.sla/.icml, #848)
+    lo = '<oor:component-data oor:name="Common">\n  <node oor:name="Misc">\n    <prop oor:name="UseSystemFileDialog"/>\n  </node>\n</oor:component-data>\n'
+    loevs = extract_skeleton(lo, "registry.xcu")
+    _assert_disjoint_invariants(loevs, len(lo.splitlines()))
+    assert any("xcu:prop_UseSystemFileDialog" in e.event_id for e in loevs)
+
+    # 3. Quantum XSF / DFTB+ HSD / mzIdentML (.xsf/.hsd/.mzid, #849)
+    xs = "CRYSTAL\nPRIMVEC\n  2.7 2.7 0.0\nPRIMCOORD\n  2 1\n  Si 0.0 0.0 0.0\n"
+    xevs = extract_skeleton(xs, "si.xsf")
+    _assert_disjoint_invariants(xevs, len(xs.splitlines()))
+    assert any("xsf:xsf_PRIMCOORD" in e.event_id for e in xevs)
+
+    # 4. EDA IPC-2581 / SPICE Analysis (.ipc2581/.meas, #850)
+    ip = '<IPC-2581 revision="B">\n  <Ecad name="MainPCB">\n    <Step name="PCB">\n    </Step>\n  </Ecad>\n</IPC-2581>\n'
+    ievs = extract_skeleton(ip, "board.ipc2581")
+    _assert_disjoint_invariants(ievs, len(ip.splitlines()))
+    assert any("ipc2581:Ecad_MainPCB" in e.event_id for e in ievs)
+
+    # 5. Systemd/WireGuard/Workflow XOML/OBO-JSON (.wireguard/.xoml/.obojson, #851)
+    wg = "[Interface]\nAddress = 10.0.0.1/24\n[Peer]\nAllowedIPs = 10.0.0.2/32\n"
+    wevs = extract_skeleton(wg, "wg0.wireguard")
+    _assert_disjoint_invariants(wevs, len(wg.splitlines()))
+    assert any("wireguard:sec_Peer" in e.event_id for e in wevs)
+
+
+def test_elixir_call_attr_and_scala_tuple_val_chisel_when() -> None:
+    """Wave 179 heals: Elixir `@attr Mod.fn(...)` / `%Struct{...}` attrs and Scala `val (a, b) = ...` + Chisel `when(...)`."""
+    ex = (
+        "defmodule StyleMap do\n"
+        "  @samba_style Style.make_style(\n"
+        "    short_name: \"samba\",\n"
+        "    styles: %{keyword: \"#fff\"}\n"
+        "  )\n"
+        "  def samba_style, do: @samba_style\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "style_map.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    eids = [e.event_id.split("::")[-1] for e in eevs]
+    assert "StyleMap.samba_style" in eids, eids
+    assert any(e.start_line == 2 and e.end_line == 5 for e in eevs), eevs
+
+    sc = (
+        "class DMA extends Module {\n"
+        "  val (loadQ, storeQ) = io.pairs.map { p =>\n"
+        "    (p.a, p.b)\n"
+        "  }.unzip\n"
+        "  when(io.in.fire) {\n"
+        "    busy := true.B\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sc, "DMA.scala")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    sids = [e.event_id.split("::")[-1] for e in sevs]
+    assert "DMA.loadQ" in sids and "DMA.when" in sids, sids
+
+
 
 
 

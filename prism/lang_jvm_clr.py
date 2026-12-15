@@ -757,7 +757,9 @@ _SCALA_NAME = r"[A-Za-z_]\w*|`[^`]+`"
 _SCALA_PKG_NS_RX = re.compile(r"^package\s+(?!object\b)([A-Za-z_][\w.]*)")
 _SCALA_TYPE_RX = re.compile(r"^" + _SCALA_MODS + r"(class|trait|object|enum)\s+(" + _SCALA_NAME + r")")
 _SCALA_DEF_RX = re.compile(r"^" + _SCALA_MODS + r"def\s+(" + _SCALA_NAME + r"|[^\s\w(\[]+)")
-_SCALA_VAL_RX = re.compile(r"^" + _SCALA_MODS + r"(?:val|var|type|given)\s+(" + _SCALA_NAME + r")")
+_SCALA_VAL_RX = re.compile(
+    r"^" + _SCALA_MODS + r"(?:val|var|type|given)\s+(?:(" + _SCALA_NAME + r")|\(\s*(" + _SCALA_NAME + r"))"
+)
 
 
 def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
@@ -781,9 +783,10 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
         return ("member", m.group(1).strip("`"), func_kind)
     m = _SCALA_VAL_RX.match(h)
     if m:
-        return ("member", m.group(1).strip("`"), "const")
+        vname = (m.group(1) or m.group(2)).strip("`")
+        return ("member", vname, "const")
     if cls and has_body:
-        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite|check)\s*\(", h)
+        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite|check|when)\s*\(", h)
         if m_dsl:
             return ("member", m_dsl.group(1), "method")
         m_spec = re.search(r"\b(should|must|can|when|which|in)\s*(?:forAll\b.*)?$", h)
