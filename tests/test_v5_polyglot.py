@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v218"
+    assert PARSER_CACHE_VERSION == "prism-skel-v220"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7300,6 +7300,57 @@ def test_tier137_adif_68k_mcrl2_zil_p4info_extractors() -> None:
     pevs = extract_skeleton(p4, "l3.p4info")
     _assert_disjoint_invariants(pevs, len(p4.splitlines()))
     assert any("p4:tables.MyIngress.ipv4_lpm" in e.event_id for e in pevs)
+
+
+def test_tier138_rle_openrc_openair_genexpr_mpost_extractors() -> None:
+    # 1. Cellular Automata Golly RLE & Rule (.rle/.rule/.cells, #672)
+    rle = "#N Glider\nx = 3, y = 3, rule = B3/S23\nbob$2bo$3o!\n"
+    revs = extract_skeleton(rle, "glider.rle")
+    _assert_disjoint_invariants(revs, len(rle.splitlines()))
+    assert any("rle:3x3_B3_S23" in e.event_id for e in revs)
+
+    # 2. Linux Init & Firewall (.openrc/.dinit/.ufw, #673)
+    rc = 'description="OpenSSH"\ndepend() {\n  need net\n}\n'
+    ievs = extract_skeleton(rc, "sshd.openrc")
+    _assert_disjoint_invariants(ievs, len(rc.splitlines()))
+    assert any("init:depend" in e.event_id for e in ievs)
+
+    # 3. Aviation Airspace & Flight Plans (.openair/.fpl/.aixm, #674)
+    oa = "AC B\nAN SEATTLE CLASS B\nAL SFC\nAH 10000FT\n"
+    aevs = extract_skeleton(oa, "sea.openair")
+    _assert_disjoint_invariants(aevs, len(oa.splitlines()))
+    assert any("oa:B_SEATTLE_CLASS_B" in e.event_id for e in aevs)
+
+    # 4. Audio DSP GenExpr/Nyquist/Zyn (.genexpr/.nyq/.xiz, #675)
+    ge = "Param cutoff(1000);\nonepole(x, c) {\n  return x * c;\n}\n"
+    gevs = extract_skeleton(ge, "flt.genexpr")
+    _assert_disjoint_invariants(gevs, len(ge.splitlines()))
+    assert any("gen:onepole" in e.event_id for e in gevs)
+
+    # 5. MetaPost & PCB Excellon (.mpost/.excellon/.ipc356, #676)
+    mp = "prologues := 3;\nbeginfig(1);\n  draw fullcircle scaled 10;\nendfig;\n"
+    mevs = extract_skeleton(mp, "fig.mpost")
+    _assert_disjoint_invariants(mevs, len(mp.splitlines()))
+    assert any("mp:beginfig_1" in e.event_id for e in mevs)
+
+
+def test_cpp_lowercase_guard_macro_before_namespace() -> None:
+    # Real-OSS regression: ddspp_cpp/ddspp.h places lowercase warning-push/pop macros
+    # (`ddspp_warning_underlying_enum_type_begin`) alone on a line right before `namespace ddspp {`.
+    cpp = (
+        "ddspp_warning_begin\n\n"
+        "namespace ddspp\n{\n"
+        "  struct Header { int magic; };\n"
+        "  inline int decode(const Header& h) { return h.magic; }\n"
+        "}\n"
+        "ddspp_warning_end\n"
+    )
+    evs = extract_skeleton(cpp, "ddspp.h")
+    _assert_disjoint_invariants(evs, len(cpp.splitlines()))
+    by_sym = {e.event_id.split("::")[-1]: e for e in evs}
+    assert "ddspp" in by_sym and by_sym["ddspp"].kind == "block"
+    assert "ddspp.Header" in by_sym and by_sym["ddspp.Header"].kind == "class"
+    assert "ddspp.decode" in by_sym and by_sym["ddspp.decode"].kind == "func"
 
 
 

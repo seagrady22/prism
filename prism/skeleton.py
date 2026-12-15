@@ -723,6 +723,11 @@ __all__ = [
     "extract_process_calc_mcrl2_sygus_skeleton",
     "extract_if_zil_tads3_narrative_skeleton",
     "extract_net_ios_mikrotik_p4info_skeleton",
+    "extract_cellular_automata_golly_lsys_skeleton",
+    "extract_linux_init_openrc_dinit_fw_skeleton",
+    "extract_aviation_openair_fpl_aixm_skeleton",
+    "extract_audio_genexpr_nyquist_xiz_skeleton",
+    "extract_mpost_excellon_ipc356_cam_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1078,6 +1083,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mcrl2", ".lnt", ".svl", ".fm", ".hol", ".z3", ".sygus",
         ".zil", ".t3", ".tw2", ".cscript", ".chscript", ".quest", ".qsp", ".inform", ".mud",
         ".ios", ".quagga", ".mikrotik", ".p4info", ".rpki", ".roa",
+        ".rle", ".mc", ".cells", ".lif", ".life", ".lsys", ".rule", ".apg",
+        ".openrc", ".runit", ".ufw", ".ipfw", ".upstart", ".dinit", ".s6", ".shepherd", ".confd",
+        ".openair", ".fpl", ".lnmpln", ".aixm", ".iwxxm", ".nmea0183", ".arinc",
+        ".genexpr", ".rnbo", ".nyq", ".xiz", ".alga", ".orc2", ".sco2",
+        ".mpost", ".excellon", ".ipc356", ".kicad_jobset", ".gbr2", ".drl2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3574,35 +3584,53 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 idx = close_b + 1
                 continue
 
-            # Bare ALL-CAPS namespace/guard/warning marker on its own line (`CUB_NAMESPACE_BEGIN`, `DISABLE_WARNING_PUSH`, `QT_BEGIN_NAMESPACE`)
+            # Bare namespace/guard/warning marker on its own line (`CUB_NAMESPACE_BEGIN`, `DISABLE_WARNING_PUSH`, `ddspp_warning_..._begin`)
             if (
                 not in_class
                 and t.kind == "IDENT"
-                and _CPP_CAPS_MACRO_RX.match(t.text)
+                and t.text not in ("inline", "export")
                 and (idx + 1 >= hi or code_toks[idx + 1].start_line > t.end_line)
             ):
-                nxt = idx + 1
-                while nxt < hi and (
-                    code_toks[nxt].kind == "PREPROC"
-                    or (
-                        code_toks[nxt].kind == "IDENT"
-                        and _CPP_CAPS_MACRO_RX.match(code_toks[nxt].text)
-                        and (nxt + 1 >= hi or code_toks[nxt + 1].start_line > code_toks[nxt].end_line)
-                    )
-                ):
-                    nxt += 1
-                is_ns_marker = t.text.endswith(("_BEGIN", "_END", "_OPEN", "_CLOSE", "_NAMESPACE", "_NS", "_PUSH", "_POP")) or (
-                    nxt >= hi
-                    or (
-                        code_toks[nxt].kind == "IDENT"
+                is_caps_macro = bool(_CPP_CAPS_MACRO_RX.match(t.text))
+                is_lower_guard = (not is_caps_macro) and (
+                    t.text.lower().endswith(("_begin", "_end", "_open", "_close", "_namespace", "_push", "_pop"))
+                    or "_" in t.text
+                )
+                if is_caps_macro or is_lower_guard:
+                    nxt = idx + 1
+                    while nxt < hi and (
+                        code_toks[nxt].kind == "PREPROC"
+                        or (
+                            code_toks[nxt].kind == "IDENT"
+                            and (
+                                _CPP_CAPS_MACRO_RX.match(code_toks[nxt].text)
+                                or code_toks[nxt].text.lower().endswith(("_begin", "_end", "_push", "_pop", "_namespace"))
+                            )
+                            and (nxt + 1 >= hi or code_toks[nxt + 1].start_line > code_toks[nxt].end_line)
+                        )
+                    ):
+                        nxt += 1
+                    nxt_is_decl_kw = (
+                        nxt < hi
+                        and code_toks[nxt].kind == "IDENT"
                         and code_toks[nxt].text in ("namespace", "template", "class", "struct", "union", "enum", "using", "typedef", "extern")
                     )
-                )
-                if is_ns_marker:
-                    add_ev(f"{prefix}{t.text}", "const", t.start_line, t.end_line, _cpp_sig_text(lines, t.start_line, t.end_line))
-                    floor = max(floor, t.end_line)
-                    idx += 1
-                    continue
+                    nxt_is_ns_or_ext = (
+                        nxt < hi
+                        and code_toks[nxt].kind == "IDENT"
+                        and code_toks[nxt].text in ("namespace", "extern")
+                    )
+                    if is_caps_macro:
+                        is_ns_marker = t.text.endswith(("_BEGIN", "_END", "_OPEN", "_CLOSE", "_NAMESPACE", "_NS", "_PUSH", "_POP")) or nxt >= hi or nxt_is_decl_kw
+                    else:
+                        is_ns_marker = nxt_is_ns_or_ext or nxt >= hi or (
+                            t.text.lower().endswith(("_begin", "_end", "_open", "_close", "_namespace", "_push", "_pop")) and nxt_is_decl_kw
+                        )
+                    if is_ns_marker:
+                        add_ev(f"{prefix}{t.text}", "const", t.start_line, t.end_line, _cpp_sig_text(lines, t.start_line, t.end_line))
+                        floor = max(floor, t.end_line)
+                        idx += 1
+                        continue
 
             # namespace [inline] [a::b] { ... } or namespace alias = ...;
             if not in_class and (
@@ -8844,6 +8872,36 @@ def extract_net_ios_mikrotik_p4info_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_cellular_automata_golly_lsys_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier138 import extract_cellular_automata_golly_lsys_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_linux_init_openrc_dinit_fw_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier138 import extract_linux_init_openrc_dinit_fw_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aviation_openair_fpl_aixm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier138 import extract_aviation_openair_fpl_aixm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_audio_genexpr_nyquist_xiz_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier138 import extract_audio_genexpr_nyquist_xiz_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mpost_excellon_ipc356_cam_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier138 import extract_mpost_excellon_ipc356_cam_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10193,6 +10251,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_if_zil_tads3_narrative_skeleton(source, path, band=band)
     if suf in (".ios", ".quagga", ".mikrotik", ".p4info", ".rpki", ".roa"):
         return extract_net_ios_mikrotik_p4info_skeleton(source, path, band=band)
+    if suf in (".rle", ".mc", ".cells", ".lif", ".life", ".lsys", ".rule", ".apg"):
+        return extract_cellular_automata_golly_lsys_skeleton(source, path, band=band)
+    if suf in (".openrc", ".runit", ".ufw", ".ipfw", ".upstart", ".dinit", ".s6", ".shepherd", ".confd"):
+        return extract_linux_init_openrc_dinit_fw_skeleton(source, path, band=band)
+    if suf in (".openair", ".fpl", ".lnmpln", ".aixm", ".iwxxm", ".nmea0183", ".arinc"):
+        return extract_aviation_openair_fpl_aixm_skeleton(source, path, band=band)
+    if suf in (".genexpr", ".rnbo", ".nyq", ".xiz", ".alga", ".orc2", ".sco2"):
+        return extract_audio_genexpr_nyquist_xiz_skeleton(source, path, band=band)
+    if suf in (".mpost", ".excellon", ".ipc356", ".kicad_jobset", ".gbr2", ".drl2"):
+        return extract_mpost_excellon_ipc356_cam_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
