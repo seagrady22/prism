@@ -1238,6 +1238,11 @@ __all__ = [
     "extract_ccda_eastadl_mxsd_skeleton",
     "extract_dagman_task_runner_skeleton",
     "extract_carto_ysld_proj4_skeleton",
+    "extract_bio_phred_sequin_skeleton",
+    "extract_supply_chain_swid_skeleton",
+    "extract_systemd_repart_rpc_skeleton",
+    "extract_hls_dahlia_kicadfp_skeleton",
+    "extract_scene_ascii_art_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2179,6 +2184,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dagman", ".torque", ".tox", ".nox", ".invoke", ".doit",
         ".buck2", ".mlflow", ".kedro", ".prefect", ".dagster", ".flyte",
         ".ysld", ".css-sld", ".proj4", ".esri", ".avl", ".mid",
+        ".qual", ".phd", ".fsa", ".sqn",
+        ".sigstore", ".dsse", ".swid", ".minisig", ".b2",
+        ".repart", ".sysupdate", ".oomd", ".homed", ".rpc", ".shells",
+        ".dahlia", ".pipelinec", ".pymtl", ".rohd", ".kicad_fp",
+        ".art", ".tnd", ".xb",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13507,6 +13517,36 @@ def extract_carto_ysld_proj4_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_bio_phred_sequin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier241 import extract_bio_phred_sequin_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_supply_chain_swid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier241 import extract_supply_chain_swid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemd_repart_rpc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier241 import extract_systemd_repart_rpc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hls_dahlia_kicadfp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier241 import extract_hls_dahlia_kicadfp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scene_ascii_art_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier241 import extract_scene_ascii_art_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15994,6 +16034,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_dagman_task_runner_skeleton(source, path, band=band)
     if suf in (".ysld", ".css-sld", ".proj4", ".esri", ".avl", ".mid"):
         return extract_carto_ysld_proj4_skeleton(source, path, band=band)
+    if suf in (".qual", ".phd", ".fsa", ".sqn"):
+        return extract_bio_phred_sequin_skeleton(source, path, band=band)
+    if suf in (".sigstore", ".dsse", ".swid", ".minisig", ".b2"):
+        return extract_supply_chain_swid_skeleton(source, path, band=band)
+    if suf in (".repart", ".sysupdate", ".oomd", ".homed", ".rpc", ".shells"):
+        return extract_systemd_repart_rpc_skeleton(source, path, band=band)
+    if suf in (".dahlia", ".pipelinec", ".pymtl", ".rohd", ".kicad_fp"):
+        return extract_hls_dahlia_kicadfp_skeleton(source, path, band=band)
+    if suf in (".art", ".tnd", ".xb"):
+        return extract_scene_ascii_art_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

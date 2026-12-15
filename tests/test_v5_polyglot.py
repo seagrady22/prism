@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v384"
+    assert PARSER_CACHE_VERSION == "prism-skel-v385"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12357,6 +12357,38 @@ def test_ts_bdd_cucumber_step_definitions_heal23() -> None:
     assert any("When_I_switch_to_profile_string" in i for i in ids), ids
     assert any("Then_the_header_matches_string" in i for i in ids), ids
     assert len(evs) == 4, evs
+
+
+def test_tier241_extractors() -> None:
+    # 1. Bioinformatics Phred Quality, FASTA-FSA & NCBI Sequin (.fsa/.qual, #1187)
+    fsa = ">seq1 sample A\nACGTACGT\n>seq2 sample B\nTTAACCGG\n"
+    fevs = extract_skeleton(fsa, "reads.fsa")
+    _assert_disjoint_invariants(fevs, len(fsa.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. Software Supply-Chain Sigstore, DSSE, SWID & Minisig (.sigstore/.minisig, #1188)
+    sig = '{\n  "mediaType": "application/vnd.dev.sigstore.bundle+json;version=0.2",\n  "verificationMaterial": {},\n  "messageSignature": {}\n}\n'
+    sevs = extract_skeleton(sig, "release.sigstore")
+    _assert_disjoint_invariants(sevs, len(sig.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 3. systemd Repart/Sysupdate/OOMD & POSIX RPC/Shells (.repart/.shells, #1189)
+    rep = "[Partition]\nType=root\nFormat=ext4\n[Match]\nArchitecture=x86-64\n"
+    revs = extract_skeleton(rep, "10-root.repart")
+    _assert_disjoint_invariants(revs, len(rep.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. Hardware HLS Dahlia, PipelineC, PyMTL, ROHD & KiCad FP (.dahlia/.kicad_fp, #1190)
+    dah = "decl a: bit<32>[16 bank 4];\ndef dot(x: bit<32>) = {\n  return x;\n}\n"
+    devs = extract_skeleton(dah, "kernel.dahlia")
+    _assert_disjoint_invariants(devs, len(dah.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. ASCII/ANSI Scene Art & Text Diagrams (.art/.xb, #1191)
+    art = "TITLE: BANNER\n+--------+\n| PRISM  |\n+--------+\nSAUCE00\n"
+    aevs = extract_skeleton(art, "logo.art")
+    _assert_disjoint_invariants(aevs, len(art.splitlines()))
+    assert len(aevs) >= 1, aevs
 
 
 
