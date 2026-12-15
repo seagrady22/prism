@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v235"
+    assert PARSER_CACHE_VERSION == "prism-skel-v237"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7779,6 +7779,62 @@ def test_tier148_ipp_bnd_rnw_rgs_arc_extractors() -> None:
     aevs = extract_skeleton(arc, "web.arc")
     _assert_disjoint_invariants(aevs, len(arc.splitlines()))
     assert any("lisp:def_fib" in e.event_id for e in aevs)
+
+
+def test_tier149_ypp_vdm_ocio_mof_ftlh_extractors() -> None:
+    # 1. Bison/Flex C++ & Parser-Gen Specs (.ypp/.lpp/.jison/.sablecc, #727)
+    ypp = "%{\n#include <iostream>\n%}\n%token NUM\n%%\nexpr:\n  NUM;\n%%\nvoid yyerror(const char *s) {\n  (void)s;\n}\n"
+    yevs = extract_skeleton(ypp, "calc.ypp")
+    _assert_disjoint_invariants(yevs, len(ypp.splitlines()))
+    assert any("grammar:expr" in e.event_id for e in yevs)
+
+    # 2. VDM / Event-B / KORE Formal Methods (.vdmpp/.bum/.kore, #728)
+    vdm = "class Account\ninstance variables\n  bal : nat := 0;\noperations\n  public Deposit : nat ==> ()\n  Deposit(x) == bal := bal + x;\nend Account\n"
+    vevs = extract_skeleton(vdm, "bank.vdmpp")
+    _assert_disjoint_invariants(vevs, len(vdm.splitlines()))
+    assert any("vdm:Deposit" in e.event_id for e in vevs)
+
+    # 3. OpenColorIO / ACES CLF / OpenSim (.ocio/.clf/.osim, #729)
+    ocio = "ocio_profile_version: 2\nroles:\n  default: linear\ncolorspaces:\n  - !<ColorSpace>\n    name: ACEScg\n    family: ACES\n"
+    oevs = extract_skeleton(ocio, "config.ocio")
+    _assert_disjoint_invariants(oevs, len(ocio.splitlines()))
+    assert any("ocio:ColorSpace_ACEScg" in e.event_id for e in oevs)
+
+    # 4. CIM/WMI MOF & Windows PS1XML/ResW (.mof/.ps1xml/.resw/.wsc, #730)
+    mof = '#pragma namespace("\\\\\\\\.\\\\root\\\\cimv2")\nclass MSFT_Service {\n  string Name;\n};\n'
+    mevs = extract_skeleton(mof, "dsc.mof")
+    _assert_disjoint_invariants(mevs, len(mof.splitlines()))
+    assert any("mof:class_MSFT_Service" in e.event_id for e in mevs)
+
+    # 5. FreeMarker / JSP-Tag / XHTML / Surface Templates (.ftlh/.tag/.xhtml/.sface, #731)
+    ftlh = '<#ftl output_format="HTML">\n<#macro card title>\n  <section id="card">${title}</section>\n</#macro>\n'
+    fevs = extract_skeleton(ftlh, "card.ftlh")
+    _assert_disjoint_invariants(fevs, len(ftlh.splitlines()))
+    assert any("ftl:macro_card" in e.event_id for e in fevs)
+
+
+def test_elixir_multiline_sigil_module_attributes() -> None:
+    """Real-OSS Elixir heal: multi-line `@attr ~w(...)a` word-list sigils containing `fn`/`do`/`end`."""
+    src = (
+        "defmodule SafeParts do\n"
+        "  @safe_ops ~w(\n"
+        "    Kernel\n"
+        "    fn\n"
+        "    do\n"
+        "    end\n"
+        "  )a\n"
+        "\n"
+        "  def safe_ops, do: @safe_ops\n"
+        "end\n"
+        "\n"
+        "defmodule SecondMod do\n"
+        "  def ping, do: :pong\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "safe_parts.ex")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.event_id.endswith("SafeParts.safe_ops") and e.start_line == 2 and e.end_line == 7 for e in evs)
+    assert any(e.event_id.endswith("SecondMod.ping") for e in evs)
 
 
 

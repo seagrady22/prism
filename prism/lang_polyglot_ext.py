@@ -328,6 +328,7 @@ def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
     """Blank `#` comments, `\"\"\"`/`'''` heredocs, sigils, and quoted strings preserving line count."""
     out: list[str] = []
     heredoc: str | None = None
+    sigil_state: tuple[str, bool] | None = None
     for line in lines:
         buf: list[str] = []
         i = 0
@@ -342,6 +343,21 @@ def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
                     buf.append(" " * (q + 3 - i))
                     i = q + 3
                     heredoc = None
+                continue
+            if sigil_state is not None:
+                closer, raw_sigil = sigil_state
+                while i < n:
+                    if not raw_sigil and line[i] == "\\" and i + 1 < n:
+                        buf.append("  ")
+                        i += 2
+                        continue
+                    if line[i] == closer:
+                        buf.append(" ")
+                        i += 1
+                        sigil_state = None
+                        break
+                    buf.append(" ")
+                    i += 1
                 continue
             ch = line[i]
             if ch == "#":
@@ -365,6 +381,7 @@ def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
                     raw_sigil = line[i + 1].isupper()
                     buf.append("   ")
                     i += 3
+                    closed = False
                     while i < n:
                         if not raw_sigil and line[i] == "\\" and i + 1 < n:
                             buf.append("  ")
@@ -373,9 +390,12 @@ def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
                         if line[i] == closer:
                             buf.append(" ")
                             i += 1
+                            closed = True
                             break
                         buf.append(" ")
                         i += 1
+                    if not closed and delim in pairs:
+                        sigil_state = (closer, raw_sigil)
                     continue
             if ch in ('"', "'"):
                 qch = ch
@@ -654,6 +674,52 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 events.append(_ev(path, unique(full_name, first + 1), "method" if prefix else "func", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
+                continue
+
+            # Compile-time module-body multi-line sigil constants (`@safe_modules ~w( ... )a` or `words = ~w(...)`)
+            m_sigil = (
+                re.match(
+                    r"""^\s*(?:@([a-z_][A-Za-z0-9_?!]*)\s+|([a-z_][A-Za-z0-9_?!]*)\s*=\s*)~([A-Za-z])(\"{3}|'{3}|[\(\[\{<])""",
+                    lines[i],
+                )
+                if prefix and not _EX_ATTR_RX.match(lines[i])
+                else None
+            )
+            if m_sigil:
+                aname = m_sigil.group(1) or m_sigil.group(2)
+                sig_ch = m_sigil.group(3)
+                delim = m_sigil.group(4)
+                full_name = f"{prefix}.{aname}" if prefix else aname
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                end_idx = i
+                if delim in ('"""', "'''"):
+                    if lines[i].find(delim, m_sigil.end()) < 0:
+                        for j in range(i + 1, end_lim):
+                            end_idx = j
+                            if delim in lines[j]:
+                                break
+                else:
+                    closer = {"(": ")", "[": "]", "{": "}", "<": ">"}[delim]
+                    raw_sig = sig_ch.isupper()
+                    found_close = False
+                    for j in range(i, end_lim):
+                        ln_txt = lines[j]
+                        k = m_sigil.end() if j == i else 0
+                        end_idx = j
+                        while k < len(ln_txt):
+                            if not raw_sig and ln_txt[k] == "\\" and k + 1 < len(ln_txt):
+                                k += 2
+                                continue
+                            if ln_txt[k] == closer:
+                                found_close = True
+                                break
+                            k += 1
+                        if found_close:
+                            break
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
                 continue
 
             # Compile-time module-body multi-line data assignments (`country_attrs = [ ... ]` or `@core_checks [ ... ]` inside `defmodule`)
