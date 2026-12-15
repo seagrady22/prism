@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v371"
+    assert PARSER_CACHE_VERSION == "prism-skel-v372"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11964,6 +11964,39 @@ def test_tier230_extractors() -> None:
     bevs = extract_skeleton(bk, "docker.bake")
     _assert_disjoint_invariants(bevs, len(bk.splitlines()))
     assert len(bevs) >= 2, bevs
+
+
+def test_tier231_extractors() -> None:
+    """Tier-231 (#1137-#1141 -> 1,141 Universal Languages, Prism v27.8)."""
+    # 1. Debian Init/Substvars/Logcheck (.init/.substvars, #1137)
+    init = "### BEGIN INIT INFO\n# Provides: demo\n### END INIT INFO\nstart() {\n  echo ok\n}\n"
+    ievs = extract_skeleton(init, "svc.init")
+    _assert_disjoint_invariants(ievs, len(init.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 2. Coverage & Test Reports (.cover/.junit, #1138)
+    cov = "mode: set\npkg/a.go:10.1,12.2 1 1\npkg/b.go:20.1,25.2 2 0\n"
+    cevs = extract_skeleton(cov, "profile.cover")
+    _assert_disjoint_invariants(cevs, len(cov.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. SQLFluff & ASDF (.sqlfluff/.asdf, #1139)
+    sf = "[sqlfluff]\ndialect = postgres\n[sqlfluff:rules]\nmax_line_length = 120\n"
+    sevs = extract_skeleton(sf, "proj.sqlfluff")
+    _assert_disjoint_invariants(sevs, len(sf.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 4. Component Pascal / Modula-2 / CLU (.cp/.mod2, #1140)
+    cp = "MODULE Math;\nIMPORT Log;\nPROCEDURE Add(a, b: INTEGER): INTEGER;\nBEGIN RETURN a + b END Add;\nEND Math.\n"
+    pevs = extract_skeleton(cp, "Math.cp")
+    _assert_disjoint_invariants(pevs, len(cp.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 5. IBM S/370 HLASM & ISPF (.s370/.pan, #1141)
+    pan = ")ATTR DEFAULT(%+_)\n)BODY\n%=== MENU ===\n)INIT\n  &ZCMD = ''\n)END\n"
+    mevs = extract_skeleton(pan, "main.pan")
+    _assert_disjoint_invariants(mevs, len(pan.splitlines()))
+    assert len(mevs) >= 2, mevs
 
 
 

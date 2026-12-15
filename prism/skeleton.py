@@ -1188,6 +1188,11 @@ __all__ = [
     "extract_cfx_nastran_cfd_skeleton",
     "extract_compiler_ir_text_skeleton",
     "extract_ahdl_netplan_bake_skeleton",
+    "extract_debian_init_logcheck_skeleton",
+    "extract_coverage_test_report_skeleton",
+    "extract_sqlfluff_asdf_cfg_skeleton",
+    "extract_comppascal_mod2_clu_skeleton",
+    "extract_ibm_s370_ispf_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2071,6 +2076,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ccl", ".f06", ".f04", ".ensight", ".cse", ".trn",
         ".lir", ".sir", ".vir", ".wir", ".eir",
         ".ahdl", ".qws", ".netplan", ".networkd", ".bake",
+        ".init", ".substvars", ".logcheck",
+        ".cover", ".cov", ".jacoco", ".clover", ".cobertura", ".junit", ".xunit",
+        ".sqlfluff", ".asdf",
+        ".cp", ".mod2", ".equ", ".spc",
+        ".s370", ".pan", ".skel",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13085,6 +13095,36 @@ def extract_ahdl_netplan_bake_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_debian_init_logcheck_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier231 import extract_debian_init_logcheck_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_coverage_test_report_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier231 import extract_coverage_test_report_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sqlfluff_asdf_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier231 import extract_sqlfluff_asdf_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_comppascal_mod2_clu_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier231 import extract_comppascal_mod2_clu_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ibm_s370_ispf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier231 import extract_ibm_s370_ispf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15472,6 +15512,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_compiler_ir_text_skeleton(source, path, band=band)
     if suf in (".ahdl", ".qws", ".netplan", ".networkd", ".bake"):
         return extract_ahdl_netplan_bake_skeleton(source, path, band=band)
+    if suf in (".init", ".substvars", ".logcheck"):
+        return extract_debian_init_logcheck_skeleton(source, path, band=band)
+    if suf in (".cover", ".cov", ".jacoco", ".clover", ".cobertura", ".junit", ".xunit"):
+        return extract_coverage_test_report_skeleton(source, path, band=band)
+    if suf in (".sqlfluff", ".asdf"):
+        return extract_sqlfluff_asdf_cfg_skeleton(source, path, band=band)
+    if suf in (".cp", ".mod2", ".equ", ".spc"):
+        return extract_comppascal_mod2_clu_skeleton(source, path, band=band)
+    if suf in (".s370", ".pan", ".skel"):
+        return extract_ibm_s370_ispf_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
