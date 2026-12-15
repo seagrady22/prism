@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v395"
+    assert PARSER_CACHE_VERSION == "prism-skel-v396"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12690,6 +12690,38 @@ def test_tier248_extractors() -> None:
     zevs = extract_skeleton(zmx, "lens.zemax")
     _assert_disjoint_invariants(zevs, len(zmx.splitlines()))
     assert len(zevs) >= 3, zevs
+
+
+def test_tier249_extractors() -> None:
+    # 1. SyGuS-IF Synthesis, SMT-LIB, XCSP3 & ASP-Core-2 (.sy/.smtlib/.xcsp3/.lp4, #1227)
+    sy = "(set-logic LIA)\n(synth-fun max2 ((x Int) (y Int)) Int)\n(constraint (>= (max2 x y) x))\n(check-synth)\n"
+    sevs = extract_skeleton(sy, "max2.sy")
+    _assert_disjoint_invariants(sevs, len(sy.splitlines()))
+    assert len(sevs) >= 3, sevs
+
+    # 2. SystemRDL, CERN Cheby & Xilinx XNF (.systemrdl/.cheby/.xnf, #1228)
+    rdl = "addrmap uart {\n  reg ctrl {\n    field en[0:0] = 0;\n  };\n};\n"
+    revs = extract_skeleton(rdl, "uart.systemrdl")
+    _assert_disjoint_invariants(revs, len(rdl.splitlines()))
+    assert len(revs) >= 3, revs
+
+    # 3. Nuclear PHITS/ENDF & APBS/Tinker (.phits/.apbs/.tinker, #1229)
+    ph = "[ Title ]\nShield\n[ Parameters ]\n  maxcas = 100\n[ Material ]\n  mat[1] Fe 1.0\n"
+    pevs = extract_skeleton(ph, "shield.phits")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 4. BioC Biomedical XML & PubTator (.bioc/.pubtator/.pdbx, #1230)
+    bc = "<collection>\n  <document>\n    <passage><text>TP53</text></passage>\n  </document>\n</collection>\n"
+    bevs = extract_skeleton(bc, "corpus.bioc")
+    _assert_disjoint_invariants(bevs, len(bc.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 5. IGS GNSS Bias, IRR & MITRE MAEC (.bia/.irr/.maec, #1231)
+    bia = "+FILE/REFERENCE\n DESCRIPTION IGS\n+BIAS/SOLUTION\n OSB G01 C1C 2026:001:00000 0.12\n"
+    gevs = extract_skeleton(bia, "igs.bia")
+    _assert_disjoint_invariants(gevs, len(bia.splitlines()))
+    assert len(gevs) >= 2, gevs
 
 
 

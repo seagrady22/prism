@@ -1278,6 +1278,11 @@ __all__ = [
     "extract_flight_aero_sim_skeleton",
     "extract_seismo_climate_model_skeleton",
     "extract_optics_openrpc_hol_skeleton",
+    "extract_sygus_smtlib_xcsp3_skeleton",
+    "extract_systemrdl_cheby_xnf_skeleton",
+    "extract_nuclear_phits_apbs_skeleton",
+    "extract_bioc_pubtator_clinical_skeleton",
+    "extract_gnss_bia_irr_maec_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2259,6 +2264,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".jsbsim", ".yasim", ".airfoil", ".xfoil", ".xfl", ".openrocket",
         ".ndk", ".nordic", ".sfile", ".wrf", ".roms", ".mitgcm", ".cesm", ".nemo",
         ".zemax", ".codev", ".lumerical", ".eznec", ".openrpc", ".legalruleml", ".nuprl", ".lambdaprolog",
+        ".sy", ".smtlib", ".xcsp3", ".lp4",
+        ".systemrdl", ".cheby", ".airhdl", ".xnf", ".vlib",
+        ".endf", ".pendf", ".phits", ".openmc", ".tinker", ".apbs",
+        ".bioc", ".pubtator", ".snomed", ".loinc", ".pdbx", ".cif2",
+        ".bia", ".geoid", ".irr", ".openconfig", ".maec", ".attack",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13850,6 +13860,36 @@ def extract_optics_openrpc_hol_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_sygus_smtlib_xcsp3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier249 import extract_sygus_smtlib_xcsp3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemrdl_cheby_xnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier249 import extract_systemrdl_cheby_xnf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nuclear_phits_apbs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier249 import extract_nuclear_phits_apbs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bioc_pubtator_clinical_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier249 import extract_bioc_pubtator_clinical_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnss_bia_irr_maec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier249 import extract_gnss_bia_irr_maec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16417,6 +16457,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_seismo_climate_model_skeleton(source, path, band=band)
     if suf in (".zemax", ".codev", ".lumerical", ".eznec", ".openrpc", ".legalruleml", ".nuprl", ".lambdaprolog"):
         return extract_optics_openrpc_hol_skeleton(source, path, band=band)
+    if suf in (".sy", ".smtlib", ".xcsp3", ".lp4"):
+        return extract_sygus_smtlib_xcsp3_skeleton(source, path, band=band)
+    if suf in (".systemrdl", ".cheby", ".airhdl", ".xnf", ".vlib"):
+        return extract_systemrdl_cheby_xnf_skeleton(source, path, band=band)
+    if suf in (".endf", ".pendf", ".phits", ".openmc", ".tinker", ".apbs"):
+        return extract_nuclear_phits_apbs_skeleton(source, path, band=band)
+    if suf in (".bioc", ".pubtator", ".snomed", ".loinc", ".pdbx", ".cif2"):
+        return extract_bioc_pubtator_clinical_skeleton(source, path, band=band)
+    if suf in (".bia", ".geoid", ".irr", ".openconfig", ".maec", ".attack"):
+        return extract_gnss_bia_irr_maec_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
