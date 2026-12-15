@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v410"
+    assert PARSER_CACHE_VERSION == "prism-skel-v411"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -13100,6 +13100,38 @@ def test_tier257_extractors() -> None:
     sevs = extract_skeleton(sq, ".sqliterc")
     _assert_disjoint_invariants(sevs, len(sq.splitlines()))
     assert len(sevs) >= 2, sevs
+
+
+def test_tier258_extractors() -> None:
+    # 1. Population Genetics IMPUTE2/BEAGLE (.beagle/.sample, #1272)
+    sm = "ID_1 ID_2 missing\n0 0 0\nFAM1 IND1 0.01\n"
+    sevs = extract_skeleton(sm, "pop.sample")
+    _assert_disjoint_invariants(sevs, len(sm.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. Formal Verification Sally/MCMT/Electrum (.sally/.mcmt, #1273)
+    sa = "(define-state-type S ((x Int)))\n(define-transition-system T S (= x 0) (= next.x (+ x 1)))\n(query T (>= x 0))\n"
+    saevs = extract_skeleton(sa, "sys.sally")
+    _assert_disjoint_invariants(saevs, len(sa.splitlines()))
+    assert len(saevs) >= 3, saevs
+
+    # 3. NLP CoNLL-2012/CCGbank/ARPAbet (.conll12/.parg, #1274)
+    cn = "#begin document (bc/00/doc1); part 000\nbc 0 0 Hello\n#end document\n"
+    cevs = extract_skeleton(cn, "doc.conll12")
+    _assert_disjoint_invariants(cevs, len(cn.splitlines()))
+    assert len(cevs) >= 1, cevs
+
+    # 4. Debian & R Environment RC (.quiltrc/.Renviron, #1275)
+    re_txt = "R_LIBS_USER=~/R/lib\nOMP_NUM_THREADS=4\n"
+    revs = extract_skeleton(re_txt, ".Renviron")
+    _assert_disjoint_invariants(revs, len(re_txt.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 5. MetricsQL/NRQL & VAX/SPC700 ASM (.nrql/.spc700, #1276)
+    nq = "SELECT average(duration) FROM Transaction\nWHERE appName = 'api'\nFACET name TIMESERIES\n"
+    nevs = extract_skeleton(nq, "q.nrql")
+    _assert_disjoint_invariants(nevs, len(nq.splitlines()))
+    assert len(nevs) >= 3, nevs
 
 
 

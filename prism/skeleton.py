@@ -1323,6 +1323,11 @@ __all__ = [
     "extract_mpc_ades_astro_skeleton",
     "extract_gnss_cdo_xrd_skeleton",
     "extract_cli_sci_tool_rc_skeleton",
+    "extract_impute_beagle_geno_skeleton",
+    "extract_sally_mcmt_formal_skeleton",
+    "extract_conll12_ccg_nlp_skeleton",
+    "extract_debian_renv_rc_skeleton",
+    "extract_metricsql_vax_asm_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2350,6 +2355,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ades", ".rwo", ".mpc", ".jpl", ".grf",
         ".trop", ".nme", ".cdo", ".xy", ".mdi", ".cpi",
         ".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc",
+        ".beagle", ".impute", ".phased", ".lgen", ".sample",
+        ".sally", ".mcmt", ".larch", ".lcl", ".electrum", ".obj3", ".ab",
+        ".conll12", ".ontonotes", ".auto", ".parg", ".arpabet", ".cex",
+        ".quiltrc", ".lintianrc", ".sbuildrc", ".pbuilderrc", ".devscripts", ".dput", ".renviron",
+        ".metricql", ".nrql", ".vax", ".spc700", ".cigar", ".hgvs",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2371,6 +2381,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".projectile", ".dir-locals",
         ".zshenv", ".bash_logout",
         ".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc",
+        ".quiltrc", ".lintianrc", ".sbuildrc", ".pbuilderrc", ".devscripts", ".dput", ".renviron", ".Renviron",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -14269,6 +14280,36 @@ def extract_cli_sci_tool_rc_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_impute_beagle_geno_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier258 import extract_impute_beagle_geno_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sally_mcmt_formal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier258 import extract_sally_mcmt_formal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_conll12_ccg_nlp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier258 import extract_conll12_ccg_nlp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_debian_renv_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier258 import extract_debian_renv_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_metricsql_vax_asm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier258 import extract_metricsql_vax_asm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16926,6 +16967,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gnss_cdo_xrd_skeleton(source, path, band=band)
     if suf in (".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc") or Path(path).name.lower() in (".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc"):
         return extract_cli_sci_tool_rc_skeleton(source, path, band=band)
+    if suf in (".beagle", ".impute", ".phased", ".lgen", ".sample"):
+        return extract_impute_beagle_geno_skeleton(source, path, band=band)
+    if suf in (".sally", ".mcmt", ".larch", ".lcl", ".electrum", ".obj3", ".ab"):
+        return extract_sally_mcmt_formal_skeleton(source, path, band=band)
+    if suf in (".conll12", ".ontonotes", ".auto", ".parg", ".arpabet", ".cex"):
+        return extract_conll12_ccg_nlp_skeleton(source, path, band=band)
+    if suf in (".quiltrc", ".lintianrc", ".sbuildrc", ".pbuilderrc", ".devscripts", ".dput", ".renviron") or Path(path).name.lower() in (".quiltrc", ".lintianrc", ".sbuildrc", ".pbuilderrc", ".devscripts", ".dput", ".renviron"):
+        return extract_debian_renv_rc_skeleton(source, path, band=band)
+    if suf in (".metricql", ".nrql", ".vax", ".spc700", ".cigar", ".hgvs"):
+        return extract_metricsql_vax_asm_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
