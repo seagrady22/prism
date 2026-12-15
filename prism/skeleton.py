@@ -1098,6 +1098,11 @@ __all__ = [
     "extract_gold_jflex_grammar_skeleton",
     "extract_cobol_itk_skeleton",
     "extract_aafig_mpx_changelog_skeleton",
+    "extract_citation_cff_bibtex_skeleton",
+    "extract_openapi_swagger_osv_skeleton",
+    "extract_xyce_kicad_pads_skeleton",
+    "extract_trelby_highland_sfen_skeleton",
+    "extract_latex_aux_index_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1890,6 +1895,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gold", ".jf",
         ".cobol", ".itk",
         ".aafigure", ".mpx", ".changelog",
+        ".cff", ".codemeta", ".bibtex",
+        ".openapi", ".swagger", ".osv",
+        ".xyce", ".kicad", ".pads",
+        ".trelby", ".highland", ".sfen",
+        ".aux", ".lof", ".lot", ".blg", ".ilg",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12075,6 +12085,36 @@ def extract_aafig_mpx_changelog_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_citation_cff_bibtex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier213 import extract_citation_cff_bibtex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_openapi_swagger_osv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier213 import extract_openapi_swagger_osv_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xyce_kicad_pads_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier213 import extract_xyce_kicad_pads_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_trelby_highland_sfen_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier213 import extract_trelby_highland_sfen_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_latex_aux_index_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier213 import extract_latex_aux_index_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14280,6 +14320,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cobol_itk_skeleton(source, path, band=band)
     if suf in (".aafigure", ".mpx", ".changelog"):
         return extract_aafig_mpx_changelog_skeleton(source, path, band=band)
+    if suf in (".cff", ".codemeta", ".bibtex"):
+        return extract_citation_cff_bibtex_skeleton(source, path, band=band)
+    if suf in (".openapi", ".swagger", ".osv"):
+        return extract_openapi_swagger_osv_skeleton(source, path, band=band)
+    if suf in (".xyce", ".kicad", ".pads"):
+        return extract_xyce_kicad_pads_skeleton(source, path, band=band)
+    if suf in (".trelby", ".highland", ".sfen"):
+        return extract_trelby_highland_sfen_skeleton(source, path, band=band)
+    if suf in (".aux", ".lof", ".lot", ".blg", ".ilg"):
+        return extract_latex_aux_index_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

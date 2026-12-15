@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v341"
+    assert PARSER_CACHE_VERSION == "prism-skel-v342"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11046,6 +11046,39 @@ def test_swift_leading_comma_and_bracket_extension() -> None:
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     ids = {e.event_id.split("::", 1)[1] for e in evs}
     assert "PrefsVC.reload" in ids and "[String].trimmed" in ids, ids
+
+
+def test_tier213_extractors() -> None:
+    """Tier-213 (#1047-#1051 -> 1,051 Universal Languages, Prism v26.0)."""
+    # 1. Citation CFF / BibTeX (.cff, #1047)
+    cf = "cff-version: 1.2.0\ntitle: Prism\nauthors:\n  - family-names: Grady\n"
+    cevs = extract_skeleton(cf, "CITATION.cff")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. OpenAPI / Swagger / OSV (.openapi, #1048)
+    oa = "openapi: 3.1.0\npaths:\n  /v1/health:\n    get:\n      summary: ok\n"
+    oevs = extract_skeleton(oa, "api.openapi")
+    _assert_disjoint_invariants(oevs, len(oa.splitlines()))
+    assert len(oevs) >= 3, oevs
+
+    # 3. Xyce / KiCad / PADS (.xyce, #1049)
+    xy = ".SUBCKT inv in out\nM1 out in 0 0 NMOS\n.ENDS\n.TRAN 1n 100n\n"
+    xevs = extract_skeleton(xy, "amp.xyce")
+    _assert_disjoint_invariants(xevs, len(xy.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+    # 4. Trelby / Highland / Shogi SFEN (.highland, #1050)
+    hl = "# ACT I\nINT. LAB - NIGHT\nScreens glow.\nEXT. STREET - DAWN\nRain falls.\n"
+    hevs = extract_skeleton(hl, "film.highland")
+    _assert_disjoint_invariants(hevs, len(hl.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 5. LaTeX Aux / Index (.aux, #1051)
+    ax = "\\newlabel{sec:intro}{{1}{1}}\n\\bibcite{knuth84}{1}\n"
+    aevs = extract_skeleton(ax, "paper.aux")
+    _assert_disjoint_invariants(aevs, len(ax.splitlines()))
+    assert len(aevs) >= 2, aevs
 
 
 
