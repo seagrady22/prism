@@ -813,6 +813,11 @@ __all__ = [
     "extract_gem5_isa_aarch64_baksmali_hdl_skeleton",
     "extract_dtrace_vtk_trc_lapw_sci_skeleton",
     "extract_spin_gdmo_postscript_alt_lang_skeleton",
+    "extract_dotnet_t4_edmx_ruleset_skeleton",
+    "extract_biblatex_bbx_cbx_lbx_skeleton",
+    "extract_salesforce_aura_vf_relaxng_skeleton",
+    "extract_drawio_excalidraw_vrscene_diag_skeleton",
+    "extract_dmm_craft_menudef_uncrustify_cfg_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1258,6 +1263,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".isa", ".aarch64", ".msp430", ".baksmali", ".systemc", ".vla", ".ger",
         ".dtrace", ".kprobe", ".bpf", ".trc", ".vtm", ".elk", ".exciting", ".wien2k", ".vcell",
         ".spin", ".gdmo", ".postscript", ".metapost", ".reason", ".fsharp", ".hylang", ".fortress", ".halide", ".taco",
+        ".tt", ".ttinclude", ".t4", ".edmx", ".xamlx", ".ruleset", ".globalconfig", ".dotsettings", ".svc",
+        ".bbx", ".cbx", ".lbx", ".dbx", ".ist",
+        ".aura", ".vf", ".design", ".tokens", ".wsdl2", ".xsd2", ".xsl2", ".relaxng",
+        ".drawio", ".excalidraw", ".dia", ".fig", ".xfig", ".vrscene", ".mitsuba", ".xbm",
+        ".dmm", ".craft", ".sfs", ".menudef", ".kos", ".pawn", ".denizen", ".uncrustify", ".astylerc", ".gitmodules", ".codeowners",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2368,6 +2378,11 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 or "function" in raw_ln
                 or bool(re.search(r"=\s*(?:abstract\s+)?class\b", raw_ln))
                 or raw_ln.rstrip().endswith(("{", "[", "(", "`"))
+                or (
+                    raw_ln.rstrip().endswith("=")
+                    and i + 1 < len(lines)
+                    and lines[i + 1].lstrip().startswith(("`", "{", "[", "(", "function", "async", "class"))
+                )
                 or (raw_ln.count("`") % 2 == 1)
                 or name.isupper()
                 or (name[0].isupper() and "=" in raw_ln)
@@ -9582,6 +9597,36 @@ def extract_spin_gdmo_postscript_alt_lang_skeleton(source: str, path: str, *, ba
     return _fn(source, path, band=band)
 
 
+def extract_dotnet_t4_edmx_ruleset_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier156 import extract_dotnet_t4_edmx_ruleset_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_biblatex_bbx_cbx_lbx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier156 import extract_biblatex_bbx_cbx_lbx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_salesforce_aura_vf_relaxng_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier156 import extract_salesforce_aura_vf_relaxng_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_drawio_excalidraw_vrscene_diag_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier156 import extract_drawio_excalidraw_vrscene_diag_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dmm_craft_menudef_uncrustify_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier156 import extract_dmm_craft_menudef_uncrustify_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11111,6 +11156,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_dtrace_vtk_trc_lapw_sci_skeleton(source, path, band=band)
     if suf in (".spin", ".gdmo", ".postscript", ".metapost", ".reason", ".fsharp", ".hylang", ".fortress", ".halide", ".taco"):
         return extract_spin_gdmo_postscript_alt_lang_skeleton(source, path, band=band)
+    if suf in (".tt", ".ttinclude", ".t4", ".edmx", ".xamlx", ".ruleset", ".globalconfig", ".dotsettings", ".svc"):
+        return extract_dotnet_t4_edmx_ruleset_skeleton(source, path, band=band)
+    if suf in (".bbx", ".cbx", ".lbx", ".dbx", ".ist"):
+        return extract_biblatex_bbx_cbx_lbx_skeleton(source, path, band=band)
+    if suf in (".aura", ".vf", ".design", ".tokens", ".wsdl2", ".xsd2", ".xsl2", ".relaxng"):
+        return extract_salesforce_aura_vf_relaxng_skeleton(source, path, band=band)
+    if suf in (".drawio", ".excalidraw", ".dia", ".fig", ".xfig", ".vrscene", ".mitsuba", ".xbm"):
+        return extract_drawio_excalidraw_vrscene_diag_skeleton(source, path, band=band)
+    if suf in (".dmm", ".craft", ".sfs", ".menudef", ".kos", ".pawn", ".denizen", ".uncrustify", ".astylerc", ".gitmodules", ".codeowners"):
+        return extract_dmm_craft_menudef_uncrustify_cfg_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

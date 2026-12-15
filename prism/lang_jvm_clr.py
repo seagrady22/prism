@@ -925,6 +925,24 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
 
     walk(0, len(lines), "", "", True)
     out = [ev for ev in events if ev is not None]
+    if cs and not out:
+        after_imp = import_spans[-1][1] if import_spans else 0
+        code_lines = [idx for idx in range(after_imp, len(lines)) if ml[idx].strip()]
+        if code_lines:
+            cur = code_lines[0]
+            last_code = code_lines[-1]
+            chunk_idx = 0
+            while cur <= last_code:
+                hi_c = min(last_code, cur + 119)
+                while cur <= hi_c and not lines[cur].strip():
+                    cur += 1
+                while hi_c >= cur and not lines[hi_c].strip():
+                    hi_c -= 1
+                if cur <= hi_c:
+                    chunk_idx += 1
+                    lbl = "top_level" if chunk_idx == 1 else f"top_level_L{cur + 1}"
+                    out.append(make(unique(lbl, cur + 1), "block", cur + 1, hi_c + 1, _clip(lines[cur].strip())))
+                cur = hi_c + 1
     if import_spans:
         start = import_spans[0][0]
         end = import_spans[-1][1]

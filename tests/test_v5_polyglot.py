@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v245"
+    assert PARSER_CACHE_VERSION == "prism-skel-v247"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8094,6 +8094,68 @@ def test_tier155_master_rdf_isa_dtrace_spin_extractors() -> None:
     sevs = extract_skeleton(sp, "blink.spin")
     _assert_disjoint_invariants(sevs, len(sp.splitlines()))
     assert any("spin:PUB_Main" in e.event_id for e in sevs)
+
+
+def test_tier156_t4_biblatex_aura_drawio_dmm_extractors() -> None:
+    # 1. .NET T4 / EDMX / Roslyn Ruleset (.tt/.edmx/.ruleset, #762)
+    tt = '<#@ template debug="false" language="C#" #>\n<#@ parameter name="Model" #>\n<#+\npublic string Upper(string s) {\n  return s;\n}\n#>\n'
+    tevs = extract_skeleton(tt, "gen.tt")
+    _assert_disjoint_invariants(tevs, len(tt.splitlines()))
+    assert any("t4:template_template" in e.event_id for e in tevs)
+    assert any("t4:fn_Upper" in e.event_id for e in tevs)
+
+    # 2. BibLaTeX Style/Citation/Localization (.bbx/.cbx/.lbx/.ist, #763)
+    bbx = "\\ProvidesFile{ieee.bbx}\n\\DeclareBibliographyDriver{article}{\n  \\usebibmacro{bibindex}\n}\n"
+    bevs = extract_skeleton(bbx, "ieee.bbx")
+    _assert_disjoint_invariants(bevs, len(bbx.splitlines()))
+    assert any("biblatex:DeclareBibliographyDriver_article" in e.event_id for e in bevs)
+
+    # 3. Salesforce Aura / Visualforce / RelaxNG (.aura/.vf/.relaxng, #764)
+    au = '<aura:component controller="CardCtrl">\n  <aura:attribute name="title" type="String"/>\n  <aura:method name="refresh"/>\n</aura:component>\n'
+    aevs = extract_skeleton(au, "Card.aura")
+    _assert_disjoint_invariants(aevs, len(au.splitlines()))
+    assert any("sfdc:component_CardCtrl" in e.event_id for e in aevs)
+
+    # 4. Draw.io / Excalidraw / V-Ray / Mitsuba (.drawio/.vrscene/.mitsuba, #765)
+    dr = '<mxfile>\n  <diagram name="System">\n    <mxGraphModel/>\n  </diagram>\n</mxfile>\n'
+    devs = extract_skeleton(dr, "arch.drawio")
+    _assert_disjoint_invariants(devs, len(dr.splitlines()))
+    assert any("diag:diagram_System" in e.event_id for e in devs)
+
+    # 5. BYOND DMM / KSP Craft / MenuDef / Uncrustify (.dmm/.craft/.uncrustify, #766)
+    cr = "ship = MunLander\nPART\n{\n  part = mk1pod\n}\n"
+    cevs = extract_skeleton(cr, "ship.craft")
+    _assert_disjoint_invariants(cevs, len(cr.splitlines()))
+    assert any("ksp:PART" in e.event_id for e in cevs)
+
+
+def test_csharp_top_level_statements_and_ts_nextline_template_const() -> None:
+    # Real-OSS heal 1 (Wave 162 faceaisharp_cs): C# 9+ top-level statements Program.cs
+    cs_src = (
+        "using System;\n"
+        "using System.CommandLine;\n\n"
+        "var root = new RootCommand(\"cli\");\n"
+        "root.SetAction(_ => 0);\n"
+        "return await root.Parse(args).InvokeAsync();\n"
+    )
+    cs_evs = extract_skeleton(cs_src, "Program.cs")
+    _assert_disjoint_invariants(cs_evs, len(cs_src.splitlines()))
+    assert any(e.kind == "imports" for e in cs_evs)
+    assert any("top_level" in e.event_id for e in cs_evs)
+
+    # Real-OSS heal 2 (Wave 162 chatgl_ts): TS non-exported const with `=\n` template literal
+    ts_src = (
+        "const fragShader =\n"
+        "`precision mediump float;\n"
+        "void main() {\n"
+        "  gl_FragColor = vec4(1.0);\n"
+        "}`;\n\n"
+        "export function compile(): void {}\n"
+    )
+    ts_evs = extract_skeleton(ts_src, "render.ts")
+    _assert_disjoint_invariants(ts_evs, len(ts_src.splitlines()))
+    assert any(e.event_id.endswith("::fragShader") and e.start_line == 1 and e.end_line == 5 for e in ts_evs)
+    assert any(e.event_id.endswith("::compile") for e in ts_evs)
 
 
 
