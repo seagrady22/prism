@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v323"
+    assert PARSER_CACHE_VERSION == "prism-skel-v325"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10549,6 +10549,62 @@ def test_tier201_extractors() -> None:
     _assert_disjoint_invariants(rb_evs, len(rb_dsl.splitlines()))
     init_ev = next(e for e in rb_evs if e.kind == "block" and "initializer" in e.event_id)
     assert init_ev.start_line == 3 and init_ev.end_line == 7, rb_evs
+
+
+def test_tier202_extractors() -> None:
+    """Tier-202 (#992-#996 -> 996 Universal Languages, Prism v24.9)."""
+    # 1. CSON (.cson, #992)
+    cs = "scopeName: 'source.python'\nname: 'Python'\npatterns:\n  [\n    include: '#strings'\n  ]\n"
+    cevs = extract_skeleton(cs, "python.cson")
+    _assert_disjoint_invariants(cevs, len(cs.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. JST Templates (.jst, #993)
+    jt = "<% if (user) { %>\n  <h1><%= user.name %></h1>\n<% } %>\n"
+    jevs = extract_skeleton(jt, "card.jst")
+    _assert_disjoint_invariants(jevs, len(jt.splitlines()))
+    assert len(jevs) >= 1, jevs
+
+    # 3. Ada GNAT .adc (#994)
+    ad = "pragma Restrictions (No_Tasking);\npragma Profile (Ravenscar);\n"
+    aevs = extract_skeleton(ad, "gnat.adc")
+    _assert_disjoint_invariants(aevs, len(ad.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 4. Procmail (.procmail, #995)
+    pm = "MAILDIR=$HOME/Mail\n:0:\n* ^Subject:.*PATCH\npatches/\n"
+    pevs = extract_skeleton(pm, "rules.procmail")
+    _assert_disjoint_invariants(pevs, len(pm.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 5. Radare2 (.radare2, #996)
+    r2 = "aaa\ns main\npdf @ main\n"
+    revs = extract_skeleton(r2, "analyze.radare2")
+    _assert_disjoint_invariants(revs, len(r2.splitlines()))
+    assert len(revs) >= 1, revs
+
+    # Wave 208 core heals:
+    # (a) Haskell GHC MagicHash (`#`) identifiers (`anyAsciiDecimalWord#`)
+    hs_mh = (
+        "{-# LANGUAGE UnboxedTuples, MagicHash #-}\n"
+        "module Numbers where\n"
+        "anyAsciiDecimalWord# :: Addr# -> Word#\n"
+        "anyAsciiDecimalWord# s = 0##\n"
+    )
+    mh_evs = extract_skeleton(hs_mh, "Numbers.hs")
+    _assert_disjoint_invariants(mh_evs, len(hs_mh.splitlines()))
+    assert any("anyAsciiDecimalWord#" in e.event_id for e in mh_evs), mh_evs
+
+    # (b) OCaml / HOL Light uppercase `let THEOREM = prove ...` bindings
+    ml_hol = (
+        "open Parser\n"
+        "let REAL_OF_NUM_LT = prove\n"
+        " (`!m n. &m < &n <=> m < n`,\n"
+        "  REWRITE_TAC[]);;\n"
+    )
+    ml_evs = extract_skeleton(ml_hol, "real.ml")
+    _assert_disjoint_invariants(ml_evs, len(ml_hol.splitlines()))
+    assert any("REAL_OF_NUM_LT" in e.event_id for e in ml_evs), ml_evs
 
 
 

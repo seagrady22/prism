@@ -1043,6 +1043,11 @@ __all__ = [
     "extract_geda_pcb_drc_lvs_skeleton",
     "extract_rscript_rpres_skeleton",
     "extract_xbel_sami_skeleton",
+    "extract_cson_config_skeleton",
+    "extract_js_jst_template_skeleton",
+    "extract_ada_gnat_ali_adc_skeleton",
+    "extract_procmail_exim4_skeleton",
+    "extract_radare2_valgrind_prof_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1780,6 +1785,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pcb", ".drc", ".lvs", ".pex", ".rcx",
         ".rscript", ".rpres",
         ".xbel", ".sami",
+        ".cson",
+        ".jst",
+        ".ali", ".adc",
+        ".procmail", ".exim4",
+        ".radare2", ".valgrind", ".pprof", ".prof",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11605,6 +11615,36 @@ def extract_xbel_sami_skeleton(source: str, path: str, *, band: str | None = Non
     return _fn(source, path, band=band)
 
 
+def extract_cson_config_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier202 import extract_cson_config_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_js_jst_template_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier202 import extract_js_jst_template_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ada_gnat_ali_adc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier202 import extract_ada_gnat_ali_adc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_procmail_exim4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier202 import extract_procmail_exim4_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_radare2_valgrind_prof_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier202 import extract_radare2_valgrind_prof_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13700,6 +13740,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_rscript_rpres_skeleton(source, path, band=band)
     if suf in (".xbel", ".sami"):
         return extract_xbel_sami_skeleton(source, path, band=band)
+    if suf in (".cson",):
+        return extract_cson_config_skeleton(source, path, band=band)
+    if suf in (".jst",):
+        return extract_js_jst_template_skeleton(source, path, band=band)
+    if suf in (".ali", ".adc"):
+        return extract_ada_gnat_ali_adc_skeleton(source, path, band=band)
+    if suf in (".procmail", ".exim4"):
+        return extract_procmail_exim4_skeleton(source, path, band=band)
+    if suf in (".radare2", ".valgrind", ".pprof", ".prof"):
+        return extract_radare2_valgrind_prof_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
