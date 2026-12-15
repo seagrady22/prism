@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v195"
+    assert PARSER_CACHE_VERSION == "prism-skel-v197"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6554,6 +6554,70 @@ def test_ts_arrow_member_assignment_and_async_void_iife() -> None:
     ievs = extract_skeleton(iife, "example.ts")
     _assert_disjoint_invariants(ievs, len(iife.splitlines()))
     assert any(e.event_id == "example.ts::iife_L3" and e.end_line == 6 for e in ievs)
+
+
+def test_tier122_smali_gdml_sdoc_ifc_chai_extractors() -> None:
+    # 1. Bytecode & IR (.smali/.jasmin/.msil/.chirrtl/.gir/.witx, #592)
+    sm = ".class public LApp;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n  return-void\n.end method\n"
+    sevs = extract_skeleton(sm, "App.smali")
+    _assert_disjoint_invariants(sevs, len(sm.splitlines()))
+    assert any("irbc:main" in e.event_id for e in sevs)
+
+    # 2. Aerospace / Physics / FEA (.gdml/.xtce/.apdl/.oem, #593)
+    gdml = '<gdml>\n  <solids>\n    <box name="World" x="10"/>\n  </solids>\n  <structure>\n    <volume name="Det"/>\n  </structure>\n</gdml>\n'
+    gevs = extract_skeleton(gdml, "det.gdml")
+    _assert_disjoint_invariants(gevs, len(gdml.splitlines()))
+    assert any("aero:structure" in e.event_id for e in gevs)
+
+    # 3. Technical Publishing XML / StrictDoc (.dita/.sdoc/.mets/.fodt, #594)
+    sdoc = "[DOCUMENT]\nTITLE: Core Spec\n\n[REQUIREMENT]\nUID: REQ-1\nSTATEMENT: Must hold.\n"
+    pevs = extract_skeleton(sdoc, "spec.sdoc")
+    _assert_disjoint_invariants(pevs, len(sdoc.splitlines()))
+    assert any("pub:REQUIREMENT" in e.event_id for e in pevs)
+
+    # 4. OpenBIM IFC / TetGen Poly / EAGLE (.ifc/.poly/.eagle/.bzlmod, #595)
+    ifc = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#10=IFCPROJECT('a');\n#20=IFCWALL('w');\nENDSEC;\n"
+    ievs = extract_skeleton(ifc, "bldg.ifc")
+    _assert_disjoint_invariants(ievs, len(ifc.splitlines()))
+    assert any("bim:IFCPROJECT_10" in e.event_id for e in ievs)
+
+    # 5. Embedded / 4GL / Query (.chai/.ahk2/.lpc/.eql/.sqlrpgle, #596)
+    ch = "class Vec2 {\n  var x;\n}\ndef dot(a, b) {\n  return a.x * b.x;\n}\n"
+    cevs = extract_skeleton(ch, "math.chai")
+    _assert_disjoint_invariants(cevs, len(ch.splitlines()))
+    assert any("emb:dot" in e.event_id for e in cevs)
+
+
+def test_ts_fluent_route_blocks_and_call_comparison_lt_no_swallow() -> None:
+    src = (
+        "import router from '../router';\n\n"
+        "router\n"
+        "  .route('/cluster/:name')\n"
+        "  /* comment between chained calls */\n"
+        "  .get(async (req, res) => {\n"
+        "    for (let i = 0; i < 10; i++) {\n"
+        "      res.write(String(i));\n"
+        "    }\n"
+        "    res.end();\n"
+        "  });\n\n"
+        "initMap.set(\n"
+        "  0,\n"
+        "  (n: number) => {\n"
+        "    for (let u = 0; u < n; u++) {\n"
+        "      console.log(u);\n"
+        "    }\n"
+        "  },\n"
+        ");\n\n"
+        "export default router;\n"
+    )
+    evs = extract_skeleton(src, "routes.ts")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id: e for e in evs}
+    assert "routes.ts::router_cluster_name" in by_id
+    assert by_id["routes.ts::router_cluster_name"].end_line == 11
+    assert "routes.ts::initMap.set_L13" in by_id
+    assert by_id["routes.ts::initMap.set_L13"].end_line == 20
+    assert "routes.ts::default" in by_id
 
 
 

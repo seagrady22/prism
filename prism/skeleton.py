@@ -643,6 +643,11 @@ __all__ = [
     "extract_plc_l5x_iec61499_scada_skeleton",
     "extract_modflow_galaxy_grid_skeleton",
     "extract_bpftrace_ldap_authpolicy_skeleton",
+    "extract_smali_jasmin_gir_ir_skeleton",
+    "extract_gdml_xtce_apdl_aero_skeleton",
+    "extract_dita_sdoc_mets_pub_skeleton",
+    "extract_ifc_poly_bim_geo_skeleton",
+    "extract_chai_ahk2_eql_embed_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -918,6 +923,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".l5x", ".l5k", ".fbt", ".fboot", ".gvl", ".dut", ".plcopen", ".stx", ".dcf", ".knxprod", ".twincat",
         ".nam", ".dis", ".sfr", ".wel", ".rch", ".upw", ".tcf", ".tgc", ".tbc", ".swmm", ".ga", ".gxformat2", ".sge", ".bsub", ".qsub", ".jdl", ".rsl",
         ".bpftrace", ".schema", ".pam", ".krb5", ".kdc", ".nftables", ".pfconf", ".ip6tables", ".ebtables", ".seccomp", ".fw", ".pib",
+        ".smali", ".jasmin", ".msil", ".chirrtl", ".gir", ".pil", ".witx",
+        ".gdml", ".xtce", ".ccsds", ".oem", ".opm", ".omm", ".cdm", ".apdl", ".ans", ".cdb", ".abq", ".sigmf-meta",
+        ".dita", ".ditamap", ".sdoc", ".mets", ".mods", ".omdoc", ".fodt", ".fods", ".fodp", ".fodg", ".tbx",
+        ".ifc", ".poly", ".eagle", ".bzlmod", ".p4i",
+        ".chai", ".ahk2", ".lpc", ".eql", ".ppl", ".esql", ".sqlrpgle", ".nat", ".nsp", ".nsn", ".rtn",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1374,6 +1384,9 @@ _TS_NS_ASSIGN_RX = re.compile(
 _TS_IIFE_OR_CALL_RX = re.compile(
     r"^(?:(?:(?:void|await)\s+|[!;~+-]\s*)?\(\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)|angular\.module\s*\(|\$\s*\()"
 )
+_TS_CALL_BLOCK_RX = re.compile(
+    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*)\s*(?:\(|$)"
+)
 _TS_REGEX_PRECEDERS = frozenset({
     "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
     "+", "-", "*", "%", ">", "=>", "return", "case", "throw", "in", "of",
@@ -1692,7 +1705,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
 
     # `type`, `const`, `let`: scan past top-level `=` (skipping typed annotations before `=`)
     # then track balanced delimiters to `;` or clean ASI line boundary.
-    seen_eq = False
+    seen_eq = kw == "call"
     paren_d = brace_d = bracket_d = angle_d = 0
     in_tpl = False
     saw_value_tok = False
@@ -1723,7 +1736,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             and not in_tpl
             and last_tok not in _TS_CONTINUATION_TAIL
             and (closed_top_block or not lines[li].startswith((" ", "\t")))
-            and not _next_nonblank_starts_continuation(last_li)
+            and tok not in _TS_CONTINUATION_LEAD
         ):
             return last_li + 1
 
@@ -1933,7 +1946,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             if _TS_ANON_DEFAULT_RX.match(raw_ln):
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
-                end = _ts_find_decl_end(lines, i, "const")
+                end = _ts_find_decl_end(lines, i, "call")
                 sig = f"{stripped}  // {doc}" if doc else stripped
                 _add("default", "block", start, end, _clip(sig), band)
                 floor = max(floor, end)
@@ -1955,7 +1968,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             if ms:
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
-                end = _ts_find_decl_end(lines, i, "const")
+                end = _ts_find_decl_end(lines, i, "call")
                 m_lbl = re.search(r"""["'`]([^"'`]{1,40})["'`]""", raw_ln)
                 lbl = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"L{i + 1}"
                 sig = f"{stripped}  // {doc}" if doc else stripped
@@ -1979,7 +1992,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             if miife:
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
-                end = _ts_find_decl_end(lines, i, "const")
+                end = _ts_find_decl_end(lines, i, "call")
                 m_lbl = re.search(r"""["']([A-Za-z0-9_.-]{1,36})["']""", raw_ln)
                 lbl = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"iife_L{i + 1}"
                 sig = f"{stripped}  // {doc}" if doc else stripped
@@ -1987,6 +2000,25 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 floor = max(floor, end)
                 i = max(i + 1, end)
                 continue
+            mcall = _TS_CALL_BLOCK_RX.match(raw_ln)
+            if mcall and mcall.group(1) not in ("if", "for", "while", "switch", "return", "throw", "catch", "else", "try", "do", "case", "new", "typeof", "void", "delete", "await", "yield"):
+                is_fluent = ("(" in raw_ln) or (
+                    i + 1 < len(lines) and lines[i + 1].lstrip().startswith(".")
+                )
+                if is_fluent:
+                    end = _ts_find_decl_end(lines, i, "call")
+                    if end - i >= 5:
+                        seen_code_decl = True
+                        start, doc = _attached_comment_start(i, floor)
+                        call_hdr = " ".join(lines[k].strip() for k in range(i, min(end, i + 3)))
+                        m_lbl = re.search(r"""["'`]([^"'`]{1,32})["'`]""", call_hdr)
+                        sfx = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"L{i + 1}"
+                        lbl = f"{mcall.group(1)}_{sfx}"[:56]
+                        sig = f"{call_hdr}  // {doc}" if doc else call_hdr
+                        _add(lbl, "block", start, end, _clip(sig), band)
+                        floor = max(floor, end)
+                        i = max(i + 1, end)
+                        continue
             i += 1
             continue
 
@@ -8172,6 +8204,36 @@ def extract_bpftrace_ldap_authpolicy_skeleton(source: str, path: str, *, band: s
     return _fn(source, path, band=band)
 
 
+def extract_smali_jasmin_gir_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier122 import extract_smali_jasmin_gir_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gdml_xtce_apdl_aero_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier122 import extract_gdml_xtce_apdl_aero_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dita_sdoc_mets_pub_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier122 import extract_dita_sdoc_mets_pub_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ifc_poly_bim_geo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier122 import extract_ifc_poly_bim_geo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_chai_ahk2_eql_embed_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier122 import extract_chai_ahk2_eql_embed_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9361,6 +9423,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_modflow_galaxy_grid_skeleton(source, path, band=band)
     if suf in (".bpftrace", ".schema", ".pam", ".krb5", ".kdc", ".nftables", ".pfconf", ".ip6tables", ".ebtables", ".seccomp", ".fw", ".pib"):
         return extract_bpftrace_ldap_authpolicy_skeleton(source, path, band=band)
+    if suf in (".smali", ".jasmin", ".msil", ".chirrtl", ".gir", ".pil", ".witx"):
+        return extract_smali_jasmin_gir_ir_skeleton(source, path, band=band)
+    if suf in (".gdml", ".xtce", ".ccsds", ".oem", ".opm", ".omm", ".cdm", ".apdl", ".ans", ".cdb", ".abq", ".sigmf-meta"):
+        return extract_gdml_xtce_apdl_aero_skeleton(source, path, band=band)
+    if suf in (".dita", ".ditamap", ".sdoc", ".mets", ".mods", ".omdoc", ".fodt", ".fods", ".fodp", ".fodg", ".tbx"):
+        return extract_dita_sdoc_mets_pub_skeleton(source, path, band=band)
+    if suf in (".ifc", ".poly", ".eagle", ".bzlmod", ".p4i"):
+        return extract_ifc_poly_bim_geo_skeleton(source, path, band=band)
+    if suf in (".chai", ".ahk2", ".lpc", ".eql", ".ppl", ".esql", ".sqlrpgle", ".nat", ".nsp", ".nsn", ".rtn"):
+        return extract_chai_ahk2_eql_embed_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
