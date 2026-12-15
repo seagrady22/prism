@@ -426,10 +426,13 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
 _RB_REQ_RX = re.compile(r"^\s*(?:require|require_relative|autoload)\b")
 _RB_CONTAINER_RX = re.compile(r"^\s*(class|module)\s+([A-Za-z_][A-Za-z0-9_:]*)\b")
-_RB_DEF_RX = re.compile(r"^\s*def\s+((?:self\.)?[A-Za-z_][A-Za-z0-9_]*[?!=]?|\[[\]=]?|[+\-*/%&|^~<>!=]+)")
+_RB_VIS_PFX = r"(?:(?:public|private|protected|module_function)\s+)?"
+_RB_DEF_RX = re.compile(r"^\s*" + _RB_VIS_PFX + r"def\s+((?:self\.)?[A-Za-z_][A-Za-z0-9_]*[?!=]?|\[[\]=]?|[+\-*/%&|^~<>!=]+)")
 _RB_CONST_RX = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*=")
 _RB_HEREDOC_RX = re.compile(r"<<[-~]?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
-_RB_ENDLESS_DEF_RX = re.compile(r"^\s*def\s+[^\n=]+\)\s*=(?!=)|^\s*def\s+[A-Za-z_][A-Za-z0-9_?!]*\s+=(?!=)")
+_RB_ENDLESS_DEF_RX = re.compile(
+    r"^\s*" + _RB_VIS_PFX + r"def\s+[^\n=]+\)\s*=(?!=)|^\s*" + _RB_VIS_PFX + r"def\s+[A-Za-z_][A-Za-z0-9_?!]*\s+=(?!=)"
+)
 
 
 def _strip_rb_comments_and_strings(line: str) -> str:
@@ -484,9 +487,9 @@ def _rb_depth_delta(cleaned: str) -> int:
     if not s:
         return 0
     opens = 0
-    # Statement-leading openers (excludes postfix `x if y`, `return unless z`, etc.)
-    if re.match(r"^(?:class|module|def|begin|case|if|unless|while|until|for)\b", s):
-        if not (s.startswith("def") and _RB_ENDLESS_DEF_RX.match(s)):
+    # Statement-leading openers (excludes postfix `x if y`, `return unless z`, etc.; supports Ruby 2.1+ `private def`)
+    if re.match(r"^(?:class|module|(?:(?:public|private|protected|module_function)\s+)?def|begin|case|if|unless|while|until|for)\b", s):
+        if not _RB_ENDLESS_DEF_RX.match(s):
             # Skip `class << self`? No, `class << self` DOES need `end`!
             opens += 1
     # Inline assignment-RHS openers (`x = if ...`, `x = case ...`, `x = begin`)

@@ -893,6 +893,11 @@ __all__ = [
     "extract_godot_dialogue_aslx_skeleton",
     "extract_vax_macro32_bliss_apl_skeleton",
     "extract_vhost_proxy_xrdml_skeleton",
+    "extract_scribble_rhombus_sxp_skeleton",
+    "extract_spoofax_rascal_skeleton",
+    "extract_bicepparam_vsct_delphi_skeleton",
+    "extract_wesl_bh_modest_skeleton",
+    "extract_pmml_wkt2_toolchain_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1447,6 +1452,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mar", ".m32", ".bliss", ".mms", ".cld", ".apls", ".ijt",
         ".vhost", ".aliases", ".firewalld", ".envoy", ".traefik",
         ".qmail", ".xrdml", ".fcf",
+        ".scrbl", ".rhombus", ".sxp",
+        ".sdf3", ".str2", ".statix", ".nabl2", ".nabl", ".spt", ".esv", ".rascal",
+        ".bicepparam", ".vsct", ".pkgdef", ".dproj", ".cbproj", ".groupproj", ".bdsproj", ".dsw",
+        ".wesl", ".bh", ".modest", ".pgcl", ".pbes", ".lps", ".pnpro", ".gspn",
+        ".pmml", ".xrff", ".exb", ".trs", ".kaf", ".wkt2", ".ecql",
+        ".rust-toolchain", ".sdkmanrc", ".resolved",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10329,6 +10340,36 @@ def extract_vhost_proxy_xrdml_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_scribble_rhombus_sxp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier172 import extract_scribble_rhombus_sxp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spoofax_rascal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier172 import extract_spoofax_rascal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bicepparam_vsct_delphi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier172 import extract_bicepparam_vsct_delphi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wesl_bh_modest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier172 import extract_wesl_bh_modest_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pmml_wkt2_toolchain_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier172 import extract_pmml_wkt2_toolchain_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12028,6 +12069,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_vax_macro32_bliss_apl_skeleton(source, path, band=band)
     if suf in (".vhost", ".aliases", ".firewalld", ".envoy", ".traefik", ".qmail", ".xrdml", ".fcf"):
         return extract_vhost_proxy_xrdml_skeleton(source, path, band=band)
+    if suf in (".scrbl", ".rhombus", ".sxp"):
+        return extract_scribble_rhombus_sxp_skeleton(source, path, band=band)
+    if suf in (".sdf3", ".str2", ".statix", ".nabl2", ".nabl", ".spt", ".esv", ".rascal"):
+        return extract_spoofax_rascal_skeleton(source, path, band=band)
+    if suf in (".bicepparam", ".vsct", ".pkgdef", ".dproj", ".cbproj", ".groupproj", ".bdsproj", ".dsw"):
+        return extract_bicepparam_vsct_delphi_skeleton(source, path, band=band)
+    if suf in (".wesl", ".bh", ".modest", ".pgcl", ".pbes", ".lps", ".pnpro", ".gspn"):
+        return extract_wesl_bh_modest_skeleton(source, path, band=band)
+    if suf in (".pmml", ".xrff", ".exb", ".trs", ".kaf", ".wkt2", ".ecql", ".rust-toolchain", ".sdkmanrc", ".resolved"):
+        return extract_pmml_wkt2_toolchain_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v269"
+    assert PARSER_CACHE_VERSION == "prism-skel-v271"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8847,6 +8847,77 @@ def test_tier171_extractors() -> None:
     vevs = extract_skeleton(vh, "app.vhost")
     _assert_disjoint_invariants(vevs, len(vh.splitlines()))
     assert any("vhost:location_api" in e.event_id for e in vevs)
+
+
+def test_tier172_extractors() -> None:
+    """Tier-172 (#842-#846 -> 846 Universal Languages, Prism v21.9)."""
+    # 1. Racket Scribble / Rhombus / SXP (#842)
+    sc = "#lang scribble/manual\n@title{Guide}\n@section{API}\n@defproc[(foo [x number?]) number?]{Docs}\n"
+    sevs = extract_skeleton(sc, "guide.scrbl")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert any("scrbl:defproc_foo" in e.event_id for e in sevs)
+
+    # 2. Spoofax SDF3 / Stratego / Statix / Rascal (#843)
+    sd = "module Expr\nimports Common\ncontext-free syntax\n  Exp.Add = <<Exp> + <Exp>>\n"
+    sdevs = extract_skeleton(sd, "expr.sdf3")
+    _assert_disjoint_invariants(sdevs, len(sd.splitlines()))
+    assert any("sdf3:Exp_Add" in e.event_id for e in sdevs)
+
+    # 3. Azure BicepParam / VSCT / Delphi Projects (#844)
+    bp = "using './main.bicep'\nparam location = 'westus2'\nparam sku = 'Standard'\n"
+    bevs = extract_skeleton(bp, "prod.bicepparam")
+    _assert_disjoint_invariants(bevs, len(bp.splitlines()))
+    assert any("bicepparam:param_location" in e.event_id for e in bevs)
+
+    # 4. WebGPU WESL / Bluespec BH / Modest (#845)
+    wl = "import package::math::dot;\nstruct Vertex { pos: vec3f }\nfn main(v: Vertex) -> vec4f {\n  return vec4f(v.pos, 1.0);\n}\n"
+    wevs = extract_skeleton(wl, "shader.wesl")
+    _assert_disjoint_invariants(wevs, len(wl.splitlines()))
+    assert any("wesl:fn_main" in e.event_id for e in wevs)
+
+    # 5. PMML ML Markup / WKT2 / Toolchain (#846)
+    pm = '<PMML version="4.4">\n  <DataDictionary>\n    <DataField name="age"/>\n  </DataDictionary>\n  <TreeModel name="RiskTree">\n  </TreeModel>\n</PMML>\n'
+    pevs = extract_skeleton(pm, "tree.pmml")
+    _assert_disjoint_invariants(pevs, len(pm.splitlines()))
+    assert any("pmml:TreeModel_RiskTree" in e.event_id for e in pevs)
+
+
+def test_ruby_visibility_def_and_haskell_string_gaps_splices() -> None:
+    """Wave 178 heals: Ruby 2.1+ `private def` / `public def`, Haskell §2.6 string gaps, and TH `$(...)` splices."""
+    rb = (
+        "class Feed\n"
+        "  public def series\n"
+        "    [1, 2]\n"
+        "  end\n"
+        "  private def talk(topic)\n"
+        "    topic.to_s\n"
+        "  end\n"
+        "  private def inline_id(x) = x\n"
+        "end\n"
+    )
+    revs = extract_skeleton(rb, "feed.rb")
+    _assert_disjoint_invariants(revs, len(rb.splitlines()))
+    rids = [e.event_id.split("::")[-1] for e in revs]
+    assert "Feed.series" in rids and "Feed.talk" in rids and "Feed.inline_id" in rids, rids
+
+    hs = (
+        "module Main where\n\n"
+        'defaultShell = "\\\n'
+        '\\{-# LANGUAGE TemplateHaskell #-}\\n\\\n'
+        '\\"\n\n'
+        "main :: IO ()\n"
+        "main = pure ()\n\n"
+        "$(singletonsOnly [d|\n"
+        "  foo :: Int -> Int\n"
+        "  foo x = x + 1\n"
+        "  |])\n"
+    )
+    hevs = extract_skeleton(hs, "Main.hs")
+    _assert_disjoint_invariants(hevs, len(hs.splitlines()))
+    hids = [e.event_id.split("::")[-1] for e in hevs]
+    assert "main" in hids and "splice_singletonsOnly" in hids, hids
+
+
 
 
 

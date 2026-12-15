@@ -1565,10 +1565,11 @@ _HS_KW_SKIP = frozenset({
 
 
 def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
-    """Blank `--` / nested `{- ... -}` comments and quoted strings preserving exact line count."""
+    """Blank `--` / nested `{- ... -}` comments and quoted strings (incl. Haskell §2.6 `\\...\\` string gaps)."""
     out: list[str] = []
     block_depth = 0
     in_str = False
+    in_str_gap = False
     for line in lines:
         buf: list[str] = []
         i = 0
@@ -1588,7 +1589,22 @@ def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
                     i += 1
                 continue
             if in_str:
-                if line[i] == "\\" and i + 1 < n:
+                if in_str_gap:
+                    if line[i] == "\\":
+                        in_str_gap = False
+                    elif not line[i].isspace():
+                        # Malformed gap recovery: treat as normal string char
+                        in_str_gap = False
+                        continue
+                    buf.append(" ")
+                    i += 1
+                    continue
+                if line[i] == "\\":
+                    # Trailing `\` followed only by whitespace to EOL opens a Haskell §2.6 string gap
+                    if i + 1 == n or not line[i + 1 :].strip():
+                        in_str_gap = True
+                        buf.append(" " * (n - i))
+                        break
                     buf.append("  ")
                     i += 2
                     continue
@@ -1875,6 +1891,30 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             events.append(_ev(path, unique("infix", first + 1), "const", first + 1, i + 1, _sig_from_line(lines[i]), lines, b))
             floor = i + 1
             i += 1
+            continue
+
+        if m.startswith(("$(" , "$$(")):
+            # Template Haskell top-level splice: `$(singletonsOnly [d| ... |])`
+            first = _attach_haskell_leading(lines, i, floor)
+            pdepth = 0
+            end_idx = i
+            for k in range(i, n):
+                mk = masked[k]
+                for ch in mk:
+                    if ch == "(":
+                        pdepth += 1
+                    elif ch == ")":
+                        pdepth -= 1
+                        if pdepth <= 0:
+                            break
+                end_idx = k
+                if pdepth <= 0 and k >= i:
+                    break
+            m_sp = re.match(r"^\$\$?\(\s*([A-Za-z_][A-Za-z0-9_'.]*)", m)
+            sp_name = f"splice_{m_sp.group(1)}" if m_sp else "splice"
+            events.append(_ev(path, unique(sp_name, first + 1), "block", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
             continue
 
         i += 1
