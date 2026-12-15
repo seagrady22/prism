@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v386"
+    assert PARSER_CACHE_VERSION == "prism-skel-v387"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12421,6 +12421,38 @@ def test_tier242_extractors() -> None:
     xevs = extract_skeleton(xd, "sun.xd")
     _assert_disjoint_invariants(xevs, len(xd.splitlines()))
     assert len(xevs) >= 2, xevs
+
+
+def test_tier243_extractors_1200_milestone() -> None:
+    # 1. ALAN v3 Interactive Fiction (.alan/.a3c, #1197)
+    al = "IMPORT 'std.i'.\nTHE hall ISA LOCATION\nEND THE hall.\nVERB examine\nEND VERB.\nSTART AT hall.\n"
+    aevs = extract_skeleton(al, "adv.alan")
+    _assert_disjoint_invariants(aevs, len(al.splitlines()))
+    assert len(aevs) >= 3, aevs
+
+    # 2. MARC21 Mnemonic & USLM Legislative Markup (.mrk/.uslm, #1198)
+    mrk = "=LDR  01234nam a2200301Ia 4500\n=001  ocn123456\n=245  10$aTAOCP\n"
+    mevs = extract_skeleton(mrk, "bib.mrk")
+    _assert_disjoint_invariants(mevs, len(mrk.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 3. MMANA-GAL Antenna & OSLO Optics (.maa/.oslo, #1199)
+    maa = "Yagi 20m\n***Wires***\n3\n***Source***\n1, 1\n"
+    kevs = extract_skeleton(maa, "yagi.maa")
+    _assert_disjoint_invariants(kevs, len(maa.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 4. LinuxPTP / D-Bus & Network Appliance Configs (.ptp/.routeros, #1200)
+    ptp = "[global]\nclockClass 248\n[eth0]\nnetwork_transport L2\n"
+    pevs = extract_skeleton(ptp, "ptp4l.ptp")
+    _assert_disjoint_invariants(pevs, len(ptp.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 5. Polyglot Linter & Workspace RC Manifests (.czrc dotfile + .zigmod, #1201!)
+    cz = '{\n  "path": "cz-conventional-changelog",\n  "config": {}\n}\n'
+    cevs = extract_skeleton(cz, ".czrc")
+    _assert_disjoint_invariants(cevs, len(cz.splitlines()))
+    assert len(cevs) >= 2, cevs
 
 
 

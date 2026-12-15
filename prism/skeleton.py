@@ -1248,6 +1248,11 @@ __all__ = [
     "extract_jbeam_sim_flight_skeleton",
     "extract_craft_knit_pattern_skeleton",
     "extract_puzzle_board_notation_skeleton",
+    "extract_alan_if_skeleton",
+    "extract_marc_uslm_legal_skeleton",
+    "extract_mmana_oslo_optics_skeleton",
+    "extract_ptp_dbus_appliance_skeleton",
+    "extract_workspace_linter_rc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2199,6 +2204,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".jbeam", ".fac", ".flt", ".pln",
         ".knitout", ".fold", ".val", ".vit", ".sm2d", ".smis", ".oripa",
         ".xd", ".ipuz", ".jpz", ".slc", ".sok", ".psn", ".xgid",
+        ".alan", ".a3c",
+        ".mrk", ".uslm", ".legalml", ".hbci",
+        ".maa", ".oslo",
+        ".ptp", ".dbus", ".routeros", ".pfsense", ".opnsense", ".ddwrt",
+        ".czrc", ".ktlint", ".detekt", ".phpstan", ".psalm", ".pyright", ".clippy", ".zigmod",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2214,6 +2224,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".ghci", ".ocamlformat", ".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore",
         ".torrc", ".sxhkdrc", ".bspwmrc", ".twmrc",
         ".emacs", ".nvimrc", ".bash_profile", ".zprofile", ".zlogin", ".zlogout",
+        ".czrc",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -13587,6 +13598,36 @@ def extract_puzzle_board_notation_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_alan_if_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier243 import extract_alan_if_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_marc_uslm_legal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier243 import extract_marc_uslm_legal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mmana_oslo_optics_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier243 import extract_mmana_oslo_optics_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ptp_dbus_appliance_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier243 import extract_ptp_dbus_appliance_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_workspace_linter_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier243 import extract_workspace_linter_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16094,6 +16135,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_craft_knit_pattern_skeleton(source, path, band=band)
     if suf in (".xd", ".ipuz", ".jpz", ".slc", ".sok", ".psn", ".xgid"):
         return extract_puzzle_board_notation_skeleton(source, path, band=band)
+    if suf in (".alan", ".a3c"):
+        return extract_alan_if_skeleton(source, path, band=band)
+    if suf in (".mrk", ".uslm", ".legalml", ".hbci"):
+        return extract_marc_uslm_legal_skeleton(source, path, band=band)
+    if suf in (".maa", ".oslo"):
+        return extract_mmana_oslo_optics_skeleton(source, path, band=band)
+    if suf in (".ptp", ".dbus", ".routeros", ".pfsense", ".opnsense", ".ddwrt"):
+        return extract_ptp_dbus_appliance_skeleton(source, path, band=band)
+    if suf in (".czrc", ".ktlint", ".detekt", ".phpstan", ".psalm", ".pyright", ".clippy", ".zigmod") or Path(path).name.lower() == ".czrc":
+        return extract_workspace_linter_rc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
