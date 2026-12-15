@@ -1024,6 +1024,14 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                     close_idx = _find_julia_end(masked, i, end_lim)
                 elif s.count("(") > s.count(")"):
                     close_idx = _find_paren_end(masked, i, end_lim)
+                elif s.rstrip().endswith("=") and i + 1 < end_lim:
+                    nxt = masked[i + 1].strip()
+                    if _JL_OPEN_RX.search(nxt):
+                        close_idx = _find_julia_end(masked, i + 1, end_lim)
+                    elif nxt.count("(") > nxt.count(")"):
+                        close_idx = _find_paren_end(masked, i + 1, end_lim)
+                    else:
+                        close_idx = i + 1 if nxt else i
                 else:
                     close_idx = i
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))

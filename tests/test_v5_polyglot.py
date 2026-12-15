@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v201"
+    assert PARSER_CACHE_VERSION == "prism-skel-v203"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6790,6 +6790,55 @@ def test_extract_call_edges_linear_time_no_per_event_regex_compile() -> None:
     assert dt < 1.0, f"extract_call_edges took {dt:.2f}s on 1500 events (expected < 1.0s)"
     assert "big.py::fn_1" in edges["big.py::fn_0"]
     assert "c.py::main" not in edges.get("b.py::main", ())
+
+
+def test_tier126_lookml_hlo_asmdef_a3m_appstream_extractors() -> None:
+    # 1. LookML / DBML / SQL Dialects (.lkml/.lookml/.dbml/.tsql/.pgsql, #612)
+    lk = "view: orders {\n  dimension: id {\n    primary_key: yes\n  }\n  measure: total_usd {\n    type: sum\n  }\n}\n"
+    levs = extract_skeleton(lk, "orders.lkml")
+    _assert_disjoint_invariants(levs, len(lk.splitlines()))
+    assert any("bi:total_usd" in e.event_id for e in levs)
+
+    # 2. ML Compiler & GPU IRs (.hlo/.mhlo/.stablehlo/.tosa/.amdgcn/.nvptx, #613)
+    hlo = "HloModule dot_add\n\nENTRY %main (a: f32[4]) -> f32[4] {\n  %p = f32[4] parameter(0)\n  ROOT %r = add(%p, %p)\n}\n"
+    hevs = extract_skeleton(hlo, "mod.hlo")
+    _assert_disjoint_invariants(hevs, len(hlo.splitlines()))
+    assert any("hlo:main" in e.event_id for e in hevs)
+
+    # 3. Unity asmdef / Godot gdextension / RSP (.asmdef/.gdextension/.rsp, #614)
+    gd = '[configuration]\nentry_symbol = "init"\n\n[libraries]\nmacos.debug = "lib.dylib"\n'
+    gevs = extract_skeleton(gd, "ext.gdextension")
+    _assert_disjoint_invariants(gevs, len(gd.splitlines()))
+    assert any("eng:libraries" in e.event_id for e in gevs)
+
+    # 4. Protein MSA & Profile-HMM (.a3m/.hhr/.hhm/.pssm/.clustalw/.swiss, #615)
+    a3m = ">query\nMKTAYIAKQRQ\n>hit1\nMKTAYIAKQRQ\n>hit2\nMKTA-IAKQRQ\n"
+    aevs = extract_skeleton(a3m, "seq.a3m")
+    _assert_disjoint_invariants(aevs, len(a3m.splitlines()))
+    assert any("msa:hit2" in e.event_id for e in aevs)
+
+    # 5. Linux AppStream / Flatpak / World (.appdata/.metainfo/.flatpakrepo/.lin, #616)
+    app = '<component type="desktop">\n  <id>org.example.App</id>\n  <releases>\n    <release version="1.2.0"/>\n  </releases>\n</component>\n'
+    xevs = extract_skeleton(app, "app.appdata")
+    _assert_disjoint_invariants(xevs, len(app.splitlines()))
+    assert any("app:releases" in e.event_id for e in xevs)
+
+
+def test_julia_short_fn_trailing_equals_multiline_rhs() -> None:
+    src = (
+        "get_creation_time(metadata::Ptr{Cvoid}) =\n"
+        "    unix2datetime(ccall((:readstat_get_creation_time, libreadstat),\n"
+        "        UInt, (Ptr{Cvoid},), metadata))\n\n"
+        "get_version(metadata::Ptr{Cvoid}) =\n"
+        "    ccall((:readstat_version, libreadstat), Cint, (Ptr{Cvoid},), metadata)\n"
+    )
+    evs = extract_skeleton(src, "wrappers.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id: e for e in evs}
+    assert by_id["wrappers.jl::get_creation_time"].start_line == 1
+    assert by_id["wrappers.jl::get_creation_time"].end_line == 3
+    assert by_id["wrappers.jl::get_version"].start_line == 5
+    assert by_id["wrappers.jl::get_version"].end_line == 6
 
 
 

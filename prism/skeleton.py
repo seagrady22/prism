@@ -663,6 +663,11 @@ __all__ = [
     "extract_xcode_scheme_workspace_skeleton",
     "extract_rviz_gazebo_vsh_shader_skeleton",
     "extract_qchem_cp2k_qe_dft_skeleton",
+    "extract_lookml_dbml_sql_dsl_skeleton",
+    "extract_hlo_stablehlo_amdgcn_mlir_skeleton",
+    "extract_asmdef_gdextension_rsp_skeleton",
+    "extract_a3m_hhm_uniprot_msa_skeleton",
+    "extract_appstream_flatpak_world_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -958,6 +963,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".xcscheme", ".xcworkspacedata",
         ".rviz", ".gazebo", ".vsh", ".fsh", ".gsh",
         ".qcin", ".dal", ".molcas", ".qe", ".cp2k", ".potcar",
+        ".lkml", ".lookml", ".dbml", ".tsql", ".pgsql", ".mysql", ".dql",
+        ".hlo", ".mhlo", ".stablehlo", ".tosa", ".linalg", ".amdgcn", ".nvptx", ".gcn", ".dxil", ".tblgen", ".llir",
+        ".asmdef", ".asmref", ".gdextension", ".raytrace", ".rsp", ".scene",
+        ".a3m", ".a2m", ".hhr", ".hhm", ".pssm", ".clustalw", ".selex", ".swiss", ".uniprot", ".ena",
+        ".appdata", ".metainfo", ".flatpakrepo", ".snapcraft", ".scope", ".dnssd", ".lin", ".wld", ".tfw", ".lyrx",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8354,6 +8364,36 @@ def extract_qchem_cp2k_qe_dft_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_lookml_dbml_sql_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier126 import extract_lookml_dbml_sql_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hlo_stablehlo_amdgcn_mlir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier126 import extract_hlo_stablehlo_amdgcn_mlir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asmdef_gdextension_rsp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier126 import extract_asmdef_gdextension_rsp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_a3m_hhm_uniprot_msa_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier126 import extract_a3m_hhm_uniprot_msa_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_appstream_flatpak_world_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier126 import extract_appstream_flatpak_world_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9583,6 +9623,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_rviz_gazebo_vsh_shader_skeleton(source, path, band=band)
     if suf in (".qcin", ".dal", ".molcas", ".qe", ".cp2k", ".potcar"):
         return extract_qchem_cp2k_qe_dft_skeleton(source, path, band=band)
+    if suf in (".lkml", ".lookml", ".dbml", ".tsql", ".pgsql", ".mysql", ".dql"):
+        return extract_lookml_dbml_sql_dsl_skeleton(source, path, band=band)
+    if suf in (".hlo", ".mhlo", ".stablehlo", ".tosa", ".linalg", ".amdgcn", ".nvptx", ".gcn", ".dxil", ".tblgen", ".llir"):
+        return extract_hlo_stablehlo_amdgcn_mlir_skeleton(source, path, band=band)
+    if suf in (".asmdef", ".asmref", ".gdextension", ".raytrace", ".rsp", ".scene"):
+        return extract_asmdef_gdextension_rsp_skeleton(source, path, band=band)
+    if suf in (".a3m", ".a2m", ".hhr", ".hhm", ".pssm", ".clustalw", ".selex", ".swiss", ".uniprot", ".ena"):
+        return extract_a3m_hhm_uniprot_msa_skeleton(source, path, band=band)
+    if suf in (".appdata", ".metainfo", ".flatpakrepo", ".snapcraft", ".scope", ".dnssd", ".lin", ".wld", ".tfw", ".lyrx"):
+        return extract_appstream_flatpak_world_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
