@@ -683,6 +683,11 @@ __all__ = [
     "extract_eagle_ulp_kicad_dru_eda_skeleton",
     "extract_vegalite_mscgen_blockdiag_viz_skeleton",
     "extract_scxml_btproj_mde_statechart_skeleton",
+    "extract_easybuild_spack_conan_pkg_skeleton",
+    "extract_fcmacro_jscad_cad_skeleton",
+    "extract_dimacs_gmpl_gams_opt_skeleton",
+    "extract_context_mkiv_eqn_typeset_skeleton",
+    "extract_qgc_mission_ccsds_aero_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -998,6 +1003,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gbrjob", ".ulp", ".sym", ".footprint", ".netlist", ".bxl", ".ipc", ".odb", ".pnp", ".kicad_wks", ".kicad_dru",
         ".vl", ".vg", ".vegalite", ".graphviz", ".nomnoml", ".ditaa", ".mscgen", ".seqdiag", ".blockdiag", ".nwdiag", ".actdiag",
         ".scxml", ".btproj", ".archimate", ".xpdl", ".atl", ".qvto", ".eol", ".etl", ".evl",
+        ".eb", ".spack", ".conanfile", ".guix", ".vcpkg", ".rebar", ".flake", ".shard",
+        ".fcmacro", ".jscad",
+        ".dimacs", ".gmpl", ".gams", ".dat", ".hdd", ".nm", ".pct",
+        ".ctx", ".mkiv", ".mkxl", ".eqn", ".refer",
+        ".plan", ".mission", ".fence", ".rally", ".ardupilot", ".aem", ".tdm", ".ephem",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8514,6 +8524,36 @@ def extract_scxml_btproj_mde_statechart_skeleton(source: str, path: str, *, band
     return _fn(source, path, band=band)
 
 
+def extract_easybuild_spack_conan_pkg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier130 import extract_easybuild_spack_conan_pkg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fcmacro_jscad_cad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier130 import extract_fcmacro_jscad_cad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dimacs_gmpl_gams_opt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier130 import extract_dimacs_gmpl_gams_opt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_context_mkiv_eqn_typeset_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier130 import extract_context_mkiv_eqn_typeset_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qgc_mission_ccsds_aero_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier130 import extract_qgc_mission_ccsds_aero_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9783,6 +9823,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_vegalite_mscgen_blockdiag_viz_skeleton(source, path, band=band)
     if suf in (".scxml", ".btproj", ".archimate", ".xpdl", ".atl", ".qvto", ".eol", ".etl", ".evl"):
         return extract_scxml_btproj_mde_statechart_skeleton(source, path, band=band)
+    if suf in (".eb", ".spack", ".conanfile", ".guix", ".vcpkg", ".rebar", ".flake", ".shard"):
+        return extract_easybuild_spack_conan_pkg_skeleton(source, path, band=band)
+    if suf in (".fcmacro", ".jscad"):
+        return extract_fcmacro_jscad_cad_skeleton(source, path, band=band)
+    if suf in (".dimacs", ".gmpl", ".gams", ".dat", ".hdd", ".nm", ".pct"):
+        return extract_dimacs_gmpl_gams_opt_skeleton(source, path, band=band)
+    if suf in (".ctx", ".mkiv", ".mkxl", ".eqn", ".refer"):
+        return extract_context_mkiv_eqn_typeset_skeleton(source, path, band=band)
+    if suf in (".plan", ".mission", ".fence", ".rally", ".ardupilot", ".aem", ".tdm", ".ephem"):
+        return extract_qgc_mission_ccsds_aero_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

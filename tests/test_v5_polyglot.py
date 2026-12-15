@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v207"
+    assert PARSER_CACHE_VERSION == "prism-skel-v208"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6966,6 +6966,38 @@ def test_tier129_sigma_nml_ulp_viz_scxml_extractors() -> None:
     xevs = extract_skeleton(sc, "fsm.scxml")
     _assert_disjoint_invariants(xevs, len(sc.splitlines()))
     assert any("st:run" in e.event_id for e in xevs)
+
+
+def test_tier130_easybuild_jscad_dimacs_mkiv_plan_extractors() -> None:
+    # 1. HPC EasyBuild / Spack / Conan / Guix (.eb/.spack/.conanfile/.guix, #632)
+    eb = 'easyblock = "CMakeMake"\nname = "OpenFOAM"\nversion = "11"\ntoolchain = {"name": "foss", "version": "2023a"}\n'
+    eevs = extract_skeleton(eb, "OpenFOAM.eb")
+    _assert_disjoint_invariants(eevs, len(eb.splitlines()))
+    assert any("pkg:toolchain" in e.event_id for e in eevs)
+
+    # 2. FreeCAD Macro & OpenJSCAD (.fcmacro/.jscad, #633)
+    jscad = 'const { cube } = require("@jscad/modeling").primitives;\nfunction main(params) {\n  return cube({ size: 10 });\n}\n'
+    jevs = extract_skeleton(jscad, "part.jscad")
+    _assert_disjoint_invariants(jevs, len(jscad.splitlines()))
+    assert any("cad:main" in e.event_id for e in jevs)
+
+    # 3. SAT-DIMACS & Optimization GMPL/GAMS (.dimacs/.gmpl/.gams/.dat, #634)
+    sat = "c 3-SAT instance\np cnf 3 2\n1 -2 0\n2 3 0\n"
+    sevs = extract_skeleton(sat, "inst.dimacs")
+    _assert_disjoint_invariants(sevs, len(sat.splitlines()))
+    assert any("sat:cnf_3" in e.event_id for e in sevs)
+
+    # 4. ConTeXt MkIV/MkXL & Troff-Eqn (.ctx/.mkiv/.mkxl/.eqn, #635)
+    mkiv = "\\unexpanded\\def\\prismbox#1{\\framed{#1}}\n\\starttext\n\\section{Overview}\nHello ConTeXt\n\\stoptext\n"
+    mevs = extract_skeleton(mkiv, "core.mkiv")
+    _assert_disjoint_invariants(mevs, len(mkiv.splitlines()))
+    assert any("ctx:prismbox" in e.event_id for e in mevs)
+
+    # 5. QGroundControl Mission Plans & CCSDS Ephemeris (.plan/.mission/.aem, #636)
+    plan = '{\n  "fileType": "Plan",\n  "geoFence": {"circles": []},\n  "mission": {"items": []}\n}\n'
+    pevs = extract_skeleton(plan, "flight.plan")
+    _assert_disjoint_invariants(pevs, len(plan.splitlines()))
+    assert any("qgc:mission" in e.event_id for e in pevs)
 
 
 
