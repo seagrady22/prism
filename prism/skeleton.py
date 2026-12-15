@@ -1138,6 +1138,11 @@ __all__ = [
     "extract_libtool_autoinstall_skeleton",
     "extract_nbo_vasp_density_skeleton",
     "extract_formatter_linter_rc_skeleton",
+    "extract_zephyr_asdl_skeleton",
+    "extract_ahk2_kix_script_skeleton",
+    "extract_man_spec_sec_skeleton",
+    "extract_qchem_basis_orca_skeleton",
+    "extract_gsea_phylo_bio_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1971,6 +1976,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".lo", ".autoinstall",
         ".nbo", ".elfcar", ".locpot",
         ".rustfmt", ".scalafmt", ".isort", ".mypy", ".ruff", ".condarc",
+        ".asdl",
+        ".ah2", ".kix",
+        ".1p", ".3p", ".3pm", ".3tcl", ".3ssl", ".3curses", ".3x",
+        ".basis", ".ecp", ".engrad", ".hess", ".g96",
+        ".gmt", ".gmx", ".gct", ".codeml", ".haps",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12654,6 +12664,36 @@ def extract_formatter_linter_rc_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_zephyr_asdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier221 import extract_zephyr_asdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ahk2_kix_script_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier221 import extract_ahk2_kix_script_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_man_spec_sec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier221 import extract_man_spec_sec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qchem_basis_orca_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier221 import extract_qchem_basis_orca_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gsea_phylo_bio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier221 import extract_gsea_phylo_bio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14939,6 +14979,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nbo_vasp_density_skeleton(source, path, band=band)
     if suf in (".rustfmt", ".scalafmt", ".isort", ".mypy", ".ruff", ".condarc"):
         return extract_formatter_linter_rc_skeleton(source, path, band=band)
+    if suf == ".asdl":
+        return extract_zephyr_asdl_skeleton(source, path, band=band)
+    if suf in (".ah2", ".kix"):
+        return extract_ahk2_kix_script_skeleton(source, path, band=band)
+    if suf in (".1p", ".3p", ".3pm", ".3tcl", ".3ssl", ".3curses", ".3x"):
+        return extract_man_spec_sec_skeleton(source, path, band=band)
+    if suf in (".basis", ".ecp", ".engrad", ".hess", ".g96"):
+        return extract_qchem_basis_orca_skeleton(source, path, band=band)
+    if suf in (".gmt", ".gmx", ".gct", ".codeml", ".haps"):
+        return extract_gsea_phylo_bio_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

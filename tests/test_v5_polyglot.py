@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v354"
+    assert PARSER_CACHE_VERSION == "prism-skel-v356"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11445,6 +11445,60 @@ def test_zig_quoted_ident_fn_heal() -> None:
     assert ids.get("textDocument_didOpen") == "func", ids
     assert ids.get("lsp_server") == "class", ids
     assert ids.get("lsp_server.textDocument_completion") == "method", ids
+
+
+def test_tier221_extractors() -> None:
+    """Tier-221 (#1087-#1091 -> 1,091 Universal Languages, Prism v26.8)."""
+    # 1. Zephyr ASDL (.asdl, #1087)
+    asdl = "module Python\n{\n  mod = Module(stmt* body)\n  stmt = Return(expr? value)\n}\n"
+    aevs = extract_skeleton(asdl, "Python.asdl")
+    _assert_disjoint_invariants(aevs, len(asdl.splitlines()))
+    assert len(aevs) >= 3, aevs
+
+    # 2. AutoHotkey v2 / KiXtart (.ah2/.kix, #1088)
+    ah2 = "class App {\n  Run() {\n    return 1\n  }\n}\nMain() {\n  return 0\n}\n"
+    hevs = extract_skeleton(ah2, "app.ah2")
+    _assert_disjoint_invariants(hevs, len(ah2.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 3. Specialized Unix Manpages (.3ssl/.3pm, #1089)
+    man = ".TH SSL_NEW 3SSL\n.SH NAME\nSSL_new\n.SH SYNOPSIS\nSSL *SSL_new(void);\n"
+    mevs = extract_skeleton(man, "SSL_new.3ssl")
+    _assert_disjoint_invariants(mevs, len(man.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 4. Quantum Chemistry Basis/ORCA/GROMOS96 (.hess/.basis, #1090)
+    hess = "$orca_hessian_file\n$hessian\n9\n$vibrational_frequencies\n9\n"
+    qevs = extract_skeleton(hess, "h2o.hess")
+    _assert_disjoint_invariants(qevs, len(hess.splitlines()))
+    assert len(qevs) >= 3, qevs
+
+    # 5. GSEA Gene-Set & Phylogenetics (.gmt/.gct, #1091)
+    gmt = "HALLMARK_HYPOXIA\thttp://x\tLDHA\tVEGFA\nHALLMARK_MYC\thttp://y\tMYC\n"
+    gevs = extract_skeleton(gmt, "hallmark.gmt")
+    _assert_disjoint_invariants(gevs, len(gmt.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+
+def test_scala_ctor_fluent_stmt_heal() -> None:
+    """Wave 227 real-OSS heal (codepropertygraph_scala): braceless multi-line primary-ctor fluent DSL statements."""
+    src = (
+        "object Dominators {\n"
+        "  class Schema(builder: SchemaBuilder) {\n"
+        "    val dominate = builder.addEdgeType(\"DOMINATE\")\n"
+        "    method\n"
+        "      .addOutEdge(edge = dominate, inNode = callNode)\n"
+        "      .addOutEdge(edge = dominate, inNode = identifier)\n"
+        "      .addOutEdge(edge = dominate, inNode = literal)\n"
+        "      .addOutEdge(edge = dominate, inNode = block)\n"
+        "  }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Dominators.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::")[-1]: e.kind for e in evs}
+    assert "Dominators.Schema.dominate" in ids, ids
+    assert any(k.startswith("Dominators.Schema.init_L") and v == "block" for k, v in ids.items()), ids
 
 
 
