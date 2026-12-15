@@ -783,6 +783,11 @@ __all__ = [
     "extract_ocio_clf_osim_sci_skeleton",
     "extract_mof_ps1xml_resw_wsc_win_skeleton",
     "extract_ftlh_tag_xhtml_zpt_sface_tpl_skeleton",
+    "extract_semweb_shexc_obda_r2rml_doap_skeleton",
+    "extract_hpc_x10_upc_sac_dex_skeleton",
+    "extract_rddl_smc_jani_fsm_model_skeleton",
+    "extract_doxygen_alda_kern_music_skeleton",
+    "extract_cake_nant_scons_ldraw_bsh_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1198,6 +1203,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ocio", ".clf", ".spi1d", ".spi3d", ".3dl", ".osim",
         ".mof", ".ps1xml", ".resw", ".wsc",
         ".ftlh", ".ftlx", ".tag", ".xhtml", ".zpt", ".sface", ".qweb", ".genshi",
+        ".shexc", ".shexj", ".r2rml", ".rml", ".obda", ".doap", ".foaf", ".earl",
+        ".x10", ".upc", ".sac", ".dex", ".coarray", ".futhark",
+        ".rddl", ".smc", ".jani", ".fsm", ".alloy", ".pluscal",
+        ".dox", ".doxyfile", ".doxygen", ".alda", ".kern", ".hum", ".sonicpi",
+        ".scons", ".wscript", ".taskfile", ".nant", ".cake", ".ldr", ".mpd", ".bsh",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9342,6 +9352,36 @@ def extract_ftlh_tag_xhtml_zpt_sface_tpl_skeleton(source: str, path: str, *, ban
     return _fn(source, path, band=band)
 
 
+def extract_semweb_shexc_obda_r2rml_doap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier150 import extract_semweb_shexc_obda_r2rml_doap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hpc_x10_upc_sac_dex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier150 import extract_hpc_x10_upc_sac_dex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rddl_smc_jani_fsm_model_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier150 import extract_rddl_smc_jani_fsm_model_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_doxygen_alda_kern_music_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier150 import extract_doxygen_alda_kern_music_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cake_nant_scons_ldraw_bsh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier150 import extract_cake_nant_scons_ldraw_bsh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10811,6 +10851,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_mof_ps1xml_resw_wsc_win_skeleton(source, path, band=band)
     if suf in (".ftlh", ".ftlx", ".tag", ".xhtml", ".zpt", ".sface", ".qweb", ".genshi"):
         return extract_ftlh_tag_xhtml_zpt_sface_tpl_skeleton(source, path, band=band)
+    if suf in (".shexc", ".shexj", ".r2rml", ".rml", ".obda", ".doap", ".foaf", ".earl"):
+        return extract_semweb_shexc_obda_r2rml_doap_skeleton(source, path, band=band)
+    if suf in (".x10", ".upc", ".sac", ".dex", ".coarray", ".futhark"):
+        return extract_hpc_x10_upc_sac_dex_skeleton(source, path, band=band)
+    if suf in (".rddl", ".smc", ".jani", ".fsm", ".alloy", ".pluscal"):
+        return extract_rddl_smc_jani_fsm_model_skeleton(source, path, band=band)
+    if suf in (".dox", ".doxyfile", ".doxygen", ".alda", ".kern", ".hum", ".sonicpi"):
+        return extract_doxygen_alda_kern_music_skeleton(source, path, band=band)
+    if suf in (".scons", ".wscript", ".taskfile", ".nant", ".cake", ".ldr", ".mpd", ".bsh"):
+        return extract_cake_nant_scons_ldraw_bsh_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

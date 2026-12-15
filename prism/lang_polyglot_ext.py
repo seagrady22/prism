@@ -1767,14 +1767,41 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             continue
 
         m_ty = _HS_TYPE_RX.match(m)
+        kw = tname = None
+        sig_txt = _sig_from_line(lines[i])
         if m_ty:
             kw, tname = m_ty.group(1), m_ty.group(2).strip("()")
+        else:
+            m_kw = re.match(r"^(data|newtype|type|class|instance)(?:\s+(?:family|instance))?(?:\s|\(|$)", m)
+            if m_kw:
+                kw = m_kw.group(1)
+                hdr_parts = [m.strip()]
+                for j in range(i + 1, min(n, i + 24)):
+                    lj = masked[j]
+                    if not lj.strip():
+                        continue
+                    if not lj[0].isspace():
+                        break
+                    hdr_parts.append(lj.strip())
+                    if re.search(r"\bwhere\b|(?<![=!<>])=(?![=>])", lj):
+                        break
+                hdr = " ".join(hdr_parts)
+                head = re.split(r"\bwhere\b|(?<![=!<>])=(?![=>])", hdr, maxsplit=1)[0]
+                if "=>" in head:
+                    after_ctx = head.rsplit("=>", 1)[1].strip()
+                else:
+                    after_ctx = re.sub(r"^(?:data|newtype|type|class|instance)(?:\s+(?:family|instance))?\s*", "", head).strip()
+                m_nm = re.match(r"([A-Za-z_][A-Za-z0-9_'.]*|\([^)]+\))", after_ctx)
+                if m_nm:
+                    tname = m_nm.group(1).strip("()")
+                    sig_txt = " ".join(hdr.split())[:110]
+        if kw and tname:
             if kw == "instance":
                 tname = f"instance_{tname}"
             first = _attach_haskell_leading(lines, i, floor)
             end_idx = _hs_block_end(lines, masked, i, n)
             ev_b = band or ("TYPES" if kw in ("data", "newtype", "type", "class") else b)
-            events.append(_ev(path, unique(tname, first + 1), "class", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, ev_b))
+            events.append(_ev(path, unique(tname, first + 1), "class", first + 1, end_idx + 1, sig_txt, lines, ev_b))
             floor = end_idx + 1
             i = end_idx + 1
             continue

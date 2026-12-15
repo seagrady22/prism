@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v237"
+    assert PARSER_CACHE_VERSION == "prism-skel-v239"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7835,6 +7835,58 @@ def test_elixir_multiline_sigil_module_attributes() -> None:
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any(e.event_id.endswith("SafeParts.safe_ops") and e.start_line == 2 and e.end_line == 7 for e in evs)
     assert any(e.event_id.endswith("SecondMod.ping") for e in evs)
+
+
+def test_tier150_semweb_hpc_rddl_dox_cake_extractors() -> None:
+    # 1. SemWeb ShEx / OBDA / R2RML / DOAP (.shexc/.obda/.r2rml/.doap, #732)
+    obda = "[PrefixDeclaration]\nex: http://example.org/\n[MappingDeclaration]\nmappingId m1\ntarget ex:s/{id} a ex:Student .\nsource SELECT id FROM student\n"
+    oevs = extract_skeleton(obda, "uni.obda")
+    _assert_disjoint_invariants(oevs, len(obda.splitlines()))
+    assert any("obda:map_m1" in e.event_id for e in oevs)
+
+    # 2. Parallel HPC X10 / UPC / SAC / Dex (.x10/.upc/.sac/.dex, #733)
+    x10 = "package hpc;\npublic class MatMul {\n  public static def dot(a:Rail[Double]):Double {\n    return 0.0;\n  }\n}\n"
+    xevs = extract_skeleton(x10, "mat.x10")
+    _assert_disjoint_invariants(xevs, len(x10.splitlines()))
+    assert any("hpc:def_dot" in e.event_id for e in xevs)
+
+    # 3. Probabilistic Model Checking RDDL / SMC / JANI (.rddl/.smc/.jani, #734)
+    rddl = "domain nav_mdp {\n  types { cell : object; };\n  pvariables { at(cell) : { state-fluent, bool, default = false }; };\n  cpfs { at'(?c) = true; };\n}\n"
+    revs = extract_skeleton(rddl, "nav.rddl")
+    _assert_disjoint_invariants(revs, len(rddl.splitlines()))
+    assert any("rddl:domain_nav_mdp" in e.event_id for e in revs)
+
+    # 4. Doxygen & Music Notation (.dox/.doxyfile/.alda/.kern, #735)
+    dox = "/**\n * @page intro Introduction\n * @section arch Architecture\n * Details.\n */\n"
+    devs = extract_skeleton(dox, "guide.dox")
+    _assert_disjoint_invariants(devs, len(dox.splitlines()))
+    assert any("dox:page_intro" in e.event_id for e in devs)
+
+    # 5. Build/Task Automation & LDraw / BeanShell (.cake/.nant/.ldr/.mpd/.bsh, #736)
+    cake = '#tool nuget:?package=xunit\nTask("Build")\n  .Does(() => {\n    DotNetBuild("./app.sln");\n  });\n'
+    cevs = extract_skeleton(cake, "build.cake")
+    _assert_disjoint_invariants(cevs, len(cake.splitlines()))
+    assert any("cake:Task_Build" in e.event_id for e in cevs)
+
+
+def test_haskell_ormolu_multiline_instance_header() -> None:
+    """Real-OSS Haskell heal: ormolu/fourmolu multi-line `instance\\n  (Ctx ...) =>\\n  Class Type\\n  where`."""
+    src = (
+        "module TensorSafe.Layers.Conv2D where\n"
+        "\n"
+        "data Conv2D c f = Conv2D\n"
+        "\n"
+        "instance\n"
+        "  ( KnownNat c,\n"
+        "    KnownNat f\n"
+        "  ) =>\n"
+        "  Layer (Conv2D c f)\n"
+        "  where\n"
+        "  forward x = x\n"
+    )
+    evs = extract_skeleton(src, "Conv2D.hs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.event_id.endswith("instance_Layer") and e.start_line == 5 and e.end_line == 11 for e in evs)
 
 
 
