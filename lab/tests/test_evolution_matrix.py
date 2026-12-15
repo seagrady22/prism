@@ -17,15 +17,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_evaluate_current_head_reaches_100pct_hardening_and_zero_cycles() -> None:
     row = evaluate_epoch(
         REPO_ROOT,
-        EpochSpec("head_check", "HEAD", "Tier-244 + Triad", "triad-skeptic"),
+        EpochSpec("head_check", "HEAD", "Tier-253 + Frontier", "triad+focus"),
     )
     assert row["available"] is True
     assert row["dependency_cycles"] == 0
-    assert row["supported_suffixes"] >= 5000
+    assert row["supported_suffixes"] >= 5900
     assert row["corpus_parsed"] == len(STRATIFIED_CORPUS)
     assert row["security_passed"] == row["security_total"]
     assert row["scanner_passed"] == row["scanner_total"]
     assert row["invariant_passed"] == row["invariant_total"]
+    assert row["frontier_passed"] == row["frontier_total"] == 10
     assert row["overall_hardening_pct"] == 100.0
     assert row["tag_team_runners"] == ["claude", "gemini", "codex"]
 
