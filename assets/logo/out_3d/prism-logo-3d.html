@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prism · 3D Rainbow Dispersion Mesh Studio</title>
+<style>
+  :root {
+    --bg: #070913;
+    --panel: rgba(14, 19, 38, 0.82);
+    --border: rgba(242, 246, 255, 0.14);
+    --fg: #F2F6FF;
+    --muted: #9AA7C7;
+    --accent: #00E5FF;
+  }
+  body.light {
+    --bg: #FAFBFF;
+    --panel: rgba(255, 255, 255, 0.88);
+    --border: rgba(16, 20, 61, 0.14);
+    --fg: #10143D;
+    --muted: #516085;
+    --accent: #5294FF;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+    transition: background 240ms ease, color 240ms ease;
+  }
+  canvas {
+    display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: none;
+  }
+  canvas:active { cursor: grabbing; }
+  .hud {
+    position: fixed; left: 20px; top: 20px; z-index: 10;
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border-radius: 14px; padding: 14px 16px; width: 292px;
+    box-shadow: 0 18px 48px rgba(0,0,0,0.28);
+  }
+  .brand { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .brand h1 { font-size: 13px; letter-spacing: 0.18em; font-weight: 700; }
+  .badge { font-size: 10px; color: var(--muted); letter-spacing: 0.06em; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+  button {
+    appearance: none; border: 1px solid var(--border); background: transparent;
+    color: var(--fg); font-size: 11.5px; font-weight: 500; padding: 7px 9px;
+    border-radius: 8px; cursor: pointer; transition: all 140ms ease;
+  }
+  button:hover { border-color: var(--accent); }
+  button.active {
+    background: linear-gradient(135deg, rgba(186,114,255,0.22), rgba(0,229,255,0.22));
+    border-color: var(--accent); font-weight: 600;
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+  input[type="range"] { flex: 1; accent-color: var(--accent); }
+  .actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 12px; }
+  .hint {
+    position: fixed; right: 20px; bottom: 18px; z-index: 10;
+    font-size: 11px; color: var(--muted); background: var(--panel);
+    border: 1px solid var(--border); padding: 7px 11px; border-radius: 999px;
+    backdrop-filter: blur(10px);
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div class="hud">
+  <div class="brand">
+    <h1>PRISM 3D MESH</h1>
+    <span class="badge">CODEX · ZERO-CDN</span>
+  </div>
+  <div class="modes" id="modes">
+    <button data-mode="glass" class="active">Glass + Mesh</button>
+    <button data-mode="wire">Pure Wireframe</button>
+    <button data-mode="caustic">Spectral Caustics</button>
+    <button data-mode="explode">Exploded 12-Band</button>
+  </div>
+  <div class="row">
+    <span>Core Light</span>
+    <input id="coreSlider" type="range" min="0.2" max="1.6" step="0.05" value="1.0">
+  </div>
+  <div class="row">
+    <span>Explode</span>
+    <input id="explodeSlider" type="range" min="0" max="1" step="0.02" value="0">
+  </div>
+  <div class="actions">
+    <button id="spinBtn" class="active">Spin: On</button>
+    <button id="themeBtn">Light</button>
+    <button id="pngBtn">Export PNG</button>
+  </div>
+</div>
+<div class="hint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
+<script>
+(() => {
+  const SCENE = {"vertices":[[6.123233995736766e-17,1.0,0],[-0.8660254037844387,0.49999999999999994,0],[-0.8660254037844386,-0.5000000000000001,0],[-1.8369701987210297e-16,-1.0,0],[0.8660254037844384,-0.5000000000000004,0],[0.8660254037844386,0.5,0],[-0.2852337237971698,0.6719685430202814,-0.51],[-0.724558690698165,0.08896462068575771,-0.51],[-0.4393249669009952,-0.5830039223345238,-0.51],[0.28523372379716966,-0.6719685430202815,-0.51],[0.7245586906981651,-0.08896462068575747,-0.51],[0.4393249669009953,0.5830039223345238,-0.51],[0.2675987907879578,0.5032801279295883,0.57],[-0.3020539806129267,0.4833874148091628,0.57],[-0.5696527714008845,-0.019892713120425513,0.57],[-0.26759879078795773,-0.5032801279295883,0.57],[0.30205398061292665,-0.48338741480916286,0.57],[0.5696527714008845,0.019892713120425693,0.57],[0,0,-0.86],[0,0,0.84],[0,0.345,0],[0,-0.345,0],[0.22838636441065022,0,0.10168416076895005],[-0.10168416076895007,0,0.22838636441065022],[-0.22838636441065022,0,-0.10168416076895005],[0.10168416076894994,0,-0.22838636441065027]],"faces":[{"ids":[6,1,0],"n":[-0.4818076364452491,0.8345153057978458,-0.26729310850108107],"p":[-0.3837530425272028,0.7239895143400937,-0.17],"style":"belt","material":"violet","band":0,"layer":4,"colors":["#D499EF","#BA72FF","#A55DC9"]},{"ids":[11,6,0],"n":[0.09953136577918181,0.8106179233551126,-0.5770546677409131],"p":[0.051363747701275185,0.7516574884516016,-0.34],"style":"kite","material":"red","band":6,"layer":3,"colors":["#F987A3","#FF5272","#6C2D54"]},{"ids":[7,6,18],"n":[-0.38681973506134854,0.29148957801516895,-0.8748738871835224],"p":[-0.336597471498445,0.25364438790201305,-0.6266666666666667],"style":"table","material":"violet","band":0,"layer":5,"colors":["#CA9DFF","#BA72FF","#2C245E"]},{"ids":[0,1,13],"n":[-0.44361711862987435,0.7683673885742525,0.46131920427629236],"p":[-0.3893597947991218,0.661129138269721,0.18999999999999997],"style":"belt","material":"violet","band":0,"layer":4,"colors":["#CD9CFC","#BA72FF","#9D60D8"]},{"ids":[13,12,0],"n":[-0.026104900339528107,0.7475465380479989,0.6636962465094368],"p":[-0.011485063274989623,0.6622225142462504,0.37999999999999995],"style":"kite","material":"red","band":6,"layer":3,"colors":["#ED8DBC","#FF5272","#653062"]},{"ids":[19,12,13],"n":[-0.01674729306768288,0.47957972608938676,0.8773384834252592],"p":[-0.01148506327498964,0.328889180912917,0.66],"style":"table","material":"violet","band":0,"layer":3,"colors":["#D897E7","#BA72FF","#302358"]},{"ids":[7,2,1],"n":[-0.9636152728904982,-1.0698278628434845e-16,-0.2672931085010811],"p":[-0.8188698327556807,0.02965487356191918,-0.17],"style":"belt","material":"blue","band":1,"layer":6,"colors":["#89B2FF","#5294FF","#4B7BDC"]},{"ids":[6,7,1],"n":[-0.6522500314989236,0.49150565291568893,-0.577054667740913],"p":[-0.6252726060932579,0.4203110545686797,-0.34],"style":"kite","material":"violet","band":0,"layer":5,"colors":["#C2A0FF","#BA72FF","#4C3B89"]},{"ids":[8,7,18],"n":[-0.4458472470302166,-0.18925092824070933,-0.8748738871835224],"p":[-0.3879612191997201,-0.16467976721625535,-0.6266666666666667],"style":"table","material":"blue","band":1,"layer":7,"colors":["#7EBAFF","#5294FF","#192B5E"]},{"ids":[1,2,14],"n":[-0.8872342372597489,-9.850278784415122e-17,0.4613192042762923],"p":[-0.767234526323254,-0.006630904373475226,0.18999999999999997],"style":"belt","material":"blue","band":1,"layer":6,"colors":["#81B7FF","#5294FF","#4182DC"]},{"ids":[14,13,1],"n":[-0.6604467426304412,0.35116576216670714,0.6636962465094369],"p":[-0.57924405193275,0.3211649005629124,0.37999999999999995],"style":"kite","material":"blue","band":1,"layer":5,"colors":["#96AEFF","#5294FF","#334389"]},{"ids":[19,13,14],"n":[-0.42370187246723323,0.22528628180345697,0.8773384834252592],"p":[-0.2905689173379371,0.15449823389624576,0.66],"style":"table","material":"blue","band":1,"layer":5,"colors":["#90B0FF","#5294FF","#1E295E"]},{"ids":[8,3,2],"n":[-0.4818076364452491,-0.8345153057978456,-0.2672931085010811],"p":[-0.43511679022847805,-0.6943346407781746,-0.17],"style":"belt","material":"cyan","band":2,"layer":8,"colors":["#4FEAFC","#00E5FF","#05BFD8"]},{"ids":[7,8,2],"n":[-0.7517813972781054,-0.31911227043942353,-0.5770546677409131],"p":[-0.6766363537945329,-0.3313464338829221,-0.34],"style":"kite","material":"blue","band":1,"layer":7,"colors":["#77C1FF","#5294FF","#224E89"]},{"ids":[9,8,18],"n":[-0.059027511968868095,-0.4807405062558784,-0.8748738871835224],"p":[-0.051363747701275185,-0.4183241551182684,-0.6266666666666667],"style":"table","material":"cyan","band":2,"layer":9,"colors":["#56E7EE","#00E5FF","#0F375A"]},{"ids":[2,3,15],"n":[-0.44361711862987446,-0.7683673885742525,0.46131920427629236],"p":[-0.3778747315241322,-0.6677600426431961,0.18999999999999997],"style":"belt","material":"cyan","band":2,"layer":8,"colors":["#54E8F2","#00E5FF","#0BBDCC"]},{"ids":[15,14,2],"n":[-0.6343418422909134,-0.3963807758812917,0.6636962465094369],"p":[-0.5677589886577603,-0.3410576136833379,0.37999999999999995],"style":"kite","material":"cyan","band":2,"layer":7,"colors":["#55E3FF","#00E5FF","#0E6189"]},{"ids":[19,14,15],"n":[-0.40695457939955015,-0.25429344428592987,0.8773384834252592],"p":[-0.27908385406294745,-0.17439094701667127,0.66],"style":"table","material":"cyan","band":2,"layer":7,"colors":["#4FE8FF","#00E5FF","#0E375E"]},{"ids":[9,4,3],"n":[0.48180763644524877,-0.8345153057978458,-0.2672931085010811],"p":[0.3837530425272026,-0.723989514340094,-0.17],"style":"belt","material":"green","band":3,"layer":10,"colors":["#87DEAB","#34D399","#48B077"]},{"ids":[8,9,3],"n":[-0.09953136577918197,-0.8106179233551125,-0.577054667740913],"p":[-0.05136374770127524,-0.7516574884516017,-0.34],"style":"kite","material":"green","band":3,"layer":9,"colors":["#67E2CE","#34D399","#18606D"]},{"ids":[10,9,18],"n":[0.38681973506134854,-0.29148957801516906,-0.8748738871835225],"p":[0.33659747149844493,-0.253644387902013,-0.6266666666666667],"style":"table","material":"amber","band":4,"layer":11,"colors":["#CFDB7B","#FACC15","#2E343D"]},{"ids":[3,4,16],"n":[0.4436171186298741,-0.7683673885742526,0.4613192042762925],"p":[0.3893597947991216,-0.6611291382697211,0.18999999999999997],"style":"belt","material":"green","band":3,"layer":10,"colors":["#98DD9F","#34D399","#5DAF68"]},{"ids":[16,15,3],"n":[0.026104900339528114,-0.7475465380479988,0.6636962465094368],"p":[0.011485063274989585,-0.6622225142462504,0.37999999999999995],"style":"kite","material":"green","band":3,"layer":9,"colors":["#70DFBC","#34D399","#1E5F62"]},{"ids":[19,15,16],"n":[0.016747293067682887,-0.47957972608938687,0.8773384834252593],"p":[0.01148506327498964,-0.3288891809129171,0.66],"style":"table","material":"green","band":3,"layer":9,"colors":["#7ADEB4","#34D399","#18344B"]},{"ids":[10,5,4],"n":[0.9636152728904984,-2.1396557256869685e-16,-0.26729310850108057],"p":[0.8188698327556807,-0.029654873561919304,-0.17],"style":"belt","material":"amber","band":4,"layer":0,"colors":["#F7CF67","#FACC15","#D09E24"]},{"ids":[9,10,4],"n":[0.6522500314989235,-0.49150565291568893,-0.5770546677409132],"p":[0.6252726060932577,-0.42031105456867984,-0.34],"style":"kite","material":"amber","band":4,"layer":11,"colors":["#DFDA70","#FACC15","#5D5C37"]},{"ids":[11,10,18],"n":[0.44584724703021655,0.18925092824070944,-0.8748738871835225],"p":[0.38796121919972015,0.16467976721625543,-0.6266666666666667],"style":"table","material":"orange","band":5,"layer":1,"colors":["#F8B975","#FB923C","#382B3B"]},{"ids":[4,5,17],"n":[0.8872342372597491,-1.970055756883024e-16,0.46131920427629214],"p":[0.767234526323254,0.006630904373475083,0.18999999999999997],"style":"belt","material":"orange","band":5,"layer":0,"colors":["#F8BC74","#FB923C","#D18734"]},{"ids":[17,16,4],"n":[0.6604467426304415,-0.35116576216670686,0.6636962465094369],"p":[0.5792440519327499,-0.3211649005629125,0.37999999999999995],"style":"kite","material":"amber","band":4,"layer":11,"colors":["#F7D662","#FACC15","#6B5A2F"]},{"ids":[19,16,17],"n":[0.42370187246723323,-0.22528628180345692,0.8773384834252592],"p":[0.29056891733793705,-0.15449823389624573,0.66],"style":"table","material":"amber","band":4,"layer":11,"colors":["#F7D365","#FACC15","#383237"]},{"ids":[11,0,5],"n":[0.4818076364452492,0.8345153057978457,-0.2672931085010809],"p":[0.43511679022847805,0.6943346407781746,-0.17],"style":"belt","material":"red","band":6,"layer":2,"colors":["#FA9395","#FF5272","#D3565C"]},{"ids":[10,11,5],"n":[0.7517813972781056,0.3191122704394237,-0.5770546677409129],"p":[0.676636353794533,0.3313464338829221,-0.34],"style":"kite","material":"orange","band":5,"layer":1,"colors":["#F8B578","#FB923C","#6C473B"]},{"ids":[6,11,18],"n":[0.05902751196886803,0.4807405062558784,-0.8748738871835224],"p":[0.051363747701275164,0.4183241551182684,-0.6266666666666667],"style":"table","material":"red","band":6,"layer":3,"colors":["#FA8A9C","#FF5272","#381F45"]},{"ids":[5,0,12],"n":[0.4436171186298745,0.7683673885742525,0.4613192042762923],"p":[0.3778747315241322,0.6677600426431961,0.18999999999999997],"style":"belt","material":"red","band":6,"layer":2,"colors":["#FA8D9A","#FF5272","#D34E62"]},{"ids":[12,17,5],"n":[0.6343418422909133,0.3963807758812919,0.6636962465094368],"p":[0.5677589886577603,0.34105761368333803,0.37999999999999995],"style":"kite","material":"orange","band":5,"layer":1,"colors":["#F9AA81","#FB923C","#6C4041"]},{"ids":[19,17,12],"n":[0.40695457939955015,0.2542934442859299,0.8773384834252593],"p":[0.27908385406294745,0.17439094701667135,0.66],"style":"table","material":"orange","band":5,"layer":1,"colors":["#F9A685","#FB923C","#382640"]},{"ids":[23,22,20],"n":[0.31893698806221027,0.45601763983311205,0.8308592599272415],"p":[0.04223406788056672,0.11499999999999999,0.11002350839320009],"style":"core","material":"white","band":6,"layer":2,"colors":["#FFFFFF","#D5E2FF","#A1B2E5"]},{"ids":[24,23,20],"n":[-0.8308592599272417,0.4560176398331121,0.3189369880622103],"p":[-0.11002350839320009,0.11499999999999999,0.04223406788056672],"style":"core","material":"white","band":0,"layer":4,"colors":["#FFFFFF","#EFF4FF","#E9EEFC"]},{"ids":[25,24,20],"n":[-0.31893698806221055,0.45601763983311216,-0.8308592599272415],"p":[-0.04223406788056675,0.11499999999999999,-0.11002350839320012],"style":"core","material":"white","band":0,"layer":4,"colors":["#FFFFFF","#CDDDFF","#8CA0DE"]},{"ids":[22,25,20],"n":[0.8308592599272416,0.456017639833112,-0.3189369880622105],"p":[0.11002350839320006,0.11499999999999999,-0.04223406788056674],"style":"core","material":"white","band":5,"layer":2,"colors":["#FFFFFF","#C0D4FF","#6982D3"]},{"ids":[21,22,23],"n":[0.31893698806221027,-0.45601763983311205,0.8308592599272415],"p":[0.04223406788056672,-0.11499999999999999,0.11002350839320009],"style":"core","material":"white","band":3,"layer":10,"colors":["#FFFFFF","#C0D4FF","#6982D3"]},{"ids":[21,23,24],"n":[-0.8308592599272417,-0.4560176398331121,0.3189369880622103],"p":[-0.11002350839320009,-0.11499999999999999,0.04223406788056672],"style":"core","material":"white","band":2,"layer":8,"colors":["#FFFFFF","#CDDDFF","#8DA1DF"]},{"ids":[21,24,25],"n":[-0.31893698806221055,-0.45601763983311216,-0.8308592599272415],"p":[-0.04223406788056675,-0.11499999999999999,-0.11002350839320012],"style":"core","material":"white","band":2,"layer":8,"colors":["#FFFFFF","#C0D4FF","#6982D3"]},{"ids":[21,25,22],"n":[0.8308592599272416,-0.456017639833112,-0.3189369880622105],"p":[0.11002350839320006,-0.11499999999999999,-0.04223406788056674],"style":"core","material":"white","band":4,"layer":10,"colors":["#FFFFFF","#C0D4FF","#6982D3"]}],"rays":[[36,4],[37,3],[38,32],[39,30],[40,22],[41,15],[42,14],[43,25]],"hues":["#EC5B99","#8C81FF","#20C5FF","#28D7B0","#EFCC1C","#FB8B42","#DC62B9","#7489FF","#0DD8FF","#34D399","#FAC21C","#FC7D4E","#FF5371","#AB77FF","#38ADFF","#19DCCE","#B4CE44","#FB9D35","#FAC31B","#FB9838","#EC5B99","#28D7B0","#FBAB2B","#489EFF","#5493FF","#FAB326"],"palette":["#BA72FF","#5294FF","#00E5FF","#34D399","#FACC15","#FB923C","#FF5272"],"pitch":-0.26,"yaw":0.11,"distance":4.6,"scale":252,"offset":-13};
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d");
+
+  let yaw = SCENE.yaw;
+  let pitch = SCENE.pitch;
+  let zoom = 1.0;
+  let autoSpin = true;
+  let lightTheme = false;
+  let mode = "glass";
+  let coreIntensity = 1.0;
+  let explodeAmount = 0.0;
+  let dragging = false;
+  let lastX = 0, lastY = 0;
+
+  function hexToRgb(h) {
+    return [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)];
+  }
+  function rgbaHex(h, a) {
+    const [r, g, b] = hexToRgb(h);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  function mixHex(a, b, t) {
+    const ca = hexToRgb(a), cb = hexToRgb(b);
+    const r = Math.round(ca[0] + (cb[0]-ca[0])*t);
+    const g = Math.round(ca[1] + (cb[1]-ca[1])*t);
+    const bl = Math.round(ca[2] + (cb[2]-ca[2])*t);
+    return `rgb(${r},${g},${bl})`;
+  }
+  function rotate3(p, y, pt) {
+    const cy = Math.cos(y), sy = Math.sin(y);
+    const cp = Math.cos(pt), sp = Math.sin(pt);
+    const x1 = p[0]*cy + p[2]*sy;
+    const z1 = p[2]*cy - p[0]*sy;
+    const y2 = p[1]*cp - z1*sp;
+    const z2 = z1*cp + p[1]*sp;
+    return [x1, y2, z2];
+  }
+  function dot3(a, b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
+  function norm3(a) {
+    const l = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0]/l, a[1]/l, a[2]/l];
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  canvas.addEventListener("pointerdown", (e) => {
+    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    yaw += (e.clientX - lastX) * 0.0085;
+    pitch = Math.max(-1.45, Math.min(1.45, pitch + (e.clientY - lastY) * 0.0085));
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  const stopDrag = () => { dragging = false; };
+  canvas.addEventListener("pointerup", stopDrag);
+  canvas.addEventListener("pointercancel", stopDrag);
+  canvas.addEventListener("lostpointercapture", stopDrag);
+  canvas.addEventListener("wheel", (e) => {
+    if (!e.deltaY) return;
+    e.preventDefault();
+    zoom = Math.max(0.55, Math.min(2.1, zoom * (e.deltaY > 0 ? 0.93 : 1.07)));
+  }, { passive: false });
+  canvas.addEventListener("dblclick", () => { yaw = SCENE.yaw; pitch = SCENE.pitch; zoom = 1.0; });
+
+  document.querySelectorAll("#modes button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#modes button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      mode = btn.dataset.mode;
+      if (mode === "explode" && explodeAmount < 0.35) {
+        explodeAmount = 0.55;
+        document.getElementById("explodeSlider").value = "0.55";
+      } else if (mode !== "explode" && explodeAmount > 0) {
+        explodeAmount = 0.0;
+        document.getElementById("explodeSlider").value = "0";
+      }
+    });
+  });
+  document.getElementById("coreSlider").addEventListener("input", (e) => { coreIntensity = parseFloat(e.target.value); });
+  document.getElementById("explodeSlider").addEventListener("input", (e) => { explodeAmount = parseFloat(e.target.value); });
+  document.getElementById("spinBtn").addEventListener("click", (e) => {
+    autoSpin = !autoSpin;
+    e.target.textContent = autoSpin ? "Spin: On" : "Spin: Off";
+    e.target.classList.toggle("active", autoSpin);
+  });
+  document.getElementById("themeBtn").addEventListener("click", (e) => {
+    lightTheme = !lightTheme;
+    document.body.classList.toggle("light", lightTheme);
+    e.target.textContent = lightTheme ? "Dark" : "Light";
+  });
+  document.getElementById("pngBtn").addEventListener("click", () => {
+    const link = document.createElement("a");
+    link.download = `prism-logo-3d-${mode}-${lightTheme ? "light" : "dark"}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  });
+
+  let lastTs = performance.now();
+  function draw(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+    if (autoSpin && !dragging) yaw += dt * 0.42;
+
+    const W = window.innerWidth, H = window.innerHeight;
+    const cx = W * 0.5, cy = H * 0.5;
+    const baseScale = Math.min(W, H) * 0.35 * zoom;
+    const dist = SCENE.distance;
+
+    // Studio backdrop
+    const bgGrad = ctx.createRadialGradient(cx, cy, 10, cx, cy, Math.max(W, H) * 0.65);
+    if (lightTheme) {
+      bgGrad.addColorStop(0, "#FFFFFF");
+      bgGrad.addColorStop(1, "#EEF2FC");
+    } else {
+      bgGrad.addColorStop(0, "#101730");
+      bgGrad.addColorStop(1, "#060811");
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    function project(v3) {
+      const s = baseScale * dist / (dist - v3[2]);
+      return [cx + s * v3[0], cy - s * v3[1], v3[2]];
+    }
+
+    const rv = SCENE.vertices.map((v) => rotate3(v, yaw, pitch));
+    const pv = rv.map(project);
+    const origin = project([0, 0, 0]);
+
+    // Spectral floor caustic pool in caustic/glass modes
+    if (mode === "caustic" || mode === "glass") {
+      ctx.save();
+      ctx.globalCompositeOperation = lightTheme ? "multiply" : "lighter";
+      for (let i = 0; i < 6; i++) {
+        const p = pv[i];
+        const r = baseScale * (mode === "caustic" ? 0.62 : 0.44);
+        const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r);
+        const col = SCENE.hues[i];
+        g.addColorStop(0, col);
+        g.addColorStop(1, rgbaHex(col, 0));
+        ctx.globalAlpha = Math.min(1, (lightTheme ? 0.08 : (mode === "caustic" ? 0.24 : 0.13)) * coreIntensity);
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Classify faces into 3 transparent Painter's passes: rear skin, core+rays, front skin
+    const passes = [[], [], []];
+    const exp = explodeAmount;
+    for (let idx = 0; idx < SCENE.faces.length; idx++) {
+      const f = SCENE.faces[idx];
+      const isCore = f.style === "core";
+      const shiftScale = isCore ? 0 : exp * (0.22 + 0.05 * (f.layer % 4));
+      const fn = norm3(rotate3(f.n, yaw, pitch));
+      const fpBase = rotate3(f.p, yaw, pitch);
+      const fp = [fpBase[0] + fn[0]*shiftScale, fpBase[1] + fn[1]*shiftScale, fpBase[2] + fn[2]*shiftScale];
+      const eye = norm3([-fp[0], -fp[1], dist - fp[2]]);
+      const facing = dot3(fn, eye);
+      const fresnel = 0.04 + 0.96 * Math.pow(1 - Math.abs(facing), 5);
+      if (isCore && facing <= 0) continue;
+      const pts = f.ids.map((vi) => {
+        const v = rv[vi];
+        return project([v[0] + fn[0]*shiftScale, v[1] + fn[1]*shiftScale, v[2] + fn[2]*shiftScale]);
+      });
+      const layer = isCore ? 1 : (facing > 0 ? 2 : 0);
+      passes[layer].push({ z: fp[2], f, fn, fresnel, pts, isCore });
+    }
+
+    const lightDir = norm3([-0.35, 0.46, 1.0]);
+
+    for (let layer = 0; layer < 3; layer++) {
+      const group = passes[layer].sort((a, b) => a.z - b.z);
+
+      // Internal white-to-rainbow optical dispersion rays at core pass
+      if (layer === 1) {
+        ctx.save();
+        ctx.lineCap = "round";
+        for (const [i, j] of SCENE.rays) {
+          const fa = SCENE.faces[i], fb = SCENE.faces[j];
+          const pa = project(rotate3(fa.p, yaw, pitch));
+          const nb = norm3(rotate3(fb.n, yaw, pitch));
+          const pb3 = rotate3(fb.p, yaw, pitch);
+          const s = exp * (0.22 + 0.05 * (fb.layer % 4));
+          const pb = project([pb3[0]+nb[0]*s, pb3[1]+nb[1]*s, pb3[2]+nb[2]*s]);
+          const col = SCENE.palette[fb.band];
+          const g = ctx.createLinearGradient(pa[0], pa[1], pb[0], pb[1]);
+          g.addColorStop(0, "#FFFFFF");
+          g.addColorStop(0.45, mixHex(col, "#FFFFFF", 0.55));
+          g.addColorStop(1, col);
+          ctx.strokeStyle = g;
+          ctx.globalAlpha = Math.min(1, 0.25 * coreIntensity);
+          ctx.lineWidth = mode === "caustic" ? 9 : 6;
+          ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
+          ctx.globalAlpha = Math.min(1, 0.92 * coreIntensity);
+          ctx.lineWidth = 2.0;
+          ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
+        }
+        // Core radial halo
+        const hr = baseScale * 0.55 * coreIntensity;
+        const hg = ctx.createRadialGradient(origin[0], origin[1], 0, origin[0], origin[1], hr);
+        hg.addColorStop(0, lightTheme ? "rgba(100,132,238,0.48)" : "rgba(255,255,255,0.72)");
+        hg.addColorStop(0.35, lightTheme ? "rgba(186,114,255,0.16)" : "rgba(242,246,255,0.22)");
+        hg.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = hg;
+        ctx.globalAlpha = 1;
+        ctx.beginPath(); ctx.arc(origin[0], origin[1], hr, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+
+      // Facets + Wireframe Mesh
+      for (const item of group) {
+        const { f, fn, fresnel, pts, isCore } = item;
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        ctx.lineTo(pts[1][0], pts[1][1]);
+        ctx.lineTo(pts[2][0], pts[2][1]);
+        ctx.closePath();
+
+        if (mode !== "wire" || isCore) {
+          const sortedPts = pts.slice().sort((a, b) => Math.hypot(a[0]-origin[0], a[1]-origin[1]) - Math.hypot(b[0]-origin[0], b[1]-origin[1]));
+          const grad = ctx.createLinearGradient(sortedPts[0][0], sortedPts[0][1], sortedPts[2][0], sortedPts[2][1]);
+          const cols = isCore ? f.colors : f.colors.slice().reverse();
+          grad.addColorStop(0, cols[0]);
+          grad.addColorStop(0.5, cols[1]);
+          grad.addColorStop(1, cols[2]);
+          let op = isCore ? Math.min(1, 0.95 * coreIntensity) : ({ belt: 0.78, kite: 0.62, table: 0.14 }[f.style] || 0.5);
+          if (!isCore) {
+            op = Math.min(0.95, op + 0.42 * fresnel + (lightTheme ? 0.08 : 0));
+            if (mode === "caustic") op *= 0.68;
+            if (layer === 0) op *= 0.52;
+          }
+          ctx.fillStyle = grad;
+          ctx.globalAlpha = op;
+          ctx.fill();
+
+          const spec = Math.pow(Math.max(0, dot3(fn, lightDir)), 20);
+          if (spec > 0.02) {
+            ctx.fillStyle = "#FFFFFF";
+            ctx.globalAlpha = Math.min(0.65, spec * 0.35 * coreIntensity);
+            ctx.fill();
+          }
+        }
+
+        // Crisp prismatic wireframe edges
+        for (let e = 0; e < 3; e++) {
+          const a = pts[e], b = pts[(e + 1) % 3];
+          const ia = f.ids[e], ib = f.ids[(e + 1) % 3];
+          let ca = ia < 18 ? SCENE.hues[ia] : "#FFFFFF";
+          let cb = ib < 18 ? SCENE.hues[ib] : "#FFFFFF";
+          if (lightTheme && !isCore) {
+            ca = mixHex(ca, "#203178", 0.25);
+            cb = mixHex(cb, "#203178", 0.25);
+          }
+          const eg = ctx.createLinearGradient(a[0], a[1], b[0], b[1]);
+          eg.addColorStop(0, ca);
+          eg.addColorStop(1, cb);
+          const w = (layer === 0 ? 0.9 : 1.75) + 1.35 * fresnel + (mode === "wire" ? 0.55 : 0);
+          ctx.strokeStyle = eg;
+          ctx.lineWidth = w;
+          ctx.globalAlpha = layer === 0 ? 0.35 : (isCore ? 0.95 : 0.92);
+          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+
+          if (layer > 0) {
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.lineWidth = w * 0.32;
+            ctx.globalAlpha = (0.38 + 0.45 * fresnel) * Math.min(1.2, coreIntensity);
+            ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+          }
+        }
+      }
+    }
+
+    // Luminous vertex nodes on front shell (fade out cleanly while facets explode)
+    const nodeFade = Math.max(0, 1 - exp * 2.5);
+    if (nodeFade > 0.01) {
+      for (let i = 0; i < 18; i++) {
+        const p = pv[i];
+        if (p[2] < -0.2 && mode !== "wire") continue;
+        const col = SCENE.hues[i];
+        ctx.save();
+        const ng = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], i < 6 ? 13 : 9);
+        ng.addColorStop(0, col); ng.addColorStop(1, rgbaHex(col, 0));
+        ctx.fillStyle = ng; ctx.globalAlpha = Math.min(1, 0.72 * coreIntensity) * nodeFade;
+        ctx.beginPath(); ctx.arc(p[0], p[1], i < 6 ? 13 : 9, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = nodeFade;
+        ctx.fillStyle = "#FFFFFF"; ctx.strokeStyle = col; ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.arc(p[0], p[1], i < 6 ? 2.8 : 2.0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

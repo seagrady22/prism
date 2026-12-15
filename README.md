@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/out_2d/prism-logo-2d-wordmark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo/out_2d/prism-logo-2d-wordmark-light.svg">
+    <img alt="PRISM — Crystal Dispersion Logo" src="assets/logo/out_2d/prism-logo-2d-wordmark.svg" width="560">
+  </picture>
+</p>
+
 # Prism
 
 **Zero-dependency, CPU-only code skeletonizer (`30+` languages), `<1k`-token MCP server, and 2-second codebase & LLM-stack X-Ray — 100% pure Python stdlib.**
@@ -7,6 +15,7 @@
 [![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](tests/test_zero_deps.py)
 [![Tests](https://img.shields.io/badge/Tests-420%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
 [![MCP Schema](https://img.shields.io/badge/MCP%20Tools-7%20Tools%20%3C1k%20Tokens-6f42c1.svg)](prism/mcp_server.py)
+[![Brand Kit](https://img.shields.io/badge/Logo-2D%20SVG%20%2B%203D%20OBJ%2FViewer-00E5FF.svg)](assets/logo/DESIGN_BRIEF.md)
 
 Prism solves three daily problems for developers and AI teams—locally on your CPU, in milliseconds, with **zero third-party runtime dependencies** and **zero LLM calls**:
 
