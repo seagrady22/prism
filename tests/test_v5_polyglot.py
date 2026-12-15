@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v275"
+    assert PARSER_CACHE_VERSION == "prism-skel-v277"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9068,6 +9068,54 @@ def test_ocaml_ppx_let_and_julia_multiline_export_block_comment_pluto() -> None:
     _assert_disjoint_invariants(pevs, len(pluto.splitlines()))
     pids = [e.event_id.split("::")[-1] for e in pevs]
     assert "pluto_header" in pids and "md_Design" in pids and "sample" in pids and "pluto_cell_order" in pids, pids
+
+
+def test_tier175_extractors() -> None:
+    """Tier-175 (#857-#861 -> 861 Universal Languages, Prism v22.2)."""
+    # 1. Qt QML Metadata & wxFormBuilder (.qmltypes/.fbp, #857)
+    qm = 'import QtQuick.tooling 1.2\nModule {\n  Component {\n    name: "QQuickItem"\n    Method { name: "update" }\n  }\n}\n'
+    qevs = extract_skeleton(qm, "plugins.qmltypes")
+    _assert_disjoint_invariants(qevs, len(qm.splitlines()))
+    assert qevs
+
+    # 2. Linux Distro Repo & Ignition (.repo/.ign, #858)
+    rp = "[fedora]\nname=Fedora\nbaseurl=https://example.org/fedora\n[updates]\nname=Updates\n"
+    revs = extract_skeleton(rp, "fedora.repo")
+    _assert_disjoint_invariants(revs, len(rp.splitlines()))
+    assert any("updates" in e.event_id.lower() for e in revs)
+
+    # 3. Picat / Bosque / C2 / Tonel (.pi/.bsq/.c2/.tonel, #859)
+    pi = "import cp.\nmain =>\n  X :: 1..9,\n  solve([X]).\n"
+    pevs = extract_skeleton(pi, "sudoku.pi")
+    _assert_disjoint_invariants(pevs, len(pi.splitlines()))
+    assert any("main" in e.event_id.lower() for e in pevs)
+
+    # 4. SCons / Boost.Build / Tup (.sconstruct/.bjam/.tup, #860)
+    sc = "Import('env')\ndef build_lib(e):\n    return e.StaticLibrary('core', ['a.c'])\n"
+    sevs = extract_skeleton(sc, "app.sconstruct")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert any("build_lib" in e.event_id for e in sevs)
+
+    # 5. OPeNDAP / PREMIS Archival XML (.das/.premis, #861)
+    da = "Attributes {\n  NC_GLOBAL {\n    String title \"SST\";\n  }\n}\n"
+    devs = extract_skeleton(da, "sst.das")
+    _assert_disjoint_invariants(devs, len(da.splitlines()))
+    assert any("NC_GLOBAL" in e.event_id for e in devs)
+
+
+def test_ruby_toplevel_dsl_do_block_after_require() -> None:
+    """Wave 181 heal: Ruby top-level `Rails.application.configure do ... end` DSL blocks after `require`."""
+    rb = (
+        'require "active_support/core_ext/integer/time"\n\n'
+        "Rails.application.configure do\n"
+        "  config.eager_load = true\n"
+        "  config.log_level = :info\n"
+        "end\n"
+    )
+    revs = extract_skeleton(rb, "production.rb")
+    _assert_disjoint_invariants(revs, len(rb.splitlines()))
+    assert revs[0].kind == "imports" and revs[0].end_line == 1
+    assert any(e.kind == "block" and "Rails.application.configure" in e.event_id and e.start_line == 3 and e.end_line == 6 for e in revs), revs
 
 
 

@@ -908,6 +908,11 @@ __all__ = [
     "extract_luxrender_geometry_dsl_skeleton",
     "extract_phylo_mrbayes_hmmer_skeleton",
     "extract_jetbrains_sublime_jpdl_skeleton",
+    "extract_qml_meta_wxfb_skeleton",
+    "extract_distro_repo_ignition_skeleton",
+    "extract_picat_bosque_c2_tonel_skeleton",
+    "extract_scons_bjam_tup_lint_skeleton",
+    "extract_opendap_premis_archival_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1481,6 +1486,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mrbayes", ".paml", ".bpp", ".beast", ".iqtree", ".hmmer", ".tblout", ".domtblout", ".nbrf",
         ".icls", ".sublime-menu", ".sublime-commands", ".sublime-theme",
         ".sublime-macro", ".sublime-mousemap", ".jpdl", ".jbpm", ".emma", ".imsc", ".wmls",
+        ".qmltypes", ".qmlproject", ".qmlmodule", ".qmldir", ".fbp", ".jxb", ".jaxws",
+        ".repo", ".ign", ".comps", ".mirrorlist", ".sources", ".list", ".thumbnailer",
+        ".pi", ".picat", ".bsq", ".bosque", ".c2", ".c2i", ".jdn",
+        ".ns", ".newspeak", ".chaiscript", ".gravity", ".ioke", ".tonel", ".mrb",
+        ".sconstruct", ".sconscript", ".bjam", ".tup", ".shellcheckrc", ".hadolint",
+        ".commitlintrc", ".lintstagedrc", ".releaserc", ".markdownlint", ".bandit", ".pydocstyle",
+        ".das", ".dmr", ".thredds", ".premis", ".eac", ".nlm", ".pubmed", ".blq", ".otl",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10453,6 +10465,36 @@ def extract_jetbrains_sublime_jpdl_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_qml_meta_wxfb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier175 import extract_qml_meta_wxfb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_distro_repo_ignition_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier175 import extract_distro_repo_ignition_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_picat_bosque_c2_tonel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier175 import extract_picat_bosque_c2_tonel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scons_bjam_tup_lint_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier175 import extract_scons_bjam_tup_lint_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opendap_premis_archival_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier175 import extract_opendap_premis_archival_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12191,6 +12233,22 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".sublime-macro", ".sublime-mousemap", ".jpdl", ".jbpm", ".emma", ".imsc", ".wmls",
     ):
         return extract_jetbrains_sublime_jpdl_skeleton(source, path, band=band)
+    if suf in (".qmltypes", ".qmlproject", ".qmlmodule", ".qmldir", ".fbp", ".jxb", ".jaxws"):
+        return extract_qml_meta_wxfb_skeleton(source, path, band=band)
+    if suf in (".repo", ".ign", ".comps", ".mirrorlist", ".sources", ".list", ".thumbnailer"):
+        return extract_distro_repo_ignition_skeleton(source, path, band=band)
+    if suf in (
+        ".pi", ".picat", ".bsq", ".bosque", ".c2", ".c2i", ".jdn",
+        ".ns", ".newspeak", ".chaiscript", ".gravity", ".ioke", ".tonel", ".mrb",
+    ):
+        return extract_picat_bosque_c2_tonel_skeleton(source, path, band=band)
+    if suf in (
+        ".sconstruct", ".sconscript", ".bjam", ".tup", ".shellcheckrc", ".hadolint",
+        ".commitlintrc", ".lintstagedrc", ".releaserc", ".markdownlint", ".bandit", ".pydocstyle",
+    ):
+        return extract_scons_bjam_tup_lint_skeleton(source, path, band=band)
+    if suf in (".das", ".dmr", ".thredds", ".premis", ".eac", ".nlm", ".pubmed", ".blq", ".otl"):
+        return extract_opendap_premis_archival_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
