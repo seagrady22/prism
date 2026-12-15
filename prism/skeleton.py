@@ -848,6 +848,11 @@ __all__ = [
     "extract_sgml_s1000d_avpr_skeleton",
     "extract_devops_iac_ignore_xcode_skeleton",
     "extract_mainframe_natural_label_dsl_skeleton",
+    "extract_netlogo_gaml_energyplus_skeleton",
+    "extract_seatbelt_sandbox_mobileconfig_skeleton",
+    "extract_jakt_ante_zir_gle_skeleton",
+    "extract_fastlane_rake_snake_mlproj_skeleton",
+    "extract_xmp_spice_kvn_skos_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1335,6 +1340,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".xcbkptlist", ".xccheckout", ".xcworkspace", ".pbxuser",
         ".npmignore", ".hgignore", ".cvsignore", ".bzrignore", ".p4ignore", ".rgignore", ".fdignore", ".agignore", ".stignore",
         ".natural", ".nsl", ".nsd", ".focus", ".focexec", ".ispf", ".pco", ".sqb", ".exec", ".tspl", ".cpcl", ".lftp", ".rclone",
+        ".nlogo", ".nlogo3d", ".netlogo", ".gaml", ".gama", ".idf", ".epw", ".ddy", ".gbxml", ".xcos",
+        ".sb", ".sandbox", ".mobileconfig", ".entitlement", ".coraza", ".crs", ".waf", ".tomoyo", ".smack", ".arptables",
+        ".jakt", ".ante", ".zir", ".gle", ".yorick", ".logo", ".lgo", ".bds", ".asymptote", ".pstricks",
+        ".fastfile", ".appfile", ".matchfile", ".gymfile", ".scanfile", ".deliverfile", ".snapfile", ".pluginfile",
+        ".rakefile", ".gemfile", ".guardfile", ".capfile", ".thorfile", ".snakefile", ".nextflow", ".mlproject", ".pipfile", ".buildfile", ".composefile",
+        ".xmp", ".tm", ".metakernel", ".kvn", ".ndm", ".skos", ".xcal", ".xcard", ".icalendar", ".ifb",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2288,6 +2299,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
         # Contiguous top-level `import ...` or barrel `export { ... } from '...'` / `export * from '...'` block
         is_reexport = bool(not raw_ln[0].isspace() and re.match(r"^export\s+(?:type\s+)?(?:\*|\{)", raw_ln))
         if (not raw_ln[0].isspace() and _TS_IMPORT_RX.match(raw_ln)) or is_reexport:
+            pending_dec_start = None
             imp_start = i + 1
             imp_end = imp_start
             mods: list[str] = []
@@ -2326,6 +2338,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
 
         # Top-of-file standalone module JSDoc `/** ... */` before first code declaration
         if not seen_code_decl and not raw_ln[0].isspace() and stripped.startswith("/*"):
+            pending_dec_start = None
             end_k = i
             while end_k < len(lines) and "*/" not in lines[end_k]:
                 end_k += 1
@@ -2346,17 +2359,22 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             i += 1
             continue
 
-        # Top-level TS/Angular/NestJS decorator (`@Component({...})`, `@Injectable()`, `@sealed`) before a declaration
+        # Top-level TS/Angular/NestJS/AssemblyScript decorator (`@Component({...})`, `@lazy export const ...`)
+        decl_ln = raw_ln
         if re.match(r"^@[A-Za-z_$][\w$.]*", raw_ln):
-            if pending_dec_start is None:
-                pending_dec_start = i
-            i = max(i + 1, _ts_decorator_end(lines, i))
-            continue
+            m_inline = re.match(r"^(?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?\s+)+(.+)$", raw_ln)
+            if m_inline and (_TS_DECL_RX.match(m_inline.group(1)) or _TS_AMBIENT_RX.match(m_inline.group(1))):
+                decl_ln = m_inline.group(1)
+            else:
+                if pending_dec_start is None:
+                    pending_dec_start = i
+                i = max(i + 1, _ts_decorator_end(lines, i))
+                continue
 
-        m = _TS_DECL_RX.match(raw_ln)
+        m = _TS_DECL_RX.match(decl_ln)
         if not m:
             pending_dec_start = None
-            if _TS_ANON_DEFAULT_RX.match(raw_ln):
+            if _TS_ANON_DEFAULT_RX.match(decl_ln):
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
                 end = _ts_find_decl_end(lines, i, "call")
@@ -2365,7 +2383,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 floor = max(floor, end)
                 i = max(i + 1, end)
                 continue
-            mamb = _TS_AMBIENT_RX.match(raw_ln)
+            mamb = _TS_AMBIENT_RX.match(decl_ln)
             if mamb:
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
@@ -2440,10 +2458,10 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             kw = "enum"
         if kw in ("const", "let", "var"):
             is_interesting = (
-                raw_ln.startswith("export ")
-                or "=>" in raw_ln
-                or "function" in raw_ln
-                or bool(re.search(r"=\s*(?:abstract\s+)?class\b", raw_ln))
+                decl_ln.startswith("export ")
+                or "=>" in decl_ln
+                or "function" in decl_ln
+                or bool(re.search(r"=\s*(?:abstract\s+)?class\b", decl_ln))
                 or raw_ln.rstrip().endswith(("{", "[", "(", "`"))
                 or (
                     raw_ln.rstrip().endswith("=")
@@ -2455,10 +2473,13 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 or (name[0].isupper() and "=" in raw_ln)
             )
             if not is_interesting:
+                pending_dec_start = None
                 i += 1
                 continue
 
         seen_code_decl = True
+        if pending_dec_start is not None and pending_dec_start < floor:
+            pending_dec_start = None
         anchor_idx = pending_dec_start if pending_dec_start is not None else i
         pending_dec_start = None
         start, doc = _attached_comment_start(anchor_idx, floor)
@@ -3268,13 +3289,20 @@ def _cpp_clean_comment_line(text: str) -> str:
     return ""
 
 
+_CPP_IF_ZERO_RX = re.compile(r"^#\s*if\s+\(?\s*0\s*\)?\s*(?://.*|/\*.*\*/)?$")
+
+
 def _cpp_preproc_kind(tok: _CppTok) -> str:
     m = _CPP_PREPROC_DIR_RX.match(tok.text)
     return m.group(1) if m else ""
 
 
+def _cpp_is_if_zero(tok: _CppTok) -> bool:
+    return tok.kind == "PREPROC" and bool(_CPP_IF_ZERO_RX.match(tok.text.splitlines()[0].strip()))
+
+
 def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_ch: str, limit: int) -> int:
-    """Return index of matching `close_ch` for `toks[idx].text == open_ch` (skipping outer #else/#elif branches)."""
+    """Return index of matching `close_ch` for `toks[idx].text == open_ch` (skipping `#if 0` & outer #else/#elif branches)."""
     depth = 0
     pp_nested = 0
     k = idx
@@ -3282,6 +3310,23 @@ def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_c
         t = toks[k]
         if t.kind == "PREPROC":
             pk = _cpp_preproc_kind(t)
+            if pk == "if" and _cpp_is_if_zero(t):
+                # Disabled `#if 0 ...` branch may contain unbalanced braces (e.g. `} else {`); skip to `#else`/`#elif`/`#endif`
+                skip_d = 1
+                k += 1
+                while k < limit and skip_d > 0:
+                    if toks[k].kind == "PREPROC":
+                        spk = _cpp_preproc_kind(toks[k])
+                        if spk in ("if", "ifdef", "ifndef"):
+                            skip_d += 1
+                        elif spk == "endif":
+                            skip_d -= 1
+                        elif spk in ("else", "elif") and skip_d == 1:
+                            pp_nested += 1
+                            k += 1
+                            break
+                    k += 1
+                continue
             if pk in ("if", "ifdef", "ifndef"):
                 pp_nested += 1
             elif pk == "endif":
@@ -9908,6 +9953,36 @@ def extract_mainframe_natural_label_dsl_skeleton(source: str, path: str, *, band
     return _fn(source, path, band=band)
 
 
+def extract_netlogo_gaml_energyplus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier163 import extract_netlogo_gaml_energyplus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_seatbelt_sandbox_mobileconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier163 import extract_seatbelt_sandbox_mobileconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jakt_ante_zir_gle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier163 import extract_jakt_ante_zir_gle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fastlane_rake_snake_mlproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier163 import extract_fastlane_rake_snake_mlproj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xmp_spice_kvn_skos_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier163 import extract_xmp_spice_kvn_skos_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11507,6 +11582,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_devops_iac_ignore_xcode_skeleton(source, path, band=band)
     if suf in (".natural", ".nsl", ".nsd", ".focus", ".focexec", ".ispf", ".pco", ".sqb", ".exec", ".tspl", ".cpcl", ".lftp", ".rclone"):
         return extract_mainframe_natural_label_dsl_skeleton(source, path, band=band)
+    if suf in (".nlogo", ".nlogo3d", ".netlogo", ".gaml", ".gama", ".idf", ".epw", ".ddy", ".gbxml", ".xcos"):
+        return extract_netlogo_gaml_energyplus_skeleton(source, path, band=band)
+    if suf in (".sb", ".sandbox", ".mobileconfig", ".entitlement", ".coraza", ".crs", ".waf", ".tomoyo", ".smack", ".arptables"):
+        return extract_seatbelt_sandbox_mobileconfig_skeleton(source, path, band=band)
+    if suf in (".jakt", ".ante", ".zir", ".gle", ".yorick", ".logo", ".lgo", ".bds", ".asymptote", ".pstricks"):
+        return extract_jakt_ante_zir_gle_skeleton(source, path, band=band)
+    if suf in (".fastfile", ".appfile", ".matchfile", ".gymfile", ".scanfile", ".deliverfile", ".snapfile", ".pluginfile", ".rakefile", ".gemfile", ".guardfile", ".capfile", ".thorfile", ".snakefile", ".nextflow", ".mlproject", ".pipfile", ".buildfile", ".composefile"):
+        return extract_fastlane_rake_snake_mlproj_skeleton(source, path, band=band)
+    if suf in (".xmp", ".tm", ".metakernel", ".kvn", ".ndm", ".skos", ".xcal", ".xcard", ".icalendar", ".ifb"):
+        return extract_xmp_spice_kvn_skos_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

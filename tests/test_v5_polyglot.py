@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v255"
+    assert PARSER_CACHE_VERSION == "prism-skel-v257"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8396,6 +8396,79 @@ def test_tier162_maya_maxima_sgml_podfile_natural_extractors() -> None:
     nevs = extract_skeleton(nt, "prog.natural")
     _assert_disjoint_invariants(nevs, len(nt.splitlines()))
     assert any("mf:DEFINE_SUBROUTINE_CALC" in e.event_id for e in nevs)
+
+
+def test_tier163_netlogo_seatbelt_jakt_fastlane_xmp_extractors() -> None:
+    # 1. NetLogo, GAMA & EnergyPlus/gbXML (.nlogo/.gaml/.idf, #797)
+    nl = "globals [ max-speed ]\nto setup\n  clear-all\nend\nto-report avg-heading\n  report mean [heading] of turtles\nend\n"
+    nevs = extract_skeleton(nl, "flocking.nlogo")
+    _assert_disjoint_invariants(nevs, len(nl.splitlines()))
+    assert any("nlogo:to-report_avg-heading" in e.event_id for e in nevs)
+
+    # 2. Apple Seatbelt Sandbox, MobileConfig & WAF (.sb/.mobileconfig, #798)
+    sb = "(version 1)\n(deny default)\n(define (allow-read p) (allow file-read* (subpath p)))\n"
+    sevs = extract_skeleton(sb, "app.sb")
+    _assert_disjoint_invariants(sevs, len(sb.splitlines()))
+    assert any("sb:" in e.event_id for e in sevs)
+
+    # 3. SerenityOS Jakt, Ante, Zig ZIR & GLE (.jakt/.ante/.zir, #799)
+    jk = "struct Vec2 {\n    x: f64\n    y: f64\n}\nfunction dot(a: Vec2, b: Vec2) -> f64 {\n    return a.x * b.x + a.y * b.y\n}\n"
+    jevs = extract_skeleton(jk, "vec.jakt")
+    _assert_disjoint_invariants(jevs, len(jk.splitlines()))
+    assert any("jakt:" in e.event_id and "dot" in e.event_id for e in jevs)
+
+    # 4. Fastlane, Rake, Snakemake & MLproject (.fastfile/.snakefile, #800)
+    fl = "platform :ios do\n  lane :beta do\n    build_app\n  end\nend\n"
+    fevs = extract_skeleton(fl, "ios.fastfile")
+    _assert_disjoint_invariants(fevs, len(fl.splitlines()))
+    assert any("lane" in e.event_id or "beta" in e.event_id for e in fevs)
+
+    # 5. Adobe XMP RDF, NASA SPICE & CCSDS KVN (.xmp/.tm, #801 -> 801 UNIVERSAL LANGS!)
+    xm = '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n  <rdf:RDF>\n    <rdf:Description rdf:about="#img1"/>\n  </rdf:RDF>\n</x:xmpmeta>\n'
+    xevs = extract_skeleton(xm, "photo.xmp")
+    _assert_disjoint_invariants(xevs, len(xm.splitlines()))
+    assert any("meta:" in e.event_id for e in xevs)
+
+
+def test_ts_inline_decorator_interleaved_imports_and_cpp_if_zero_unbalanced_braces() -> None:
+    # Wave 169 Heal #1: AssemblyScript/TS inline `@lazy export const` followed by `import` must never leak
+    # `pending_dec_start` across `imports` (eliminates DISJOINT_INVARIANT_ERR in wasi_shim_ts).
+    ts_src = (
+        'import { proc_exit } from "./wasi";\n'
+        '@lazy export const tempbuf = memory.data(32);\n'
+        'import { dtoa } from "util/number";\n'
+        'export function wasi_abort(): void {\n'
+        '  proc_exit(1);\n'
+        '}\n'
+    )
+    tevs = extract_skeleton(ts_src, "wasi_internal.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    assert any(e.event_id.endswith("::tempbuf") and e.start_line == 2 for e in tevs)
+    assert any(e.event_id.endswith("::wasi_abort") and e.start_line == 4 for e in tevs)
+
+    # Wave 169 Heal #2: C/C++ `#if 0` block containing unbalanced `} else {` must not prematurely close
+    # the enclosing function and swallow subsequent methods into a giant `::else` const (vsgcs_cpp).
+    cpp_src = (
+        'void MapManipulator::pan(double dx) {\n'
+        '  if (dx > 0) {\n'
+        '    apply(dx);\n'
+        '#if 0\n'
+        '  } else {\n'
+        '    legacy(dx);\n'
+        '  }\n'
+        '#endif\n'
+        '  }\n'
+        '}\n'
+        '\n'
+        'void MapManipulator::rotate(double dx, double dy) {\n'
+        '  spin(dx, dy);\n'
+        '}\n'
+    )
+    cevs = extract_skeleton(cpp_src, "MapManipulator.cpp")
+    _assert_disjoint_invariants(cevs, len(cpp_src.splitlines()))
+    assert any("MapManipulator.pan" in e.event_id and e.end_line == 10 for e in cevs)
+    assert any("MapManipulator.rotate" in e.event_id and e.start_line == 12 for e in cevs)
+    assert not any(e.event_id.endswith("::else") for e in cevs)
 
 
 
