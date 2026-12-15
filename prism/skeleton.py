@@ -788,6 +788,11 @@ __all__ = [
     "extract_rddl_smc_jani_fsm_model_skeleton",
     "extract_doxygen_alda_kern_music_skeleton",
     "extract_cake_nant_scons_ldraw_bsh_skeleton",
+    "extract_sap_cds_bdef_ddls_rap_skeleton",
+    "extract_csp_fsp_lts_process_algebra_skeleton",
+    "extract_eiffel_lazarus_vb6_proj_skeleton",
+    "extract_litcoffee_cjsx_gren_effekt_skeleton",
+    "extract_blitzmax_purebasic_monkey2_oz_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1208,6 +1213,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rddl", ".smc", ".jani", ".fsm", ".alloy", ".pluscal",
         ".dox", ".doxyfile", ".doxygen", ".alda", ".kern", ".hum", ".sonicpi",
         ".scons", ".wscript", ".taskfile", ".nant", ".cake", ".ldr", ".mpd", ".bsh",
+        ".cds", ".bdef", ".ddls", ".dcls", ".ddlx", ".srvd",
+        ".cspm", ".fdr", ".fsp", ".lts", ".lotos", ".cadp",
+        ".ecf", ".lpk", ".vbp", ".vbg", ".pbp", ".pbf",
+        ".litcoffee", ".cjsx", ".iced", ".gren", ".effekt", ".lsc",
+        ".bmx", ".pbi", ".mx2", ".cxs", ".oz",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9382,6 +9392,36 @@ def extract_cake_nant_scons_ldraw_bsh_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_sap_cds_bdef_ddls_rap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier151 import extract_sap_cds_bdef_ddls_rap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csp_fsp_lts_process_algebra_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier151 import extract_csp_fsp_lts_process_algebra_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eiffel_lazarus_vb6_proj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier151 import extract_eiffel_lazarus_vb6_proj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_litcoffee_cjsx_gren_effekt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier151 import extract_litcoffee_cjsx_gren_effekt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_blitzmax_purebasic_monkey2_oz_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier151 import extract_blitzmax_purebasic_monkey2_oz_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10861,6 +10901,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_doxygen_alda_kern_music_skeleton(source, path, band=band)
     if suf in (".scons", ".wscript", ".taskfile", ".nant", ".cake", ".ldr", ".mpd", ".bsh"):
         return extract_cake_nant_scons_ldraw_bsh_skeleton(source, path, band=band)
+    if suf in (".cds", ".bdef", ".ddls", ".dcls", ".ddlx", ".srvd"):
+        return extract_sap_cds_bdef_ddls_rap_skeleton(source, path, band=band)
+    if suf in (".cspm", ".fdr", ".fsp", ".lts", ".lotos", ".cadp"):
+        return extract_csp_fsp_lts_process_algebra_skeleton(source, path, band=band)
+    if suf in (".ecf", ".lpk", ".vbp", ".vbg", ".pbp", ".pbf"):
+        return extract_eiffel_lazarus_vb6_proj_skeleton(source, path, band=band)
+    if suf in (".litcoffee", ".cjsx", ".iced", ".gren", ".effekt", ".lsc"):
+        return extract_litcoffee_cjsx_gren_effekt_skeleton(source, path, band=band)
+    if suf in (".bmx", ".pbi", ".mx2", ".cxs", ".oz"):
+        return extract_blitzmax_purebasic_monkey2_oz_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

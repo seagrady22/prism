@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v239"
+    assert PARSER_CACHE_VERSION == "prism-skel-v241"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7887,6 +7887,85 @@ def test_haskell_ormolu_multiline_instance_header() -> None:
     evs = extract_skeleton(src, "Conv2D.hs")
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any(e.event_id.endswith("instance_Layer") and e.start_line == 5 and e.end_line == 11 for e in evs)
+
+
+def test_tier151_cds_cspm_ecf_gren_bmx_extractors() -> None:
+    # 1. SAP CAP / ABAP CDS & RAP (.cds/.bdef/.ddls, #737)
+    cds = "namespace bookshop;\nentity Books {\n  key ID : Integer;\n}\nservice CatalogService {\n  entity Books as projection on bookshop.Books;\n}\n"
+    cevs = extract_skeleton(cds, "schema.cds")
+    _assert_disjoint_invariants(cevs, len(cds.splitlines()))
+    assert any("cds:entity_Books" in e.event_id for e in cevs)
+
+    # 2. Process Algebra CSPm / FSP / LTS (.cspm/.fsp/.lts, #738)
+    cspm = "channel lock, unlock\nMUTEX = lock -> unlock -> MUTEX\nassert MUTEX :[deadlock free]\n"
+    pevs = extract_skeleton(cspm, "mutex.cspm")
+    _assert_disjoint_invariants(pevs, len(cspm.splitlines()))
+    assert any("csp:proc_MUTEX" in e.event_id for e in pevs)
+
+    # 3. Eiffel / Lazarus / VB6 Project Specs (.ecf/.lpk/.vbp, #739)
+    ecf = '<system name="demo">\n  <target name="demo">\n    <cluster name="src" location=".\\src\\"/>\n  </target>\n</system>\n'
+    eevs = extract_skeleton(ecf, "app.ecf")
+    _assert_disjoint_invariants(eevs, len(ecf.splitlines()))
+    assert any("prj:cluster_src" in e.event_id for e in eevs)
+
+    # 4. Alt-Compile Web & Effect Languages (.litcoffee/.cjsx/.gren/.effekt, #740)
+    gren = "module Main exposing (main)\ntype Msg = Click | Reset\nmain : Program {} Int Msg\nmain = Browser.element {}\n"
+    gevs = extract_skeleton(gren, "Main.gren")
+    _assert_disjoint_invariants(gevs, len(gren.splitlines()))
+    assert any("gren:fn_main" in e.event_id for e in gevs)
+
+    # 5. Indie BASICs & Oz (.bmx/.pbi/.mx2/.cxs/.oz, #741)
+    bmx = "SuperStrict\nType TPlayer\n  Method Update(dt:Float)\n  End Method\nEnd Type\nFunction InitGame()\nEnd Function\n"
+    bevs = extract_skeleton(bmx, "game.bmx")
+    _assert_disjoint_invariants(bevs, len(bmx.splitlines()))
+    assert any("basic:function_InitGame" in e.event_id for e in bevs)
+
+
+def test_swift_ocaml_julia_wave157_triple_heal() -> None:
+    """Real-OSS Wave 157 triple heal: Swift #\"\"\"...\"\"\"#, OCaml multi-line include (...), Julia top-level let/assign."""
+    # 1. Swift extended multi-line raw string property span
+    sw = (
+        "extension Translations {\n"
+        '    static let table = #"""\n'
+        "line1\n"
+        "line2\n"
+        '"""#\n'
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "Translations.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any(e.event_id.endswith("Translations.table") and e.start_line == 2 and e.end_line == 5 for e in sevs)
+
+    # 2. OCaml multi-line `include (...)` functor application
+    ml = (
+        "module M = struct\n"
+        "  include (\n"
+        "    Make\n"
+        "      (struct type t = int end)\n"
+        "      (struct let x = 1 end))\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "selective.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    assert any(e.event_id.endswith("M.imports") and e.start_line == 2 and e.end_line == 5 for e in mevs)
+
+    # 3. Julia top-level `name = let ... end` & `name = Call(...)` in non-empty files
+    jl = (
+        "using LinearAlgebra\n"
+        "\n"
+        "sys1 = let\n"
+        "    a = 1\n"
+        "    a + 2\n"
+        "end\n"
+        "prob1 = ODEProblem(\n"
+        "    sys1,\n"
+        "    0.0\n"
+        ")\n"
+    )
+    jevs = extract_skeleton(jl, "enright_pryce.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any(e.event_id.endswith("sys1") and e.start_line == 3 and e.end_line == 6 for e in jevs)
+    assert any(e.event_id.endswith("prob1") and e.start_line == 7 and e.end_line == 10 for e in jevs)
 
 
 

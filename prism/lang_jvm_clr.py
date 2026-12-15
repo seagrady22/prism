@@ -330,6 +330,7 @@ def _scan_item(
 ) -> tuple[int, tuple[int, int] | None]:
     """`(0-based last line, (line, col) of the body's opening brace or None)` of the item at line `i`."""
     pd = bd = 0
+    in_ml_str = 0
     open_at: tuple[int, int] | None = None
     scala_indent_body = False
     base_indent = len(ml[i]) - len(ml[i].lstrip(" \t"))
@@ -343,6 +344,7 @@ def _scan_item(
     )
     for j in range(i, hi):
         line = ml[j]
+        in_ml_str = (in_ml_str + line.count('"')) & 1
         for m in _PUNCT_RX.finditer(line):
             ch = m.group()
             if ch in "([":
@@ -363,7 +365,7 @@ def _scan_item(
                         return j, open_at
             elif semi and bd == 0 and pd == 0:
                 return j, open_at
-        if semi or pd > 0 or bd > 0 or not line.strip():
+        if semi or pd > 0 or bd > 0 or in_ml_str or not line.strip():
             continue
         if is_scala_member_start and not scala_indent_body and (
             line.rstrip().endswith("=")

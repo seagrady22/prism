@@ -1280,6 +1280,26 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
+            # Top-level Julia value/problem assignments (`sa1sys = let ... end`, `prob = ODEProblem(...)`)
+            m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_!]*)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_!]*)*\s*=(?![=>])", s)
+            if m_as and m_as.group(1) not in _JL_KW_SKIP:
+                first = _attach_julia_leading(lines, i, floor)
+                if _JL_OPEN_RX.search(s):
+                    end_idx = _find_julia_end(masked, i, end_lim)
+                elif s.count("(") > s.count(")"):
+                    end_idx = _find_paren_end(masked, i, end_lim)
+                elif s.count("[") > s.count("]"):
+                    end_idx = _find_bracket_end(masked, i, end_lim)
+                else:
+                    end_idx = i
+                aname = m_as.group(1)
+                full_name = f"{prefix}.{aname}" if prefix else aname
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+
             i += 1
 
     _walk(0, n, "")
@@ -2131,7 +2151,13 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
             if _ML_IMP_RX.match(ms):
                 st = _attach_ocaml_leading(lines, i, floor)
                 end_idx = i
+                pd = ms.count("(") - ms.count(")")
                 j = i + 1
+                while j < end_lim and pd > 0:
+                    mj_raw = masked[j]
+                    pd += mj_raw.count("(") - mj_raw.count(")")
+                    end_idx = j
+                    j += 1
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
@@ -2139,7 +2165,13 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                         continue
                     if (len(lines[j]) - len(lines[j].lstrip())) == indent and _ML_IMP_RX.match(mj) and not _ML_ANON_STRUCT_RX.match(mj):
                         end_idx = j
+                        pd = mj.count("(") - mj.count(")")
                         j += 1
+                        while j < end_lim and pd > 0:
+                            mj_raw = masked[j]
+                            pd += mj_raw.count("(") - mj_raw.count(")")
+                            end_idx = j
+                            j += 1
                         continue
                     break
                 ename = f"{prefix}.imports" if prefix else "imports"
