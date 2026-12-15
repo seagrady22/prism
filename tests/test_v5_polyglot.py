@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v369"
+    assert PARSER_CACHE_VERSION == "prism-skel-v370"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11898,6 +11898,39 @@ def test_ts_multiline_generic_return_arrow_core_heal() -> None:
     assert "maybePrompt" in by_name, by_name
     assert by_name["maybePrompt"].kind == "func"
     assert by_name["maybePrompt"].start_line == 2 and by_name["maybePrompt"].end_line == 11
+
+
+def test_tier229_extractors() -> None:
+    """Tier-229 (#1127-#1131 -> 1,131 Universal Languages, Prism v27.6)."""
+    # 1. Yocto Wic & Groff Macro (.wks/.tmac, #1127)
+    wks = "part /boot --fstype=vfat\npart / --fstype=ext4\nbootloader --ptable gpt\n"
+    wevs = extract_skeleton(wks, "sd.wks")
+    _assert_disjoint_invariants(wevs, len(wks.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 2. Octo CHIP-8 & Retro ASM (.8o/.8080, #1128)
+    octo = ":const W 64\n:macro clr R { R := 0 }\n: main\n  v0 := 1\n"
+    oevs = extract_skeleton(octo, "game.8o")
+    _assert_disjoint_invariants(oevs, len(octo.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 3. Bio FOFN & Pileup (.fofn/.pileup, #1129)
+    fofn = "/data/a.bam\n/data/b.bam\n/data/c.fastq.gz\n"
+    fevs = extract_skeleton(fofn, "reads.fofn")
+    _assert_disjoint_invariants(fevs, len(fofn.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 4. LuaMetaTeX/Glyph/Music (.lmt/.agl, #1130)
+    lmt = "local function a(x)\n  return x\nend\nfunction b(y)\n  return y\nend\n"
+    levs = extract_skeleton(lmt, "font.lmt")
+    _assert_disjoint_invariants(levs, len(lmt.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 5. Emacs Data / Readline / Ghostty (.ghostty/.eld, #1131)
+    gh = "font-family = JetBrains Mono\ntheme = catppuccin\nkeybind = ctrl+c=copy\n"
+    gevs = extract_skeleton(gh, "config.ghostty")
+    _assert_disjoint_invariants(gevs, len(gh.splitlines()))
+    assert len(gevs) >= 2, gevs
 
 
 

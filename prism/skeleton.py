@@ -1178,6 +1178,11 @@ __all__ = [
     "extract_hspice_meas_tbl_skeleton",
     "extract_doku_trac_weave_skeleton",
     "extract_jtl_f4m_abidiff_skeleton",
+    "extract_yocto_wic_groff_skeleton",
+    "extract_octo_retro_asm_skeleton",
+    "extract_bio_fofn_pileup_skeleton",
+    "extract_luametatex_glyph_mus_skeleton",
+    "extract_emacs_data_ghostty_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2051,6 +2056,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mt0", ".ms0", ".tr0", ".ac0", ".dc0", ".sw0", ".ic0", ".pa0", ".st0", ".lis",
         ".doku", ".trac", ".jlmd", ".texw", ".typst",
         ".jtl", ".f4m", ".krc", ".vermap", ".abidiff",
+        ".wks", ".wic", ".tmac", ".tr", ".groffrc",
+        ".8o", ".o8", ".octo", ".8080", ".8086", ".68000", ".subleq", ".xa65",
+        ".fofn", ".pileup", ".mpileup", ".rfa",
+        ".agl", ".lmt", ".xym", ".gtex", ".mus",
+        ".eld", ".readline", ".ghostty",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13005,6 +13015,36 @@ def extract_jtl_f4m_abidiff_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_yocto_wic_groff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier229 import extract_yocto_wic_groff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_octo_retro_asm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier229 import extract_octo_retro_asm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bio_fofn_pileup_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier229 import extract_bio_fofn_pileup_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_luametatex_glyph_mus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier229 import extract_luametatex_glyph_mus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_emacs_data_ghostty_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier229 import extract_emacs_data_ghostty_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15372,6 +15412,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_doku_trac_weave_skeleton(source, path, band=band)
     if suf in (".jtl", ".f4m", ".krc", ".vermap", ".abidiff"):
         return extract_jtl_f4m_abidiff_skeleton(source, path, band=band)
+    if suf in (".wks", ".wic", ".tmac", ".tr", ".groffrc"):
+        return extract_yocto_wic_groff_skeleton(source, path, band=band)
+    if suf in (".8o", ".o8", ".octo", ".8080", ".8086", ".68000", ".subleq", ".xa65"):
+        return extract_octo_retro_asm_skeleton(source, path, band=band)
+    if suf in (".fofn", ".pileup", ".mpileup", ".rfa"):
+        return extract_bio_fofn_pileup_skeleton(source, path, band=band)
+    if suf in (".agl", ".lmt", ".xym", ".gtex", ".mus"):
+        return extract_luametatex_glyph_mus_skeleton(source, path, band=band)
+    if suf in (".eld", ".readline", ".ghostty"):
+        return extract_emacs_data_ghostty_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
