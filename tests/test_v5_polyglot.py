@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v247"
+    assert PARSER_CACHE_VERSION == "prism-skel-v249"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8156,6 +8156,54 @@ def test_csharp_top_level_statements_and_ts_nextline_template_const() -> None:
     _assert_disjoint_invariants(ts_evs, len(ts_src.splitlines()))
     assert any(e.event_id.endswith("::fragShader") and e.start_line == 1 and e.end_line == 5 for e in ts_evs)
     assert any(e.event_id.endswith("::compile") for e in ts_evs)
+
+
+def test_tier157_aadl_lalrpop_tptp_uxntal_deb_extractors() -> None:
+    # 1. Modelica / AADL / SysML SSP / Eiffel (.aadl/.mos/.ssd/.eif, #767)
+    aadl = "package FlightCtrl\npublic\n  system Autopilot\n    features\n      imu: in data port;\n  end Autopilot;\nend FlightCtrl;\n"
+    aevs = extract_skeleton(aadl, "flight.aadl")
+    _assert_disjoint_invariants(aevs, len(aadl.splitlines()))
+    assert any("aadl:package_FlightCtrl" in e.event_id for e in aevs)
+
+    # 2. Rust LALRPOP / Parol / Alex Grammars (.lalrpop/.parol/.x, #768)
+    lp = 'use std::str::FromStr;\ngrammar;\npub Term: i32 = {\n    <n:Num> => n,\n};\nNum: i32 = r"[0-9]+" => i32::from_str(<>).unwrap();\n'
+    levs = extract_skeleton(lp, "expr.lalrpop")
+    _assert_disjoint_invariants(levs, len(lp.splitlines()))
+    assert any("lalrpop:rule_Term" in e.event_id for e in levs)
+
+    # 3. Formal ATP / ZIMPL / Gobra / Twelf (.thf/.gobra/.zimpl/.elf, #769)
+    thf = "include('Axioms/SET007+0.ax').\nthf(ax1, axiom, ![X:$i]: (p @ X)).\nthf(conj, conjecture, ?[X:$i]: (p @ X)).\n"
+    tevs = extract_skeleton(thf, "prop.thf")
+    _assert_disjoint_invariants(tevs, len(thf.splitlines()))
+    assert any("tptp:thf_ax1" in e.event_id for e in tevs)
+
+    # 4. Retro Assembly & Embedded Forth (.uxntal/.kick/.sjasm/.gforth, #770)
+    uxn = "%EMIT { #18 DEO }\n@on-reset ( -> )\n  #41 EMIT\n  BRK\n@helper ( a -- b )\n  INC JMP2r\n"
+    uevs = extract_skeleton(uxn, "kernel.uxntal")
+    _assert_disjoint_invariants(uevs, len(uxn.splitlines()))
+    assert any("uxn:on-reset" in e.event_id for e in uevs)
+
+    # 5. Debian Packaging & GNOME Schemas (.symbols/.shlibs/.gschema/.gtkrc, #771)
+    sym = "libfoo.so.1 libfoo1 #MINVER#\n foo_init@Base 1.0.0\nlibbar.so.2 libbar2 #MINVER#\n bar_exec@Base 2.0.0\n"
+    sevs = extract_skeleton(sym, "libfoo.symbols")
+    _assert_disjoint_invariants(sevs, len(sym.splitlines()))
+    assert any("deb:lib_libfoo.so.1" in e.event_id for e in sevs)
+
+
+def test_rust_crate_inner_doc_comments() -> None:
+    # Real-OSS heal (Milestone Wave 163 avocado_rs & winterfell): crate-level `//!` inner docs
+    rs = (
+        "// Copyright\n\n"
+        "//! # Winterfell STARK prover\n"
+        "//!\n"
+        "//! Efficient STARK prover and verifier.\n\n"
+        "pub mod prover;\n"
+        "pub fn verify() -> bool { true }\n"
+    )
+    evs = extract_skeleton(rs, "src/lib.rs")
+    _assert_disjoint_invariants(evs, len(rs.splitlines()))
+    assert any(e.kind == "doc" and e.event_id.endswith("::__doc__") and e.start_line == 3 and e.end_line == 5 for e in evs)
+    assert any(e.event_id.endswith("::verify") for e in evs)
 
 
 

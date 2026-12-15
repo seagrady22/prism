@@ -818,6 +818,11 @@ __all__ = [
     "extract_salesforce_aura_vf_relaxng_skeleton",
     "extract_drawio_excalidraw_vrscene_diag_skeleton",
     "extract_dmm_craft_menudef_uncrustify_cfg_skeleton",
+    "extract_modelica_aadl_ssp_eiffel_skeleton",
+    "extract_lalrpop_parol_alex_grammar_skeleton",
+    "extract_tptp_zimpl_gobra_formal_skeleton",
+    "extract_retro_asm_uxntal_forth_skeleton",
+    "extract_debian_pkg_gnome_schema_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1268,6 +1273,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".aura", ".vf", ".design", ".tokens", ".wsdl2", ".xsd2", ".xsl2", ".relaxng",
         ".drawio", ".excalidraw", ".dia", ".fig", ".xfig", ".vrscene", ".mitsuba", ".xbm",
         ".dmm", ".craft", ".sfs", ".menudef", ".kos", ".pawn", ".denizen", ".uncrustify", ".astylerc", ".gitmodules", ".codeowners",
+        ".mos", ".om", ".aadl", ".emv2", ".ssd", ".ssp", ".eif", ".ace",
+        ".lalrpop", ".parol", ".x", ".grm", ".syn", ".fspec",
+        ".thf", ".tff", ".dfg", ".spass", ".zimpl", ".osil", ".flatzinc", ".qbf", ".wbo", ".elf", ".gobra", ".acsl", ".jml", ".run",
+        ".kick", ".kickasm", ".sjasm", ".wla", ".tass", ".pasmo", ".xa", ".zasm", ".65s", ".a86", ".uxntal",
+        ".gforth", ".pforth", ".mecrisp", ".amforth", ".cforth", ".eforth", ".retro",
+        ".symbols", ".shlibs", ".maintscript", ".lintian-overrides", ".postrm", ".preinst",
+        ".gschema", ".gresource", ".gtkrc", ".copyright", ".watch", ".templates", ".conffiles", ".manpages",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2587,6 +2599,28 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                 i += 1
                 continue
             raw_ln = full_ln[indent:]
+            if indent == 0 and not prefix and not events and (raw_ln.startswith("//!") or raw_ln.startswith("/*!")):
+                if raw_ln.startswith("//!"):
+                    j = i
+                    summary = ""
+                    while j < hi and lines[j].startswith("//!"):
+                        if not summary:
+                            cand = lines[j][3:].strip()
+                            if cand:
+                                summary = cand
+                        j += 1
+                    end_doc = j
+                else:
+                    j = i
+                    while j < hi and "*/" not in lines[j]:
+                        j += 1
+                    end_doc = min(j + 1, hi)
+                    summary = next((lines[k].strip().lstrip("/*! ").rstrip("*/").strip() for k in range(i, end_doc) if lines[k].strip().lstrip("/*! ").rstrip("*/").strip()), raw_ln.strip())
+                eid = unique(f"{path}::__doc__", i + 1)
+                events.append(_make_event(path, eid, "doc", i + 1, end_doc, _clip(summary or raw_ln.strip()), lines, band))
+                floor = end_doc
+                i = max(i + 1, end_doc)
+                continue
             attr_start = attr_start_of(i, floor)
             start = attr_start + 1
 
@@ -9627,6 +9661,36 @@ def extract_dmm_craft_menudef_uncrustify_cfg_skeleton(source: str, path: str, *,
     return _fn(source, path, band=band)
 
 
+def extract_modelica_aadl_ssp_eiffel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier157 import extract_modelica_aadl_ssp_eiffel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lalrpop_parol_alex_grammar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier157 import extract_lalrpop_parol_alex_grammar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tptp_zimpl_gobra_formal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier157 import extract_tptp_zimpl_gobra_formal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_retro_asm_uxntal_forth_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier157 import extract_retro_asm_uxntal_forth_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_debian_pkg_gnome_schema_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier157 import extract_debian_pkg_gnome_schema_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11166,6 +11230,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_drawio_excalidraw_vrscene_diag_skeleton(source, path, band=band)
     if suf in (".dmm", ".craft", ".sfs", ".menudef", ".kos", ".pawn", ".denizen", ".uncrustify", ".astylerc", ".gitmodules", ".codeowners"):
         return extract_dmm_craft_menudef_uncrustify_cfg_skeleton(source, path, band=band)
+    if suf in (".mos", ".om", ".aadl", ".emv2", ".ssd", ".ssp", ".eif", ".ace"):
+        return extract_modelica_aadl_ssp_eiffel_skeleton(source, path, band=band)
+    if suf in (".lalrpop", ".parol", ".x", ".grm", ".syn", ".fspec"):
+        return extract_lalrpop_parol_alex_grammar_skeleton(source, path, band=band)
+    if suf in (".thf", ".tff", ".dfg", ".spass", ".zimpl", ".osil", ".flatzinc", ".qbf", ".wbo", ".elf", ".gobra", ".acsl", ".jml", ".run"):
+        return extract_tptp_zimpl_gobra_formal_skeleton(source, path, band=band)
+    if suf in (".kick", ".kickasm", ".sjasm", ".wla", ".tass", ".pasmo", ".xa", ".zasm", ".65s", ".a86", ".uxntal", ".gforth", ".pforth", ".mecrisp", ".amforth", ".cforth", ".eforth", ".retro"):
+        return extract_retro_asm_uxntal_forth_skeleton(source, path, band=band)
+    if suf in (".symbols", ".shlibs", ".maintscript", ".lintian-overrides", ".postrm", ".preinst", ".gschema", ".gresource", ".gtkrc", ".copyright", ".watch", ".templates", ".conffiles", ".manpages"):
+        return extract_debian_pkg_gnome_schema_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
