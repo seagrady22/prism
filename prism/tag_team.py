@@ -54,6 +54,7 @@ import threading
 import time
 from typing import Any, Mapping, Protocol, Sequence
 
+from prism.audit_ledger import summarize_audit_log
 from prism.dsp_fx import (
     ambisonic_bformat_encode,
     build_repo_ir,
@@ -889,6 +890,10 @@ def build_prism_mcp_config(
     *,
     python_exe: str | None = None,
     prism_repo_dir: str | Path | None = None,
+    audit_log: str | Path | None = None,
+    audit_model: str = "",
+    audit_agent: str = "",
+    audit_session: str = "",
 ) -> dict[str, Any]:
     """Generate a hardened `--mcp-config` JSON object confining `prism-mcp` strictly to `allowed_roots`."""
     py = python_exe or sys.executable
@@ -904,14 +909,21 @@ def build_prism_mcp_config(
             args.extend(["--root", real_r])
     if len(args) == base_len:
         raise ValueError("build_prism_mcp_config requires at least one allowed root.")
+    env_map: dict[str, str] = {"PYTHONPATH": pkg_dir}
+    if audit_log is not None and str(audit_log).strip():
+        env_map["PRISM_AUDIT_LOG"] = str(Path(str(audit_log)).expanduser())
+    if audit_model:
+        env_map["PRISM_AUDIT_MODEL"] = str(audit_model).strip()
+    if audit_agent:
+        env_map["PRISM_AUDIT_AGENT"] = str(audit_agent).strip()
+    if audit_session:
+        env_map["PRISM_AUDIT_SESSION"] = str(audit_session).strip()
     return {
         "mcpServers": {
             "prism": {
                 "command": py,
                 "args": args,
-                "env": {
-                    "PYTHONPATH": pkg_dir,
-                },
+                "env": env_map,
             }
         }
     }
@@ -949,12 +961,20 @@ def build_prism_codex_mcp_toml(
     *,
     python_exe: str | None = None,
     prism_repo_dir: str | Path | None = None,
+    audit_log: str | Path | None = None,
+    audit_model: str = "",
+    audit_agent: str = "",
+    audit_session: str = "",
 ) -> str:
     """Generate a hardened `[mcp_servers.prism]` TOML block confined strictly to `allowed_roots`."""
     srv_cfg = build_prism_mcp_config(
         allowed_roots,
         python_exe=python_exe,
         prism_repo_dir=prism_repo_dir,
+        audit_log=audit_log,
+        audit_model=audit_model,
+        audit_agent=audit_agent,
+        audit_session=audit_session,
     )["mcpServers"]["prism"]
     lines = [
         "[mcp_servers.prism]",
@@ -1078,6 +1098,9 @@ def build_codex_argv(
     output_schema_path: str | Path | None = None,
     skip_git_repo_check: bool = False,
     developer_instructions: str = _CODEX_TAG_TEAM_INSTRUCTIONS,
+    audit_log: str | Path | None = None,
+    audit_agent: str = "codex",
+    audit_session: str = "",
 ) -> list[str]:
     """Construct hardened `codex exec --json` argv wired to `prism-mcp` for GPT-6.3 Astra."""
     if permission_mode not in _ALLOWED_PERMISSION_MODES:
@@ -1124,6 +1147,10 @@ def build_codex_argv(
             allowed_roots,
             python_exe=python_exe,
             prism_repo_dir=prism_repo_dir,
+            audit_log=audit_log,
+            audit_model=resolved_model,
+            audit_agent=audit_agent if audit_log is not None else "",
+            audit_session=audit_session if audit_log is not None else "",
         )["mcpServers"]["prism"]
         argv.extend(
             [
@@ -1217,6 +1244,7 @@ def parse_codex_jsonl_output(
     out_tok = 0
     reasoning_out_tok = 0
     prism_mcp_calls = 0
+    mcp_tool_events: list[dict[str, Any]] = []
     agent_messages: list[str] = []
     final_messages: list[str] = []
     error_messages: list[str] = []
@@ -1240,8 +1268,22 @@ def parse_codex_jsonl_output(
                         agent_messages.append(msg)
                         if item.get("phase") == "final_answer":
                             final_messages.append(msg)
-                elif itype == "mcp_tool_call" and item.get("server") == "prism" and item.get("status") == "completed":
-                    prism_mcp_calls += 1
+                elif itype == "mcp_tool_call":
+                    srv_name = str(item.get("server") or "")
+                    tool_name = str(item.get("tool") or "")
+                    status_s = str(item.get("status") or "")
+                    raw_arg = item.get("arguments")
+                    arg_keys = sorted(str(k) for k in raw_arg.keys())[:16] if isinstance(raw_arg, Mapping) else []
+                    mcp_tool_events.append(
+                        {
+                            "server": srv_name,
+                            "tool": tool_name,
+                            "status": status_s,
+                            "arg_keys": arg_keys,
+                        }
+                    )
+                    if srv_name == "prism" and status_s == "completed":
+                        prism_mcp_calls += 1
         elif etype == "turn.completed":
             turns_completed += 1
             usage = ev.get("usage")
@@ -1312,6 +1354,7 @@ def parse_codex_jsonl_output(
         "error_message": err_msg,
         "num_turns": turns_completed or turns_started,
         "prism_mcp_calls": prism_mcp_calls,
+        "mcp_tool_events": mcp_tool_events,
         "raw_input_tokens": raw_in_tok,
         "input_tokens": uncached_in,
         "cache_read_tokens": cache_read,
@@ -1362,9 +1405,15 @@ def parse_claude_json_output(raw_stdout: str) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         cost_usd = 0.0
 
+    model_usage = obj.get("modelUsage") if isinstance(obj.get("modelUsage"), dict) else {}
+    models_seen = sorted(str(k) for k in model_usage.keys() if isinstance(k, str) and k.strip())
+    primary_model = models_seen[0] if models_seen else ""
+
     return {
         "runner": "claude",
         "provider": "anthropic",
+        "model": primary_model,
+        "models": models_seen,
         "session_id": str(obj.get("session_id", "")),
         "is_error": bool(obj.get("is_error", False)),
         "num_turns": int(obj.get("num_turns", 0) or 0),
@@ -1802,6 +1851,7 @@ def _resolve_runner_argv(
     ephemeral: bool = False,
     output_schema_path: str | Path | None = None,
     skip_git_repo_check: bool = False,
+    audit_log: str | Path | None = None,
 ) -> list[str]:
     if runner == "claude":
         return build_claude_argv(
@@ -1828,6 +1878,9 @@ def _resolve_runner_argv(
             ephemeral=ephemeral,
             output_schema_path=output_schema_path,
             skip_git_repo_check=skip_git_repo_check,
+            audit_log=audit_log,
+            audit_agent="codex",
+            audit_session=session_name,
         )
     if runner == "cmd":
         if not cmd_template or not cmd_template.strip():
@@ -2246,11 +2299,19 @@ def run_tag_team(
         base_sha = ""
         worker_tel: dict[str, Any] | None = None
         summary_excerpt = ""
+        audit_log_path = base_state / f"{w.worker_id}.prism_audit.jsonl"
 
         def _finish(res_dict: dict[str, Any]) -> dict[str, Any]:
             if rollback_on_fail and not res_dict.get("ok") and wt_created and wt_path is not None and wt_path.is_dir():
                 tx = WorktreeTransactionScope(wt_path, base_sha=base_sha, enabled=True)
                 res_dict["rolled_back"] = tx.rollback()
+            prism_audit_summary: dict[str, Any] | None = None
+            if audit_log_path.is_file():
+                try:
+                    prism_audit_summary = summarize_audit_log(audit_log_path)
+                    res_dict["prism_audit"] = prism_audit_summary
+                except Exception:
+                    prism_audit_summary = None
             board_rec: dict[str, Any] = {
                 "ts": time.time(),
                 "event": "worker_done",
@@ -2266,8 +2327,17 @@ def run_tag_team(
                 "rolled_back": bool(res_dict.get("rolled_back", False)),
                 "summary_excerpt": summary_excerpt,
             }
+            if prism_audit_summary is not None:
+                board_rec["prism_audit"] = prism_audit_summary
             if worker_tel is not None:
                 tel_clean = {k: v for k, v in worker_tel.items() if k != "result_text"}
+                if prism_audit_summary is not None:
+                    tel_clean["prism_mcp_calls"] = max(
+                        int(tel_clean.get("prism_mcp_calls") or 0),
+                        int(prism_audit_summary.get("prism_mcp_calls") or 0),
+                    )
+                    tel_clean["prism_pdn_trip"] = prism_audit_summary.get("pdn_trip", "")
+                    tel_clean["prism_audit_head_sha256"] = prism_audit_summary.get("head_sha256", "")
                 board_rec["runner_telemetry"] = tel_clean
                 if runner == "claude":
                     board_rec["claude_telemetry"] = tel_clean
@@ -2322,13 +2392,29 @@ def run_tag_team(
             cwd = str(wt_path)
 
         mcp_cfg_path: Path | None = None
+        worker_session_label = f"{plan.run_id}:{w.worker_id}"
         if runner == "claude":
-            mcp_cfg = build_prism_mcp_config([cwd])
+            mcp_cfg = build_prism_mcp_config(
+                [cwd],
+                audit_log=audit_log_path,
+                audit_model=model or "",
+                audit_agent="claude",
+                audit_session=worker_session_label,
+            )
             mcp_cfg_path = base_state / f"{w.worker_id}.mcp.json"
             mcp_cfg_path.write_text(json.dumps(mcp_cfg, indent=2) + "\n", encoding="utf-8")
         elif runner == "codex":
             mcp_cfg_path = base_state / f"{w.worker_id}.codex.mcp.toml"
-            mcp_cfg_path.write_text(build_prism_codex_mcp_toml([cwd]), encoding="utf-8")
+            mcp_cfg_path.write_text(
+                build_prism_codex_mcp_toml(
+                    [cwd],
+                    audit_log=audit_log_path,
+                    audit_model=codex_model,
+                    audit_agent="codex",
+                    audit_session=worker_session_label,
+                ),
+                encoding="utf-8",
+            )
 
         worker_argv = _resolve_runner_argv(
             runner,
@@ -2337,7 +2423,7 @@ def run_tag_team(
             allowed_roots=[cwd] if runner == "codex" else None,
             strict_mcp=strict_mcp,
             disable_mcp_servers=codex_disable_mcps,
-            session_name=f"{plan.run_id}:{w.worker_id}",
+            session_name=worker_session_label,
             model=codex_model if runner == "codex" else model,
             effort=effort,
             permission_mode=eff_perm,
@@ -2346,6 +2432,7 @@ def run_tag_team(
             ephemeral=ephemeral,
             output_schema_path=output_schema_path,
             skip_git_repo_check=skip_git_repo_check,
+            audit_log=audit_log_path if runner == "codex" else None,
         )
 
         (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")

@@ -48,6 +48,7 @@ flowchart LR
 | [**Open Prompt & Trajectory Benchmarks**](open-prompt-and-trajectory-benchmarks.md) | Signal-Dense Prompt Linter (`prism.prompt_lint`), Rabbit-Hole Circuit Breaker (`prism.watchdog`), and Counterfactual Replay (`prism.replay`). | Agent engineers |
 | [**LLM Triad Audit**](LLM_TRIAD_AUDIT.md) | Reproducible 21-repo LLM / Dataset / Eval structural triad audit (`prism.llm_anatomy`). | ML & eval engineers |
 | [**Evolution & Skeptic Matrix (`v0 → vN`)**](PRISM_EVOLUTION_MATRIX.md) | Reproducible `v0 → vN` longitudinal matrix across git history, 2×2 Language Breadth × Skeptic Hardening factorial, and pipeline feature ablations (`lab/evolution_matrix.py`). | Engineering & benchmarks |
+| [**Agent Driver Fingerprints (`PDN/1` · `FPR/1`)**](AGENT_FINGERPRINTS.md) | Prism Driver Notation (`PDN/1`) action language, SHA-256 hash-chained MCP black-box audit ledger (`prism/audit_ledger.py`), Tag-Team/Replay choice traces, and road-stratified behavioral fingerprints (`prism/fingerprints.py`). | Auditing & model evaluation |
 | [**Roadmap & Open Tickets**](ROADMAP.md) | Canonical backlog: `PRISM-001`..`004`, Research Track (`PRISM-H11`..`H13`), and the GEX C++20/WASM companion track. | Contributors & planners |
 
 ---
@@ -63,6 +64,7 @@ flowchart LR
 | Blue-Team hardened loopback HTTP Hub (`prism.hub`), Linux kernel extractors & 3-Model Tag-Team (`claude` + `gemini` + `codex` / GPT-6.3 Astra) | **Shipped (`main`)** | [`prism/hub.py`](../prism/hub.py), [`prism/lang_linux_kernel.py`](../prism/lang_linux_kernel.py), [`prism/tag_team.py`](../prism/tag_team.py) |
 | Typed algebraic ticket & governance pilots (`libticket`, `libagreement`), `v0 → vN` Evolution Matrix (`lab/evolution_matrix.py`), 4/7/12-band spectroscopy, soft-saturation envelopes, ASCII fluid lab, C++ 3-Space & 6-Domain $N \to P$ studies | **Shipped (`lab/`)** | [`lab/evolution_matrix.py`](../lab/evolution_matrix.py), [`lab/libticket.py`](../lab/libticket.py), [`lab/libagreement.py`](../lab/libagreement.py), [`lab/spectrum.py`](../lab/spectrum.py), [`lab/envelope.py`](../lab/envelope.py), [`lab/cpp_study.py`](../lab/cpp_study.py), [`lab/cross_domain_study.py`](../lab/cross_domain_study.py) |
 | Universal 1,206-language pack merge (`feat/prism-mcp` Tier-117..244) | **Shipped (`main`)** | United at `829f756` (`0` cycles, `752/752` green) |
+| Prism Driver Notation (`PDN/1`), SHA-256 black-box MCP audit ledger & road-stratified Agent Fingerprints (`prism fingerprint`) | **Shipped (`feat/driver-fingerprints`)** | [`prism/driver_lang.py`](../prism/driver_lang.py), [`prism/audit_ledger.py`](../prism/audit_ledger.py), [`prism/fingerprints.py`](../prism/fingerprints.py) |
 | Zero-dep 2-pane broker monitor (`prism/monitor.py`), Reverse-Prism `POST /cue` + SSE `/events`, Anti-Rush tempo governor & Research Track (`PRISM-H11`..`H13`) | **Planned** | [`ROADMAP.md`](ROADMAP.md) (`PRISM-001`, `PRISM-003`, `PRISM-004`, `PRISM-H11`..`H13`) |
 
 ---

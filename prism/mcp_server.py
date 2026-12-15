@@ -34,8 +34,10 @@ import secrets
 import stat
 import sys
 import threading
+import time
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
+from prism.audit_ledger import PrismAuditLedger
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
     SE_BIN_KEYS,
@@ -1207,6 +1209,10 @@ class PrismMCPServer:
         env: Mapping[str, str] | None = None,
         max_sessions: int = MAX_SESSIONS,
         debug: bool = False,
+        audit_log: str | Path | None = None,
+        audit_model: str = "",
+        audit_agent: str = "",
+        audit_session: str = "",
     ) -> None:
         self.allowed_roots: tuple[str, ...] = _resolve_roots(allowed_roots, env=env)
         self._root_aliases: dict[str, str] = _build_root_aliases(self.allowed_roots)
@@ -1219,6 +1225,19 @@ class PrismMCPServer:
         self._summary_cache: SummaryBlockCache | None = SummaryBlockCache(cache_db_env) if cache_db_env else None
         self._mem_event_cache: OrderedDict[tuple[str, str], tuple[SkeletonEvent, ...]] = OrderedDict()
         self._last_node_ids: dict[str, str] = {}
+
+        audit_path_raw = str(audit_log).strip() if audit_log is not None else env_src.get("PRISM_AUDIT_LOG", "").strip()
+        self._audit_ledger: PrismAuditLedger | None = (
+            PrismAuditLedger(
+                audit_path_raw,
+                model=audit_model or env_src.get("PRISM_AUDIT_MODEL", "").strip(),
+                agent=audit_agent or env_src.get("PRISM_AUDIT_AGENT", "").strip(),
+                session_id=audit_session or env_src.get("PRISM_AUDIT_SESSION", "").strip(),
+                visibility="mcp_blackbox",
+            )
+            if audit_path_raw
+            else None
+        )
 
         self._typo_corrector = TypoCorrector()
         self._single_flight = SingleFlightCoalescer()
@@ -1262,6 +1281,30 @@ class PrismMCPServer:
         if self.debug:
             sys.stderr.write(f"[prism-mcp] {msg}\n")
             sys.stderr.flush()
+
+    def _record_audit_call(
+        self,
+        tool_name: str,
+        raw_args: Mapping[str, Any] | None,
+        response: Mapping[str, Any] | None,
+        *,
+        is_error: bool = False,
+        error_text: str = "",
+        elapsed_ms: int | None = None,
+    ) -> None:
+        if self._audit_ledger is None:
+            return
+        try:
+            self._audit_ledger.record_tool_call(
+                tool_name,
+                raw_args,
+                response,
+                is_error=is_error,
+                error_text=error_text,
+                elapsed_ms=elapsed_ms,
+            )
+        except Exception as exc:
+            self._log(f"audit ledger write warning: {type(exc).__name__}: {exc}")
 
     def _canonical_label(self, real_path: str, matched_root: str) -> str:
         rel = Path(os.path.relpath(real_path, matched_root)).as_posix()
@@ -3341,6 +3384,12 @@ class PrismMCPServer:
 
         if method == "initialize":
             req_ver = params_dict.get("protocolVersion")
+            client_info = params_dict.get("clientInfo")
+            if self._audit_ledger is not None and isinstance(client_info, dict):
+                self._audit_ledger.set_client_info(
+                    name=str(client_info.get("name") or ""),
+                    version=str(client_info.get("version") or ""),
+                )
             negotiated = (
                 req_ver
                 if isinstance(req_ver, str) and req_ver in SUPPORTED_PROTOCOL_VERSIONS
@@ -3363,52 +3412,103 @@ class PrismMCPServer:
             return _jsonrpc_result(req_id, {"tools": TOOL_DEFINITIONS})
 
         if method == "tools/call":
+            t0 = time.perf_counter()
             tool_name = params_dict.get("name")
             raw_args = params_dict.get("arguments", {})
 
             if not isinstance(tool_name, str) or tool_name not in self._tool_handlers:
+                err_payload = {
+                    "ok": False,
+                    "error": f"Unknown tool: {tool_name!r}",
+                    "available_tools": sorted(self._tool_handlers.keys()),
+                }
+                self._record_audit_call(
+                    str(tool_name or ""),
+                    raw_args if isinstance(raw_args, dict) else None,
+                    err_payload,
+                    is_error=True,
+                    error_text=err_payload["error"],
+                    elapsed_ms=int((time.perf_counter() - t0) * 1000),
+                )
                 return _jsonrpc_result(
                     req_id,
-                    _tool_text_response(
-                        {
-                            "ok": False,
-                            "error": f"Unknown tool: {tool_name!r}",
-                            "available_tools": sorted(self._tool_handlers.keys()),
-                        },
-                        is_error=True,
-                    ),
+                    _tool_text_response(err_payload, is_error=True),
                 )
 
             if raw_args is None:
                 raw_args = {}
             if not isinstance(raw_args, dict):
+                err_payload = {"ok": False, "error": "'arguments' must be a JSON object"}
+                self._record_audit_call(
+                    tool_name,
+                    None,
+                    err_payload,
+                    is_error=True,
+                    error_text=err_payload["error"],
+                    elapsed_ms=int((time.perf_counter() - t0) * 1000),
+                )
                 return _jsonrpc_result(
                     req_id,
-                    _tool_text_response({"ok": False, "error": "'arguments' must be a JSON object"}, is_error=True),
+                    _tool_text_response(err_payload, is_error=True),
                 )
 
             try:
                 output = self._tool_handlers[tool_name](raw_args)
             except (SecurityError, ValueError, FileNotFoundError, TypeError) as exc:
                 self._log(f"tool {tool_name} rejected: {exc}")
+                err_payload = {"ok": False, "tool": tool_name, "error": str(exc)}
+                self._record_audit_call(
+                    tool_name,
+                    raw_args,
+                    err_payload,
+                    is_error=True,
+                    error_text=f"{type(exc).__name__}: {exc}",
+                    elapsed_ms=int((time.perf_counter() - t0) * 1000),
+                )
                 return _jsonrpc_result(
                     req_id,
-                    _tool_text_response({"ok": False, "tool": tool_name, "error": str(exc)}, is_error=True),
+                    _tool_text_response(err_payload, is_error=True),
                 )
             except OSError:
                 self._log(f"tool {tool_name} I/O error")
+                err_payload = {"ok": False, "tool": tool_name, "error": "I/O error reading allowed file."}
+                self._record_audit_call(
+                    tool_name,
+                    raw_args,
+                    err_payload,
+                    is_error=True,
+                    error_text=err_payload["error"],
+                    elapsed_ms=int((time.perf_counter() - t0) * 1000),
+                )
                 return _jsonrpc_result(
                     req_id,
-                    _tool_text_response({"ok": False, "tool": tool_name, "error": "I/O error reading allowed file."}, is_error=True),
+                    _tool_text_response(err_payload, is_error=True),
                 )
             except Exception as exc:
                 self._log(f"tool {tool_name} internal error: {type(exc).__name__}: {exc}")
+                err_payload = {"ok": False, "tool": tool_name, "error": "Internal tool error."}
+                self._record_audit_call(
+                    tool_name,
+                    raw_args,
+                    err_payload,
+                    is_error=True,
+                    error_text=f"{type(exc).__name__}: {exc}",
+                    elapsed_ms=int((time.perf_counter() - t0) * 1000),
+                )
                 return _jsonrpc_result(
                     req_id,
-                    _tool_text_response({"ok": False, "tool": tool_name, "error": "Internal tool error."}, is_error=True),
+                    _tool_text_response(err_payload, is_error=True),
                 )
 
             is_err = isinstance(output, dict) and output.get("ok") is False
+            self._record_audit_call(
+                tool_name,
+                raw_args,
+                output if isinstance(output, dict) else None,
+                is_error=is_err,
+                error_text=str(output.get("error") or "") if (is_err and isinstance(output, dict)) else "",
+                elapsed_ms=int((time.perf_counter() - t0) * 1000),
+            )
             return _jsonrpc_result(req_id, _tool_text_response(output, is_error=is_err))
 
         return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
@@ -3692,11 +3792,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Emit diagnostic messages to stderr (never stdout).",
     )
+    parser.add_argument(
+        "--audit-log",
+        default=None,
+        help="Append-only SHA-256 hash-chained JSONL audit ledger path (overrides PRISM_AUDIT_LOG).",
+    )
+    parser.add_argument(
+        "--audit-model",
+        default="",
+        help="Optional model label attached to audit entries (overrides PRISM_AUDIT_MODEL).",
+    )
+    parser.add_argument(
+        "--audit-agent",
+        default="",
+        help="Optional agent harness label attached to audit entries (overrides PRISM_AUDIT_AGENT).",
+    )
+    parser.add_argument(
+        "--audit-session",
+        default="",
+        help="Optional session/run id attached to audit entries (overrides PRISM_AUDIT_SESSION).",
+    )
     args = parser.parse_args(argv)
     debug = bool(args.debug or os.environ.get("PRISM_MCP_DEBUG", "").strip() in ("1", "true", "yes"))
 
     try:
-        server = PrismMCPServer(allowed_roots=args.root, debug=debug)
+        server = PrismMCPServer(
+            allowed_roots=args.root,
+            debug=debug,
+            audit_log=args.audit_log,
+            audit_model=args.audit_model,
+            audit_agent=args.audit_agent,
+            audit_session=args.audit_session,
+        )
     except ValueError as exc:
         sys.stderr.write(f"prism-mcp configuration error: {exc}\n")
         return 2

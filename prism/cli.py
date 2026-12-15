@@ -406,25 +406,33 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def render_mcp_config(root: str | Path = ".", *, client: str = "all") -> str:
+def render_mcp_config(
+    root: str | Path = ".",
+    *,
+    client: str = "all",
+    audit_log: str | Path | None = None,
+) -> str:
     """Render ready-to-paste MCP server setup snippets for popular coding agents."""
     root_str = str(Path(root).resolve())
+    audit_str = str(Path(audit_log).expanduser()) if audit_log else ""
     sibling_bin = Path(sys.executable).parent / "prism-mcp"
     prism_mcp_bin = str(sibling_bin) if sibling_bin.is_file() else shutil.which("prism-mcp")
+    audit_args = ["--audit-log", audit_str] if audit_str else []
+    audit_cli = f" --audit-log {shlex.quote(audit_str)}" if audit_str else ""
     if prism_mcp_bin:
         cmd = prism_mcp_bin
-        args = ["--root", root_str]
+        args = ["--root", root_str, *audit_args]
         q_bin = shlex.quote(prism_mcp_bin)
         q_root = shlex.quote(root_str)
-        claude_cmd = f"claude mcp add prism -- {q_bin} --root {q_root}"
-        codex_cmd = f"codex mcp add prism -- {q_bin} --root {q_root}"
+        claude_cmd = f"claude mcp add prism -- {q_bin} --root {q_root}{audit_cli}"
+        codex_cmd = f"codex mcp add prism -- {q_bin} --root {q_root}{audit_cli}"
     else:
         cmd = sys.executable
-        args = ["-m", "prism.mcp_server", "--root", root_str]
+        args = ["-m", "prism.mcp_server", "--root", root_str, *audit_args]
         q_py = shlex.quote(sys.executable)
         q_root = shlex.quote(root_str)
-        claude_cmd = f"claude mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}"
-        codex_cmd = f"codex mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}"
+        claude_cmd = f"claude mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}{audit_cli}"
+        codex_cmd = f"codex mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}{audit_cli}"
 
     mcp_json = json.dumps(
         {"mcpServers": {"prism": {"command": cmd, "args": args}}},
@@ -499,8 +507,13 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
         choices=("all", "claude", "codex", "cursor", "antigravity", "json"),
         default="all",
     )
+    ap.add_argument(
+        "--audit-log",
+        default=None,
+        help="Optional append-only SHA-256 hash-chained audit ledger path (e.g. .prism_hub/telemetry/mcp_audit.jsonl)",
+    )
     args = ap.parse_args(list(argv))
-    print(render_mcp_config(args.root, client=args.client))
+    print(render_mcp_config(args.root, client=args.client, audit_log=args.audit_log))
     return 0
 
 
@@ -557,14 +570,149 @@ def _timelapse_main(argv: Sequence[str]) -> int:
     return 0
 
 
+def _fingerprint_main(argv: Sequence[str]) -> int:
+    from prism.audit_ledger import verify_audit_chain
+    from prism.driver_lang import explain_maneuver, parse_trip
+    from prism.fingerprints import (
+        build_fingerprints_by_model,
+        classify_trip_road,
+        compare_fingerprints,
+        evaluate_leave_one_out,
+        format_fingerprint_report,
+        identify_driver,
+        ingest_path,
+        ingest_sources,
+        track_fingerprint_drift,
+    )
+
+    ap = argparse.ArgumentParser(
+        prog="prism fingerprint",
+        description="Auditable Prism Driver Notation (PDN/1) & agent behavioral fingerprinting.",
+    )
+    sub = ap.add_subparsers(dest="subcmd")
+
+    p_scan = sub.add_parser("scan", help="Scan audit ledgers, worker transcripts, tag-team dirs, or knobs logs")
+    p_scan.add_argument("paths", nargs="+", help="Files or directories to ingest")
+    p_scan.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON payload")
+    p_scan.add_argument("--md-out", default="", help="Write Markdown report to this path")
+    p_scan.add_argument("--drift-mode", choices=("halves", "day", "window"), default="halves")
+    p_scan.add_argument("--road", default="", help="Optional road filter (code_map|binary_audit|knob_deck|host_only|summary_only)")
+    p_scan.add_argument("--loocv", action="store_true", help="Run Leave-One-Out driver attribution accuracy check")
+
+    p_ver = sub.add_parser("verify", help="Verify SHA-256 hash chain integrity of a prism.audit.v1 ledger")
+    p_ver.add_argument("audit_log", help="Path to JSONL audit ledger")
+    p_ver.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON payload")
+
+    p_id = sub.add_parser("identify", help="Attribute a trip log to its nearest known agent fingerprint")
+    p_id.add_argument("trip_path", help="Path to single trip log to attribute")
+    p_id.add_argument("--against", nargs="+", required=True, help="Reference corpus paths")
+    p_id.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON payload")
+
+    p_dec = sub.add_parser("decode", help="Decode and explain a PDN/1 maneuver or trip sentence")
+    p_dec.add_argument("expr", help="PDN/1 maneuver or trip string")
+
+    args = ap.parse_args(list(argv))
+    if not args.subcmd:
+        ap.print_help()
+        return 0
+
+    if args.subcmd == "verify":
+        ver = verify_audit_chain(args.audit_log)
+        if args.as_json:
+            print(json.dumps(ver.to_dict(), indent=2))
+        else:
+            status = "VERIFIED" if ver.ok else "BROKEN"
+            print(
+                f"[{status}] {ver.path} | entries={ver.entry_count} | valid_links={ver.valid_links} "
+                f"| head={ver.head_sha256[:16]} | models={','.join(ver.models) or 'none'}"
+            )
+            for err in ver.errors:
+                print(f"  ERROR: {err}")
+        return 0 if ver.ok else 1
+
+    if args.subcmd == "decode":
+        raw_expr = args.expr.strip()
+        if raw_expr.startswith("PDN/1["):
+            parsed = parse_trip(raw_expr)
+            print(f"Trip meta: {parsed['meta']} | steps={len(parsed['maneuvers'])}")
+            for i, mv in enumerate(parsed["maneuvers"], start=1):
+                print(f"  {i:2d}. {explain_maneuver(mv)}")
+        else:
+            print(explain_maneuver(raw_expr))
+        return 0
+
+    if args.subcmd == "identify":
+        probe_trips = ingest_path(args.trip_path)
+        if not probe_trips:
+            print(f"No trips found in {args.trip_path}", file=sys.stderr)
+            return 2
+        ref_trips = ingest_sources(args.against)
+        refs = build_fingerprints_by_model(ref_trips)
+        results = [identify_driver(t, refs) for t in probe_trips]
+        if args.as_json:
+            print(json.dumps(results[0] if len(results) == 1 else results, indent=2))
+        else:
+            for r in results:
+                print(
+                    f"Trip {r['trip_id']} -> predicted={r['predicted_model']} "
+                    f"(sim={r['top_similarity']}, margin={r['margin_over_second']})"
+                )
+                print(f"  Probe: {r['probe_fingerprint_code']}")
+        return 0
+
+    # scan
+    trips = ingest_sources(args.paths)
+    if args.road:
+        trips = [t for t in trips if classify_trip_road(t) == args.road]
+    fps = build_fingerprints_by_model(trips)
+    models_with_mvs = [m for m, fp in sorted(fps.items()) if fp.prism_maneuvers > 0]
+    comparisons: list[dict[str, Any]] = []
+    for i in range(len(models_with_mvs)):
+        for j in range(i + 1, len(models_with_mvs)):
+            comparisons.append(compare_fingerprints(fps[models_with_mvs[i]], fps[models_with_mvs[j]]))
+    drift_reports = [
+        track_fingerprint_drift(trips, m, mode=args.drift_mode, road=args.road or None)
+        for m in models_with_mvs
+        if fps[m].trips >= 2
+    ]
+    loocv = evaluate_leave_one_out(trips) if args.loocv else None
+    sample_trips: dict[str, str] = {}
+    for t in trips:
+        if t.model not in sample_trips and t.prism_maneuvers:
+            sample_trips[t.model] = t.encode_trip(prism_only=True, rle=True, max_steps=10)
+
+    if args.as_json:
+        payload = {
+            "trip_count": len(trips),
+            "fingerprints": {m: fp.to_dict() for m, fp in fps.items()},
+            "comparisons": comparisons,
+            "drift": drift_reports,
+            "loocv": loocv,
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        md = format_fingerprint_report(
+            fps,
+            comparisons=comparisons,
+            drift_reports=drift_reports,
+            loocv=loocv,
+            sample_trips=sample_trips,
+        )
+        if args.md_out:
+            Path(args.md_out).write_text(md, encoding="utf-8")
+        print(md)
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
+        "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...')\n"
-        "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server\n"
+        "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
         "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"
         "  prism hub                Launch local agent brokerage & Control Deck\n\n"
@@ -583,6 +731,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return xray_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
+    if cmd in ("fingerprint", "driver"):
+        return _fingerprint_main(rest)
     if cmd == "mcp-config":
         return _mcp_config_main(rest)
     if cmd == "skeleton":

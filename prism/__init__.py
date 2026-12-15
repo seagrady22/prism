@@ -105,6 +105,26 @@ __all__ = [
     "PRISM_GUARD_RULES",
     "readiness_summary",
     "audit_prism_guard_rules",
+    "PDN_VERSION",
+    "DriverManeuver",
+    "DriverTrip",
+    "encode_maneuver",
+    "parse_maneuver",
+    "encode_trip",
+    "parse_trip",
+    "explain_maneuver",
+    "PrismAuditLedger",
+    "AuditChainVerification",
+    "verify_audit_chain",
+    "AgentFingerprint",
+    "classify_trip_road",
+    "ingest_sources",
+    "build_fingerprints_by_model",
+    "compare_fingerprints",
+    "track_fingerprint_drift",
+    "identify_driver",
+    "evaluate_leave_one_out",
+    "format_fingerprint_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -148,6 +168,32 @@ _GUARD_TALLIES_EXPORTS = frozenset({
     "readiness_summary",
     "audit_prism_guard_rules",
 })
+_DRIVER_LANG_EXPORTS = frozenset({
+    "PDN_VERSION",
+    "DriverManeuver",
+    "DriverTrip",
+    "encode_maneuver",
+    "parse_maneuver",
+    "encode_trip",
+    "parse_trip",
+    "explain_maneuver",
+})
+_AUDIT_LEDGER_EXPORTS = frozenset({
+    "PrismAuditLedger",
+    "AuditChainVerification",
+    "verify_audit_chain",
+})
+_FINGERPRINTS_EXPORTS = frozenset({
+    "AgentFingerprint",
+    "classify_trip_road",
+    "ingest_sources",
+    "build_fingerprints_by_model",
+    "compare_fingerprints",
+    "track_fingerprint_drift",
+    "identify_driver",
+    "evaluate_leave_one_out",
+    "format_fingerprint_report",
+})
 
 
 def __getattr__(name: str):
@@ -169,4 +215,13 @@ def __getattr__(name: str):
     if name in _GUARD_TALLIES_EXPORTS:
         from prism import guard_tallies
         return getattr(guard_tallies, name)
+    if name in _DRIVER_LANG_EXPORTS:
+        from prism import driver_lang
+        return getattr(driver_lang, name)
+    if name in _AUDIT_LEDGER_EXPORTS:
+        from prism import audit_ledger
+        return getattr(audit_ledger, name)
+    if name in _FINGERPRINTS_EXPORTS:
+        from prism import fingerprints
+        return getattr(fingerprints, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -32,6 +32,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism.driver_lang import (
+    DriverManeuver,
+    DriverTrip,
+    MAP_VERBS,
+    maneuver_from_tool_call,
+    parse_maneuver,
+)
 from prism.dsp_fx import vocoder_cross_synth
 from prism.prompt_lint import lint_prompt
 from prism.skeleton import (
@@ -148,6 +155,8 @@ class ReplayResult:
     output_horizons: dict[str, dict[str, Any]] | None = None
     patch_delta: dict[str, Any] | None = None
     worktree_kept: str = ""
+    driver_trace: tuple[dict[str, Any], ...] = ()
+    driver_trip_pdn: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -178,6 +187,8 @@ class ReplayResult:
             "output_horizons": self.output_horizons or {},
             "patch_delta": self.patch_delta or {},
             "worktree_kept": self.worktree_kept,
+            "driver_trace": list(self.driver_trace),
+            "driver_trip_pdn": self.driver_trip_pdn,
         }
 
 
@@ -596,6 +607,31 @@ def _update_live_usage(
         usage_out["thinking_tokens"] = tot_thk
 
 
+def _record_replay_maneuver(
+    driver_trace: list[dict[str, Any]] | None,
+    tool_name: str,
+    arguments: Mapping[str, Any] | None,
+    *,
+    is_error: bool = False,
+    error_text: str = "",
+    prism_available: bool = False,
+) -> None:
+    if driver_trace is None:
+        return
+    prior_mapped = any(rec.get("verb") in MAP_VERBS for rec in driver_trace)
+    mv = maneuver_from_tool_call(
+        tool_name,
+        arguments,
+        None if is_error else {"ok": True},
+        is_error=is_error,
+        error_text=error_text,
+        prior_mapped=prior_mapped,
+        prism_available=prism_available,
+        seq=len(driver_trace) + 1,
+    )
+    driver_trace.append(mv.to_dict())
+
+
 def _parse_claude_stream_line(
     line: str,
     wd: TrajectoryWatchdog,
@@ -605,6 +641,7 @@ def _parse_claude_stream_line(
     per_msg_usage: dict[str, dict[str, int]],
     *,
     verbose: bool,
+    driver_trace: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """Feed one `claude -p --output-format stream-json --verbose` event into Watchdog."""
     line = line.strip()
@@ -618,6 +655,8 @@ def _parse_claude_stream_line(
     etype = ev.get("type")
     if etype == "assistant":
         msg = ev.get("message") or {}
+        if msg.get("model") and not usage_out.get("resolved_model"):
+            usage_out["resolved_model"] = str(msg["model"])
         mid = str(msg.get("id") or "")
         mu = msg.get("usage") or {}
         if mu:
@@ -637,6 +676,12 @@ def _parse_claude_stream_line(
                 inp = blk.get("input") or {}
                 hint = str(inp.get("file_path") or inp.get("path") or inp.get("command") or "")[:48]
                 tools.append(f"{tname}({hint})" if hint else tname)
+                _record_replay_maneuver(
+                    driver_trace,
+                    tname,
+                    inp if isinstance(inp, dict) else None,
+                    prism_available=False,
+                )
         body = "\n".join(texts) + (("\n[tools: " + ", ".join(tools) + "]") if tools else "")
         # Deduplicate repeated stream-json chunks sharing the same Anthropic message.id
         if mid and mid in seen_msg_ids:
@@ -704,6 +749,7 @@ def _parse_agy_stream_line(
     per_msg_usage: dict[str, dict[str, int]],
     *,
     verbose: bool,
+    driver_trace: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """Feed one `agy -p --output-format stream-json` NDJSON event into Watchdog."""
     line = line.strip()
@@ -783,6 +829,14 @@ def _parse_agy_stream_line(
             else:
                 obs = f"{tname}({path_hint}): {out_str}" if path_hint else f"{tname}: {out_str}"
             v = wd.observe("tool", obs)
+            _record_replay_maneuver(
+                driver_trace,
+                tname,
+                params if isinstance(params, dict) else None,
+                is_error=("error" in low_out and "0 error" not in low_out),
+                error_text=out_str[:120] if "error" in low_out else "",
+                prism_available=False,
+            )
             if verbose:
                 print(f"    [{arm_name} | tool] {tname}({path_hint[:46]})", flush=True)
             return (v.status == "trip"), ", ".join(v.reasons)
@@ -817,6 +871,7 @@ def _parse_codex_stream_line(
     codex_state: dict[str, Any],
     *,
     verbose: bool,
+    driver_trace: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """Feed one `codex exec --json` NDJSON event into Watchdog and live usage telemetry."""
     line = line.strip()
@@ -860,16 +915,37 @@ def _parse_codex_stream_line(
         elif itype == "command_execution":
             cmd_str = str(item.get("command") or "")[:64]
             out_s = str(item.get("aggregated_output") or "")[:240]
+            _record_replay_maneuver(
+                driver_trace,
+                "command_execution",
+                {"command": cmd_str},
+                is_error=bool(item.get("exit_code") not in (None, 0)),
+                prism_available=False,
+            )
             v = wd.observe("tool", f"cmd({cmd_str}): {out_s}")
             return (v.status == "trip"), ", ".join(v.reasons)
         elif itype == "file_change":
             changes = item.get("changes") or []
             paths = [str(c.get("path") or "") for c in changes if isinstance(c, dict)]
+            _record_replay_maneuver(
+                driver_trace,
+                "file_change",
+                {"paths": paths},
+                prism_available=False,
+            )
             v = wd.observe("tool", f"Updated {', '.join(paths[:6])}")
             return (v.status == "trip"), ", ".join(v.reasons)
         elif itype == "mcp_tool_call":
             srv = str(item.get("server") or "mcp")
             tname = str(item.get("tool") or "tool")
+            raw_args = item.get("arguments") if isinstance(item.get("arguments"), dict) else None
+            _record_replay_maneuver(
+                driver_trace,
+                f"{srv}.{tname}",
+                raw_args,
+                is_error=str(item.get("status") or "") not in ("", "completed", "ok"),
+                prism_available=(srv == "prism"),
+            )
             v = wd.observe("tool", f"{srv}.{tname}")
             return (v.status == "trip"), ", ".join(v.reasons)
         return False, ""
@@ -969,6 +1045,7 @@ def _run_backend_stage(
     custom_agent_cmd: Sequence[str] | None,
     timeout_seconds: int,
     verbose: bool,
+    driver_trace: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], bool, str]:
     """Execute one agent session against `wt_dir` and stream telemetry into `wd`."""
     usage_out: dict[str, Any] = {"backend": backend}
@@ -1074,7 +1151,7 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_claude_stream_line(
-                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose
+                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose, driver_trace=driver_trace
             )
             if not ln.strip().startswith("{") and ln.strip():
                 v = wd.observe("assistant", ln.strip())
@@ -1136,7 +1213,7 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_claude_stream_line(
-                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose
+                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose, driver_trace=driver_trace
             )
             do_abort, final_reason = _check_abort(tripped, reason)
             if do_abort:
@@ -1193,7 +1270,7 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_agy_stream_line(
-                ln, wd, arm_label, usage_out, agy_state, per_msg_usage, verbose=verbose
+                ln, wd, arm_label, usage_out, agy_state, per_msg_usage, verbose=verbose, driver_trace=driver_trace
             )
             do_abort, final_reason = _check_abort(tripped, reason)
             if do_abort:
@@ -1258,7 +1335,7 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_codex_stream_line(
-                ln, wd, arm_label, usage_out, codex_state, verbose=verbose
+                ln, wd, arm_label, usage_out, codex_state, verbose=verbose, driver_trace=driver_trace
             )
             do_abort, final_reason = _check_abort(tripped, reason)
             if do_abort:
@@ -1334,6 +1411,7 @@ def run_replay_arm(
         )
         wd.observe("user", effective_prompt)
         usage_out: dict[str, Any] = dict(prism_meta)
+        driver_trace: list[dict[str, Any]] = []
         aborted = False
         abort_reason = ""
         effective_backend = arm.agent_backend or agent_backend
@@ -1364,6 +1442,7 @@ def run_replay_arm(
                 custom_agent_cmd=custom_agent_cmd,
                 timeout_seconds=timeout_seconds,
                 verbose=verbose,
+                driver_trace=driver_trace,
             )
             usage_out.update(s1_usage)
             aborted = s1_aborted
@@ -1539,6 +1618,25 @@ def run_replay_arm(
         if aborted and abort_reason and abort_reason not in final_reasons:
             final_reasons = tuple(final_reasons) + (abort_reason,)
         elapsed = round(time.monotonic() - t0, 2)
+        resolved_model = str(usage_out.get("resolved_model") or arm.model or effective_backend)
+        parsed_mvs: list[DriverManeuver] = []
+        for rec in driver_trace:
+            pdn_s = str(rec.get("pdn") or "")
+            if pdn_s:
+                try:
+                    parsed_mvs.append(parse_maneuver(pdn_s))
+                except ValueError:
+                    pass
+        trip_pdn = ""
+        if parsed_mvs:
+            trip_pdn = DriverTrip(
+                trip_id=arm.name,
+                model=resolved_model,
+                agent=effective_backend,
+                visibility="replay_stream",
+                source=f"replay:{arm.name}",
+                maneuvers=tuple(parsed_mvs),
+            ).encode_trip(prism_only=False, rle=True, include_telemetry=False)
         return ReplayResult(
             arm_name=arm.name,
             prompt_tokens=prompt_tok,
@@ -1567,6 +1665,8 @@ def run_replay_arm(
             output_horizons=horizon_results,
             patch_delta=patch_delta,
             worktree_kept=str(wt_dir) if keep_worktree else "",
+            driver_trace=tuple(driver_trace),
+            driver_trip_pdn=trip_pdn,
         )
     finally:
         if not keep_worktree:
