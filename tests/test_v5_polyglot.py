@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v387"
+    assert PARSER_CACHE_VERSION == "prism-skel-v389"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12453,6 +12453,59 @@ def test_tier243_extractors_1200_milestone() -> None:
     cevs = extract_skeleton(cz, ".czrc")
     _assert_disjoint_invariants(cevs, len(cz.splitlines()))
     assert len(cevs) >= 2, cevs
+
+
+def test_tier244_extractors() -> None:
+    # 1. Obsidian Canvas, Org-Archive & Wiki DSLs (.canvas/.wikitext, #1202)
+    cnv = '{"nodes": [{"id": "n1"}], "edges": []}\n'
+    cevs = extract_skeleton(cnv, "map.canvas")
+    _assert_disjoint_invariants(cevs, len(cnv.splitlines()))
+    assert len(cevs) >= 1, cevs
+
+    # 2. cc65/6502 Linker & Retro Assembly Includes (.ld65/.i65, #1203)
+    ld = "MEMORY {\n  ZP: start = $00, size = $100;\n}\nSEGMENTS {\n  CODE: load = ROM;\n}\n"
+    levs = extract_skeleton(ld, "nes.ld65")
+    _assert_disjoint_invariants(levs, len(ld.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 3. Streaming GeoJSONSeq & GPXX (.geojsonl/.gpxx, #1204)
+    geo = '{"type": "Feature", "geometry": {"type": "Point"}}\n{"type": "Feature", "geometry": {"type": "LineString"}}\n'
+    gevs = extract_skeleton(geo, "pts.geojsonl")
+    _assert_disjoint_invariants(gevs, len(geo.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 4. CDISC ODM & Proto2/Yanger (.odm/.proto2, #1205)
+    odm = '<ODM>\n  <Study OID="S1">\n    <FormDef OID="F1"/>\n  </Study>\n</ODM>\n'
+    oevs = extract_skeleton(odm, "trial.odm")
+    _assert_disjoint_invariants(oevs, len(odm.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 5. EsAC Ethnomusicology & Guitar Chord Sheets (.esac/.chord, #1206)
+    es = "CUT[Folk 1]\nKEY[G 4/4]\nMEL[1 2 3 4]\n[Verse 1]\n"
+    eevs = extract_skeleton(es, "folk.esac")
+    _assert_disjoint_invariants(eevs, len(es.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+
+def test_cpp_cli_ref_class_heal24() -> None:
+    src = (
+        "namespace Science {\n"
+        "  public ref class XrayLib\n"
+        "  {\n"
+        "  public:\n"
+        "    literal int VERSION = 4;\n"
+        "    static double AtomicWeight(int Z);\n"
+        "    static double LineEnergy(int Z, int line) {\n"
+        "      return 1.0;\n"
+        "    }\n"
+        "  };\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "XrayLib.NET.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.kind == "class" and e.event_id.endswith("::Science.XrayLib") for e in evs), evs
+    assert any(e.event_id.endswith("::Science.XrayLib.LineEnergy") for e in evs), evs
+    assert max(((e.end_line - e.start_line + 1) for e in evs if e.kind == "const"), default=0) < 5, evs
 
 
 

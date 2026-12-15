@@ -1253,6 +1253,11 @@ __all__ = [
     "extract_mmana_oslo_optics_skeleton",
     "extract_ptp_dbus_appliance_skeleton",
     "extract_workspace_linter_rc_skeleton",
+    "extract_canvas_wiki_archive_skeleton",
+    "extract_cc65_linker_retro_skeleton",
+    "extract_geojsonl_spatial_skeleton",
+    "extract_cdisc_odm_proto2_skeleton",
+    "extract_esac_chord_music_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2209,6 +2214,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".maa", ".oslo",
         ".ptp", ".dbus", ".routeros", ".pfsense", ".opnsense", ".ddwrt",
         ".czrc", ".ktlint", ".detekt", ".phpstan", ".psalm", ".pyright", ".clippy", ".zigmod",
+        ".canvas", ".org_archive", ".wikitext", ".foswiki", ".tiddler",
+        ".ld65", ".cfg65", ".i65", ".inc65", ".linker",
+        ".geojsonl", ".ndgeojson", ".gpxx", ".geohash",
+        ".odm", ".cdisc", ".proto2", ".yanger",
+        ".esac", ".chord", ".ug", ".tux",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5387,9 +5397,20 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 idx = semi + 1
                 continue
 
+            # C++/CLI managed type prefixes: `[public|private|internal] [ref|value|interface] (class|struct|enum)`
+            tag_cur = cur
+            if ct.kind == "IDENT" and ct.text in ("public", "private", "internal", "ref", "value", "interface"):
+                _scan = cur
+                if _scan < hi and code_toks[_scan].kind == "IDENT" and code_toks[_scan].text in ("public", "private", "internal"):
+                    _scan += 1
+                if _scan < hi and code_toks[_scan].kind == "IDENT" and code_toks[_scan].text in ("ref", "value", "interface"):
+                    _scan += 1
+                if _scan > cur and _scan < hi and code_toks[_scan].kind == "IDENT" and code_toks[_scan].text in ("class", "struct", "enum"):
+                    tag_cur = _scan
+
             # `struct` / `class` / `union` / `enum` / `enum class` definition or forward decl
-            if ct.kind == "IDENT" and ct.text in ("struct", "class", "union", "enum"):
-                tag_info = _cpp_try_tag_decl(code_toks, cur, hi)
+            if code_toks[tag_cur].kind == "IDENT" and code_toks[tag_cur].text in ("struct", "class", "union", "enum"):
+                tag_info = _cpp_try_tag_decl(code_toks, tag_cur, hi)
                 if tag_info is not None:
                     kw, tag_name, open_b, close_b, semi = tag_info
                     s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
@@ -13628,6 +13649,36 @@ def extract_workspace_linter_rc_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_canvas_wiki_archive_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier244 import extract_canvas_wiki_archive_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cc65_linker_retro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier244 import extract_cc65_linker_retro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_geojsonl_spatial_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier244 import extract_geojsonl_spatial_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cdisc_odm_proto2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier244 import extract_cdisc_odm_proto2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_esac_chord_music_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier244 import extract_esac_chord_music_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16145,6 +16196,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ptp_dbus_appliance_skeleton(source, path, band=band)
     if suf in (".czrc", ".ktlint", ".detekt", ".phpstan", ".psalm", ".pyright", ".clippy", ".zigmod") or Path(path).name.lower() == ".czrc":
         return extract_workspace_linter_rc_skeleton(source, path, band=band)
+    if suf in (".canvas", ".org_archive", ".wikitext", ".foswiki", ".tiddler"):
+        return extract_canvas_wiki_archive_skeleton(source, path, band=band)
+    if suf in (".ld65", ".cfg65", ".i65", ".inc65", ".linker"):
+        return extract_cc65_linker_retro_skeleton(source, path, band=band)
+    if suf in (".geojsonl", ".ndgeojson", ".gpxx", ".geohash"):
+        return extract_geojsonl_spatial_skeleton(source, path, band=band)
+    if suf in (".odm", ".cdisc", ".proto2", ".yanger"):
+        return extract_cdisc_odm_proto2_skeleton(source, path, band=band)
+    if suf in (".esac", ".chord", ".ug", ".tux"):
+        return extract_esac_chord_music_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
