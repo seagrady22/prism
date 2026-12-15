@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v279"
+    assert PARSER_CACHE_VERSION == "prism-skel-v281"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9167,6 +9167,75 @@ def test_ocaml_comment_char_literal_and_unindented_functor_struct() -> None:
     _assert_disjoint_invariants(mevs, len(ml.splitlines()))
     mids = [e.event_id.split("::")[-1] for e in mevs]
     assert "Make.f" in mids and "Make.after_comment" in mids, mids
+
+
+def test_tier177_extractors() -> None:
+    """Tier-177 (#867-#871 -> 871 Universal Languages, Prism v22.4)."""
+    # 1. WeChat / Alipay Mini-Program (.wxml/.wxss, #867)
+    wx = '<wxs module="fmt" src="./fmt.wxs"/>\n<template name="card">\n  <view class="box">{{title}}</view>\n</template>\n'
+    wevs = extract_skeleton(wx, "index.wxml")
+    _assert_disjoint_invariants(wevs, len(wx.splitlines()))
+    assert any("wxml:template_card" in e.event_id for e in wevs)
+
+    # 2. PowerBuilder / SAP ABAP / Easytrieve (.sru/.clas/.ezt, #868)
+    pb = "forward\nglobal type n_calc from nonvisualobject\nend type\npublic function long of_add(long a, long b)\nreturn a + b\nend function\n"
+    pevs = extract_skeleton(pb, "n_calc.sru")
+    _assert_disjoint_invariants(pevs, len(pb.splitlines()))
+    assert any("sru:function_long_of_add" in e.event_id for e in pevs)
+
+    # 3. BioWare NWScript / LSL+ / Adv3 / RGSS (.nss/.lslp/.adv3, #869)
+    nw = '#include "nw_i0_generic"\nvoid main()\n{\n  DetermineCombatRound();\n}\n'
+    nevs = extract_skeleton(nw, "ai_combat.nss")
+    _assert_disjoint_invariants(nevs, len(nw.splitlines()))
+    assert any("nss:main" in e.event_id for e in nevs)
+
+    # 4. Akoma Ntoso Legal XML / RuleML / DOORS DXL (.akn/.dxl, #870)
+    ak = '<akomaNtoso>\n  <act name="statute">\n    <body>\n      <article eId="art_1"><content><p>Text</p></content></article>\n    </body>\n  </act>\n</akomaNtoso>\n'
+    aevs = extract_skeleton(ak, "bill.akn")
+    _assert_disjoint_invariants(aevs, len(ak.splitlines()))
+    assert any("akn:article_art_1" in e.event_id for e in aevs)
+
+    # 5. FANUC KAREL / PLCopen TC6 / Siemens UDT-FB (.kl/.tc6/.udt, #871)
+    kl = "PROGRAM pick_place\nROUTINE move_home\nBEGIN\n  MOVE TO home_pos\nEND move_home\nBEGIN\n  move_home\nEND pick_place\n"
+    kevs = extract_skeleton(kl, "pick.kl")
+    _assert_disjoint_invariants(kevs, len(kl.splitlines()))
+    assert any("kl:routine_move_home" in e.event_id for e in kevs)
+
+
+def test_kotlin_multiline_ctor_annot_and_elixir_multiline_do_map() -> None:
+    """Wave 183 heals: Kotlin multi-line `@Deprecated(...)` on primary constructor + Elixir multi-line `do: %{... fn -> end ...}`."""
+    kt = (
+        "public class Controller\n"
+        "@Deprecated(\n"
+        '    "old",\n'
+        ")\n"
+        "@RestrictTo(Scope.LIB)\n"
+        "internal constructor(val x: Int) {\n"
+        "    public fun activate() {\n"
+        "        println(x)\n"
+        "    }\n"
+        "}\n"
+    )
+    kevs = extract_skeleton(kt, "Controller.kt")
+    _assert_disjoint_invariants(kevs, len(kt.splitlines()))
+    kids = [e.event_id.split("::")[-1] for e in kevs]
+    assert "Controller" in kids and "Controller.activate" in kids, kids
+
+    ex = (
+        "defmodule Fixtures do\n"
+        "  def generic,\n"
+        "    do: %{\n"
+        '      "a" => fn x ->\n'
+        "        %{status: x}\n"
+        "      end,\n"
+        '      "b" => 2\n'
+        "    }\n"
+        "  def ok, do: :ok\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "fixtures.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    assert any(e.event_id.endswith("::Fixtures.generic") and e.start_line == 2 and e.end_line == 8 for e in eevs), eevs
 
 
 

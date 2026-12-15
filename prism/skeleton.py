@@ -918,6 +918,11 @@ __all__ = [
     "extract_satysfi_sile_zim_pub_skeleton",
     "extract_unicon_plm_algol_urbi_skeleton",
     "extract_synth_patch_qpj_gis_skeleton",
+    "extract_miniprogram_wxml_wxss_skeleton",
+    "extract_powerbuilder_abap_easytrieve_skeleton",
+    "extract_nwscript_lslp_adv3_rgss_skeleton",
+    "extract_akoma_ruleml_dxl_ixbrl_skeleton",
+    "extract_karel_plcopen_velocity_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1506,6 +1511,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".thue", ".shakespeare", ".lols", ".unlambda", ".ook", ".malbolge",
         ".synth", ".rack", ".fms", ".tfi", ".sunvox", ".vstpreset", ".fxp",
         ".qpj", ".epsg", ".tm2", ".lyr", ".cpg", ".o5m",
+        ".wxml", ".wxss", ".axml", ".acss", ".swan",
+        ".sru", ".srw", ".srd", ".srf", ".srm", ".sra", ".4fd",
+        ".axclass", ".easytrieve", ".ezt", ".fob", ".fugr", ".clas", ".prog", ".skl",
+        ".nss", ".nwscript", ".lslp", ".adv3", ".rgss", ".bisurf",
+        ".akn", ".akomantoso", ".legalxml", ".ruleml", ".swrl", ".rif",
+        ".dxl", ".doors", ".eastadl", ".ixbrl", ".txf",
+        ".kl", ".tc6", ".udt", ".fb", ".sfc", ".vcstool", ".eco", ".ect", ".etajs", ".velocity",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10538,6 +10550,36 @@ def extract_synth_patch_qpj_gis_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_miniprogram_wxml_wxss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier177 import extract_miniprogram_wxml_wxss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_powerbuilder_abap_easytrieve_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier177 import extract_powerbuilder_abap_easytrieve_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nwscript_lslp_adv3_rgss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier177 import extract_nwscript_lslp_adv3_rgss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_akoma_ruleml_dxl_ixbrl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier177 import extract_akoma_ruleml_dxl_ixbrl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_karel_plcopen_velocity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier177 import extract_karel_plcopen_velocity_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12311,6 +12353,22 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".qpj", ".epsg", ".tm2", ".lyr", ".cpg", ".o5m",
     ):
         return extract_synth_patch_qpj_gis_skeleton(source, path, band=band)
+    if suf in (".wxml", ".wxss", ".axml", ".acss", ".swan"):
+        return extract_miniprogram_wxml_wxss_skeleton(source, path, band=band)
+    if suf in (
+        ".sru", ".srw", ".srd", ".srf", ".srm", ".sra", ".4fd",
+        ".axclass", ".easytrieve", ".ezt", ".fob", ".fugr", ".clas", ".prog", ".skl",
+    ):
+        return extract_powerbuilder_abap_easytrieve_skeleton(source, path, band=band)
+    if suf in (".nss", ".nwscript", ".lslp", ".adv3", ".rgss", ".bisurf"):
+        return extract_nwscript_lslp_adv3_rgss_skeleton(source, path, band=band)
+    if suf in (
+        ".akn", ".akomantoso", ".legalxml", ".ruleml", ".swrl", ".rif",
+        ".dxl", ".doors", ".eastadl", ".ixbrl", ".txf",
+    ):
+        return extract_akoma_ruleml_dxl_ixbrl_skeleton(source, path, band=band)
+    if suf in (".kl", ".tc6", ".udt", ".fb", ".sfc", ".vcstool", ".eco", ".ect", ".etajs", ".velocity"):
+        return extract_karel_plcopen_velocity_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -496,19 +496,22 @@ def _find_elixir_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> i
 
 
 def _find_elixir_def_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> int:
-    """Resolve `def foo(...) do ... end`, single-line `def foo(...), do: ...`, or bodyless heads."""
+    """Resolve `def foo(...) do ... end`, single-line/multi-line `def foo(...), do: ...`, or bodyless heads."""
     pd = 0
+    seen_inline_do = False
     for j in range(start_idx, limit_idx):
         s = masked[j]
-        if _EX_DO_OPEN_RX.search(s):
-            return _find_elixir_end(masked, start_idx, limit_idx)
+        if not seen_inline_do and pd == 0 and _EX_INLINE_DO_RX.search(s):
+            seen_inline_do = True
         for ch in s:
             if ch in "([{":
                 pd += 1
             elif ch in ")]}":
                 pd = max(0, pd - 1)
-        if _EX_INLINE_DO_RX.search(s):
-            # Single-line `, do: expr` — stay while parens/brackets open or line ends with continuation
+        if not seen_inline_do and pd == 0 and _EX_DO_OPEN_RX.search(s):
+            return _find_elixir_end(masked, start_idx, limit_idx)
+        if seen_inline_do:
+            # Inline `, do: expr` (possibly multi-line map/list containing nested `fn -> ... end`)
             if pd == 0 and not s.rstrip().endswith((",", "\\", "|>", "+", "-", "and", "or", "when")):
                 return j
         elif pd == 0:
@@ -518,7 +521,7 @@ def _find_elixir_def_end(masked: Sequence[str], start_idx: int, limit_idx: int) 
                 nxt = j + 1
                 while nxt < limit_idx and not masked[nxt].strip():
                     nxt += 1
-                if nxt < limit_idx and re.match(r"^\s*(?:when\b|do\b|,\s*do:)", masked[nxt]):
+                if nxt < limit_idx and re.match(r"^\s*(?:when\b|do\b|,\s*do:|do:)", masked[nxt]):
                     continue
                 return j
     return start_idx

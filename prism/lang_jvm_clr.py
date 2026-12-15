@@ -456,14 +456,21 @@ def _scan_item(
             and (line.rstrip().endswith((")", "]")) or (j == i and "=" not in line))
         ):
             continue
-        # Kotlin: `class Foo\n@InternalApi\n@JvmOverloads constructor(...) {`
+        # Kotlin: `class Foo\n@Deprecated(\n  "...",\n)\n@RestrictTo(...) internal constructor(...) {`
         if open_at is None and lead_rx is _KOTLIN_LEAD_RX and nxt < hi and re.match(r"\s*(?:@[A-Za-z_]|(?:(?:private|protected|internal|public)\s+)?constructor\b)", ml[nxt]):
             if re.match(r"^\s*(?:(?:public|private|protected|internal|sealed|open|abstract|final|data|value|enum|inner|annotation|expect|actual)\s+)*class\b", ml[i]):
                 k = nxt
-                while k < hi and (not ml[k].strip() or ml[k].lstrip().startswith("@")):
+                while k < hi:
+                    if not ml[k].strip():
+                        k += 1
+                        continue
                     if re.search(r"\bconstructor\b", ml[k]):
                         break
-                    k += 1
+                    if ml[k].lstrip().startswith("@"):
+                        pe = _prefix_end(ml, k, hi, False)
+                        k = (pe + 1) if pe >= 0 else (k + 1)
+                        continue
+                    break
                 if k < hi and re.search(r"\bconstructor\b", ml[k]):
                     continue
         return j, open_at
