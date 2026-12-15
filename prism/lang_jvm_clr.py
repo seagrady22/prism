@@ -337,6 +337,10 @@ def _scan_item(
         lead_rx is _SCALA_LEAD_RX
         and bool(_SCALA_DEF_RX.match(ml[i].lstrip()) or _SCALA_VAL_RX.match(ml[i].lstrip()))
     )
+    is_scala_enum_start = (
+        lead_rx is _SCALA_LEAD_RX
+        and bool(re.match(r"^(?:(?:private|protected|sealed|final|open|transparent)\s+)*enum\b", ml[i].lstrip()))
+    )
     for j in range(i, hi):
         line = ml[j]
         for m in _PUNCT_RX.finditer(line):
@@ -362,6 +366,8 @@ def _scan_item(
         if semi or pd > 0 or bd > 0 or not line.strip():
             continue
         if is_scala_member_start and not scala_indent_body and line.rstrip().endswith("="):
+            scala_indent_body = True
+        if is_scala_enum_start and not scala_indent_body and line.rstrip().endswith(":"):
             scala_indent_body = True
         if _TAIL_RX.search(line.rstrip()):
             continue

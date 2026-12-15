@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v211"
+    assert PARSER_CACHE_VERSION == "prism-skel-v213"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7087,6 +7087,59 @@ def test_ts_const_multiline_class_expression() -> None:
     assert plug.kind == "class"
     assert plug.start_line == 3 and plug.end_line == 11
     assert any(e.event_id.endswith("::helper") for e in evs)
+
+
+def test_tier133_rgbds_bean_hwh_extxyz_onix_extractors() -> None:
+    # 1. GameBoy RGBDS / 65816 / ARM Retro Assemblers (.rgbasm/.rgbinc/.65816, #647)
+    asm = 'SECTION "Main", ROM0\nStart::\n  ld a, 1\n  ret\n'
+    aevs = extract_skeleton(asm, "main.rgbasm")
+    _assert_disjoint_invariants(aevs, len(asm.splitlines()))
+    assert any("asm:Start" in e.event_id for e in aevs)
+
+    # 2. Beancount Plain-Text Accounting & FpML (.bean/.fpml, #648)
+    bean = 'option "title" "Ledger"\n2026-01-01 open Assets:Cash USD\n2026-01-02 * "Coffee"\n  Expenses:Food 5 USD\n'
+    bevs = extract_skeleton(bean, "books.bean")
+    _assert_disjoint_invariants(bevs, len(bean.splitlines()))
+    assert any("bean:2026-01-01_open" in e.event_id for e in bevs)
+
+    # 3. FPGA SoC Hardware Handoff Xilinx-HWH / Intel-Qsys (.hwh/.qsys, #649)
+    hwh = '<EDKSYSTEM>\n  <MODULE INSTANCE="axi_dma_0" MODTYPE="axi_dma">\n    <MEMRANGE NAME="Reg"/>\n  </MODULE>\n</EDKSYSTEM>\n'
+    hevs = extract_skeleton(hwh, "design.hwh")
+    _assert_disjoint_invariants(hevs, len(hwh.splitlines()))
+    assert any("soc:axi_dma_0" in e.event_id for e in hevs)
+
+    # 4. Atomistic Extended-XYZ & GROMACS Residue Topology (.extxyz/.rtp, #650)
+    rtp = "[ ALA ]\n  [ atoms ]\n    N NH1 -0.47 0\n"
+    revs = extract_skeleton(rtp, "amber.rtp")
+    _assert_disjoint_invariants(revs, len(rtp.splitlines()))
+    assert any("rtp:ALA" in e.event_id for e in revs)
+
+    # 5. Archival & Publishing XML EAD/ONIX/UBL (.ead/.onix/.ubl, #651)
+    onix = '<ONIXMessage>\n  <Product id="bk1">\n    <RecordReference>123</RecordReference>\n  </Product>\n</ONIXMessage>\n'
+    oevs = extract_skeleton(onix, "cat.onix")
+    _assert_disjoint_invariants(oevs, len(onix.splitlines()))
+    assert any("xml:ONIXMessage" in e.event_id for e in oevs)
+
+
+def test_scala3_braceless_enum_indentation() -> None:
+    """Real-OSS regression (pencil): Scala 3 colon-indented `enum Foo:` must cover all indented `case` variants."""
+    sc_src = (
+        "package demo\n\n"
+        "enum Code(val value: Int):\n"
+        "  case `220` extends Code(220)\n"
+        "  case `250` extends Code(250)\n"
+        "  case `500`\n"
+        "      extends Code(500)\n"
+        "  def ok: Boolean = value < 400\n\n"
+        "object Code:\n"
+        "  def parse(n: Int): Option[Code] = None\n"
+    )
+    evs = extract_skeleton(sc_src, "Code.scala")
+    _assert_disjoint_invariants(evs, len(sc_src.splitlines()))
+    enum_ev = [e for e in evs if e.event_id.endswith("::Code")][0]
+    assert enum_ev.start_line == 3 and enum_ev.end_line == 8
+    obj_evs = [e for e in evs if e.start_line == 10]
+    assert len(obj_evs) == 1 and obj_evs[0].end_line == 11
 
 
 
