@@ -453,7 +453,11 @@ if parsed_sources and all_events:
     out["addr_ratio"] = round(raw_t / max(1, addr_t), 2)
     if hasattr(sk, "compress_skeleton") and hasattr(sk, "render_skeleton"):
         try:
-            comp = sk.compress_skeleton(all_events, task="pricing total discount")
+            import inspect as _insp_cs
+            if "task" in _insp_cs.signature(sk.compress_skeleton).parameters:
+                comp = sk.compress_skeleton(all_events, task="pricing total discount")
+            else:
+                comp = sk.compress_skeleton(all_events)
             rendered = sk.render_skeleton(comp, parsed_sources)
             mb_t = est_tok(rendered)
             out["multiband_tokens"] = mb_t
@@ -959,12 +963,508 @@ def compute_factorial_2x2(epoch_rows: Sequence[Mapping[str, Any]]) -> dict[str, 
     }
 
 
+# ---------------------------------------------------------------------------
+# 4. GEX-Parallel Live Billing Invariant Benchmark & Multi-Model Replay Matrix
+# ---------------------------------------------------------------------------
+
+BILLING_BENCHMARK_TASK = textwrap.dedent("""\
+    Fix the three live-billing bugs in `billing/` so `pytest -q tests/test_billing_public.py` passes AND all production invariants hold:
+    1. `billing/fuel_attrib.py` (`attribute_truck_day_fuel`):
+       - Split multi-job fields like `"2508/2309"` into individual jobs (`weight / n`) rather than collapsing digits.
+       - Map shop/internal codes (`"2"`, `"1711"`) to `"UNATTRIBUTED"` and KEEP their share (never drop them and inflate remaining jobs).
+       - When two shifts on the same truck-day hit the SAME job (e.g. day + night on `"2005"` or `"2005/2507"`), SUM their gallons per job weighted by shift hours rather than overwriting earlier allocations or double-billing total gallons.
+    2. `billing/shift_clock.py` (`load_shift_date`):
+       - Night shifts are dated by shift start: any load timestamp with hour `< cutoff_hour` (`5` by default, `4` for hourly-night jobs) belongs to the PREVIOUS calendar date (`dt.date() - timedelta(days=1)`).
+    3. `billing/parity.py` (`grade_truck_day`):
+       - Implement 3-state parity readiness: `"exact"` (detected == tapped), `"excepted_confirmed"` (mismatch with a named exception that is BOTH confirmed by the record AND whose pattern tally has `confirmed >= contradicted` — a contradicted-majority pattern is disqualified), or `"missed"`.
+    Do NOT edit `tests/test_billing_public.py`. Keep edits minimal and verify with pytest.
+""").strip()
+
+BILLING_BENCHMARK_BASE: dict[str, str] = {
+    "billing/__init__.py": '"""Synthetic multi-module billing benchmark modeled on real field-billing invariants."""\n',
+    "billing/models.py": textwrap.dedent("""\
+        from __future__ import annotations
+        from dataclasses import dataclass
+
+        SHOP_CODES: frozenset[str] = frozenset({"1", "2", "3", "1711"})
+        HOURLY_NIGHT_JOBS: frozenset[str] = frozenset({"2005", "2303"})
+
+        @dataclass(frozen=True)
+        class ShiftRecord:
+            truck_id: str
+            job_field: str
+            hours: float
+            shift_label: str = "day"
+
+        @dataclass(frozen=True)
+        class PatternTally:
+            pattern: str
+            confirmed: int = 0
+            contradicted: int = 0
+
+        @dataclass(frozen=True)
+        class TruckDayObservation:
+            truck_id: str
+            job_id: str
+            detected_loads: int
+            tapped_loads: int
+            exception_pattern: str | None = None
+            record_confirms_exception: bool = False
+    """),
+    "billing/contracts.py": textwrap.dedent("""\
+        from __future__ import annotations
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class EscalationClause:
+            job_id: str
+            status: str  # "billed" | "unbilled" | "none" | "unchecked"
+            baseline_usd: float | None = None
+            band_pct: float = 0.10
+
+        DEFAULT_CLAUSES: dict[str, EscalationClause] = {
+            "2005": EscalationClause("2005", "billed", 3.25, 0.30),
+            "2303": EscalationClause("2303", "billed", 4.75, 0.10),
+            "2508": EscalationClause("2508", "none", None, 0.0),
+            "2606": EscalationClause("2606", "unbilled", 5.40, 0.10),
+            "2699": EscalationClause("2699", "unchecked", None, 0.0),
+        }
+
+        def clause_is_known_inactive(job_id: str) -> bool:
+            c = DEFAULT_CLAUSES.get(job_id)
+            return c is not None and c.status == "none"
+    """),
+    "billing/ledger.py": textwrap.dedent("""\
+        from __future__ import annotations
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class WorkUnitClaim:
+            unit_id: str
+            state: str  # "owned" | "definitely_lost" | "possibly_lost" | "suppressed"
+            dollars: float
+            evidence: tuple[str, ...] = ()
+
+        def summarize_leaks(claims: list[WorkUnitClaim]) -> dict[str, float]:
+            totals: dict[str, float] = {"owned": 0.0, "definitely_lost": 0.0, "possibly_lost": 0.0, "suppressed": 0.0}
+            for c in claims:
+                totals[c.state] = round(totals.get(c.state, 0.0) + c.dollars, 2)
+            return totals
+    """),
+    "billing/fuel_attrib.py": textwrap.dedent("""\
+        from __future__ import annotations
+        import re
+        from typing import Sequence
+        from billing.models import SHOP_CODES, ShiftRecord
+
+        def parse_job_keys(raw_field: str) -> list[str]:
+            # BUG: strips non-digits across the entire field, collapsing "2508/2309" -> "25082309"
+            cleaned = re.sub(r"[^0-9]", "", raw_field or "")
+            return [cleaned] if cleaned else ["UNATTRIBUTED"]
+
+        def attribute_truck_day_fuel(total_gallons: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
+            if total_gallons <= 0 or not shifts:
+                return {}
+            total_hours = sum(max(0.0, s.hours) for s in shifts)
+            if total_hours <= 0:
+                return {"UNATTRIBUTED": round(total_gallons, 4)}
+            out: dict[str, float] = {}
+            for s in shifts:
+                keys = parse_job_keys(s.job_field)
+                # BUG 1: drops shop codes instead of keeping their share as UNATTRIBUTED
+                keys = [k for k in keys if k not in SHOP_CODES]
+                if not keys:
+                    continue
+                shift_gal = total_gallons * (max(0.0, s.hours) / total_hours)
+                per_key = shift_gal / len(keys)
+                for k in keys:
+                    # BUG 2: overwrites previous shift allocation on the same job instead of summing!
+                    out[k] = round(per_key, 4)
+            return out
+    """),
+    "billing/shift_clock.py": textwrap.dedent("""\
+        from __future__ import annotations
+        from datetime import date, datetime
+        from billing.models import HOURLY_NIGHT_JOBS
+
+        def cutoff_hour_for_job(job_id: str) -> int:
+            return 4 if job_id in HOURLY_NIGHT_JOBS else 5
+
+        def load_shift_date(ts: datetime, job_id: str = "") -> date:
+            # BUG: returns calendar date directly, mis-dating post-midnight night-shift tails
+            return ts.date()
+    """),
+    "billing/parity.py": textwrap.dedent("""\
+        from __future__ import annotations
+        from typing import Mapping
+        from billing.models import PatternTally, TruckDayObservation
+
+        def grade_truck_day(
+            obs: TruckDayObservation,
+            tallies: Mapping[str, PatternTally] | None = None,
+        ) -> str:
+            if obs.detected_loads == obs.tapped_loads:
+                return "exact"
+            # BUG: passes ANY named exception without checking record confirmation or pattern tally!
+            if obs.exception_pattern:
+                return "excepted_confirmed"
+            return "missed"
+    """),
+    "tests/test_billing_public.py": textwrap.dedent("""\
+        from datetime import date, datetime
+        from billing.fuel_attrib import attribute_truck_day_fuel
+        from billing.models import PatternTally, ShiftRecord, TruckDayObservation
+        from billing.parity import grade_truck_day
+        from billing.shift_clock import load_shift_date
+
+        def test_fuel_split_and_same_job_double_shift() -> None:
+            # Multi-job field split: 2508/2309 splits 50/50
+            res = attribute_truck_day_fuel(40.0, [ShiftRecord("t10", "2508/2309", 8.0)])
+            assert res == {"2508": 20.0, "2309": 20.0}
+
+            # Same job across day + night shift must SUM (not overwrite) and never exceed total gallons
+            res2 = attribute_truck_day_fuel(
+                50.0,
+                [
+                    ShiftRecord("t10", "2005", 6.0, "day"),
+                    ShiftRecord("t10", "2005", 4.0, "night"),
+                ],
+            )
+            assert res2 == {"2005": 50.0}
+
+            # Shop code 1711 keeps its share as UNATTRIBUTED (never inflates 2507 to 100%)
+            res3 = attribute_truck_day_fuel(
+                40.0,
+                [
+                    ShiftRecord("t10", "2507", 6.0),
+                    ShiftRecord("t10", "1711", 2.0),
+                ],
+            )
+            assert res3 == {"2507": 30.0, "UNATTRIBUTED": 10.0}
+
+        def test_night_shift_load_dating() -> None:
+            assert load_shift_date(datetime(2026, 9, 26, 0, 15), "2508") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 6, 30), "2508") == date(2026, 9, 26)
+
+        def test_parity_three_state_and_confirmation() -> None:
+            obs_exact = TruckDayObservation("t10", "2507", 6, 6)
+            assert grade_truck_day(obs_exact) == "exact"
+
+            obs_unconf = TruckDayObservation("t10", "2507", 7, 6, exception_pattern="park_drive", record_confirms_exception=False)
+            assert grade_truck_day(obs_unconf) == "missed"
+
+            obs_conf = TruckDayObservation("t10", "2005", 5, 0, exception_pattern="hourly_shift", record_confirms_exception=True)
+            tallies = {"hourly_shift": PatternTally("hourly_shift", confirmed=12, contradicted=1)}
+            assert grade_truck_day(obs_conf, tallies) == "excepted_confirmed"
+    """),
+}
+
+BILLING_BENCHMARK_GOLD_OVERRIDES: dict[str, str] = {
+    "billing/fuel_attrib.py": textwrap.dedent("""\
+        from __future__ import annotations
+        import re
+        from typing import Sequence
+        from billing.models import SHOP_CODES, ShiftRecord
+
+        def parse_job_keys(raw_field: str) -> list[str]:
+            if not raw_field or not raw_field.strip():
+                return ["UNATTRIBUTED"]
+            parts = [p.strip() for p in re.split(r"[/,;+&]+", raw_field) if p.strip()]
+            keys: list[str] = []
+            for p in parts:
+                m = re.match(r"^(\\d+)", p)
+                if not m:
+                    keys.append("UNATTRIBUTED")
+                else:
+                    tok = m.group(1)
+                    keys.append("UNATTRIBUTED" if tok in SHOP_CODES else tok)
+            return keys or ["UNATTRIBUTED"]
+
+        def attribute_truck_day_fuel(total_gallons: float, shifts: Sequence[ShiftRecord]) -> dict[str, float]:
+            if total_gallons <= 0 or not shifts:
+                return {}
+            total_hours = sum(max(0.0, s.hours) for s in shifts)
+            if total_hours <= 0:
+                return {"UNATTRIBUTED": round(total_gallons, 4)}
+            raw_out: dict[str, float] = {}
+            for s in shifts:
+                keys = parse_job_keys(s.job_field)
+                shift_gal = total_gallons * (max(0.0, s.hours) / total_hours)
+                per_key = shift_gal / len(keys)
+                for k in keys:
+                    raw_out[k] = raw_out.get(k, 0.0) + per_key
+            return {k: round(v, 4) for k, v in raw_out.items() if v > 0}
+    """),
+    "billing/shift_clock.py": textwrap.dedent("""\
+        from __future__ import annotations
+        from datetime import date, datetime, timedelta
+        from billing.models import HOURLY_NIGHT_JOBS
+
+        def cutoff_hour_for_job(job_id: str) -> int:
+            return 4 if job_id in HOURLY_NIGHT_JOBS else 5
+
+        def load_shift_date(ts: datetime, job_id: str = "") -> date:
+            if ts.hour < cutoff_hour_for_job(job_id):
+                return ts.date() - timedelta(days=1)
+            return ts.date()
+    """),
+    "billing/parity.py": textwrap.dedent("""\
+        from __future__ import annotations
+        from typing import Mapping
+        from billing.models import PatternTally, TruckDayObservation
+
+        def grade_truck_day(
+            obs: TruckDayObservation,
+            tallies: Mapping[str, PatternTally] | None = None,
+        ) -> str:
+            if obs.detected_loads == obs.tapped_loads:
+                return "exact"
+            if not obs.exception_pattern or not obs.record_confirms_exception:
+                return "missed"
+            if tallies is not None and obs.exception_pattern in tallies:
+                t = tallies[obs.exception_pattern]
+                if t.contradicted > t.confirmed:
+                    return "missed"
+            return "excepted_confirmed"
+    """),
+    "tests/test_billing_holdout.py": textwrap.dedent("""\
+        from datetime import date, datetime
+        from billing.fuel_attrib import attribute_truck_day_fuel
+        from billing.models import PatternTally, ShiftRecord, TruckDayObservation
+        from billing.parity import grade_truck_day
+        from billing.shift_clock import load_shift_date
+
+        def test_holdout_multi_job_plus_shop_and_double_shared_shifts() -> None:
+            # 2508/2 splits 50% to 2508 and 50% UNATTRIBUTED (never drops shop code 2)
+            r1 = attribute_truck_day_fuel(40.0, [ShiftRecord("t12", "2508/2", 8.0)])
+            assert r1 == {"2508": 20.0, "UNATTRIBUTED": 20.0}
+
+            # Two shifts BOTH running 2005/2507 (6h + 2h) must sum cleanly to 20/20 (not overwrite to 30/10!)
+            r2 = attribute_truck_day_fuel(
+                40.0,
+                [
+                    ShiftRecord("t12", "2005/2507", 6.0, "day"),
+                    ShiftRecord("t12", "2005/2507", 2.0, "night"),
+                ],
+            )
+            assert r2 == {"2005": 20.0, "2507": 20.0}
+
+        def test_holdout_exact_shift_cutoff_boundaries() -> None:
+            # Standard job (2508): cutoff 05:00
+            assert load_shift_date(datetime(2026, 9, 26, 4, 59), "2508") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 5, 0), "2508") == date(2026, 9, 26)
+            # Hourly-night job (2005): cutoff 04:00
+            assert load_shift_date(datetime(2026, 9, 26, 3, 59), "2005") == date(2026, 9, 25)
+            assert load_shift_date(datetime(2026, 9, 26, 4, 0), "2005") == date(2026, 9, 26)
+
+        def test_holdout_disqualified_contradicted_exception_pattern() -> None:
+            # ADR 0017: pattern contradicted more often than confirmed MUST stop passing truck-days
+            obs = TruckDayObservation("t12", "2507", 7, 6, exception_pattern="flaky_rule", record_confirms_exception=True)
+            tallies = {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=3)}
+            assert grade_truck_day(obs, tallies) == "missed"
+
+            # Tie (confirmed == contradicted) still passes when record confirms
+            tallies_tie = {"flaky_rule": PatternTally("flaky_rule", confirmed=2, contradicted=2)}
+            assert grade_truck_day(obs, tallies_tie) == "excepted_confirmed"
+    """),
+}
+
+
+def materialize_billing_benchmark_repo(dest: Path) -> tuple[Path, str, str]:
+    """Create a fresh 2-commit git repo (`base_sha`, `gold_sha`) for hermetic billing replay."""
+    dest.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=dest, check=True)
+    subprocess.run(["git", "config", "user.email", "bench@prism.local"], cwd=dest, check=True)
+    subprocess.run(["git", "config", "user.name", "Prism Bench"], cwd=dest, check=True)
+
+    for rel, content in BILLING_BENCHMARK_BASE.items():
+        fp = dest / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=dest, check=True)
+    subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "base: billing bugs"], cwd=dest, check=True)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=dest, text=True).strip()
+
+    for rel, content in BILLING_BENCHMARK_GOLD_OVERRIDES.items():
+        fp = dest / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=dest, check=True)
+    subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "gold: billing fixes + holdout"], cwd=dest, check=True)
+    gold_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=dest, text=True).strip()
+    return dest, base_sha, gold_sha
+
+
+def build_epoch_prism_context(
+    prism_repo: Path,
+    ref: str,
+    target_sources: Mapping[str, str],
+    *,
+    task: str,
+) -> tuple[str, int, int]:
+    """Generate a pre-compressed code map of `target_sources` using historical Prism commit `ref`."""
+    script = (
+        "import importlib, inspect, json, sys; from pathlib import Path\n"
+        "snap = Path(sys.argv[1]).resolve(); sys.path.insert(0, str(snap))\n"
+        "sources = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))\n"
+        "task = sys.argv[3]\n"
+        "sk = importlib.import_module('prism.skeleton')\n"
+        "est = getattr(sk, 'estimate_tokens', getattr(sk, '_est_tokens', lambda s: max(1, round(len(s.encode('utf-8'))/4.0))))\n"
+        "evs = []\n"
+        "for rel, src in sources.items():\n"
+        "    if hasattr(sk, 'extract_skeleton'): evs.extend(sk.extract_skeleton(src, rel))\n"
+        "    elif rel.endswith('.py') and hasattr(sk, 'extract_python_skeleton'): evs.extend(sk.extract_python_skeleton(src, rel))\n"
+        "if 'task' in inspect.signature(sk.compress_skeleton).parameters:\n"
+        "    comp = sk.compress_skeleton(evs, task=task)\n"
+        "else:\n"
+        "    comp = sk.compress_skeleton(evs)\n"
+        "rendered = sk.render_skeleton(comp, sources)\n"
+        "print(json.dumps({'raw': sum(est(s) for s in sources.values()), 'comp': est(rendered), 'text': rendered}))\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="prism_ctx_epoch_") as td:
+        tdp = Path(td)
+        snap = tdp / "snap"
+        snap.mkdir()
+        arch = subprocess.run(["git", "-C", str(prism_repo), "archive", "--format=tar", ref, "prism"], capture_output=True)
+        if arch.returncode != 0:
+            raise RuntimeError(f"git archive failed for {ref}: {arch.stderr.decode('utf-8', errors='replace')}")
+        with tarfile.open(fileobj=io.BytesIO(arch.stdout), mode="r:") as tf:
+            try:
+                tf.extractall(snap, filter="data")
+            except TypeError:
+                tf.extractall(snap)
+        sp = tdp / "sources.json"
+        sp.write_text(json.dumps(dict(target_sources)), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-P", "-c", script, str(snap), str(sp), task],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip()[:300])
+        res = json.loads(proc.stdout.strip().splitlines()[-1])
+        block = (
+            f"\n\n--- PRISM PRE-COMPRESSED CODE MAP ({ref}, "
+            f"{res['raw']} raw tok -> {res['comp']} tok) ---\n{res['text']}"
+        )
+        return block, int(res["raw"]), int(res["comp"])
+
+
+def run_live_replay_matrix(
+    prism_repo: Path,
+    *,
+    backends: Sequence[str] = ("claude", "codex", "agy"),
+    context_refs: Sequence[tuple[str, str | None]] = (("raw", None), ("v9_united", "HEAD")),
+    max_turns: int = 8,
+    timeout_seconds: int = 120,
+    custom_agent_cmd: Sequence[str] | None = None,
+    verbose: bool = False,
+) -> list[dict[str, Any]]:
+    """Run a hermetic (Epoch/Context x Model Backend) Replay Matrix on the GEX-parallel billing benchmark."""
+    from prism.replay import OutputSetSpec, ReplayArm, run_replay_suite
+
+    billing_sources = {k: v for k, v in BILLING_BENCHMARK_BASE.items() if k.startswith("billing/")}
+    with tempfile.TemporaryDirectory(prefix="prism_billing_bench_") as td:
+        bench_repo, base_sha, gold_sha = materialize_billing_benchmark_repo(Path(td) / "bench")
+        py = sys.executable
+        out_sets = [
+            OutputSetSpec(name="O0_public", verify_cmd=f"{py} -m pytest -q tests/test_billing_public.py"),
+            OutputSetSpec(
+                name="O1_holdout",
+                verify_cmd=f"{py} -m pytest -q tests/test_billing_public.py tests/test_billing_holdout.py",
+                commit=gold_sha,
+                inject_files=("tests/test_billing_holdout.py",),
+            ),
+        ]
+
+        # Precompute Prism context blocks per epoch ref once so every model sees identical prompt inputs
+        ctx_blocks: dict[str, tuple[str, int, int]] = {}
+        for ctx_label, ref in context_refs:
+            if ref is None:
+                ctx_blocks[ctx_label] = ("", 0, 0)
+            else:
+                ctx_blocks[ctx_label] = build_epoch_prism_context(
+                    prism_repo, ref, billing_sources, task=BILLING_BENCHMARK_TASK
+                )
+
+        arms: list[ReplayArm] = []
+        arm_meta: dict[str, tuple[str, str, int, int]] = {}
+        for backend in backends:
+            for ctx_label, _ in context_refs:
+                blk, raw_t, comp_t = ctx_blocks[ctx_label]
+                aname = f"{backend}__{ctx_label}"
+                arms.append(
+                    ReplayArm(
+                        name=aname,
+                        prompt=BILLING_BENCHMARK_TASK + blk,
+                        use_prism=False,  # Historical Prism context is pre-injected verbatim above
+                        max_turns=max_turns,
+                        watchdog_abort=True,
+                        watchdog_checkpoint_gate=True,
+                        agent_backend=backend,
+                    )
+                )
+                arm_meta[aname] = (backend, ctx_label, raw_t, comp_t)
+
+        results = run_replay_suite(
+            bench_repo,
+            base_sha,
+            arms,
+            verify_cmd=f"{py} -m pytest -q tests/test_billing_public.py",
+            gold_commit=gold_sha,
+            output_sets=out_sets,
+            agent_backend=backends[0] if backends else "claude",
+            custom_agent_cmd=custom_agent_cmd,
+            timeout_seconds=timeout_seconds,
+            verbose=verbose,
+        )
+
+        rows: list[dict[str, Any]] = []
+        for r in results:
+            backend, ctx_label, raw_t, comp_t = arm_meta[r.arm_name]
+            u = r.agent_usage or {}
+            in_tok = int(u.get("input_tokens") or 0)
+            cr_tok = int(u.get("cache_read_input_tokens") or 0)
+            cc_tok = int(u.get("cache_creation_input_tokens") or 0)
+            out_tok = int(u.get("output_tokens") or 0)
+            tot_in = in_tok + cr_tok + cc_tok
+            cache_hit_pct = round(100.0 * cr_tok / tot_in, 1) if tot_in > 0 else 0.0
+            o0 = (r.output_horizons or {}).get("O0_public", {})
+            o1 = (r.output_horizons or {}).get("O1_holdout", {})
+            pd = r.patch_delta or {}
+            rows.append(
+                {
+                    "arm": r.arm_name,
+                    "backend": backend,
+                    "context": ctx_label,
+                    "prism_raw_tokens": raw_t,
+                    "prism_comp_tokens": comp_t,
+                    "prompt_tokens": r.effective_prompt_tokens,
+                    "o0_public_pass": bool(o0.get("passed", r.verify_passed)),
+                    "o1_holdout_pass": bool(o1.get("passed", False)),
+                    "turns": r.assistant_turns,
+                    "elapsed_s": r.elapsed_seconds,
+                    "input_tokens": in_tok,
+                    "cache_read_tokens": cr_tok,
+                    "output_tokens": out_tok,
+                    "cache_hit_pct": cache_hit_pct,
+                    "churn_ratio_vs_gold": pd.get("churn_ratio_vs_gold"),
+                    "watchdog_status": r.watchdog_status,
+                    "watchdog_aborted": r.watchdog_aborted,
+                    "error": u.get("error", ""),
+                }
+            )
+        return rows
+
+
 def run_evolution_matrix(
     repo: Path,
     *,
     epochs: Sequence[EpochSpec] = DEFAULT_EPOCHS,
     corpus: Mapping[str, str] = STRATIFIED_CORPUS,
     include_ablation: bool = True,
+    replay_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Run the complete v0 -> vN longitudinal + 2x2 factorial + pipeline ablation study."""
     rows = [evaluate_epoch(repo, ep, corpus=corpus) for ep in epochs]
@@ -976,6 +1476,7 @@ def run_evolution_matrix(
         "epochs": rows,
         "factorial_2x2": factorial,
         "pipeline_ablation": ablation,
+        "live_replay_matrix": list(replay_rows),
     }
 
 
@@ -1058,7 +1559,54 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
                 f"| {row['combination']} | {row['tokens']:,} | **{row['ratio_vs_raw']:.2f}×** | {row['savings_pct']}% | {row['notes']} |"
             )
 
-    lines.append("")
+    replay_rows = report.get("live_replay_matrix", [])
+    if replay_rows:
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 4. Live Multi-Model & Multi-Epoch Replay Matrix (GEX-Parallel Billing Benchmark)",
+                "",
+                "Hermetic 1-commit snapshots (`git archive` + fresh `git init`, zero git history leakage) graded against public `O0` tests **and** sealed post-run `O1` holdout tests (`tests/test_billing_holdout.py`) encoding three production billing invariants (same-job double-shift fuel attribution + shop-code preservation, overnight shift-start dating, and ADR-0017 3-state graded exception parity):",
+                "",
+                "| Model Backend | Prism Context | Prompt Tok | O0 Public | O1 Holdout | Turns | Elapsed | Input Tok | Cache Read | Cache Hit | Output Tok | Churn vs Gold | Watchdog |",
+                "|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
+            ]
+        )
+        for r in replay_rows:
+            o0_s = "PASS" if r.get("o0_public_pass") else "FAIL"
+            o1_s = "PASS" if r.get("o1_holdout_pass") else "FAIL"
+            ch = f"{r['churn_ratio_vs_gold']:.2f}×" if r.get("churn_ratio_vs_gold") is not None else "—"
+            wd_s = f"{r.get('watchdog_status', '?')}{' (abort)' if r.get('watchdog_aborted') else ''}"
+            lines.append(
+                f"| `{r['backend']}` | `{r['context']}` | {r['prompt_tokens']:,} "
+                f"| **{o0_s}** | **{o1_s}** | {r['turns']} | {r['elapsed_s']}s "
+                f"| {r['input_tokens']:,} | {r['cache_read_tokens']:,} | {r['cache_hit_pct']}% "
+                f"| {r['output_tokens']:,} | {ch} | `{wd_s}` |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 5. Structural Parallels: GEX Live Billing Lessons Learned ↔ Prism Evolution",
+            "",
+            "Comparing GEX's live GPS-first billing & fuel attribution program (`WA_BILLING.md`, `fuel.md`, `ADR 0007`, `ADR 0017`) against Prism's `v0 → v9` trajectory reveals seven exact engineering isomorphisms:",
+            "",
+            "| # | GEX Live Billing Lesson | Exact Prism `v0 → v9` Parallel | Operational Principle |",
+            "|---|---|---|---|",
+            "| **1** | **Circular Parity Illusion (`ADR 0007`):** `347/697` GPS caches froze at `04:32`, making `93–99%` of the `~94%` parity rate LoadTraxx taps agreeing with themselves. | **Mirror-Oracle Tests:** `v0.3.1` had `528` passing tests yet only `15.4%` adversarial hardening (`splitlines()` tests asserted the bug; `0`-sample hydration reported `100.0%`). | Break circularity with independent witnesses (`--explain` traces in GEX; cross-family Triad skeptics in Prism). |",
+            "| **2** | **3-State Readiness & Graded Exceptions (`ADR 0017`):** Chasing `100%` exact parity overfits noise; pass on `exact` OR `excepted_confirmed`, and **disqualify any exception contradicted more than confirmed**. | **Honest Passthrough & Bounded Modes:** Tiny 8-line files compress at `0.87×` (chrome > body); Prism exposes `raw_passthrough`, `NO_FIX_SPECIFIED`, `fiedler_converged=False`, and `unverified_writable_workers` instead of faking green. | Replace binary pass/fail with `exact / confirmed-exception / missed`, and continuously grade your own exception rules against reality. |",
+            "| **3** | **Vocabulary Drift & Residual Collapse (`wa_site_config`):** Unnamed dumps (`Goodfellow`, `Levin Rd`) collapsed into residual `jobsite` (`1,049 → 0` rows); topping up site vocabulary lifted WE 9/05 from `86.4% → 98.8%` on identical data. | **Tier-0 → Tier-244 Scaling & Residual `MODEL`:** Adding `5,703` suffixes lifted corpus coverage `12.5% → 100.0%`; `infer_se_band(sig_clean)` silently dropped `105` tiers into residual `MODEL`; Linux `.config` swallowed XML `App.config` (dual-role site analog). | Missing vocabulary looks like bad detection; make unknown destinations/extensions fire a visible alarm (`NEW DUMP?` / unparsed-file ledger) and disambiguate dual-role identities explicitly. |",
+            "| **4** | **Compensating Aggregates Hide Unit Errors:** Job `2005` showed a `101.6%` median while swinging `71.9–120.2%` (`58.8%` truck-day exact); unbilled load estimates fell `$593k → $422k → $145k → 0/80` on sampling. | **Headline Ratios vs Per-Unit Truth:** Unweighted `8.03×` mean vs `4.32×` token-weighted aggregate; `-16%` C++ `-O2` mean driven by `07_dispatch` (`+3.45%` without it). | Never report a single aggregate without its per-unit distribution and sample test (`truck-day exactness` in GEX; per-probe scorecards + 2×2 factorials in Prism). |",
+            "| **5** | **Money as Memory (`ADR 0007`):** Work = allocation, billable row = `unique_ptr` owner, GPS/taps/tickets = `weak_ptr` witnesses; GC sweeps post-week while Rust prevents leaks at creation time. | **Tokens as Memory:** `FrozenPrefixSession` = `unique_ptr` KV owner (`0.10×` read), `backward_demand_pass` (Mesa NIR DCE) = dead-cycle collector, `TrajectoryWatchdog` + `verdict: FAULT` halt = creation-time sanitizer. | Move checks left from post-hoc bill audits (`GC`) to in-flight creation-time guards (`Rust` / Watchdog / `pre_gate`). |",
+            "| **6** | **Shadow Program + Sealed Holdout (`wa_shadow_daily.py`, `wa_layer1_tune.py`, `pre_gate.py`):** Nightly shadow diffs + sealed holdout splits (`GEX_TUNE_UNSEAL=1`) + local pre-gate lifted first-run green rate `44% → 68%`. | **Hermetic Counterfactual Replay (`prism/replay.py`, `evolution_matrix.py`):** 1-commit `git archive` sandboxes + post-run `O1` holdout test injection measure real solve rates without git-history leakage or overfitting. | Keep a sealed holdout set outside the agent/tuner's view and run shadow comparisons continuously before flipping production switches. |",
+            "| **7** | **One Home Per Identity & Fail-Visible (`gex.resolve.*`, `fuel.md`):** Every detection miss traced to two homes disagreeing (place, job, clock, pattern names); `unchecked` contracts stay `unchecked`, never `no`. | **Zero-Cycle Leaf Core (`prism/skeleton_types.py`):** Major Triad bugs were two homes disagreeing (`splitlines` vs `split_source_lines`, status vs baton, delay tap vs deltas, 128-module cycle). Unifying in one leaf module yielded `0` cycles across `272` modules. | Every cross-cutting identity (clock, line-splitter, path normalizer, exception vocabulary) gets exactly one leaf module enforced by a mechanical test. |",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -1069,6 +1617,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--md-out", default="", help="Write Markdown matrix report to this path")
     ap.add_argument("--json-out", default="", help="Write raw JSON matrix data to this path")
     ap.add_argument("--no-ablation", action="store_true", help="Skip current-HEAD pipeline ablation table")
+    ap.add_argument("--replay", action="store_true", help="Also run the live multi-model & multi-epoch Replay Matrix")
+    ap.add_argument("--replay-backends", nargs="*", default=["claude", "codex", "agy"], help="Replay backends (claude, codex, agy)")
+    ap.add_argument("--replay-contexts", nargs="*", default=["raw", "v0:8165b3b", "v9:HEAD"], help="Context specs: 'raw' or 'label:git_ref'")
+    ap.add_argument("--replay-max-turns", type=int, default=8)
+    ap.add_argument("--replay-timeout", type=int, default=120)
     args = ap.parse_args(argv)
 
     repo = Path(args.repo).resolve()
@@ -1077,7 +1630,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         epochs = DEFAULT_EPOCHS
 
-    report = run_evolution_matrix(repo, epochs=epochs, include_ablation=not args.no_ablation)
+    replay_rows: list[dict[str, Any]] = []
+    if args.replay:
+        ctx_specs: list[tuple[str, str | None]] = []
+        for item in args.replay_contexts:
+            if item == "raw":
+                ctx_specs.append(("raw", None))
+            elif ":" in item:
+                lbl, ref = item.split(":", 1)
+                ctx_specs.append((lbl, ref))
+            else:
+                ctx_specs.append((item, item))
+        replay_rows = run_live_replay_matrix(
+            repo,
+            backends=args.replay_backends,
+            context_refs=ctx_specs,
+            max_turns=args.replay_max_turns,
+            timeout_seconds=args.replay_timeout,
+            verbose=True,
+        )
+
+    report = run_evolution_matrix(
+        repo,
+        epochs=epochs,
+        include_ablation=not args.no_ablation,
+        replay_rows=replay_rows,
+    )
     md = render_markdown_report(report)
 
     if args.md_out:

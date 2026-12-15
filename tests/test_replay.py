@@ -395,3 +395,34 @@ def test_replay_checkpoint_gate_defers_clean_read_so_agent_lands_edit(tmp_path: 
     )[0]
     assert res.verify_passed is True
     assert res.agent_usage.get("checkpoint_gate_deferred") is True
+
+
+def test_parse_codex_stream_line_tracks_usage_and_watchdog() -> None:
+    """Codex JSONL streaming feeds Watchdog and normalizes cumulative/cached token usage."""
+    from prism.replay import _parse_codex_stream_line
+
+    wd = TrajectoryWatchdog(goal="fix billing bug")
+    usage: dict[str, object] = {"backend": "codex"}
+    state: dict[str, object] = {}
+
+    _parse_codex_stream_line(json.dumps({"type": "thread.started", "thread_id": "th-42"}), wd, "codex_arm", usage, state, verbose=False)
+    _parse_codex_stream_line(json.dumps({"type": "turn.started"}), wd, "codex_arm", usage, state, verbose=False)
+    _parse_codex_stream_line(
+        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary", "text": "Inspecting billing/fuel.py"}}),
+        wd, "codex_arm", usage, state, verbose=False,
+    )
+    _parse_codex_stream_line(
+        json.dumps({"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "billing/fuel.py"}]}}),
+        wd, "codex_arm", usage, state, verbose=False,
+    )
+    _parse_codex_stream_line(
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 120}}),
+        wd, "codex_arm", usage, state, verbose=False,
+    )
+    assert usage["thread_id"] == "th-42"
+    assert usage["input_tokens"] == 200
+    assert usage["cache_read_input_tokens"] == 800
+    assert usage["output_tokens"] == 120
+    assert usage["num_turns"] == 1
+    assert wd.verdict().assistant_turns == 1
+    assert wd.verdict().tool_turns == 1

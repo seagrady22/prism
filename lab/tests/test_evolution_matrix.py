@@ -54,3 +54,58 @@ def test_pipeline_ablation_and_factorial_rendering() -> None:
     md = render_markdown_report({"epochs": fake_rows, "factorial_2x2": fact, "pipeline_ablation": ablation})
     assert "2×2 Factorial Matrix" in md
     assert "Feature Combination Ablation Matrix" in md
+    assert "GEX Live Billing Lessons Learned" in md
+
+
+def test_billing_benchmark_repo_and_mock_replay_matrix(tmp_path: Path) -> None:
+    """Base billing benchmark fails O0+O1; gold passes O0+O1; mock replay matrix runs cleanly."""
+    import json
+    import subprocess
+    import sys
+    from lab.evolution_matrix import (
+        BILLING_BENCHMARK_GOLD_OVERRIDES,
+        materialize_billing_benchmark_repo,
+        run_live_replay_matrix,
+    )
+
+    repo_dir, base_sha, gold_sha = materialize_billing_benchmark_repo(tmp_path / "b")
+    # Base fails public O0 tests
+    subprocess.run(["git", "checkout", "-q", base_sha], cwd=repo_dir, check=True)
+    r_base = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_billing_public.py"], cwd=repo_dir)
+    assert r_base.returncode != 0
+    # Gold passes BOTH public O0 and holdout O1 tests
+    subprocess.run(["git", "checkout", "-q", gold_sha], cwd=repo_dir, check=True)
+    r_gold = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "tests/test_billing_public.py", "tests/test_billing_holdout.py"],
+        cwd=repo_dir,
+    )
+    assert r_gold.returncode == 0
+
+    # Deterministic mock agent applies the gold fix and emits stream-json usage
+    mock_script = tmp_path / "mock_agent.py"
+    fixes_json = json.dumps({k: v for k, v in BILLING_BENCHMARK_GOLD_OVERRIDES.items() if k.startswith("billing/")})
+    mock_script.write_text(
+        "import json, pathlib\n"
+        f"fixes = json.loads({fixes_json!r})\n"
+        "for rel, txt in fixes.items():\n"
+        "    pathlib.Path(rel).write_text(txt, encoding='utf-8')\n"
+        "print(json.dumps({'type':'assistant','message':{'id':'m1','usage':{'input_tokens':100,'cache_read_input_tokens':400,'output_tokens':50},'content':[{'type':'text','text':'Fixed all 3 billing bugs.'}]}}), flush=True)\n"
+        "print(json.dumps({'type':'result','usage':{'input_tokens':100,'cache_read_input_tokens':400,'output_tokens':50}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    rows = run_live_replay_matrix(
+        REPO_ROOT,
+        backends=("claude",),
+        context_refs=(("raw", None), ("v9_united", "HEAD")),
+        max_turns=4,
+        timeout_seconds=30,
+        custom_agent_cmd=[sys.executable, str(mock_script)],
+        verbose=False,
+    )
+    assert len(rows) == 2
+    for row in rows:
+        assert row["o0_public_pass"] is True
+        assert row["o1_holdout_pass"] is True
+        assert row["cache_hit_pct"] == 80.0
+    # Prism v9 arm carries pre-compressed context metadata
+    assert rows[1]["prism_raw_tokens"] > 0 and rows[1]["prism_comp_tokens"] > 0

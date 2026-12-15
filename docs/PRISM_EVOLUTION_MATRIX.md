@@ -10,7 +10,7 @@
 
 | Epoch | SHA | Date | Skeptic Stage | Modules | Tiers | Suffixes | Cycles | Corpus Parsed | Multiband Ratio | 5-Turn KV | Security | Scanner | Invariants | Hardening | Runners |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `v0_skeleton` | `8165b3b` | 2026-12-09 | `none` | 10 | 0 | 2 | 0 | 2/16 (12.5%) | — | — | 0/12 | 0/7 | 1/7 | **3.8%** | `—` |
+| `v0_skeleton` | `8165b3b` | 2026-12-09 | `none` | 10 | 0 | 2 | 0 | 2/16 (12.5%) | 1.74× | — | 0/12 | 0/7 | 1/7 | **3.8%** | `—` |
 | `v1_kv_polyglot` | `17d6f66` | 2026-12-09 | `none` | 5 | 0 | 9 | 0 | 5/16 (31.2%) | 1.20× | 7.10× | 0/12 | 0/7 | 2/7 | **7.7%** | `—` |
 | `v2_dsp_mcp` | `15d4492` | 2026-12-13 | `claude-6w` | 30 | 2 | 89 | 1 | 7/16 (43.8%) | 1.09× | 7.74× | 2/12 | 0/7 | 3/7 | **19.2%** | `claude+gemini` |
 | `v3_tier50` | `214fbff` | 2026-12-14 | `claude-6w` | 69 | 41 | 350 | 1 | 9/16 (56.2%) | 0.98× | 8.29× | 2/12 | 0/7 | 4/7 | **23.1%** | `claude+gemini` |
@@ -51,3 +51,37 @@ Isolates what **learning 640 more languages (`Tier-116 → Tier-244`)** did *alo
 | 4. Multiband + DSP Packet (compact, b=600) | 514 | **1.92×** | 47.9% | mode=skeleton, compact JSON envelope |
 | 5. NIR Demand Pass + SummaryBlockCache | 168 | **5.88×** | 83.0% | 7/55 live nodes; 16/16 warm SQLite hits |
 | 6. Frozen-Prefix 5-Turn Session (cached) | 164 | **9.27×** | 89.2% | vs naive 5-turn rerender (1515 tok), prefix_intact=True |
+
+---
+
+## 4. Live Multi-Model & Multi-Epoch Replay Matrix (GEX-Parallel Billing Benchmark)
+
+Hermetic 1-commit snapshots (`git archive` + fresh `git init`, zero git history leakage) graded against public `O0` tests **and** sealed post-run `O1` holdout tests (`tests/test_billing_holdout.py`) encoding three production billing invariants (same-job double-shift fuel attribution + shop-code preservation, overnight shift-start dating, and ADR-0017 3-state graded exception parity):
+
+| Model Backend | Prism Context | Prompt Tok | O0 Public | O1 Holdout | Turns | Elapsed | Input Tok | Cache Read | Cache Hit | Output Tok | Churn vs Gold | Watchdog |
+|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `claude` | `raw` | 338 | **PASS** | **PASS** | 7 | 58.83s | 14 | 227,802 | 89.3% | 7,076 | 0.44× | `ok` |
+| `claude` | `v0_skeleton` | 859 | **PASS** | **PASS** | 7 | 61.84s | 14 | 228,837 | 89.3% | 6,420 | 0.40× | `ok` |
+| `claude` | `v9_united` | 1,318 | **PASS** | **PASS** | 7 | 55.21s | 14 | 231,619 | 89.4% | 6,647 | 0.42× | `ok` |
+| `codex` | `raw` | 338 | **PASS** | **PASS** | 2 | 44.72s | 5,942 | 79,597 | 93.1% | 1,224 | 0.31× | `ok` |
+| `codex` | `v0_skeleton` | 859 | **PASS** | **PASS** | 2 | 36.3s | 6,385 | 68,101 | 91.4% | 1,142 | 0.33× | `ok` |
+| `codex` | `v9_united` | 1,318 | **PASS** | **PASS** | 2 | 32.29s | 6,718 | 69,936 | 91.2% | 971 | 0.33× | `ok` |
+| `agy` | `raw` | 338 | **FAIL** | **FAIL** | 6 | 94.67s | 33,470 | 82,371 | 71.1% | 11,058 | 0.00× | `trip (abort)` |
+| `agy` | `v0_skeleton` | 859 | **PASS** | **PASS** | 7 | 121.12s | 35,662 | 134,736 | 79.1% | 14,372 | 0.62× | `warn (abort)` |
+| `agy` | `v9_united` | 1,318 | **PASS** | **PASS** | 8 | 104.89s | 37,421 | 155,060 | 80.6% | 11,362 | 0.45× | `trip (abort)` |
+
+---
+
+## 5. Structural Parallels: GEX Live Billing Lessons Learned ↔ Prism Evolution
+
+Comparing GEX's live GPS-first billing & fuel attribution program (`WA_BILLING.md`, `fuel.md`, `ADR 0007`, `ADR 0017`) against Prism's `v0 → v9` trajectory reveals seven exact engineering isomorphisms:
+
+| # | GEX Live Billing Lesson | Exact Prism `v0 → v9` Parallel | Operational Principle |
+|---|---|---|---|
+| **1** | **Circular Parity Illusion (`ADR 0007`):** `347/697` GPS caches froze at `04:32`, making `93–99%` of the `~94%` parity rate LoadTraxx taps agreeing with themselves. | **Mirror-Oracle Tests:** `v0.3.1` had `528` passing tests yet only `15.4%` adversarial hardening (`splitlines()` tests asserted the bug; `0`-sample hydration reported `100.0%`). | Break circularity with independent witnesses (`--explain` traces in GEX; cross-family Triad skeptics in Prism). |
+| **2** | **3-State Readiness & Graded Exceptions (`ADR 0017`):** Chasing `100%` exact parity overfits noise; pass on `exact` OR `excepted_confirmed`, and **disqualify any exception contradicted more than confirmed**. | **Honest Passthrough & Bounded Modes:** Tiny 8-line files compress at `0.87×` (chrome > body); Prism exposes `raw_passthrough`, `NO_FIX_SPECIFIED`, `fiedler_converged=False`, and `unverified_writable_workers` instead of faking green. | Replace binary pass/fail with `exact / confirmed-exception / missed`, and continuously grade your own exception rules against reality. |
+| **3** | **Vocabulary Drift & Residual Collapse (`wa_site_config`):** Unnamed dumps (`Goodfellow`, `Levin Rd`) collapsed into residual `jobsite` (`1,049 → 0` rows); topping up site vocabulary lifted WE 9/05 from `86.4% → 98.8%` on identical data. | **Tier-0 → Tier-244 Scaling & Residual `MODEL`:** Adding `5,703` suffixes lifted corpus coverage `12.5% → 100.0%`; `infer_se_band(sig_clean)` silently dropped `105` tiers into residual `MODEL`; Linux `.config` swallowed XML `App.config` (dual-role site analog). | Missing vocabulary looks like bad detection; make unknown destinations/extensions fire a visible alarm (`NEW DUMP?` / unparsed-file ledger) and disambiguate dual-role identities explicitly. |
+| **4** | **Compensating Aggregates Hide Unit Errors:** Job `2005` showed a `101.6%` median while swinging `71.9–120.2%` (`58.8%` truck-day exact); unbilled load estimates fell `$593k → $422k → $145k → 0/80` on sampling. | **Headline Ratios vs Per-Unit Truth:** Unweighted `8.03×` mean vs `4.32×` token-weighted aggregate; `-16%` C++ `-O2` mean driven by `07_dispatch` (`+3.45%` without it). | Never report a single aggregate without its per-unit distribution and sample test (`truck-day exactness` in GEX; per-probe scorecards + 2×2 factorials in Prism). |
+| **5** | **Money as Memory (`ADR 0007`):** Work = allocation, billable row = `unique_ptr` owner, GPS/taps/tickets = `weak_ptr` witnesses; GC sweeps post-week while Rust prevents leaks at creation time. | **Tokens as Memory:** `FrozenPrefixSession` = `unique_ptr` KV owner (`0.10×` read), `backward_demand_pass` (Mesa NIR DCE) = dead-cycle collector, `TrajectoryWatchdog` + `verdict: FAULT` halt = creation-time sanitizer. | Move checks left from post-hoc bill audits (`GC`) to in-flight creation-time guards (`Rust` / Watchdog / `pre_gate`). |
+| **6** | **Shadow Program + Sealed Holdout (`wa_shadow_daily.py`, `wa_layer1_tune.py`, `pre_gate.py`):** Nightly shadow diffs + sealed holdout splits (`GEX_TUNE_UNSEAL=1`) + local pre-gate lifted first-run green rate `44% → 68%`. | **Hermetic Counterfactual Replay (`prism/replay.py`, `evolution_matrix.py`):** 1-commit `git archive` sandboxes + post-run `O1` holdout test injection measure real solve rates without git-history leakage or overfitting. | Keep a sealed holdout set outside the agent/tuner's view and run shadow comparisons continuously before flipping production switches. |
+| **7** | **One Home Per Identity & Fail-Visible (`gex.resolve.*`, `fuel.md`):** Every detection miss traced to two homes disagreeing (place, job, clock, pattern names); `unchecked` contracts stay `unchecked`, never `no`. | **Zero-Cycle Leaf Core (`prism/skeleton_types.py`):** Major Triad bugs were two homes disagreeing (`splitlines` vs `split_source_lines`, status vs baton, delay tap vs deltas, 128-module cycle). Unifying in one leaf module yielded `0` cycles across `272` modules. | Every cross-cutting identity (clock, line-splitter, path normalizer, exception vocabulary) gets exactly one leaf module enforced by a mechanical test. |

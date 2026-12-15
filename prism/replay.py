@@ -809,6 +809,102 @@ def _parse_agy_stream_line(
     return False, ""
 
 
+def _parse_codex_stream_line(
+    line: str,
+    wd: TrajectoryWatchdog,
+    arm_name: str,
+    usage_out: dict[str, Any],
+    codex_state: dict[str, Any],
+    *,
+    verbose: bool,
+) -> tuple[bool, str]:
+    """Feed one `codex exec --json` NDJSON event into Watchdog and live usage telemetry."""
+    line = line.strip()
+    if not line or not line.startswith("{"):
+        return False, ""
+    try:
+        ev = json.loads(line)
+    except json.JSONDecodeError:
+        return False, ""
+
+    etype = str(ev.get("type") or "")
+    if etype == "thread.started":
+        tid = ev.get("thread_id")
+        if tid:
+            usage_out["thread_id"] = str(tid)
+        return False, ""
+
+    if etype == "turn.started":
+        codex_state["turns_started"] = int(codex_state.get("turns_started", 0)) + 1
+        return False, ""
+
+    if etype == "item.completed":
+        item = ev.get("item") or {}
+        if not isinstance(item, dict):
+            return False, ""
+        itype = str(item.get("type") or "")
+        if itype == "agent_message":
+            txt = str(item.get("text") or "").strip()
+            phase = str(item.get("phase") or "")
+            if txt:
+                v = wd.observe("assistant", txt)
+                if verbose:
+                    tag = txt.replace("\n", " ")[:54]
+                    p_lbl = f":{phase}" if phase else ""
+                    print(
+                        f"  [{arm_name} | T{v.assistant_turns:02d}{p_lbl}] ctx={v.context_tokens:>6,}t | "
+                        f"nov={v.rolling_novelty_pct:>5.1f}% | {v.status.upper():<4} | {tag}",
+                        flush=True,
+                    )
+                return (v.status == "trip"), ", ".join(v.reasons)
+        elif itype == "command_execution":
+            cmd_str = str(item.get("command") or "")[:64]
+            out_s = str(item.get("aggregated_output") or "")[:240]
+            v = wd.observe("tool", f"cmd({cmd_str}): {out_s}")
+            return (v.status == "trip"), ", ".join(v.reasons)
+        elif itype == "file_change":
+            changes = item.get("changes") or []
+            paths = [str(c.get("path") or "") for c in changes if isinstance(c, dict)]
+            v = wd.observe("tool", f"Updated {', '.join(paths[:6])}")
+            return (v.status == "trip"), ", ".join(v.reasons)
+        elif itype == "mcp_tool_call":
+            srv = str(item.get("server") or "mcp")
+            tname = str(item.get("tool") or "tool")
+            v = wd.observe("tool", f"{srv}.{tname}")
+            return (v.status == "trip"), ", ".join(v.reasons)
+        return False, ""
+
+    if etype == "turn.completed":
+        codex_state["turns_completed"] = int(codex_state.get("turns_completed", 0)) + 1
+        u = ev.get("usage") or {}
+        if isinstance(u, dict):
+            # Codex turn.completed.usage is cumulative across turns; cached_input_tokens is a subset of input_tokens
+            total_in = int(u.get("input_tokens") or 0)
+            cached_in = min(total_in, int(u.get("cached_input_tokens") or 0))
+            uncached_in = max(0, total_in - cached_in)
+            out_tok = int(u.get("output_tokens") or 0)
+            usage_out.update(
+                {
+                    "input_tokens": uncached_in,
+                    "cache_read_input_tokens": cached_in,
+                    "output_tokens": out_tok,
+                    "peak_context_tokens": max(int(usage_out.get("peak_context_tokens") or 0), total_in),
+                    "num_turns": codex_state["turns_completed"],
+                    "usage_source": "codex_turn_completed",
+                }
+            )
+        return False, ""
+
+    if etype in ("error", "turn.failed"):
+        usage_out["is_error"] = True
+        msg = ev.get("message") or (ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else ev.get("error")
+        if msg:
+            usage_out["error"] = str(msg)[:240]
+        return False, ""
+
+    return False, ""
+
+
 def _worktree_has_diff(wt_dir: Path) -> bool:
     """Fast check whether the working tree has any modified or untracked code edits."""
     try:
@@ -1106,6 +1202,70 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             # Hard turn guard for `agy` (respects checkpoint_gate ceiling)
+            if wd.verdict().assistant_turns >= hard_turn_cap:
+                aborted = True
+                trip_reason = f"max_turns:{hard_turn_cap}"
+                proc.terminate()
+                break
+            if time.monotonic() > deadline:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return usage_out, aborted, trip_reason
+
+    if backend == "codex":
+        codex_bin = shutil.which("codex")
+        if not codex_bin:
+            raise FileNotFoundError("`codex` CLI not found on PATH.")
+        codex_model = model or "gpt-6.3-astra"
+        cmd = [
+            codex_bin,
+            "exec",
+            "--json",
+            "--color",
+            "never",
+            "--ignore-user-config",
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            'approval_policy="never"',
+            "-m",
+            codex_model,
+            prompt,
+        ]
+        codex_state: dict[str, Any] = {}
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(wt_dir),
+            env=dict(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=False,
+        )
+        assert proc.stdout is not None
+        _drain_pipe_bg(proc.stderr)
+        deadline = time.monotonic() + timeout_seconds
+        for ln in _iter_lines_deadline(proc, deadline):
+            if ln is None:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
+            tripped, reason = _parse_codex_stream_line(
+                ln, wd, arm_label, usage_out, codex_state, verbose=verbose
+            )
+            do_abort, final_reason = _check_abort(tripped, reason)
+            if do_abort:
+                aborted = True
+                trip_reason = final_reason
+                proc.terminate()
+                break
             if wd.verdict().assistant_turns >= hard_turn_cap:
                 aborted = True
                 trip_reason = f"max_turns:{hard_turn_cap}"
