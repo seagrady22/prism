@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v205"
+    assert PARSER_CACHE_VERSION == "prism-skel-v206"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6902,6 +6902,38 @@ def test_csharp_interpolated_verbatim_multiline_string() -> None:
     assert not any("FakeInsideString" in eid for eid in ids)
     gen = [e for e in evs if "FastGen.Generate" in e.event_id][0]
     assert gen.start_line == 2 and gen.end_line == 11
+
+
+def test_tier128_spdx_bsdl_pac_eps_mw_extractors() -> None:
+    # 1. Supply-Chain SBOM & SARIF (.spdx/.sarif/.cdx/.vex, #622)
+    spdx = "SPDXVersion: SPDX-2.3\nDataLicense: CC0-1.0\n\nPackageName: prism-core\nLicenseID: MIT\n"
+    sevs = extract_skeleton(spdx, "bom.spdx")
+    _assert_disjoint_invariants(sevs, len(spdx.splitlines()))
+    assert any("sbom:prism-core" in e.event_id for e in sevs)
+
+    # 2. IEEE-BSDL JTAG & RF Touchstone (.bsdl/.svf/.s3p, #623)
+    bsdl = "entity STM32F4 is\n  attribute BOUNDARY_LENGTH of STM32F4 : entity is 144;\n\n  attribute INSTRUCTION_OPCODE of STM32F4 : entity is\n    \"EXTEST (00000)\";\nend STM32F4;\n"
+    bevs = extract_skeleton(bsdl, "chip.bsdl")
+    _assert_disjoint_invariants(bevs, len(bsdl.splitlines()))
+    assert any("STM32F4" in e.event_id for e in bevs)
+
+    # 3. Browser Proxy-PAC / UserCSS / WARC (.pac/.usercss/.warc, #624)
+    pac = "function FindProxyForURL(url, host) {\n  if (shExpMatch(host, '*.internal')) return 'DIRECT';\n  return 'PROXY 10.0.0.1:8080';\n}\n"
+    pevs = extract_skeleton(pac, "proxy.pac")
+    _assert_disjoint_invariants(pevs, len(pac.splitlines()))
+    assert any("FindProxyForURL" in e.event_id for e in pevs)
+
+    # 4. TetGen FEM Mesh & Encapsulated PostScript (.node/.ele/.eps, #625)
+    eps = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n\n/drawbox { moveto lineto stroke } def\n%%EOF\n"
+    eevs = extract_skeleton(eps, "fig.eps")
+    _assert_disjoint_invariants(eevs, len(eps.splitlines()))
+    assert any("drawbox" in e.event_id for e in eevs)
+
+    # 5. Moodle-GIFT / MediaWiki / Groff (.gift/.mw/.groff, #626)
+    mw = "== Overview ==\nPrism indexes 626 languages.\n\n=== Architecture ===\nZero external deps.\n"
+    mevs = extract_skeleton(mw, "doc.mw")
+    _assert_disjoint_invariants(mevs, len(mw.splitlines()))
+    assert any("Architecture" in e.event_id for e in mevs)
 
 
 

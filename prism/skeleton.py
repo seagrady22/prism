@@ -673,6 +673,11 @@ __all__ = [
     "extract_conllu_textgrid_usfm_ling_skeleton",
     "extract_nmr_nef_bmrb_spectro_skeleton",
     "extract_ipkg_merlin_drat_proof_skeleton",
+    "extract_spdx_sarif_sbom_sec_skeleton",
+    "extract_bsdl_svf_rf_jtag_skeleton",
+    "extract_pac_usercss_warc_web_skeleton",
+    "extract_tetgen_mesh_eps_geo_skeleton",
+    "extract_gift_mediawiki_groff_edu_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -978,6 +983,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".conllu", ".conll", ".conllx", ".textgrid", ".eaf", ".cha", ".ann", ".usfm", ".usx", ".osis", ".folia", ".naf",
         ".nef", ".bmrb", ".tbl", ".mr", ".xye", ".gsa", ".dx", ".sparky",
         ".ipkg", ".merlin", ".drat", ".lrat", ".grat", ".glob", ".coq", ".isabelle",
+        ".spdx", ".sarif", ".cdx", ".cyclonedx", ".vex", ".csaf", ".slsa", ".intoto", ".falco", ".semgrep", ".gitleaks",
+        ".bsdl", ".svf", ".ami", ".s3p", ".touchstone", ".citi", ".mdif", ".mcs",
+        ".pac", ".wpad", ".usercss", ".abp", ".ublock", ".adblock", ".har", ".warc", ".mhtml", ".mht", ".vcs",
+        ".node", ".ele", ".face", ".edge", ".neigh", ".smf", ".ply2", ".tri", ".tet", ".eps",
+        ".gift", ".aiken", ".qti", ".tiddly", ".mw", ".groff", ".nroff",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8434,6 +8444,36 @@ def extract_ipkg_merlin_drat_proof_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_spdx_sarif_sbom_sec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier128 import extract_spdx_sarif_sbom_sec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bsdl_svf_rf_jtag_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier128 import extract_bsdl_svf_rf_jtag_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pac_usercss_warc_web_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier128 import extract_pac_usercss_warc_web_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tetgen_mesh_eps_geo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier128 import extract_tetgen_mesh_eps_geo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gift_mediawiki_groff_edu_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier128 import extract_gift_mediawiki_groff_edu_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9683,6 +9723,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nmr_nef_bmrb_spectro_skeleton(source, path, band=band)
     if suf in (".ipkg", ".merlin", ".drat", ".lrat", ".grat", ".glob", ".coq", ".isabelle"):
         return extract_ipkg_merlin_drat_proof_skeleton(source, path, band=band)
+    if suf in (".spdx", ".sarif", ".cdx", ".cyclonedx", ".vex", ".csaf", ".slsa", ".intoto", ".falco", ".semgrep", ".gitleaks"):
+        return extract_spdx_sarif_sbom_sec_skeleton(source, path, band=band)
+    if suf in (".bsdl", ".svf", ".ami", ".s3p", ".touchstone", ".citi", ".mdif", ".mcs"):
+        return extract_bsdl_svf_rf_jtag_skeleton(source, path, band=band)
+    if suf in (".pac", ".wpad", ".usercss", ".abp", ".ublock", ".adblock", ".har", ".warc", ".mhtml", ".mht", ".vcs"):
+        return extract_pac_usercss_warc_web_skeleton(source, path, band=band)
+    if suf in (".node", ".ele", ".face", ".edge", ".neigh", ".smf", ".ply2", ".tri", ".tet", ".eps"):
+        return extract_tetgen_mesh_eps_geo_skeleton(source, path, band=band)
+    if suf in (".gift", ".aiken", ".qti", ".tiddly", ".mw", ".groff", ".nroff"):
+        return extract_gift_mediawiki_groff_edu_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
