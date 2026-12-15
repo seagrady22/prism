@@ -160,7 +160,7 @@ def extract_optics_zemax_codev_lens_skeleton(
 # 678: GZDoom/ZDoom Engine Defs (.gldefs/.sbarinfo/.dehacked/.wadinfo/.fmf)
 _DOOM_RE = re.compile(
     r"^\s*(?:"
-    r"(pointlight|pulselight|flickerlight|flickerlight2|sectorlight|object|glow|brightmap|skybox|material|hardware\s+shader|statusbar|mugshot|base|height|resolution)\s+([^\s{;]+)"
+    r"(pointlight|pulselight|flickerlight|flickerlight2|sectorlight|object|glow|brightmap|skybox|material|hardware\s*shader|statusbar|mugshot|base|height|resolution)\s+([^\s{;]+)"
     r"|(Thing|Frame|Pointer|Weapon|Ammo|Cheat|Misc|Text|Sound|Sprite|Pars|Codeptr)\s+([^\n]+)"
     r"|#(include)\s+[\"']?([^\"'\s]+)"
     r"|(\[[A-Za-z0-9_ .-]+\])\s*$"
@@ -229,7 +229,7 @@ def extract_finance_iso20022_fixml_skeleton(
 # 680: IBM IMS Mainframe DBD/PSB/MFS (.dbd/.psb/.mfs/.cob2/.cbl2)
 _IMS_RE = re.compile(
     r"^(?:"
-    r"(?:([A-Za-z0-9@#$]{1,12})\s+)?\s*(DBD|DATASET|AREA|SEGM|LCHILD|FIELD|XDFLD|DBDGEN|PCB|SENSEG|SENFLD|PSBGEN|FMT|DEV|DIV|DPAGE|DFLD|DO|MSG|SEG|MFLD|FMTEND|MSGEND|FINISH|END)\b([^\n]*)"
+    r"(?:([A-Za-z0-9@#$]{1,12})\s+)?\s*(DBD|DATASET|AREA|SEGM|LCHILD|FIELD|XDFLD|DBDGEN|PCB|SENSEG|SENFLD|PSBGEN|FMT|DEV|DIV|DPAGE|DFLD|DO|MSG|SEG|MFLD|FMTEND|MSGEND|FINISH|END|COLUMNS|LAYOUT|BUILD)\b([^\n]*)"
     r"|\s*(IDENTIFICATION|ENVIRONMENT|DATA|PROCEDURE)\s+DIVISION\b"
     r"|\s*([A-Z0-9][A-Z0-9-]{1,30})\s+SECTION\."
     r")",

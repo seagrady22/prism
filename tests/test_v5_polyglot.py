@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v221"
+    assert PARSER_CACHE_VERSION == "prism-skel-v222"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7383,6 +7383,38 @@ def test_tier139_zmx_gldefs_iso20022_ims_seclang_extractors() -> None:
     wevs = extract_skeleton(waf, "crs.seclang")
     _assert_disjoint_invariants(wevs, len(waf.splitlines()))
     assert any("waf:secrule_id_942100" in e.event_id for e in wevs)
+
+
+def test_tier140_edk2_gap_overpass_uiua_lazarus_extractors() -> None:
+    # 1. UEFI TianoCore EDK2 Firmware (.dec/.fdf/.vfr/.uni, #682)
+    dec = "[Defines]\n  PACKAGE_NAME = MdePkg\n[Protocols]\n  gEfiGuid = { 0x1, 0x2 }\n"
+    devs = extract_skeleton(dec, "MdePkg.dec")
+    _assert_disjoint_invariants(devs, len(dec.splitlines()))
+    assert any("edk2:Protocols" in e.event_id for e in devs)
+
+    # 2. Computer Algebra Systems GAP/Maple/Singular (.gi/.mpl/.sing, #683)
+    gi = "InstallMethod( Size, [ IsGroup ], function(G)\n  return 1;\nend );\nInstallGlobalFunction( OrbitLen, function(G) return 1; end );\n"
+    gevs = extract_skeleton(gi, "group.gi")
+    _assert_disjoint_invariants(gevs, len(gi.splitlines()))
+    assert any("gap:Size" in e.event_id for e in gevs)
+
+    # 3. GIS OverpassQL / CartoCSS / osm2pgsql (.overpassql/.carto/.style, #684)
+    oql = '[out:json][timeout:25];\n(\n  node["amenity"="cafe"](47.6,-122.4,47.7,-122.3);\n);\nout body;\n'
+    oevs = extract_skeleton(oql, "cafes.overpassql")
+    _assert_disjoint_invariants(oevs, len(oql.splitlines()))
+    assert any("oql:out_" in e.event_id for e in oevs)
+
+    # 4. Array/Stack/Esoteric Uiua / Forth-FRT (.uiua/.lol/.frt, #685)
+    uiua = '~ "math.ua"\n┌─╴Vec\n  Dot ← /+×\n└─╴\nMain ← Vec~Dot [1 2]\n'
+    uevs = extract_skeleton(uiua, "vec.uiua")
+    _assert_disjoint_invariants(uevs, len(uiua.splitlines()))
+    assert any("uiua:Dot" in e.event_id for e in uevs)
+
+    # 5. Lazarus / Oberon / FreePascal (.lpi/.oberon, #686)
+    lpi = '<CONFIG>\n  <ProjectOptions>\n    <BuildModes>\n      <Item Name="Release"/>\n    </BuildModes>\n  </ProjectOptions>\n</CONFIG>\n'
+    levs = extract_skeleton(lpi, "app.lpi")
+    _assert_disjoint_invariants(levs, len(lpi.splitlines()))
+    assert any("lpi:item_Release" in e.event_id for e in levs)
 
 
 

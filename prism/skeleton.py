@@ -733,6 +733,11 @@ __all__ = [
     "extract_finance_iso20022_fixml_skeleton",
     "extract_ibm_ims_dbd_psb_mfs_skeleton",
     "extract_waf_modsec_seclang_selinux_skeleton",
+    "extract_uefi_edk2_firmware_vfr_skeleton",
+    "extract_cas_gap_maple_singular_skeleton",
+    "extract_gis_overpass_carto_style_skeleton",
+    "extract_uiua_lolcode_forth_esolang_skeleton",
+    "extract_lazarus_oberon_pascal_lpi_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1098,6 +1103,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".iso20022", ".pacs", ".fixml", ".fpml2",
         ".dbd", ".psb", ".mfs", ".cob2", ".cbl2",
         ".modsec", ".seclang", ".selinux", ".cpe", ".cve", ".yara2", ".yar2",
+        ".dec", ".fdf", ".vfr", ".uni", ".edk2", ".ldscript", ".xcl",
+        ".gi", ".mpl", ".magma", ".pari", ".reduce", ".sing", ".spyx", ".nb",
+        ".overpassql", ".carto", ".style", ".qml2", ".mxs",
+        ".uiua", ".lol", ".lci", ".b93", ".b98", ".frt", ".cat", ".chef",
+        ".lpi", ".oberon", ".pas2", ".ada2", ".adb2", ".ads2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8942,6 +8952,36 @@ def extract_waf_modsec_seclang_selinux_skeleton(source: str, path: str, *, band:
     return _fn(source, path, band=band)
 
 
+def extract_uefi_edk2_firmware_vfr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier140 import extract_uefi_edk2_firmware_vfr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cas_gap_maple_singular_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier140 import extract_cas_gap_maple_singular_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gis_overpass_carto_style_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier140 import extract_gis_overpass_carto_style_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_uiua_lolcode_forth_esolang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier140 import extract_uiua_lolcode_forth_esolang_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lazarus_oberon_pascal_lpi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier140 import extract_lazarus_oberon_pascal_lpi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10311,6 +10351,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ibm_ims_dbd_psb_mfs_skeleton(source, path, band=band)
     if suf in (".modsec", ".seclang", ".selinux", ".cpe", ".cve", ".yara2", ".yar2"):
         return extract_waf_modsec_seclang_selinux_skeleton(source, path, band=band)
+    if suf in (".dec", ".fdf", ".vfr", ".uni", ".edk2", ".ldscript", ".xcl"):
+        return extract_uefi_edk2_firmware_vfr_skeleton(source, path, band=band)
+    if suf in (".gi", ".mpl", ".magma", ".pari", ".reduce", ".sing", ".spyx", ".nb"):
+        return extract_cas_gap_maple_singular_skeleton(source, path, band=band)
+    if suf in (".overpassql", ".carto", ".style", ".qml2", ".mxs"):
+        return extract_gis_overpass_carto_style_skeleton(source, path, band=band)
+    if suf in (".uiua", ".lol", ".lci", ".b93", ".b98", ".frt", ".cat", ".chef"):
+        return extract_uiua_lolcode_forth_esolang_skeleton(source, path, band=band)
+    if suf in (".lpi", ".oberon", ".pas2", ".ada2", ".adb2", ".ads2"):
+        return extract_lazarus_oberon_pascal_lpi_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
