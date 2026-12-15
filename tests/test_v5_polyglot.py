@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v330"
+    assert PARSER_CACHE_VERSION == "prism-skel-v332"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10751,6 +10751,65 @@ def test_tier206_extractors() -> None:
     tevs = extract_skeleton(tg, "env.terragrunt")
     _assert_disjoint_invariants(tevs, len(tg.splitlines()))
     assert len(tevs) >= 2, tevs
+
+
+def test_tier207_extractors() -> None:
+    """Tier-207 (#1017-#1021 -> 1,021 Universal Languages, Prism v25.4)."""
+    # 1. IEC 61131-3 PLC (.iec, #1017)
+    ic = "PROGRAM Main\nVAR_INPUT\n  Start : BOOL;\nEND_VAR\nEND_PROGRAM\n"
+    ievs = extract_skeleton(ic, "ctrl.iec")
+    _assert_disjoint_invariants(ievs, len(ic.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 2. Csound Spec (.csound, #1018)
+    cs = "<CsInstruments>\ninstr 1\n  a1 oscili 0.5, 440\n  out a1\nendin\n</CsInstruments>\n"
+    cevs = extract_skeleton(cs, "pad.csound")
+    _assert_disjoint_invariants(cevs, len(cs.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. NASDAQ ITCH/OUCH (.itch, #1019)
+    it = "message AddOrder {\n  uint64 ref;\n}\nmessage ExecOrder {\n  uint64 ref;\n}\n"
+    it_evs = extract_skeleton(it, "feed.itch")
+    _assert_disjoint_invariants(it_evs, len(it.splitlines()))
+    assert len(it_evs) >= 2, it_evs
+
+    # 4. Elixir Mix / SwiftPM (.mix, #1020)
+    mx = "defmodule MyApp.MixProject do\n  def project do\n    [app: :my_app]\n  end\nend\n"
+    mevs = extract_skeleton(mx, "proj.mix")
+    _assert_disjoint_invariants(mevs, len(mx.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 5. Perl Header (.ph, #1021)
+    ph = "require '_h2ph_pre.ph';\nsub EPERM () { 1; }\nsub ENOENT () { 2; }\n"
+    pevs = extract_skeleton(ph, "errno.ph")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+
+def test_scala_anon_class_val_area_recursion() -> None:
+    """Wave 213 heal: large Scala `val x = ... new Area/Trait { ... }` recurses cleanly without GIANT_CONST."""
+    inner_lines = [f"    val sig_{k} = {k}" for k in range(65)]
+    src = (
+        "package demo\n"
+        "class CpuPlugin {\n"
+        "  val small = new Area {\n"
+        "    val a = 1\n"
+        "  }\n"
+        "  val logic = during setup new Area {\n"
+        + "\n".join(inner_lines)
+        + "\n"
+        "    def step(): Int = sig_0\n"
+        "  }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "CpuPlugin.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert by_id["CpuPlugin.small"].kind == "block"
+    assert by_id["CpuPlugin.logic"].kind == "class"
+    assert "CpuPlugin.logic.step" in by_id
+    max_const = max((e.end_line - e.start_line + 1 for e in evs if e.kind == "const"), default=0)
+    assert max_const <= 5, max_const
 
 
 

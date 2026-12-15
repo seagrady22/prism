@@ -1068,6 +1068,11 @@ __all__ = [
     "extract_sextractor_conv_skeleton",
     "extract_gaussian_g98_g03_skeleton",
     "extract_infra_terragrunt_paket_skeleton",
+    "extract_iec_plc_skeleton",
+    "extract_csound_spec_skeleton",
+    "extract_nasdaq_itch_ouch_skeleton",
+    "extract_mix_swiftpm_skeleton",
+    "extract_perl_header_ph_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1830,6 +1835,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".conv",
         ".g98", ".g03",
         ".terragrunt", ".paket", ".spago", ".vagrant",
+        ".iec",
+        ".csound",
+        ".itch", ".ouch",
+        ".mix", ".swiftpm",
+        ".ph",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11835,6 +11845,36 @@ def extract_infra_terragrunt_paket_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_iec_plc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier207 import extract_iec_plc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csound_spec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier207 import extract_csound_spec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nasdaq_itch_ouch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier207 import extract_nasdaq_itch_ouch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mix_swiftpm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier207 import extract_mix_swiftpm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_perl_header_ph_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier207 import extract_perl_header_ph_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13980,6 +14020,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gaussian_g98_g03_skeleton(source, path, band=band)
     if suf in (".terragrunt", ".paket", ".spago", ".vagrant"):
         return extract_infra_terragrunt_paket_skeleton(source, path, band=band)
+    if suf in (".iec",):
+        return extract_iec_plc_skeleton(source, path, band=band)
+    if suf in (".csound",):
+        return extract_csound_spec_skeleton(source, path, band=band)
+    if suf in (".itch", ".ouch"):
+        return extract_nasdaq_itch_ouch_skeleton(source, path, band=band)
+    if suf in (".mix", ".swiftpm"):
+        return extract_mix_swiftpm_skeleton(source, path, band=band)
+    if suf in (".ph",):
+        return extract_perl_header_ph_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

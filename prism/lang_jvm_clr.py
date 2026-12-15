@@ -804,6 +804,11 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
         vname = (m.group(1) or m.group(2)).strip("`")
         if re.match(r"^" + _SCALA_MODS + r"given\b", h) and (has_body or re.search(r"\bwith\b", h)):
             return ("type", vname, "given")
+        if has_body and re.search(
+            r"\bnew\s+(?:[A-Za-z_]\w*\.)*[A-Z][\w.\[\]]*(?:\s*\([^)]*\))?(?:\s+with\s+[\w.\[\]]+)*\s*$",
+            h,
+        ):
+            return ("type", vname, "anon")
         return ("member", vname, "const")
     if cls and has_body:
         m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite|check|when)\s*\(", h)
@@ -1034,7 +1039,9 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                         break
             sig = _signature(lines, first, i, hdr_end_i if scala_braceless_type else end, open_at)
             eid = unique(prefix + name, first + 1)
-            if what == "type":
+            if what == "type" and kind == "anon" and (end - first + 1) < 60:
+                events.append(make(eid, "block", first + 1, end + 1, sig))
+            elif what == "type":
                 slot = len(events)
                 events.append(None)
                 if open_at is not None and end > open_at[0]:
