@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v365"
+    assert PARSER_CACHE_VERSION == "prism-skel-v367"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11783,6 +11783,65 @@ def test_php_guarded_define_config_core_heal() -> None:
     assert "SITE_NAME" in names and names["SITE_NAME"].start_line == 2 and names["SITE_NAME"].end_line == 3, names
     assert "SITE_HOST" in names and names["SITE_HOST"].start_line == 4 and names["SITE_HOST"].end_line == 4, names
     assert "PG_DSN" in names and names["PG_DSN"].start_line == 5 and names["PG_DSN"].end_line == 8, names
+
+
+def test_tier227_extractors() -> None:
+    """Tier-227 (#1117-#1121 -> 1,121 Universal Languages, Prism v27.4)."""
+    # 1. Knuth WEB/CWEB (.w/.web/.cweb, #1117)
+    cweb = "@* Introduction.\n@<Global vars@>=\nint x = 0;\n@c\nint main() { return x; }\n"
+    wevs = extract_skeleton(cweb, "prog.w")
+    _assert_disjoint_invariants(wevs, len(cweb.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 2. Cubical/HoTT (.redtt/.cooltt/.arend, #1118)
+    ctt = "def id (A : type) (x : A) : A = x\ndata bool = | tt | ff\n"
+    cevs = extract_skeleton(ctt, "core.redtt")
+    _assert_disjoint_invariants(cevs, len(ctt.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. Kbuild/Pkg-Plist/Quilt (.kbuild/.distinfo/.series, #1119)
+    kb = "obj-y += core.o\nccflags-y := -Wall\n"
+    kevs = extract_skeleton(kb, "drv.kbuild")
+    _assert_disjoint_invariants(kevs, len(kb.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 4. AMBER/NAMD MD (.parm7/.mdout, #1120)
+    prm = "%VERSION VERSION_STAMP = V0001\n%FLAG TITLE\n%FLAG POINTERS\n10 2\n"
+    aevs = extract_skeleton(prm, "mol.parm7")
+    _assert_disjoint_invariants(aevs, len(prm.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 5. Crystallography/XRD/SHELX (.shelx/.pcr, #1121)
+    shx = "TITL quartz\nCELL 0.71073 4.91 4.91 5.40 90 90 120\nSFAC Si O\nEND\n"
+    xevs = extract_skeleton(shx, "quartz.shelx")
+    _assert_disjoint_invariants(xevs, len(shx.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+
+def test_csharp14_extension_blocks_core_heal() -> None:
+    """Core Heal #19: C# 14 `extension(...)` blocks and nested extension methods/properties."""
+    cs = (
+        "static class GeometryUtil\n"
+        "{\n"
+        "    extension(double n)\n"
+        "    {\n"
+        "        public double ToRadians() => n * (3.14 / 180.0);\n"
+        "    }\n"
+        "    extension(ref Transform t)\n"
+        "    {\n"
+        "        public Vector3d GetColumn3d(int col)\n"
+        "        {\n"
+        "            return new(t[0, col], t[1, col], t[2, col]);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(cs, "GeometryUtil.cs")
+    _assert_disjoint_invariants(evs, len(cs.splitlines()))
+    by_name = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert "GeometryUtil.extension_double.ToRadians" in by_name, by_name
+    assert "GeometryUtil.extension_Transform.GetColumn3d" in by_name, by_name
+    assert by_name["GeometryUtil.extension_Transform.GetColumn3d"].kind == "method"
 
 
 

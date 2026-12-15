@@ -1168,6 +1168,11 @@ __all__ = [
     "extract_isi_ciw_vcal_skeleton",
     "extract_iscas_tek_rinex_skeleton",
     "extract_fontforge_pe_earley_skeleton",
+    "extract_knuth_cweb_skeleton",
+    "extract_cubical_hott_skeleton",
+    "extract_kbuild_plist_quilt_skeleton",
+    "extract_amber_namd_md_skeleton",
+    "extract_crystal_xrd_shelx_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2031,6 +2036,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".isi", ".ciw", ".vcal", ".htgroups",
         ".iscas", ".aig", ".tek", ".rinex2", ".rinex3", ".dcb",
         ".pe", ".earley", ".underload", ".lazy", ".grass",
+        ".w", ".web", ".cweb",
+        ".redtt", ".cooltt", ".ctt", ".yacctt", ".arend", ".cedille",
+        ".kbuild", ".pkg-plist", ".distinfo", ".dpatch", ".quilt", ".series", ".debhelper",
+        ".parm7", ".inpcrd", ".rst7", ".prepi", ".prepc", ".mdout", ".mden", ".mdinfo", ".xsc", ".xst",
+        ".vasprun", ".hkl", ".pcr", ".shelx", ".uxd", ".gsas", ".chi",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12925,6 +12935,36 @@ def extract_fontforge_pe_earley_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_knuth_cweb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier227 import extract_knuth_cweb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cubical_hott_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier227 import extract_cubical_hott_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kbuild_plist_quilt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier227 import extract_kbuild_plist_quilt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_amber_namd_md_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier227 import extract_amber_namd_md_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_crystal_xrd_shelx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier227 import extract_crystal_xrd_shelx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15272,6 +15312,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_iscas_tek_rinex_skeleton(source, path, band=band)
     if suf in (".pe", ".earley", ".underload", ".lazy", ".grass"):
         return extract_fontforge_pe_earley_skeleton(source, path, band=band)
+    if suf in (".w", ".web", ".cweb"):
+        return extract_knuth_cweb_skeleton(source, path, band=band)
+    if suf in (".redtt", ".cooltt", ".ctt", ".yacctt", ".arend", ".cedille"):
+        return extract_cubical_hott_skeleton(source, path, band=band)
+    if suf in (".kbuild", ".pkg-plist", ".distinfo", ".dpatch", ".quilt", ".series", ".debhelper"):
+        return extract_kbuild_plist_quilt_skeleton(source, path, band=band)
+    if suf in (".parm7", ".inpcrd", ".rst7", ".prepi", ".prepc", ".mdout", ".mden", ".mdinfo", ".xsc", ".xst"):
+        return extract_amber_namd_md_skeleton(source, path, band=band)
+    if suf in (".vasprun", ".hkl", ".pcr", ".shelx", ".uxd", ".gsas", ".chi"):
+        return extract_crystal_xrd_shelx_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

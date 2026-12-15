@@ -556,6 +556,10 @@ _CS_TYPE_RX = re.compile(
     r"^(?:(?:public|internal|private|protected|sealed|abstract|static|partial|readonly|ref|unsafe|new|file)\s+)*"
     r"(class|struct|interface|enum|record(?:\s+(?:struct|class))?|namespace)\s+([A-Za-z_@][\w.]*)"
 )
+# C# 14 extension blocks: `extension(ref Transform t) { ... }`, `extension<T>(IEnumerable<T> xs) where T : ... { ... }`
+_CS_EXTENSION_RX = re.compile(
+    r"^(?:(?:public|internal|private|protected)\s+)*extension\s*(?:<[^>]*>\s*)?\(\s*(?:(?:ref|in|out|scoped|readonly)\s+)*([A-Za-z_@][\w.]*)"
+)
 _TOP_EQ_RX = re.compile(r"(?<![=!<>])=(?!=)")
 _NAME_TAIL_RX = re.compile(r"(~?[A-Za-z_$][\w$.]*)$")
 _FIELD_NAME_RX = re.compile(r"([A-Za-z_$][\w$]*)\s*(?:\[\s*\]\s*)*$")
@@ -621,6 +625,11 @@ def _classify_semi(h: str, cls: str, ckind: str, has_body: bool, cs: bool):  # -
         if kw == "namespace":
             return ("ns", m.group(2), "") if has_body else None
         return ("type", m.group(2), "interface" if kw.startswith("@") else kw)
+    if cs and has_body:
+        m_ext = _CS_EXTENSION_RX.match(h)
+        if m_ext:
+            recv = m_ext.group(1).rsplit(".", 1)[-1].lstrip("@")
+            return ("type", f"extension_{recv}", "extension")
     paren = h.find("(")
     m_eq = _TOP_EQ_RX.search(h, 0, paren if paren >= 0 else len(h))
     func_kind = "method" if cls else "func"
