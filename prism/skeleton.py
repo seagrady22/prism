@@ -1023,6 +1023,11 @@ __all__ = [
     "extract_fluent_jou_qucs_skeleton",
     "extract_openbve_b3d_msts_skeleton",
     "extract_vifm_getmail_ocamlinit_skeleton",
+    "extract_tptp_progress_p_skeleton",
+    "extract_textx_spoofax_dsl_skeleton",
+    "extract_capistrano_cap_skeleton",
+    "extract_x11_session_keybind_skeleton",
+    "extract_snmp_smiv2_mib_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1740,6 +1745,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".jou", ".qucs",
         ".b3d", ".eng", ".wag",
         ".vifmrc", ".exrc", ".getmailrc", ".ocamlinit",
+        ".p",
+        ".tx", ".antlr", ".spoofax",
+        ".cap",
+        ".xsession", ".xprofile", ".xbindkeysrc", ".xscreensaver",
+        ".snmp", ".mibs", ".smiv2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11445,6 +11455,36 @@ def extract_vifm_getmail_ocamlinit_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_tptp_progress_p_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier198 import extract_tptp_progress_p_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_textx_spoofax_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier198 import extract_textx_spoofax_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_capistrano_cap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier198 import extract_capistrano_cap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_x11_session_keybind_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier198 import extract_x11_session_keybind_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_snmp_smiv2_mib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier198 import extract_snmp_smiv2_mib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13500,6 +13540,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_openbve_b3d_msts_skeleton(source, path, band=band)
     if suf in (".vifmrc", ".exrc", ".getmailrc", ".ocamlinit"):
         return extract_vifm_getmail_ocamlinit_skeleton(source, path, band=band)
+    if suf in (".p",):
+        return extract_tptp_progress_p_skeleton(source, path, band=band)
+    if suf in (".tx", ".antlr", ".spoofax"):
+        return extract_textx_spoofax_dsl_skeleton(source, path, band=band)
+    if suf in (".cap",):
+        return extract_capistrano_cap_skeleton(source, path, band=band)
+    if suf in (".xsession", ".xprofile", ".xbindkeysrc", ".xscreensaver"):
+        return extract_x11_session_keybind_skeleton(source, path, band=band)
+    if suf in (".snmp", ".mibs", ".smiv2"):
+        return extract_snmp_smiv2_mib_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

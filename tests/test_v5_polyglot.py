@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v316"
+    assert PARSER_CACHE_VERSION == "prism-skel-v317"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10333,6 +10333,39 @@ def test_wave203_rust_multiline_cfg_attr_and_elixir_phoenix_attr_slot() -> None:
     _assert_disjoint_invariants(eevs, len(ex.splitlines()))
     assert any("Cinder.Next.fields" in e.event_id for e in eevs), eevs
     assert any("Cinder.Next.slot_field" in e.event_id and e.end_line == 8 for e in eevs), eevs
+
+
+def test_tier198_extractors() -> None:
+    """Tier-198 (#972-#976 -> 976 Universal Languages, Prism v24.5)."""
+    # 1. TPTP Theorem Proving (.p, #972)
+    tp = "include('Axioms/SET001.ax').\nfof(ax1, axiom, ![X]: p(X)).\nfof(goal, conjecture, ?[X]: p(X)).\n"
+    tevs = extract_skeleton(tp, "pelletier.p")
+    _assert_disjoint_invariants(tevs, len(tp.splitlines()))
+    assert any("p:fof_ax1" in e.event_id for e in tevs), tevs
+
+    # 2. textX Grammar (.tx, #973)
+    tx = "Program:\n  'begin' commands*=Command 'end';\nCommand:\n  InitialCommand | MoveCommand;\n"
+    xevs = extract_skeleton(tx, "robot.tx")
+    _assert_disjoint_invariants(xevs, len(tx.splitlines()))
+    assert any("tx:rule_Program" in e.event_id for e in xevs), xevs
+
+    # 3. Ruby Capistrano (.cap, #974)
+    cp = "namespace :deploy do\n  task :restart do\n    on roles(:app) { execute :touch }\n  end\nend\n"
+    cevs = extract_skeleton(cp, "deploy.cap")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("cap:task_restart" in e.event_id for e in cevs), cevs
+
+    # 4. X11 xbindkeysrc (.xbindkeysrc, #975)
+    xb = '"xterm"\n  Control+Shift + q\n"amixer set Master 5%+"\n  XF86AudioRaiseVolume\n'
+    bevs = extract_skeleton(xb, "keys.xbindkeysrc")
+    _assert_disjoint_invariants(bevs, len(xb.splitlines()))
+    assert any("xbindkeysrc:bind_xterm" in e.event_id for e in bevs), bevs
+
+    # 5. SNMP SMIv2 (.smiv2, #976)
+    sm = 'IF-MIB DEFINITIONS ::= BEGIN\nifMIB MODULE-IDENTITY\n  LAST-UPDATED "200006140000Z"\nifNumber OBJECT-TYPE\n  SYNTAX Integer32\nEND\n'
+    sevs = extract_skeleton(sm, "if.smiv2")
+    _assert_disjoint_invariants(sevs, len(sm.splitlines()))
+    assert any("smiv2:definitions_IF-MIB" in e.event_id for e in sevs), sevs
 
 
 
