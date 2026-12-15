@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v398"
+    assert PARSER_CACHE_VERSION == "prism-skel-v399"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12789,6 +12789,38 @@ def test_cpp_bare_macro_before_const_fn_and_cs_readonly_brace_heal27() -> None:
     _assert_disjoint_invariants(sevs, len(cs_src.splitlines()))
     sids = [e.event_id for e in sevs]
     assert any(i.endswith("::PluginTests._cases") for i in sids), sids
+
+
+def test_tier251_extractors() -> None:
+    # 1. Radio Astronomy Pulsar Timing TEMPO2/PINT (.tim/.toa/.eph, #1237)
+    tm = "FORMAT 1\nMODE 1\nobs01.ar 1408.000 55000.123456789 0.500 ao\nobs02.ar 1408.000 55001.223456789 0.450 ao\n"
+    tevs = extract_skeleton(tm, "B1937+21.tim")
+    _assert_disjoint_invariants(tevs, len(tm.splitlines()))
+    assert len(tevs) >= 3, tevs
+
+    # 2. Subsurface Reservoir GRDECL & Hydrology (.grdecl/.modflow/.hms, #1238)
+    gr = "SPECGRID\n 24 25 15 1 F /\nPORO\n 9000*0.2 /\nPERMX\n 9000*100.0 /\n"
+    gevs = extract_skeleton(gr, "spe9.grdecl")
+    _assert_disjoint_invariants(gevs, len(gr.splitlines()))
+    assert len(gevs) >= 3, gevs
+
+    # 3. PCSX2 PS2 Patch DSL & BizHawk RAM Watch (.pnach/.wch, #1239)
+    pn = "gametitle=Demo Game\n[Widescreen 16:9]\nauthor=dev\npatch=1,EE,00123450,extended,3C013F40\n"
+    pevs = extract_skeleton(pn, "SLUS-20001.pnach")
+    _assert_disjoint_invariants(pevs, len(pn.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 4. VisualSFM/COLMAP Photogrammetry (.nvm/.colmap/.bpw, #1240)
+    nv = "NVM_V3\n\n2\nimg01.jpg 1200.0 1 0 0 0 0 0 0 0 0\nimg02.jpg 1200.0 1 0 0 0 1 0 0 0 0\n"
+    nevs = extract_skeleton(nv, "scene.nvm")
+    _assert_disjoint_invariants(nevs, len(nv.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 5. StarDict Metadata, SIMATIC AWP & Meteorology (.ifo/.awp/.met, #1241)
+    ifo = "StarDict's dict ifo file\nversion=2.4.2\nwordcount=50000\nbookname=English-German\n"
+    ievs = extract_skeleton(ifo, "en_de.ifo")
+    _assert_disjoint_invariants(ievs, len(ifo.splitlines()))
+    assert len(ievs) >= 3, ievs
 
 
 

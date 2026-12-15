@@ -1288,6 +1288,11 @@ __all__ = [
     "extract_gib_sudoku_puzzle_skeleton",
     "extract_xer_dwarf_din_cnc_skeleton",
     "extract_show_knx_esf_gen_skeleton",
+    "extract_pulsar_tim_toa_eph_skeleton",
+    "extract_reservoir_grdecl_hydro_skeleton",
+    "extract_pcsx2_pnach_watch_skeleton",
+    "extract_visualsfm_nvm_colmap_skeleton",
+    "extract_stardict_ifo_awp_met_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2279,6 +2284,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gib", ".ngf", ".sdk", ".sdm", ".lurd", ".cfp",
         ".xer", ".oer", ".stabs", ".dwarf", ".din",
         ".show", ".esf", ".familyx", ".ahnen",
+        ".tim", ".toa", ".eph",
+        ".grdecl", ".modflow", ".hms", ".ras", ".tough", ".pqo",
+        ".pnach", ".wch",
+        ".nvm", ".colmap", ".bpw",
+        ".ifo", ".awp", ".met",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13930,6 +13940,36 @@ def extract_show_knx_esf_gen_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_pulsar_tim_toa_eph_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier251 import extract_pulsar_tim_toa_eph_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_reservoir_grdecl_hydro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier251 import extract_reservoir_grdecl_hydro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pcsx2_pnach_watch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier251 import extract_pcsx2_pnach_watch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_visualsfm_nvm_colmap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier251 import extract_visualsfm_nvm_colmap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_stardict_ifo_awp_met_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier251 import extract_stardict_ifo_awp_met_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16517,6 +16557,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_xer_dwarf_din_cnc_skeleton(source, path, band=band)
     if suf in (".show", ".esf", ".familyx", ".ahnen"):
         return extract_show_knx_esf_gen_skeleton(source, path, band=band)
+    if suf in (".tim", ".toa", ".eph"):
+        return extract_pulsar_tim_toa_eph_skeleton(source, path, band=band)
+    if suf in (".grdecl", ".modflow", ".hms", ".ras", ".tough", ".pqo"):
+        return extract_reservoir_grdecl_hydro_skeleton(source, path, band=band)
+    if suf in (".pnach", ".wch"):
+        return extract_pcsx2_pnach_watch_skeleton(source, path, band=band)
+    if suf in (".nvm", ".colmap", ".bpw"):
+        return extract_visualsfm_nvm_colmap_skeleton(source, path, band=band)
+    if suf in (".ifo", ".awp", ".met"):
+        return extract_stardict_ifo_awp_met_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
