@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v224"
+    assert PARSER_CACHE_VERSION == "prism-skel-v226"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7469,6 +7469,63 @@ def test_scala3_hkt_extension_and_check_dsl() -> None:
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any("Ops.ext_Cache.getOrUpdate" in e.event_id for e in evs)
     assert any("Suite.check" in e.event_id for e in evs)
+
+
+def test_tier142_ice_opf_cgfx_xpr_cfd_extractors() -> None:
+    # 1. ZeroC-Ice / Franca IDL (.ice/.fdepl/.rpcl, #692)
+    ice = '#include <Ice/Identity.ice>\nmodule Demo {\n  interface Printer {\n    void printString(string s);\n  };\n};\n'
+    ievs = extract_skeleton(ice, "Printer.ice")
+    _assert_disjoint_invariants(ievs, len(ice.splitlines()))
+    assert any("idl:interface_Printer" in e.event_id for e in ievs)
+
+    # 2. EPUB-OPF / NCX / ALTO (.opf/.ncx/.alto, #693)
+    opf = '<package version="3.0">\n  <metadata>\n    <dc:title>Book</dc:title>\n  </metadata>\n  <manifest>\n    <item id="ch1" href="c1.xhtml"/>\n  </manifest>\n</package>\n'
+    oevs = extract_skeleton(opf, "content.opf")
+    _assert_disjoint_invariants(oevs, len(opf.splitlines()))
+    assert any("doc:manifest" in e.event_id for e in oevs)
+
+    # 3. GPU CgFX / GLSL-Stage (.cgfx/.glslv/.glslf, #694)
+    cgfx = '#include "common.glsli"\nfloat4x4 WVP;\nfloat4 mainPS(float2 uv : TEXCOORD0) : COLOR {\n  return float4(uv, 0, 1);\n}\ntechnique Main {\n  pass P0 {\n    PixelShader = compile ps_3_0 mainPS();\n  }\n}\n'
+    cevs = extract_skeleton(cgfx, "mat.cgfx")
+    _assert_disjoint_invariants(cevs, len(cgfx.splitlines()))
+    assert any("gpu:technique_Main" in e.event_id for e in cevs)
+
+    # 4. Xilinx Vivado XPR / Code::Blocks CBP (.xpr/.vqm/.cbp, #695)
+    xpr = '<Project Version="7">\n  <FileSets>\n    <FileSet Name="sources_1" Type="DesignSrcs"/>\n  </FileSets>\n  <Runs>\n    <Run Id="synth_1" Type="Ft3:Synth"/>\n  </Runs>\n</Project>\n'
+    xevs = extract_skeleton(xpr, "soc.xpr")
+    _assert_disjoint_invariants(xevs, len(xpr.splitlines()))
+    assert any("ide:run_synth_1" in e.event_id for e in xevs)
+
+    # 5. OpenFOAM Dict / Fluent CAS (.dict/.cas/.blockmesh, #696)
+    foam = 'FoamFile {\n  version 2.0;\n  class dictionary;\n}\nsolvers {\n  p {\n    solver PCG;\n  }\n}\n'
+    fevs = extract_skeleton(foam, "fvSolution.dict")
+    _assert_disjoint_invariants(fevs, len(foam.splitlines()))
+    assert any("foam:solvers" in e.event_id for e in fevs)
+
+
+def test_scala_nextline_ctor_param_list() -> None:
+    src = (
+        "package demo\n"
+        "abstract class Base[E, S]\n"
+        "(\n"
+        "  x: Int,\n"
+        "  y: String\n"
+        ") extends Parent {\n"
+        "  def run(): Int = {\n"
+        "    x + 1\n"
+        "  }\n"
+        "}\n"
+        "class Sub\n"
+        "(\n"
+        "  a: Int\n"
+        ") {\n"
+        "  val k: Int = a\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Base.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("Base.run" in e.event_id for e in evs)
+    assert any("Sub.k" in e.event_id for e in evs)
 
 
 

@@ -743,6 +743,11 @@ __all__ = [
     "extract_planning_hddl_xcsp_gringo_skeleton",
     "extract_daw_qtr_font_cid_metrics_skeleton",
     "extract_jvm_tagx_facelet_freemarker_skeleton",
+    "extract_rpc_ice_franca_idl_skeleton",
+    "extract_ebook_opf_ncx_alto_xml_skeleton",
+    "extract_gpu_cgfx_glslv_shader_skeleton",
+    "extract_fpga_vivado_xpr_cbp_skeleton",
+    "extract_cfd_openfoam_dict_cas_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1118,6 +1123,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".hddl", ".strips", ".xcsp", ".pb", ".gringo", ".lp2", ".cnf2",
         ".qtr", ".song", ".otd", ".cid", ".metrics", ".mml2",
         ".tagx", ".facelet", ".freemarker", ".jsp2", ".xhtml2", ".twig2", ".njk2",
+        ".ice", ".fdepl", ".franca", ".rpcl", ".someip", ".fidl2", ".aidl2",
+        ".opf", ".ncx", ".alto", ".pagexml", ".marcxml", ".opds", ".webvtt",
+        ".cgfx", ".glsli", ".glslv", ".glslf", ".hlsl2",
+        ".xpr", ".vqm", ".cbp", ".sdc2", ".xdc2",
+        ".dict", ".cas", ".blockmesh", ".msh2", ".inp2", ".mac2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9022,6 +9032,36 @@ def extract_jvm_tagx_facelet_freemarker_skeleton(source: str, path: str, *, band
     return _fn(source, path, band=band)
 
 
+def extract_rpc_ice_franca_idl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier142 import extract_rpc_ice_franca_idl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ebook_opf_ncx_alto_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier142 import extract_ebook_opf_ncx_alto_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gpu_cgfx_glslv_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier142 import extract_gpu_cgfx_glslv_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fpga_vivado_xpr_cbp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier142 import extract_fpga_vivado_xpr_cbp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cfd_openfoam_dict_cas_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier142 import extract_cfd_openfoam_dict_cas_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10411,6 +10451,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_daw_qtr_font_cid_metrics_skeleton(source, path, band=band)
     if suf in (".tagx", ".facelet", ".freemarker", ".jsp2", ".xhtml2", ".twig2", ".njk2"):
         return extract_jvm_tagx_facelet_freemarker_skeleton(source, path, band=band)
+    if suf in (".ice", ".fdepl", ".franca", ".rpcl", ".someip", ".fidl2", ".aidl2"):
+        return extract_rpc_ice_franca_idl_skeleton(source, path, band=band)
+    if suf in (".opf", ".ncx", ".alto", ".pagexml", ".marcxml", ".opds", ".webvtt"):
+        return extract_ebook_opf_ncx_alto_xml_skeleton(source, path, band=band)
+    if suf in (".cgfx", ".glsli", ".glslv", ".glslf", ".hlsl2"):
+        return extract_gpu_cgfx_glslv_shader_skeleton(source, path, band=band)
+    if suf in (".xpr", ".vqm", ".cbp", ".sdc2", ".xdc2"):
+        return extract_fpga_vivado_xpr_cbp_skeleton(source, path, band=band)
+    if suf in (".dict", ".cas", ".blockmesh", ".msh2", ".inp2", ".mac2"):
+        return extract_cfd_openfoam_dict_cas_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
