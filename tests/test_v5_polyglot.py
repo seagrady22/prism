@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v411"
+    assert PARSER_CACHE_VERSION == "prism-skel-v413"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -13132,6 +13132,58 @@ def test_tier258_extractors() -> None:
     nevs = extract_skeleton(nq, "q.nrql")
     _assert_disjoint_invariants(nevs, len(nq.splitlines()))
     assert len(nevs) >= 3, nevs
+
+
+def test_tier259_extractors() -> None:
+    # 1. C/C++/Verilog LSP & Debugger RC (.ccls/.ctags, #1277)
+    cc = "clang++\n%cpp -std=c++20\n-Iinclude\n-DDEBUG=1\n"
+    cevs = extract_skeleton(cc, ".ccls")
+    _assert_disjoint_invariants(cevs, len(cc.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. GenBank Flat & EMBL XML (.gbf/.emblxml, #1278)
+    gb = "LOCUS       SCU49845 5028 bp DNA\nDEFINITION  Saccharomyces cerevisiae\nFEATURES    Location/Qualifiers\nORIGIN\n  1 gatcctccat\n"
+    gevs = extract_skeleton(gb, "seq.gbf")
+    _assert_disjoint_invariants(gevs, len(gb.splitlines()))
+    assert len(gevs) >= 3, gevs
+
+    # 3. HPC Nek5000 Spectral CFD & PVTM (.nek5000/.pvtm, #1279)
+    nk = "filetemplate: eddy_uv%01d.f%05d\nfirsttimestep: 1\nnumtimesteps: 100\n"
+    nevs = extract_skeleton(nk, "run.nek5000")
+    _assert_disjoint_invariants(nevs, len(nk.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 4. RF CITIfile & CMU BAP IR (.citifile/.bap, #1280)
+    ci = "CITIFILE A.01.00\nNAME DATA\nVAR FREQ MAG 201\nBEGIN\n0.1,0.2\nEND\n"
+    cievs = extract_skeleton(ci, "s2p.citifile")
+    _assert_disjoint_invariants(cievs, len(ci.splitlines()))
+    assert len(cievs) >= 4, cievs
+
+    # 5. Vowpal Wabbit, CoNLL-2000 & DAISY XML (.vowpal/.daisy, #1281)
+    dy = "<dtbook>\n  <book>\n    <bodymatter>\n      <level1 id=\"ch1\"><h1 id=\"t1\">Intro</h1></level1>\n    </bodymatter>\n  </book>\n</dtbook>\n"
+    devs = extract_skeleton(dy, "book.daisy")
+    _assert_disjoint_invariants(devs, len(dy.splitlines()))
+    assert len(devs) >= 3, devs
+
+
+def test_go_indented_top_level_methods_heal32() -> None:
+    src = (
+        "package config\n\n"
+        "type Volume struct {\n"
+        "    Name string\n"
+        "}\n"
+        "        func (v *Volume) GetName() string {\n"
+        "            return v.Name\n"
+        "        }\n"
+        "        func (v *Volume) FullPath() string {\n"
+        "            return \"/\" + v.Name\n"
+        "        }\n"
+    )
+    evs = extract_skeleton(src, "volume.go")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any(i.endswith("::Volume.GetName") for i in ids), ids
+    assert any(i.endswith("::Volume.FullPath") for i in ids), ids
 
 
 

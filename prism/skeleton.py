@@ -1328,6 +1328,11 @@ __all__ = [
     "extract_conll12_ccg_nlp_skeleton",
     "extract_debian_renv_rc_skeleton",
     "extract_metricsql_vax_asm_skeleton",
+    "extract_ccls_ctags_dev_rc_skeleton",
+    "extract_gbf_emblxml_bio_skeleton",
+    "extract_nek5000_pvtm_cfd_skeleton",
+    "extract_citifile_bap_rf_ir_skeleton",
+    "extract_vowpal_conll_ml_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2360,6 +2365,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".conll12", ".ontonotes", ".auto", ".parg", ".arpabet", ".cex",
         ".quiltrc", ".lintianrc", ".sbuildrc", ".pbuilderrc", ".devscripts", ".dput", ".renviron",
         ".metricql", ".nrql", ".vax", ".spc700", ".cigar", ".hgvs",
+        ".ccls", ".ctags", ".radare2rc", ".cgdbrc", ".globalrc", ".railsrc", ".aprc", ".verible",
+        ".gbf", ".emblxml", ".interpro",
+        ".nek5000", ".box", ".pvtm", ".fluent",
+        ".citifile", ".bap", ".qsopt",
+        ".vowpal", ".conll2000", ".conll2002", ".daisy",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2382,6 +2392,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".zshenv", ".bash_logout",
         ".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc",
         ".quiltrc", ".lintianrc", ".sbuildrc", ".pbuilderrc", ".devscripts", ".dput", ".renviron", ".Renviron",
+        ".ccls", ".ctags", ".radare2rc", ".cgdbrc", ".globalrc", ".railsrc", ".aprc", ".verible",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -6280,7 +6291,7 @@ _MASK_SQ_END_RX = re.compile(r"(?:\\.|[^'\\\n])*'?")
 _MASK_NON_NL_RX = re.compile(r"[^\n]")
 _BRACKET_RX = re.compile(r"[()\[\]{};]")
 _GO_CONT_TAILS = (",", "=", "+", "-", "*", "/", "|", "&", ".", "<", ">")
-_GO_FUNC_RX = re.compile(r"^func\s*(?:\(([^)]*)\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]")
+_GO_FUNC_RX = re.compile(r"^\s*func\s*(?:\(([^)]*)\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]")
 _GO_RECV_RX = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*$")
 _GO_SPEC_NAME_RX = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)")
 _GO_TYPE_CLASS_RX = re.compile(r"\s*(?:\[.*\]\s*)?(?:=\s*)?(?:struct|interface)\b")
@@ -6420,17 +6431,20 @@ def extract_go_skeleton(source: str, path: str, *, band: str | None = None) -> t
     package_name = ""
     import_spans: list[tuple[int, int]] = []
     floor = 0
+    outer_depth = 0
     i = 0
     while i < len(lines):
         ml = mlines[i]
-        if not ml or ml[0].isspace():
+        mls = ml.lstrip()
+        if not mls or outer_depth > 0:
+            outer_depth = max(0, outer_depth + _bracket_delta(ml))
             i += 1
             continue
-        parts = ml.split(None, 1)
+        parts = mls.split(None, 1)
         kw = parts[0]
         rest = parts[1] if len(parts) > 1 else ""
         if kw.startswith(("func(", "func[")) or kw == "func":
-            kw, rest = "func", ml[4:]
+            kw, rest = "func", mls[4:]
         elif kw.endswith("(") and kw[:-1] in ("import", "type", "const", "var"):
             kw, rest = kw[:-1], "(" + rest
         first = _slash_doc_start(lines, i, floor)
@@ -6496,6 +6510,7 @@ def extract_go_skeleton(source: str, path: str, *, band: str | None = None) -> t
             floor = end
             i = end
             continue
+        outer_depth = max(0, outer_depth + _bracket_delta(ml))
         i += 1
 
     if package_idx >= 0 or import_spans:
@@ -14310,6 +14325,36 @@ def extract_metricsql_vax_asm_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_ccls_ctags_dev_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier259 import extract_ccls_ctags_dev_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gbf_emblxml_bio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier259 import extract_gbf_emblxml_bio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nek5000_pvtm_cfd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier259 import extract_nek5000_pvtm_cfd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_citifile_bap_rf_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier259 import extract_citifile_bap_rf_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vowpal_conll_ml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier259 import extract_vowpal_conll_ml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16977,6 +17022,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_debian_renv_rc_skeleton(source, path, band=band)
     if suf in (".metricql", ".nrql", ".vax", ".spc700", ".cigar", ".hgvs"):
         return extract_metricsql_vax_asm_skeleton(source, path, band=band)
+    if suf in (".ccls", ".ctags", ".radare2rc", ".cgdbrc", ".globalrc", ".railsrc", ".aprc", ".verible") or Path(path).name.lower() in (".ccls", ".ctags", ".radare2rc", ".cgdbrc", ".globalrc", ".railsrc", ".aprc", ".verible"):
+        return extract_ccls_ctags_dev_rc_skeleton(source, path, band=band)
+    if suf in (".gbf", ".emblxml", ".interpro"):
+        return extract_gbf_emblxml_bio_skeleton(source, path, band=band)
+    if suf in (".nek5000", ".box", ".pvtm", ".fluent"):
+        return extract_nek5000_pvtm_cfd_skeleton(source, path, band=band)
+    if suf in (".citifile", ".bap", ".qsopt"):
+        return extract_citifile_bap_rf_ir_skeleton(source, path, band=band)
+    if suf in (".vowpal", ".conll2000", ".conll2002", ".daisy"):
+        return extract_vowpal_conll_ml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
