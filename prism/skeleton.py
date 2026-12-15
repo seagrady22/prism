@@ -773,6 +773,11 @@ __all__ = [
     "extract_nasa_pvl_ivoa_adql_sci_skeleton",
     "extract_omg_bpmn2_dmn2_sirius_xml_skeleton",
     "extract_swig_iface_rockstar_dsl_skeleton",
+    "extract_cpp_template_impl_ipp_tpp_skeleton",
+    "extract_osgi_bnd_e4xmi_bundle_skeleton",
+    "extract_sweave_rnw_ox_dynare_stat_skeleton",
+    "extract_atl_rgs_unity_controller_skeleton",
+    "extract_lisp_arc_picolisp_newlisp_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1178,6 +1183,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pvl", ".adql", ".ncdump", ".iraf", ".ucd",
         ".bpmn2", ".dmn2", ".aird",
         ".i", ".rock", ".lolcode", ".befunge", ".intercal",
+        ".ipp", ".tpp", ".tcc", ".icc", ".tlh", ".tli",
+        ".bnd", ".bndrun", ".tpd", ".e4xmi", ".category",
+        ".rnw", ".ox", ".dynare", ".gretl",
+        ".rgs", ".controller",
+        ".arc", ".picolisp", ".newlisp", ".qi",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9262,6 +9272,36 @@ def extract_swig_iface_rockstar_dsl_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_cpp_template_impl_ipp_tpp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier148 import extract_cpp_template_impl_ipp_tpp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_osgi_bnd_e4xmi_bundle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier148 import extract_osgi_bnd_e4xmi_bundle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sweave_rnw_ox_dynare_stat_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier148 import extract_sweave_rnw_ox_dynare_stat_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_atl_rgs_unity_controller_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier148 import extract_atl_rgs_unity_controller_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lisp_arc_picolisp_newlisp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier148 import extract_lisp_arc_picolisp_newlisp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10711,6 +10751,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_omg_bpmn2_dmn2_sirius_xml_skeleton(source, path, band=band)
     if suf in (".i", ".rock", ".lolcode", ".befunge", ".intercal"):
         return extract_swig_iface_rockstar_dsl_skeleton(source, path, band=band)
+    if suf in (".ipp", ".tpp", ".tcc", ".icc", ".tlh", ".tli"):
+        return extract_cpp_template_impl_ipp_tpp_skeleton(source, path, band=band)
+    if suf in (".bnd", ".bndrun", ".tpd", ".e4xmi", ".category"):
+        return extract_osgi_bnd_e4xmi_bundle_skeleton(source, path, band=band)
+    if suf in (".rnw", ".ox", ".dynare", ".gretl"):
+        return extract_sweave_rnw_ox_dynare_stat_skeleton(source, path, band=band)
+    if suf in (".rgs", ".controller"):
+        return extract_atl_rgs_unity_controller_skeleton(source, path, band=band)
+    if suf in (".arc", ".picolisp", ".newlisp", ".qi"):
+        return extract_lisp_arc_picolisp_newlisp_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

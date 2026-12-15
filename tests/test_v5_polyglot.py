@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v234"
+    assert PARSER_CACHE_VERSION == "prism-skel-v235"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7747,6 +7747,38 @@ def test_csharp_preprocessor_split_modifier_header() -> None:
     evs = extract_skeleton(src, "BigInteger.cs")
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any("BigInteger.Add" in e.event_id for e in evs)
+
+
+def test_tier148_ipp_bnd_rnw_rgs_arc_extractors() -> None:
+    # 1. C++ Template Implementation Headers (.ipp/.tpp/.tcc/.icc, #722)
+    ipp = "namespace math {\ntemplate <typename T>\nT dot(const T* a, const T* b, int n) {\n  T s = 0;\n  for (int i = 0; i < n; ++i) s += a[i] * b[i];\n  return s;\n}\n}\n"
+    ievs = extract_skeleton(ipp, "vec.ipp")
+    _assert_disjoint_invariants(ievs, len(ipp.splitlines()))
+    assert any("math.dot" in e.event_id for e in ievs)
+
+    # 2. OSGi Bnd / Bndtools & Eclipse e4 (.bnd/.bndrun/.e4xmi, #723)
+    bnd = "-buildpath: osgi.core\nBundle-SymbolicName: com.demo.core\nExport-Package: com.demo.api\n"
+    bevs = extract_skeleton(bnd, "bnd.bnd")
+    _assert_disjoint_invariants(bevs, len(bnd.splitlines()))
+    assert any("bnd:Export-Package" in e.event_id for e in bevs)
+
+    # 3. Sweave R-LaTeX & Ox/Dynare (.rnw/.ox/.dynare, #724)
+    rnw = "\\section{Model}\n<<fit_ols, echo=TRUE>>=\nm <- lm(y ~ x)\n@\n"
+    revs = extract_skeleton(rnw, "paper.rnw")
+    _assert_disjoint_invariants(revs, len(rnw.splitlines()))
+    assert any("rnw:chunk_fit_ols" in e.event_id for e in revs)
+
+    # 4. Windows ATL COM Registry & Unity Animator (.rgs/.controller, #725)
+    rgs = "HKCR\n{\n  ForceRemove 'Demo.Server.1' = s 'Demo'\n  {\n    CLSID = s '{1234}'\n  }\n}\n"
+    gevs = extract_skeleton(rgs, "com.rgs")
+    _assert_disjoint_invariants(gevs, len(rgs.splitlines()))
+    assert any("rgs:ForceRemove_Demo.Server.1" in e.event_id for e in gevs)
+
+    # 5. Alternative Lisps Arc / PicoLisp / newLISP (.arc/.picolisp/.newlisp, #726)
+    arc = '(require "lib.arc")\n(def fib (n)\n  (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))\n'
+    aevs = extract_skeleton(arc, "web.arc")
+    _assert_disjoint_invariants(aevs, len(arc.splitlines()))
+    assert any("lisp:def_fib" in e.event_id for e in aevs)
 
 
 
