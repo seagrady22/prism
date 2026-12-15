@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v350"
+    assert PARSER_CACHE_VERSION == "prism-skel-v352"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11308,6 +11308,62 @@ def test_tier218_extractors() -> None:
     aevs = extract_skeleton(am, "dsdt.aml")
     _assert_disjoint_invariants(aevs, len(am.splitlines()))
     assert len(aevs) >= 2, aevs
+
+
+def test_tier219_extractors() -> None:
+    """Tier-219 (#1077-#1081 -> 1,081 Universal Languages, Prism v26.6)."""
+    # 1. Alternative Unix Shells (.elvish, #1077)
+    sh = "fn greet {|name|\n  echo $name\n}\nfn main {\n  greet hi\n}\n"
+    sevs = extract_skeleton(sh, "init.elvish")
+    _assert_disjoint_invariants(sevs, len(sh.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. Meson WrapDB / LaTeXmk (.wrap, #1078)
+    wr = "[wrap-file]\ndirectory = zlib-1.3\n[provide]\nzlib = zlib_dep\n"
+    wevs = extract_skeleton(wr, "zlib.wrap")
+    _assert_disjoint_invariants(wevs, len(wr.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 3. CoCoA-5 / Giac CAS (.cocoa5, #1079)
+    ca = "Package $demo\nDefine Groebner(I)\n  Return GBasis(I);\nEndDefine;\n"
+    cevs = extract_skeleton(ca, "ideal.cocoa5")
+    _assert_disjoint_invariants(cevs, len(ca.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. Veusz / Gnuplot Alt (.vsz, #1080)
+    vz = "Add('page', name='page1')\nTo('page1')\nAdd('graph', name='g1')\n"
+    vevs = extract_skeleton(vz, "fig1.vsz")
+    _assert_disjoint_invariants(vevs, len(vz.splitlines()))
+    assert len(vevs) >= 3, vevs
+
+    # 5. Wannier90 / VASP Electronic (.wannier, #1081)
+    wn = "num_wann = 4\nbegin projections\n  Si:sp3\nend projections\n"
+    wnevs = extract_skeleton(wn, "si.wannier")
+    _assert_disjoint_invariants(wnevs, len(wn.splitlines()))
+    assert len(wnevs) >= 2, wnevs
+
+
+def test_ts_wrapper_factory_method_object_heal() -> None:
+    """Wave 225 real-OSS heal (openclaw_office_ts): `create<S>()(immer((set) => ({ ... })))` unpacks actions."""
+    body_lines = [
+        "export const useOfficeStore = create<OfficeStore>()(",
+        "  immer((set) => ({",
+        "    agents: new Map(),",
+    ]
+    for idx in range(1, 21):
+        body_lines.extend([
+            f"    action{idx}: (id: string) => {{",
+            f"      set((s) => {{ s.agents.set(id, {idx}); }});",
+            "    },",
+            "",
+        ])
+    body_lines.extend(["  }))", ");"])
+    src = "\n".join(body_lines) + "\n"
+    evs = extract_skeleton(src, "office-store.ts")
+    _assert_disjoint_invariants(evs, len(body_lines))
+    assert evs[0].kind == "class" and evs[0].event_id.endswith("::useOfficeStore"), evs[:3]
+    fn_ids = [e.event_id.split("::")[-1] for e in evs if e.kind in ("func", "async_func")]
+    assert len(fn_ids) == 20 and "useOfficeStore.action1" in fn_ids and "useOfficeStore.action20" in fn_ids, fn_ids
 
 
 

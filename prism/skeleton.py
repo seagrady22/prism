@@ -1128,6 +1128,11 @@ __all__ = [
     "extract_babashka_tvm_pymc_skeleton",
     "extract_id_sac_sepia_skeleton",
     "extract_aml_vv_eft_skeleton",
+    "extract_alt_unix_shell_skeleton",
+    "extract_wrap_latexmk_skeleton",
+    "extract_cocoa5_giac_cas_skeleton",
+    "extract_veusz_gnuplot_skeleton",
+    "extract_wannier_vasp_electronic_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1950,6 +1955,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".babashka", ".tvm", ".pymc", ".turing",
         ".id", ".singleassignment", ".sepia",
         ".aml", ".vv", ".eft",
+        ".mksh", ".yash", ".es", ".elvish", ".nushell",
+        ".wrap", ".fdb_latexmk", ".fls", ".biber", ".snm", ".vrb",
+        ".cocoa5", ".giac", ".xwas",
+        ".vsz", ".veusz", ".gnu",
+        ".wannier", ".wout", ".amn", ".mmn", ".eig",
+        ".doscar", ".procar", ".eigenval", ".xdatcar", ".oszicar",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2865,6 +2876,8 @@ def _ts_extract_obj_methods(
     seen_eq = False
     open_brace_li: int | None = None
     pre_depth = 0
+    angle_depth = 0
+    prev_tok = ""
     for li, tok in tok_iter:
         if li >= end_line:
             return []
@@ -2875,14 +2888,31 @@ def _ts_extract_obj_methods(
                 pre_depth -= 1
             elif tok == "=" and pre_depth == 0:
                 seen_eq = True
+                prev_tok = "="
             elif tok == ";" and pre_depth == 0:
                 return []
             continue
-        if tok == "{":
-            open_brace_li = li
-            break
-        if tok in ("[", "(", ";", "=>"):
+        if li > start_idx + 6:
             return []
+        if tok == "<":
+            angle_depth += 1
+            prev_tok = tok
+            continue
+        if tok == ">" and angle_depth > 0:
+            angle_depth -= 1
+            prev_tok = tok
+            continue
+        if angle_depth > 0:
+            prev_tok = tok
+            continue
+        if tok == "{":
+            if prev_tok in ("=", "(", ","):
+                open_brace_li = li
+                break
+            return []
+        if tok in ("[", ";"):
+            return []
+        prev_tok = tok
     if open_brace_li is None:
         return []
 
@@ -12526,6 +12556,36 @@ def extract_aml_vv_eft_skeleton(source: str, path: str, *, band: str | None = No
     return _fn(source, path, band=band)
 
 
+def extract_alt_unix_shell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier219 import extract_alt_unix_shell_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wrap_latexmk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier219 import extract_wrap_latexmk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cocoa5_giac_cas_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier219 import extract_cocoa5_giac_cas_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_veusz_gnuplot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier219 import extract_veusz_gnuplot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wannier_vasp_electronic_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier219 import extract_wannier_vasp_electronic_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14791,6 +14851,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_id_sac_sepia_skeleton(source, path, band=band)
     if suf in (".aml", ".vv", ".eft"):
         return extract_aml_vv_eft_skeleton(source, path, band=band)
+    if suf in (".mksh", ".yash", ".es", ".elvish", ".nushell"):
+        return extract_alt_unix_shell_skeleton(source, path, band=band)
+    if suf in (".wrap", ".fdb_latexmk", ".fls", ".biber", ".snm", ".vrb"):
+        return extract_wrap_latexmk_skeleton(source, path, band=band)
+    if suf in (".cocoa5", ".giac", ".xwas"):
+        return extract_cocoa5_giac_cas_skeleton(source, path, band=band)
+    if suf in (".vsz", ".veusz", ".gnu"):
+        return extract_veusz_gnuplot_skeleton(source, path, band=band)
+    if suf in (".wannier", ".wout", ".amn", ".mmn", ".eig", ".doscar", ".procar", ".eigenval", ".xdatcar", ".oszicar"):
+        return extract_wannier_vasp_electronic_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
