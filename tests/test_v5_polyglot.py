@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v390"
+    assert PARSER_CACHE_VERSION == "prism-skel-v392"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12538,6 +12538,64 @@ def test_tier245_extractors() -> None:
     bevs = extract_skeleton(brw, "deps.brew")
     _assert_disjoint_invariants(bevs, len(brw.splitlines()))
     assert len(bevs) >= 2, bevs
+
+
+def test_tier246_extractors() -> None:
+    # 1. Minecraft Denizen dScript, MythicMobs & WoW WTF (.dscript/.wtf, #1212)
+    ds = 'quest_world:\n  type: world\n  events:\n    on player joins:\nSET gxWindow "1"\n'
+    devs = extract_skeleton(ds, "quest.dscript")
+    _assert_disjoint_invariants(devs, len(ds.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 2. ISO 10303 STEP Part-21 AP203/AP214/AP242 (.ap214/.step21, #1213)
+    st = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nDATA;\n#10=CARTESIAN_POINT('',(0.,0.,0.));\n"
+    sevs = extract_skeleton(st, "part.ap214")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert len(sevs) >= 3, sevs
+
+    # 3. NASA SPICE Leapseconds Kernel & IGS Bias-SINEX (.lsk/.bsx, #1214)
+    lsk = "\\begindata\nDELTET/DELTA_T_A = 32.184\n\\begintext\n+BIAS/SOLUTION\n"
+    levs = extract_skeleton(lsk, "naif0012.lsk")
+    _assert_disjoint_invariants(levs, len(lsk.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. EU XRechnung/Factur-X, HL7v2 & SWIFT MT942 (.hl7v2/.mt942, #1215)
+    hl7 = "MSH|^~\\&|LAB|HOSP|REC|HOSP|20261215||ORU^R01|1|P|2.5\nPID|1||12345\nOBX|1|NM|GLU||95|mg/dL\n"
+    hevs = extract_skeleton(hl7, "msg.hl7v2")
+    _assert_disjoint_invariants(hevs, len(hl7.splitlines()))
+    assert len(hevs) >= 2, hevs
+
+    # 5. MITRE CAPEC/CWE/CybOX & TUF/Notary Metadata (.tuf/.capec, #1216)
+    tuf = '{\n  "signed": {\n    "_type": "root",\n    "roles": {}\n  },\n  "signatures": []\n}\n'
+    tevs = extract_skeleton(tuf, "root.tuf")
+    _assert_disjoint_invariants(tevs, len(tuf.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+
+def test_ts_inline_comment_multiline_generic_fluent_const_heal25() -> None:
+    src = (
+        "/*% export %*/ enum Color { RED, BLUE }\n\n"
+        "/*% export %*/ class Widget {\n"
+        "  render() { return 1; }\n"
+        "}\n\n"
+        "const listItems: AsyncHandler<\n"
+        "  '/v1/items',\n"
+        "  'get'\n"
+        "> = async (req, res) => {\n"
+        "  return res.json([]);\n"
+        "};\n\n"
+        "const app = base\n"
+        "  .openapi(listRoute, async (c) => {\n"
+        "    return c.json([]);\n"
+        "  })\n"
+    )
+    evs = extract_skeleton(src, "routes.ts")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any(i.endswith("::Color") for i in ids), ids
+    assert any(i.endswith("::Widget") for i in ids), ids
+    assert any(i.endswith("::listItems") for i in ids), ids
+    assert any(i.endswith("::app") for i in ids), ids
 
 
 

@@ -1263,6 +1263,11 @@ __all__ = [
     "extract_monorepo_workspace_cfg_skeleton",
     "extract_lammps_dump_dosage_skeleton",
     "extract_legacy_task_brew_spec_skeleton",
+    "extract_denizen_mythic_wtf_skeleton",
+    "extract_step_ap_cadquery_skeleton",
+    "extract_spice_lsk_bsx_skeleton",
+    "extract_xrechnung_hl7v2_mt942_skeleton",
+    "extract_mitre_capec_tuf_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2229,6 +2234,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".lerna", ".nx", ".turbo", ".rush", ".pnpm", ".snowpack", ".dub",
         ".dump", ".emblx", ".dosage",
         ".gruntfile", ".gulpfile", ".jakefile", ".brew", ".mamba",
+        ".dscript", ".mythic", ".kubejs", ".wtf",
+        ".step21", ".ap203", ".ap214", ".ap242", ".cadquery", ".scad2",
+        ".lsk", ".bsx",
+        ".xrechnung", ".facturx", ".hl7v2", ".mt942", ".ynab",
+        ".capec", ".cwe", ".cybox", ".mitre", ".tuf", ".notary",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3411,22 +3421,27 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
 
         # Top-of-file standalone module JSDoc `/** ... */` before first code declaration
         if not seen_code_decl and not raw_ln[0].isspace() and stripped.startswith("/*"):
-            pending_dec_start = None
-            end_k = i
-            while end_k < len(lines) and "*/" not in lines[end_k]:
-                end_k += 1
-            end_line = min(end_k + 1, len(lines))
-            # Standalone module doc when followed by a blank line or EOF (otherwise attached to decl below)
-            has_gap = end_line >= len(lines) or not lines[end_line].strip()
-            if has_gap and f"{path}::__doc__" not in seen:
-                doc_text = "\n".join(lines[i:end_line])
-                summary = _ts_clean_comment_line(doc_text) or stripped
-                _add("__doc__", "doc", i + 1, end_line, _clip(summary), band)
-                floor = max(floor, end_line)
+            # Do not skip lines with inline leading `/* ... */` followed by code (e.g. `/*% export %*/ class Foo`)
+            _c_close = stripped.find("*/", 2)
+            if _c_close != -1 and stripped[_c_close + 2 :].strip():
+                pass
+            else:
+                pending_dec_start = None
+                end_k = i
+                while end_k < len(lines) and "*/" not in lines[end_k]:
+                    end_k += 1
+                end_line = min(end_k + 1, len(lines))
+                # Standalone module doc when followed by a blank line or EOF (otherwise attached to decl below)
+                has_gap = end_line >= len(lines) or not lines[end_line].strip()
+                if has_gap and f"{path}::__doc__" not in seen:
+                    doc_text = "\n".join(lines[i:end_line])
+                    summary = _ts_clean_comment_line(doc_text) or stripped
+                    _add("__doc__", "doc", i + 1, end_line, _clip(summary), band)
+                    floor = max(floor, end_line)
+                    i = max(i + 1, end_line)
+                    continue
                 i = max(i + 1, end_line)
                 continue
-            i = max(i + 1, end_line)
-            continue
 
         if raw_ln[0].isspace():
             if not (stripped.startswith("export ") and _TS_DECL_RX.match(stripped)):
@@ -3434,10 +3449,11 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 continue
             decl_ln = stripped
         else:
+            # Strip leading inline block comments (`/*% export %*/ class Foo`, `/*#__PURE__*/ const ...`)
+            decl_ln = re.sub(r"^(?:/\*.*?\*/\s*)+", "", raw_ln) if raw_ln.startswith("/*") else raw_ln
             # Top-level TS/Angular/NestJS/AssemblyScript decorator (`@Component({...})`, `@lazy export const ...`)
-            decl_ln = raw_ln
-            if re.match(r"^@[A-Za-z_$][\w$.]*", raw_ln):
-                m_inline = re.match(r"^(?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?\s+)+(.+)$", raw_ln)
+            if re.match(r"^@[A-Za-z_$][\w$.]*", decl_ln):
+                m_inline = re.match(r"^(?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?\s+)+(.+)$", decl_ln)
                 if m_inline and (_TS_DECL_RX.match(m_inline.group(1)) or _TS_AMBIENT_RX.match(m_inline.group(1))):
                     decl_ln = m_inline.group(1)
                 else:
@@ -3553,11 +3569,16 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 or "=>" in decl_ln
                 or "function" in decl_ln
                 or bool(re.search(r"=\s*(?:abstract\s+)?class\b", decl_ln))
-                or raw_ln.rstrip().endswith(("{", "[", "(", "`"))
+                or raw_ln.rstrip().endswith(("{", "[", "(", "`", "<", ":"))
                 or (
                     raw_ln.rstrip().endswith("=")
                     and i + 1 < len(lines)
                     and lines[i + 1].lstrip().startswith(("`", "{", "[", "(", "function", "async", "class"))
+                )
+                or (
+                    "=" in decl_ln
+                    and i + 1 < len(lines)
+                    and lines[i + 1].lstrip().startswith(".")
                 )
                 or (raw_ln.count("`") % 2 == 1)
                 or name.isupper()
@@ -13719,6 +13740,36 @@ def extract_legacy_task_brew_spec_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_denizen_mythic_wtf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier246 import extract_denizen_mythic_wtf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_step_ap_cadquery_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier246 import extract_step_ap_cadquery_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spice_lsk_bsx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier246 import extract_spice_lsk_bsx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xrechnung_hl7v2_mt942_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier246 import extract_xrechnung_hl7v2_mt942_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mitre_capec_tuf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier246 import extract_mitre_capec_tuf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16256,6 +16307,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_lammps_dump_dosage_skeleton(source, path, band=band)
     if suf in (".gruntfile", ".gulpfile", ".jakefile", ".brew", ".mamba"):
         return extract_legacy_task_brew_spec_skeleton(source, path, band=band)
+    if suf in (".dscript", ".mythic", ".kubejs", ".wtf"):
+        return extract_denizen_mythic_wtf_skeleton(source, path, band=band)
+    if suf in (".step21", ".ap203", ".ap214", ".ap242", ".cadquery", ".scad2"):
+        return extract_step_ap_cadquery_skeleton(source, path, band=band)
+    if suf in (".lsk", ".bsx"):
+        return extract_spice_lsk_bsx_skeleton(source, path, band=band)
+    if suf in (".xrechnung", ".facturx", ".hl7v2", ".mt942", ".ynab"):
+        return extract_xrechnung_hl7v2_mt942_skeleton(source, path, band=band)
+    if suf in (".capec", ".cwe", ".cybox", ".mitre", ".tuf", ".notary"):
+        return extract_mitre_capec_tuf_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
