@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v241"
+    assert PARSER_CACHE_VERSION == "prism-skel-v242"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7966,6 +7966,38 @@ def test_swift_ocaml_julia_wave157_triple_heal() -> None:
     _assert_disjoint_invariants(jevs, len(jl.splitlines()))
     assert any(e.event_id.endswith("sys1") and e.start_line == 3 and e.end_line == 6 for e in jevs)
     assert any(e.event_id.endswith("prob1") and e.start_line == 7 and e.end_line == 10 for e in jevs)
+
+
+def test_tier152_nrx_cm_cell_sbe_volume_extractors() -> None:
+    # 1. NetRexx / Informix-4GL / JCL Proc (.nrx/.fgl/.proc, #742)
+    nrx = "package com.demo\nclass Hello\n  method main(args=String[]) static\n    say 'Hi'\n"
+    nevs = extract_skeleton(nrx, "hello.nrx")
+    _assert_disjoint_invariants(nevs, len(nrx.splitlines()))
+    assert any("rexx:class_Hello" in e.event_id for e in nevs)
+
+    # 2. Standard ML CM / CakeML / VHDL Sim (.cm/.fun/.vho, #743)
+    cm = "Library\n  structure Core\nis\n  core.sml\n"
+    cevs = extract_skeleton(cm, "sources.cm")
+    _assert_disjoint_invariants(cevs, len(cm.splitlines()))
+    assert any("smlcm:structure_Core" in e.event_id for e in cevs)
+
+    # 3. nuXmv / CASTEP / VCML Formal-Sci (.nuxmv/.cell/.vcml, #744)
+    cell = "%BLOCK LATTICE_CART\n  5.43 0 0\n%ENDBLOCK LATTICE_CART\nKPOINT_MP_GRID : 4 4 4\n"
+    kevs = extract_skeleton(cell, "si.cell")
+    _assert_disjoint_invariants(kevs, len(cell.splitlines()))
+    assert any("castep:block_LATTICE_CART" in e.event_id for e in kevs)
+
+    # 4. OTIO / FIX SBE / ALE / JGF (.otio/.sbe/.ale/.jgf, #745)
+    sbe = '<sbe:messageSchema package="fix" id="1">\n  <types>\n    <composite name="Price"/>\n  </types>\n  <sbe:message name="NewOrder" id="10"/>\n</sbe:messageSchema>\n'
+    sevs = extract_skeleton(sbe, "order.sbe")
+    _assert_disjoint_invariants(sevs, len(sbe.splitlines()))
+    assert any("sch:message_NewOrder" in e.event_id for e in sevs)
+
+    # 5. KiCad Lib-Tables / Podman Quadlets / Metalink (.volume/.meta4/.fp-lib-table, #746)
+    vol = "[Unit]\nDescription=Data Volume\n[Volume]\nDriver=local\n"
+    vevs = extract_skeleton(vol, "app.volume")
+    _assert_disjoint_invariants(vevs, len(vol.splitlines()))
+    assert any("rc:sec_Volume" in e.event_id for e in vevs)
 
 
 

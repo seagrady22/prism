@@ -793,6 +793,11 @@ __all__ = [
     "extract_eiffel_lazarus_vb6_proj_skeleton",
     "extract_litcoffee_cjsx_gren_effekt_skeleton",
     "extract_blitzmax_purebasic_monkey2_oz_skeleton",
+    "extract_rexx_fgl_jcl_proc_mainframe_skeleton",
+    "extract_sml_cm_cakeml_vhdl_sim_skeleton",
+    "extract_nuxmv_ta_castep_vcml_formal_sci_skeleton",
+    "extract_otio_ale_sbe_jgf_vfx_schema_skeleton",
+    "extract_kicad_table_quadlet_metalink_rc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1218,6 +1223,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ecf", ".lpk", ".vbp", ".vbg", ".pbp", ".pbf",
         ".litcoffee", ".cjsx", ".iced", ".gren", ".effekt", ".lsc",
         ".bmx", ".pbi", ".mx2", ".cxs", ".oz",
+        ".nrx", ".netrexx", ".oorexx", ".fgl", ".per", ".proc", ".cntl", ".alc",
+        ".cm", ".fun", ".cakeml", ".mlton", ".polyml", ".nir", ".vho", ".vht",
+        ".nuxmv", ".fstar", ".idris", ".dtmc", ".ctmc", ".pta", ".ta", ".castep", ".cell", ".vcml",
+        ".otio", ".ale", ".ccc", ".sbe", ".csa", ".usi", ".jgf", ".gedcom", ".gramps",
+        ".fp-lib-table", ".sym-lib-table", ".quadlet", ".volume", ".procmailrc", ".psqlrc", ".curlrc", ".wgetrc", ".gemrc", ".pypirc", ".meta4", ".metalink",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9422,6 +9432,36 @@ def extract_blitzmax_purebasic_monkey2_oz_skeleton(source: str, path: str, *, ba
     return _fn(source, path, band=band)
 
 
+def extract_rexx_fgl_jcl_proc_mainframe_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier152 import extract_rexx_fgl_jcl_proc_mainframe_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sml_cm_cakeml_vhdl_sim_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier152 import extract_sml_cm_cakeml_vhdl_sim_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nuxmv_ta_castep_vcml_formal_sci_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier152 import extract_nuxmv_ta_castep_vcml_formal_sci_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_otio_ale_sbe_jgf_vfx_schema_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier152 import extract_otio_ale_sbe_jgf_vfx_schema_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kicad_table_quadlet_metalink_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier152 import extract_kicad_table_quadlet_metalink_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10911,6 +10951,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_litcoffee_cjsx_gren_effekt_skeleton(source, path, band=band)
     if suf in (".bmx", ".pbi", ".mx2", ".cxs", ".oz"):
         return extract_blitzmax_purebasic_monkey2_oz_skeleton(source, path, band=band)
+    if suf in (".nrx", ".netrexx", ".oorexx", ".fgl", ".per", ".proc", ".cntl", ".alc"):
+        return extract_rexx_fgl_jcl_proc_mainframe_skeleton(source, path, band=band)
+    if suf in (".cm", ".fun", ".cakeml", ".mlton", ".polyml", ".nir", ".vho", ".vht"):
+        return extract_sml_cm_cakeml_vhdl_sim_skeleton(source, path, band=band)
+    if suf in (".nuxmv", ".fstar", ".idris", ".dtmc", ".ctmc", ".pta", ".ta", ".castep", ".cell", ".vcml"):
+        return extract_nuxmv_ta_castep_vcml_formal_sci_skeleton(source, path, band=band)
+    if suf in (".otio", ".ale", ".ccc", ".sbe", ".csa", ".usi", ".jgf", ".gedcom", ".gramps"):
+        return extract_otio_ale_sbe_jgf_vfx_schema_skeleton(source, path, band=band)
+    if suf in (".fp-lib-table", ".sym-lib-table", ".quadlet", ".volume", ".procmailrc", ".psqlrc", ".curlrc", ".wgetrc", ".gemrc", ".pypirc", ".meta4", ".metalink"):
+        return extract_kicad_table_quadlet_metalink_rc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
