@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v401"
+    assert PARSER_CACHE_VERSION == "prism-skel-v403"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12877,6 +12877,50 @@ def test_cpp20_const_requires_paren_method_heal28() -> None:
     ids = [e.event_id for e in evs]
     assert any(i.endswith("::Hand.getFingerCircle") for i in ids), ids
     assert any(i.endswith("::Hand.getFingerSphere") for i in ids), ids
+
+
+def test_tier253_extractors() -> None:
+    # 1. WebAssembly Interface WAI & WASI (.wai/.wasi, #1247)
+    wai = "use * from types\nrecord entry { key: string }\nresource store {\n  get: func(k: string) -> option<string>\n}\n"
+    wevs = extract_skeleton(wai, "kv.wai")
+    _assert_disjoint_invariants(wevs, len(wai.splitlines()))
+    assert len(wevs) >= 3, wevs
+
+    # 2. Perl XS / Mojo Typemaps & Darcs Patches (.typemap/.darcspatch, #1248)
+    tm = "TYPEMAP\nMyObj * T_PTROBJ\nINPUT\nT_PTROBJ\n  $var = ($type)SvIV($arg);\n"
+    tevs = extract_skeleton(tm, "perl.typemap")
+    _assert_disjoint_invariants(tevs, len(tm.splitlines()))
+    assert len(tevs) >= 3, tevs
+
+    # 3. Genomics Picard Interval Lists & FASTA Index (.interval_list/.fai, #1249)
+    iv = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:248956422\nchr1\t10000\t20000\t+\ttarget_1\n"
+    ievs = extract_skeleton(iv, "exome.interval_list")
+    _assert_disjoint_invariants(ievs, len(iv.splitlines()))
+    assert len(ievs) >= 3, ievs
+
+    # 4. Medical Imaging NRRD Detached Headers & HEC-RAS (.nhdr/.p01/.g01, #1250)
+    nh = "NRRD0004\ntype: short\ndimension: 3\nsizes: 256 256 128\ndata file: brain.raw.gz\n"
+    nevs = extract_skeleton(nh, "brain.nhdr")
+    _assert_disjoint_invariants(nevs, len(nh.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 5. SWIFT MT103/MT950, Citeproc & Eleventy/Now Ignore (.mt103/.eleventyignore, #1251)
+    mt = "{1:F01BANKBEBBAXXX0000000000}\n{4:\n:20:REF123456\n:32A:261215USD10000,00\n-}\n"
+    mevs = extract_skeleton(mt, "wire.mt103")
+    _assert_disjoint_invariants(mevs, len(mt.splitlines()))
+    assert len(mevs) >= 3, mevs
+    ig = "node_modules/\ndist/\n"
+    igevs = extract_skeleton(ig, ".eleventyignore")
+    _assert_disjoint_invariants(igevs, len(ig.splitlines()))
+    assert len(igevs) >= 2, igevs
+
+
+def test_cpp_include_fragment_switch_block_heal29() -> None:
+    cases = "\n".join(f"  case {i}: x += {i}; break;" for i in range(18))
+    src = f"// included opcode dispatch\nswitch (opcode) {{\n{cases}\n}}\n"
+    evs = extract_skeleton(src, "cpucore.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.kind == "block" and "switch" in e.event_id for e in evs), evs
 
 
 

@@ -1298,6 +1298,11 @@ __all__ = [
     "extract_seismo_isf_gse2_skeleton",
     "extract_nastran_vlg_nvvm_skeleton",
     "extract_cartocss_pica_accurip_skeleton",
+    "extract_wai_wasi_spec_skeleton",
+    "extract_perl_typemap_darcs_skeleton",
+    "extract_picard_interval_fai_skeleton",
+    "extract_nrrd_nhdr_hecras_skeleton",
+    "extract_swift_mt103_eleventy_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2253,7 +2258,8 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mrk", ".uslm", ".legalml", ".hbci",
         ".maa", ".oslo",
         ".ptp", ".dbus", ".routeros", ".pfsense", ".opnsense", ".ddwrt",
-        ".czrc", ".ktlint", ".detekt", ".phpstan", ".psalm", ".pyright", ".clippy", ".zigmod",
+        ".czrc",
+        ".eleventyignore", ".nowignore", ".ktlint", ".detekt", ".phpstan", ".psalm", ".pyright", ".clippy", ".zigmod",
         ".canvas", ".org_archive", ".wikitext", ".foswiki", ".tiddler",
         ".ld65", ".cfg65", ".i65", ".inc65", ".linker",
         ".geojsonl", ".ndgeojson", ".gpxx", ".geohash",
@@ -2299,6 +2305,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".isf", ".gse", ".gse2", ".fdsnxml",
         ".bulk", ".vlg", ".nvvm",
         ".cartocss", ".picaplus", ".unimarc", ".accurip",
+        ".wai", ".wasi",
+        ".typemap", ".darcspatch",
+        ".interval_list", ".fai",
+        ".nhdr", ".p01", ".g01", ".u01", ".f01", ".b01", ".c01",
+        ".mt103", ".mt950", ".citeproc", ".eleventyignore", ".nowignore",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2315,6 +2326,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".torrc", ".sxhkdrc", ".bspwmrc", ".twmrc",
         ".emacs", ".nvimrc", ".bash_profile", ".zprofile", ".zlogin", ".zlogout",
         ".czrc",
+        ".eleventyignore", ".nowignore",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -6083,6 +6095,14 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     kind = "method" if in_class else "func"
                     add_ev(f"{prefix}{fn_name}", kind, s_line, end_l, sig)
                     floor = max(floor, end_l)
+                elif not in_class and not prefix and short_fn in ("switch", "if", "for", "while"):
+                    # Top-level `#include`-fragment control block (e.g. emulator `switch(opcode)` dispatch in `cpucore.h`)
+                    s_line, doc = attached_doc(code_toks[decl_start].start_line, floor)
+                    end_l = code_toks[func_end_idx].end_line
+                    if end_l - s_line >= 15:
+                        sig = _cpp_sig_text(lines, code_toks[decl_start].start_line, func_sig_end_line, doc)
+                        add_ev(f"{short_fn}_L{s_line}", "block", s_line, end_l, sig)
+                        floor = max(floor, end_l)
                 idx = func_end_idx + 1
                 continue
 
@@ -14014,6 +14034,36 @@ def extract_cartocss_pica_accurip_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_wai_wasi_spec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier253 import extract_wai_wasi_spec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_perl_typemap_darcs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier253 import extract_perl_typemap_darcs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_picard_interval_fai_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier253 import extract_picard_interval_fai_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nrrd_nhdr_hecras_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier253 import extract_nrrd_nhdr_hecras_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_swift_mt103_eleventy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier253 import extract_swift_mt103_eleventy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16621,6 +16671,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nastran_vlg_nvvm_skeleton(source, path, band=band)
     if suf in (".cartocss", ".picaplus", ".unimarc", ".accurip"):
         return extract_cartocss_pica_accurip_skeleton(source, path, band=band)
+    if suf in (".wai", ".wasi"):
+        return extract_wai_wasi_spec_skeleton(source, path, band=band)
+    if suf in (".typemap", ".darcspatch"):
+        return extract_perl_typemap_darcs_skeleton(source, path, band=band)
+    if suf in (".interval_list", ".fai"):
+        return extract_picard_interval_fai_skeleton(source, path, band=band)
+    if suf in (".nhdr", ".p01", ".g01", ".u01", ".f01", ".b01", ".c01"):
+        return extract_nrrd_nhdr_hecras_skeleton(source, path, band=band)
+    if suf in (".mt103", ".mt950", ".citeproc", ".eleventyignore", ".nowignore") or Path(path).name.lower() in (".eleventyignore", ".nowignore"):
+        return extract_swift_mt103_eleventy_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
