@@ -1053,6 +1053,11 @@ __all__ = [
     "extract_cloud_infra_cfn_drizzle_skeleton",
     "extract_cnc_eia_mpt_ncc_skeleton",
     "extract_explicit_kernel_compute_skeleton",
+    "extract_netpbm_image_skeleton",
+    "extract_patch_reject_skeleton",
+    "extract_linker_ver_abi_skeleton",
+    "extract_arm_scatter_embedded_skeleton",
+    "extract_vasp_qe_electronic_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1800,6 +1805,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".cfn", ".cdk", ".pulumi", ".drizzle",
         ".eia", ".mpt", ".ncc",
         ".opencl", ".cuda", ".ebpf", ".wolfram", ".purescript",
+        ".ppm", ".pgm", ".pbm", ".pnm",
+        ".rej", ".orig",
+        ".ver", ".abignore", ".expsym", ".syms",
+        ".scat", ".cmsis", ".xtensa",
+        ".outcar", ".chgcar", ".bands", ".kpts", ".dos",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11715,6 +11725,36 @@ def extract_explicit_kernel_compute_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_netpbm_image_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier204 import extract_netpbm_image_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_patch_reject_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier204 import extract_patch_reject_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_linker_ver_abi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier204 import extract_linker_ver_abi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arm_scatter_embedded_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier204 import extract_arm_scatter_embedded_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vasp_qe_electronic_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier204 import extract_vasp_qe_electronic_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13830,6 +13870,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cnc_eia_mpt_ncc_skeleton(source, path, band=band)
     if suf in (".opencl", ".cuda", ".ebpf", ".wolfram", ".purescript"):
         return extract_explicit_kernel_compute_skeleton(source, path, band=band)
+    if suf in (".ppm", ".pgm", ".pbm", ".pnm"):
+        return extract_netpbm_image_skeleton(source, path, band=band)
+    if suf in (".rej", ".orig"):
+        return extract_patch_reject_skeleton(source, path, band=band)
+    if suf in (".ver", ".abignore", ".expsym", ".syms"):
+        return extract_linker_ver_abi_skeleton(source, path, band=band)
+    if suf in (".scat", ".cmsis", ".xtensa"):
+        return extract_arm_scatter_embedded_skeleton(source, path, band=band)
+    if suf in (".outcar", ".chgcar", ".bands", ".kpts", ".dos"):
+        return extract_vasp_qe_electronic_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

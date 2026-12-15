@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v327"
+    assert PARSER_CACHE_VERSION == "prism-skel-v328"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10652,6 +10652,39 @@ def test_tier203_extractors() -> None:
     revs = extract_skeleton(rs_impl, "timezone.rs")
     _assert_disjoint_invariants(revs, len(rs_impl.splitlines()))
     assert any("LOCAL" in e.event_id for e in revs), revs
+
+
+def test_tier204_extractors() -> None:
+    """Tier-204 (#1002-#1006 -> 1,006 Universal Languages, Prism v25.1)."""
+    # 1. Netpbm ASCII (.ppm, #1002)
+    pm = "P3\n# sample\n2 2\n255\n255 0 0 0 255 0\n"
+    pevs = extract_skeleton(pm, "img.ppm")
+    _assert_disjoint_invariants(pevs, len(pm.splitlines()))
+    assert len(pevs) >= 1, pevs
+
+    # 2. GNU Patch Rejects (.rej, #1003)
+    rj = "--- a/foo.c\n+++ b/foo.c\n@@ -1,3 +1,3 @@\n-old\n+new\n"
+    revs = extract_skeleton(rj, "foo.rej")
+    _assert_disjoint_invariants(revs, len(rj.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 3. Linker Version / libabigail (.ver, #1004)
+    vr = "LIBFOO_1.0 {\n  global:\n    foo_init;\n  local:\n    *;\n};\n"
+    vevs = extract_skeleton(vr, "libfoo.ver")
+    _assert_disjoint_invariants(vevs, len(vr.splitlines()))
+    assert len(vevs) >= 2, vevs
+
+    # 4. ARM Scatter Linker (.scat, #1005)
+    sc = "LR_IROM1 0x08000000 0x00080000 {\n  ER_IROM1 0x08000000 {\n    *.o (RESET)\n  }\n}\n"
+    sevs = extract_skeleton(sc, "mem.scat")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. VASP / QE Electronic Structure (.bands, #1006)
+    bd = "&BANDS\n  prefix = 'si'\n/\nk-point 1 : 0.0 0.0 0.0\n  -5.2 1.1\n"
+    bevs = extract_skeleton(bd, "si.bands")
+    _assert_disjoint_invariants(bevs, len(bd.splitlines()))
+    assert len(bevs) >= 2, bevs
 
 
 
