@@ -166,3 +166,149 @@ def test_tarjan_rootless_cycles_tempo_kstar_split_warning_and_open_triads(tmp_pa
         (tmp_path / "pkg" / f"u{idx}.py").write_text("from pkg import untested_hub\n", encoding="utf-8")
     triads = scan_open_triads(tmp_path, min_degree=4)
     assert any(t["file"] == "pkg/untested_hub.py" for t in triads)
+
+
+def test_swift_eidophone_graph_produces_nodes_and_edges(tmp_path: Path) -> None:
+    """Bug 2b: Swift repos produce >0 nodes AND >0 cross-file type edges."""
+    app_dir = tmp_path / "Sources" / "DriverApp"
+    tests_dir = tmp_path / "Tests" / "DriverAppTests"
+    app_dir.mkdir(parents=True)
+    tests_dir.mkdir(parents=True)
+
+    (app_dir / "Models.swift").write_text(
+        "public struct ShiftSnapshot: Codable {\n    let id: String\n}\n"
+        "enum ShiftPhase: String { case idle, active }\n",
+        encoding="utf-8",
+    )
+    (app_dir / "ShiftStateMachine.swift").write_text(
+        "final class ShiftStateMachine {\n"
+        "    var phase: ShiftPhase = .idle\n"
+        "    func current() -> ShiftSnapshot { ShiftSnapshot(id: \"1\") }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (app_dir / "TodayView.swift").write_text(
+        "struct TodayView {\n"
+        "    let machine: ShiftStateMachine\n"
+        "    func render() -> ShiftSnapshot { machine.current() }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    # Regression guard: Latest.swift / Contest.swift / Fastest.swift and contests/ must NOT be misclassified as tests!
+    (tmp_path / "contests").mkdir(parents=True)
+    (tmp_path / "contests" / "Latest.swift").write_text(
+        "struct LatestRanking {\n    let snap: ShiftSnapshot\n}\n",
+        encoding="utf-8",
+    )
+    (app_dir / "Contest.swift").write_text("struct ContestItem {}\n", encoding="utf-8")
+    (app_dir / "Fastest.swift").write_text("struct FastestRoute {}\n", encoding="utf-8")
+    (tests_dir / "ShiftStateMachineTests.swift").write_text(
+        "final class ShiftStateMachineTests {\n"
+        "    func testRun() { _ = ShiftStateMachine() }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    g = build_code_graph(tmp_path)
+    assert len(g.nodes) == 6
+    assert "contests/Latest.swift" in g.nodes
+    assert "Sources/DriverApp/Contest.swift" in g.nodes
+    assert "Sources/DriverApp/Fastest.swift" in g.nodes
+    assert len(g.directed_edges) >= 4
+    assert len(g.test_nodes) == 1
+    assert "Sources/DriverApp/ShiftStateMachine.swift" in g.test_to_src["Tests/DriverAppTests/ShiftStateMachineTests.swift"]
+
+    eido = sweep_eidophone(g, max_modes=2)
+    assert eido["lcc_size"] >= 4
+
+
+def test_ts_import_type_edges_are_non_runtime_and_prevent_false_cycles(tmp_path: Path) -> None:
+    """Bug 2b: `import type` / `export type` barrel links must not trigger false runtime cycle warnings."""
+    from prism.eidophone import build_code_graph_from_sources
+
+    (tmp_path / "src").mkdir()
+    a_src = (
+        "import { formatRow } from './b';\n"
+        "import type { SharedRow } from './b';\n"
+        "export interface RowInput { id: string; }\n"
+        "export function runA(r: SharedRow) { return formatRow(r); }\n"
+    )
+    b_src = (
+        "import type { RowInput } from './a';\n"
+        "import { type RowInput as RowAlias } from './a';\n"
+        "export interface SharedRow { id: string; }\n"
+        "export function formatRow(r: RowInput | RowAlias) { return r.id; }\n"
+    )
+    (tmp_path / "src" / "a.ts").write_text(a_src, encoding="utf-8")
+    (tmp_path / "src" / "b.ts").write_text(b_src, encoding="utf-8")
+
+    g_fs = build_code_graph(tmp_path)
+    assert len(g_fs.nodes) == 2
+    # Only a.ts -> b.ts is a runtime edge; b.ts -> a.ts is type-only -> ZERO cycles!
+    assert len(g_fs.directed_edges) == 1
+    assert find_rootless_cycles(g_fs)["cycle_count"] == 0
+
+    g_mem = build_code_graph_from_sources({"src/a.ts": a_src, "src/b.ts": b_src})
+    assert len(g_mem.directed_edges) == 1
+    assert find_rootless_cycles(g_mem)["cycle_count"] == 0
+
+    # Cross-language TS -> Rust/WASM runtime symbol calls MUST stay connected while TS `import type` stays zero-weight
+    from prism.skeleton import extract_skeleton
+
+    ts_wasm_src = (
+        "import type { RowInput } from './a';\n"
+        "export function runCheck(x: RowInput): number { return wasm_checksum_digest(x.id); }\n"
+    )
+    rust_src = "pub fn wasm_checksum_digest(input: &str) -> u32 { input.len() as u32 }\n"
+    mixed = {"src/a.ts": a_src, "src/b.ts": ts_wasm_src, "native/hash.rs": rust_src}
+    evs_mixed = {k: extract_skeleton(v, k) for k, v in mixed.items()}
+    g_mixed = build_code_graph_from_sources(mixed, events_by_path=evs_mixed)
+    edge_pairs = {(g_mixed.nodes[u], g_mixed.nodes[v]) for u, v, _ in g_mixed.directed_edges}
+    assert ("src/b.ts", "native/hash.rs") in edge_pairs, f"Expected TS->Rust edge, got {edge_pairs}"
+    assert ("src/b.ts", "src/a.ts") not in edge_pairs, f"Type-only TS edge leaked into {edge_pairs}"
+    assert find_rootless_cycles(g_mixed)["cycle_count"] == 0
+
+
+def test_build_planner_loss_band_guard_caps_batch_size_at_one(tmp_path: Path) -> None:
+    """Bug 2d: For failure_rate_p >= 0.25 (eliminating (0.293, 0.44] loss band), max batch size is 1."""
+    _make_two_lobe_repo(tmp_path)
+    g = build_code_graph(tmp_path)
+    tickets = [
+        {"id": "T-1", "files": ["pkg/pure_leaf.py"], "risk": 0.05},
+        {"id": "T-2", "files": ["pkg/a2.py"], "risk": 0.05},
+        {"id": "T-3", "files": ["pkg/a3.py"], "risk": 0.05},
+        {"id": "T-4", "files": ["pkg/b2.py"], "risk": 0.05},
+        {"id": "T-5", "files": ["pkg/b3.py"], "risk": 0.05},
+    ]
+    for p in (0.25, 0.30, 0.35, 0.44):
+        plan = plan_minimal_builds(g, tickets, failure_rate_p=p)
+        assert plan["optimal_k_star"] == 1
+        assert plan["green_batch_cap"] == 1
+        max_bsz = max(b["ticket_count"] for w in plan["waves"] for b in w["batches"])
+        assert max_bsz == 1, f"Expected max batch size 1 at p={p}, got {max_bsz}"
+        assert plan["summary"]["expected_builds_at_p"] <= plan["summary"]["naive_builds"]
+
+
+def test_prism_own_package_has_zero_dependency_cycles() -> None:
+    """Task 3 invariant: prism/ has 0 circular dependency cycles (104+ node lang_* <-> skeleton cycle shattered)."""
+    import subprocess
+    import sys
+
+    prism_root = Path(__file__).resolve().parents[1]
+    g = build_code_graph(prism_root, include_subdirs=["prism"])
+    cyc = find_rootless_cycles(g)
+    assert cyc["cycle_count"] == 0, f"Unexpected cycle(s) in prism/: {cyc['cycles']}"
+    assert cyc["cycle_nodes"] == 0
+
+    # Standalone import safety: importing prism.lang_tier15 in a fresh subprocess resolves core extractors lazily
+    code = (
+        "import prism.lang_tier15 as t15\n"
+        "vue = '<template><div/></template>\\n<script lang=\"ts\">\\nexport function greet(n: string) { return n; }\\n</script>\\n'\n"
+        "evs = t15.extract_sfc_skeleton(vue, 'App.vue')\n"
+        "assert any('greet' in e.event_id for e in evs), evs\n"
+        "print('STANDALONE_LANG_TIER15_OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=prism_root, capture_output=True, text=True, check=True)
+    assert "STANDALONE_LANG_TIER15_OK" in proc.stdout
+
+

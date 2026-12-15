@@ -16,7 +16,9 @@ from prism.dsp_fx import (
     doppler_trajectory_shift,
     measure_event_slew,
     measure_imd_crosstalk,
+    mid_side_encode,
     solve_vbap_3d,
+    vocoder_cross_synth,
 )
 from prism.mcp_server import PrismMCPServer, SecurityError
 from prism.skeleton import CompressedEvent, CompressedSkeleton, compress_skeleton, extract_skeleton
@@ -659,3 +661,285 @@ def test_vbap_degenerate_inputs_and_threshold_doppler_guards(tmp_path: Path) -> 
     srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
     with pytest.raises(SecurityError):
         srv.tool_prism_packet({"paths": [str(tmp_path / "ok.py"), str(tmp_path / ".envrc")], "task": "audit", "mode": "ambisonic"})
+
+
+# ---------------------------------------------------------------------------
+# Prompt & Conversation DSP: Fuzzy Mid/Side Prose Clustering + Prose Vocoder
+# ---------------------------------------------------------------------------
+
+
+def test_mid_side_fuzzy_prose_clustering_collapses_daily_checkins(tmp_path: Path) -> None:
+    day1 = """# Open items 2026-12-12
+
+## Estimating catalog to object storage, piece: push decision
+The estimating breakdown archive holds twelve customer spreadsheets waiting for mirror verification.
+Catalog parser checks every sheet header and skips malformed rows fail-closed before uploading.
+Waiting on owner approval for the final mirror push.
+
+## Time review equipment column (TICKET-402), pre-deploy questions
+Operator equipment selector in api/routers/time_review.py displays vehicle class beside shift hours.
+Passkey guard remains disabled on time review per policy while payroll routes stay protected.
+Two minor formatting issues remain in the mobile responsive drawer.
+"""
+    day2 = """# Open items 2026-12-13 (Sunday)
+
+## Estimating catalog archive to object storage, push decision
+The estimating breakdown archive holds twelve customer spreadsheets waiting for mirror verification.
+Catalog parser checks every sheet header and skips malformed rows fail-closed before uploading.
+Owner requested a quick sample count before approving the final mirror push.
+
+## Time review equipment column (TICKET-402), open questions
+Operator equipment selector in api/routers/time_review.py displays vehicle class beside shift hours.
+Passkey guard remains disabled on time review per policy while payroll routes stay protected.
+Mobile responsive drawer formatting was fixed and verified on viewport width.
+
+## Brand new Monday gate ticket
+Check nightly build runner queue after Postgres migration upgrade completes.
+"""
+    p1 = tmp_path / "open_2026-12-12.md"
+    p2 = tmp_path / "open_2026-12-13.md"
+    p1.write_text(day1, encoding="utf-8")
+    p2.write_text(day2, encoding="utf-8")
+
+    # End-to-end through PrismMCPServer prism_packet(mode="mid_side")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    res = srv.tool_prism_packet(
+        {
+            "paths": [str(p1), str(p2)],
+            "task": "daily delta between 12-12 and 12-13",
+            "mode": "mid_side",
+            "budget_tokens": 1500,
+        }
+    )
+    assert res["ok"] is True
+    assert res["fuzzy_mid_clusters"] >= 2
+    assert res["mid_tokens"] > 0
+    assert res["stereo_width"] < 0.90
+    assert "MID · Fuzzy Baseline" in res["packet"]
+    assert "jaccard=" in res["packet"]
+    assert "Brand new Monday gate ticket" in res["packet"]
+
+    # Disabling fuzzy clustering via Python API falls back cleanly to exact-only matching
+    s1 = extract_skeleton(day1, "open_2026-12-12.md")
+    s2 = extract_skeleton(day2, "open_2026-12-13.md")
+    exact_only = mid_side_encode(
+        {"open_2026-12-12.md": day1, "open_2026-12-13.md": day2},
+        {"open_2026-12-12.md": s1, "open_2026-12-13.md": s2},
+        fuzzy_mid_threshold=0.0,
+        budget_tokens=1500,
+    )
+    assert exact_only["fuzzy_mid_clusters"] == 0
+    assert "MID · Fuzzy Baseline" not in exact_only["packet"]
+    assert res["mid_tokens"] > exact_only["mid_tokens"]
+
+
+def test_vocoder_prose_carrier_audits_prompt_against_diff(tmp_path: Path) -> None:
+    landed_diff = """--- a/api/routers/time_review.py
++++ b/api/routers/time_review.py
+@@ -10,4 +10,9 @@
++def compute_equipment_col(row: dict) -> str:
++    if not row.get("vehicle_id"):
++        return ""
++    return f"{row['vehicle_class']} #{row['vehicle_id']}"
+--- a/api/services/hidden_guard.py
++++ b/api/services/hidden_guard.py
+@@ -1,2 +1,6 @@
++def enforce_clock_invariant(shift_start: str, tz_name: str) -> bool:
++    if not tz_name:
++        raise ValueError("missing timezone")
++    return True
+"""
+    prompt_story = """# TICKET-402 Equipment Column Fix
+
+## Target Scope and Bounds
+Update `api/routers/time_review.py` and `compute_equipment_col` to render vehicle class beside the unit number.
+Done when: real-week fixture shows operator equipment with pytest passing.
+Never touch billing_engine.py and never re-add passkey guard on time review routes.
+
+## Unrelated Office Chatter
+Remember to order coffee filters and check the breakroom microwave before Friday lunch.
+Also compare three ergonomic desk chairs for the front reception hallway.
+"""
+    diff_p = tmp_path / "landed.diff"
+    story_p = tmp_path / "story_402.md"
+    diff_p.write_text(landed_diff, encoding="utf-8")
+    story_p.write_text(prompt_story, encoding="utf-8")
+
+    # Direct Python API (auto-detects prose carrier for .md)
+    diff_evs = extract_skeleton(landed_diff, "landed.diff")
+    story_evs = extract_skeleton(prompt_story, "story_402.md")
+    res = vocoder_cross_synth(
+        "landed.diff",
+        landed_diff,
+        diff_evs,
+        {"story_402.md": prompt_story},
+        story_evs,
+        task="audit prompt against landed diff",
+        budget_tokens=1200,
+    )
+    assert res["carrier_mode"] == "prose"
+    assert res["excited_full"] >= 1
+    assert res["gated_events"] >= 1
+    assert "prose_audit" in res
+    audit = res["prose_audit"]
+    assert audit["prompt_excitation_pct"] > 0.0
+    assert audit["unexcited_waste_events"] >= 1
+    assert audit["unexcited_waste_tokens"] > 0
+    assert audit["negative_bounds_count"] >= 2
+    # Diff-modified unmentioned file/function MUST surface in prompt_blind_spots
+    assert any("hidden_guard.py" in bs for bs in audit["prompt_blind_spots"])
+    assert any("enforce_clock_invariant" in bs for bs in audit["prompt_blind_spots"])
+    assert "@prompt_blind_spots" in res["packet"]
+    assert "Target Scope and Bounds" in res["packet"]
+    assert "coffee filters" not in res["packet"]
+
+    # Invalid carrier_mode raises ValueError
+    with pytest.raises(ValueError, match="carrier_mode"):
+        vocoder_cross_synth(
+            "landed.diff", landed_diff, diff_evs, {"story_402.md": prompt_story}, story_evs, carrier_mode="bogus"
+        )
+
+    # End-to-end through PrismMCPServer prism_packet(mode="vocoder")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    mcp_res = srv.tool_prism_packet(
+        {
+            "paths": [str(diff_p), str(story_p)],
+            "task": "audit TICKET-402 prompt against landed diff",
+            "mode": "vocoder",
+            "budget_tokens": 1200,
+        }
+    )
+    assert mcp_res["ok"] is True
+    assert mcp_res["carrier_mode"] == "prose"
+    assert mcp_res["excited_full"] >= 1
+    assert mcp_res["prose_audit"]["prompt_blind_spot_count"] >= 1
+
+
+def test_cross_synth_readout_fixes(tmp_path: Path) -> None:
+    """Regression suite for cross-language Mid/Side, Vocoder ranking/ring_diff, and xray graph_spectrum."""
+    # 1. Comment/copyright banners & preprocessor-only blocks must NEVER falsely collide as identical Mid
+    cpp_a = tmp_path / "pacer.cpp"
+    c_b = tmp_path / "evict.c"
+    cpp_a.write_text(
+        "// Copyright (c) 2026 Example Corp. All rights reserved.\n"
+        "// SPDX-License-Identifier: BSD-3-Clause\n\n"
+        "int token_bucket_accumulate(int rate, int elapsed, int burst) {\n"
+        "    int tokens = rate * elapsed;\n"
+        "    if (tokens > burst) return burst;\n"
+        "    return tokens;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    c_b.write_text(
+        "/* Copyright (c) 2026 Another Project */\n"
+        "#define EVPOOL_SIZE 16\n"
+        "#define EVICTION_LIMIT_US 500\n\n"
+        "int perform_evictions(int tenacity, int used_mem, int max_mem) {\n"
+        "    if (used_mem <= max_mem) return 0;\n"
+        "    int limit = tenacity * 50;\n"
+        "    if (limit > EVICTION_LIMIT_US) limit = EVICTION_LIMIT_US;\n"
+        "    return limit;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    ms = srv.tool_prism_packet(
+        {
+            "paths": [str(cpp_a), str(c_b)],
+            "task": "shared core vs orthogonal sideband",
+            "mode": "mid_side",
+            "budget_tokens": 1500,
+        }
+    )
+    assert ms["shared_identical_blocks"] == 0
+    assert 0.0 <= ms["spectral_cosine"] <= 1.0
+    assert abs((1.0 - ms["spectral_cosine"]) - ms["spectral_distance"]) < 1e-3
+    assert "duty_cycle_pacing" in ms["shared_motifs"]
+    assert "Cross-Language Spectral & Motif Contrast" in ms["packet"]
+
+    # 2. Vocoder ring_diff_untested prefers real stateful functions over tiny 3-line branchy leaf helpers
+    go_carr = tmp_path / "sublist.go"
+    go_carr.write_text(
+        "package server\n\n"
+        "func tinyLeaf(a, b, c int) bool {\n"
+        "    if a > 0 && b > 0 || c < 0 { return true }\n"
+        "    return false\n"
+        "}\n\n"
+        "func complexSublistMatch(subject string, cache map[string]int, gen uint64, lock bool) int {\n"
+        "    if subject == \"\" { return -1 }\n"
+        "    if v, ok := cache[subject]; ok && gen > 0 {\n"
+        "        return v\n"
+        "    }\n"
+        "    acc := 0\n"
+        "    for i := 0; i < len(subject); i++ {\n"
+        "        if subject[i] == '.' {\n"
+        "            acc += 1\n"
+        "        } else if subject[i] == '*' {\n"
+        "            acc += 2\n"
+        "        } else if subject[i] == '>' {\n"
+        "            if lock { return acc + 10 }\n"
+        "            return acc + 5\n"
+        "        }\n"
+        "    }\n"
+        "    if lock && gen == 0 { return -2 }\n"
+        "    cache[subject] = acc\n"
+        "    return acc\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    voc = srv.tool_prism_packet(
+        {
+            "paths": [str(cpp_a), str(go_carr)],
+            "task": "cross-modulate pacer onto sublist",
+            "mode": "vocoder",
+            "budget_tokens": 1500,
+        }
+    )
+    assert voc["ring_diff_untested"]
+    assert voc["ring_diff_total"] >= len(voc["ring_diff_untested"])
+    assert isinstance(voc.get("top_resonances"), list)
+    assert "complexSublistMatch" in voc["ring_diff_untested"][0]["event_id"]
+    assert voc["ring_diff_untested"][0]["slew_energy"] > 0.0
+    for rd in voc["ring_diff_untested"]:
+        if rd["excitation"] > 0.0:
+            assert rd["sideband_kind"] != "strict_zero"
+    # License/doc headers & imports must be gated out of vocoder resonance
+    assert "__doc__" not in voc["packet"]
+    assert "::imports" not in voc["packet"]
+
+    # 3. prism_spectrum(audit="xray") emits graph_spectrum with Fiedler lambda_1, eigengap K*, cycles, primary_oscillator
+    go_a = tmp_path / "raft.go"
+    go_b = tmp_path / "log.go"
+    go_c = tmp_path / "node.go"
+    go_a.write_text(
+        "package raft\nfunc RaftStep(l *RaftLog) int {\n    return l.CommitWatermark()\n}\n",
+        encoding="utf-8",
+    )
+    go_b.write_text(
+        "package raft\ntype RaftLog struct { committed int }\nfunc (l *RaftLog) CommitWatermark() int {\n    return RaftStep(l) + l.committed\n}\n",
+        encoding="utf-8",
+    )
+    go_c.write_text(
+        "package raft\nfunc NodeRun(l *RaftLog) int {\n    return RaftStep(l) + l.CommitWatermark()\n}\n",
+        encoding="utf-8",
+    )
+    sp = srv.tool_prism_spectrum(
+        {"paths": [str(go_a), str(go_b), str(go_c)], "depth": 1, "closure": True, "audit": "xray"}
+    )
+    gs = sp["audit"]["graph_spectrum"]
+    assert gs["graph_basis"] == "files"
+    assert gs["lcc_size"] == 3
+    assert gs["fiedler_lambda_1"] > 0.0
+    assert gs["eigengap_k"] >= 2
+    assert gs["dependency_cycles_count"] >= 1
+    assert gs["dependency_cycles"][0]["members"]
+    assert gs["dependency_cycles"][0]["weakest_cut"] is not None
+    assert gs["primary_oscillator"] is not None
+    assert "untested_hubs" in gs
+    assert "symbol_fiedler_lambda_1" in gs
+
+    # 4. prism_hydrate accepts L-prefixed line ranges matching prism_packet/prism_spectrum span output
+    hyd_l = srv.tool_prism_hydrate({"path": str(go_a), "lines": ["L1-L3"]})
+    assert hyd_l["ok"] is True
+    assert hyd_l["spans"][0]["start_line"] == 1 and hyd_l["spans"][0]["end_line"] == 3
+

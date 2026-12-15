@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.skeleton import SkeletonEvent, _clip, _make_event, infer_se_band
+from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band
 
 __all__ = [
     "extract_php_skeleton",
@@ -226,6 +226,33 @@ def _find_brace_block(masked: Sequence[str], start_idx: int, limit_idx: int) -> 
     return open_idx, limit_idx - 1
 
 
+def _find_php_stmt_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> int:
+    """Return 0-based inclusive end line for a top-level PHP statement balanced across `{}`, `[]`, `()`."""
+    d_brace = d_brack = d_paren = 0
+    for j in range(start_idx, limit_idx):
+        for ch in masked[j]:
+            if ch == "{":
+                d_brace += 1
+            elif ch == "}" and d_brace > 0:
+                d_brace -= 1
+            elif ch == "[":
+                d_brack += 1
+            elif ch == "]" and d_brack > 0:
+                d_brack -= 1
+            elif ch == "(":
+                d_paren += 1
+            elif ch == ")" and d_paren > 0:
+                d_paren -= 1
+            elif ch == ";" and d_brace == 0 and d_brack == 0 and d_paren == 0:
+                return j
+    return limit_idx - 1
+
+
+_PHP_RETURN_RX = re.compile(r"^return\s*(?:\[|array\s*\(|new\b)")
+_PHP_TOP_VAR_RX = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_PHP_STATIC_CALL_RX = re.compile(r"^\\?([A-Za-z_][A-Za-z0-9_\\]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
 def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = source.splitlines()
     if not lines:
@@ -357,8 +384,39 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = close_idx + 1
             continue
 
+        if _PHP_RETURN_RX.match(s):
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            events.append(_ev(path, unique("return_config", first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        m_tvar = _PHP_TOP_VAR_RX.match(s)
+        if m_tvar and not lines[i][0].isspace():
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            events.append(_ev(path, unique(m_tvar.group(1), first + 1), "assign", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        m_scall = _PHP_STATIC_CALL_RX.match(s)
+        if m_scall and not lines[i][0].isspace():
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            cls_leaf = m_scall.group(1).rsplit("\\", 1)[-1]
+            events.append(_ev(path, unique(f"{cls_leaf}.{m_scall.group(2)}", first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
         i += 1
 
+    if not events:
+        sig_ln = next((ln.strip() for ln in lines if ln.strip()), "")
+        if sig_ln:
+            events.append(_ev(path, unique("php_template", 1), "block", 1, n, _sig_from_line(sig_ln), lines, b))
     return tuple(events)
 
 
@@ -567,6 +625,45 @@ def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) ->
             i += 1
 
     _walk(0, n, "")
+    # Fallback for top-level Ruby DSL/config scripts (e.g. `Rails.application.configure do ... end`)
+    if not events:
+        floor = 0
+        i = 0
+        while i < n:
+            s = cleaned[i].strip()
+            if not s:
+                i += 1
+                continue
+            first = _attach_leading_comments(lines, i, floor, ("#",))
+            if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", s):
+                close_idx = _find_rb_end(cleaned, i, n)
+                m_nm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_.:]*)", s)
+                nm = re.sub(r"[^A-Za-z0-9_.]+", "_", m_nm.group(1)).strip("_") if m_nm else f"block_L{i + 1}"
+                events.append(_ev(path, unique(nm, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = floor
+                continue
+            end_i = i
+            j = i + 1
+            while j < n:
+                js = cleaned[j].strip()
+                if not js:
+                    j += 1; continue
+                if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", js):
+                    break
+                end_i = j; j += 1
+            events.append(_ev(path, unique(f"script_L{i + 1}", first + 1), "block", first + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_i + 1
+            i = floor
+    if not events:
+        first_ne = next((k for k, ln in enumerate(lines) if ln.strip()), -1)
+        if first_ne != -1:
+            cur, part = 0, 1
+            while cur < n:
+                ce = min(n - 1, cur + 139)
+                sig = next((lines[k].strip() for k in range(cur, ce + 1) if lines[k].strip()), lines[first_ne].strip())
+                events.append(_ev(path, unique(f"rb_doc_p{part}" if n > 180 else "rb_doc", cur + 1), "doc", cur + 1, ce + 1, _sig_from_line(sig), lines, b))
+                cur, part = ce + 1, part + 1
     return tuple(events)
 
 
@@ -724,6 +821,29 @@ def extract_shell_skeleton(source: str, path: str, *, band: str | None = None) -
 
         i += 1
 
+    # Capture imperative top-level shell scripts with no functions/assignments, or substantial trailing script bodies
+    if not events or (n - floor) >= 4:
+        cur = floor
+        while cur < n:
+            first_c = -1
+            for k in range(cur, n):
+                ks = lines[k].strip()
+                if ks and not ks.startswith("#"):
+                    first_c = k
+                    break
+            if first_c == -1:
+                if not events:
+                    first_any = next((k for k in range(cur, n) if lines[k].strip()), -1)
+                    if first_any != -1:
+                        events.append(_ev(path, unique("sh_doc", first_any + 1), "doc", cur + 1, n, _sig_from_line(lines[first_any]), lines, b))
+                break
+            st = _attach_leading_comments(lines, first_c, cur, ("#",))
+            en = min(n - 1, st + 119)
+            while en > first_c and not lines[en].strip():
+                en -= 1
+            events.append(_ev(path, unique("sh_main", st + 1), "func", st + 1, en + 1, _sig_from_line(lines[first_c]), lines, b))
+            cur = en + 1
+
     return tuple(events)
 
 
@@ -735,7 +855,7 @@ _FTN_USE_RX = re.compile(r"^\s*USE\b", re.I)
 _FTN_MOD_RX = re.compile(r"^\s*(MODULE|PROGRAM|SUBMODULE)\s+(?!PROCEDURE\b)([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
 _FTN_PROC_RX = re.compile(
     r"^\s*(?:(?:PURE|IMPURE|ELEMENTAL|RECURSIVE|MODULE|NON_RECURSIVE)\s+)*"
-    r"(?:(?:INTEGER|REAL|DOUBLE\s+PRECISION|COMPLEX|LOGICAL|CHARACTER|TYPE|CLASS)\s*(?:\([^)]*\))?\s+)?"
+    r"(?:(?:INTEGER|REAL|DOUBLE\s+(?:PRECISION|COMPLEX)|COMPLEX|LOGICAL|CHARACTER|TYPE|CLASS)\s*(?:\*\d+|\([^)]*\))?\s+)?"
     r"(SUBROUTINE|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
     re.I,
 )
@@ -862,6 +982,51 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
                         b,
                         container_end_line=close_idx + 1,
                     )
+                    # Cover large uncovered module declaration blocks (pure-data `MODULE`,
+                    # or data tables after `interface` before `contains`) and imperative `program` bodies.
+                    if kw.lower() in ("program", "module"):
+                        has_nonimp = any(events[ci].kind != "imports" for ci in range(hdr_idx + 1, len(events)))
+                        thresh = 10 if (kw.lower() == "program" or not has_nonimp) else 40
+                        gap_kind = "block" if kw.lower() == "program" else "const"
+                        # Walk all gaps between consecutive children (and after the last child up to close_idx)
+                        spans_to_check: list[tuple[int, int, int]] = []
+                        for ci in range(hdr_idx, len(events)):
+                            gs = events[ci].end_line  # 0-based line after events[ci]
+                            ge = (events[ci + 1].start_line - 1) if (ci + 1 < len(events)) else (close_idx + 1)
+                            spans_to_check.append((ci + 1, gs, ge))
+                        part = 1
+                        offset = 0
+                        for ins_idx, gs, ge in spans_to_check:
+                            if ge <= gs:
+                                continue
+                            exec_lines = sum(1 for k in range(gs, ge) if cleaned[k].strip())
+                            if exec_lines < thresh:
+                                continue
+                            while ge > gs and not lines[ge - 1].strip():
+                                ge -= 1
+                            gap_evs: list[SkeletonEvent] = []
+                            cur = gs
+                            while cur < ge:
+                                while cur < ge and not lines[cur].strip():
+                                    cur += 1
+                                if cur >= ge:
+                                    break
+                                ce = min(ge, cur + 140)
+                                while ce > cur and not lines[ce - 1].strip():
+                                    ce -= 1
+                                sig_ln = next(
+                                    (lines[k] for k in range(cur, ce) if cleaned[k].strip()),
+                                    next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""),
+                                )
+                                sig = _sig_from_line(sig_ln) or f"{mname} body p{part}"
+                                gap_evs.append(
+                                    _ev(path, unique(f"{mname}.body_p{part}", cur + 1), gap_kind, cur + 1, ce, sig, lines, b)
+                                )
+                                cur = ce
+                                part += 1
+                            if gap_evs:
+                                events[ins_idx + offset : ins_idx + offset] = gap_evs
+                                offset += len(gap_evs)
                 floor = close_idx + 1
                 i = close_idx + 1
                 continue
@@ -903,6 +1068,43 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
             i += 1
 
     _walk(0, n, "")
+    if not events and any(ln.strip() for ln in lines):
+        cur, part = 0, 1
+        while cur < n:
+            while cur < n and not lines[cur].strip():
+                cur += 1
+            if cur >= n:
+                break
+            ce = min(n, cur + 140)
+            while ce > cur and not lines[ce - 1].strip():
+                ce -= 1
+            sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""))
+            sig = _sig_from_line(sig_ln) or f"fortran_main p{part}"
+            events.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, sig, lines, b))
+            cur = ce
+            part += 1
+    elif events and events[0].start_line > 1:
+        lead_end = events[0].start_line - 1  # 0-based exclusive end
+        while lead_end > 0 and not lines[lead_end - 1].strip():
+            lead_end -= 1
+        exec_lead = sum(1 for k in range(0, lead_end) if cleaned[k].strip())
+        if exec_lead >= 10:
+            lead_evs: list[SkeletonEvent] = []
+            cur, part = 0, 1
+            while cur < lead_end:
+                while cur < lead_end and not lines[cur].strip():
+                    cur += 1
+                if cur >= lead_end:
+                    break
+                ce = min(lead_end, cur + 140)
+                while ce > cur and not lines[ce - 1].strip():
+                    ce -= 1
+                sig_ln = next((lines[k] for k in range(cur, ce) if cleaned[k].strip()), next((lines[k] for k in range(cur, ce) if lines[k].strip()), ""))
+                sig = _sig_from_line(sig_ln) or f"fortran_main p{part}"
+                lead_evs.append(_ev(path, unique(f"fortran_main_p{part}", cur + 1), "block", cur + 1, ce, sig, lines, b))
+                cur = ce
+                part += 1
+            events = lead_evs + events
     return tuple(events)
 
 
@@ -1271,5 +1473,26 @@ def extract_perl_skeleton(source: str, path: str, *, band: str | None = None) ->
             continue
 
         i += 1
+
+    if not events:
+        cur = 0
+        while cur < n:
+            first_c = -1
+            for k in range(cur, n):
+                ks = lines[k].strip()
+                if ks and not ks.startswith("#"):
+                    first_c = k
+                    break
+            if first_c == -1:
+                first_any = next((k for k in range(cur, n) if lines[k].strip()), -1)
+                if first_any != -1:
+                    events.append(_ev(path, unique("pl_doc", first_any + 1), "doc", cur + 1, n, _sig_from_line(lines[first_any]), lines, b))
+                break
+            st = _attach_leading_comments(lines, first_c, cur, ("#",))
+            en = min(n - 1, st + 119)
+            while en > first_c and not lines[en].strip():
+                en -= 1
+            events.append(_ev(path, unique("pl_main", st + 1), "const", st + 1, en + 1, _sig_from_line(lines[first_c]), lines, b))
+            cur = en + 1
 
     return tuple(events)

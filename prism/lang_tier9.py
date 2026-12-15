@@ -18,7 +18,7 @@ import re
 from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_solidity_skeleton",
@@ -284,7 +284,7 @@ _SV_FUNC_RX = re.compile(
 _SV_ALWAYS_RX = re.compile(r"^\s*(always_ff|always_comb|always_latch|always|initial|final)\b")
 _SV_GEN_RX = re.compile(r"^\s*generate\b")
 _SV_TYPEDEF_RX = re.compile(r"^\s*typedef\b")
-_SV_PARAM_RX = re.compile(r"^\s*(?:localparam|parameter|`define)\s+(?:(?:logic|bit|int|integer|string|real|type|signed|unsigned|[A-Za-z0-9_:$]+)\s*(?:\[[^\]]*\]\s*)?)*([A-Za-z_][A-Za-z0-9_$]*)")
+_SV_PARAM_RX = re.compile(r"^\s*(?:localparam|parameter|`define)\s+(?:(?:logic|bit|int|integer|string|real|type|signed|unsigned|[A-Za-z0-9_:$]+)(?:\s*\[[^\]]*\]\s*|\s+))*([A-Za-z_][A-Za-z0-9_$]*)")
 _SV_ASSIGN_RX = re.compile(r"^\s*assign\s+([A-Za-z_][A-Za-z0-9_$.\[\]]*)")
 _SV_SIG_RX = re.compile(r"^\s*(?:logic|wire|reg|bit|int|integer|byte|shortint|longint|tri|[a-z][A-Za-z0-9_]*_(?:e|t|pkg::[A-Za-z0-9_]+))\b")
 _SV_INST_RX = re.compile(r"^\s*([a-z][A-Za-z0-9_]*)\s*(?:#\s*\(|([a-z][A-Za-z0-9_]*)\s*\()")
@@ -742,7 +742,28 @@ def extract_nim_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = end_idx + 1
             continue
 
+        # Top-level Nim macro/DSL block (e.g. Jester `routes:`, `test "...":`)
+        m_dsl = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\b.*:\s*$", ms)
+        if m_dsl and not lines[i][0].isspace():
+            first = _attach_leading_comments(lines, i, floor, ("#",))
+            end_idx = _nim_indented_end(lines, masked, i, n, 0)
+            if end_idx > i:
+                events.append(_ev(path, unique(m_dsl.group(1), first + 1), "block", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+
         i += 1
+
+    if not events:
+        first_ne = next((k for k, ln in enumerate(lines) if ln.strip()), -1)
+        if first_ne != -1:
+            cur, part = 0, 1
+            while cur < n:
+                ce = min(n - 1, cur + 139)
+                sig = next((lines[k].strip() for k in range(cur, ce + 1) if lines[k].strip()), lines[first_ne].strip())
+                events.append(_ev(path, unique(f"nim_doc_p{part}" if n > 180 else "nim_doc", cur + 1), "doc", cur + 1, ce + 1, _sig_from_line(sig), lines, b))
+                cur, part = ce + 1, part + 1
 
     return tuple(events)
 
@@ -833,7 +854,7 @@ def _mask_lisp_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_lisp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lisp / Scheme / Emacs Lisp / Racket (.lisp/.scm/.ss/.el/.rkt): top-level S-exp defs, macros, structs, requires."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

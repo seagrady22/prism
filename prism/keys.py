@@ -99,8 +99,8 @@ _JOB_KEYS: tuple[str, ...] = ("job", "job_no", "project", "cost_code", "unit", "
 _STATUS_KEYS: tuple[str, ...] = ("status", "state", "verdict", "flag", "result")
 
 _LEDGER_TXN_RX = re.compile(r"^(\d{4}[-/]\d{2}[-/]\d{2})(?:\s+([*!]))?\s+(.+?)\s*$")
-_LEDGER_POSTING_RX = re.compile(r"^\s{2,}([^\t$+-][^;\n]*?)(?:\s{2,}|\t)\s*([+-]?\s*\$?\s*[+-]?[\d,]+(?:\.\d+)?)\s*(?:;.*)?$")
-_LEDGER_POSTING_BARE_RX = re.compile(r"^\s{2,}([^\t;]+?)\s*(?:;.*)?$")
+_LEDGER_POSTING_SPLIT_RX = re.compile(r"[ \t]{2,}|\t")
+_LEDGER_AMT_RX = re.compile(r"^([+-]?\s*\$?\s*[+-]?[\d,]+(?:\.\d+)?)(?:$|\s)")
 
 
 def _slugify(text: str, max_len: int = 44) -> str:
@@ -386,15 +386,18 @@ def _parse_plain_ledger(lines: Sequence[str]) -> list[dict[str, Any]]:
             if not lines[i].strip():
                 break
             raw_chunk.append(lines[i])
-            pm = _LEDGER_POSTING_RX.match(lines[i])
-            if pm:
-                acct = pm.group(1).strip()
-                amt = _as_float(pm.group(2))
-                postings.append((acct, amt))
-            else:
-                bm = _LEDGER_POSTING_BARE_RX.match(lines[i])
-                if bm:
-                    postings.append((bm.group(1).strip(), None))
+            if lines[i].startswith(("  ", "\t")):
+                body = lines[i].split(";", 1)[0].strip()
+                if body and body[0] not in "$+-":
+                    parts = _LEDGER_POSTING_SPLIT_RX.split(body, maxsplit=1)
+                    acct = parts[0].strip()
+                    amt: float | None = None
+                    if len(parts) == 2:
+                        am = _LEDGER_AMT_RX.match(parts[1].strip())
+                        if am:
+                            amt = _as_float(am.group(1))
+                    if acct:
+                        postings.append((acct, amt))
             i += 1
 
         explicit_amts = [a for _, a in postings if a is not None]

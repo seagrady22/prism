@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Sequence
 
-from prism.skeleton import SkeletonEvent, _clip, _make_event, infer_se_band
+from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band
 
 __all__ = [
     "extract_java_skeleton",
@@ -212,7 +212,39 @@ def _mask(lines: Sequence[str], lang: str) -> list[str]:
             blank = '"' + blank[1:-1] + '"'
         out.append(blank)
         pos = e
-    return "".join(out).split("\n")
+    masked = "".join(out).split("\n")
+    if lang in ("cs", "swift"):
+        # If an #if/#else/#elif/#endif wraps a split brace header (e.g. `#if A\n bool P {\n#else\n virtual bool P {\n#endif`),
+        # both branches open `{` without closing it, breaking brace depth for the rest of the file.
+        # Blank only `#else`/`#elif` branches whose nonzero brace delta matches the `#if` branch's sign.
+        stack: list[list[list[int]]] = []  # each frame: list of branches, each branch: list of line indices
+        for idx, ml in enumerate(masked):
+            st = ml.lstrip()
+            if st.startswith("#if") and (len(st) == 3 or not st[3].isalnum()):
+                stack.append([[idx]])
+            elif stack and (
+                (st.startswith("#else") and (len(st) == 5 or not st[5].isalnum()))
+                or (st.startswith("#elif") and (len(st) == 5 or not st[5].isalnum()))
+            ):
+                stack[-1].append([idx])
+            elif stack and st.startswith("#endif") and (len(st) == 6 or not st[6].isalnum()):
+                branches = stack.pop()
+                if len(branches) >= 2:
+                    def _bdelta(idxs: list[int]) -> int:
+                        d = 0
+                        for k in idxs[1:]:
+                            d += masked[k].count("{") - masked[k].count("}")
+                        return d
+                    d0 = _bdelta(branches[0])
+                    if d0 != 0:
+                        for br in branches[1:]:
+                            db = _bdelta(br)
+                            if (d0 > 0 and db > 0) or (d0 < 0 and db < 0):
+                                for k in br[1:]:
+                                    masked[k] = " " * len(masked[k])
+            elif stack:
+                stack[-1][-1].append(idx)
+    return masked
 
 
 # -------------------------------------------------------------------------------------------- scanning
@@ -226,7 +258,7 @@ _GENERIC_RX = re.compile(r"<[^<>]*>")
 _DOC_LEAD_RX = re.compile(r"^(?:/\*+|\*+(?!/)|//+!?)\s*")
 _DOC_TAIL_RX = re.compile(r"\s*\*+/$")
 _XML_TAG_RX = re.compile(r"</?[A-Za-z][^>]*>")
-_TAIL_RX = re.compile(r"(?:[=,+\-.:&|]|->|=>|\b(?:where|else|extends|with))$")
+_TAIL_RX = re.compile(r"(?:[=,+\-.:&|<]|->|=>|\b(?:where|else|extends|with))$")
 _KOTLIN_LEAD_RX = re.compile(
     r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|by)\b"
     r"|(?:(?:private|protected|internal|public)\s+)?(?:get|set)\b\s*(?:\(|$))"
@@ -242,6 +274,12 @@ def _scan_item(
     """`(0-based last line, (line, col) of the body's opening brace or None)` of the item at line `i`."""
     pd = bd = 0
     open_at: tuple[int, int] | None = None
+    scala_indent_body = False
+    base_indent = len(ml[i]) - len(ml[i].lstrip(" \t"))
+    is_scala_member_start = (
+        lead_rx is _SCALA_LEAD_RX
+        and bool(_SCALA_DEF_RX.match(ml[i].lstrip()) or _SCALA_VAL_RX.match(ml[i].lstrip()))
+    )
     for j in range(i, hi):
         line = ml[j]
         for m in _PUNCT_RX.finditer(line):
@@ -266,6 +304,8 @@ def _scan_item(
                 return j, open_at
         if semi or pd > 0 or bd > 0 or not line.strip():
             continue
+        if is_scala_member_start and not scala_indent_body and line.rstrip().endswith("="):
+            scala_indent_body = True
         if _TAIL_RX.search(line.rstrip()):
             continue
         nxt = j + 1
@@ -273,6 +313,32 @@ def _scan_item(
             nxt += 1
         if nxt < hi and lead_rx is not None and lead_rx.match(ml[nxt]):
             continue
+        # Scala 3 significant-indentation braceless def/val/given body (e.g. `def read(...) =\n  val ...`)
+        if scala_indent_body and nxt < hi:
+            nxt_stripped = ml[nxt].lstrip(" \t")
+            nxt_indent = len(ml[nxt]) - len(nxt_stripped)
+            if nxt_indent > base_indent and not nxt_stripped.startswith(("}", ")")):
+                continue
+        # Scala curried multi-param-list header (`class Foo(...)\n  (implicit ec: ...) extends ... {`)
+        if (
+            open_at is None
+            and lead_rx is _SCALA_LEAD_RX
+            and line.rstrip().endswith(")")
+            and nxt < hi
+            and ml[nxt].lstrip().startswith("(")
+            and (_SCALA_TYPE_RX.match(ml[i].lstrip()) or _SCALA_DEF_RX.match(ml[i].lstrip()))
+        ):
+            continue
+        # Kotlin: `class Foo\n@InternalApi\n@JvmOverloads constructor(...) {`
+        if open_at is None and lead_rx is _KOTLIN_LEAD_RX and nxt < hi and re.match(r"\s*(?:@[A-Za-z_]|(?:(?:private|protected|internal|public)\s+)?constructor\b)", ml[nxt]):
+            if re.match(r"^\s*(?:(?:public|private|protected|internal|sealed|open|abstract|final|data|value|enum|inner|annotation|expect|actual)\s+)*class\b", ml[i]):
+                k = nxt
+                while k < hi and (not ml[k].strip() or ml[k].lstrip().startswith("@")):
+                    if re.search(r"\bconstructor\b", ml[k]):
+                        break
+                    k += 1
+                if k < hi and re.search(r"\bconstructor\b", ml[k]):
+                    continue
         return j, open_at
     return hi - 1, open_at
 
@@ -460,6 +526,12 @@ def _classify_semi(h: str, cls: str, ckind: str, has_body: bool, cs: bool):  # -
 
 
 def _classify_java(h: str, cls: str, ckind: str, has_body: bool):
+    if cls and has_body and h.strip() == "static":
+        return ("member", "static_init", "method")
+    if not cls and has_body:
+        m_mod = re.match(r"^(?:open\s+)?module\s+([A-Za-z_][\w.]*)$", h.strip())
+        if m_mod:
+            return ("type", m_mod.group(1), "module")
     return _classify_semi(h, cls, ckind, has_body, False)
 
 
@@ -523,7 +595,7 @@ _SW_MODS = (
     r"|borrowing|prefix|postfix|infix)(?:\s*\(\s*\w+\s*\))?\s+)*"
 )
 _SW_NAME = r"[A-Za-z_]\w*|`[^`]+`"
-_SW_FUNC_RX = re.compile(r"^" + _SW_MODS + r"func\s+(" + _SW_NAME + r"|[^\s\w(]+)")
+_SW_FUNC_RX = re.compile(r"^" + _SW_MODS + r"(?:func|macro)\s+(" + _SW_NAME + r"|[^\s\w(]+)")
 _SW_INIT_RX = re.compile(r"^" + _SW_MODS + r"(init|subscript)\s*[?!]?\s*(?:<[^>]*>)?\s*\(")
 _SW_DEINIT_RX = re.compile(r"^deinit\b")
 _SW_PROP_RX = re.compile(r"^" + _SW_MODS + r"(?:let|var)\s+(" + _SW_NAME + r")")
@@ -569,12 +641,23 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
     m = _SCALA_TYPE_RX.match(h)
     if m:
         return ("type", m.group(2).strip("`"), m.group(1))
+    m_ext = re.match(r"^extension\b(?:\s*\[[^\]]*\])?\s*\(\s*(?:[^:)]+:\s*)?([A-Za-z_][\w.]*)", h)
+    if m_ext and has_body:
+        return ("type", f"ext_{m_ext.group(1)}", "extension")
     m = _SCALA_DEF_RX.match(h)
     if m:
         return ("member", m.group(1).strip("`"), func_kind)
     m = _SCALA_VAL_RX.match(h)
     if m:
         return ("member", m.group(1).strip("`"), "const")
+    if cls and has_body:
+        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite)\s*\(", h)
+        if m_dsl:
+            return ("member", m_dsl.group(1), "method")
+        m_spec = re.search(r"\b(should|must|can|when|which|in)\s*(?:forAll\b.*)?$", h)
+        if m_spec:
+            kw = m_spec.group(1)
+            return ("member", kw, "method") if kw == "in" else ("type", kw, "spec")
     return None
 
 
@@ -781,6 +864,11 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 sig = f"{sig}; {kw} {shown}" if sig else f"{kw} {shown}"
             out.insert(0, make(f"{path}::imports", "imports", start + 1, end, _clip(sig)))
     out.sort(key=lambda ev: ev.start_line)
+    if not out:
+        non_empty = [idx for idx, ln in enumerate(lines) if ln.strip()]
+        if non_empty:
+            st0, en0 = non_empty[0], non_empty[-1]
+            out.append(make(f"{path}::comment_only", "block", st0 + 1, en0 + 1, _clip(lines[st0].strip())))
     return tuple(out)
 
 

@@ -367,10 +367,26 @@ def plan_minimal_builds(
         by_wave[norm_wave[wave_of[i]]].append(t)
 
     # 4. Optimal Risk-Stratified, Tempo-Aware Batching inside each Wave (Dorfman / Hwang + Common-Tone packing)
+    # Loss-band guard: for k=2 with binary bisection E[builds]/k = 0.5 + (1 - (1-p)^2) >= 1.0
+    # whenever p >= 1 - 1/sqrt(2) ~= 0.293 (the verified (0.293, 0.44] net-loss band). Cap at k=1
+    # whenever failure_rate_p >= 0.25 so group testing never costs more than naive 1.0 build/ticket.
     p_eff = max(0.0, min(0.5, float(failure_rate_p)))
-    raw_k_star = max(1, min(8, int(round(1.0 / math.sqrt(max(p_eff, 0.005))))))
+    if p_eff >= 0.25:
+        raw_k_star = 1
+    else:
+        raw_k_star = max(1, min(8, int(round(1.0 / math.sqrt(max(p_eff, 0.005))))))
+        while raw_k_star > 1 and (_expected_builds_for_batch(raw_k_star, p_eff) / raw_k_star) >= 1.0:
+            raw_k_star -= 1
     # Tempo adjustment: fast-build repos (< 2s) favor small feedback batches (k <= 2); slow builds use full Dorfman k*
-    if build_seconds is not None and build_seconds < 2.0:
+    if p_eff >= 0.25:
+        tempo_band = (
+            "presto"
+            if (build_seconds is not None and build_seconds < 2.0)
+            else ("moderato" if (build_seconds is not None and build_seconds < 15.0) else ("largo" if build_seconds is not None else "default"))
+        )
+        k_star = 1
+        green_cap = 1
+    elif build_seconds is not None and build_seconds < 2.0:
         tempo_band = "presto"
         k_star = min(raw_k_star, 2)
         green_cap = min(max_green_batch, 4)
@@ -382,6 +398,8 @@ def plan_minimal_builds(
         tempo_band = "largo" if build_seconds is not None else "default"
         k_star = raw_k_star
         green_cap = max(1, min(max_green_batch, 2 * k_star))
+    while green_cap > 1 and (_expected_builds_for_batch(green_cap, p_eff) / green_cap) >= 1.0:
+        green_cap -= 1
 
     waves_out: list[dict[str, Any]] = []
     total_batches = 0

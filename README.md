@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](tests/test_zero_deps.py)
-[![Tests](https://img.shields.io/badge/Tests-317%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-420%20Passing-2ea44f.svg)](.github/workflows/ci.yml)
 [![MCP Schema](https://img.shields.io/badge/MCP%20Tools-7%20Tools%20%3C1k%20Tokens-6f42c1.svg)](prism/mcp_server.py)
 
 Prism solves three daily problems for developers and AI teams—locally on your CPU, in milliseconds, with **zero third-party runtime dependencies** and **zero LLM calls**:
@@ -120,6 +120,32 @@ Full reproducible tables & commands: **[`docs/LLM_TRIAD_AUDIT.md`](docs/LLM_TRIA
 
 ---
 
+## Prompt Linting, Trajectory Watchdog & Counterfactual Replay
+
+Beyond static code compression and repo X-Ray, Prism includes a zero-dependency **live agent-control stack** (`prism.prompt_lint`, `prism.watchdog`, `prism.replay`) calibrated across **`82,745` public rows** (`SWE-bench Verified`, `SWE-smith`, `WildChat-1M`, `LMArena-140k` — see [`docs/open-prompt-and-trajectory-benchmarks.md`](docs/open-prompt-and-trajectory-benchmarks.md)) and **`32` live hermetic multi-model replay runs**:
+
+```bash
+# 1. Pre-flight prompt lint (4-part contract + Kolmogorov floor + prose-vocoder diff audit)
+python3 -m prism.prompt_lint --file task.md --strict
+python3 -m prism.prompt_lint --file task.md --diff landed.diff
+
+# 2. Trajectory Watchdog (rabbit-hole circuit breaker + 6-line State-Packet Reset)
+python3 -m prism.watchdog trajectory.json --max-turns 30 --max-stuck 2
+
+# 3. Hermetic counterfactual prompt-token & budget replay (claude or agy backends)
+python3 -m prism.replay --spec replay_spec.json --out-json results.json
+```
+
+### Three Empirically Validated Safeguards
+
+| Safeguard | Problem Caught in Live Replays | What Prism Enforces | Measured Effect |
+|---|---|---|---|
+| **1. Proportional Multi-File Nyquist Budgeting** (`prism.replay`) | Linear truncation (`rendered[:max_chars]`) below `1k` tokens (`>40×`) amputated tail files on a `5`-file (`42.4k`-tok) task, spiking fresh uncached input **`+56%`** above raw and bloating patch churn (`303` vs `257` LOC). | Water-filling per-file budget allocation guarantees every target file stays represented even under tight budgets; optimal Nyquist band sits at **`1,400–5,000` tok (`8×–30×`)**. | **`-52.7%` cache reads / `-50.2%` peak context** on a `34.3k`-tok monolith (`14.2×` map) and **`-21.1%` total input** on a `42.4k`-tok 5-file cluster at `100%` test parity. |
+| **2. Watchdog Checkpoint Gate & State-Packet Reset** (`prism.watchdog`, `prism.replay`) | On `3,013` `SWE-smith` runs (`1.34B` tok), **`66.4%`** of compute burned on failures after resolve rate peaked at `11–20` turns; yet resetting an agent at Turn `10` *before its first edit* (`diff == 0`) discarded `81k` tokens of cold-read state and failed (`0` edits). | **`should_reset(has_diff=...)`** defers pure turn-cap resets during healthy zero-diff read phases (up to a `1.5×` hard ceiling), fires immediately once edits exist or stalls hit (`stuck >= 2` / `novelty < 22%`), strips placeholder tool steps from Line 2, and injects a balanced Prism skeleton into Stage 2. | **`-19.9%` cache reads**, **`-15.7%` total input**, and **`-12.1%` peak context** on live Stage-2 reset recovery (`178/178` tests passing). |
+| **3. Signal-Dense Prompt Contract & Kolmogorov Floor** (`prism.prompt_lint`) | Omitting a single accounting boundary invariant caused **3 independent frontier models** to fail the exact same regression test (`177/178`); over-compressing a `5`-file spec into telegraphic `181`-tok shorthand triggered **`+472k` extra cache reads (`3,470×` penalty)** and `5` failures (`173/178`). | Scores all 4 slots (**Anchor**, **Passband**, **Boundary Invariants**, **De-Esser**), awards full boundary credit to **explicit positive *or* negative phrasing** (ablation proved boundary semantics, not the word `"Never"`, drives `178/178` compliance), and warns when `>=4`-file prompts dip below the `~190`-tok Kolmogorov floor. | **`178/178`** cross-family pass parity (fewest turns & lowest cache reads with explicit positive bounds) and **`100%` 70-day longitudinal test parity** when public interface Anchors are named. |
+
+---
+
 ## How Prism Works (Plain English)
 
 ```mermaid
@@ -172,9 +198,9 @@ assert t2.prefix_intact is True
 
 | Directory | Runtime Dependencies | What Lives Here |
 |---|---|---|
-| [`prism/`](prism/) | **None (Python 3.10+ stdlib only)** | Production core: `cli.py`, `skeleton.py` + polyglot extractors (`30+` langs), `bands.py`, `mcp_server.py`, `eidophone.py`, `autocomplete.py`, `llm_anatomy.py`, `adoption_planner.py`, `log_filter.py`, `binary_xray.py`, `hub.py`. Enforced by [`tests/test_zero_deps.py`](tests/test_zero_deps.py). |
+| [`prism/`](prism/) | **None (Python 3.10+ stdlib only)** | Production core: `cli.py`, `skeleton.py` + polyglot extractors (`30+` langs), `bands.py`, `dsp_fx.py`, `mcp_server.py`, `eidophone.py`, `autocomplete.py`, `llm_anatomy.py`, `adoption_planner.py`, `log_filter.py`, `binary_xray.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`. Enforced by [`tests/test_zero_deps.py`](tests/test_zero_deps.py). |
 | [`scripts/`](scripts/) | Optional (`pypdf` for PDF ingest) | Open-access corpus crawlers & reproducible benchmark runners (`llm_corpus_ingest.py`, `run_llm_anatomy_audit.py`, `oss_corpus_crawler.py`). |
-| [`docs/`](docs/) | — | [`LLM_TRIAD_AUDIT.md`](docs/LLM_TRIAD_AUDIT.md), [`how-prism-works.md`](docs/how-prism-works.md) (visual walkthrough & formal math), [`proof_points/UPSTREAM_BUG_BRIEFS.md`](docs/proof_points/UPSTREAM_BUG_BRIEFS.md), [`ROADMAP.md`](docs/ROADMAP.md). |
+| [`docs/`](docs/) | — | [`LLM_TRIAD_AUDIT.md`](docs/LLM_TRIAD_AUDIT.md), [`open-prompt-and-trajectory-benchmarks.md`](docs/open-prompt-and-trajectory-benchmarks.md), [`how-prism-works.md`](docs/how-prism-works.md) (visual walkthrough & formal math), [`proof_points/UPSTREAM_BUG_BRIEFS.md`](docs/proof_points/UPSTREAM_BUG_BRIEFS.md), [`ROADMAP.md`](docs/ROADMAP.md). |
 | [`lab/`](lab/) | Optional (`pip install -e ".[lab]"`) | Experimental NumPy / WordNet research sandbox: FFT spectroscopy, rework-risk knob simulator, ASCII fluid visualizer ([`lab/README.md`](lab/README.md)). |
 | [`notes/`](notes/) | — | Chronological engineering notes, honest negative results, and falsification experiments ([`notes/README.md`](notes/README.md)). |
 
@@ -189,7 +215,7 @@ Prism is MIT-licensed and designed to be extended cleanly without external depen
 - **Add an eval/dataset benchmark plugin:** Hook `prism xray --llm --json` into GitHub Actions, `inspect_ai`, `lm-evaluation-harness`, `datatrove`, or `dolma` pipelines.
 
 ```bash
-# Run full test suite (core zero-dep guard + 317 tests)
+# Run full test suite (core zero-dep guard + 420 tests)
 pip install -e ".[dev]"
 pytest -q
 ```

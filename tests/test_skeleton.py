@@ -21,7 +21,7 @@ from prism.skeleton import (
 )
 
 REPO = Path(__file__).resolve().parents[1]
-CORE = ("prism/skeleton.py", "prism/bands.py", "prism/hub.py", "docs/how-prism-works.md")
+CORE = ("prism/skeleton_types.py", "prism/skeleton.py", "prism/bands.py", "prism/hub.py", "docs/how-prism-works.md")
 
 RECORDS = '''"""Records: parse and keep."""
 from __future__ import annotations
@@ -242,7 +242,7 @@ def test_the_header_counts_the_text_it_heads():
 def test_a_task_shows_the_entries_it_names_in_full():
     _, events = _core()
     modes = {ce.event.event_id: ce.mode for ce in compress_skeleton(events, task="where are tokens estimated?").events}
-    assert modes["prism/skeleton.py::estimate_tokens"] == "full"
+    assert modes["prism/skeleton_types.py::estimate_tokens"] == "full"
     assert list(modes.values()).count("full") <= 5
     # "refuses" meets `_Refused`: words match by their stems.
     modes = {ce.event.event_id: ce.mode for ce in compress_skeleton(events, task="what the hub refuses").events}

@@ -44,6 +44,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from prism.bands import SE_BIN_KEYS
+from prism.recursive import POLES_12, _score_unit_poles
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -105,13 +106,179 @@ _CODE_KINDS: frozenset[str] = frozenset(
 )
 _MOD_STOP: frozenset[str] = frozenset(
     {
+        # Python / JS / TS / Go / Rust / C / C++ syntax & ubiquitous boilerplate
         "def", "class", "return", "none", "true", "false", "self", "cls", "assert",
         "pytest", "test", "import", "from", "with", "pass", "raise", "except", "try",
         "elif", "else", "for", "while", "async", "await", "yield", "lambda", "and",
         "not", "str", "int", "float", "bool", "dict", "list", "set", "tuple", "any",
         "path", "len", "range", "print", "type", "isinstance", "getattr", "setattr",
+        "void", "const", "static", "struct", "enum", "union", "typedef", "inline",
+        "extern", "sizeof", "auto", "nullptr", "null", "nil", "var", "func", "pub",
+        "mut", "let", "impl", "trait", "match", "switch", "case", "break", "continue",
+        "default", "include", "define", "ifdef", "ifndef", "endif", "pragma",
+        "unsigned", "signed", "long", "short", "double", "char", "byte", "string",
+        "uint", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64",
+        "size_t", "ssize_t", "uintptr_t", "intptr_t", "usize", "isize",
+        "this", "super", "public", "private", "protected", "override", "virtual",
+        "final", "namespace", "using", "template", "typename", "package", "interface",
+        "defer", "select", "goto", "new", "delete", "throw", "catch", "finally",
+        "err", "error", "ctx", "val", "value", "ret", "res", "result", "tmp", "idx",
+        "index", "ptr", "cap", "size", "count", "num", "data", "buf", "buffer",
+        "info", "flag", "flags", "mode", "state", "name", "item", "node", "next",
+        "prev", "head", "tail", "start", "end", "min", "max", "get", "set", "add",
+        "init", "free", "make", "copy", "check", "status", "offset", "length",
+        "handle", "context", "config", "options", "params", "args", "out", "src", "dst",
+        "key", "keys", "msg", "req", "resp", "file", "line", "lines", "char", "bytes",
+        "ok", "done", "ready", "valid", "empty", "full", "first", "last", "cur", "curr",
+        "tostring", "hashcode", "equals", "clone", "display", "debug", "format", "fmt",
+        "println", "printf", "fprintf", "snprintf", "assert_eq", "expect", "unwrap",
+        "strcmp", "strlen", "memcpy", "memset", "memmove",
     }
 )
+_PROSE_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".txt", ".rst", ".org", ".adoc"})
+_PROSE_DATE_RX = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b", re.IGNORECASE)
+_PROSE_WORD_RX = re.compile(r"[a-z][a-z0-9_.-]{2,}")
+_PROSE_PATH_RX = re.compile(
+    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8})\b"
+)
+_PROSE_FILE_RX = re.compile(
+    r"\b([A-Za-z0-9_-]{2,48}\.(?:py|ts|tsx|js|jsx|rs|go|cpp|hpp|c|h|sql|sh|ps1|md|json|yaml|yml|toml))\b"
+)
+_PROSE_BACKTICK_RX = re.compile(r"`([A-Za-z_][A-Za-z0-9_.:/-]{1,64})`")
+_PROSE_NEG_BOUND_RX = re.compile(
+    r"\b(?:never|must\s+not|do\s+not|don't|only|without|refuse|forbid|exclude|"
+    r"fail[- ]closed|read[- ]only|cannot|no\s+(?:writes?|deletes?|network|loop))\b",
+    re.IGNORECASE,
+)
+_DIFF_DEF_RX = re.compile(
+    r"^[+-]\s*(?:def|async\s+def|class|function|export\s+(?:async\s+)?function|const|struct|fn)\s+"
+    r"([A-Za-z_][A-Za-z0-9_]{2,48})\b",
+    re.MULTILINE,
+)
+_DIFF_FILE_RX = re.compile(r"^(?:\+\+\+\s+b/|---\s+a/)([^\s\t]+)", re.MULTILINE)
+_PROSE_STOP: frozenset[str] = frozenset(
+    {
+        "the", "and", "that", "this", "with", "from", "have", "been", "were", "what",
+        "when", "where", "which", "their", "there", "these", "those", "about", "into",
+        "over", "under", "after", "before", "only", "just", "also", "more", "most",
+        "some", "each", "very", "such", "than", "then", "them", "they", "will", "would",
+        "could", "should", "does", "done", "make", "made", "your", "here", "none",
+        "still", "same", "next", "first", "last", "work", "file", "files", "line",
+        "lines", "commit", "diff", "change", "changes", "note", "notes", "date",
+    }
+)
+
+
+def _prose_token_set(text: str) -> set[str]:
+    """Normalize prose/markdown into date-stripped content words for fuzzy matching."""
+    cleaned = _PROSE_DATE_RX.sub(" ", text).lower()
+    return {
+        tok
+        for tok in _PROSE_WORD_RX.findall(cleaned)
+        if tok not in _PROSE_STOP and tok not in _MOD_STOP and not tok.isdigit()
+    }
+
+
+def _prose_bigrams(text: str) -> set[tuple[str, str]]:
+    """Extract per-line content-word bigrams for cross-band prose/diff resonance."""
+    out: set[tuple[str, str]] = set()
+    for ln in text.splitlines():
+        cleaned = _PROSE_DATE_RX.sub(" ", ln).lower()
+        words = [
+            tok
+            for tok in _PROSE_WORD_RX.findall(cleaned)
+            if tok not in _PROSE_STOP and tok not in _MOD_STOP and not tok.isdigit()
+        ]
+        for a, b in zip(words, words[1:]):
+            if a != b:
+                out.add((a, b))
+    return out
+
+
+def _is_prose_carrier(
+    carrier_sources: Mapping[str, str],
+    carrier_events: Sequence[SkeletonEvent],
+    carrier_mode: str,
+) -> bool:
+    if carrier_mode == "prose":
+        return True
+    if carrier_mode == "code":
+        return False
+    if carrier_mode != "auto":
+        raise ValueError(f"carrier_mode must be 'auto', 'code', or 'prose'; got {carrier_mode!r}")
+    if any(ev.kind in _CODE_KINDS for ev in carrier_events):
+        return False
+    if carrier_sources and all(
+        any(p.lower().endswith(suf) for suf in _PROSE_SUFFIXES) for p in carrier_sources
+    ):
+        return True
+    return bool(carrier_events) and all(ev.kind not in _CODE_KINDS for ev in carrier_events)
+
+_LICENSE_BANNER_RX = re.compile(
+    r"\b(?:copyright|all rights reserved|spdx-license-identifier|apache license|mit license|bsd license|permission is hereby granted)\b",
+    re.IGNORECASE,
+)
+
+# Cross-language architectural motif detectors for language-agnostic Mid/Side contrast
+_ARCH_MOTIF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("durability_watermark", re.compile(r"\b(?:commit(?:ted|Index|To)|fsync|fdatasync|wal_[a-z0-9_]+|checkpoint|durable|watermark|appliedIndex|sync_data)\b", re.IGNORECASE)),
+    ("checksum_integrity", re.compile(r"\b(?:crc32|crc64|xxhash|sha256|checksum|digest|corrupt(?:ion)?|verify_?hash)\b", re.IGNORECASE)),
+    ("duty_cycle_pacing", re.compile(r"\b(?:token_?bucket|rate_?limit|pacer|pacing|burst|tenacity|time_?limit|budget_?us|throttle|backpressure|duty_?cycle|dutyCycle|slowTick)\b", re.IGNORECASE)),
+    ("atomic_cas_gate", re.compile(r"\b(?:compare_?exchange|CompareAndSwap|atomic_?fetch|cas_|__sync_bool_compare|__sync_val_compare)\b")),
+    ("memory_ordering_fence", re.compile(r"\b(?:atomic_?load|atomic_?store|memory_order_(?:acquire|release|acq_rel|seq_cst)|atomic_thread_fence|smp_[rw]?mb|__atomic_load)\b")),
+    ("rwlock_generation", re.compile(r"\b(?:RLock|RUnlock|shared_lock|unique_lock|rwlock|genid|seq_?lock|tbl_chng_cnt|read_?lock|write_?lock)\b")),
+    ("event_loop_poll", re.compile(r"\b(?:epoll|kqueue|io_uring|aeProcessEvents|uv__io|poll|selector|event_?loop|wakeup|async_?cb)\b")),
+    ("timer_deadline", re.compile(r"\b(?:timer|deadline|timeout|earliest_?timer|monotonic|steady_clock|elapsed|backoff|jitter)\b", re.IGNORECASE)),
+    ("ring_buffer_queue", re.compile(r"\b(?:ring_?buff?(?:er)?|circular_?buff?(?:er)?|mpsc|spsc|fifo|queue_?push|dequeue|work_?queue|backlog|sequence_?barrier|gating_?seq)\b", re.IGNORECASE)),
+    ("eviction_cache_sweep", re.compile(r"\b(?:evict(?:ion)?|lru|lfu|sweep|cache_?count|maxmemory|expire|ttl|reclaim)\b", re.IGNORECASE)),
+    ("state_machine_reset", re.compile(r"\b(?:reset|become(?:Leader|Follower|Candidate)|transition|step_?down|term|quorum|election|unwind)\b|catch\s*\(\s*\.\.\.\s*\)")),
+    ("arena_pool_alloc", re.compile(r"\b(?:arena|slab|freelist|bump_?alloc|pool_?alloc|refcount|rc_inc|rc_dec|mmap)\b", re.IGNORECASE)),
+    ("trie_radix_btree", re.compile(r"\b(?:trie|radix_?tree|b_?tree|btree|sublist|prefix_?tree|patricia)\b", re.IGNORECASE)),
+    ("zero_alloc_hotpath", re.compile(r"\b(?:noexcept|static_assert|stack_?alloc|fixed_?cap|prealloc|realtime|audio_?thread|no_?alloc)\b", re.IGNORECASE)),
+    ("fail_closed_invariant", re.compile(r"\b(?:abort|panic|unreachable|invariant|fail_?closed|sodium_misuse|ORT_ENFORCE|debug_assert)\b")),
+    ("capability_confinement", re.compile(r"\b(?:sandbox|confin|capability|allowlist|denylist|bounds_?check|mprotect|pledge|unveil)\b", re.IGNORECASE)),
+    ("backpressure_flow_control", re.compile(r"\b(?:backpressure|flow_?control|credit|window_?size|high_?water|low_?water|congestion|cwnd|offer_?failed|wait_for_capacity)\b", re.IGNORECASE)),
+    ("epoch_reclamation", re.compile(r"\b(?:quiescent|rcu_[a-z0-9_]+|hazard_?ptr|retire_?[a-z0-9_]*|defer_?free|gc_?step|gc_?sweep|epoch_?reclaim)\b", re.IGNORECASE)),
+    ("lifecycle_phase_guard", re.compile(r"\b(?:Finalize|is_?finalized|freeze|frozen|sealed|Forbid|DemandFinalized|assert_?phase|immutable_?after)\b")),
+)
+
+
+_NOT_IMPL_STUB_RX = re.compile(
+    r"\b(?:NotImplemented(?:Exception|Error)|UnsupportedOperationException|unimplemented!|todo!|NotImplementedError)\b"
+)
+_PRINT_DUMP_LEAF_RX = re.compile(r"(?:^|_)(?:print|dump|debug|format|show|trace|stringify)(?:_|$)", re.IGNORECASE)
+_INLINE_TEST_LEAF_RX = re.compile(r"^(?:TEST_CASE|TEST_F|TEST_P|TEST|BENCHMARK|test_[a-z0-9_]+)$")
+_NON_ENT_POLES: tuple[str, ...] = tuple(p for p in POLES_12 if p != "ENT")
+
+
+def _strip_block_comments(text: str) -> str:
+    return re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+
+
+def _compute_12pole_vector(text: str) -> dict[str, float]:
+    counts = _score_unit_poles(text)
+    total = float(sum(counts.values()))
+    if total <= 0.0:
+        return {p: 0.0 for p in POLES_12}
+    return {p: round(counts.get(p, 0.0) / total, 4) for p in POLES_12}
+
+
+def _cosine_similarity(vec_a: Mapping[str, float], vec_b: Mapping[str, float], keys: Sequence[str] = POLES_12) -> float:
+    dot = sum(vec_a.get(k, 0.0) * vec_b.get(k, 0.0) for k in keys)
+    na = math.sqrt(sum(vec_a.get(k, 0.0) ** 2 for k in keys))
+    nb = math.sqrt(sum(vec_b.get(k, 0.0) ** 2 for k in keys))
+    if na <= 1e-12 or nb <= 1e-12:
+        return 0.0
+    return max(0.0, min(1.0, dot / (na * nb)))
+
+
+def _detect_arch_motifs(text: str) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for name, rx in _ARCH_MOTIF_PATTERNS:
+        cnt = len(rx.findall(text))
+        if cnt >= 2:
+            found[name] = cnt
+    return found
 
 
 def _rebuild_comp(comp: CompressedSkeleton, items: Sequence[CompressedEvent]) -> CompressedSkeleton:
@@ -136,7 +303,8 @@ def _rebuild_comp(comp: CompressedSkeleton, items: Sequence[CompressedEvent]) ->
 def _slice_event_body(ev: SkeletonEvent, source_text: str) -> str:
     if not source_text:
         return ""
-    lines = source_text.splitlines()
+    from prism.skeleton import split_source_lines
+    lines = split_source_lines(source_text)
     s = max(0, ev.start_line - 1)
     e = min(len(lines), ev.end_line)
     return "\n".join(lines[s:e])
@@ -906,13 +1074,33 @@ def apply_lookahead_soft_knee(
 # ---------------------------------------------------------------------------
 
 
-def _norm_body_hash(text: str) -> str:
+def _norm_body_hash(text: str) -> str | None:
+    """Hash normalized substantive code lines; return None for empty/comment/license blocks."""
+    if _LICENSE_BANNER_RX.search(text[:800]) and len(text.splitlines()) <= 45:
+        stripped_non_cmt = [
+            ln.strip()
+            for ln in _strip_block_comments(text).splitlines()
+            if ln.strip() and not ln.strip().startswith(("#", "//", "*", "--"))
+        ]
+        if len(stripped_non_cmt) <= 2:
+            return None
+    cleaned = _strip_block_comments(text)
     norm_lines = [
         re.sub(r"\s+", " ", ln.strip())
-        for ln in text.splitlines()
-        if ln.strip() and not ln.strip().startswith(("#", "//"))
+        for ln in cleaned.splitlines()
+        if ln.strip() and not ln.strip().startswith(("#", "//", "*", "--"))
     ]
-    return hashlib.sha256("\n".join(norm_lines).encode("utf-8", errors="replace")).hexdigest()[:16]
+    joined = "\n".join(norm_lines)
+    # Require substantive non-comment code so empty/comment/preprocessor stubs never collide on sha256("")
+    if not norm_lines or len(re.sub(r"[\s{}\[\]();,]", "", joined)) < 24:
+        return None
+    return hashlib.sha256(joined.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+_GENERIC_MID_LEAF_RX = re.compile(
+    r"^(?:__doc__|__file__|__main__|imports|config_L\d+(?:#\d+)?|sec_L\d+(?:#\d+)?|"
+    r"chunk_\d+(?:#\d+)?|[A-Za-z0-9_.-]+:L\d+(?:#\d+)?)$"
+)
 
 
 def _leaf_name(ev: SkeletonEvent) -> str:
@@ -925,8 +1113,16 @@ def mid_side_encode(
     *,
     task: str = "",
     budget_tokens: int = 2_000,
+    fuzzy_mid_threshold: float = 0.50,
 ) -> dict[str, Any]:
-    """Ch. 10 Mid/Side (`M/S`) Matrix: emit shared core ONCE (Mid) and unique deltas per channel (Side)."""
+    """Ch. 10 Mid/Side (`M/S`) Matrix: emit shared core ONCE (Mid) and unique deltas per channel (Side).
+
+    For non-code prose/markdown channels (e.g. daily check-in logs, backlog snapshots,
+    multi-turn transcripts), ``fuzzy_mid_threshold`` (default ``0.50``; set ``<= 0`` to
+    disable) clusters near-duplicate sections across distinct files via date-stripped
+    Jaccard similarity so each repeated block emits ONCE in Mid and ONLY its compact
+    unified diff lands in subsequent Side channels.
+    """
     paths = list(sources_by_path.keys())
     raw_total = sum(estimate_tokens(t) for t in sources_by_path.values())
     if len(paths) < 2:
@@ -961,8 +1157,11 @@ def mid_side_encode(
                 continue
             body = _slice_event_body(ev, src)
             h = _norm_body_hash(body)
-            by_hash[h].append((p, ev, body))
-            by_leaf[_leaf_name(ev)].append((p, ev, body))
+            if h is not None:
+                by_hash[h].append((p, ev, body))
+            leaf_nm = _leaf_name(ev)
+            if ev.kind not in ("doc", "block") and leaf_nm not in ("__doc__", "imports"):
+                by_leaf[leaf_nm].append((p, ev, body))
             all_evs.append(ev)
 
     rel_map: dict[str, float] = {}
@@ -1004,6 +1203,9 @@ def mid_side_encode(
     shared_divergent_count = 0
 
     for leaf, grp in sorted(by_leaf.items()):
+        # Never merge generic/positional chunk/doc labels (e.g. `config_L1`, `__doc__`, `kcfg:L1`)
+        if _GENERIC_MID_LEAF_RX.match(leaf):
+            continue
         # Skip ones already captured identically across all occurrences
         rem = [(p, ev, b) for p, ev, b in grp if ev.event_id not in mid_identical_ids]
         distinct_files = list(dict.fromkeys(p for p, _, _ in rem))
@@ -1012,7 +1214,16 @@ def mid_side_encode(
         shared_divergent_count += 1
         base_p, base_ev, base_body = rem[0]
         locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for p, ev, _ in rem[:4])
-        mid_blocks.append(f"## MID · Shared Contract `{leaf}` [{locs}]\n{base_ev.signature}")
+        distinct_sigs = list(dict.fromkeys(ev.signature.strip() for _, ev, _ in rem))
+        if len(distinct_sigs) > 1:
+            sig_preview = "\n".join(f"  - {p}: {ev.signature}" for p, ev, _ in rem[:4])
+            mid_blocks.append(
+                f"## MID · Shared Contract `{leaf}` (values/bodies DIFFER — see Side diffs) [{locs}]\n{sig_preview}"
+            )
+        else:
+            mid_blocks.append(
+                f"## MID · Shared Contract `{leaf}` (divergent bodies — see Side diffs) [{locs}]\n{base_ev.signature}"
+            )
         for p, ev, body in rem:
             divergent_ids.add(ev.event_id)
         # Compute compact symmetric diff against base_p for each subsequent channel
@@ -1034,6 +1245,113 @@ def mid_side_encode(
                     clipped.append(f"... (+{len(diff_lines) - 24} diff lines; hydrate {ev.event_id})")
                 divergent_diffs[p].append("\n".join(clipped))
 
+    # 2c. Fuzzy Prose/Doc Mid Clustering (daily check-ins, transcripts, near-duplicate markdown sections)
+    fuzzy_mid_ids: set[str] = set()
+    fuzzy_mid_clusters = 0
+    if 0.0 < fuzzy_mid_threshold <= 1.0 and len(paths) >= 2:
+        path_order = {p: idx for idx, p in enumerate(paths)}
+        prose_pool: list[tuple[int, str, SkeletonEvent, str, set[str]]] = []
+        for p in paths:
+            src = sources_by_path[p]
+            for ev in events_by_path.get(p, ()):
+                if (
+                    ev.kind == "imports"
+                    or ev.kind in _CODE_KINDS
+                    or ev.event_id in mid_identical_ids
+                    or ev.event_id in divergent_ids
+                ):
+                    continue
+                body = _slice_event_body(ev, src)
+                toks = _prose_token_set(body)
+                if len(toks) >= 8:
+                    prose_pool.append((path_order[p], p, ev, body, toks))
+
+        # Score cross-file pairs above threshold and greedily build 1-per-file clusters
+        cand_pairs: list[tuple[float, int, int]] = []
+        for i in range(len(prose_pool)):
+            pi, _, _, _, ti = prose_pool[i]
+            for j in range(i + 1, len(prose_pool)):
+                pj, _, _, _, tj = prose_pool[j]
+                if pi == pj:
+                    continue
+                inter = len(ti & tj)
+                if inter < 5:
+                    continue
+                jac = inter / len(ti | tj)
+                if jac >= fuzzy_mid_threshold:
+                    cand_pairs.append((jac, i, j))
+        cand_pairs.sort(
+            key=lambda x: (
+                -x[0],
+                min(prose_pool[x[1]][0], prose_pool[x[2]][0]),
+                prose_pool[x[1]][2].event_id,
+                prose_pool[x[2]][2].event_id,
+            )
+        )
+
+        # Build greedy clusters anchored at the earliest-channel representative
+        claimed: set[int] = set()
+        clusters: list[tuple[float, list[tuple[int, str, SkeletonEvent, str]]]] = []
+        adj: dict[int, list[tuple[float, int]]] = defaultdict(list)
+        for jac, i, j in cand_pairs:
+            adj[i].append((jac, j))
+            adj[j].append((jac, i))
+
+        for jac, i, j in cand_pairs:
+            if i in claimed or j in claimed:
+                continue
+            # Anchor at whichever channel appears earlier in `paths`
+            seed = i if prose_pool[i][0] <= prose_pool[j][0] else j
+            partner = j if seed == i else i
+            used_paths = {prose_pool[seed][1], prose_pool[partner][1]}
+            members_idx = [seed, partner]
+            j_scores = [jac]
+            claimed.add(seed)
+            claimed.add(partner)
+            # Pull additional channels whose best match to the anchor meets threshold
+            for nb_jac, nb in sorted(adj[seed], key=lambda x: (-x[0], prose_pool[x[1]][0])):
+                if nb in claimed or prose_pool[nb][1] in used_paths:
+                    continue
+                used_paths.add(prose_pool[nb][1])
+                members_idx.append(nb)
+                j_scores.append(nb_jac)
+                claimed.add(nb)
+            members = sorted(
+                (prose_pool[idx][:4] for idx in members_idx),
+                key=lambda m: (m[0], m[2].start_line),
+            )
+            avg_jac = sum(j_scores) / len(j_scores)
+            clusters.append((avg_jac, members))
+
+        clusters.sort(key=lambda c: (-len(c[1]), -c[0], c[1][0][2].event_id))
+        for avg_jac, members in clusters:
+            fuzzy_mid_clusters += 1
+            _, base_p, base_ev, base_body = members[0]
+            locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for _, p, ev, _ in members[:4])
+            content = base_body if estimate_tokens(base_body) <= 140 else base_ev.signature
+            mid_blocks.append(
+                f"## MID · Fuzzy Baseline `{_leaf_name(base_ev)}` [{locs} | jaccard={avg_jac:.2f}]\n{content}"
+            )
+            for _, _, ev, _ in members:
+                fuzzy_mid_ids.add(ev.event_id)
+            base_lines = base_body.splitlines()
+            for _, p, ev, body in members[1:]:
+                diff_lines = list(
+                    difflib.unified_diff(
+                        base_lines,
+                        body.splitlines(),
+                        fromfile=f"{base_p}:{_leaf_name(base_ev)}",
+                        tofile=f"{p}:{_leaf_name(ev)}",
+                        n=1,
+                        lineterm="",
+                    )
+                )
+                if diff_lines:
+                    clipped = diff_lines[:20]
+                    if len(diff_lines) > 20:
+                        clipped.append(f"... (+{len(diff_lines) - 20} diff lines; hydrate {ev.event_id})")
+                    divergent_diffs[p].append("\n".join(clipped))
+
     # 3. Side Channels: unique symbols + divergent diffs per file
     side_blocks_by_file: dict[str, list[tuple[float, str]]] = defaultdict(list)
     for p in paths:
@@ -1043,7 +1361,12 @@ def mid_side_encode(
         for diff_txt in divergent_diffs.get(p, ()):
             side_blocks_by_file[p].append((2.0, diff_txt))
         for ev in events_by_path.get(p, ()):
-            if ev.kind == "imports" or ev.event_id in mid_identical_ids or ev.event_id in divergent_ids:
+            if (
+                ev.kind == "imports"
+                or ev.event_id in mid_identical_ids
+                or ev.event_id in divergent_ids
+                or ev.event_id in fuzzy_mid_ids
+            ):
                 continue
             src = sources_by_path[p]
             body = _slice_event_body(ev, src)
@@ -1056,6 +1379,41 @@ def mid_side_encode(
                 blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE stub]\n{ev.signature}"
             side_blocks_by_file[p].append((pri, blk))
         side_blocks_by_file[p].sort(key=lambda x: -x[0])
+
+    # Cross-language 12-band spectral similarity & architectural motif contrast (for A x B cross-domain pairs)
+    pole_vecs = {p: _compute_12pole_vector(sources_by_path[p]) for p in paths}
+    pair_cosines: list[float] = []
+    non_ent_cosines: list[float] = []
+    for i in range(len(paths)):
+        for j in range(i + 1, len(paths)):
+            pair_cosines.append(_cosine_similarity(pole_vecs[paths[i]], pole_vecs[paths[j]]))
+            non_ent_cosines.append(_cosine_similarity(pole_vecs[paths[i]], pole_vecs[paths[j]], _NON_ENT_POLES))
+    spectral_cosine = round(sum(pair_cosines) / max(1, len(pair_cosines)), 4) if pair_cosines else 0.0
+    spectral_distance = round(max(0.0, 1.0 - spectral_cosine), 4)
+    non_ent_spectral_cosine = round(sum(non_ent_cosines) / max(1, len(non_ent_cosines)), 4) if non_ent_cosines else 0.0
+    non_ent_spectral_distance = round(max(0.0, 1.0 - non_ent_spectral_cosine), 4)
+
+    motifs_by_file = {p: _detect_arch_motifs(sources_by_path[p]) for p in paths}
+    motif_doc_freq: Counter[str] = Counter()
+    for m_map in motifs_by_file.values():
+        for m_name in m_map:
+            motif_doc_freq[m_name] += 1
+    shared_motifs = sorted(m for m, c in motif_doc_freq.items() if c >= 2)
+    asymmetric_motifs: dict[str, list[str]] = {
+        p: sorted(m for m in motifs_by_file[p] if motif_doc_freq[m] == 1)
+        for p in paths
+    }
+
+    # Emit compact cross-language structural Mid block when lexical code Mid has no shared symbols/blocks
+    if shared_identical_count == 0 and shared_divergent_count == 0 and (shared_motifs or any(asymmetric_motifs.values())):
+        asym_parts = [f"{p}: [{', '.join(ms)}]" for p, ms in asymmetric_motifs.items() if ms]
+        motif_lines = [
+            f"## MID · Cross-Language Spectral & Motif Contrast (spectral_cos={spectral_cosine:.3f}, dist={spectral_distance:.3f})",
+            f"- shared_motifs: {', '.join(shared_motifs) if shared_motifs else '(none)'}",
+        ]
+        if asym_parts:
+            motif_lines.append("- asymmetric_motifs (transfer candidates): " + " | ".join(asym_parts))
+        mid_blocks.append("\n".join(motif_lines))
 
     # 4. Pack Mid + Side cleanly under budget_tokens
     task_hdr = f" | task: {task[:120]}" if task.strip() else ""
@@ -1104,13 +1462,14 @@ def mid_side_encode(
     body = f"{mid_body}\n\n{side_body}"
     pkt_tok = estimate_tokens(header + "\n" + body) + 40
     packet = ""
+    fuzzy_note = f", fuzzy={fuzzy_mid_clusters}" if fuzzy_mid_clusters else ""
     for _ in range(5):
         ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
         saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
         footer = (
             f"\n# PRISM M/S FOOTER | raw={raw_total:,} tok -> ms={pkt_tok:,} tok ({ratio:.2f}x, {saved:.1f}% saved) "
             f"| mid={mid_tokens:,} tok, side={side_tokens:,} tok, width={stereo_width:.3f} "
-            f"| shared_imports={len(shared_imports)}, identical={shared_identical_count}, divergent={shared_divergent_count}"
+            f"| shared_imports={len(shared_imports)}, identical={shared_identical_count}, divergent={shared_divergent_count}{fuzzy_note}"
         )
         packet = f"{header}\n{body}\n{footer}\n"
         counted = estimate_tokens(packet)
@@ -1128,9 +1487,16 @@ def mid_side_encode(
         "mid_tokens": mid_tokens,
         "side_tokens": side_tokens,
         "stereo_width": stereo_width,
+        "spectral_cosine": spectral_cosine,
+        "spectral_distance": spectral_distance,
+        "non_ent_spectral_cosine": non_ent_spectral_cosine,
+        "non_ent_spectral_distance": non_ent_spectral_distance,
+        "shared_motifs": shared_motifs,
+        "asymmetric_motifs": asymmetric_motifs,
         "shared_imports": len(shared_imports),
         "shared_identical_blocks": shared_identical_count,
         "shared_divergent_symbols": shared_divergent_count,
+        "fuzzy_mid_clusters": fuzzy_mid_clusters,
         "truncated": truncated,
         "packet": packet,
     }
@@ -1150,12 +1516,23 @@ def vocoder_cross_synth(
     *,
     task: str = "",
     budget_tokens: int = 2_000,
+    carrier_mode: str = "auto",
 ) -> dict[str, Any]:
     """Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator).
 
     Modulator's 12-band envelope + symbol resonances gate the Carrier events; high-slew
     carrier functions receiving zero excitation surface as ``ring_diff_untested``.
+
+    ``carrier_mode`` (``'auto'`` | ``'code'`` | ``'prose'``):
+      - ``'code'``: classic symbol/call-site vocoder over code carriers.
+      - ``'prose'``: prose/prompt truth-auditor mode — resonates file paths, basenames,
+        backticked/diff-defined symbols, content bigrams, and negative-bound invariants
+        against a code/diff modulator, surfacing unmentioned diff anchors as
+        ``prompt_blind_spots`` and unmodulated prompt tokens as ``unexcited_waste_tokens``.
+      - ``'auto'``: selects ``'prose'`` when carrier events contain no code functions/classes
+        and carrier files are prose/markdown, else ``'code'``.
     """
+    effective_mode = "prose" if _is_prose_carrier(carrier_sources, carrier_events, carrier_mode) else "code"
     mod_plus_task = f"{modulator_text}\n{task}"
     raw_carrier_tok = sum(estimate_tokens(t) for t in carrier_sources.values())
     raw_mod_tok = estimate_tokens(modulator_text) if modulator_text else 0
@@ -1174,68 +1551,237 @@ def vocoder_cross_synth(
     mod_idents = {m.group(1).lower() for m in _IDENT_RX.finditer(mod_plus_task)} - _MOD_STOP
     mod_terms = {t for t in _terms(mod_plus_task) if len(t) >= 3 and t not in _MOD_STOP}
 
-    # Compute IDF across carrier events and high-pass filter out DC/common-mode domain nouns (>35% DF)
     n_carr = max(1, len(carrier_events))
-    df: Counter[str] = Counter()
-    for ev in carrier_events:
-        for t in ev.body_terms:
-            if t in mod_terms:
-                df[t] += 1
-    rare_mod_terms = {t for t in mod_terms if (df.get(t, 0) / n_carr) <= 0.35}
-
-    # 3. Multiply Modulator envelope onto every Carrier event + isolate Ring-Mod difference sideband
     scored: list[dict[str, Any]] = []
-    ring_diff_untested: list[dict[str, Any]] = []
+    ring_diff_strict: list[dict[str, Any]] = []
+    non_direct_code_rows: list[dict[str, Any]] = []
+    gated_boilerplate = 0
+    prose_audit: dict[str, Any] | None = None
 
-    for ev in carrier_events:
-        src = carrier_sources.get(ev.path, "")
-        leaf = _leaf_name(ev).split(".")[-1].lower()
-        # Cross-band harmonic coupling: direct symbol resonance isn't crushed when
-        # modulator is TEST/DOCS and carrier is BUSINESS/API/DB; matching band boosts it further.
-        band_gain = 0.65 + 0.55 * envelope.get(ev.band, 0.0)
+    if effective_mode == "prose":
+        # Prose-carrier truth auditor: paths, basenames, diff-defined symbols, bigrams, and negative bounds
+        diff_files_raw = [m.group(1) for m in _DIFF_FILE_RX.finditer(modulator_text) if m.group(1) != "/dev/null"]
+        mod_paths = {p.lower() for p in diff_files_raw} | {
+            m.group(1).lower() for m in _PROSE_PATH_RX.finditer(mod_plus_task)
+        }
+        mod_basenames = {p.rsplit("/", 1)[-1] for p in mod_paths} | {
+            m.group(1).lower() for m in _PROSE_FILE_RX.finditer(mod_plus_task)
+        }
+        mod_defs = {m.group(1).lower() for m in _DIFF_DEF_RX.finditer(modulator_text)} - _MOD_STOP
+        mod_backticks = {m.group(1).lower() for m in _PROSE_BACKTICK_RX.finditer(mod_plus_task)} - _MOD_STOP
+        mod_anchors = mod_defs | mod_calls | mod_backticks | {
+            t for t in mod_idents if ("_" in t and len(t) >= 5 and t not in _PROSE_STOP)
+        }
+        mod_bigrams = _prose_bigrams(mod_plus_task)
+        mod_prose_terms = _prose_token_set(mod_plus_task)
 
-        sym_res = 0.0
-        direct_hit = False
-        hit_reasons: list[str] = []
-        if leaf in mod_calls:
-            sym_res += 3.0
-            direct_hit = True
-            hit_reasons.append(f"call:{leaf}")
-        elif leaf in mod_attrs or leaf in mod_idents:
-            sym_res += 2.2
-            direct_hit = True
-            hit_reasons.append(f"sym:{leaf}")
+        # Adaptive DF ceiling so small 1..5 section prompts never drop every shared term
+        ev_prose_terms: list[set[str]] = []
+        df_p: Counter[str] = Counter()
+        for ev in carrier_events:
+            body = _slice_event_body(ev, carrier_sources.get(ev.path, ""))
+            ts = _prose_token_set(body)
+            ev_prose_terms.append(ts)
+            for t in ts:
+                if t in mod_prose_terms:
+                    df_p[t] += 1
+        df_ceil = 1.01 if n_carr < 3 else (0.75 if n_carr < 6 else 0.45)
+        rare_prose_terms = {t for t in mod_prose_terms if (df_p.get(t, 0) / n_carr) <= df_ceil}
 
-        term_overlap = ev.body_terms & rare_mod_terms
-        if term_overlap:
-            idf_sum = sum(math.log((n_carr + 1.5) / (df.get(t, 0) + 0.5)) for t in term_overlap)
-            sym_res += min(2.0, 0.35 * idf_sum / math.sqrt(max(1, len(ev.body_terms))))
+        total_neg_bounds = 0
+        for ev, ev_terms in zip(carrier_events, ev_prose_terms):
+            src = carrier_sources.get(ev.path, "")
+            body = _slice_event_body(ev, src)
+            band_gain = 0.75 + 0.35 * envelope.get(ev.band, 0.0)
 
-        excitation = round(band_gain * sym_res, 3)
-        slew = measure_event_slew(ev, src)
-        # Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator): high-slew carrier code unreferenced by modulator
-        if ev.kind in _CODE_KINDS and not direct_hit and excitation < 0.45 and (slew["nyquist_exceeded"] or slew["transients"] >= 3):
-            ring_diff_untested.append(
+            ev_paths = {m.group(1).lower() for m in _PROSE_PATH_RX.finditer(body)}
+            ev_files = {p.rsplit("/", 1)[-1] for p in ev_paths} | {
+                m.group(1).lower() for m in _PROSE_FILE_RX.finditer(body)
+            }
+            ev_backticks = {m.group(1).lower() for m in _PROSE_BACKTICK_RX.finditer(body)}
+            ev_idents = {m.group(1).lower() for m in _IDENT_RX.finditer(body)}
+            ev_bigrams = _prose_bigrams(body)
+            neg_hits = len(_PROSE_NEG_BOUND_RX.findall(body))
+            total_neg_bounds += neg_hits
+
+            sym_res = 0.0
+            hit_reasons: list[str] = []
+            path_hits = (ev_paths & mod_paths) | (ev_files & mod_basenames)
+            if path_hits:
+                sym_res += min(3.2, 2.2 + 0.35 * (len(path_hits) - 1))
+                hit_reasons.append(f"path:{sorted(path_hits)[0]}")
+
+            anchor_hits = (ev_backticks | ev_idents) & mod_anchors
+            if anchor_hits:
+                sym_res += min(2.6, 1.8 + 0.25 * (len(anchor_hits) - 1))
+                hit_reasons.append(f"anchor:{sorted(anchor_hits)[0]}")
+
+            bg_hits = ev_bigrams & mod_bigrams
+            if bg_hits:
+                sym_res += min(1.8, 0.55 * len(bg_hits))
+                hit_reasons.append(f"bigrams:{len(bg_hits)}")
+
+            term_hits = ev_terms & rare_prose_terms
+            if term_hits:
+                idf_sum = sum(math.log((n_carr + 1.5) / (df_p.get(t, 0) + 0.5)) for t in term_hits)
+                sym_res += min(1.8, 0.40 * idf_sum / math.sqrt(max(1, len(ev_terms))))
+
+            # High-slew prose guard: explicit negative bounds boost already-resonant sections
+            if neg_hits > 0 and sym_res >= 0.25:
+                sym_res += min(0.55, 0.25 + 0.10 * neg_hits)
+                hit_reasons.append(f"neg_bounds:{neg_hits}")
+
+            excitation = round(band_gain * sym_res, 3)
+            slew = measure_event_slew(ev, src)
+            slew_energy = round(slew["slew_rate"] * math.log1p(slew["transients"]) * math.log1p(max(1, ev.raw_tokens)), 3)
+            scored.append(
                 {
+                    "event": ev,
+                    "excitation": excitation,
+                    "band_gain": round(band_gain, 3),
+                    "slew": slew,
+                    "slew_energy": slew_energy,
+                    "reasons": hit_reasons,
+                }
+            )
+
+        # Compute Truth Deficit (f_modulator - f_carrier): diff-touched files/defs absent from prompt
+        carrier_blob_lower = "\n".join(carrier_sources.values()).lower()
+        blind_spots: list[str] = []
+        seen_bs: set[str] = set()
+        for fp in diff_files_raw:
+            fpl = fp.lower()
+            bn = fpl.rsplit("/", 1)[-1]
+            if fpl not in carrier_blob_lower and bn not in carrier_blob_lower and fpl not in seen_bs:
+                seen_bs.add(fpl)
+                blind_spots.append(f"file:{fp}")
+        for sym in sorted(mod_defs):
+            if sym not in carrier_blob_lower and sym not in seen_bs:
+                seen_bs.add(sym)
+                blind_spots.append(f"sym:{sym}")
+
+        unexcited_ev = [r["event"] for r in scored if r["excitation"] < 0.30]
+        excited_ev_n = len(scored) - len(unexcited_ev)
+        prose_audit = {
+            "prompt_excitation_pct": round(100.0 * excited_ev_n / max(1, len(scored)), 1),
+            "unexcited_waste_events": len(unexcited_ev),
+            "unexcited_waste_tokens": sum(ev.raw_tokens for ev in unexcited_ev),
+            "negative_bounds_count": total_neg_bounds,
+            "prompt_blind_spots": blind_spots[:16],
+            "prompt_blind_spot_count": len(blind_spots),
+        }
+    else:
+        # Classic Code-carrier vocoder: compute IDF across carrier events and high-pass filter common nouns
+        df: Counter[str] = Counter()
+        for ev in carrier_events:
+            for t in ev.body_terms:
+                if t in mod_terms:
+                    df[t] += 1
+        df_cap = 0.30 if n_carr >= 8 else 0.35
+        rare_mod_terms = {t for t in mod_terms if (df.get(t, 0) / n_carr) <= df_cap}
+
+        # 3. Multiply Modulator envelope onto every Carrier event + isolate Ring-Mod difference sideband
+        for ev in carrier_events:
+            # Gate license/doc banners, imports, bare 1-line namespace stubs, and trivial #define macros out of vocoder resonance
+            leaf_raw = _leaf_name(ev)
+            sig_stripped = (ev.signature or "").lstrip()
+            is_bare_ns = ev.kind == "namespace" or (ev.end_line <= ev.start_line + 1 and sig_stripped.startswith("namespace "))
+            is_trivial_macro = (sig_stripped.startswith("#define ") and ev.raw_tokens < 40) or (
+                ev.kind in ("const", "macro") and ev.raw_tokens < 24
+            )
+            short_orig_leaf = leaf_raw.split(".")[-1].split("::")[-1].split("@", 1)[0]
+            is_inline_test = bool(_INLINE_TEST_LEAF_RX.match(short_orig_leaf))
+            if ev.kind in ("doc", "imports") or leaf_raw in ("__doc__", "imports") or is_bare_ns or is_trivial_macro or is_inline_test:
+                gated_boilerplate += 1
+                continue
+            src = carrier_sources.get(ev.path, "")
+            leaf = leaf_raw.split(".")[-1].lower()
+            # Cross-band harmonic coupling: direct symbol resonance isn't crushed when
+            # modulator is TEST/DOCS and carrier is BUSINESS/API/DB; matching band boosts it further.
+            band_gain = 0.65 + 0.55 * envelope.get(ev.band, 0.0)
+
+            sym_res = 0.0
+            direct_hit = False
+            hit_reasons = []
+            if leaf in mod_calls:
+                sym_res += 3.0
+                direct_hit = True
+                hit_reasons.append(f"call:{leaf}")
+            elif leaf in mod_attrs or leaf in mod_idents:
+                sym_res += 2.2
+                direct_hit = True
+                hit_reasons.append(f"sym:{leaf}")
+
+            term_overlap = ev.body_terms & rare_mod_terms
+            if term_overlap:
+                idf_sum = sum(math.log((n_carr + 1.5) / (df.get(t, 0) + 0.5)) for t in term_overlap)
+                raw_lex = 0.35 * idf_sum / math.sqrt(max(1, len(ev.body_terms)))
+                # Smooth non-saturating curve (prevents flat 2.40 ceiling on large cross-domain modulators)
+                sym_res += 2.2 * (1.0 - math.exp(-raw_lex / 1.8))
+
+            excitation = round(band_gain * sym_res, 3)
+            slew = measure_event_slew(ev, src)
+            # Slew energy weights branchiness by real function complexity so 3-line leaf helpers,
+            # 4-line RAII destructors, throw-NotImplemented stubs, and print/dump helpers don't drown state machines.
+            span_lines = max(1, ev.end_line - ev.start_line + 1)
+            size_factor = 0.35 if (ev.raw_tokens < 30 or span_lines < 8) else 1.0
+            ev_body_preview = _slice_event_body(ev, src) if ev.raw_tokens <= 90 else ""
+            stub_factor = 0.15 if (ev_body_preview and _NOT_IMPL_STUB_RX.search(ev_body_preview)) else 1.0
+            print_factor = 0.35 if _PRINT_DUMP_LEAF_RX.search(leaf) else 1.0
+            slew_energy = round(
+                slew["slew_rate"]
+                * math.log1p(slew["transients"])
+                * math.log1p(max(1, ev.raw_tokens))
+                * size_factor
+                * stub_factor
+                * print_factor,
+                3,
+            )
+            # Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator): high-slew carrier code unreferenced by modulator
+            if ev.kind in _CODE_KINDS and not direct_hit:
+                cand = {
                     "event_id": ev.event_id,
                     "band": ev.band,
                     "slew_rate": slew["slew_rate"],
+                    "slew_energy": slew_energy,
                     "transients": slew["transients"],
                     "raw_tokens": ev.raw_tokens,
+                    "excitation": excitation,
+                    "sideband_kind": "strict_zero" if excitation == 0.0 else "low_excitation",
+                }
+                non_direct_code_rows.append(cand)
+                if excitation < 0.45 and (slew["nyquist_exceeded"] or slew["transients"] >= 3):
+                    ring_diff_strict.append(cand)
+            scored.append(
+                {
+                    "event": ev,
+                    "excitation": excitation,
+                    "band_gain": round(band_gain, 3),
+                    "slew": slew,
+                    "slew_energy": slew_energy,
+                    "reasons": hit_reasons,
                 }
             )
-        scored.append(
-            {
-                "event": ev,
-                "excitation": excitation,
-                "band_gain": round(band_gain, 3),
-                "slew": slew,
-                "reasons": hit_reasons,
-            }
-        )
 
-    ring_diff_untested.sort(key=lambda r: (-r["slew_rate"], -r["transients"], -r["raw_tokens"]))
-    scored.sort(key=lambda r: (-r["excitation"], -r["slew"]["slew_rate"], r["event"].path, r["event"].start_line))
+    ring_diff_untested = list(ring_diff_strict)
+    if len(ring_diff_untested) < 4 and len(non_direct_code_rows) >= 6:
+        seen_rd = {r["event_id"] for r in ring_diff_untested}
+        # Top up with cross-domain relative orthogonal sideband: high-energy carrier state machines
+        # in the bottom 40% excitation so large modulators never leave the sideband starved
+        excs = sorted(r["excitation"] for r in non_direct_code_rows)
+        cutoff = excs[max(0, int(len(excs) * 0.40) - 1)]
+        for r in non_direct_code_rows:
+            if (
+                r["event_id"] not in seen_rd
+                and r["excitation"] <= cutoff
+                and r["raw_tokens"] >= 35
+                and (r["transients"] >= 4 or r["slew_rate"] >= 0.25)
+            ):
+                ring_diff_untested.append({**r, "sideband_kind": "relative_orthogonal"})
+                seen_rd.add(r["event_id"])
+
+    ring_diff_untested.sort(key=lambda r: (-r["slew_energy"], -r["transients"], -r["raw_tokens"]))
+    scored.sort(key=lambda r: (-r["excitation"], -r["slew_energy"], r["event"].path, r["event"].start_line))
 
     # 4. Pack excited Carrier spans under strict budget_tokens
     active_bands = sorted([(b, v) for b, v in envelope.items() if v > 0.0], key=lambda x: -x[1])[:5]
@@ -1245,26 +1791,61 @@ def vocoder_cross_synth(
         f"| envelope=[{env_str}]\n"
     )
     avail = max(80, budget_tokens - estimate_tokens(header) - 80)
+    # Reserve headroom for excited stubs so one giant 300-line [full] function cannot starve the rest
+    max_single_full_tok = max(320, int(avail * 0.48))
+    full_budget_cap = max(320, int(avail * 0.78))
 
     blocks: list[str] = []
+    top_resonances: list[dict[str, Any]] = []
+    full_leaf_counts: Counter[str] = Counter()
     used = 0
     included_full = 0
     included_stub = 0
-    gated_count = 0
+    gated_count = gated_boilerplate
     truncated = False
 
     for row in scored:
         ev = row["event"]
         exc = row["excitation"]
         src = carrier_sources.get(ev.path, "")
-        if exc >= 1.25 and (used + ev.raw_tokens + 16 <= avail or not blocks):
+        short_leaf = _leaf_name(ev).split(".")[-1].split("::")[-1].lower()
+        # Never let 1-line structs/macros/getters or >2 near-identical virtual overrides
+        # monopolize [full] slots and crowd out distinct stateful functions.
+        span_lines = max(1, ev.end_line - ev.start_line + 1)
+        is_substantive = (
+            ev.kind in _CODE_KINDS
+            and ev.raw_tokens >= 24
+            and span_lines >= 5
+            and (row["slew"]["transients"] >= 1 or ev.raw_tokens >= 45)
+        )
+        under_override_cap = full_leaf_counts[short_leaf] < 2
+        if effective_mode == "prose":
+            promote_full = exc >= 1.25
+        else:
+            promote_full = is_substantive and under_override_cap and (exc >= 1.25 or (included_full < 2 and exc >= 0.75))
+        if (
+            promote_full
+            and ev.raw_tokens <= max_single_full_tok
+            and (used + ev.raw_tokens + 16 <= full_budget_cap or not blocks)
+        ):
             body = _slice_event_body(ev, src)
             blk = f"## VOCODER [full · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})\n{body}"
             t = estimate_tokens(blk) + 2
-            if used + t <= avail or not blocks:
+            if used + t <= full_budget_cap or not blocks:
                 blocks.append(blk)
                 used += t
                 included_full += 1
+                full_leaf_counts[short_leaf] += 1
+                if len(top_resonances) < 12:
+                    top_resonances.append(
+                        {
+                            "event_id": ev.event_id,
+                            "excitation": exc,
+                            "tier": "full",
+                            "lines": f"L{ev.start_line}-L{ev.end_line}",
+                            "slew_energy": row["slew_energy"],
+                        }
+                    )
                 continue
         if exc >= 0.30:
             blk = f"# VOCODER [stub · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}) :: {ev.signature}"
@@ -1273,27 +1854,45 @@ def vocoder_cross_synth(
                 blocks.append(blk)
                 used += t
                 included_stub += 1
+                if len(top_resonances) < 12:
+                    top_resonances.append(
+                        {
+                            "event_id": ev.event_id,
+                            "excitation": exc,
+                            "tier": "stub",
+                            "lines": f"L{ev.start_line}-L{ev.end_line}",
+                            "slew_energy": row["slew_energy"],
+                        }
+                    )
                 continue
             truncated = True
         else:
             gated_count += 1
 
-    # Append compact Ring-Mod difference sideband (untested high-slew paths)
+    # Append compact Ring-Mod difference sideband (untested high-slew paths or prose blind spots)
     ring_note = ""
     if ring_diff_untested:
-        top_u = ", ".join(f"{r['event_id']}(slew={r['slew_rate']:.2f})" for r in ring_diff_untested[:6])
-        ring_note = f"\n# @ring_diff_untested (f_carrier - f_modulator, {len(ring_diff_untested)} high-slew): {top_u}"
+        shown_n = min(6, len(ring_diff_untested))
+        top_u = ", ".join(f"{r['event_id']}(slew={r['slew_rate']:.2f})" for r in ring_diff_untested[:shown_n])
+        ring_note = f"\n# @ring_diff_untested (f_carrier - f_modulator, top {shown_n}/{len(ring_diff_untested)} high-slew): {top_u}"
+    elif prose_audit and prose_audit["prompt_blind_spots"]:
+        top_b = ", ".join(prose_audit["prompt_blind_spots"][:6])
+        ring_note = (
+            f"\n# @prompt_blind_spots (f_modulator - f_carrier, "
+            f"{prose_audit['prompt_blind_spot_count']} unmentioned anchors): {top_b}"
+        )
 
     body_txt = ("\n\n".join(blocks) if blocks else "(No carrier symbols excited by modulator.)") + ring_note
     pkt_tok = estimate_tokens(header + "\n" + body_txt) + 42
     packet = ""
+    mode_note = f" | carrier={effective_mode}" if effective_mode == "prose" else ""
     for _ in range(5):
         ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
         saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
         footer = (
             f"\n# PRISM VOCODER FOOTER | raw={raw_total:,} tok -> vocoded={pkt_tok:,} tok "
             f"({ratio:.2f}x, {saved:.1f}% saved) | full={included_full}, stub={included_stub}, "
-            f"gated={gated_count}, ring_diff_untested={len(ring_diff_untested)}"
+            f"gated={gated_count}, ring_diff_untested={len(ring_diff_untested)}{mode_note}"
         )
         packet = f"{header}\n{body_txt}\n{footer}\n"
         counted = estimate_tokens(packet)
@@ -1303,9 +1902,10 @@ def vocoder_cross_synth(
 
     ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
     saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
-    return {
+    result: dict[str, Any] = {
         "modulator": modulator_label,
         "carriers": sorted(carrier_sources.keys()),
+        "carrier_mode": effective_mode,
         "envelope": {b: v for b, v in active_bands},
         "raw_tokens": raw_total,
         "packet_tokens": pkt_tok,
@@ -1314,10 +1914,15 @@ def vocoder_cross_synth(
         "excited_full": included_full,
         "excited_stub": included_stub,
         "gated_events": gated_count,
+        "top_resonances": top_resonances,
+        "ring_diff_total": len(ring_diff_untested),
         "ring_diff_untested": ring_diff_untested[:12],
         "truncated": truncated,
         "packet": packet,
     }
+    if prose_audit is not None:
+        result["prose_audit"] = prose_audit
+    return result
 
 
 # ---------------------------------------------------------------------------

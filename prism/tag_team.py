@@ -49,7 +49,8 @@ from prism.dsp_fx import (
     measure_imd_crosstalk,
 )
 from prism.log_filter import compress_log
-from prism.mcp_server import PrismMCPServer, SecurityError, _matches_deny_list
+from prism.mcp_server import PrismMCPServer
+from prism.security_gate import SecurityError, _matches_deny_list
 from prism.skeleton import estimate_tokens
 
 __all__ = [
@@ -706,8 +707,27 @@ _CODE_EXTS: frozenset[str] = frozenset(
     {
         ".py", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
         ".ts", ".tsx", ".js", ".jsx", ".mjs", ".rs", ".sql", ".md", ".sh",
+        ".s", ".asm", ".ld", ".lds", ".mk", ".kconfig", ".config",
+        ".dts", ".dtsi", ".dtso", ".nix", ".bb", ".bbclass", ".spec",
+        ".ebuild", ".patch", ".diff", ".go", ".swift", ".scm", ".yaml", ".yml", ".toml", ".json",
     }
 )
+_EXACT_TARGET_NAMES: frozenset[str] = frozenset(
+    {
+        "Makefile", "GNUmakefile", "makefile", "Kbuild",
+        "Kconfig", "Config.in", "defconfig", ".config",
+        "PKGBUILD", "APKBUILD", "Dockerfile", "Containerfile",
+    }
+)
+
+
+def _is_eligible_target_name(filename: str) -> bool:
+    low = filename.lower()
+    if filename in _EXACT_TARGET_NAMES or low in (".config", "defconfig"):
+        return True
+    if filename.startswith("Kconfig.") or low.endswith(("_defconfig", "-defconfig")) or low.startswith("config-"):
+        return True
+    return Path(filename).suffix.lower() in _CODE_EXTS
 _SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {
         ".git", ".hg", ".svn", "__pycache__", ".pytest_cache", ".mypy_cache",
@@ -855,6 +875,7 @@ def build_claude_argv(
     model: str | None = None,
     effort: str | None = None,
     permission_mode: str = "plan",
+    readonly: bool = False,
     max_budget_usd: float | None = None,
     output_format: str = "json",
     append_system_prompt: str = _TAG_TEAM_SYSTEM_PROMPT,
@@ -865,7 +886,7 @@ def build_claude_argv(
             f"Refusing unsupported/unsafe permission_mode {permission_mode!r}; "
             f"allowed: {', '.join(sorted(_ALLOWED_PERMISSION_MODES))}."
         )
-    if permission_mode == "plan":
+    if readonly or permission_mode == "plan":
         allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob"
     else:
         allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,Bash"
@@ -1031,7 +1052,7 @@ def discover_target_paths(
                 for fn in sorted(filenames):
                     if len(found) >= max_files:
                         break
-                    if Path(fn).suffix.lower() not in _CODE_EXTS:
+                    if not _is_eligible_target_name(fn):
                         continue
                     real_fn = os.path.realpath(os.path.join(dirpath, fn))
                     try:
@@ -1362,6 +1383,7 @@ def _resolve_runner_argv(
     model: str | None = None,
     effort: str | None = None,
     permission_mode: str = "plan",
+    readonly: bool = False,
     max_budget_usd: float | None = None,
 ) -> list[str]:
     if runner == "claude":
@@ -1372,6 +1394,7 @@ def _resolve_runner_argv(
             model=model,
             effort=effort,
             permission_mode=permission_mode,
+            readonly=readonly,
             max_budget_usd=max_budget_usd,
         )
     if runner == "gemini":
@@ -1633,6 +1656,7 @@ def run_tag_team(
     model: str | None = None,
     effort: str | None = None,
     permission_mode: str | None = None,
+    readonly: bool | None = None,
     max_budget_usd: float | None = None,
     strict_mcp: bool = True,
     rollback_on_fail: bool = False,
@@ -1645,7 +1669,8 @@ def run_tag_team(
     so Claude only loads the lean `3,860 B` `prism-mcp` schema confined to that worker's root!
     """
     wt_root: Path | None = validate_worktree_base(worktree_base, repo_root=plan.root) if worktree_base is not None else None
-    eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "plan")
+    eff_readonly = bool(readonly) if readonly is not None else (wt_root is None and permission_mode in (None, "plan", "dontAsk"))
+    eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "dontAsk")
 
     sample_mcp_cfg = build_prism_mcp_config([plan.root])
     preview_argv = _resolve_runner_argv(
@@ -1657,6 +1682,7 @@ def run_tag_team(
         model=model,
         effort=effort,
         permission_mode=eff_perm,
+        readonly=eff_readonly,
         max_budget_usd=max_budget_usd,
     )
 
@@ -1794,6 +1820,7 @@ def run_tag_team(
             model=model,
             effort=effort,
             permission_mode=eff_perm,
+            readonly=eff_readonly,
             max_budget_usd=max_budget_usd,
         )
 
@@ -1997,6 +2024,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--workers", type=int, default=3, help="Target worker count (1-8, default 3).")
         p.add_argument("--budget", type=int, default=1600, help="Per-worker brief token budget (default 1600).")
         p.add_argument("--max-rounds", type=int, default=2, help="Per-worker circuit-breaker round cap (default 2).")
+        p.add_argument("--max-files", type=int, default=20, help="Max target files discovered inside --paths (default 20).")
         p.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     p_plan = sub.add_parser("plan", help="Dry-run Ambisonics/VBAP spatial sharding + IMD isolation DAG.")
@@ -2015,6 +2043,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_run.add_argument("--model", default=None, help="Claude model alias/name (e.g. sonnet, opus, fable).")
     p_run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default=None)
     p_run.add_argument("--permission-mode", choices=("plan", "acceptEdits", "auto", "dontAsk"), default=None)
+    p_run.add_argument("--readonly", action="store_true", help="Force read-only tool allowlist (no Edit/Write/Bash) without plan-mode ExitPlanMode traps.")
     p_run.add_argument("--max-budget-usd", type=float, default=None, help="Optional per-worker Claude USD cap.")
     p_run.add_argument("--no-strict-mcp", action="store_true", help="Allow Claude's other MCP servers alongside prism-mcp.")
     p_run.add_argument("--exec", dest="execute", action="store_true", help="Actually invoke runner subprocesses.")
@@ -2066,6 +2095,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             workers=args.workers,
             budget_per_worker=args.budget,
             max_rounds=args.max_rounds,
+            max_files=args.max_files,
         )
         if args.subcmd == "plan":
             payload = plan.to_dict(include_briefs=False)
@@ -2107,6 +2137,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             model=args.model,
             effort=args.effort,
             permission_mode=args.permission_mode,
+            readonly=True if args.readonly else None,
             max_budget_usd=args.max_budget_usd,
             strict_mcp=not bool(args.no_strict_mcp),
         )

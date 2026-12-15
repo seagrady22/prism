@@ -22,6 +22,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+from prism.defects import assess_security_posture, scan_python_defects
 from prism.llm_anatomy import (
     audit_triad_repo_spectral,
     audit_yaml_task_saturation,
@@ -190,6 +191,7 @@ def run_repo_xray(
     }
     non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
     policy_scars = scan_policy_scars(sources, max_findings=10)
+    ast_defects = scan_python_defects(sources, max_findings=20)
 
     # Dependency graph spectral audit (for directories)
     spectral: dict[str, Any] | None = None
@@ -216,7 +218,13 @@ def run_repo_xray(
                 if sat["total_yaml_tasks"] >= 5:
                     yaml_saturation = sat
 
-    all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic]
+    all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic, *ast_defects]
+    security_posture = assess_security_posture(
+        sources,
+        defects=[*policy_scars, *ast_defects],
+        dependency_cycles=(spectral["rootless_cycles"]["cycle_count"] if spectral is not None else 0),
+        top_hotspots=5,
+    )
     critical_count = sum(1 for s in all_scars if s.get("severity") == "critical")
     high_count = sum(1 for s in all_scars if s.get("severity") == "high")
 
@@ -271,9 +279,12 @@ def run_repo_xray(
             "dataset_pipeline_scars": dataset_scars[:10],
             "policy_scars": policy_scars[:8],
             "non_atomic_writes": non_atomic[:8],
+            "ast_defect_scars": ast_defects[:12],
             "eval_by_type": dict(Counter(s["scar_type"] for s in eval_scars)),
             "dataset_by_type": dict(Counter(s["scar_type"] for s in dataset_scars)),
+            "ast_by_type": dict(Counter(s["scar_type"] for s in ast_defects)),
         },
+        "security_posture": security_posture,
         "yaml_benchmark_saturation": yaml_saturation,
     }
 
@@ -335,8 +346,8 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
     else:
         shown = 0
-        for bucket in ("eval_grader_scars", "dataset_pipeline_scars", "policy_scars", "non_atomic_writes"):
-            for item in s[bucket]:
+        for bucket in ("ast_defect_scars", "eval_grader_scars", "dataset_pipeline_scars", "policy_scars", "non_atomic_writes"):
+            for item in s.get(bucket, ()):
                 if shown >= 12:
                     break
                 sev = str(item.get("severity", "medium")).upper()
@@ -345,11 +356,36 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
                 lines.append(f"              {item['detail']}")
                 shown += 1
 
+    posture = report.get("security_posture")
+    if posture is not None:
+        lines.extend(
+            [
+                "",
+                "4. WHITE-LIGHT SECURITY SPECTRUM POSTURE (6 MAJOR<->MINOR PAIRS + TRUST-BOUNDARY)",
+                f"   White-Light grade : {posture['white_light_grade']} ({posture['white_light_score']}/100 — weakest-link composite across all domains)",
+                f"   Trust-Boundary    : {posture['trust_boundary_grade']} ({posture['trust_boundary_score']}/100 · {posture['trust_boundary_files']} boundary files · R={posture['trust_boundary_r']} · BND={posture['trust_boundary_bnd_pct']}% · TRU+ERR={posture['trust_boundary_tru_err_pct']}%)",
+                f"   Structural/Parser : {posture['structural_integrity_grade']} ({posture['structural_integrity_score']}/100 · Major={posture['major_band_pct']}% / Minor={posture['minor_band_pct']}% · UNIT/INT={posture['unit_band_pct']}% · cycles={posture['dependency_cycles']} · R={posture['pressure_to_bnd_r']})",
+            ]
+        )
+        cpairs = posture.get("chromatic_pairs") or {}
+        if cpairs:
+            p_str = " | ".join(
+                f"{pk} {v['major_token_pct']}/{v['minor_token_pct']}% ({v['status']}, d={v['defects']})"
+                for pk, v in cpairs.items()
+                if v["status"] != "dark"
+            )
+            lines.append(f"   Chromatic Pairs   : {p_str}")
+        for hs in (posture.get("trust_boundary_hotspots") or posture.get("hotspots") or ())[:3]:
+            tag = f"TRUST-IO:{hs['band']}" if hs.get("is_trust_boundary") else hs["band"]
+            lines.append(
+                f"     - hotspot: {hs['file']} [{tag}] (risk={hs['risk_score']}, R={hs['pressure_to_bnd_r']}, BND={hs['bnd_pct']}%)"
+            )
+
     if sat is not None:
         lines.extend(
             [
                 "",
-                "4. BENCHMARK SATURATION AUDIT (YAML TASKS)",
+                "5. BENCHMARK SATURATION AUDIT (YAML TASKS)",
                 f"   Total YAML tasks  : {sat['total_yaml_tasks']:,}",
                 f"   Saturated tasks   : {sat['saturated_yaml_tasks']:,} ({sat['saturated_share_of_total_pct']}% of all YAMLs)",
                 f"   Frontier-resistant: {sat['frontier_resistant_yaml_tasks']:,} ({sat['saturated_vs_resistant_pct']}% saturated-to-resistant share)",
@@ -445,11 +481,65 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
     return 0
 
 
+def _timelapse_main(argv: Sequence[str]) -> int:
+    from prism.timelapse import (
+        format_timelapse_report,
+        trace_commit_timelapses,
+        trace_security_timelapse,
+    )
+
+    ap = argparse.ArgumentParser(
+        prog="prism timelapse",
+        description="Trace causal git-blame + AST + Prism spectrum lifetime of security fixes.",
+    )
+    ap.add_argument("repo", nargs="?", default=".", help="Path to local git repository (default: .)")
+    ap.add_argument("--file", dest="file_path", help="Relative path to target Python file")
+    ap.add_argument("--symbol", help="Target function or Class.method name")
+    ap.add_argument(
+        "--fix",
+        dest="fix_shas",
+        action="append",
+        default=[],
+        help="Security fix commit SHA (repeat for multi-patch chains; auto-discovers symbols if --file/--symbol omitted)",
+    )
+    ap.add_argument("--max-commits", type=int, default=600, help="Max file commits to trace (default: 600)")
+    ap.add_argument("--max-symbols", type=int, default=5, help="Max auto-discovered symbols (default: 5)")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
+    args = ap.parse_args(list(argv))
+
+    if args.file_path and args.symbol:
+        reports = [
+            trace_security_timelapse(
+                args.repo,
+                args.file_path,
+                args.symbol,
+                fix_shas=args.fix_shas,
+                max_commits=max(1, args.max_commits),
+            )
+        ]
+    elif args.fix_shas:
+        reports = trace_commit_timelapses(
+            args.repo,
+            args.fix_shas,
+            max_symbols=max(1, args.max_symbols),
+            max_commits=max(1, args.max_commits),
+        )
+    else:
+        ap.error("Provide either (--file and --symbol) or at least one --fix <sha>.")
+
+    if args.as_json:
+        print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
+    else:
+        print("\n\n".join(format_timelapse_report(r) for r in reports))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
+        "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...')\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
@@ -468,6 +558,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd, rest = raw[0], raw[1:]
     if cmd in ("xray", "audit"):
         return xray_main(rest)
+    if cmd == "timelapse":
+        return _timelapse_main(rest)
     if cmd == "mcp-config":
         return _mcp_config_main(rest)
     if cmd == "skeleton":

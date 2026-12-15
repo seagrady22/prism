@@ -172,3 +172,23 @@ def test_ledger_key_plain_text_double_entry_and_json_array(tmp_path: Path) -> No
     assert "anomaly.DUPLICATE" in sk_json["skeleton"]
     assert "OUTLIER" in sk_json["skeleton"] or "STATUS" in sk_json["skeleton"]
     assert "[BALANCED]" in sk_json["skeleton"]
+
+
+def test_ledger_key_beancount_wide_padding_linear_time_no_redos() -> None:
+    """Wave 121 real-OSS heal (fava_beancount): wide-padded Beancount lines with trailing currency must not backtrack."""
+    import time
+
+    rows = []
+    for i in range(1, 201):
+        rows.append(
+            f'2026-01-{(i % 28) + 1:02d} * "Coffee Shop #{i}"\n'
+            f"  Expenses:Food:Restaurant{' ' * 60}39.17 USD\n"
+            f"  Assets:US:BofA:Checking{' ' * 61}-39.17 USD\n"
+        )
+    src = "\n".join(rows)
+    t0 = time.monotonic()
+    evs = extract_ledger_skeleton(src, "books.beancount")
+    dt = time.monotonic() - t0
+    assert dt < 0.5, f"Beancount ledger parse took {dt:.3f}s (expected <0.5s)"
+    assert evs and any("BALANCED" in e.signature for e in evs)
+

@@ -36,6 +36,8 @@ from typing import Any, Mapping, Sequence
 __all__ = [
     "CodeGraph",
     "build_code_graph",
+    "build_code_graph_from_sources",
+    "compute_graph_spectrum",
     "find_rootless_cycles",
     "solve_laplacian_modes",
     "sweep_eidophone",
@@ -67,12 +69,38 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 _JS_IMPORT_RX = re.compile(
     r"""(?:(?:import|export)\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.[^'"]+)['"]"""
 )
+_JS_IMPORT_STMT_RX = re.compile(
+    r"""(?:(?:^|[;\n])[ \t]*(?P<kw>import|export)\s+(?P<clause>[^'";=]+?)\s+from\s+|"""
+    r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>\.[^'"]+)['"]"""
+)
+_JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
+_JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+[A-Za-z_$]")
 _CPP_INCLUDE_RX = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 _RUST_MOD_RX = re.compile(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.MULTILINE)
 _RUST_USE_RX = re.compile(r"\buse\s+(?:crate|super)::([A-Za-z0-9_:]+)")
+_SWIFT_DECL_RX = re.compile(
+    r"^(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)\n]*\))?\s+)*)"
+    r"(?:(?P<vis>public|private|fileprivate|internal|open)\s+)?"
+    r"(?:(?:final|indirect|nonisolated|convenience|required|override)\s+)*"
+    r"(?:struct|class|enum|protocol|actor|typealias)\s+([A-Z][A-Za-z0-9_]{2,63})\b",
+    re.MULTILINE,
+)
+_SWIFT_IDENT_RX = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,63})\b")
+_SWIFT_LINE_COMMENT_RX = re.compile(r"//[^\n]*")
+_SWIFT_STOP_TYPES: frozenset[str] = frozenset(
+    {
+        "View", "App", "Scene", "Body", "Error", "Result", "State", "Binding",
+        "Config", "Data", "Item", "Node", "Keys", "CodingKeys", "Coordinator",
+        "Preview", "Previews", "Builder", "Factory", "Helper", "Utils", "Types",
+        "Model", "Models", "Style", "Theme", "Color", "Font", "Text", "Image",
+        "String", "Int", "Double", "Float", "Bool", "Array", "Dictionary", "Set",
+        "Date", "URL", "UUID", "Task", "Actor", "MainActor", "Codable", "Hashable",
+        "Equatable", "Identifiable", "Sendable", "ObservableObject",
+    }
+)
 
 _SUPPORTED_GRAPH_EXTS: frozenset[str] = frozenset(
-    {".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs"}
+    {".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".swift"}
 )
 
 
@@ -91,13 +119,91 @@ class CodeGraph:
 
 
 def _is_test_rel(rel: str) -> bool:
-    parts = [p.lower() for p in rel.split("/")]
+    raw_parts = rel.replace("\\", "/").split("/")
+    parts = [p.lower() for p in raw_parts]
+    raw_name = raw_parts[-1]
     name = parts[-1]
     if any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1]):
         return True
-    if name.startswith("test_") or name.endswith("_test.py") or name.endswith(".test.mjs") or name.endswith(".test.js") or name.endswith(".test.ts") or name.endswith(".spec.ts"):
+    if any(rp.endswith("Tests") for rp in raw_parts[:-1]):
+        return True
+    if (
+        name.startswith("test_")
+        or name.endswith("_test.py")
+        or name.endswith(".test.mjs")
+        or name.endswith(".test.js")
+        or name.endswith(".test.ts")
+        or name.endswith(".spec.ts")
+        or raw_name.endswith(("Tests.swift", "Test.swift"))
+    ):
         return True
     return False
+
+
+def _is_type_only_js_clause(clause: str) -> bool:
+    c = clause.strip()
+    if not c:
+        return False
+    if _JS_TYPE_PREFIX_RX.match(c):
+        return True
+    if c.startswith("{") and c.endswith("}"):
+        inner = c[1:-1].strip()
+        if not inner:
+            return True
+        specs = [s.strip() for s in inner.split(",") if s.strip()]
+        if specs and all(_JS_INLINE_TYPE_SPEC_RX.match(s) for s in specs):
+            return True
+    return False
+
+
+def _extract_js_imports_split(txt: str) -> tuple[list[str], list[str], set[str]]:
+    """Split JS/TS relative imports into `(runtime_specs, type_only_specs, type_only_symbols)`."""
+    runtime_specs: list[str] = []
+    type_only_specs: list[str] = []
+    type_only_syms: set[str] = set()
+    for m in _JS_IMPORT_STMT_RX.finditer(txt):
+        clause = m.group("clause")
+        spec = m.group("spec")
+        if clause is not None and _is_type_only_js_clause(clause):
+            type_only_specs.append(spec)
+            for ident in _SYM_WORD_RX.findall(clause):
+                if ident not in ("type", "from"):
+                    type_only_syms.add(ident)
+            continue
+        runtime_specs.append(spec)
+    return runtime_specs, type_only_specs, type_only_syms
+
+
+def _extract_js_runtime_imports(txt: str) -> list[str]:
+    """Extract relative JS/TS import/export/require specifiers, skipping pure `import type` / `export type` edges."""
+    runtime_specs, _, _ = _extract_js_imports_split(txt)
+    return runtime_specs
+
+
+def _strip_js_type_only_imports(txt: str) -> str:
+    """Remove pure `import type` / `export type` statements so type-only clauses do not pollute symbol scans."""
+    def _repl(m: re.Match[str]) -> str:
+        clause = m.group("clause")
+        if clause is not None and _is_type_only_js_clause(clause):
+            return ""
+        return m.group(0)
+
+    return _JS_IMPORT_STMT_RX.sub(_repl, txt)
+
+
+def _extract_swift_declared_types(txt: str, stem: str) -> set[str]:
+    """Extract top-level non-private Swift type/symbol names for cross-file module edge indexing."""
+    syms: set[str] = set()
+    for m in _SWIFT_DECL_RX.finditer(txt):
+        vis = m.group("vis")
+        if vis in ("private", "fileprivate"):
+            continue
+        name = m.group(2)
+        if name not in _SWIFT_STOP_TYPES:
+            syms.add(name)
+    if len(stem) >= 4 and stem[0].isupper() and stem not in _SWIFT_STOP_TYPES:
+        syms.add(stem)
+    return syms
 
 
 def _iter_repo_files(
@@ -141,7 +247,7 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
     directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`."""
     try:
         tree = ast.parse(txt)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return []
     cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
     out: list[tuple[str, tuple[str, ...]]] = []
@@ -224,6 +330,8 @@ def build_code_graph(
     by_res: dict[pathlib.Path, int] = {}
     by_basename: dict[str, list[int]] = defaultdict(list)
     rust_stem_to_idx: dict[str, int] = {}
+    swift_sym_owners: dict[str, set[int]] = defaultdict(set)
+    swift_sources_cache: dict[int, str] = {}
 
     for i, fp in enumerate(src_fps):
         rel = nodes[i]
@@ -236,13 +344,28 @@ def build_code_graph(
                 mod_to_idx[mod] = i
         elif suf == ".rs":
             rust_stem_to_idx[fp.stem] = i
+        elif suf == ".swift":
+            try:
+                stxt = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                stxt = ""
+            swift_sources_cache[i] = stxt
+            for sym in _extract_swift_declared_types(stxt, fp.stem):
+                swift_sym_owners[sym].add(i)
+
+    swift_sym_to_idx: dict[str, int] = {
+        sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
+    }
 
     def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
-        try:
-            txt = fp.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return hits
+        if self_idx is not None and self_idx in swift_sources_cache:
+            txt = swift_sources_cache[self_idx]
+        else:
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return hits
         suf = fp.suffix.lower()
         if suf == ".py":
             for base, subs in _extract_py_imports(txt, rel):
@@ -259,8 +382,8 @@ def build_code_graph(
                     if j is not None and j != self_idx:
                         hits[j] += 1
         elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
-            for m in _JS_IMPORT_RX.finditer(txt):
-                j = _resolve_rel_js(fp, m.group(1), by_res)
+            for raw_imp in _extract_js_runtime_imports(txt):
+                j = _resolve_rel_js(fp, raw_imp, by_res)
                 if j is not None and j != self_idx:
                     hits[j] += 1
         elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
@@ -282,6 +405,12 @@ def build_code_graph(
             for m in _RUST_USE_RX.finditer(txt):
                 top = m.group(1).split("::", 1)[0]
                 j = rust_stem_to_idx.get(top)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+        elif suf == ".swift" and swift_sym_to_idx:
+            clean = _SWIFT_LINE_COMMENT_RX.sub("", txt)
+            for sym in set(_SWIFT_IDENT_RX.findall(clean)):
+                j = swift_sym_to_idx.get(sym)
                 if j is not None and j != self_idx:
                     hits[j] += 1
         return hits
@@ -340,7 +469,11 @@ def build_code_graph(
                 stem = stem[:-5]
             elif stem.endswith(".test") or stem.endswith(".spec"):
                 stem = stem[:-5]
-            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".cpp", ".c"):
+            elif stem.endswith("Tests"):
+                stem = stem[:-5]
+            elif stem.endswith("Test"):
+                stem = stem[:-4]
+            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".cpp", ".c"):
                 cands = by_basename.get(stem + cand_ext, ())
                 if len(cands) == 1:
                     hits[cands[0]] += 1
@@ -949,3 +1082,413 @@ def analyze_modal_mismatch(
         "commits_scanned": commits_scanned,
         "hidden_contracts": hidden[:top_n],
     }
+
+
+_SYM_WORD_RX = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{3,63}\b")
+_GENERIC_SYM_STOP: frozenset[str] = frozenset(
+    {
+        "main", "init", "close", "open", "read", "write", "reset", "clear", "copy", "free",
+        "size", "length", "count", "index", "start", "stop", "next", "prev", "head", "tail",
+        "data", "info", "type", "name", "value", "error", "status", "state", "mode", "flag",
+        "flags", "config", "options", "context", "handle", "buffer", "result", "return",
+        "true", "false", "null", "none", "self", "this", "super", "class", "struct", "func",
+        "string", "bytes", "append", "delete", "update", "create", "check", "parse", "format",
+        "load", "save", "send", "recv", "push", "pull", "lock", "unlock", "wait", "notify",
+        "imports", "__doc__", "__main__", "__file__", "__init__", "extern_c",
+        "anonymous_namespace", "_fields", "static_assert", "using",
+    }
+)
+
+
+def _finalize_code_graph(
+    root_label: str,
+    nodes: tuple[str, ...],
+    test_nodes: tuple[str, ...],
+    dir_weights: Mapping[tuple[int, int], float],
+    test_to_src: dict[str, tuple[str, ...]],
+) -> CodeGraph:
+    n = len(nodes)
+    undir_weights: dict[tuple[int, int], float] = defaultdict(float)
+    for (u, v), w in dir_weights.items():
+        if u == v or w <= 0.0:
+            continue
+        a, b = (u, v) if u < v else (v, u)
+        undir_weights[(a, b)] += w
+
+    directed_edges = tuple(sorted((u, v, w) for (u, v), w in dir_weights.items() if u != v and w > 0.0))
+    adj_lists: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    for (a, b), w in sorted(undir_weights.items()):
+        adj_lists[a].append((b, w))
+        adj_lists[b].append((a, w))
+    undirected_adj = tuple(tuple(row) for row in adj_lists)
+
+    visited = [False] * n
+    comps: list[tuple[int, ...]] = []
+    isolated: list[int] = []
+    for i in range(n):
+        if not adj_lists[i]:
+            isolated.append(i)
+            continue
+        if visited[i]:
+            continue
+        stack = [i]
+        visited[i] = True
+        comp: list[int] = []
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v, _ in adj_lists[u]:
+                if not visited[v]:
+                    visited[v] = True
+                    stack.append(v)
+        comps.append(tuple(sorted(comp)))
+    comps.sort(key=lambda c: (-len(c), c[0]))
+
+    return CodeGraph(
+        root=root_label,
+        nodes=nodes,
+        test_nodes=test_nodes,
+        directed_edges=directed_edges,
+        undirected_adj=undirected_adj,
+        test_to_src=test_to_src,
+        components=tuple(comps),
+        isolated_indices=tuple(isolated),
+    )
+
+
+def build_code_graph_from_sources(
+    sources_by_path: Mapping[str, str],
+    *,
+    events_by_path: Mapping[str, Sequence[Any]] | None = None,
+    root: str = "<memory>",
+) -> CodeGraph:
+    """Build directed + undirected dependency graph strictly from in-memory sources.
+
+    Combines static import/include edges (Python, JS/TS, C/C++, Rust) with directed
+    cross-file symbol-reference edges across any skeleton-supported language (Go, C/C++,
+    Rust, Java, Python, TS, etc.) without touching the filesystem outside ``sources_by_path``.
+    """
+    all_keys = sorted(sources_by_path.keys())
+    src_keys = [k for k in all_keys if not _is_test_rel(k)]
+    test_keys = [k for k in all_keys if _is_test_rel(k)]
+    if not src_keys and test_keys:
+        src_keys, test_keys = test_keys, []
+
+    nodes = tuple(src_keys)
+    test_nodes = tuple(test_keys)
+    n = len(nodes)
+    node_idx = {k: i for i, k in enumerate(nodes)}
+
+    mod_to_idx: dict[str, int] = {}
+    by_posix: dict[str, int] = {}
+    by_basename: dict[str, list[int]] = defaultdict(list)
+    rust_stem_to_idx: dict[str, int] = {}
+    swift_sym_owners: dict[str, set[int]] = defaultdict(set)
+
+    for i, rel in enumerate(nodes):
+        pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
+        by_posix[pp.as_posix()] = i
+        by_basename[pp.name].append(i)
+        suf = pp.suffix.lower()
+        if suf == ".py":
+            mod = _py_mod_name(pp.as_posix())
+            if mod:
+                mod_to_idx[mod] = i
+        elif suf == ".rs":
+            rust_stem_to_idx[pp.stem] = i
+        elif suf == ".swift":
+            for sym in _extract_swift_declared_types(sources_by_path.get(rel, ""), pp.stem):
+                swift_sym_owners[sym].add(i)
+
+    swift_sym_to_idx: dict[str, int] = {
+        sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
+    }
+
+    # Build distinctive symbol -> defining file index map for cross-language directed edges
+    sym_owners: dict[str, set[int]] = defaultdict(set)
+    if events_by_path:
+        for i, rel in enumerate(nodes):
+            for ev in events_by_path.get(rel, ()):
+                kind = getattr(ev, "kind", "")
+                eid = getattr(ev, "event_id", "")
+                if kind in ("doc", "imports", "block") or "::" not in eid:
+                    continue
+                raw_sym = eid.rsplit("::", 1)[1].split("@", 1)[0]
+                short_sym = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+                for cand in (raw_sym, short_sym):
+                    if len(cand) >= 4 and cand.lower() not in _GENERIC_SYM_STOP and _SYM_WORD_RX.fullmatch(cand):
+                        sym_owners[cand].add(i)
+    # Only keep symbols uniquely (or cleanly) owned by 1-2 source files to avoid noise
+    unique_sym_owners: dict[str, tuple[int, ...]] = {
+        sym: tuple(sorted(owners))
+        for sym, owners in sym_owners.items()
+        if 1 <= len(owners) <= 2
+    }
+
+    def _find_targets_in_memory(rel: str, txt: str, self_idx: int | None) -> Counter[int]:
+        hits: Counter[int] = Counter()
+        pp = pathlib.PurePosixPath(rel.replace("\\", "/"))
+        suf = pp.suffix.lower()
+        type_only_js_targets: set[int] = set()
+        runtime_js_targets: set[int] = set()
+        type_only_js_syms: set[str] = set()
+        if suf == ".py":
+            for base, subs in _extract_py_imports(txt, pp.as_posix()):
+                if not subs:
+                    j = _resolve_py_target(base, mod_to_idx)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+                    continue
+                for sub in subs:
+                    j = mod_to_idx.get(sub)
+                    if j is None:
+                        j = _resolve_py_target(base, mod_to_idx)
+                    if j is not None and j != self_idx:
+                        hits[j] += 1
+        elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
+            def _resolve_in_mem_js(raw_imp: str) -> int | None:
+                cand_base = str(pp.parent.joinpath(raw_imp))
+                norm_parts: list[str] = []
+                for part in cand_base.replace("\\", "/").split("/"):
+                    if not part or part == ".":
+                        continue
+                    if part == ".." and norm_parts:
+                        norm_parts.pop()
+                    else:
+                        norm_parts.append(part)
+                norm_base = "/".join(norm_parts)
+                for ext in ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.js"):
+                    j = by_posix.get(norm_base + ext)
+                    if j is not None and j != self_idx:
+                        return j
+                return None
+
+            rt_specs, type_specs, type_only_js_syms = _extract_js_imports_split(txt)
+            for raw_imp in rt_specs:
+                j = _resolve_in_mem_js(raw_imp)
+                if j is not None:
+                    hits[j] += 1
+                    runtime_js_targets.add(j)
+            for raw_imp in type_specs:
+                j = _resolve_in_mem_js(raw_imp)
+                if j is not None:
+                    type_only_js_targets.add(j)
+        elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
+            for m in _CPP_INCLUDE_RX.finditer(txt):
+                inc = m.group(1)
+                bname = pathlib.PurePosixPath(inc).name
+                matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
+                if len(matches) == 1:
+                    hits[matches[0]] += 1
+        elif suf == ".rs":
+            for m in _RUST_MOD_RX.finditer(txt):
+                j = rust_stem_to_idx.get(m.group(1))
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+            for m in _RUST_USE_RX.finditer(txt):
+                top = m.group(1).split("::", 1)[0]
+                j = rust_stem_to_idx.get(top)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+        elif suf == ".swift" and swift_sym_to_idx:
+            clean = _SWIFT_LINE_COMMENT_RX.sub("", txt)
+            for sym in set(_SWIFT_IDENT_RX.findall(clean)):
+                j = swift_sym_to_idx.get(sym)
+                if j is not None and j != self_idx:
+                    hits[j] += 1
+
+        # Directed cross-file symbol references (covers Go, C/C++, Java, Rust, Swift, TS->Rust/WASM, Py->C, etc.)
+        # Strip pure TS `import type` / `export type` clauses and their type-only targets/symbols so type-only
+        # barrels stay zero-weight while preserving genuine cross-language runtime symbol calls.
+        if unique_sym_owners:
+            sym_scan_txt = _strip_js_type_only_imports(txt) if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx") else txt
+            skip_targets = type_only_js_targets - runtime_js_targets
+            words = set(_SYM_WORD_RX.findall(sym_scan_txt)) - type_only_js_syms
+            for w in words:
+                owners = unique_sym_owners.get(w)
+                if not owners:
+                    continue
+                for j in owners:
+                    if j != self_idx and j not in skip_targets:
+                        hits[j] += 1
+        return hits
+
+    dir_weights: dict[tuple[int, int], float] = defaultdict(float)
+    for i, rel in enumerate(nodes):
+        hits = _find_targets_in_memory(rel, sources_by_path[rel], i)
+        for j, cnt in hits.items():
+            # Cap per-pair symbol weight so one noisy pair doesn't drown import structure
+            dir_weights[(i, j)] += min(12.0, float(cnt))
+
+    test_to_src: dict[str, tuple[str, ...]] = {}
+    for trel in test_nodes:
+        hits = _find_targets_in_memory(trel, sources_by_path[trel], None)
+        if not hits:
+            stem = pathlib.PurePosixPath(trel).stem
+            for pref in ("test_",):
+                if stem.startswith(pref):
+                    stem = stem[len(pref):]
+            for suff in ("_test", ".test", ".spec", "Tests", "Test"):
+                if stem.endswith(suff):
+                    stem = stem[: -len(suff)]
+            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".go", ".cpp", ".cc", ".c"):
+                cands = by_basename.get(stem + cand_ext, ())
+                if len(cands) == 1:
+                    hits[cands[0]] += 1
+                    break
+        test_to_src[trel] = tuple(sorted(nodes[j] for j in hits))
+
+    return _finalize_code_graph(root, nodes, test_nodes, dir_weights, test_to_src)
+
+
+def _build_symbol_graph(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[Any]],
+    *,
+    max_symbols: int = 80,
+) -> CodeGraph:
+    """Directed intra-corpus symbol call graph for single-file or disconnected sparse slices."""
+    code_evs: list[tuple[str, Any]] = []
+    for p in sorted(events_by_path.keys()):
+        for ev in events_by_path.get(p, ()):
+            if getattr(ev, "kind", "") in ("func", "async_func", "method", "class", "type") and "::" in getattr(ev, "event_id", ""):
+                code_evs.append((p, ev))
+    if len(code_evs) > max_symbols:
+        code_evs.sort(key=lambda pe: (-getattr(pe[1], "raw_tokens", 0), pe[1].event_id))
+        code_evs = sorted(code_evs[:max_symbols], key=lambda pe: (pe[0], pe[1].start_line))
+
+    nodes = tuple(ev.event_id for _, ev in code_evs)
+    sym_to_idxs: dict[str, list[int]] = defaultdict(list)
+    short_names: list[str] = []
+    for i, (_, ev) in enumerate(code_evs):
+        raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
+        short = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        short_names.append(short)
+        if len(short) >= 3 and short.lower() not in _GENERIC_SYM_STOP:
+            sym_to_idxs[short].append(i)
+
+    dir_weights: dict[tuple[int, int], float] = defaultdict(float)
+    lines_cache = {p: txt.splitlines() for p, txt in sources_by_path.items()}
+    for i, (p, ev) in enumerate(code_evs):
+        src_lines = lines_cache.get(p, ())
+        body = "\n".join(src_lines[max(0, ev.start_line - 1) : ev.end_line])
+        own = short_names[i]
+        for w in set(_SYM_WORD_RX.findall(body)):
+            if w == own:
+                continue
+            targets = sym_to_idxs.get(w)
+            if not targets or len(targets) > 3:
+                continue
+            for j in targets:
+                if j != i:
+                    dir_weights[(i, j)] += 1.0
+
+    return _finalize_code_graph("<symbols>", nodes, (), dir_weights, {})
+
+
+def compute_graph_spectrum(
+    sources_by_path: Mapping[str, str],
+    events_by_path: Mapping[str, Sequence[Any]] | None = None,
+    *,
+    max_modes: int = 6,
+) -> dict[str, Any]:
+    """Compute compact Eidophone graph spectrum (Fiedler lambda_1, eigengap K*, cycles, untested hubs).
+
+    Uses file-level dependency/call graph when ``lcc_size >= 2``; automatically falls back
+    to the intra-corpus symbol call graph (tagged ``graph_basis="symbols"``) for single-file
+    or disconnected sparse slices so Fiedler/eigengap metrics are never silently empty.
+    """
+    file_graph = build_code_graph_from_sources(sources_by_path, events_by_path=events_by_path)
+    file_eido = sweep_eidophone(file_graph, max_modes=max_modes)
+    graph_basis = "files"
+    active_graph = file_graph
+    active_eido = file_eido
+
+    # Always compute symbol-graph spectrum when events exist so cross-repo Fiedler values
+    # have an apples-to-apples basis even when sparse file counts differ (2 files vs 5 files).
+    sym_graph: CodeGraph | None = None
+    sym_eido: dict[str, Any] | None = None
+    if events_by_path:
+        sym_graph = _build_symbol_graph(sources_by_path, events_by_path)
+        sym_eido = sweep_eidophone(sym_graph, max_modes=max_modes)
+
+    # A 2-node file LCC (K2) always has trivial normalized Laplacian eigenvalue lambda_1=2.0;
+    # fall back to the intra-corpus symbol call graph whenever file LCC has <= 2 nodes.
+    if file_eido["lcc_size"] <= 2 and sym_graph is not None and sym_eido is not None and sym_eido["lcc_size"] >= 3:
+        graph_basis = "symbols"
+        active_graph = sym_graph
+        active_eido = sym_eido
+
+    # Compute per-file degree centrality + test reachability on the file graph
+    file_deg: dict[str, int] = {
+        file_graph.nodes[i]: len(file_graph.undirected_adj[i])
+        for i in range(len(file_graph.nodes))
+    }
+    tested_files: set[str] = set()
+    for srcs in file_graph.test_to_src.values():
+        tested_files.update(srcs)
+
+    untested_hubs = [
+        {"file": fn, "degree": deg}
+        for fn, deg in sorted(file_deg.items(), key=lambda kv: (-kv[1], kv[0]))
+        if deg >= 2 and fn not in tested_files
+    ][:8]
+
+    freqs = active_eido.get("resonant_frequencies", [])
+    fiedler = freqs[0] if freqs else 0.0
+    cycles_raw = active_eido.get("rootless_cycles", {})
+    cycles_compact = [
+        {
+            "size": c.get("size", 0),
+            "members": c.get("files", [])[:6],
+            "weakest_cut": c.get("weakest_feedback_edge"),
+        }
+        for c in cycles_raw.get("cycles", [])[:5]
+    ]
+
+    # Always compute per-file symbol degree from sym_graph so primary_oscillator breaks
+    # file-degree ties in favor of high-centrality core files (not OS glue shims) and
+    # never reports symbol_degree=0 when symbol_lcc_size > 0.
+    sym_file_deg: Counter[str] = Counter()
+    if sym_graph is not None:
+        for i, eid in enumerate(sym_graph.nodes):
+            fpath = eid.split("::", 1)[0]
+            sym_file_deg[fpath] += len(sym_graph.undirected_adj[i])
+
+    osc_cands = sorted(
+        file_graph.nodes,
+        key=lambda fn: (-file_deg.get(fn, 0), -sym_file_deg.get(fn, 0), -len(sources_by_path.get(fn, "")), fn),
+    )
+    primary_osc = (
+        {
+            "path": osc_cands[0],
+            "file_degree": file_deg.get(osc_cands[0], 0),
+            "symbol_degree": sym_file_deg.get(osc_cands[0], 0),
+        }
+        if osc_cands
+        else None
+    )
+
+    sym_freqs = sym_eido.get("resonant_frequencies", []) if sym_eido else []
+    out: dict[str, Any] = {
+        "graph_basis": graph_basis,
+        "nodes_count": active_eido.get("nodes_count", 0),
+        "file_nodes_count": len(file_graph.nodes),
+        "test_nodes_count": len(file_graph.test_nodes),
+        "lcc_size": active_eido.get("lcc_size", 0),
+        "isolated_islands_count": active_eido.get("isolated_islands_count", 0),
+        "fiedler_lambda_1": fiedler,
+        "eigengap_k": active_eido.get("eigengap_k", 1),
+        "eigengap_delta": active_eido.get("eigengap_delta", 0.0),
+        "symbol_fiedler_lambda_1": sym_freqs[0] if sym_freqs else 0.0,
+        "symbol_eigengap_k": sym_eido.get("eigengap_k", 1) if sym_eido else 1,
+        "symbol_lcc_size": sym_eido.get("lcc_size", 0) if sym_eido else 0,
+        "resonant_frequencies": freqs[:5],
+        "dependency_cycles_count": cycles_raw.get("cycle_count", len(cycles_compact)),
+        "dependency_cycles": cycles_compact,
+        "untested_hubs": untested_hubs,
+        "primary_oscillator": primary_osc,
+    }
+    if len(file_graph.test_nodes) == 0 and untested_hubs:
+        out["untested_hubs_note"] = "no test files were included in paths; hubs reflect degree >= 2 with 0 test coverage in slice"
+    return out

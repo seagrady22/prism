@@ -18,7 +18,7 @@ import re
 from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
-from prism.skeleton import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band
 
 __all__ = [
     "extract_lua_skeleton",
@@ -290,6 +290,10 @@ def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
         i += 1
 
+    if not events:
+        sig_ln = next((ln.strip() for ln in lines if ln.strip()), "")
+        if sig_ln:
+            events.append(_ev(path, unique("lua_doc", 1), "doc", 1, n, _sig_from_line(sig_ln), lines, b))
     return tuple(events)
 
 
@@ -299,7 +303,7 @@ def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
 _EX_USE_RX = re.compile(r"^\s*(?:use|import|alias|require)\s+[A-Za-z_:]")
 _EX_MOD_RX = re.compile(r"^\s*(defmodule|defprotocol|defimpl)\s+([A-Za-z0-9_.,:\s]+?)(?:\s+for\s+([A-Za-z0-9_.,:\s]+?))?\s+do\b")
-_EX_DEF_RX = re.compile(r"^\s*(def|defp|defmacro|defmacrop|defguard|defguardp|defdelegate)\s+([A-Za-z_][A-Za-z0-9_?!]*|[^\s(a-zA-Z0-9_]+)")
+_EX_DEF_RX = re.compile(r"^\s*(def|defp|defn|defnp|defmacro|defmacrop|defguard|defguardp|defdelegate|deftransform|deftransformp)\s+([A-Za-z_][A-Za-z0-9_?!]*|[^\s(a-zA-Z0-9_]+)")
 _EX_STRUCT_RX = re.compile(r"^\s*(defstruct|defexception)\b")
 _EX_ATTR_RX = re.compile(r"^\s*@(?:doc|moduledoc|typedoc|spec|type|typep|opaque|callback|macrocallback|impl|behaviour|behavior|deprecated|compile|enforce_keys|derive|before_compile)\b")
 _EX_DO_OPEN_RX = re.compile(r"(?<!:)\b(?:do|fn)\b(?!:)")
@@ -417,14 +421,27 @@ def _attach_elixir_leading(lines: Sequence[str], masked: Sequence[str], idx: int
             if k >= floor and _EX_ATTR_RX.match(lines[k].strip()):
                 cur = k
                 continue
-        # Walk back over continuation lines of a multi-line `@spec` / `@doc` attribute (deeper indentation)
+        # Walk back over continuation lines of a multi-line `@spec` / `@doc` attribute
+        # (either deeper indent, or closing `)` / `]` / `}` / `::` / `|` at base_indent).
         prev_indent = len(lines[prev_idx]) - len(lines[prev_idx].lstrip())
-        if prev_indent > base_indent:
+        if prev_indent > base_indent or prev.startswith((")", "]", "}", "::", "|")):
             k = prev_idx - 1
-            while k >= floor and lines[k].strip() and (len(lines[k]) - len(lines[k].lstrip())) > base_indent:
-                k -= 1
-            if k >= floor and _EX_ATTR_RX.match(lines[k].strip()):
-                cur = k
+            while k >= floor:
+                ks = lines[k].strip()
+                if not ks:
+                    k -= 1
+                    continue
+                if _EX_ATTR_RX.match(ks):
+                    cur = k
+                    break
+                k_ind = len(lines[k]) - len(lines[k].lstrip())
+                if k_ind > base_indent or ks.startswith((")", "]", "}", "::", "|")):
+                    k -= 1
+                    continue
+                break
+            else:
+                break
+            if cur == k:
                 continue
         break
     return cur
@@ -608,9 +625,90 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = end_idx + 1
                 continue
 
+            # Phoenix/Ecto/Absinthe/ExUnit DSL `do ... end` blocks inside modules (e.g. `pipeline :browser do`, `object :user do`)
+            m_dsl = re.match(
+                r"^\s*(pipeline|scope|schema|embedded_schema|live_session|resources|socket|channel|object|input_object|interface|union|enum|scalar|query|mutation|subscription|describe|test|setup|if|unless|case|for|with|quote)\b.*\bdo\s*$",
+                s,
+            )
+            if m_dsl:
+                kw = m_dsl.group(1)
+                m_arg = re.match(r"^\s*" + re.escape(kw) + r"\s+(:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_.]*)", lines[i])
+                arg = re.sub(r"[^A-Za-z0-9_]+", "_", m_arg.group(1)).strip("_") if m_arg else ""
+                dname = f"{kw}_{arg}" if arg else kw
+                full_name = f"{prefix}.{dname}" if prefix else dname
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                close_idx = _find_elixir_end(masked, i, end_lim)
+                events.append(_ev(path, unique(full_name, first + 1), "method" if prefix else "func", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
+            # Compile-time module-body multi-line data assignments (`country_attrs = [ ... ]` or `@core_checks [ ... ]` inside `defmodule`)
+            m_assign = (
+                re.match(r"^\s*([a-z_][A-Za-z0-9_?!]*)\s*=\s*(?:%\{|\[|\{)", s)
+                or (
+                    re.match(r"^\s*@([a-z_][A-Za-z0-9_?!]*)\s+(?:%\{|\[|\{)", s)
+                    if not _EX_ATTR_RX.match(lines[i])
+                    else None
+                )
+            ) if prefix else None
+            if m_assign:
+                aname = m_assign.group(1)
+                full_name = f"{prefix}.{aname}" if prefix else aname
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                d_br = d_cu = d_pa = 0
+                end_idx = i
+                for j in range(i, end_lim):
+                    for ch in masked[j]:
+                        if ch == "[": d_br += 1
+                        elif ch == "]" and d_br > 0: d_br -= 1
+                        elif ch == "{": d_cu += 1
+                        elif ch == "}" and d_cu > 0: d_cu -= 1
+                        elif ch == "(": d_pa += 1
+                        elif ch == ")" and d_pa > 0: d_pa -= 1
+                    end_idx = j
+                    if d_br == 0 and d_cu == 0 and d_pa == 0:
+                        break
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+
             i += 1
 
     _walk(0, n, "")
+    # Fallback for module-less Elixir config/script files (e.g. `.credo.exs`, `credo.ex`, `config.exs`)
+    if not events:
+        floor = 0
+        i = 0
+        while i < n:
+            ms = masked[i].strip()
+            if not ms:
+                i += 1
+                continue
+            st = _attach_elixir_leading(lines, masked, i, floor)
+            d_br = d_cu = d_pa = 0
+            end_i = i
+            started_delim = False
+            for j in range(i, n):
+                for ch in masked[j]:
+                    if ch == "[": d_br += 1; started_delim = True
+                    elif ch == "]" and d_br > 0: d_br -= 1
+                    elif ch == "{": d_cu += 1; started_delim = True
+                    elif ch == "}" and d_cu > 0: d_cu -= 1
+                    elif ch == "(": d_pa += 1; started_delim = True
+                    elif ch == ")" and d_pa > 0: d_pa -= 1
+                end_i = j
+                if d_br == 0 and d_cu == 0 and d_pa == 0:
+                    if started_delim or not masked[j].rstrip().endswith(("=", ",", "|>", "+", "-", "and", "or")):
+                        break
+            m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_?!]*)\s*=", lines[i])
+            nm = m_as.group(1) if m_as else f"config_L{i + 1}"
+            kind = "block" if (end_i - st >= 20) else "const"
+            events.append(_ev(path, unique(nm, st + 1), kind, st + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_i + 1
+            i = floor
     return tuple(events)
 
 
@@ -621,10 +719,12 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
 _JL_IMP_RX = re.compile(r"^\s*(?:using|import|export)\b|^\s*include\s*\(")
 _JL_MOD_RX = re.compile(r"^\s*(?:bare)?module\s+([A-Za-z_][A-Za-z0-9_!]*)\b")
 _JL_TYPE_RX = re.compile(r"^\s*(?:(?:mutable\s+)?struct|(?:abstract|primitive)\s+type)\s+([A-Za-z_][A-Za-z0-9_!]*)\b")
-_JL_LEAD_MACRO_RX = re.compile(r"^(?:@[A-Za-z_][\w!.]*(?:\([^)]*\))?\s+)+")
+_JL_LEAD_MACRO_RX = re.compile(r"^(?:(?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!.]*(?:\([^)]*\))?\s+)+")
 _JL_FUNC_RX = re.compile(
-    r"^\s*(?:[\w.]+\.)*function\s+"
-    r"(?:([^\s(\[{,;:#\"'`=]+)\s*(?:\{[^}]*\})?\s*(?:\(|$|\s+end\b)|(?:\(\s*[^)]*\)\s*::\s*([^\s(\[{,;:#\"'`=]+)))"
+    r"^\s*(?:\w+\.)*function\s+"
+    r"(?:([^\s(\[{,;:#\"'`=]+)\s*(?:\{[^}]*\})?\s*(?:\(|$|\s+end\b)"
+    r"|(?:\(\s*[^:)]*::\s*([^\s(\[{,;:#\"'`=)]+)[^)]*\)\s*(?:\{[^}]*\})?\s*\()"
+    r"|(?:\(\s*[^)]*\)\s*::\s*([^\s(\[{,;:#\"'`=]+)))"
 )
 _JL_MACRO_RX = re.compile(r"^\s*macro\s+([^\s(\[{,;:#\"'`=]+)\b")
 _JL_KW_SKIP = frozenset({
@@ -783,7 +883,7 @@ def _attach_julia_leading(lines: Sequence[str], idx: int, floor: int) -> int:
         prev = lines[cur - 1].strip()
         if not prev:
             break
-        if prev.startswith("#") or prev.startswith("@"):
+        if prev.startswith("#") or prev.startswith("@") or re.match(r"^(?:[A-Za-z_][\w!]*\.)+@", prev):
             cur -= 1
             continue
         if prev.endswith('"""'):
@@ -831,15 +931,18 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i += 1
                 continue
 
-            if _JL_IMP_RX.match(s):
+            s_unmac = _JL_LEAD_MACRO_RX.sub("", s)
+            if _JL_IMP_RX.match(s_unmac):
                 st = _attach_julia_leading(lines, i, floor)
                 j = i
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
                         j += 1
-                    elif _JL_IMP_RX.match(mj):
+                    elif _JL_IMP_RX.match(_JL_LEAD_MACRO_RX.sub("", mj)):
                         j += 1
+                        while j < end_lim and masked[j - 1].rstrip().endswith(","):
+                            j += 1
                     else:
                         break
                 end_inc = j - 1
@@ -880,7 +983,7 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
-            m_type = _JL_TYPE_RX.match(s)
+            m_type = _JL_TYPE_RX.match(s_unmac)
             if m_type:
                 tname = m_type.group(1)
                 full_name = f"{prefix}.{tname}" if prefix else tname
@@ -891,10 +994,9 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
-            s_unmac = _JL_LEAD_MACRO_RX.sub("", s)
             m_fn = _JL_FUNC_RX.match(s_unmac)
             if m_fn:
-                fname = m_fn.group(1) or m_fn.group(2) or "anonymous"
+                fname = m_fn.group(1) or m_fn.group(2) or m_fn.group(3) or "anonymous"
                 full_name = f"{prefix}.{fname}" if prefix else fname
                 kind = "method" if prefix else "func"
                 first = _attach_julia_leading(lines, i, floor)
@@ -944,9 +1046,57 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = end_idx + 1
                 continue
 
+            # Top-level Julia metaprogramming / workload / macro blocks (`for ... end`, `@eval begin ... end`, `@setup_workload begin ... end`)
+            if re.match(r"^\s*(?:(?:for|if|let|begin|while|quote)\b|(?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!.]*\b)", s) and _JL_OPEN_RX.search(s):
+                first = _attach_julia_leading(lines, i, floor)
+                close_idx = _find_julia_end(masked, i, end_lim)
+                kw_m = re.match(r"^\s*((?:[A-Za-z_][\w!]*\.)*@?[A-Za-z_][\w!]*)", s)
+                bname = f"{kw_m.group(1)}_L{i + 1}" if kw_m else f"block_L{i + 1}"
+                full_name = f"{prefix}.{bname}" if prefix else bname
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
             i += 1
 
     _walk(0, n, "")
+    # Fallback for module-less Julia data/table scripts (e.g. `mime_types = Dict(...)`)
+    if not events:
+        floor = 0
+        i = 0
+        while i < n:
+            s = masked[i].strip()
+            if not s:
+                i += 1
+                continue
+            m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_!]*)\s*=(?![=>])", s)
+            if m_as:
+                first = _attach_julia_leading(lines, i, floor)
+                end_idx = (
+                    _find_julia_end(masked, i, n)
+                    if _JL_OPEN_RX.search(s)
+                    else (_find_paren_end(masked, i, n) if s.count("(") > s.count(")") else i)
+                )
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(m_as.group(1), first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = floor
+                continue
+            i += 1
+    if not events and any(ln.strip() for ln in lines):
+        cur, part = 0, 1
+        while cur < n:
+            while cur < n and not lines[cur].strip():
+                cur += 1
+            if cur >= n:
+                break
+            end_i = min(n, cur + 120)
+            while end_i > cur + 1 and not lines[end_i - 1].strip():
+                end_i -= 1
+            events.append(_ev(path, unique(f"script_p{part}", cur + 1), "block", cur + 1, end_i, _sig_from_line(lines[cur]), lines, b))
+            part += 1
+            cur = end_i
     return tuple(events)
 
 
@@ -1131,6 +1281,16 @@ def extract_r_skeleton(source: str, path: str, *, band: str | None = None) -> tu
             continue
 
         i += 1
+
+    if not events:
+        first_ne = next((k for k, ln in enumerate(lines) if ln.strip()), -1)
+        if first_ne != -1:
+            cur, part = 0, 1
+            while cur < n:
+                ce = min(n - 1, cur + 139)
+                sig = next((lines[k].strip() for k in range(cur, ce + 1) if lines[k].strip()), lines[first_ne].strip())
+                events.append(_ev(path, unique(f"r_doc_p{part}" if n > 180 else "r_doc", cur + 1), "doc", cur + 1, ce + 1, _sig_from_line(sig), lines, b))
+                cur, part = ce + 1, part + 1
 
     return tuple(events)
 
@@ -1330,7 +1490,12 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             if (end_c - i + 1) >= 6 and (is_note or followed_by_blank):
                 m_note = re.search(r"Note\s*\[([^\]]+)\]", head_txt)
                 slug = re.sub(r"[^A-Za-z0-9_]+", "_", m_note.group(1)).strip("_")[:40] if m_note else "doc"
-                sig_ln = lines[i] if lines[i].strip() not in ("{-", "{-*") else (lines[i + 1] if i + 1 <= end_c else lines[i])
+                sig_ln = lines[i]
+                if sig_ln.strip() in ("{-", "{-*", "{-|", "{-^"):
+                    for sk in range(i + 1, end_c + 1):
+                        if lines[sk].strip() and lines[sk].strip() != "-}":
+                            sig_ln = lines[sk]
+                            break
                 events.append(_ev(path, unique(f"note:{slug}" if m_note else "__doc__", i + 1), "doc", i + 1, end_c + 1, _sig_from_line(sig_ln), lines, b))
                 floor = end_c + 1
                 i = end_c + 1
@@ -1441,6 +1606,22 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
 
         i += 1
 
+    if not events:
+        # Handle Lisp-syntax Haskell dialects (e.g., Finkel `.hs` files with `(defmodule ...)`) or doc-only `.hs` files
+        if any(ln.lstrip().startswith(("(", ";;;")) for ln in lines[:40]):
+            from prism.lang_tier9 import extract_lisp_skeleton
+            lisp_evs = extract_lisp_skeleton(source, path, band=b)
+            if lisp_evs:
+                return lisp_evs
+        first_nonempty = next((k for k, ln in enumerate(lines) if ln.strip()), -1)
+        if first_nonempty != -1:
+            cur, part = 0, 1
+            while cur < n:
+                ce = min(n - 1, cur + 139)
+                sig = next((lines[k].strip() for k in range(cur, ce + 1) if lines[k].strip()), lines[first_nonempty].strip())
+                events.append(_ev(path, unique(f"hs_doc_p{part}" if n > 180 else "hs_doc", cur + 1), "doc", cur + 1, ce + 1, _sig_from_line(sig), lines, b))
+                cur, part = ce + 1, part + 1
+
     return tuple(events)
 
 
@@ -1452,14 +1633,14 @@ _ML_CHAR_RX = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|[0-9]{3}|.)|[^'\\\n])'")
 _ML_QUOTED_OPEN_RX = re.compile(r"\{([a-z_]*)\|")
 _ML_IMP_RX = re.compile(r"^\s*(?:open|include)!?\b")
 _ML_ANON_STRUCT_RX = re.compile(r"^\s*(open|include)!?\s+(?:struct|sig)\b")
-_ML_MOD_RX = re.compile(r"^\s*module(?:\[@[^\]]*\]\s*|\s+)+(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
-_ML_TYPE_RX = re.compile(r"^\s*type(?:\[@[^\]]*\]\s*|\s+)+(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
-_ML_LET_RX = re.compile(r"^\s*let(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
-_ML_AND_RX = re.compile(r"^\s*and(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
-_ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:\[@[^\]]*\]\s*|\s+)+(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_MOD_RX = re.compile(r"^\s*module(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
+_ML_TYPE_RX = re.compile(r"^\s*type(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
+_ML_LET_RX = re.compile(r"^\s*let(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_AND_RX = re.compile(r"^\s*and(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
 _ML_EXC_RX = re.compile(r"^\s*exception\s+([A-Z][A-Za-z0-9_']*)")
 _ML_CLS_RX = re.compile(r"^\s*class\s+(?:virtual\s+)?(?:type\s+)?(?:\[[^\]]+\]\s+)?([a-z_][A-Za-z0-9_']*)")
-_ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object)\b")
+_ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object|begin)\b")
 _ML_STRUCT_CLOSE_RX = re.compile(r"\bend\b")
 _ML_TOP_STARTER_RX = re.compile(
     r"^(?:open!?|include!?|module|type|let|and|val|external|exception|class)(?:\[@[^\]]*\])?\b|^;;"
@@ -1580,8 +1761,16 @@ def _attach_ocaml_leading(lines: Sequence[str], idx: int, floor: int) -> int:
     return cur
 
 
-def _find_ocaml_item_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, end_lim: int, indent: int) -> int:
-    """Scan an OCaml declaration at `indent` until the next declaration at `<= indent` (respecting `struct`/`sig`...`end`)."""
+def _find_ocaml_item_end(
+    lines: Sequence[str],
+    masked: Sequence[str],
+    start_idx: int,
+    end_lim: int,
+    indent: int,
+    *,
+    is_container: bool = False,
+) -> int:
+    """Scan an OCaml declaration at `indent` until the next declaration at `<= indent` (respecting `struct`/`sig`/`object`/`begin`...`end`)."""
     depth = 0
     saw_struct = False
     last_code = start_idx
@@ -1603,9 +1792,23 @@ def _find_ocaml_item_end(lines: Sequence[str], masked: Sequence[str], start_idx:
         depth = max(0, depth + opens - closes)
         if ms:
             last_code = j
-        if saw_struct and depth == 0 and ms.endswith("end"):
+        if is_container and saw_struct and depth == 0 and ms.endswith("end"):
             return j
     return last_code
+
+
+def _attach_ocaml_trailing_doc(lines: Sequence[str], close_idx: int, end_lim: int) -> int:
+    """Extend OCaml declaration span to include an immediately following odoc `(** ... *)` doc comment."""
+    nxt = close_idx + 1
+    if nxt < end_lim and lines[nxt].lstrip().startswith("(**"):
+        depth = 0
+        for k in range(nxt, end_lim):
+            s = lines[k]
+            depth += s.count("(*") - s.count("*)")
+            if depth <= 0:
+                return k
+        return end_lim - 1
+    return close_idx
 
 
 def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -1639,7 +1842,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 kw = m_anon.group(1)
                 full_name = f"{prefix}.{kw}_struct" if prefix else f"{kw}_struct"
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent, is_container=True)
                 hdr_idx = len(events)
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
@@ -1698,22 +1901,26 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 mname = m_mod.group(1)
                 full_name = f"{prefix}.{mname}" if prefix else mname
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent, is_container=True)
                 hdr_idx = len(events)
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 # Recurse into multi-line `struct ... end` / `sig ... end` bodies
-                if close_idx > i + 2 and any(_ML_STRUCT_OPEN_RX.search(masked[k]) for k in range(i, min(i + 4, close_idx + 1))):
+                struct_line = next(
+                    (k for k in range(i, min(i + 20, close_idx + 1)) if re.search(r"\b(?:struct|sig)\b", masked[k])),
+                    None,
+                )
+                if close_idx > i + 2 and struct_line is not None:
                     # Detect inner indentation of first non-empty code line inside struct/sig
                     inner_ind: int | None = None
-                    for k in range(i + 1, close_idx):
+                    for k in range(struct_line + 1, close_idx):
                         if masked[k].strip():
                             ci = len(lines[k]) - len(lines[k].lstrip())
                             if ci > indent:
                                 inner_ind = ci
                                 break
                     if inner_ind is not None:
-                        _walk(i + 1, close_idx, full_name, inner_ind)
+                        _walk(struct_line + 1, close_idx, full_name, inner_ind)
                 if len(events) > hdr_idx + 1:
                     first_child_line = events[hdr_idx + 1].start_line
                     hdr_end = max(first + 1, first_child_line - 1)
@@ -1738,7 +1945,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 tname = m_ty.group(1)
                 full_name = f"{prefix}.{tname}" if prefix else tname
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, band or "TYPES"))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1751,7 +1958,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 full_name = f"{prefix}.{fname}" if prefix else fname
                 kind = "method" if prefix else "func"
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1765,7 +1972,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 kind = "class" if prev_was_type else ("method" if prefix else "func")
                 ev_b = (band or "TYPES") if prev_was_type else b
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, ev_b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1777,7 +1984,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 full_name = f"{prefix}.{vname}" if prefix else vname
                 kind = "method" if prefix else "func"
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1789,7 +1996,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 ename = m_exc.group(1)
                 full_name = f"{prefix}.{ename}" if prefix else ename
                 first = _attach_ocaml_leading(lines, i, floor)
-                close_idx = _find_ocaml_item_end(lines, masked, i, end_lim, indent)
+                close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
@@ -1811,6 +2018,19 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
             i += 1
 
     _walk(0, n, "", 0)
+    if not events:
+        cur_s = next((k for k in range(n) if lines[k].strip()), n)
+        part = 1
+        while cur_s < n:
+            ce = min(n - 1, cur_s + 139)
+            while ce > cur_s and not lines[ce].strip():
+                ce -= 1
+            lbl = "ocaml_doc" if part == 1 else f"ocaml_doc_p{part}"
+            events.append(_ev(path, unique(lbl, cur_s + 1), "doc", cur_s + 1, ce + 1, _sig_from_line(lines[cur_s]), lines, b))
+            part += 1
+            cur_s = ce + 1
+            while cur_s < n and not lines[cur_s].strip():
+                cur_s += 1
     return tuple(events)
 
 
@@ -2086,14 +2306,84 @@ def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None)
     while i < n:
         ms = masked[i].strip()
         if not ms:
+            # Capture standalone Clerk/Clay literate Markdown `;; # ...` prose blocks
+            if lines[i].startswith(";;"):
+                j = i
+                has_heading = lines[i].lstrip(";").lstrip().startswith("#")
+                last_cmt = i
+                while j < n:
+                    s_j = lines[j].strip()
+                    if s_j.startswith(";"):
+                        last_cmt = j
+                        if lines[j].lstrip(";").lstrip().startswith("#"):
+                            has_heading = True
+                        j += 1
+                        continue
+                    if not s_j:
+                        # Look ahead: continue block only if another `;;` comment follows
+                        k_la = j + 1
+                        while k_la < n and not lines[k_la].strip():
+                            k_la += 1
+                        if k_la < n and lines[k_la].startswith(";;") and not (
+                            lines[k_la].lstrip(";").lstrip().startswith("#") and last_cmt > i
+                        ):
+                            j = k_la
+                            continue
+                        break
+                    break
+                next_code = last_cmt + 1
+                while next_code < n and not lines[next_code].strip():
+                    next_code += 1
+                # Emit as standalone doc block if heading-led, EOF-trailing, or >= 5 lines followed by blank line
+                separated = (last_cmt + 1 >= n) or not lines[last_cmt + 1].strip()
+                if (has_heading or (last_cmt - i + 1) >= 5) and separated:
+                    sig_l = lines[i]
+                    for sk in range(i, last_cmt + 1):
+                        if lines[sk].strip().lstrip(";").strip():
+                            sig_l = lines[sk]
+                            break
+                    events.append(_ev(path, unique("__doc__", i + 1), "doc", i + 1, last_cmt + 1, _sig_from_line(sig_l), lines, b))
+                    floor = last_cmt + 1
+                    i = last_cmt + 1
+                    continue
             i += 1
             continue
+        # Top-level column-0 EDN map/vector literals (e.g. Leiningen `profiles.clj`, `deps.edn`-style `.clj`)
+        if lines[i].startswith("{") or lines[i].startswith("["):
+            open_ch = lines[i][0]
+            close_ch = "}" if open_ch == "{" else "]"
+            first = _attach_leading_comments(lines, i, floor, (";",))
+            depth = 0
+            opened = False
+            end_idx = n - 1
+            for j in range(i, n):
+                for ch in masked[j]:
+                    if ch == open_ch:
+                        opened = True
+                        depth += 1
+                    elif ch == close_ch and opened:
+                        depth -= 1
+                        if depth == 0:
+                            end_idx = j
+                            break
+                if opened and depth == 0:
+                    end_idx = j
+                    break
+            nm = "edn_map" if open_ch == "{" else "edn_vec"
+            events.append(_ev(path, unique(nm, first + 1), "block", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
+            continue
+
         # Only parse top-level column-0 S-expressions (or reader conditional `#?(`)
         if not (lines[i].startswith("(") or lines[i].startswith("#?(")):
             i += 1
             continue
 
         first = _attach_leading_comments(lines, i, floor, (";",))
+        while first > floor and lines[first - 1].lstrip().startswith("^"):
+            first -= 1
+            first = _attach_leading_comments(lines, first, floor, (";",))
         end_idx = _find_sexp_end(masked, i, n)
         raw_head = lines[i][2:] if lines[i].startswith("#?(") else lines[i]
         m_h = _CLJ_HEAD_RX.match(raw_head)

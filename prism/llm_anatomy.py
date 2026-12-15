@@ -51,6 +51,7 @@ from prism.bands import (
     BandCompressorSpec,
 )
 from prism.eidophone import build_code_graph, sweep_eidophone
+from prism.lang_yaml import extract_yaml_skeleton as _extract_yaml_core
 from prism.lang_whitepaper import (
     extract_bibtex_skeleton,
     extract_latex_skeleton,
@@ -385,9 +386,6 @@ def infer_llm_band(
 
 # ------------------------------------------------------------------ 2. Disjoint Skeleton Extraction
 
-_YAML_TOP_KEY_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*:(.*)$")
-_YAML_DOC_SEP_RX = re.compile(r"^---\s*$")
-
 
 def extract_yaml_skeleton(
     source: str,
@@ -399,89 +397,12 @@ def extract_yaml_skeleton(
 
     Produces strictly ordered, disjoint 1-based inclusive `(start_line, end_line)` spans.
     """
-    lines = source.splitlines()
-    if not lines:
-        return ()
-
-    n = len(lines)
-    anchors: list[tuple[int, str, str]] = []
-    seen: dict[str, int] = {}
-
-    def _uniq(name: str, lineno: int) -> str:
-        c = seen.get(name, 0)
-        seen[name] = c + 1
-        return name if c == 0 else f"{name}@{lineno}"
-
-    for idx, raw in enumerate(lines):
-        if _YAML_DOC_SEP_RX.match(raw):
-            continue
-        m = _YAML_TOP_KEY_RX.match(raw)
-        if m:
-            key = m.group(1)
-            val = m.group(2).strip()
-            sig = f"{key}: {val}" if val else f"{key}:"
-            anchors.append((idx, _uniq(key, idx + 1), _clip(sig)))
-
-    resolved_band = band or infer_llm_band(path, source)
-    if not anchors:
-        first_non_empty = next((ln.strip() for ln in lines if ln.strip()), Path(path).name)
-        return (
-            _make_event(
-                path,
-                f"{path}::yaml_document",
-                "file",
-                1,
-                n,
-                _clip(first_non_empty),
-                lines,
-                resolved_band,
-            ),
-        )
-
-    events: list[SkeletonEvent] = []
-    # Leading comments/frontmatter before first top-level key
-    if anchors[0][0] > 0:
-        lead_end = anchors[0][0]
-        lead_first = next((lines[i].strip() for i in range(lead_end) if lines[i].strip()), "")
-        if lead_first:
-            events.append(
-                _make_event(
-                    path,
-                    f"{path}::header",
-                    "doc",
-                    1,
-                    lead_end,
-                    _clip(lead_first),
-                    lines,
-                    resolved_band,
-                )
-            )
-
-    for idx_a, (start_i, sym, sig) in enumerate(anchors):
-        next_start = anchors[idx_a + 1][0] if idx_a + 1 < len(anchors) else n
-        end_i = max(start_i, next_start - 1)
-        while end_i > start_i and not lines[end_i].strip():
-            end_i -= 1
-        start_line = start_i + 1
-        end_line = end_i + 1
-        if events and start_line <= events[-1].end_line:
-            continue
-        chunk_txt = "\n".join(lines[start_i : end_i + 1])
-        ev_band = band or infer_llm_band(path, chunk_txt, title=sig)
-        kind = "const" if start_line == end_line else "block"
-        events.append(
-            _make_event(
-                path,
-                f"{path}::{sym}",
-                kind,
-                start_line,
-                end_line,
-                sig,
-                lines,
-                ev_band,
-            )
-        )
-    return tuple(events)
+    return _extract_yaml_core(
+        source,
+        path,
+        band=band,
+        band_fn=lambda p, chunk, title: infer_llm_band(p, chunk, title=title),
+    )
 
 
 def _enforce_disjoint_events(events: Sequence[SkeletonEvent], total_lines: int) -> tuple[SkeletonEvent, ...]:
@@ -621,7 +542,7 @@ def _scan_py_unsafe_exec(src: str) -> tuple[str, int, str] | None:
     """
     try:
         tree = ast.parse(src)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return None
 
     shadowed: set[str] = set()
@@ -662,7 +583,7 @@ def _py_docstring_lines(src: str) -> set[int]:
     doc_lines: set[int] = set()
     try:
         tree = ast.parse(src)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return doc_lines
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -850,9 +771,14 @@ _CORE_DECONTAM_BENCHMARKS: tuple[str, ...] = (
     "HumanEval", "MBPP", "GSM8K", "MMLU", "SWE-bench", "LiveCodeBench",
 )
 
+_DATA_PIPELINE_PATH_RX = re.compile(
+    r"(?:^|/)(?:dolma|datatrove|redpajama|fineweb|the[-_]?pile|starcoder|data_?pipeline|"
+    r"dataset_?pipeline|pretrain_?data|corpus|curator|dedup\w*|decontam\w*|taggers?|pipeline)(?:[/_.-]|$)",
+    re.IGNORECASE,
+)
 _DATA_PIPELINE_HINT_RX = re.compile(
-    r"(?:dolma|datatrove|redpajama|fineweb|pile|stack|dataset|pipeline|tagger|filter|"
-    r"dedup|mixer|clean|ingest|preprocess|shard|curat|pii|redact|synthetic)",
+    r"\b(?:dolma|datatrove|redpajama|fineweb|minhash|deduplicat\w*|decontaminat\w*|"
+    r"pretrain(?:ing)?_?(?:corpus|data|pipeline)|common_?crawl|c4_?dataset|read_jsonl|write_jsonl|wet_?file|warc_?file)\b",
     re.IGNORECASE,
 )
 _DEDUP_SIGNAL_RX = _id_rx(
@@ -865,7 +791,10 @@ _DECONTAM_SIGNAL_RX = _id_rx(
 )
 _PII_FILE_RX = _id_rx(r"pii|redact\w*|anonymiz\w*|privacy|scrub|secret|credential")
 _PII_CLASSES: dict[str, re.Pattern[str]] = {
-    "email": re.compile(r"(?<![A-Za-z0-9])(?:email|e_mail|mail_addr)(?![A-Za-z0-9])|@", re.IGNORECASE),
+    "email": re.compile(
+        r"(?<![A-Za-z0-9])(?:email|e_mail|mail_addr)(?![A-Za-z0-9])|[\w.\]+]@[\w.\[]+",
+        re.IGNORECASE,
+    ),
     "ip_address": _id_rx(r"ip_?addr|ip_?address|ipaddress|ipv4|ipv6|remove_ips"),
     "phone": _id_rx(r"phone|telephone|tel_num"),
     "ssn_gov_id": _id_rx(r"ssn|social_security|national_id|tax_id|passport"),
@@ -921,10 +850,10 @@ def scan_dataset_pipeline_scars(
         p_norm = path.replace("\\", "/")
         low_parts = [pt.lower() for pt in p_norm.split("/")]
         is_test = any(pt in ("tests", "test") for pt in low_parts[:-1]) or low_parts[-1].startswith("test_")
-        if is_test:
+        if is_test or Path(p_norm).suffix.lower() in (".md", ".markdown", ".rst", ".txt"):
             continue
 
-        is_pipe = bool(_DATA_PIPELINE_HINT_RX.search(p_norm)) or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
+        is_pipe = bool(_DATA_PIPELINE_PATH_RX.search(p_norm)) or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
         if is_pipe:
             pipeline_files.append(p_norm)
 
@@ -982,19 +911,41 @@ def scan_dataset_pipeline_scars(
         if Path(p_norm).suffix.lower() in (".py", ".rs", ".yaml", ".yml", ".json", ".sh", ".ts", ".js"):
             m_synth = _SYNTHETIC_SIGNAL_RX.search(src)
             if m_synth and not _PROVENANCE_SIGNAL_RX.search(src):
-                findings.append(
-                    {
-                        "scar_type": "untracked_synthetic_feedback_loop",
-                        "severity": "high",
-                        "file": p_norm,
-                        "line": _first_match_line(src, m_synth),
-                        "evidence": _snip(m_synth.group(0), 80),
-                        "detail": (
-                            "Synthetic/distilled training data referenced without provenance, "
-                            "generator_model, or recursion/lineage tracking (model-collapse risk)"
-                        ),
-                    }
-                )
+                match_ln = _first_match_line(src, m_synth)
+                skip_marker_const = False
+                if Path(p_norm).suffix.lower() == ".py":
+                    try:
+                        import ast as _ast
+
+                        _tree = _ast.parse(src)
+                        for _node in _ast.walk(_tree):
+                            if isinstance(_node, (_ast.Assign, _ast.AnnAssign)):
+                                _end = getattr(_node, "end_lineno", _node.lineno)
+                                if _node.lineno <= match_ln <= _end:
+                                    _tgts = _node.targets if isinstance(_node, _ast.Assign) else [_node.target]
+                                    if any(
+                                        isinstance(_t, _ast.Name)
+                                        and any(k in _t.id.upper() for k in ("HINT", "MARKER", "PATTERN", "_RX", "REGEX"))
+                                        for _t in _tgts
+                                    ):
+                                        skip_marker_const = True
+                                        break
+                    except SyntaxError:
+                        pass
+                if not skip_marker_const:
+                    findings.append(
+                        {
+                            "scar_type": "untracked_synthetic_feedback_loop",
+                            "severity": "high",
+                            "file": p_norm,
+                            "line": match_ln,
+                            "evidence": _snip(m_synth.group(0), 80),
+                            "detail": (
+                                "Synthetic/distilled training data referenced without provenance, "
+                                "generator_model, or recursion/lineage tracking (model-collapse risk)"
+                            ),
+                        }
+                    )
 
     # Corpus/pipeline-level structural omissions (emitted only when dataset pipeline files exist)
     anchor_file = pipeline_files[0] if pipeline_files else sorted(sources_by_path.keys())[0]

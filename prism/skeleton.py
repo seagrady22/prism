@@ -39,9 +39,32 @@ from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
+from prism.skeleton_types import (
+    SkeletonEvent,
+    _COMMON_STOP,
+    _IDENT_PARTS_RX,
+    _IDENT_RX,
+    _SIG_MAX,
+    _SUFFIXES,
+    _TASK_STOP,
+    _WORD_RX,
+    _clip,
+    _make_event,
+    _novelty_crest,
+    _path_has,
+    _render_head,
+    _split_lines_lf,
+    _stem,
+    _terms,
+    estimate_tokens,
+    infer_se_band,
+    register_core_extractor,
+    split_source_lines,
+)
 
 __all__ = [
     "SUPPORTED_SKELETON_SUFFIXES",
+    "SUPPORTED_SKELETON_FILENAMES",
     "MAX_SOURCE_BYTES",
     "SkeletonEvent",
     "CompressedEvent",
@@ -91,6 +114,532 @@ __all__ = [
     "extract_crystal_skeleton",
     "extract_ada_skeleton",
     "extract_gleam_skeleton",
+    "extract_d_skeleton",
+    "extract_odin_skeleton",
+    "extract_wgsl_skeleton",
+    "extract_glsl_skeleton",
+    "extract_nix_skeleton",
+    "extract_hcl_skeleton",
+    "extract_proto_skeleton",
+    "extract_powershell_skeleton",
+    "extract_lean_skeleton",
+    "extract_cmake_skeleton",
+    "extract_graphql_skeleton",
+    "extract_typst_skeleton",
+    "extract_vyper_skeleton",
+    "extract_move_skeleton",
+    "extract_cairo_skeleton",
+    "extract_awk_skeleton",
+    "extract_tcl_skeleton",
+    "extract_makefile_skeleton",
+    "extract_sfc_skeleton",
+    "extract_pascal_skeleton",
+    "extract_css_skeleton",
+    "extract_elm_skeleton",
+    "extract_vala_skeleton",
+    "extract_wat_skeleton",
+    "extract_objcpp_skeleton",
+    "extract_rego_skeleton",
+    "extract_cue_skeleton",
+    "extract_fbs_skeleton",
+    "extract_thrift_skeleton",
+    "extract_purescript_skeleton",
+    "extract_llvm_ir_skeleton",
+    "extract_capnp_skeleton",
+    "extract_tla_skeleton",
+    "extract_starlark_skeleton",
+    "extract_jsonnet_skeleton",
+    "extract_idris_skeleton",
+    "extract_agda_skeleton",
+    "extract_dhall_skeleton",
+    "extract_haxe_skeleton",
+    "extract_asm_skeleton",
+    "extract_dafny_skeleton",
+    "extract_koka_skeleton",
+    "extract_bicep_skeleton",
+    "extract_dockerfile_skeleton",
+    "extract_meson_skeleton",
+    "extract_antlr_skeleton",
+    "extract_scad_skeleton",
+    "extract_justfile_skeleton",
+    "extract_mlir_skeleton",
+    "extract_tablegen_skeleton",
+    "extract_yacc_skeleton",
+    "extract_raku_skeleton",
+    "extract_cobol_skeleton",
+    "extract_smalltalk_skeleton",
+    "extract_forth_skeleton",
+    "extract_wit_skeleton",
+    "extract_hlsl_skeleton",
+    "extract_webidl_skeleton",
+    "extract_pony_skeleton",
+    "extract_prolog_skeleton",
+    "extract_isabelle_skeleton",
+    "extract_gdscript_skeleton",
+    "extract_qml_skeleton",
+    "extract_rescript_skeleton",
+    "extract_fstar_skeleton",
+    "extract_p4_skeleton",
+    "extract_mojo_skeleton",
+    "extract_chapel_skeleton",
+    "extract_modelica_skeleton",
+    "extract_nushell_skeleton",
+    "extract_sml_skeleton",
+    "extract_alloy_skeleton",
+    "extract_promela_skeleton",
+    "extract_fish_skeleton",
+    "extract_squirrel_skeleton",
+    "extract_opencl_skeleton",
+    "extract_metal_skeleton",
+    "extract_janet_skeleton",
+    "extract_wren_skeleton",
+    "extract_actionscript_skeleton",
+    "extract_factor_skeleton",
+    "extract_wolfram_skeleton",
+    "extract_gherkin_skeleton",
+    "extract_bqn_skeleton",
+    "extract_red_skeleton",
+    "extract_dot_skeleton",
+    "extract_uiua_skeleton",
+    "extract_j_skeleton",
+    "extract_pike_skeleton",
+    "extract_eiffel_skeleton",
+    "extract_io_skeleton",
+    "extract_fennel_skeleton",
+    "extract_bluespec_skeleton",
+    "extract_ballerina_skeleton",
+    "extract_qsharp_skeleton",
+    "extract_hy_skeleton",
+    "extract_coffeescript_skeleton",
+    "extract_moonscript_skeleton",
+    "extract_xquery_skeleton",
+    "extract_ats_skeleton",
+    "extract_ceylon_skeleton",
+    "extract_slang_skeleton",
+    "extract_nickel_skeleton",
+    "extract_smithy_skeleton",
+    "extract_flix_skeleton",
+    "extract_astro_skeleton",
+    "extract_livescript_skeleton",
+    "extract_grain_skeleton",
+    "extract_gnuplot_skeleton",
+    "extract_rexx_skeleton",
+    "extract_d2_skeleton",
+    "extract_plantuml_skeleton",
+    "extract_shaderlab_skeleton",
+    "extract_logtalk_skeleton",
+    "extract_clean_skeleton",
+    "extract_imba_skeleton",
+    "extract_ahk_skeleton",
+    "extract_clarity_skeleton",
+    "extract_abap_skeleton",
+    "extract_ptx_skeleton",
+    "extract_xslt_skeleton",
+    "extract_less_skeleton",
+    "extract_processing_skeleton",
+    "extract_gml_skeleton",
+    "extract_ink_skeleton",
+    "extract_tact_skeleton",
+    "extract_bitbake_skeleton",
+    "extract_asn1_skeleton",
+    "extract_stylus_skeleton",
+    "extract_pug_skeleton",
+    "extract_twig_skeleton",
+    "extract_openqasm_skeleton",
+    "extract_datalog_skeleton",
+    "extract_minizinc_skeleton",
+    "extract_osl_skeleton",
+    "extract_ldscript_skeleton",
+    "extract_handlebars_skeleton",
+    "extract_haml_skeleton",
+    "extract_liquid_skeleton",
+    "extract_ejs_skeleton",
+    "extract_jinja_skeleton",
+    "extract_erb_skeleton",
+    "extract_rpmspec_skeleton",
+    "extract_kdl_skeleton",
+    "extract_why3_skeleton",
+    "extract_mermaid_skeleton",
+    "extract_spvasm_skeleton",
+    "extract_viper_skeleton",
+    "extract_oberon_skeleton",
+    "extract_dylan_skeleton",
+    "extract_lobster_skeleton",
+    "extract_cython_skeleton",
+    "extract_circom_skeleton",
+    "extract_stan_skeleton",
+    "extract_faust_skeleton",
+    "extract_yang_skeleton",
+    "extract_noir_skeleton",
+    "extract_supercollider_skeleton",
+    "extract_gdshader_skeleton",
+    "extract_nsis_skeleton",
+    "extract_jq_skeleton",
+    "extract_m4_skeleton",
+    "extract_peg_skeleton",
+    "extract_avdl_skeleton",
+    "extract_cddl_skeleton",
+    "extract_inno_skeleton",
+    "extract_rst_skeleton",
+    "extract_asciidoc_skeleton",
+    "extract_batch_skeleton",
+    "extract_yul_skeleton",
+    "extract_smt2_skeleton",
+    "extract_org_skeleton",
+    "extract_sway_skeleton",
+    "extract_usf_skeleton",
+    "extract_sdc_skeleton",
+    "extract_ron_skeleton",
+    "extract_vbscript_skeleton",
+    "extract_autoit_skeleton",
+    "extract_leo_skeleton",
+    "extract_huff_skeleton",
+    "extract_ebnf_skeleton",
+    "extract_reasonml_skeleton",
+    "extract_gcode_skeleton",
+    "extract_sed_skeleton",
+    "extract_texinfo_skeleton",
+    "extract_bc_skeleton",
+    "extract_ispc_skeleton",
+    "extract_futhark_skeleton",
+    "extract_vcl_skeleton",
+    "extract_gn_skeleton",
+    "extract_boogie_skeleton",
+    "extract_cadence_skeleton",
+    "extract_renpy_skeleton",
+    "extract_pddl_skeleton",
+    "extract_bpftrace_skeleton",
+    "extract_sail_skeleton",
+    "extract_applescript_skeleton",
+    "extract_firrtl_skeleton",
+    "extract_nusmv_skeleton",
+    "extract_systemtap_skeleton",
+    "extract_clingo_skeleton",
+    "extract_sas_skeleton",
+    "extract_stata_skeleton",
+    "extract_postscript_skeleton",
+    "extract_ninja_skeleton",
+    "extract_povray_skeleton",
+    "extract_spice_skeleton",
+    "extract_selinux_te_skeleton",
+    "extract_asl_skeleton",
+    "extract_cfengine_skeleton",
+    "extract_roff_skeleton",
+    "extract_salt_sls_skeleton",
+    "extract_kicad_skeleton",
+    "extract_xcconfig_skeleton",
+    "extract_zon_skeleton",
+    "extract_bmethod_skeleton",
+    "extract_sparql_skeleton",
+    "extract_turtle_skeleton",
+    "extract_cypher_skeleton",
+    "extract_prql_skeleton",
+    "extract_systemd_skeleton",
+    "extract_vimscript_skeleton",
+    "extract_prisma_skeleton",
+    "extract_pkl_skeleton",
+    "extract_automake_skeleton",
+    "extract_usda_skeleton",
+    "extract_gettext_po_skeleton",
+    "extract_fluent_ftl_skeleton",
+    "extract_ini_cfg_skeleton",
+    "extract_plist_pbxproj_skeleton",
+    "extract_nginx_skeleton",
+    "extract_desktop_entry_skeleton",
+    "extract_winreg_skeleton",
+    "extract_bazel_skeleton",
+    "extract_hxml_skeleton",
+    "extract_msbuild_skeleton",
+    "extract_svg_skeleton",
+    "extract_diff_patch_skeleton",
+    "extract_vs_sln_skeleton",
+    "extract_csh_ksh_skeleton",
+    "extract_qmake_skeleton",
+    "extract_podspec_skeleton",
+    "extract_subtitles_skeleton",
+    "extract_perl_pod_skeleton",
+    "extract_latex_pkg_skeleton",
+    "extract_tptp_skeleton",
+    "extract_lef_def_sdf_skeleton",
+    "extract_haproxy_caddy_skeleton",
+    "extract_razor_skeleton",
+    "extract_xliff_skeleton",
+    "extract_avsc_skeleton",
+    "extract_owl_rdf_skeleton",
+    "extract_n3_skeleton",
+    "extract_ass_subtitle_skeleton",
+    "extract_tmux_skeleton",
+    "extract_nuspec_skeleton",
+    "extract_tfvars_skeleton",
+    "extract_apple_strings_skeleton",
+    "extract_vs_proj_skeleton",
+    "extract_plantuml_iuml_skeleton",
+    "extract_yacc_bnf_skeleton",
+    "extract_velocity_skeleton",
+    "extract_liberty_skeleton",
+    "extract_upf_skeleton",
+    "extract_docstrip_skeleton",
+    "extract_jsp_skeleton",
+    "extract_xaml_skeleton",
+    "extract_textproto_skeleton",
+    "extract_ragel_skeleton",
+    "extract_opentype_fea_skeleton",
+    "extract_vbnet_skeleton",
+    "extract_q_kdb_skeleton",
+    "extract_apl_skeleton",
+    "extract_jcl_skeleton",
+    "extract_rpgle_skeleton",
+    "extract_qss_skeleton",
+    "extract_server_conf_skeleton",
+    "extract_editorconfig_skeleton",
+    "extract_resx_skeleton",
+    "extract_apple_ib_skeleton",
+    "extract_fpga_constraints_skeleton",
+    "extract_aspx_skeleton",
+    "extract_gsp_skeleton",
+    "extract_slim_skeleton",
+    "extract_win_inf_skeleton",
+    "extract_sfd_bdf_skeleton",
+    "extract_kicad_lib_skeleton",
+    "extract_gerber_skeleton",
+    "extract_vcd_skeleton",
+    "extract_arb_skeleton",
+    "extract_xbase_skeleton",
+    "extract_properties_skeleton",
+    "extract_soong_bp_skeleton",
+    "extract_ebuild_pkgbuild_skeleton",
+    "extract_wavefront_obj_skeleton",
+    "extract_nasm_skeleton",
+    "extract_git_rules_skeleton",
+    "extract_vba_form_skeleton",
+    "extract_scene3d_skeleton",
+    "extract_rfc_pim_ldif_skeleton",
+    "extract_psd1_skeleton",
+    "extract_xlf_tmx_skeleton",
+    "extract_latte_rhtml_skeleton",
+    "extract_ply_stl_skeleton",
+    "extract_m3u_pls_skeleton",
+    "extract_cnf_skeleton",
+    "extract_xsd_dtd_skeleton",
+    "extract_snmp_mib_skeleton",
+    "extract_cedar_skeleton",
+    "extract_wix_skeleton",
+    "extract_nomad_skeleton",
+    "extract_fx_shader_skeleton",
+    "extract_wsdl_wadl_skeleton",
+    "extract_gdb_lldb_skeleton",
+    "extract_ohm_grammar_skeleton",
+    "extract_raml_apib_skeleton",
+    "extract_maven_pom_skeleton",
+    "extract_antlr_lemon_skeleton",
+    "extract_wiki_markup_skeleton",
+    "extract_linter_rc_skeleton",
+    "extract_verilog_hdr_do_skeleton",
+    "extract_debian_dsc_skeleton",
+    "extract_ruby_devops_dsl_skeleton",
+    "extract_sbt_skeleton",
+    "extract_cnc_nc_skeleton",
+    "extract_npmrc_mailmap_skeleton",
+    "extract_ipc_idl_skeleton",
+    "extract_modulemap_skeleton",
+    "extract_javacc_jflex_skeleton",
+    "extract_gyp_qbs_skeleton",
+    "extract_edn_hocon_skeleton",
+    "extract_mak_skeleton",
+    "extract_entitlements_skeleton",
+    "extract_wast_skeleton",
+    "extract_midl_odl_skeleton",
+    "extract_devrc_skeleton",
+    "extract_eda_sch_brd_skeleton",
+    "extract_pcf_wcfg_skeleton",
+    "extract_spef_skeleton",
+    "extract_glyphs_skeleton",
+    "extract_radare2_skeleton",
+    "extract_cabal_skeleton",
+    "extract_lilypond_skeleton",
+    "extract_rbs_rbi_skeleton",
+    "extract_nft_pf_skeleton",
+    "extract_heex_eex_skeleton",
+    "extract_typespec_skeleton",
+    "extract_godot_scene_skeleton",
+    "extract_rtlil_blif_skeleton",
+    "extract_win_rc_manifest_skeleton",
+    "extract_ocamllex_menhir_skeleton",
+    "extract_asdf_skeleton",
+    "extract_gnat_gpr_skeleton",
+    "extract_gff_gtf_skeleton",
+    "extract_pgn_sgf_skeleton",
+    "extract_quarto_rmd_skeleton",
+    "extract_udev_rules_skeleton",
+    "extract_shell_vim_rc_skeleton",
+    "extract_pdb_cif_skeleton",
+    "extract_veryl_spade_skeleton",
+    "extract_kcl_surql_skeleton",
+    "extract_aiken_skeleton",
+    "extract_hare_c3_skeleton",
+    "extract_delphi_form_skeleton",
+    "extract_r7rs_mlb_skeleton",
+    "extract_xonsh_elvish_skeleton",
+    "extract_bond_bebop_skeleton",
+    "extract_msil_cil_skeleton",
+    "extract_aspectj_xtend_skeleton",
+    "extract_cel_polar_skeleton",
+    "extract_mcfunc_yarn_skeleton",
+    "extract_lfe_unison_skeleton",
+    "extract_roc_mint_skeleton",
+    "extract_lhs_hsc_skeleton",
+    "extract_di_nimble_skeleton",
+    "extract_mxml_vapi_skeleton",
+    "extract_cpp20_module_skeleton",
+    "extract_hack_skeleton",
+    "extract_ligo_teal_skeleton",
+    "extract_nelua_terra_carp_skeleton",
+    "extract_malloy_hql_plsql_skeleton",
+    "extract_pyi_mts_cts_skeleton",
+    "extract_hip_sycl_skeleton",
+    "extract_why_boogie_smt_skeleton",
+    "extract_gams_ampl_zpl_skeleton",
+    "extract_firrtl_edif_aag_skeleton",
+    "extract_gap_sage_maxima_skeleton",
+    "extract_curry_mercury_clingo_skeleton",
+    "extract_step_iges_dxf_skeleton",
+    "extract_fasta_bed_xyz_mol_skeleton",
+    "extract_pcss_ecr_unreal_skeleton",
+    "extract_abc_mei_musicxml_skeleton",
+    "extract_pact_ride_fe_scilla_tolk_skeleton",
+    "extract_gltf_off_kicadpro_skeleton",
+    "extract_jags_mata_codon_coco_skeleton",
+    "extract_nq_trig_xproc_ion_skeleton",
+    "extract_kml_gpx_geojson_skeleton",
+    "extract_re2c_sexp_skylark_skeleton",
+    "extract_manpage_troff_skeleton",
+    "extract_systemd_dbginit_skeleton",
+    "extract_mumps_pli_jai_skeleton",
+    "extract_rnc_skeleton",
+    "extract_sentinel_hcl2_skeleton",
+    "extract_hpc_batch_skeleton",
+    "extract_spice_spectre_skeleton",
+    "extract_bvh_vrml_skeleton",
+    "extract_sam_fastq_skeleton",
+    "extract_jsonl_tfstate_skeleton",
+    "extract_ssa_xspf_ical_skeleton",
+    "extract_wixproj_vcproj_skeleton",
+    "extract_spss_dc_joy_skeleton",
+    "extract_snakemake_wdl_cwl_skeleton",
+    "extract_opam_rockspec_skeleton",
+    "extract_asymptote_metapost_skeleton",
+    "extract_gromacs_nexus_skeleton",
+    "extract_csl_glade_ged_skeleton",
+    "extract_bst_ris_skeleton",
+    "extract_expect_wsf_skeleton",
+    "extract_fxh_mdl_skeleton",
+    "extract_texinfo_rdoc_skeleton",
+    "extract_dpk_4gl_hlasm_skeleton",
+    "extract_wig_maf_phy_skeleton",
+    "extract_rss_atom_skeleton",
+    "extract_eda_pdc_ibis_skeleton",
+    "extract_geo_wkt_qgs_skeleton",
+    "extract_chordpro_board_skeleton",
+    "extract_urdf_xacro_mjcf_skeleton",
+    "extract_slint_skeleton",
+    "extract_pest_lark_skeleton",
+    "extract_csound_chuck_sfz_skeleton",
+    "extract_ipdl_xdr_skeleton",
+    "extract_func_zokrates_skeleton",
+    "extract_austral_vale_carbon_skeleton",
+    "extract_al_apex_skeleton",
+    "extract_scilab_plc_skeleton",
+    "extract_tikz_marko_skeleton",
+    "extract_qchem_mmcif_skeleton",
+    "extract_gerber_eagle_skeleton",
+    "extract_stockholm_clustal_skeleton",
+    "extract_gotmpl_sass_skeleton",
+    "extract_ttml_vcard_eml_skeleton",
+    "extract_unity_godot_uss_skeleton",
+    "extract_vk_rt_shader_skeleton",
+    "extract_pkgconfig_manifest_skeleton",
+    "extract_hsboot_mir_skeleton",
+    "extract_json5_jsonld_skeleton",
+    "extract_debian_pkg_skeleton",
+    "extract_firmware_hex_map_skeleton",
+    "extract_bio_fa_mol2_skeleton",
+    "extract_pd_maxpat_rib_skeleton",
+    "extract_graphqls_mdx_mermaid_skeleton",
+    "extract_luau_yue_teal_skeleton",
+    "extract_blp_fxml_qtui_skeleton",
+    "extract_nextflow_ros_idl_skeleton",
+    "extract_valve_vdf_qc_skeleton",
+    "extract_obs_query_dsl_skeleton",
+    "extract_rebol_dm_genie_golo_skeleton",
+    "extract_admx_networkd_skeleton",
+    "extract_genbank_embl_msf_skeleton",
+    "extract_dns_zone_squid_skeleton",
+    "extract_fountain_nyquist_tidal_skeleton",
+    "extract_cangjie_modula_self_skeleton",
+    "extract_phtml_jspx_eta_skeleton",
+    "extract_db_ddl_plsql_n1ql_skeleton",
+    "extract_fpga_mem_srec_skeleton",
+    "extract_cad_hpgl_csg_skeleton",
+    "extract_visualforce_aura_skeleton",
+    "extract_shell_earth_mill_skeleton",
+    "extract_music_tab_strudel_skeleton",
+    "extract_mbox_mdoc_man_skeleton",
+    "extract_game_mod_twine_skeleton",
+    "extract_hpc_vasp_orca_skeleton",
+    "extract_hidl_casbin_polkit_skeleton",
+    "extract_shadergraph_unity_asset_skeleton",
+    "extract_classic_forth_lsp_objc_skeleton",
+    "extract_pkgbuild_jenkins_packer_skeleton",
+    "extract_asm_dialect_inc_skeleton",
+    "extract_spl_yq_xdg_skeleton",
+    "extract_pcb_cam_bom_skeleton",
+    "extract_phylo_medline_skeleton",
+    "extract_raku_rack_fsx_fzn_skeleton",
+    "extract_devicetree_dts_skeleton",
+    "extract_kconfig_bbappend_skeleton",
+    "extract_vtk_xdmf_gmsh_skeleton",
+    "extract_veriloga_ams_skeleton",
+    "extract_selinux_cil_vtc_skeleton",
+    "extract_bio_gfa_xvg_skeleton",
+    "extract_pig_aql_shacl_skeleton",
+    "extract_vk_mesh_task_shader_skeleton",
+    "extract_embed_scatter_hex_skeleton",
+    "extract_musescore_metafont_skeleton",
+    "extract_zeek_bird_routing_skeleton",
+    "extract_orbital_astro_las_skeleton",
+    "extract_game_zscript_sqf_wml_skeleton",
+    "extract_graphml_gexf_pajek_skeleton",
+    "extract_pvs_mizar_twelf_hal_skeleton",
+    "extract_gnuradio_rf_nec_skeleton",
+    "extract_daw_reaper_ardour_skeleton",
+    "extract_mapcss_nmea_igc_skeleton",
+    "extract_retro_z80_6502_fasm_skeleton",
+    "extract_docbook_tei_jats_skeleton",
+    "extract_md_lammps_top_skeleton",
+    "extract_font_glif_afm_skeleton",
+    "extract_gtkw_jam_slackbuild_skeleton",
+    "extract_gotmpl_sugarss_skeleton",
+    "extract_objj_b_bf_skeleton",
+    "extract_sbml_obo_sysbio_skeleton",
+    "extract_pbrt_radiance_scene_skeleton",
+    "extract_ibis_ragel_cartfile_skeleton",
+    "extract_vpn_wg_netops_skeleton",
+    "extract_apparmor_rsyslog_sec_skeleton",
+    "extract_prism_maude_uppaal_skeleton",
+    "extract_clif_qbe_sil_ir_skeleton",
+    "extract_arff_pcd_envi_skeleton",
+    "extract_clips_icon_simula_skeleton",
+    "extract_djot_markdoc_kern_skeleton",
+    "extract_beancount_ledger_hl7_skeleton",
+    "extract_baml_prompty_pbtxt_skeleton",
+    "extract_hurl_bruno_robot_skeleton",
+    "extract_caddy_sieve_dhcpd_skeleton",
+    "extract_skript_xmgrace_cnc_skeleton",
+    "extract_bazelrc_dune_work_skeleton",
+    "extract_spice_mps_wcnf_skeleton",
+    "extract_bpmn_ecore_xmi_skeleton",
+    "extract_cdl_rinex_sinex_skeleton",
+    "extract_bend_hvm_koka_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -118,60 +667,258 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         # Tier 6-7 (Prism v5.1-v5.2 — 8 new universal OSS languages = 27 total!)
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
         ".hs", ".ml", ".mli",
-        # Tier 8-11 (Whitepaper..Gleam = 40 universal OSS languages!)
+        # Tier 8-25 (Whitepaper..Standard ML = 111 universal OSS languages!)
         ".tex", ".latex", ".bib", ".wp",
         ".erl", ".hrl", ".clj", ".cljc", ".cljs",
         ".sol", ".sv", ".svh", ".v", ".nim", ".nims",
         ".lisp", ".scm", ".ss", ".el", ".rkt",
         ".groovy", ".gradle", ".fs", ".fsi",
         ".vhd", ".vhdl", ".cr", ".adb", ".ads", ".gleam",
+        ".d", ".odin", ".wgsl", ".glsl", ".comp", ".vert", ".frag", ".nix", ".tf", ".hcl",
+        ".proto", ".ps1", ".psm1", ".lean", ".cmake",
+        ".graphql", ".gql", ".typ", ".vy", ".move", ".cairo",
+        ".awk", ".tcl", ".mk", ".svelte", ".vue", ".pas", ".pp",
+        ".css", ".scss", ".elm", ".vala", ".wat", ".mm",
+        ".rego", ".cue", ".fbs", ".thrift", ".purs",
+        ".ll", ".capnp", ".tla", ".bzl", ".star", ".jsonnet", ".libsonnet",
+        ".idr", ".agda", ".dhall", ".hx", ".s", ".asm",
+        ".dfy", ".kk", ".bicep", ".dockerfile", ".meson",
+        ".g4", ".scad", ".just", ".mlir", ".td",
+        ".y", ".yy", ".l", ".raku", ".rakumod", ".cob", ".cbl", ".cpy", ".st", ".fth", ".4th",
+        ".wit", ".hlsl", ".hlsli", ".webidl", ".idl", ".pony", ".pro", ".prolog", ".thy",
+        ".gd", ".qml", ".res", ".resi", ".fst", ".fsti", ".p4",
+        ".mojo", ".chpl", ".mo", ".nu", ".sml", ".sig",
+        ".als", ".pml", ".fish", ".nut", ".cl",
+        ".metal", ".janet", ".wren", ".as", ".factor",
+        ".wl", ".wls", ".feature", ".bqn", ".red", ".reds", ".dot", ".gv",
+        ".ua", ".ijs", ".pike", ".pmod", ".e", ".io",
+        ".fnl", ".bsv", ".bal", ".qs", ".hy",
+        ".coffee", ".moon", ".xq", ".xqy", ".xquery", ".xqm", ".xql", ".dats", ".sats", ".ceylon",
+        ".slang", ".ncl", ".smithy", ".flix", ".astro",
+        ".ls", ".gr", ".gp", ".gnuplot", ".rex", ".rexx", ".d2",
+        ".puml", ".plantuml", ".shader", ".cginc", ".compute", ".lgt", ".logtalk", ".icl", ".dcl", ".imba",
+        ".ahk", ".clar", ".abap", ".ptx", ".xsl", ".xslt",
+        ".less", ".pde", ".gml", ".ink", ".tact",
+        ".bb", ".bbclass", ".asn", ".asn1", ".styl", ".pug", ".jade", ".twig", ".njk",
+        ".qasm", ".dl", ".mzn", ".dzn", ".osl", ".ld", ".lds",
+        ".hbs", ".mustache", ".haml", ".liquid", ".ejs", ".j2", ".jinja", ".jinja2",
+        ".erb", ".spec", ".kdl", ".mlw", ".mmd",
+        ".spvasm", ".vpr", ".ob2", ".obn", ".dylan", ".lobster",
+        ".pyx", ".pxd", ".pxi", ".circom", ".stan", ".dsp", ".yang",
+        ".nr", ".scd", ".gdshader", ".nsi", ".nsh", ".jq",
+        ".m4", ".ac", ".peg", ".pegjs", ".peggy", ".avdl", ".cddl", ".iss",
+        ".rst", ".adoc", ".asciidoc", ".bat", ".cmd", ".yul", ".smt2",
+        ".org", ".sw", ".usf", ".ush", ".sdc", ".xdc", ".ron",
+        ".vbs", ".au3", ".leo", ".huff", ".ebnf", ".abnf",
+        ".re", ".rei", ".gcode", ".ngc", ".sed", ".texi", ".bc",
+        ".ispc", ".fut", ".vcl", ".gn", ".gni", ".bpl",
+        ".cdc", ".rpy", ".pddl", ".bt", ".sail",
+        ".applescript", ".fir", ".smv", ".stap", ".stp", ".lp",
+        ".sas", ".ado", ".ps", ".ninja", ".pov",
+        ".sp", ".cir", ".te", ".asl", ".cf", ".man", ".roff",
+        ".sls", ".kicad_sch", ".kicad_pcb", ".xcconfig", ".zon", ".mch", ".ref", ".imp",
+        ".rq", ".sparql", ".ttl", ".cypher", ".cql", ".prql", ".service", ".timer", ".socket",
+        ".vim", ".prisma", ".pkl", ".am", ".usda",
+        ".po", ".pot", ".ftl", ".ini", ".cfg", ".plist", ".pbxproj", ".nginx",
+        ".desktop", ".reg", ".bazel", ".hxml", ".csproj", ".props", ".targets",
+        ".svg", ".patch", ".diff", ".sln", ".csh", ".tcsh", ".ksh", ".pri", ".qmake",
+        ".podspec", ".vtt", ".srt", ".pod", ".sty", ".cls", ".tptp", ".ax",
+        ".lef", ".def", ".sdf", ".haproxy", ".caddy", ".razor", ".cshtml", ".xliff", ".avsc",
+        ".owl", ".rdf", ".n3", ".ass", ".tmux", ".nuspec",
+        ".tfvars", ".strings", ".vcxproj", ".fsproj", ".vbproj", ".iuml", ".yacc", ".lex", ".bnf",
+        ".vm", ".vtl", ".lib", ".upf", ".dtx", ".ins", ".jsp",
+        ".xaml", ".axaml", ".textproto", ".prototxt", ".rl", ".fea", ".vb", ".bas",
+        ".q", ".k", ".apl", ".dyalog", ".jcl", ".rpgle", ".rpg", ".qss",
+        ".conf", ".htaccess", ".editorconfig", ".resx", ".xib", ".storyboard", ".ucf", ".qsf", ".lpf",
+        ".aspx", ".asp", ".gsp", ".slim", ".inf", ".sfd", ".bdf",
+        ".kicad_mod", ".kicad_sym", ".gbr", ".drl", ".vcd", ".arb", ".prg", ".ch",
+        ".properties", ".bp", ".ebuild", ".obj", ".mtl", ".nasm",
+        ".gitignore", ".gitattributes", ".dockerignore", ".vba", ".frm", ".ctl",
+        ".dae", ".wrl", ".x3d", ".ics", ".vcf", ".ldif", ".psd1",
+        ".xlf", ".tmx", ".latte", ".rhtml", ".ply", ".stl", ".m3u", ".m3u8", ".pls", ".cnf",
+        ".xsd", ".dtd", ".rng", ".mib", ".cedar", ".wxs", ".wxi", ".nomad",
+        ".fx", ".cg", ".wsdl", ".wadl", ".gdb", ".lldb", ".ohm", ".raml", ".apib",
+        ".pom", ".ivy", ".ant", ".g", ".g3", ".lemon", ".mediawiki", ".wiki", ".textile",
+        ".clang-format", ".clang-tidy", ".flake8", ".pylintrc", ".vh", ".do",
+        ".dsc", ".sbt", ".nc", ".tap", ".npmrc", ".yarnrc", ".mailmap",
+        ".mojom", ".fidl", ".aidl", ".modulemap", ".apinotes",
+        ".jj", ".jjt", ".jflex", ".cup", ".gyp", ".gypi", ".qbs",
+        ".edn", ".hocon", ".neon",
+        ".mak", ".entitlements", ".xcent", ".wast", ".midl", ".odl",
+        ".eslintrc", ".prettierrc", ".babelrc", ".coveragerc",
+        ".sch", ".brd", ".pcf", ".wcfg", ".spef", ".glyphs", ".r2",
+        ".cabal", ".ly", ".ily", ".rbs", ".rbi", ".nft", ".pf", ".heex", ".eex", ".leex",
+        ".tsp", ".cadl", ".tscn", ".tres", ".rtlil", ".blif", ".bench", ".rc", ".manifest",
+        ".mll", ".mly", ".flex", ".bison",
+        ".asd", ".gpr", ".gff", ".gff3", ".gtf", ".pgn", ".sgf", ".qmd", ".rmd",
+        ".rules", ".vimrc", ".bashrc", ".zshrc", ".gitconfig",
+        ".pdb", ".cif", ".veryl", ".spade", ".kcl", ".surql", ".esdl", ".edgeql",
+        ".ak", ".ha", ".c3", ".c3i", ".dpr", ".lpr", ".dfm", ".lfm",
+        ".sld", ".mlb", ".xsh", ".elv", ".xcstrings",
+        ".bond", ".bebop", ".il", ".aj", ".xtend",
+        ".cel", ".polar", ".mcfunction", ".yarn", ".twee",
+        ".lfe", ".u", ".roc", ".mint", ".lhs", ".hsc", ".chs",
+        ".di", ".nimble", ".mxml", ".vapi",
+        ".ixx", ".cppm", ".hack", ".hhi",
+        ".mligo", ".jsligo", ".tz", ".teal",
+        ".nelua", ".terra", ".carp",
+        ".malloy", ".hql", ".plsql",
+        ".pyi", ".mts", ".cts", ".hip", ".sycl",
+        ".why", ".boogie", ".smt", ".gms", ".ampl", ".zpl",
+        ".firrtl", ".edif", ".aag",
+        ".gap", ".sage", ".wxm", ".mac",
+        ".curry", ".mercury", ".clingo",
+        ".step", ".iges", ".igs", ".dxf",
+        ".fasta", ".bed", ".xyz", ".mol",
+        ".pcss", ".postcss", ".ecr", ".uproject", ".uplugin",
+        ".abc", ".mei", ".musicxml",
+        ".pact", ".ride", ".fe", ".scilla", ".tolk",
+        ".gltf", ".off", ".kicad_pro",
+        ".jags", ".bugs", ".mata", ".codon", ".coco",
+        ".nq", ".trig", ".xproc", ".xpl", ".ion",
+        ".kml", ".gpx", ".geojson", ".topojson",
+        ".re2c", ".sexp", ".skylark",
+        ".troff", ".1", ".3", ".5",
+        ".mount", ".target", ".gdbinit", ".lldbinit",
+        ".mumps", ".pli", ".jai", ".flx", ".eff",
+        ".rnc", ".sentinel", ".hcl2", ".pkr",
+        ".slurm", ".sbatch", ".pbs", ".condor",
+        ".spi", ".scs", ".ngspice", ".bvh", ".vrml",
+        ".sam", ".fastq", ".fq", ".jsonl", ".ndjson", ".tfstate",
+        ".ssa", ".xspf", ".ical", ".wixproj", ".vcproj", ".sps", ".dc", ".joy",
+        ".smk", ".snakemake", ".wdl", ".cwl", ".opam", ".rockspec",
+        ".asy", ".mp", ".mdp", ".itp", ".gro", ".nex", ".nwk",
+        ".csl", ".glade", ".ged", ".opml",
+        ".bst", ".ris", ".enw", ".exp", ".wsf", ".hta",
+        ".fxh", ".mdl", ".texinfo", ".rdoc", ".creole", ".bbcode",
+        ".dpk", ".fmx", ".4gl", ".hlasm", ".clle",
+        ".wig", ".bedgraph", ".maf", ".phy", ".rss", ".atom",
+        ".pdc", ".ibs", ".cpf", ".dsn", ".ses",
+        ".wkt", ".prj", ".qgs", ".osm", ".cho", ".chopro", ".crd", ".fen", ".kif",
+        ".urdf", ".xacro", ".mjcf", ".launch", ".world", ".slint",
+        ".pest", ".lark", ".csd", ".orc", ".sco", ".ck", ".sfz", ".ipdl", ".xdr",
+        ".fc", ".func", ".zok", ".aum", ".aui", ".vale", ".carbon",
+        ".al", ".apex", ".trigger", ".sci", ".sce", ".scl", ".awl", ".pou",
+        ".tikz", ".pgf", ".pikchr", ".marko", ".riot",
+        ".gjf", ".nw", ".cml", ".mmcif", ".inp",
+        ".gtl", ".gbl", ".gts", ".gbs", ".lbr", ".xln",
+        ".sto", ".stockholm", ".aln", ".clustal", ".narrowpeak",
+        ".gotmpl", ".smarty", ".blade", ".sass", ".stylus",
+        ".ttml", ".dfxp", ".lrc", ".vcard", ".eml",
+        ".unity", ".prefab", ".godot", ".uss",
+        ".rgen", ".rmiss", ".rchit", ".rahit", ".tesc", ".tese", ".geom",
+        ".pc", ".stringsdict", ".appxmanifest", ".dlg",
+        ".hs-boot", ".mir", ".chisel", ".spinal",
+        ".json5", ".jsonc", ".hjson", ".jsonld",
+        ".control", ".changes",
+        ".ihex", ".s19", ".map",
+        ".fa", ".faa", ".fna", ".mol2", ".smi", ".smiles",
+        ".pd", ".maxpat", ".rib",
+        ".graphqls", ".mdx", ".mermaid", ".wsd",
+        ".luau", ".yue", ".tl",
+        ".blp", ".fxml", ".jrxml", ".ui", ".qrc",
+        ".nf", ".msg", ".srv", ".action", ".srdf",
+        ".vdf", ".vmt", ".vmf", ".qc", ".smd",
+        ".promql", ".logql", ".kql", ".flux", ".soql", ".sosl",
+        ".reb", ".rebol", ".dm", ".dme", ".gs", ".golo",
+        ".admx", ".adml", ".network", ".netdev", ".link", ".slice", ".path",
+        ".gb", ".gbk", ".embl", ".msf", ".pir",
+        ".zone", ".rpz", ".squid", ".htpasswd",
+        ".fountain", ".fdx", ".smil", ".sbv", ".ny", ".tidal",
+        ".cj", ".mod", ".ada", ".self",
+        ".phtml", ".jspx", ".vbhtml", ".eta",
+        ".ddl", ".dml", ".pks", ".pkb", ".trg", ".vw", ".prc", ".fnc", ".n1ql", ".cyp",
+        ".coe", ".mif", ".mem", ".srec", ".saif", ".qpf", ".ccf",
+        ".3mf", ".amf", ".hpgl", ".plt", ".csg", ".openscad", ".brep",
+        ".page", ".component", ".cmp", ".evt", ".intf", ".app",
+        ".ash", ".dash", ".oil", ".ysh", ".earthfile", ".buck", ".mill",
+        ".mxl", ".tab", ".ptb", ".tg", ".strudel", ".faust",
+        ".mbox", ".mime", ".mdoc", ".me", ".ms", ".2", ".7", ".8",
+        ".mcmeta", ".tw", ".ks", ".celtx", ".nfo", ".ase",
+        ".vasp", ".poscar", ".incar", ".kpoints", ".orca", ".gamess", ".qchem", ".prm",
+        ".hidl", ".xpcom", ".casbin", ".oscal", ".polkit", ".rev", ".la",
+        ".shadergraph", ".hlslinc", ".mat", ".anim", ".asset", ".meta",
+        ".forth", ".lsp", ".gst", ".objc", ".eiffel",
+        ".apkbuild", ".pkgbuild", ".pkgproj", ".containerfile", ".jenkinsfile", ".justfile", ".vagrantfile", ".packer",
+        ".masm", ".gas", ".yasm", ".arm", ".riscv", ".inc",
+        ".spl", ".yq", ".directory", ".menu", ".net", ".ent",
+        ".bom", ".cpl", ".pos", ".ncd", ".gerber", ".gto", ".gbo", ".gko", ".gm1",
+        ".newick", ".nexus", ".tre", ".tree", ".broadpeak", ".sth", ".genbank", ".nbib", ".medline", ".endnote",
+        ".p6", ".pm6", ".ru", ".tk", ".itcl", ".expect", ".ltx", ".fsx", ".lidr", ".fzn",
+        ".dts", ".dtsi", ".dtso", ".its",
+        ".kconfig", ".defconfig", ".bbappend", ".scc",
+        ".vtk", ".vtu", ".vtp", ".vti", ".vtr", ".vts", ".pvd", ".xdmf", ".xmf", ".geo", ".msh",
+        ".va", ".vams", ".ckt",
+        ".cil", ".if", ".policy", ".pkla", ".vtc", ".ferm",
+        ".gfa", ".gfa2", ".paf", ".gvcf", ".bedpe", ".xvg", ".ndx",
+        ".pig", ".aql", ".gremlin", ".shacl", ".shex", ".nt", ".rdfs",
+        ".mesh", ".task", ".rint", ".rcall",
+        ".sct", ".icf", ".lkr", ".s28", ".s37", ".ihx", ".hex",
+        ".mscx", ".epd", ".ki2", ".mf", ".mom",
+        ".zeek", ".bro", ".bird", ".frr", ".ipf", ".unbound", ".acl",
+        ".tle", ".sp3", ".vot", ".ssc", ".stc", ".las",
+        ".sqf", ".pwn", ".zsc", ".acs", ".decorate", ".lsl", ".wml",
+        ".graphml", ".gexf", ".pajek", ".tgf", ".ncol", ".sif",
+        ".pvs", ".acl2", ".mizar", ".miz", ".lf", ".twelf", ".hal",
+        ".grc", ".s1p", ".s2p", ".s4p", ".snp", ".nec", ".ez", ".sub",
+        ".rpp", ".ardour", ".mmp", ".kbm", ".pat",
+        ".mapcss", ".osc", ".nmea", ".igc", ".proj",
+        ".z80", ".6502", ".68k", ".s65", ".a65", ".ca65", ".rgbds", ".dasm", ".fasm", ".qb",
+        ".docbook", ".dbk", ".tei", ".jats", ".nxml", ".fb2",
+        ".top", ".lmp", ".lammps", ".pw", ".zmat", ".car", ".mdf", ".amber", ".charmm", ".namd",
+        ".glif", ".ufo", ".afm", ".vpl",
+        ".gtkw", ".flist", ".bluespec", ".jam", ".slackbuild",
+        ".tmpl", ".sss", ".avro",
+        ".j", ".b", ".bf",
+        ".sbml", ".cellml", ".sedml", ".obo", ".gaf", ".mzml", ".cdxml",
+        ".pbrt", ".rad", ".mi", ".usd",
+        ".ibis", ".spf", ".ragel", ".cartfile",
+        ".ovpn", ".wg", ".ipsec", ".hosts", ".resolv", ".fstab",
+        ".apparmor", ".aa", ".sudoers", ".crontab", ".logrotate", ".rsyslog", ".audit",
+        ".prism", ".maude", ".uppaal", ".xta", ".promela", ".nusmv", ".casl", ".zed",
+        ".clif", ".qbe", ".sil", ".hir", ".tir", ".bir", ".gimple", ".rtl",
+        ".arff", ".pcd", ".pts", ".grd", ".hdr", ".ewkt", ".libsvm",
+        ".clp", ".jess", ".icn", ".icon", ".sno", ".snobol", ".sim", ".simula", ".alg", ".pl1",
+        ".dj", ".djot", ".markdoc", ".tid", ".t2t", ".krn", ".mml",
+        ".beancount", ".ledger", ".hledger", ".journal", ".hl7", ".x12", ".edi", ".ofx", ".qif", ".xbrl",
+        ".baml", ".prompty", ".prompt", ".lmql", ".pbtxt",
+        ".hurl", ".bru", ".http", ".rest", ".robot", ".jmx", ".gherkin", ".story",
+        ".caddyfile", ".sieve", ".dovecot", ".exim", ".postfix", ".dhcpd", ".named", ".tinydns",
+        ".sk", ".snbt", ".agr", ".xmgr", ".cnc", ".mpf", ".apt",
+        ".bazelrc", ".buckconfig", ".dune", ".brewfile", ".work", ".esy", ".pants", ".stack",
+        ".spice", ".edf", ".pla", ".qdimacs", ".wcnf", ".mps", ".opb",
+        ".bpmn", ".dmn", ".cmmn", ".uml", ".xmi", ".ecore", ".genmodel", ".emf", ".fo",
+        ".cdl", ".rinex", ".rnx", ".ionex", ".antex", ".sinex", ".snx", ".votable",
+        ".bend", ".hvm", ".koka", ".unison", ".austral", ".grain", ".fennel", ".coconut", ".\U0001f525",
+        ".config", ".yaml", ".yml",
+    }
+)
+SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
+    {
+        "Makefile", "GNUmakefile", "makefile", "Kbuild",
+        "Kconfig", "Config.in", "defconfig", ".config",
+        "Dockerfile", "Containerfile",
+        "meson.build", "meson_options.txt",
+        "justfile", "Justfile",
+        ".editorconfig", ".htaccess",
+        "PKGBUILD", "APKBUILD",
+        ".gitignore", ".gitattributes", ".dockerignore",
+        ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
+        "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
+        ".npmrc", ".yarnrc", ".mailmap",
+        ".eslintrc", ".prettierrc", ".babelrc", ".coveragerc",
+        ".vimrc", ".bashrc", ".zshrc", ".gitconfig",
     }
 )
 MAX_SOURCE_BYTES = 2_000_000  # 2 MB safety ceiling per walked file (guards against minified bundles/DoS)
 _SENSITIVE_NAMES = frozenset({".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"})
 _SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 
-_WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
-_COMMON_STOP = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "return", "self", "none",
-    "true", "false", "def", "class", "import", "else", "elif", "not", "are", "was",
-})
-_TASK_STOP = _COMMON_STOP | frozenset({
-    "add", "all", "any", "can", "did", "does", "fix", "get", "how", "its", "make", "new",
-    "set", "should", "than", "then", "there", "use", "what", "when", "where", "which", "why",
-    "will", "would", "into", "onto", "about", "code", "file", "files", "function", "method",
-})
-_IDENT_RX = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
-_IDENT_PARTS_RX = re.compile(r"_+|(?<=[a-z0-9])(?=[A-Z])")
-_SUFFIXES = (("ies", "y"), ("ing", ""), ("ion", ""), ("ed", ""), ("es", ""), ("e", ""), ("s", ""))
 _HEADING_RX = re.compile(r"^#{1,3}\s+\S")
 _FENCE_RX = re.compile(r"^\s{0,3}(```|~~~)")
-_SIG_MAX = 100
 _TASK_FULL = 5  # with a task, the most entries shown in full for it
 _NOVEL_FULL_KINDS = frozenset({"func", "async_func", "method", "class", "heading"})
 _SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".prism_hub", "build", "dist", "target"})
-
-
-@dataclass(frozen=True)
-class SkeletonEvent:
-    """One addressed entry of a skeleton: a statement, definition, method or section."""
-
-    event_id: str          # e.g. "prism/hub.py::NodeBroker.add_node" or "README.md#install"
-    path: str
-    start_line: int        # 1-indexed inclusive
-    end_line: int          # 1-indexed inclusive
-    kind: str              # func | async_func | method | class | const | imports | doc | block | file | heading
-    band: str              # one of prism.bands.SE_BIN_KEYS
-    signature: str         # one line: the def/class line, a constant's first line, a heading + first line
-    raw_tokens: int        # the entry's source lines
-    stub_tokens: int       # its rendered stub line
-    addr_tokens: int       # its rendered address line
-    novelty_crest: float   # 0.0..1.0: lexical uniqueness / rare-word density
-    section_progress: float  # 0.0..1.0 position within the file
-    full_tokens: int = 0   # its rendered full form: address line plus source
-    relative_tier: str = "mid"  # "high" | "mid" | "low" (set by assign_relative_tiers)
-    body_terms: frozenset[str] = field(default=frozenset(), repr=False, compare=False)  # word stems of its source
-    container_end_line: int = field(default=0, repr=False, compare=False)  # full closing line for split containers (C++ class/namespace/extern)
 
 
 @dataclass(frozen=True)
@@ -213,120 +960,7 @@ class HydratedSpan:
     tokens: int
 
 
-def estimate_tokens(text: str) -> int:
-    """Estimated tokens of `text`: UTF-8 bytes / 4, at least 1."""
-    return max(1, round(len(text.encode("utf-8")) / 4.0))
-
-
-def _novelty_crest(text: str) -> float:
-    words = [w.lower() for w in _WORD_RX.findall(text) if w.lower() not in _COMMON_STOP]
-    if not words:
-        return 0.0
-    unique_ratio = len(set(words)) / len(words)
-    long_ratio = sum(1 for w in words if len(w) >= 8) / len(words)
-    return round(min(1.0, 0.65 * unique_ratio + 0.35 * long_ratio), 4)
-
-
-def _path_has(words: set[str], keys: Sequence[str]) -> bool:
-    """A path word matches a key exactly, or starts with it when the key has 4+ letters."""
-    return any(w == k or (len(k) >= 4 and w.startswith(k)) for w in words for k in keys)
-
-
-def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
-    """The band of an entry, from the words of its file's path (and a dataclass/router signature)."""
-    low = path.replace("\\", "/").lower()
-    parts = low.split("/")
-    words = set(re.split(r"[^a-z0-9]+", low)) - {""}
-    sig_low = signature.lower()
-    if low.endswith((".md", ".markdown")):
-        if _path_has(words, ("deploy", "infra", "ci", "devops")):
-            return "DEVOPS"
-        if _path_has(words, ("backlog", "process", "agreement", "agents", "skill")):
-            return "PROCESS"
-        if _path_has(words, ("frontend", "design", "ui")):
-            return "INTERACTION"
-        return "ARCH"
-    if low.endswith(".sql"):
-        return "TYPES"
-    name = parts[-1]
-    is_test = (
-        name.startswith("test_")
-        or name.endswith((
-            "_test.py", "_test.rs", "_test.cpp", "_test.cc", "_test.h", "_test.hpp",
-            ".test.ts", ".test.tsx", ".test.js", ".test.mjs", ".spec.ts", ".spec.tsx", ".spec.js", ".spec.mjs",
-        ))
-        or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
-    )
-    if is_test:
-        return "INTEGRATION" if _path_has(words, ("e2e", "smoke", "integration")) else "UNIT"
-    if _path_has(words, ("schema", "types", "contract", "protocol")) or "dataclass" in sig_low:
-        return "TYPES"
-    if _path_has(words, ("router", "route", "endpoint", "openapi")) or "@router." in sig_low:
-        return "CONTRACT"
-    dirs = set(parts[:-1])
-    if dirs & {"ui", "web", "frontend"} or low.endswith((".tsx", ".jsx")):
-        return "VIEW"
-    if dirs & {"api", "server", "bin"}:
-        return "CONTROLLER"
-    return "MODEL"
-
-
 # ------------------------------------------------------------------ extraction
-
-
-def _render_head(ev: SkeletonEvent, mode: str, position_independent: bool = False) -> str:
-    """The line an entry renders as in `mode`, without the source of a full entry.
-
-    `position_independent` (7-Zip BCJ style): a `stub` / `addr` line drops its `(Lstart-Lend)`, so it
-    is anchored by its symbol alone and stays byte-identical when lines move above it.
-    """
-    if position_independent and mode in ("stub", "addr"):
-        head = f"[{ev.band}:{mode}] {ev.event_id}"
-    else:
-        head = f"[{ev.band}:{mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})"
-    return f"{head}: {ev.signature}" if mode == "stub" and ev.signature else head
-
-
-def _make_event(
-    path: str,
-    eid: str,
-    kind: str,
-    start: int,
-    end: int,
-    sig: str,
-    lines: Sequence[str],
-    band: str | None,
-    *,
-    container_end_line: int = 0,
-) -> SkeletonEvent:
-    body = "\n".join(lines[start - 1 : end])
-    ev = SkeletonEvent(
-        event_id=eid,
-        path=path,
-        start_line=start,
-        end_line=end,
-        kind=kind,
-        band=band or infer_se_band(path, kind=kind, signature=sig),
-        signature=sig,
-        raw_tokens=estimate_tokens(body),
-        stub_tokens=0,
-        addr_tokens=0,
-        novelty_crest=_novelty_crest(body),
-        section_progress=round((start - 1) / max(1, len(lines)), 3),
-        body_terms=frozenset(_terms(body)),
-        container_end_line=container_end_line,
-    )
-    return replace(
-        ev,
-        stub_tokens=estimate_tokens(_render_head(ev, "stub")),
-        addr_tokens=estimate_tokens(_render_head(ev, "addr")),
-        full_tokens=estimate_tokens(f"\n{_render_head(ev, 'full')}\n{body}"),
-    )
-
-
-def _clip(text: str) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= _SIG_MAX else text[: _SIG_MAX - 3] + "..."
 
 
 def _first_line(node: ast.stmt, lines: Sequence[str]) -> str:
@@ -393,6 +1027,11 @@ def _statement_events(
     while i < len(body):
         node = body[i]
         start, end = _span_start(node, lines, floor), int(node.end_lineno or node.lineno)
+        if start <= floor:
+            if end <= floor:
+                i += 1
+                continue
+            start = floor + 1
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             j = i
             while j + 1 < len(body) and isinstance(body[j + 1], (ast.Import, ast.ImportFrom)):
@@ -419,9 +1058,10 @@ def _statement_events(
                 first = node.body.index(members[0])
                 if first:
                     member_floor = int(node.body[first - 1].end_lineno or node.body[first - 1].lineno)
-                head_end = _span_start(members[0], lines, member_floor) - 1
+                head_end = max(start, _span_start(members[0], lines, member_floor) - 1)
                 while head_end > start and not lines[head_end - 1].strip():
                     head_end -= 1
+                member_floor = max(member_floor, head_end)
             cls_id = add(node.name, "class", start, head_end, _class_signature(node))
             if members:
                 name = cls_id.split("::", 1)[1]
@@ -430,7 +1070,14 @@ def _statement_events(
             doc = ast.get_docstring(ast.Module(body=[node], type_ignores=[])) or ""
             add("__doc__", "doc", start, end, _clip(doc.strip().splitlines()[0] if doc.strip() else '"""'))
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            targets = list(node.targets) if isinstance(node, ast.Assign) else [node.target]
+            # Coalesce semicolon-separated same-line assignments (`A = 1; B = 2`) into one disjoint span
+            while i < len(body) and isinstance(body[i], (ast.Assign, ast.AnnAssign, ast.AugAssign)) and body[i].lineno <= end:
+                nxt = body[i]
+                targets.extend(nxt.targets if isinstance(nxt, ast.Assign) else [nxt.target])
+                end = max(end, int(nxt.end_lineno or nxt.lineno))
+                i += 1
+            floor = end
             add(", ".join(ast.unparse(t).strip("()") for t in targets), "const", start, end, _first_line(node, lines))
         elif isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
             add("__main__", "block", start, end, _first_line(node, lines))
@@ -444,15 +1091,23 @@ def extract_python_skeleton(source: str, path: str, *, band: str | None = None) 
 
     A file that does not parse becomes a single `path::__file__` entry covering all of it.
     """
-    lines = source.splitlines()
+    lines = _split_lines_lf(source)
     if not lines:
         return ()
     try:
         tree = ast.parse(source)
-    except SyntaxError as exc:
-        sig = f"(not parsed: {exc.msg} at line {exc.lineno})"
+    except (SyntaxError, ValueError) as exc:
+        msg = getattr(exc, "msg", None) or str(exc)
+        lineno = getattr(exc, "lineno", None)
+        sig = f"(not parsed: {msg} at line {lineno})" if lineno else f"(not parsed: {msg})"
         return (_make_event(path, f"{path}::__file__", "file", 1, len(lines), sig, lines, band),)
-    return tuple(_statement_events(tree.body, path, lines, band))
+    evs = tuple(_statement_events(tree.body, path, lines, band))
+    if not evs:
+        nonblank = [idx for idx, ln in enumerate(lines) if ln.strip()]
+        if nonblank:
+            first_ln = lines[nonblank[0]].strip()
+            return (_make_event(path, f"{path}::__comments__", "doc", nonblank[0] + 1, nonblank[-1] + 1, _clip(first_ln), lines, band),)
+    return evs
 
 
 def _fence_free(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
@@ -515,15 +1170,21 @@ def _find_brace_block_end(lines: Sequence[str], start_idx: int) -> int:
 
 
 _TS_DECL_RX = re.compile(
-    r"^(?:export\s+(?:default\s+)?)?"
+    r"^(?:export\s+(?:default\s+)?|(?:module\.)?exports\s*=\s*)?"
     r"(?:declare\s+)?"
     r"(?:(async)\s+)?"
     r"(?:abstract\s+)?"
-    r"(function|class|interface|type|enum|const|let)\s+"
+    r"(function|class|namespace|interface|type|const\s+enum|enum|const|let|var)(?:\s*\*\s*|\s+)"
     r"([A-Za-z_$][A-Za-z0-9_$]*)"
 )
-_TS_IMPORT_RX = re.compile(r"^import(?:\s+type\b|\s+[{*A-Za-z_$]|\s*[\"'])")
-_TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s+|import\s+)["']([^"']+)["']""")
+_TS_IMPORT_RX = re.compile(r"^(?:import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])|goog\.(?:provide|require|module)\s*\()")
+_TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s*|import\s*|goog\.(?:provide|require|module)\s*\(\s*)["']([^"']+)["']""")
+_TS_ANON_DEFAULT_RX = re.compile(r"^export\s+default\s*(?:[\{\[\(]|new\b|[A-Za-z_$])")
+_TS_SUITE_RX = re.compile(r"^(describe|suite|context|test|it)(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\(")
+_TS_NS_ASSIGN_RX = re.compile(
+    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(class|function)\b"
+)
+_TS_IIFE_OR_CALL_RX = re.compile(r"^(?:\(\s*(?:async\s+)?function\b|\(\s*\([^)]*\)\s*=>|angular\.module\s*\(|\$\s*\()")
 _TS_REGEX_PRECEDERS = frozenset({
     "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
     "+", "-", "*", "%", ">", "=>", "return", "case", "throw", "in", "of",
@@ -582,6 +1243,8 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
                     continue
                 if ch == "`":
                     in_template = False
+                    if not tpl_brace_stack:
+                        yield li, "`"
                     prev_tok = "`"
                     pos += 1
                     continue
@@ -616,6 +1279,8 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
             # Template literal `...`
             if ch == "`":
                 in_template = True
+                if not tpl_brace_stack:
+                    yield li, "`"
                 pos += 1
                 continue
 
@@ -673,6 +1338,8 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
                     pos = found_end + 1
                     while pos < n and ln[pos].isalpha():
                         pos += 1
+                    if not tpl_brace_stack:
+                        yield li, "REGEX"
                     prev_tok = "/"
                     continue
 
@@ -710,11 +1377,39 @@ def _ts_scan_tokens(lines: Sequence[str], start_idx: int) -> Iterator[tuple[int,
                 pos = end_id
                 continue
 
+            # Numeric literals (0, 1.5, 0xff, 1_000n) — yield so ASI sees a value after `|`/`=`/`+`
+            if ch.isdigit():
+                end_num = pos + 1
+                while end_num < n and (ln[end_num].isalnum() or ln[end_num] in ("_", ".")):
+                    end_num += 1
+                if not tpl_brace_stack:
+                    yield li, "NUM"
+                prev_tok = "NUM"
+                pos = end_num
+                continue
+
             # Single-char structural punctuation
             if ch in "{}()[];:=<>,|&?.+-*%!^~":
                 yield li, ch
                 prev_tok = ch
             pos += 1
+
+
+def _ts_decorator_end(lines: Sequence[str], start_idx: int) -> int:
+    """Return 1-based inclusive end line of a top-level TS decorator (`@Dec` or `@Dec(...)`)."""
+    depth = 0
+    seen_open = False
+    for li, tok in _ts_scan_tokens(lines, start_idx):
+        if not seen_open and li > start_idx:
+            return start_idx + 1
+        if tok == "(":
+            seen_open = True
+            depth += 1
+        elif tok == ")" and seen_open:
+            depth -= 1
+            if depth <= 0:
+                return li + 1
+    return start_idx + 1
 
 
 def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
@@ -784,7 +1479,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             prev_sig = tok
         return len(lines)
 
-    if kw in ("class", "interface", "enum"):
+    if kw in ("class", "namespace", "interface", "enum"):
         paren_d = bracket_d = angle_d = 0
         for li, tok in tok_iter:
             if tok == "(":
@@ -810,6 +1505,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
     # then track balanced delimiters to `;` or clean ASI line boundary.
     seen_eq = False
     paren_d = brace_d = bracket_d = angle_d = 0
+    in_tpl = False
     saw_value_tok = False
     last_li = start_idx
     last_tok = ""
@@ -835,6 +1531,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             and brace_d == 0
             and bracket_d == 0
             and angle_d == 0
+            and not in_tpl
             and last_tok not in _TS_CONTINUATION_TAIL
             and (closed_top_block or not lines[li].startswith((" ", "\t")))
             and not _next_nonblank_starts_continuation(last_li)
@@ -842,6 +1539,15 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             return last_li + 1
 
         closed_top_block = False
+        if tok == "`":
+            if seen_eq:
+                saw_value_tok = True
+            in_tpl = not in_tpl
+            if not in_tpl and paren_d == 0 and brace_d == 0 and bracket_d == 0 and angle_d == 0:
+                closed_top_block = True
+            last_li = li
+            last_tok = tok
+            continue
         if not seen_eq:
             if tok == "(":
                 paren_d += 1
@@ -923,6 +1629,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
     seen: set[str] = set()
     floor = 0
     seen_code_decl = False
+    pending_dec_start: int | None = None
     i = 0
 
     def _add(name: str, kind: str, start: int, end: int, sig: str, ev_band: str | None = None) -> None:
@@ -963,23 +1670,30 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             i += 1
             continue
 
-        # Contiguous top-level `import ...` block
-        if not raw_ln[0].isspace() and _TS_IMPORT_RX.match(raw_ln):
+        # Contiguous top-level `import ...` or barrel `export { ... } from '...'` / `export * from '...'` block
+        is_reexport = bool(not raw_ln[0].isspace() and re.match(r"^export\s+(?:type\s+)?(?:\*|\{)", raw_ln))
+        if (not raw_ln[0].isspace() and _TS_IMPORT_RX.match(raw_ln)) or is_reexport:
             imp_start = i + 1
             imp_end = imp_start
             mods: list[str] = []
             k = i
             while k < len(lines):
-                if not lines[k].strip():
-                    # Bridge blank lines only if another import immediately follows
+                if not lines[k].strip() or lines[k].lstrip().startswith("//"):
+                    # Bridge blank/comment lines only if another import/re-export immediately follows
                     nxt = k + 1
-                    while nxt < len(lines) and not lines[nxt].strip():
+                    while nxt < len(lines) and (not lines[nxt].strip() or lines[nxt].lstrip().startswith("//")):
                         nxt += 1
-                    if nxt < len(lines) and not lines[nxt][0].isspace() and _TS_IMPORT_RX.match(lines[nxt]):
+                    if nxt < len(lines) and not lines[nxt][0].isspace() and (
+                        _TS_IMPORT_RX.match(lines[nxt])
+                        or re.match(r"^export\s+(?:type\s+)?(?:\*|\{)", lines[nxt])
+                    ):
                         k = nxt
                         continue
                     break
-                if not lines[k][0].isspace() and _TS_IMPORT_RX.match(lines[k]):
+                if not lines[k][0].isspace() and (
+                    _TS_IMPORT_RX.match(lines[k])
+                    or re.match(r"^export\s+(?:type\s+)?(?:\*|\{)", lines[k])
+                ):
                     one_end = _ts_import_end(lines, k)
                     chunk = "\n".join(lines[k:one_end])
                     for mm in _TS_IMPORT_FROM_RX.finditer(chunk):
@@ -988,8 +1702,9 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                     k = one_end
                     continue
                 break
-            sig = _clip("imports: " + ", ".join(dict.fromkeys(mods))) if mods else _clip(raw_ln)
-            _add("imports", "imports", imp_start, imp_end, sig, band)
+            label = "exports" if is_reexport and not _TS_IMPORT_RX.match(raw_ln) else "imports"
+            sig = _clip(f"{label}: " + ", ".join(dict.fromkeys(mods))) if mods else _clip(raw_ln)
+            _add(label, "imports", imp_start, imp_end, sig, band)
             floor = max(floor, imp_end)
             i = max(i + 1, imp_end)
             continue
@@ -1016,18 +1731,74 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             i += 1
             continue
 
+        # Top-level TS/Angular/NestJS decorator (`@Component({...})`, `@Injectable()`, `@sealed`) before a declaration
+        if re.match(r"^@[A-Za-z_$][\w$.]*", raw_ln):
+            if pending_dec_start is None:
+                pending_dec_start = i
+            i = max(i + 1, _ts_decorator_end(lines, i))
+            continue
+
         m = _TS_DECL_RX.match(raw_ln)
         if not m:
+            pending_dec_start = None
+            if _TS_ANON_DEFAULT_RX.match(raw_ln):
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                end = _ts_find_decl_end(lines, i, "const")
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add("default", "block", start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
+            ms = _TS_SUITE_RX.match(raw_ln)
+            if ms:
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                end = _ts_find_decl_end(lines, i, "const")
+                m_lbl = re.search(r"""["'`]([^"'`]{1,40})["'`]""", raw_ln)
+                lbl = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"L{i + 1}"
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add(f"{ms.group(1)}_{lbl}", "block", start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
+            mns = _TS_NS_ASSIGN_RX.match(raw_ln)
+            if mns:
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                n_kw = mns.group(3)
+                end = _ts_find_decl_end(lines, i, n_kw)
+                n_kind = "class" if n_kw == "class" else ("async_func" if mns.group(2) else "func")
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add(mns.group(1), n_kind, start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
+            miife = _TS_IIFE_OR_CALL_RX.match(raw_ln)
+            if miife:
+                seen_code_decl = True
+                start, doc = _attached_comment_start(i, floor)
+                end = _ts_find_decl_end(lines, i, "const")
+                m_lbl = re.search(r"""["']([A-Za-z0-9_.-]{1,36})["']""", raw_ln)
+                lbl = re.sub(r"[^A-Za-z0-9_]+", "_", m_lbl.group(1)).strip("_") if m_lbl else f"iife_L{i + 1}"
+                sig = f"{stripped}  // {doc}" if doc else stripped
+                _add(lbl, "block", start, end, _clip(sig), band)
+                floor = max(floor, end)
+                i = max(i + 1, end)
+                continue
             i += 1
             continue
 
         is_async, kw, name = m.group(1), m.group(2), m.group(3)
-        if kw in ("const", "let"):
+        if kw.endswith("enum"):
+            kw = "enum"
+        if kw in ("const", "let", "var"):
             is_interesting = (
                 raw_ln.startswith("export ")
                 or "=>" in raw_ln
                 or "function" in raw_ln
-                or raw_ln.rstrip().endswith(("{", "[", "("))
+                or raw_ln.rstrip().endswith(("{", "[", "(", "`"))
+                or (raw_ln.count("`") % 2 == 1)
                 or name.isupper()
                 or (name[0].isupper() and "=" in raw_ln)
             )
@@ -1036,13 +1807,26 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 continue
 
         seen_code_decl = True
-        start, doc = _attached_comment_start(i, floor)
+        anchor_idx = pending_dec_start if pending_dec_start is not None else i
+        pending_dec_start = None
+        start, doc = _attached_comment_start(anchor_idx, floor)
         end = _ts_find_decl_end(lines, i, kw)
-        kind = (
-            "class" if kw == "class"
-            else "const" if kw in ("interface", "type", "enum", "const", "let")
-            else ("async_func" if is_async else "func")
-        )
+        if kw in ("class", "namespace"):
+            kind = "class"
+        elif kw in ("interface", "type", "enum"):
+            kind = "const"
+        elif kw in ("const", "let", "var"):
+            hdr_txt = " ".join(lines[k].split("//", 1)[0] for k in range(i, min(end, i + 30)))
+            is_fn_val = bool(
+                re.search(r"=\s*(?:async\s+)?(?:function\b|\(|<[^>]*>\s*\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)", hdr_txt)
+                and ("=>" in hdr_txt or re.search(r"\bfunction\b", hdr_txt))
+            )
+            if is_fn_val:
+                kind = "async_func" if re.search(r"=\s*async\b", hdr_txt) else "func"
+            else:
+                kind = "const"
+        else:
+            kind = "async_func" if is_async else "func"
         ev_band = band or ("TYPES" if kw in ("interface", "type", "enum") else None)
         sig_head = raw_ln.strip()
         if doc and len(sig_head) < 72:
@@ -1050,16 +1834,23 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
         _add(name, kind, start, end, _clip(sig_head), ev_band)
         floor = max(floor, end)
         i = max(i + 1, end)
+    if not events:
+        first_nonblank = next((ln.strip() for ln in lines if ln.strip()), "")
+        if first_nonblank:
+            _add("__script__", "block", 1, len(lines), _clip(first_nonblank), band)
     return tuple(events)
 
 
-_RUST_DECL_RX = re.compile(
-    r"^(?:pub(?:\([^)]*\))?\s+)?"
-    r"(?:(async)\s+)?"
-    r"(fn|struct|enum|trait|impl|const|static|mod)\s+"
-    r"([A-Za-z_][A-Za-z0-9_<>:,\s]*?)(?:[(<{=;]|$)"
-)
 _RUST_VIS = r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+_RUST_DECL_RX = re.compile(
+    r"^" + _RUST_VIS
+    + r"(?:(async|unsafe|auto)\s+)*"
+    + r"(fn|struct|enum|trait|impl|const|static|mod|type)\s+"
+    + r"([A-Za-z_][A-Za-z0-9_]*)"
+)
+_RUST_MACRO_RX = re.compile(r"^" + _RUST_VIS + r"(?:macro_rules!\s+|macro\s+)([A-Za-z_][A-Za-z0-9_]*)")
+_RUST_MACRO_CALL_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_:]*)\s*!\s*([\{\[\(])")
+_RUST_EXTERN_RX = re.compile(r"^(?:unsafe\s+)?extern(?:\s+\"([^\"]*)\")?\s*\{")
 _RUST_FN_RX = re.compile(
     r"^\s*" + _RUST_VIS + r"((?:(?:default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
@@ -1263,21 +2054,91 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                 i = max(i + 1, end)
                 continue
 
-            # `impl` block: single- or multi-line generic header, then its methods
-            if _RUST_IMPL_RX.match(raw_ln):
-                open_idx, header, clean_name = _rust_impl_header(lines, i)
+            # `macro_rules! name { ... }` / `pub macro name(...) { ... }`
+            m_mac = _RUST_MACRO_RX.match(raw_ln)
+            if m_mac:
                 end = _rust_item_end(lines, i)
-                impl_eid = unique(f"{path}::{prefix}{clean_name or f'impl@L{i + 1}'}", start)
+                eid = unique(f"{path}::{prefix}{m_mac.group(1)}", start)
+                events.append(_make_event(path, eid, "func", start, end, sig_of(raw_ln, attr_start, i), lines, band))
+                floor = end
+                i = max(i + 1, end)
+                continue
+
+            # `extern "C" { ... }` / `extern "SQL" { ... }` FFI / macro-annotated declaration blocks
+            m_ext = _RUST_EXTERN_RX.match(raw_ln)
+            if m_ext:
+                end = _rust_item_end(lines, i)
+                abi = re.sub(r"[^A-Za-z0-9_]+", "_", m_ext.group(1) or "C").strip("_") or "C"
+                ext_eid = unique(f"{path}::{prefix}extern_{abi}", start)
                 methods: list[tuple[int, int, int, re.Match[str]]] = []
-                k = open_idx + 1
+                m_floor = i + 1
+                k = i + 1
                 while k < end - 1:
                     m_meth = _RUST_FN_RX.match(lines[k])
                     if not m_meth:
                         k += 1
                         continue
                     m_end = min(_rust_item_end(lines, k), end - 1)
-                    methods.append((attr_start_of(k, open_idx + 1), k, m_end, m_meth))
+                    m_first = attr_start_of(k, m_floor)
+                    methods.append((m_first, k, m_end, m_meth))
+                    m_floor = max(m_floor, m_end)
                     k = max(k + 1, m_end)
+                if not methods:
+                    events.append(_make_event(path, ext_eid, "class", start, end, sig_of(raw_ln, attr_start, i), lines, band))
+                else:
+                    head_end = methods[0][0]
+                    while head_end > i + 1 and not lines[head_end - 1].strip():
+                        head_end -= 1
+                    events.append(
+                        _make_event(path, ext_eid, "class", start, head_end, sig_of(raw_ln, attr_start, i), lines, band, container_end_line=end)
+                    )
+                    for m_first, m_decl, m_end, m_meth in methods:
+                        m_eid = unique(f"{ext_eid}.{m_meth.group(2)}", m_first + 1)
+                        events.append(
+                            _make_event(path, m_eid, "method", m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
+                        )
+                floor = end
+                i = max(i + 1, end)
+                continue
+
+            # `impl` block: single- or multi-line generic header, then its methods
+            if _RUST_IMPL_RX.match(raw_ln):
+                open_idx, header, clean_name = _rust_impl_header(lines, i)
+                end = _rust_item_end(lines, i)
+                impl_eid = unique(f"{path}::{prefix}{clean_name or f'impl@L{i + 1}'}", start)
+                methods: list[tuple[int, int, int, str, str]] = []
+                m_floor = open_idx + 1
+                impl_item_indent = next(
+                    (
+                        len(lines[j]) - len(lines[j].lstrip())
+                        for j in range(open_idx + 1, end - 1)
+                        if lines[j].strip() and not lines[j].lstrip().startswith(("//", "/*", "*", "#["))
+                    ),
+                    indent + 4,
+                )
+                k = open_idx + 1
+                while k < end - 1:
+                    m_meth = _RUST_FN_RX.match(lines[k])
+                    if m_meth:
+                        m_end = min(_rust_item_end(lines, k), end - 1)
+                        m_first = attr_start_of(k, m_floor)
+                        methods.append((m_first, k, m_end, m_meth.group(2), "method"))
+                        m_floor = max(m_floor, m_end)
+                        k = max(k + 1, m_end)
+                        continue
+                    k_lstrip = lines[k].lstrip()
+                    k_ind = len(lines[k]) - len(k_lstrip)
+                    if k_ind == impl_item_indent:
+                        m_mac = _RUST_MACRO_CALL_RX.match(k_lstrip)
+                        if m_mac:
+                            need_semi = m_mac.group(2) != "{"
+                            m_end = min(_rust_item_end(lines, k, need_semi=need_semi), end - 1)
+                            m_first = attr_start_of(k, m_floor)
+                            methods.append((m_first, k, m_end, f"{m_mac.group(1)}!", "block"))
+                            m_floor = max(m_floor, m_end)
+                            k = max(k + 1, m_end)
+                            continue
+                    k += 1
                 if not methods:
                     events.append(_make_event(path, impl_eid, "class", start, end, sig_of(header, attr_start, i), lines, band))
                 else:
@@ -1287,10 +2148,10 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                     events.append(
                         _make_event(path, impl_eid, "class", start, head_end, sig_of(header, attr_start, i), lines, band, container_end_line=end)
                     )
-                    for m_first, m_decl, m_end, m_meth in methods:
-                        m_eid = unique(f"{impl_eid}.{m_meth.group(2)}", m_first + 1)
+                    for m_first, m_decl, m_end, m_name, m_kind in methods:
+                        m_eid = unique(f"{impl_eid}.{m_name}", m_first + 1)
                         events.append(
-                            _make_event(path, m_eid, "method", m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
+                            _make_event(path, m_eid, m_kind, m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
                         )
                 floor = end
                 i = max(i + 1, end)
@@ -1298,6 +2159,15 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
 
             m = _RUST_DECL_RX.match(raw_ln)
             if not m:
+                m_call = _RUST_MACRO_CALL_RX.match(raw_ln)
+                if m_call:
+                    need_semi = m_call.group(2) != "{"
+                    end = _rust_item_end(lines, i, need_semi=need_semi)
+                    eid = unique(f"{path}::{prefix}{m_call.group(1)}!", start)
+                    events.append(_make_event(path, eid, "block", start, end, sig_of(raw_ln, attr_start, i), lines, band))
+                    floor = end
+                    i = max(i + 1, end)
+                    continue
                 i += 1
                 continue
             kw, raw_name = m.group(2), m.group(3).strip()
@@ -1305,6 +2175,41 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             end = _rust_item_end(lines, i)
             floor = end
             eid = unique(f"{path}::{prefix}{clean_name}", start)
+            if kw == "trait":
+                open_idx = i
+                for oi in range(i, min(end, i + 64)):
+                    open_idx = oi
+                    if "{" in lines[oi].split("//", 1)[0]:
+                        break
+                t_methods: list[tuple[int, int, int, re.Match[str]]] = []
+                m_floor = open_idx + 1
+                k = open_idx + 1
+                while k < end - 1:
+                    m_meth = _RUST_FN_RX.match(lines[k])
+                    if not m_meth:
+                        k += 1
+                        continue
+                    m_end = min(_rust_item_end(lines, k), end - 1)
+                    m_first = attr_start_of(k, m_floor)
+                    t_methods.append((m_first, k, m_end, m_meth))
+                    m_floor = max(m_floor, m_end)
+                    k = max(k + 1, m_end)
+                if not t_methods:
+                    events.append(_make_event(path, eid, "class", start, end, sig_of(raw_ln, attr_start, i), lines, band or "TYPES"))
+                else:
+                    head_end = t_methods[0][0]
+                    while head_end > open_idx + 1 and not lines[head_end - 1].strip():
+                        head_end -= 1
+                    events.append(
+                        _make_event(path, eid, "class", start, head_end, sig_of(raw_ln, attr_start, i), lines, band or "TYPES", container_end_line=end)
+                    )
+                    for m_first, m_decl, m_end, m_meth in t_methods:
+                        m_eid = unique(f"{eid}.{m_meth.group(2)}", m_first + 1)
+                        events.append(
+                            _make_event(path, m_eid, "method", m_first + 1, m_end, sig_of(lines[m_decl], m_first, m_decl), lines, band)
+                        )
+                i = max(i + 1, end)
+                continue
             if kw == "mod" and not raw_ln.split("//", 1)[0].rstrip().endswith(";"):
                 # Inline module (`#[cfg(test)] mod tests { ... }`): a container whose items are `tests.name`
                 child_indent = next(
@@ -1330,6 +2235,51 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             events.append(_make_event(path, eid, kind, start, end, sig_of(raw_ln, attr_start, i), lines, ev_band))
             i = max(i + 1, end)
     scan(0, len(lines), "", 0)
+    # Rust `include!("file.rs")` fragment: indented top-level methods/items without an enclosing `impl { ... }`
+    cov_lines = sum(ev.end_line - ev.start_line + 1 for ev in events)
+    if len(lines) >= 20 and cov_lines < len(lines) * 0.35:
+        covered: set[int] = set()
+        for ev in events:
+            covered.update(range(ev.start_line - 1, ev.end_line))
+        g_start = 0
+        while g_start < len(lines):
+            if g_start in covered:
+                g_start += 1
+                continue
+            g_end = g_start
+            while g_end < len(lines) and g_end not in covered:
+                g_end += 1
+            if g_end - g_start >= 10:
+                indents = [
+                    len(lines[k]) - len(lines[k].lstrip())
+                    for k in range(g_start, g_end)
+                    if lines[k].strip() and (len(lines[k]) - len(lines[k].lstrip())) > 0 and _RUST_FN_RX.match(lines[k])
+                ]
+                if indents:
+                    scan(g_start, g_end, "", min(indents))
+            g_start = g_end
+        events.sort(key=lambda ev: ev.start_line)
+    if not events:
+        first_code = next(
+            (idx for idx, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith(("//", "/*", "*"))),
+            None,
+        )
+        if first_code is not None:
+            end_line = len(lines)
+            while end_line > first_code + 1 and not lines[end_line - 1].strip():
+                end_line -= 1
+            events.append(
+                _make_event(path, f"{path}::__include_expr__", "block", 1, end_line, _clip(lines[first_code].strip()), lines, band)
+            )
+        else:
+            first_any = next((idx for idx, ln in enumerate(lines) if ln.strip()), None)
+            if first_any is not None:
+                end_line = len(lines)
+                while end_line > first_any + 1 and not lines[end_line - 1].strip():
+                    end_line -= 1
+                events.append(
+                    _make_event(path, f"{path}::__module_doc__", "doc", 1, end_line, _clip(lines[first_any].strip()), lines, band)
+                )
     return tuple(events)
 
 
@@ -1590,21 +2540,27 @@ def _cpp_tokenize(source: str) -> tuple[list[_CppTok], list[_CppTok]]:
             at_line_start = False
             continue
 
-        # Numeric literal (matched before single quote so 1'000 stays one NUMBER)
-        if ch.isdigit() or (ch == "." and pos + 1 < n and source[pos + 1].isdigit()):
+        # Numeric literal (matched before single quote so 1'000 stays one NUMBER; ASCII digits only so Unicode superscripts like '²' never crash)
+        if ("0" <= ch <= "9") or (ch == "." and pos + 1 < n and "0" <= source[pos + 1] <= "9"):
             m = _CPP_NUM_RX.match(source, pos)
-            assert m is not None
-            code_toks.append(_CppTok("NUMBER", m.group(0), line, line))
-            pos = m.end()
-            at_line_start = False
-            continue
+            if m is not None:
+                code_toks.append(_CppTok("NUMBER", m.group(0), line, line))
+                pos = m.end()
+                at_line_start = False
+                continue
 
-        # Identifier
+        # Identifier (ASCII or Unicode letter — never crash on non-ASCII letters like 'é' or CJK)
         if ch.isalpha() or ch == "_":
             m = _CPP_IDENT_RX.match(source, pos)
-            assert m is not None
-            code_toks.append(_CppTok("IDENT", m.group(0), line, line))
-            pos = m.end()
+            if m is not None:
+                code_toks.append(_CppTok("IDENT", m.group(0), line, line))
+                pos = m.end()
+            else:
+                j = pos + 1
+                while j < n and (source[j].isalnum() or source[j] == "_"):
+                    j += 1
+                code_toks.append(_CppTok("IDENT", source[pos:j], line, line))
+                pos = j
             at_line_start = False
             continue
 
@@ -1641,11 +2597,33 @@ def _cpp_preproc_kind(tok: _CppTok) -> str:
 
 
 def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_ch: str, limit: int) -> int:
-    """Return index of matching `close_ch` for `toks[idx].text == open_ch` (skipping PREPROC)."""
+    """Return index of matching `close_ch` for `toks[idx].text == open_ch` (skipping outer #else/#elif branches)."""
     depth = 0
-    for k in range(idx, limit):
+    pp_nested = 0
+    k = idx
+    while k < limit:
         t = toks[k]
         if t.kind == "PREPROC":
+            pk = _cpp_preproc_kind(t)
+            if pk in ("if", "ifdef", "ifndef"):
+                pp_nested += 1
+            elif pk == "endif":
+                if pp_nested > 0:
+                    pp_nested -= 1
+            elif pk in ("else", "elif") and pp_nested == 0 and depth > 0:
+                # An `#if` started BEFORE `open_ch`; skip its alternative `#else`/`#elif` branch to `#endif`
+                skip_d = 1
+                k += 1
+                while k < limit and skip_d > 0:
+                    if toks[k].kind == "PREPROC":
+                        spk = _cpp_preproc_kind(toks[k])
+                        if spk in ("if", "ifdef", "ifndef"):
+                            skip_d += 1
+                        elif spk == "endif":
+                            skip_d -= 1
+                    k += 1
+                continue
+            k += 1
             continue
         if t.text == open_ch:
             depth += 1
@@ -1653,6 +2631,7 @@ def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_c
             depth -= 1
             if depth <= 0:
                 return k
+        k += 1
     return limit - 1
 
 
@@ -1967,7 +2946,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
     if not lines:
         return ()
 
-    code_toks, comments = _cpp_tokenize(source)
+    code_toks, comments = _cpp_tokenize("\n".join(lines))
     code_lines: set[int] = set()
     for t in code_toks:
         for ln in range(t.start_line, t.end_line + 1):
@@ -2005,6 +2984,11 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
         ev_band: str | None = None,
         container_end_line: int = 0,
     ) -> str:
+        # Guard against same-line semicolon-separated declarations (`OP(a); OP(b);`) violating strict disjointness
+        if events and start <= events[-1].end_line:
+            if end <= events[-1].end_line:
+                return events[-1].event_id
+            start = events[-1].end_line + 1
         eid = f"{path}::{name}"
         if eid in seen:
             eid = f"{eid}@L{start}"
@@ -2197,7 +3181,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 idx = close_b + 1
                 continue
 
-            # Bare ALL-CAPS namespace/guard marker on its own line (`CUB_NAMESPACE_BEGIN`, `DEAL_II_NAMESPACE_OPEN`, `QT_BEGIN_NAMESPACE`)
+            # Bare ALL-CAPS namespace/guard/warning marker on its own line (`CUB_NAMESPACE_BEGIN`, `DISABLE_WARNING_PUSH`, `QT_BEGIN_NAMESPACE`)
             if (
                 not in_class
                 and t.kind == "IDENT"
@@ -2205,9 +3189,16 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 and (idx + 1 >= hi or code_toks[idx + 1].start_line > t.end_line)
             ):
                 nxt = idx + 1
-                while nxt < hi and code_toks[nxt].kind == "PREPROC":
+                while nxt < hi and (
+                    code_toks[nxt].kind == "PREPROC"
+                    or (
+                        code_toks[nxt].kind == "IDENT"
+                        and _CPP_CAPS_MACRO_RX.match(code_toks[nxt].text)
+                        and (nxt + 1 >= hi or code_toks[nxt + 1].start_line > code_toks[nxt].end_line)
+                    )
+                ):
                     nxt += 1
-                is_ns_marker = t.text.endswith(("_BEGIN", "_END", "_OPEN", "_CLOSE", "_NAMESPACE", "_NS")) or (
+                is_ns_marker = t.text.endswith(("_BEGIN", "_END", "_OPEN", "_CLOSE", "_NAMESPACE", "_NS", "_PUSH", "_POP")) or (
                     nxt >= hi
                     or (
                         code_toks[nxt].kind == "IDENT"
@@ -2260,8 +3251,9 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     before_len = len(events)
                     hdr_idx = len(events)
                     add_ev(f"{prefix}{ns_name}", "block", s_line, open_line, sig, container_end_line=close_line)
+                    hdr_added = len(events) > before_len
                     parse_scope(open_b + 1, close_b, prefix=child_prefix, in_class=False, floor=open_line)
-                    if len(events) == before_len + 1:
+                    if hdr_added and len(events) == before_len + 1:
                         ev = events[hdr_idx]
                         events[hdr_idx] = _make_event(path, ev.event_id, "block", s_line, close_line, sig, lines, default_band, container_end_line=close_line)
                     floor = max(floor, close_line)
@@ -2485,8 +3477,9 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     member_evs = events[before_len:]
                     has_rich_members = any(m.kind in ("method", "class") for m in member_evs)
 
-                    if not has_rich_members:
-                        # Pure POD data struct (no methods/nested classes) -> one whole TYPES event
+                    if not has_rich_members or member_evs[0].start_line <= s_line:
+                        # Pure POD data struct (no methods/nested classes) or single-line inline-member header
+                        # (`class Foo{public: int f(){`) -> one whole disjoint TYPES/class event
                         del events[before_len:]
                         # Clean seen set of any member IDs we dropped (e.g. inner static_assert)
                         for m in member_evs:
@@ -2614,6 +3607,26 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         ):
                             k = end_p + 1
                             continue
+                if tk.kind == "IDENT" and k > cur and k + 1 < hi and code_toks[k + 1].text == "(":
+                    # Lowercase attribute macro between return type and fn name, even across a newline:
+                    # `static void printflike(3, 4)\n format_log1(...) {` (tmux), `static void v_matchproto_(f)\n fn(...) {` (varnish)
+                    prev_t = code_toks[k - 1].text
+                    if prev_t not in ("::", "~") and not _CPP_CAPS_MACRO_RX.match(tk.text):
+                        end_p = _cpp_match_balanced(code_toks, k + 1, "(", ")", hi)
+                        j = end_p + 1
+                        while j < hi and (code_toks[j].kind == "PREPROC" or code_toks[j].text in ("*", "&", "const", "volatile")):
+                            j += 1
+                        if (
+                            j + 1 < hi
+                            and code_toks[j].kind == "IDENT"
+                            and code_toks[j].text not in _CPP_QUAL_KW
+                            and code_toks[j].text not in _CPP_ATTR_KW
+                            and not _cpp_is_attr_macro(code_toks[j].text)
+                            and not _CPP_CAPS_MACRO_RX.match(code_toks[j].text)
+                            and code_toks[j + 1].text == "("
+                        ):
+                            k = end_p + 1
+                            continue
                 if tk.kind == "IDENT" and tk.text == "operator":
                     op_name, k = _cpp_skip_operator_name(code_toks, k, hi)
                     continue
@@ -2641,19 +3654,29 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 if tk.text == "(":
                     paren_idx = k
                     paren_close = _cpp_match_balanced(code_toks, k, "(", ")", hi)
-                    # Macro-wrapped / parenthesized function name: `POname(clFoo)(cl_kernel k) {` or `int (fn)(int)`
+                    # Macro-wrapped / parenthesized function name: `POname(clFoo)(cl_kernel k) {`
+                    # or multi-arg `int WDECL(__vf, printf_unlocked_l)(FILE *fp, ...) {`
                     nxt = paren_close + 1
                     while nxt < hi and code_toks[nxt].kind == "PREPROC":
                         nxt += 1
+                    inner_idents = [
+                        code_toks[m].text
+                        for m in range(paren_idx + 1, paren_close)
+                        if code_toks[m].kind == "IDENT"
+                    ]
                     if (
-                        paren_close == paren_idx + 2
-                        and code_toks[paren_idx + 1].kind == "IDENT"
+                        inner_idents
+                        and len(inner_idents) <= 4
+                        and all(
+                            code_toks[m].kind == "IDENT" or code_toks[m].text == ","
+                            for m in range(paren_idx + 1, paren_close)
+                        )
                         and paren_idx - 1 >= cur
                         and code_toks[paren_idx - 1].kind == "IDENT"
                         and nxt < hi
                         and code_toks[nxt].text == "("
                     ):
-                        wrapped_name = code_toks[paren_idx + 1].text
+                        wrapped_name = inner_idents[-1]
                         paren_idx = nxt
                         paren_close = _cpp_match_balanced(code_toks, nxt, "(", ")", hi)
                     break
@@ -2685,6 +3708,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 # Inspect what follows the parameter list `)`
                 after = paren_close + 1
                 saw_func_qual = False
+                saw_func_try = False
                 while after < hi:
                     at = code_toks[after]
                     if at.kind == "PREPROC":
@@ -2726,20 +3750,20 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         continue
                     if (
                         at.kind == "IDENT"
-                        and _CPP_CAPS_MACRO_RX.match(at.text)
+                        and (_CPP_CAPS_MACRO_RX.match(at.text) or ("_" in at.text and at.text not in ("if", "for", "while", "switch", "return")))
                         and after + 1 < hi
                         and (
-                            code_toks[after + 1].text in ("{", ";", ":")
+                            code_toks[after + 1].text in ("{", ";", ":", "try")
                             or code_toks[after + 1].text in _CPP_QUAL_KW
                             or (
-                                # two stacked macros: `fn(...) CV_NOEXCEPT CV_OVERRIDE {`
-                                _CPP_CAPS_MACRO_RX.match(code_toks[after + 1].text)
+                                # two stacked macros: `fn(...) CV_NOEXCEPT CV_OVERRIDE {` or `mi_attr_noexcept mi_attr_cold {`
+                                (_CPP_CAPS_MACRO_RX.match(code_toks[after + 1].text) or "_" in code_toks[after + 1].text)
                                 and after + 2 < hi
-                                and code_toks[after + 2].text in ("{", ";", ":")
+                                and code_toks[after + 2].text in ("{", ";", ":", "try")
                             )
                         )
                     ):
-                        # Bare ALL-CAPS suffix macro: `fn(...) CL_API_SUFFIX__VERSION_1_0 {` / `fn(...) NOEXCEPT_MACRO;`
+                        # Bare suffix qualifier macro: `fn(...) CL_API_SUFFIX__VERSION_1_0 {` / `fn(...) mi_attr_noexcept {`
                         after += 1
                         continue
                     if at.text in ("&", "&&"):
@@ -2762,6 +3786,12 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                             elif code_toks[after].kind == "IDENT" and code_toks[after].text in ("override", "final", "requires"):
                                 break
                             after += 1
+                        continue
+                    if at.kind == "IDENT" and at.text == "try":
+                        # C++ function-try-block: `void fn() try { ... } catch (...) { ... }` or `Ctor() try : m(x) { ... } catch (...) { ... }`
+                        saw_func_qual = True
+                        saw_func_try = True
+                        after += 1
                         continue
                     if at.text == ":":
                         # Constructor member initializer list: `: a_(x), b_{y} { ... }`
@@ -2792,11 +3822,50 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         continue
                     break
 
+                # Classic K&R C function definitions: `int foo(a, b)\n int a;\n double b;\n { ... }`
+                if (
+                    not in_class
+                    and after < hi
+                    and code_toks[after].kind == "IDENT"
+                    and paren_close > paren_idx + 1
+                    and all(
+                        t.kind == "IDENT" or t.text == ","
+                        for t in code_toks[paren_idx + 1 : paren_close]
+                    )
+                ):
+                    kr = after
+                    saw_semi = False
+                    while kr < hi and code_toks[kr].text not in ("{", "=", "("):
+                        if code_toks[kr].text == ";":
+                            saw_semi = True
+                        kr += 1
+                    if saw_semi and kr < hi and code_toks[kr].text == "{":
+                        after = kr
+
                 if after < hi and code_toks[after].text == "{":
                     # Function / method definition!
                     is_func = True
                     func_sig_end_line = code_toks[after].start_line
                     func_end_idx = _cpp_match_balanced(code_toks, after, "{", "}", hi)
+                    if saw_func_try:
+                        # Consume trailing `catch (...) { ... }` handler blocks of a C++ function-try-block
+                        cj = func_end_idx + 1
+                        while cj < hi:
+                            while cj < hi and code_toks[cj].kind == "PREPROC":
+                                cj += 1
+                            if cj < hi and code_toks[cj].kind == "IDENT" and code_toks[cj].text == "catch":
+                                ck = cj + 1
+                                while ck < hi and code_toks[ck].kind == "PREPROC":
+                                    ck += 1
+                                if ck < hi and code_toks[ck].text == "(":
+                                    ck = _cpp_match_balanced(code_toks, ck, "(", ")", hi) + 1
+                                while ck < hi and code_toks[ck].kind == "PREPROC":
+                                    ck += 1
+                                if ck < hi and code_toks[ck].text == "{":
+                                    func_end_idx = _cpp_match_balanced(code_toks, ck, "{", "}", hi)
+                                    cj = func_end_idx + 1
+                                    continue
+                            break
                 elif after < hi and code_toks[after].text == "=":
                     # `= default;`, `= delete;`, `= 0;`
                     if after + 1 < hi and code_toks[after + 1].text in ("default", "delete", "0"):
@@ -3005,7 +4074,7 @@ _ZIG_FN_RX = re.compile(
 _ZIG_DECL_RX = re.compile(
     r"^(?:pub\s+)?(?:(?:export|extern|threadlocal|comptime)\s+)*(const|var)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
-_ZIG_CONTAINER_RX = re.compile(r"=\s*(?:(?:packed|extern)\s+)?(?:struct|enum|union|opaque)\b")
+_ZIG_CONTAINER_RX = re.compile(r"=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\s*\(\s*)?(?:(?:packed|extern)\s+)?(?:struct|enum|union|opaque)\b")
 _ZIG_TEST_RX = re.compile(r"^test\b")
 _ZIG_TEST_NAME_RX = re.compile(r'^test\s+(?:"((?:[^"\\]|\\.)*)"|([A-Za-z_][A-Za-z0-9_.]*))')
 
@@ -3038,6 +4107,12 @@ def _mask_code(lines: Sequence[str], token_rx: re.Pattern[str]) -> list[str]:
         elif tok == "`":
             e = source.find("`", s + 1)
             e = n if e < 0 else e + 1
+            if e - s >= 2 and source[e - 1] == "`":
+                out.append("`" + _MASK_NON_NL_RX.sub(" ", source[s + 1 : e - 1]) + "`")
+            else:
+                out.append("`" + _MASK_NON_NL_RX.sub(" ", source[s + 1 : e]))
+            pos = e
+            continue
         elif tok == '"':
             e = _MASK_DQ_END_RX.match(source, s + 1).end()  # type: ignore[union-attr]
         else:
@@ -3074,10 +4149,13 @@ def _go_item_end(mlines: Sequence[str], start_idx: int) -> int:
     (a trailing operator or comma).
     """
     depth = 0
+    in_raw = False
     for idx in range(start_idx, len(mlines)):
         ml = mlines[idx]
         depth += _bracket_delta(ml)
-        if depth <= 0 and not ml.rstrip().endswith(_GO_CONT_TAILS):
+        if ml.count("`") % 2 == 1:
+            in_raw = not in_raw
+        if depth <= 0 and not in_raw and not ml.rstrip().endswith(_GO_CONT_TAILS):
             return idx + 1
     return len(mlines)
 
@@ -3217,6 +4295,21 @@ def extract_go_skeleton(source: str, path: str, *, band: str | None = None) -> t
             shown = ", ".join(pkgs[:8]) + (f", +{len(pkgs) - 8}" if len(pkgs) > 8 else "")
             sig = f"{sig}; import {shown}" if package_name else f"import {shown}"
         events.insert(0, _make_event(path, f"{path}::imports", "imports", start + 1, max(end, start + 1), _clip(sig), lines, band))
+    if not events:
+        ne = [idx for idx, ln in enumerate(lines) if ln.strip()]
+        if ne:
+            events.append(
+                _make_event(
+                    path,
+                    f"{path}::__comments__",
+                    "doc",
+                    ne[0] + 1,
+                    ne[-1] + 1,
+                    _clip(lines[ne[0]].strip()),
+                    lines,
+                    band,
+                )
+            )
     return tuple(events)
 
 
@@ -3234,7 +4327,9 @@ def _zig_item_end(mlines: Sequence[str], start_idx: int, *, block_ends: bool) ->
             ch = m.group()
             if ch in "([{":
                 if depth == 0:
-                    top_is_error_set = ch == "{" and ml[: m.start()].rstrip().endswith("error")
+                    top_is_error_set = ch == "{" and bool(
+                        re.search(r"\b(?:error|struct|enum|union)(?:\([^)]*\))?\s*$", ml[: m.start()])
+                    )
                 depth += 1
             elif ch == ";":
                 if depth <= 0:
@@ -3294,6 +4389,14 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = end
             continue
 
+        if re.match(r"^comptime\s*\{", ml):
+            end = _zig_item_end(mlines, i, block_ends=True)
+            eid = unique(f"comptime@L{i + 1}", start)
+            events.append(_make_event(path, eid, "block", start, end, _slash_sig(lines, first, i), lines, band))
+            floor = end
+            i = end
+            continue
+
         m_decl = _ZIG_DECL_RX.match(ml)
         if not m_decl:
             i += 1
@@ -3309,40 +4412,70 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = end
             continue
 
-        # Container (`struct` / `enum` / `union` / `opaque`): its direct `fn` members become `Name.method`
-        class_eid = unique(name, start)
-        class_name = class_eid[len(path) + 2:]
-        methods: list[tuple[int, int, int, str]] = []
-        depth = _bracket_delta(ml)
-        j = i + 1
-        while j < end - 1:
-            m_meth = _ZIG_FN_RX.match(mlines[j]) if depth == 1 else None
-            if not m_meth:
+        # Container (`struct` / `enum` / `union` / `opaque`): direct `fn` members + nested containers
+        def _emit_zig_container(c_first: int, c_decl: int, c_end: int, c_name: str, max_depth: int = 4) -> None:
+            c_start = c_first + 1
+            class_eid = unique(c_name, c_start)
+            class_name = class_eid[len(path) + 2:]
+            children: list[tuple[str, int, int, int, str]] = []
+            base_depth = _bracket_delta(mlines[c_decl])
+            depth = base_depth
+            prev_end = c_decl + 1
+            j = c_decl + 1
+            while j < c_end - 1:
+                if base_depth > 0 and depth == base_depth:
+                    m_meth = _ZIG_FN_RX.match(mlines[j])
+                    if m_meth:
+                        m_end = min(_zig_item_end(mlines, j, block_ends=True), c_end - 1)
+                        m_first = _slash_doc_start(lines, j, prev_end)
+                        children.append(("method", m_first, j, m_end, m_meth.group(1)))
+                        prev_end = m_end
+                        j = max(j + 1, m_end)
+                        continue
+                    if max_depth > 0:
+                        ml_sub = mlines[j].lstrip()
+                        m_sub = _ZIG_DECL_RX.match(ml_sub)
+                        if m_sub and _ZIG_CONTAINER_RX.search(ml_sub, m_sub.end()):
+                            m_end = min(_zig_item_end(mlines, j, block_ends=False), c_end - 1)
+                            m_first = _slash_doc_start(lines, j, prev_end)
+                            children.append(("container", m_first, j, m_end, m_sub.group(2)))
+                            prev_end = m_end
+                            j = max(j + 1, m_end)
+                            continue
                 depth += _bracket_delta(mlines[j])
                 j += 1
-                continue
-            m_end = min(_zig_item_end(mlines, j, block_ends=True), end - 1)
-            m_first = _slash_doc_start(lines, j, methods[-1][2] if methods else i + 1)
-            methods.append((m_first, j, m_end, m_meth.group(1)))
-            j = max(j + 1, m_end)
-        ev_band = band or "TYPES"
-        if not methods:
-            events.append(_make_event(path, class_eid, "class", start, end, _slash_sig(lines, first, i), lines, ev_band))
-        else:
-            head_end = methods[0][0]
-            while head_end > i + 1 and not lines[head_end - 1].strip():
+            ev_band = band or "TYPES"
+            if not children:
+                events.append(_make_event(path, class_eid, "class", c_start, c_end, _slash_sig(lines, c_first, c_decl), lines, ev_band))
+                return
+            head_end = children[0][1]
+            while head_end > c_decl + 1 and not lines[head_end - 1].strip():
                 head_end -= 1
             events.append(
-                _make_event(path, class_eid, "class", start, head_end, _slash_sig(lines, first, i), lines, ev_band,
-                            container_end_line=end)
+                _make_event(path, class_eid, "class", c_start, head_end, _slash_sig(lines, c_first, c_decl), lines, ev_band,
+                            container_end_line=c_end)
             )
-            for m_first, m_decl_idx, m_end, m_name_s in methods:
-                events.append(
-                    _make_event(path, unique(f"{class_name}.{m_name_s}", m_first + 1), "method", m_first + 1, m_end,
-                                _slash_sig(lines, m_first, m_decl_idx), lines, band)
-                )
+            for c_kind, m_first, m_decl_idx, m_end, m_name_s in children:
+                if c_kind == "method":
+                    events.append(
+                        _make_event(path, unique(f"{class_name}.{m_name_s}", m_first + 1), "method", m_first + 1, m_end,
+                                    _slash_sig(lines, m_first, m_decl_idx), lines, band)
+                    )
+                else:
+                    _emit_zig_container(m_first, m_decl_idx, m_end, f"{class_name}.{m_name_s}", max_depth - 1)
+
+        _emit_zig_container(first, i, end, name)
         floor = end
         i = end
+    if not events and any(ln.strip() for ln in lines):
+        cur, part = 0, 1
+        n_lines = len(lines)
+        while cur < n_lines:
+            ce = min(n_lines, cur + 140)
+            sig = next((lines[k].strip() for k in range(cur, ce) if lines[k].strip()), "zig_doc")
+            events.append(_make_event(path, unique(f"zig_doc_p{part}", cur + 1), "doc", cur + 1, ce, sig[:_SIG_MAX], lines, band))
+            cur = ce
+            part += 1
     return tuple(events)
 
 
@@ -3532,6 +4665,3186 @@ def extract_gleam_skeleton(source: str, path: str, *, band: str | None = None) -
     return _fn(source, path, band=band)
 
 
+def extract_d_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_d_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_odin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_odin_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wgsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_wgsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_glsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_glsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_nix_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier12 import extract_hcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_proto_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier13 import extract_proto_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_powershell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier13 import extract_powershell_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier13 import extract_lean_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cmake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier13 import extract_cmake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_graphql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_graphql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_typst_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_typst_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vyper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_vyper_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_move_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_move_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cairo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier14 import extract_cairo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_awk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_awk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_tcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_makefile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_makefile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sfc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_sfc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pascal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier15 import extract_pascal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_css_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_css_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_elm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_elm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vala_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_vala_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wat_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_wat_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_objcpp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier16 import extract_objcpp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rego_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_rego_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cue_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_cue_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fbs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_fbs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_thrift_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_thrift_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_purescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier17 import extract_purescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_llvm_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_llvm_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_capnp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_capnp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tla_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_tla_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_starlark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_starlark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jsonnet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier18 import extract_jsonnet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_idris_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_idris_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_agda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_agda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dhall_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_dhall_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_haxe_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_haxe_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier19 import extract_asm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dafny_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_dafny_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_koka_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_koka_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bicep_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_bicep_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dockerfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_dockerfile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_meson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier20 import extract_meson_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_antlr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier21 import extract_antlr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier21 import extract_scad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_justfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier21 import extract_justfile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mlir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier21 import extract_mlir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tablegen_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier21 import extract_tablegen_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_yacc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_yacc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_raku_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_raku_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cobol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_cobol_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_smalltalk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_smalltalk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_forth_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier22 import extract_forth_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_wit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hlsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_hlsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_webidl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_webidl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pony_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_pony_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_prolog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_prolog_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_isabelle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier23 import extract_isabelle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gdscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier24 import extract_gdscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier24 import extract_qml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier24 import extract_rescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fstar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier24 import extract_fstar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_p4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier24 import extract_p4_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mojo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_mojo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_chapel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_chapel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_modelica_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_modelica_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nushell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_nushell_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier25 import extract_sml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_alloy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_alloy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_promela_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_promela_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fish_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_fish_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_squirrel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_squirrel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opencl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier26 import extract_opencl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_metal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier27 import extract_metal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_janet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier27 import extract_janet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wren_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier27 import extract_wren_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_actionscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier27 import extract_actionscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_factor_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier27 import extract_factor_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wolfram_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_wolfram_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gherkin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_gherkin_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bqn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_bqn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_red_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_red_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier28 import extract_dot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_uiua_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier29 import extract_uiua_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_j_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier29 import extract_j_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pike_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier29 import extract_pike_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eiffel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier29 import extract_eiffel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_io_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier29 import extract_io_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fennel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier30 import extract_fennel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bluespec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier30 import extract_bluespec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ballerina_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier30 import extract_ballerina_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qsharp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier30 import extract_qsharp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier30 import extract_hy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_coffeescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier31 import extract_coffeescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_moonscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier31 import extract_moonscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xquery_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier31 import extract_xquery_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ats_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier31 import extract_ats_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ceylon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier31 import extract_ceylon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_slang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier32 import extract_slang_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nickel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier32 import extract_nickel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_smithy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier32 import extract_smithy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_flix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier32 import extract_flix_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_astro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier32 import extract_astro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_livescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_livescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_grain_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_grain_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnuplot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_gnuplot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rexx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_rexx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_d2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier33 import extract_d2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_plantuml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_plantuml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shaderlab_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_shaderlab_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_logtalk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_logtalk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clean_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_clean_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_imba_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier34 import extract_imba_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ahk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_ahk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clarity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_clarity_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_abap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_abap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ptx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_ptx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xslt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier35 import extract_xslt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_less_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_less_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_processing_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_processing_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_gml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ink_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_ink_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tact_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier36 import extract_tact_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bitbake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_bitbake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asn1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_asn1_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_stylus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_stylus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pug_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_pug_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_twig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier37 import extract_twig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_openqasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier38 import extract_openqasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_datalog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier38 import extract_datalog_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_minizinc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier38 import extract_minizinc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_osl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier38 import extract_osl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ldscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier38 import extract_ldscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_handlebars_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier39 import extract_handlebars_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_haml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier39 import extract_haml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_liquid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier39 import extract_liquid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ejs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier39 import extract_ejs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jinja_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier39 import extract_jinja_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_erb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_erb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rpmspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_rpmspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_kdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_why3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_why3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mermaid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier40 import extract_mermaid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spvasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_spvasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_viper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_viper_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_oberon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_oberon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dylan_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_dylan_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lobster_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier41 import extract_lobster_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cython_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier42 import extract_cython_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_circom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier42 import extract_circom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_stan_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier42 import extract_stan_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_faust_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier42 import extract_faust_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_yang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier42 import extract_yang_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_noir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_noir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_supercollider_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_supercollider_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gdshader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_gdshader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nsis_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_nsis_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jq_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier43 import extract_jq_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_m4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier44 import extract_m4_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_peg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier44 import extract_peg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_avdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier44 import extract_avdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cddl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier44 import extract_cddl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_inno_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier44 import extract_inno_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rst_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier45 import extract_rst_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asciidoc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier45 import extract_asciidoc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_batch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier45 import extract_batch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_yul_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier45 import extract_yul_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_smt2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier45 import extract_smt2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_org_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_org_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sway_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_sway_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_usf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_usf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sdc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_sdc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ron_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier46 import extract_ron_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vbscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier47 import extract_vbscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_autoit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier47 import extract_autoit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_leo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier47 import extract_leo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_huff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier47 import extract_huff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ebnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier47 import extract_ebnf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_reasonml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_reasonml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gcode_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_gcode_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sed_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_sed_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_texinfo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_texinfo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier48 import extract_bc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ispc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_ispc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_futhark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_futhark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_vcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_gn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_boogie_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier49 import extract_boogie_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cadence_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_cadence_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_renpy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_renpy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pddl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_pddl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bpftrace_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_bpftrace_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sail_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier50 import extract_sail_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_applescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_applescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_firrtl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_firrtl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nusmv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_nusmv_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemtap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_systemtap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clingo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier51 import extract_clingo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sas_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier52 import extract_sas_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_stata_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier52 import extract_stata_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_postscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier52 import extract_postscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ninja_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier52 import extract_ninja_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_povray_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier52 import extract_povray_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spice_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier53 import extract_spice_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_selinux_te_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier53 import extract_selinux_te_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier53 import extract_asl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cfengine_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier53 import extract_cfengine_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_roff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier53 import extract_roff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_salt_sls_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_salt_sls_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kicad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_kicad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xcconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_xcconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_zon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_zon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bmethod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier54 import extract_bmethod_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sparql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier55 import extract_sparql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_turtle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier55 import extract_turtle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cypher_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier55 import extract_cypher_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_prql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier55 import extract_prql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier55 import extract_systemd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vimscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_vimscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_prisma_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_prisma_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pkl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_pkl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_automake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_automake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_usda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier56 import extract_usda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gettext_po_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_gettext_po_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fluent_ftl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_fluent_ftl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ini_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_ini_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_plist_pbxproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_plist_pbxproj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nginx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier57 import extract_nginx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_desktop_entry_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_desktop_entry_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_winreg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_winreg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bazel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_bazel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hxml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_hxml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_msbuild_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier58 import extract_msbuild_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_svg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_svg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_diff_patch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_diff_patch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vs_sln_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_vs_sln_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csh_ksh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_csh_ksh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qmake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier59 import extract_qmake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_podspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_podspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_subtitles_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_subtitles_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_perl_pod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_perl_pod_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_latex_pkg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_latex_pkg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tptp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier60 import extract_tptp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lef_def_sdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_lef_def_sdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_haproxy_caddy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_haproxy_caddy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_razor_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_razor_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xliff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_xliff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_avsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier61 import extract_avsc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_owl_rdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_owl_rdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_n3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_n3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ass_subtitle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_ass_subtitle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tmux_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_tmux_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nuspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier62 import extract_nuspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tfvars_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier63 import extract_tfvars_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apple_strings_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier63 import extract_apple_strings_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vs_proj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier63 import extract_vs_proj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_plantuml_iuml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier63 import extract_plantuml_iuml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_yacc_bnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier63 import extract_yacc_bnf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_velocity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_velocity_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_liberty_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_liberty_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_upf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_upf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_docstrip_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_docstrip_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jsp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier64 import extract_jsp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier65 import extract_xaml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_textproto_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier65 import extract_textproto_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ragel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier65 import extract_ragel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opentype_fea_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier65 import extract_opentype_fea_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vbnet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier65 import extract_vbnet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_q_kdb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_q_kdb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_apl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_jcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rpgle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_rpgle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier66 import extract_qss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_server_conf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_server_conf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_editorconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_editorconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_resx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_resx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apple_ib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_apple_ib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fpga_constraints_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier67 import extract_fpga_constraints_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aspx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_aspx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gsp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_gsp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_slim_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_slim_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_win_inf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_win_inf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sfd_bdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier68 import extract_sfd_bdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kicad_lib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_kicad_lib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gerber_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_gerber_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vcd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_vcd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_arb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xbase_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier69 import extract_xbase_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_properties_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_properties_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_soong_bp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_soong_bp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ebuild_pkgbuild_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_ebuild_pkgbuild_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wavefront_obj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_wavefront_obj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier70 import extract_nasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_git_rules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_git_rules_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vba_form_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_vba_form_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scene3d_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_scene3d_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rfc_pim_ldif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_rfc_pim_ldif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_psd1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier71 import extract_psd1_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xlf_tmx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier72 import extract_xlf_tmx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_latte_rhtml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier72 import extract_latte_rhtml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ply_stl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier72 import extract_ply_stl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_m3u_pls_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier72 import extract_m3u_pls_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier72 import extract_cnf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xsd_dtd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_xsd_dtd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_snmp_mib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_snmp_mib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cedar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_cedar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_wix_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nomad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier73 import extract_nomad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fx_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_fx_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wsdl_wadl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_wsdl_wadl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gdb_lldb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_gdb_lldb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ohm_grammar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_ohm_grammar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_raml_apib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier74 import extract_raml_apib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_maven_pom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_maven_pom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_antlr_lemon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_antlr_lemon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wiki_markup_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_wiki_markup_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_linter_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_linter_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_verilog_hdr_do_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier75 import extract_verilog_hdr_do_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_debian_dsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_debian_dsc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ruby_devops_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_ruby_devops_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sbt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_sbt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cnc_nc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_cnc_nc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_npmrc_mailmap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier76 import extract_npmrc_mailmap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ipc_idl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_ipc_idl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_modulemap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_modulemap_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_javacc_jflex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_javacc_jflex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gyp_qbs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_gyp_qbs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_edn_hocon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier77 import extract_edn_hocon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mak_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_mak_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_entitlements_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_entitlements_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wast_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_wast_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_midl_odl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_midl_odl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_devrc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier78 import extract_devrc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eda_sch_brd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_eda_sch_brd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pcf_wcfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_pcf_wcfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spef_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_spef_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_glyphs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_glyphs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_radare2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier79 import extract_radare2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cabal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier80 import extract_cabal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lilypond_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier80 import extract_lilypond_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rbs_rbi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier80 import extract_rbs_rbi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nft_pf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier80 import extract_nft_pf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_heex_eex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier80 import extract_heex_eex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_typespec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_typespec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_godot_scene_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_godot_scene_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rtlil_blif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_rtlil_blif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_win_rc_manifest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_win_rc_manifest_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ocamllex_menhir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier81 import extract_ocamllex_menhir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_asdf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnat_gpr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_gnat_gpr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gff_gtf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_gff_gtf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pgn_sgf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_pgn_sgf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_quarto_rmd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier82 import extract_quarto_rmd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_udev_rules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_udev_rules_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shell_vim_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_shell_vim_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pdb_cif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_pdb_cif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_veryl_spade_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_veryl_spade_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kcl_surql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier83 import extract_kcl_surql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aiken_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_aiken_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hare_c3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_hare_c3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_delphi_form_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_delphi_form_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_r7rs_mlb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_r7rs_mlb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xonsh_elvish_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier84 import extract_xonsh_elvish_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bond_bebop_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_bond_bebop_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_msil_cil_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_msil_cil_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aspectj_xtend_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_aspectj_xtend_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cel_polar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_cel_polar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mcfunc_yarn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier85 import extract_mcfunc_yarn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lfe_unison_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_lfe_unison_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_roc_mint_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_roc_mint_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lhs_hsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_lhs_hsc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_di_nimble_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_di_nimble_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mxml_vapi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier86 import extract_mxml_vapi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cpp20_module_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_cpp20_module_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hack_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_hack_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ligo_teal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_ligo_teal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nelua_terra_carp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_nelua_terra_carp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_malloy_hql_plsql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier87 import extract_malloy_hql_plsql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pyi_mts_cts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_pyi_mts_cts_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hip_sycl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_hip_sycl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_why_boogie_smt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_why_boogie_smt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gams_ampl_zpl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_gams_ampl_zpl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_firrtl_edif_aag_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier88 import extract_firrtl_edif_aag_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gap_sage_maxima_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_gap_sage_maxima_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_curry_mercury_clingo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_curry_mercury_clingo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_step_iges_dxf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_step_iges_dxf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fasta_bed_xyz_mol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_fasta_bed_xyz_mol_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pcss_ecr_unreal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier89 import extract_pcss_ecr_unreal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_abc_mei_musicxml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier90 import extract_abc_mei_musicxml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pact_ride_fe_scilla_tolk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier90 import extract_pact_ride_fe_scilla_tolk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gltf_off_kicadpro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier90 import extract_gltf_off_kicadpro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jags_mata_codon_coco_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier90 import extract_jags_mata_codon_coco_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nq_trig_xproc_ion_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier90 import extract_nq_trig_xproc_ion_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kml_gpx_geojson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_kml_gpx_geojson_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_re2c_sexp_skylark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_re2c_sexp_skylark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_manpage_troff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_manpage_troff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemd_dbginit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_systemd_dbginit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mumps_pli_jai_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier91 import extract_mumps_pli_jai_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rnc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_rnc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sentinel_hcl2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_sentinel_hcl2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hpc_batch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_hpc_batch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spice_spectre_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_spice_spectre_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bvh_vrml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier92 import extract_bvh_vrml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sam_fastq_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_sam_fastq_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jsonl_tfstate_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_jsonl_tfstate_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ssa_xspf_ical_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_ssa_xspf_ical_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wixproj_vcproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_wixproj_vcproj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spss_dc_joy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier93 import extract_spss_dc_joy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_snakemake_wdl_cwl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_snakemake_wdl_cwl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opam_rockspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_opam_rockspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asymptote_metapost_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_asymptote_metapost_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gromacs_nexus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_gromacs_nexus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csl_glade_ged_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier94 import extract_csl_glade_ged_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bst_ris_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_bst_ris_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_expect_wsf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_expect_wsf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fxh_mdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_fxh_mdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_texinfo_rdoc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_texinfo_rdoc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dpk_4gl_hlasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier95 import extract_dpk_4gl_hlasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wig_maf_phy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_wig_maf_phy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rss_atom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_rss_atom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eda_pdc_ibis_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_eda_pdc_ibis_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_geo_wkt_qgs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_geo_wkt_qgs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_chordpro_board_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier96 import extract_chordpro_board_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_urdf_xacro_mjcf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_urdf_xacro_mjcf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_slint_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_slint_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pest_lark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_pest_lark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csound_chuck_sfz_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_csound_chuck_sfz_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ipdl_xdr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier97 import extract_ipdl_xdr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_func_zokrates_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_func_zokrates_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_austral_vale_carbon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_austral_vale_carbon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_al_apex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_al_apex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scilab_plc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_scilab_plc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tikz_marko_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier98 import extract_tikz_marko_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qchem_mmcif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier99 import extract_qchem_mmcif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gerber_eagle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier99 import extract_gerber_eagle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_stockholm_clustal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier99 import extract_stockholm_clustal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gotmpl_sass_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier99 import extract_gotmpl_sass_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ttml_vcard_eml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier99 import extract_ttml_vcard_eml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_unity_godot_uss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_unity_godot_uss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vk_rt_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_vk_rt_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pkgconfig_manifest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_pkgconfig_manifest_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hsboot_mir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_hsboot_mir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_json5_jsonld_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier100 import extract_json5_jsonld_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_debian_pkg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_debian_pkg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_firmware_hex_map_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_firmware_hex_map_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bio_fa_mol2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_bio_fa_mol2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pd_maxpat_rib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_pd_maxpat_rib_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_graphqls_mdx_mermaid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier101 import extract_graphqls_mdx_mermaid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_luau_yue_teal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_luau_yue_teal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_blp_fxml_qtui_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_blp_fxml_qtui_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nextflow_ros_idl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_nextflow_ros_idl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_valve_vdf_qc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_valve_vdf_qc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_obs_query_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier102 import extract_obs_query_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rebol_dm_genie_golo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_rebol_dm_genie_golo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_admx_networkd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_admx_networkd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_genbank_embl_msf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_genbank_embl_msf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dns_zone_squid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_dns_zone_squid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fountain_nyquist_tidal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier103 import extract_fountain_nyquist_tidal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cangjie_modula_self_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_cangjie_modula_self_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_phtml_jspx_eta_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_phtml_jspx_eta_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_db_ddl_plsql_n1ql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_db_ddl_plsql_n1ql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fpga_mem_srec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_fpga_mem_srec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cad_hpgl_csg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier104 import extract_cad_hpgl_csg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_visualforce_aura_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_visualforce_aura_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shell_earth_mill_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_shell_earth_mill_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_music_tab_strudel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_music_tab_strudel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mbox_mdoc_man_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_mbox_mdoc_man_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_game_mod_twine_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier105 import extract_game_mod_twine_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hpc_vasp_orca_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_hpc_vasp_orca_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hidl_casbin_polkit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_hidl_casbin_polkit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shadergraph_unity_asset_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_shadergraph_unity_asset_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_classic_forth_lsp_objc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_classic_forth_lsp_objc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pkgbuild_jenkins_packer_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier106 import extract_pkgbuild_jenkins_packer_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_asm_dialect_inc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_asm_dialect_inc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spl_yq_xdg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_spl_yq_xdg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pcb_cam_bom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_pcb_cam_bom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_phylo_medline_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_phylo_medline_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_raku_rack_fsx_fzn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier107 import extract_raku_rack_fsx_fzn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_devicetree_dts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_devicetree_dts_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kconfig_bbappend_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_kconfig_bbappend_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vtk_xdmf_gmsh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_vtk_xdmf_gmsh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_veriloga_ams_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_veriloga_ams_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_selinux_cil_vtc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier108 import extract_selinux_cil_vtc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bio_gfa_xvg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_bio_gfa_xvg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pig_aql_shacl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_pig_aql_shacl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vk_mesh_task_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_vk_mesh_task_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_embed_scatter_hex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_embed_scatter_hex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_musescore_metafont_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier109 import extract_musescore_metafont_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_zeek_bird_routing_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_zeek_bird_routing_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_orbital_astro_las_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_orbital_astro_las_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_game_zscript_sqf_wml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_game_zscript_sqf_wml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_graphml_gexf_pajek_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_graphml_gexf_pajek_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pvs_mizar_twelf_hal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier110 import extract_pvs_mizar_twelf_hal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnuradio_rf_nec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_gnuradio_rf_nec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_daw_reaper_ardour_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_daw_reaper_ardour_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mapcss_nmea_igc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_mapcss_nmea_igc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_retro_z80_6502_fasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_retro_z80_6502_fasm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_docbook_tei_jats_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier111 import extract_docbook_tei_jats_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_md_lammps_top_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier112 import extract_md_lammps_top_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_font_glif_afm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier112 import extract_font_glif_afm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gtkw_jam_slackbuild_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier112 import extract_gtkw_jam_slackbuild_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gotmpl_sugarss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier112 import extract_gotmpl_sugarss_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_objj_b_bf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier112 import extract_objj_b_bf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sbml_obo_sysbio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_sbml_obo_sysbio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pbrt_radiance_scene_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_pbrt_radiance_scene_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ibis_ragel_cartfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_ibis_ragel_cartfile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vpn_wg_netops_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_vpn_wg_netops_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apparmor_rsyslog_sec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier113 import extract_apparmor_rsyslog_sec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_prism_maude_uppaal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_prism_maude_uppaal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clif_qbe_sil_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_clif_qbe_sil_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arff_pcd_envi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_arff_pcd_envi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clips_icon_simula_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_clips_icon_simula_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_djot_markdoc_kern_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier114 import extract_djot_markdoc_kern_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_beancount_ledger_hl7_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_beancount_ledger_hl7_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_baml_prompty_pbtxt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_baml_prompty_pbtxt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hurl_bruno_robot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_hurl_bruno_robot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_caddy_sieve_dhcpd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_caddy_sieve_dhcpd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_skript_xmgrace_cnc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier115 import extract_skript_xmgrace_cnc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bazelrc_dune_work_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier116 import extract_bazelrc_dune_work_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spice_mps_wcnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier116 import extract_spice_mps_wcnf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bpmn_ecore_xmi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier116 import extract_bpmn_ecore_xmi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cdl_rinex_sinex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier116 import extract_cdl_rinex_sinex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bend_hvm_koka_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier116 import extract_bend_hvm_koka_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_kconfig_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kernel_config_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_kernel_config_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_devicetree_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_linux_kernel import extract_devicetree_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_yaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_yaml import extract_yaml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -3540,6 +7853,8 @@ def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = No
 
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
+    if source.startswith("\ufeff"):
+        source = source.lstrip("\ufeff")
     suf = Path(path).suffix.lower()
     if suf == ".py":
         return extract_python_skeleton(source, path, band=band)
@@ -3617,6 +7932,1077 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ada_skeleton(source, path, band=band)
     if suf == ".gleam":
         return extract_gleam_skeleton(source, path, band=band)
+    if suf == ".d":
+        return extract_d_skeleton(source, path, band=band)
+    if suf == ".odin":
+        return extract_odin_skeleton(source, path, band=band)
+    if suf == ".wgsl":
+        return extract_wgsl_skeleton(source, path, band=band)
+    if suf in (".glsl", ".comp", ".vert", ".frag"):
+        return extract_glsl_skeleton(source, path, band=band)
+    if suf == ".nix":
+        return extract_nix_skeleton(source, path, band=band)
+    if suf in (".tf", ".hcl"):
+        return extract_hcl_skeleton(source, path, band=band)
+    if suf == ".proto":
+        return extract_proto_skeleton(source, path, band=band)
+    if suf in (".ps1", ".psm1"):
+        return extract_powershell_skeleton(source, path, band=band)
+    if suf == ".lean":
+        return extract_lean_skeleton(source, path, band=band)
+    if suf == ".cmake":
+        return extract_cmake_skeleton(source, path, band=band)
+    if suf in (".graphql", ".gql"):
+        return extract_graphql_skeleton(source, path, band=band)
+    if suf == ".typ":
+        return extract_typst_skeleton(source, path, band=band)
+    if suf == ".vy":
+        return extract_vyper_skeleton(source, path, band=band)
+    if suf == ".move":
+        return extract_move_skeleton(source, path, band=band)
+    if suf == ".cairo":
+        return extract_cairo_skeleton(source, path, band=band)
+    if suf == ".awk":
+        return extract_awk_skeleton(source, path, band=band)
+    if suf == ".tcl":
+        return extract_tcl_skeleton(source, path, band=band)
+    if suf == ".mk" or Path(path).name in ("Makefile", "GNUmakefile", "makefile", "Kbuild"):
+        return extract_makefile_skeleton(source, path, band=band)
+    if suf in (".svelte", ".vue"):
+        return extract_sfc_skeleton(source, path, band=band)
+    if suf in (".pas", ".pp"):
+        return extract_pascal_skeleton(source, path, band=band)
+    if suf in (".css", ".scss"):
+        return extract_css_skeleton(source, path, band=band)
+    if suf == ".elm":
+        return extract_elm_skeleton(source, path, band=band)
+    if suf == ".vala":
+        return extract_vala_skeleton(source, path, band=band)
+    if suf == ".wat":
+        return extract_wat_skeleton(source, path, band=band)
+    if suf == ".mm":
+        return extract_objcpp_skeleton(source, path, band=band)
+    if suf == ".rego":
+        return extract_rego_skeleton(source, path, band=band)
+    if suf == ".cue":
+        return extract_cue_skeleton(source, path, band=band)
+    if suf == ".fbs":
+        return extract_fbs_skeleton(source, path, band=band)
+    if suf == ".thrift":
+        return extract_thrift_skeleton(source, path, band=band)
+    if suf == ".purs":
+        return extract_purescript_skeleton(source, path, band=band)
+    if suf == ".ll":
+        return extract_llvm_ir_skeleton(source, path, band=band)
+    if suf == ".capnp":
+        return extract_capnp_skeleton(source, path, band=band)
+    if suf == ".tla":
+        return extract_tla_skeleton(source, path, band=band)
+    if suf in (".bzl", ".star"):
+        return extract_starlark_skeleton(source, path, band=band)
+    if suf in (".jsonnet", ".libsonnet"):
+        return extract_jsonnet_skeleton(source, path, band=band)
+    if suf == ".idr":
+        return extract_idris_skeleton(source, path, band=band)
+    if suf == ".agda":
+        return extract_agda_skeleton(source, path, band=band)
+    if suf == ".dhall":
+        return extract_dhall_skeleton(source, path, band=band)
+    if suf == ".hx":
+        return extract_haxe_skeleton(source, path, band=band)
+    if Path(path).name.lower().endswith((".lds.s", ".ld.s")):
+        return extract_ldscript_skeleton(source, path, band=band)
+    if suf in (".s", ".asm"):
+        return extract_asm_skeleton(source, path, band=band)
+    if suf == ".dfy":
+        return extract_dafny_skeleton(source, path, band=band)
+    if suf == ".kk":
+        return extract_koka_skeleton(source, path, band=band)
+    if suf == ".bicep":
+        return extract_bicep_skeleton(source, path, band=band)
+    if suf == ".dockerfile" or Path(path).name in ("Dockerfile", "Containerfile"):
+        return extract_dockerfile_skeleton(source, path, band=band)
+    if suf == ".meson" or Path(path).name in ("meson.build", "meson_options.txt"):
+        return extract_meson_skeleton(source, path, band=band)
+    if suf == ".g4":
+        return extract_antlr_skeleton(source, path, band=band)
+    if suf == ".scad":
+        return extract_scad_skeleton(source, path, band=band)
+    if suf == ".just" or Path(path).name in ("justfile", "Justfile"):
+        return extract_justfile_skeleton(source, path, band=band)
+    if suf == ".mlir":
+        return extract_mlir_skeleton(source, path, band=band)
+    if suf == ".td":
+        return extract_tablegen_skeleton(source, path, band=band)
+    if suf in (".y", ".yy", ".l"):
+        return extract_yacc_skeleton(source, path, band=band)
+    if suf in (".raku", ".rakumod"):
+        return extract_raku_skeleton(source, path, band=band)
+    if suf in (".cob", ".cbl", ".cpy"):
+        return extract_cobol_skeleton(source, path, band=band)
+    if suf == ".st":
+        return extract_smalltalk_skeleton(source, path, band=band)
+    if suf in (".fth", ".4th"):
+        return extract_forth_skeleton(source, path, band=band)
+    if suf == ".wit":
+        return extract_wit_skeleton(source, path, band=band)
+    if suf in (".hlsl", ".hlsli"):
+        return extract_hlsl_skeleton(source, path, band=band)
+    if suf in (".webidl", ".idl"):
+        return extract_webidl_skeleton(source, path, band=band)
+    if suf == ".pony":
+        return extract_pony_skeleton(source, path, band=band)
+    if suf in (".pro", ".prolog"):
+        return extract_prolog_skeleton(source, path, band=band)
+    if suf == ".thy":
+        return extract_isabelle_skeleton(source, path, band=band)
+    if suf == ".gd":
+        return extract_gdscript_skeleton(source, path, band=band)
+    if suf == ".qml":
+        return extract_qml_skeleton(source, path, band=band)
+    if suf in (".res", ".resi"):
+        return extract_rescript_skeleton(source, path, band=band)
+    if suf in (".fst", ".fsti"):
+        return extract_fstar_skeleton(source, path, band=band)
+    if suf == ".p4":
+        return extract_p4_skeleton(source, path, band=band)
+    if suf == ".mojo":
+        return extract_mojo_skeleton(source, path, band=band)
+    if suf == ".chpl":
+        return extract_chapel_skeleton(source, path, band=band)
+    if suf == ".mo":
+        return extract_modelica_skeleton(source, path, band=band)
+    if suf == ".nu":
+        return extract_nushell_skeleton(source, path, band=band)
+    if suf in (".sml", ".sig"):
+        return extract_sml_skeleton(source, path, band=band)
+    if suf == ".als":
+        return extract_alloy_skeleton(source, path, band=band)
+    if suf == ".pml":
+        return extract_promela_skeleton(source, path, band=band)
+    if suf == ".fish":
+        return extract_fish_skeleton(source, path, band=band)
+    if suf == ".nut":
+        return extract_squirrel_skeleton(source, path, band=band)
+    if suf == ".cl":
+        return extract_opencl_skeleton(source, path, band=band)
+    if suf == ".metal":
+        return extract_metal_skeleton(source, path, band=band)
+    if suf == ".janet":
+        return extract_janet_skeleton(source, path, band=band)
+    if suf == ".wren":
+        return extract_wren_skeleton(source, path, band=band)
+    if suf == ".as":
+        return extract_actionscript_skeleton(source, path, band=band)
+    if suf == ".factor":
+        return extract_factor_skeleton(source, path, band=band)
+    if suf in (".wl", ".wls"):
+        return extract_wolfram_skeleton(source, path, band=band)
+    if suf == ".feature":
+        return extract_gherkin_skeleton(source, path, band=band)
+    if suf == ".bqn":
+        return extract_bqn_skeleton(source, path, band=band)
+    if suf in (".red", ".reds"):
+        return extract_red_skeleton(source, path, band=band)
+    if suf in (".dot", ".gv"):
+        return extract_dot_skeleton(source, path, band=band)
+    if suf == ".ua":
+        return extract_uiua_skeleton(source, path, band=band)
+    if suf == ".ijs":
+        return extract_j_skeleton(source, path, band=band)
+    if suf in (".pike", ".pmod"):
+        return extract_pike_skeleton(source, path, band=band)
+    if suf == ".e":
+        return extract_eiffel_skeleton(source, path, band=band)
+    if suf == ".io":
+        return extract_io_skeleton(source, path, band=band)
+    if suf == ".fnl":
+        return extract_fennel_skeleton(source, path, band=band)
+    if suf == ".bsv":
+        return extract_bluespec_skeleton(source, path, band=band)
+    if suf == ".bal":
+        return extract_ballerina_skeleton(source, path, band=band)
+    if suf == ".qs":
+        return extract_qsharp_skeleton(source, path, band=band)
+    if suf == ".hy":
+        return extract_hy_skeleton(source, path, band=band)
+    if suf == ".coffee":
+        return extract_coffeescript_skeleton(source, path, band=band)
+    if suf == ".moon":
+        return extract_moonscript_skeleton(source, path, band=band)
+    if suf in (".xq", ".xqy", ".xquery", ".xqm", ".xql"):
+        return extract_xquery_skeleton(source, path, band=band)
+    if suf in (".dats", ".sats"):
+        return extract_ats_skeleton(source, path, band=band)
+    if suf == ".ceylon":
+        return extract_ceylon_skeleton(source, path, band=band)
+    if suf == ".slang":
+        return extract_slang_skeleton(source, path, band=band)
+    if suf == ".ncl":
+        return extract_nickel_skeleton(source, path, band=band)
+    if suf == ".smithy":
+        return extract_smithy_skeleton(source, path, band=band)
+    if suf == ".flix":
+        return extract_flix_skeleton(source, path, band=band)
+    if suf == ".astro":
+        return extract_astro_skeleton(source, path, band=band)
+    if suf == ".ls":
+        return extract_livescript_skeleton(source, path, band=band)
+    if suf == ".gr":
+        return extract_grain_skeleton(source, path, band=band)
+    if suf in (".gp", ".gnuplot"):
+        return extract_gnuplot_skeleton(source, path, band=band)
+    if suf in (".rex", ".rexx"):
+        return extract_rexx_skeleton(source, path, band=band)
+    if suf == ".d2":
+        return extract_d2_skeleton(source, path, band=band)
+    if suf in (".puml", ".plantuml"):
+        return extract_plantuml_skeleton(source, path, band=band)
+    if suf in (".shader", ".cginc", ".compute"):
+        return extract_shaderlab_skeleton(source, path, band=band)
+    if suf in (".lgt", ".logtalk"):
+        return extract_logtalk_skeleton(source, path, band=band)
+    if suf in (".icl", ".dcl"):
+        return extract_clean_skeleton(source, path, band=band)
+    if suf == ".imba":
+        return extract_imba_skeleton(source, path, band=band)
+    if suf == ".ahk":
+        return extract_ahk_skeleton(source, path, band=band)
+    if suf == ".clar":
+        return extract_clarity_skeleton(source, path, band=band)
+    if suf == ".abap":
+        return extract_abap_skeleton(source, path, band=band)
+    if suf == ".ptx":
+        return extract_ptx_skeleton(source, path, band=band)
+    if suf in (".xsl", ".xslt"):
+        return extract_xslt_skeleton(source, path, band=band)
+    if suf == ".less":
+        return extract_less_skeleton(source, path, band=band)
+    if suf == ".pde":
+        return extract_processing_skeleton(source, path, band=band)
+    if suf == ".gml":
+        return extract_gml_skeleton(source, path, band=band)
+    if suf == ".ink":
+        return extract_ink_skeleton(source, path, band=band)
+    if suf == ".tact":
+        return extract_tact_skeleton(source, path, band=band)
+    if suf in (".bb", ".bbclass"):
+        return extract_bitbake_skeleton(source, path, band=band)
+    if suf in (".asn", ".asn1"):
+        return extract_asn1_skeleton(source, path, band=band)
+    if suf == ".styl":
+        return extract_stylus_skeleton(source, path, band=band)
+    if suf in (".pug", ".jade"):
+        return extract_pug_skeleton(source, path, band=band)
+    if suf in (".twig", ".njk"):
+        return extract_twig_skeleton(source, path, band=band)
+    if suf == ".qasm":
+        return extract_openqasm_skeleton(source, path, band=band)
+    if suf == ".dl":
+        return extract_datalog_skeleton(source, path, band=band)
+    if suf in (".mzn", ".dzn"):
+        return extract_minizinc_skeleton(source, path, band=band)
+    if suf == ".osl":
+        return extract_osl_skeleton(source, path, band=band)
+    if suf in (".ld", ".lds"):
+        return extract_ldscript_skeleton(source, path, band=band)
+    if suf in (".hbs", ".mustache"):
+        return extract_handlebars_skeleton(source, path, band=band)
+    if suf == ".haml":
+        return extract_haml_skeleton(source, path, band=band)
+    if suf == ".liquid":
+        return extract_liquid_skeleton(source, path, band=band)
+    if suf == ".ejs":
+        return extract_ejs_skeleton(source, path, band=band)
+    if suf in (".j2", ".jinja", ".jinja2"):
+        return extract_jinja_skeleton(source, path, band=band)
+    if suf == ".erb":
+        return extract_erb_skeleton(source, path, band=band)
+    if suf == ".spec":
+        return extract_rpmspec_skeleton(source, path, band=band)
+    if suf == ".kdl":
+        return extract_kdl_skeleton(source, path, band=band)
+    if suf == ".mlw":
+        return extract_why3_skeleton(source, path, band=band)
+    if suf == ".mmd":
+        return extract_mermaid_skeleton(source, path, band=band)
+    if suf == ".spvasm":
+        return extract_spvasm_skeleton(source, path, band=band)
+    if suf == ".vpr":
+        return extract_viper_skeleton(source, path, band=band)
+    if suf in (".ob2", ".obn"):
+        return extract_oberon_skeleton(source, path, band=band)
+    if suf == ".dylan":
+        return extract_dylan_skeleton(source, path, band=band)
+    if suf == ".lobster":
+        return extract_lobster_skeleton(source, path, band=band)
+    if suf in (".pyx", ".pxd", ".pxi"):
+        return extract_cython_skeleton(source, path, band=band)
+    if suf == ".circom":
+        return extract_circom_skeleton(source, path, band=band)
+    if suf == ".stan":
+        return extract_stan_skeleton(source, path, band=band)
+    if suf == ".dsp":
+        return extract_faust_skeleton(source, path, band=band)
+    if suf == ".yang":
+        return extract_yang_skeleton(source, path, band=band)
+    if suf == ".nr":
+        return extract_noir_skeleton(source, path, band=band)
+    if suf == ".scd":
+        return extract_supercollider_skeleton(source, path, band=band)
+    if suf == ".gdshader":
+        return extract_gdshader_skeleton(source, path, band=band)
+    if suf in (".nsi", ".nsh"):
+        return extract_nsis_skeleton(source, path, band=band)
+    if suf == ".jq":
+        return extract_jq_skeleton(source, path, band=band)
+    if suf in (".m4", ".ac"):
+        return extract_m4_skeleton(source, path, band=band)
+    if suf in (".peg", ".pegjs", ".peggy"):
+        return extract_peg_skeleton(source, path, band=band)
+    if suf == ".avdl":
+        return extract_avdl_skeleton(source, path, band=band)
+    if suf == ".cddl":
+        return extract_cddl_skeleton(source, path, band=band)
+    if suf == ".iss":
+        return extract_inno_skeleton(source, path, band=band)
+    if suf == ".rst":
+        return extract_rst_skeleton(source, path, band=band)
+    if suf in (".adoc", ".asciidoc"):
+        return extract_asciidoc_skeleton(source, path, band=band)
+    if suf in (".bat", ".cmd"):
+        return extract_batch_skeleton(source, path, band=band)
+    if suf == ".yul":
+        return extract_yul_skeleton(source, path, band=band)
+    if suf == ".smt2":
+        return extract_smt2_skeleton(source, path, band=band)
+    if suf == ".org":
+        return extract_org_skeleton(source, path, band=band)
+    if suf == ".sw":
+        return extract_sway_skeleton(source, path, band=band)
+    if suf in (".usf", ".ush"):
+        return extract_usf_skeleton(source, path, band=band)
+    if suf in (".sdc", ".xdc"):
+        return extract_sdc_skeleton(source, path, band=band)
+    if suf == ".ron":
+        return extract_ron_skeleton(source, path, band=band)
+    if suf == ".vbs":
+        return extract_vbscript_skeleton(source, path, band=band)
+    if suf == ".au3":
+        return extract_autoit_skeleton(source, path, band=band)
+    if suf == ".leo":
+        return extract_leo_skeleton(source, path, band=band)
+    if suf == ".huff":
+        return extract_huff_skeleton(source, path, band=band)
+    if suf in (".ebnf", ".abnf"):
+        return extract_ebnf_skeleton(source, path, band=band)
+    if suf in (".re", ".rei"):
+        return extract_reasonml_skeleton(source, path, band=band)
+    if suf in (".gcode", ".ngc"):
+        return extract_gcode_skeleton(source, path, band=band)
+    if suf == ".sed":
+        return extract_sed_skeleton(source, path, band=band)
+    if suf == ".texi":
+        return extract_texinfo_skeleton(source, path, band=band)
+    if suf == ".bc":
+        return extract_bc_skeleton(source, path, band=band)
+    if suf == ".ispc":
+        return extract_ispc_skeleton(source, path, band=band)
+    if suf == ".fut":
+        return extract_futhark_skeleton(source, path, band=band)
+    if suf == ".vcl":
+        return extract_vcl_skeleton(source, path, band=band)
+    if suf in (".gn", ".gni"):
+        return extract_gn_skeleton(source, path, band=band)
+    if suf == ".bpl":
+        return extract_boogie_skeleton(source, path, band=band)
+    if suf == ".cdc":
+        return extract_cadence_skeleton(source, path, band=band)
+    if suf == ".rpy":
+        return extract_renpy_skeleton(source, path, band=band)
+    if suf == ".pddl":
+        return extract_pddl_skeleton(source, path, band=band)
+    if suf == ".bt":
+        return extract_bpftrace_skeleton(source, path, band=band)
+    if suf == ".sail":
+        return extract_sail_skeleton(source, path, band=band)
+    if suf == ".applescript":
+        return extract_applescript_skeleton(source, path, band=band)
+    if suf == ".fir":
+        return extract_firrtl_skeleton(source, path, band=band)
+    if suf == ".smv":
+        return extract_nusmv_skeleton(source, path, band=band)
+    if suf in (".stap", ".stp"):
+        return extract_systemtap_skeleton(source, path, band=band)
+    if suf == ".lp":
+        return extract_clingo_skeleton(source, path, band=band)
+    if suf == ".sas":
+        return extract_sas_skeleton(source, path, band=band)
+    if suf == ".ado":
+        return extract_stata_skeleton(source, path, band=band)
+    if suf == ".ps":
+        return extract_postscript_skeleton(source, path, band=band)
+    if suf == ".ninja":
+        return extract_ninja_skeleton(source, path, band=band)
+    if suf == ".pov":
+        return extract_povray_skeleton(source, path, band=band)
+    if suf in (".sp", ".cir"):
+        return extract_spice_skeleton(source, path, band=band)
+    if suf == ".te":
+        return extract_selinux_te_skeleton(source, path, band=band)
+    if suf == ".asl":
+        return extract_asl_skeleton(source, path, band=band)
+    if suf == ".cf":
+        return extract_cfengine_skeleton(source, path, band=band)
+    if suf in (".man", ".roff"):
+        return extract_roff_skeleton(source, path, band=band)
+    if suf == ".sls":
+        return extract_salt_sls_skeleton(source, path, band=band)
+    if suf in (".kicad_sch", ".kicad_pcb"):
+        return extract_kicad_skeleton(source, path, band=band)
+    if suf == ".xcconfig":
+        return extract_xcconfig_skeleton(source, path, band=band)
+    if suf == ".zon":
+        return extract_zon_skeleton(source, path, band=band)
+    if suf in (".mch", ".ref", ".imp"):
+        return extract_bmethod_skeleton(source, path, band=band)
+    if suf in (".rq", ".sparql"):
+        return extract_sparql_skeleton(source, path, band=band)
+    if suf == ".ttl":
+        return extract_turtle_skeleton(source, path, band=band)
+    if suf in (".cypher", ".cql"):
+        return extract_cypher_skeleton(source, path, band=band)
+    if suf == ".prql":
+        return extract_prql_skeleton(source, path, band=band)
+    if suf in (".service", ".timer", ".socket"):
+        return extract_systemd_skeleton(source, path, band=band)
+    if suf == ".vim":
+        return extract_vimscript_skeleton(source, path, band=band)
+    if suf == ".prisma":
+        return extract_prisma_skeleton(source, path, band=band)
+    if suf == ".pkl":
+        return extract_pkl_skeleton(source, path, band=band)
+    if suf == ".am":
+        return extract_automake_skeleton(source, path, band=band)
+    if suf == ".usda":
+        return extract_usda_skeleton(source, path, band=band)
+    if suf in (".po", ".pot"):
+        return extract_gettext_po_skeleton(source, path, band=band)
+    if suf == ".ftl":
+        return extract_fluent_ftl_skeleton(source, path, band=band)
+    if suf in (".ini", ".cfg"):
+        return extract_ini_cfg_skeleton(source, path, band=band)
+    if suf in (".plist", ".pbxproj"):
+        return extract_plist_pbxproj_skeleton(source, path, band=band)
+    if suf == ".nginx":
+        return extract_nginx_skeleton(source, path, band=band)
+    if suf == ".desktop":
+        return extract_desktop_entry_skeleton(source, path, band=band)
+    if suf == ".reg":
+        return extract_winreg_skeleton(source, path, band=band)
+    if suf == ".bazel":
+        return extract_bazel_skeleton(source, path, band=band)
+    if suf == ".hxml":
+        return extract_hxml_skeleton(source, path, band=band)
+    if suf in (".csproj", ".props", ".targets"):
+        return extract_msbuild_skeleton(source, path, band=band)
+    if suf == ".svg":
+        return extract_svg_skeleton(source, path, band=band)
+    if suf in (".patch", ".diff"):
+        return extract_diff_patch_skeleton(source, path, band=band)
+    if suf == ".sln":
+        return extract_vs_sln_skeleton(source, path, band=band)
+    if suf in (".csh", ".tcsh", ".ksh"):
+        return extract_csh_ksh_skeleton(source, path, band=band)
+    if suf in (".pri", ".qmake"):
+        return extract_qmake_skeleton(source, path, band=band)
+    if suf == ".podspec":
+        return extract_podspec_skeleton(source, path, band=band)
+    if suf in (".vtt", ".srt"):
+        return extract_subtitles_skeleton(source, path, band=band)
+    if suf == ".pod":
+        return extract_perl_pod_skeleton(source, path, band=band)
+    if suf in (".sty", ".cls"):
+        return extract_latex_pkg_skeleton(source, path, band=band)
+    if suf in (".tptp", ".ax"):
+        return extract_tptp_skeleton(source, path, band=band)
+    if suf in (".lef", ".def", ".sdf"):
+        return extract_lef_def_sdf_skeleton(source, path, band=band)
+    if suf in (".haproxy", ".caddy"):
+        return extract_haproxy_caddy_skeleton(source, path, band=band)
+    if suf in (".razor", ".cshtml"):
+        return extract_razor_skeleton(source, path, band=band)
+    if suf == ".xliff":
+        return extract_xliff_skeleton(source, path, band=band)
+    if suf == ".avsc":
+        return extract_avsc_skeleton(source, path, band=band)
+    if suf in (".owl", ".rdf"):
+        return extract_owl_rdf_skeleton(source, path, band=band)
+    if suf == ".n3":
+        return extract_n3_skeleton(source, path, band=band)
+    if suf == ".ass":
+        return extract_ass_subtitle_skeleton(source, path, band=band)
+    if suf == ".tmux":
+        return extract_tmux_skeleton(source, path, band=band)
+    if suf == ".nuspec":
+        return extract_nuspec_skeleton(source, path, band=band)
+    if suf == ".tfvars":
+        return extract_tfvars_skeleton(source, path, band=band)
+    if suf == ".strings":
+        return extract_apple_strings_skeleton(source, path, band=band)
+    if suf in (".vcxproj", ".fsproj", ".vbproj"):
+        return extract_vs_proj_skeleton(source, path, band=band)
+    if suf == ".iuml":
+        return extract_plantuml_iuml_skeleton(source, path, band=band)
+    if suf in (".yacc", ".lex", ".bnf"):
+        return extract_yacc_bnf_skeleton(source, path, band=band)
+    if suf in (".vm", ".vtl"):
+        return extract_velocity_skeleton(source, path, band=band)
+    if suf == ".lib":
+        return extract_liberty_skeleton(source, path, band=band)
+    if suf == ".upf":
+        return extract_upf_skeleton(source, path, band=band)
+    if suf in (".dtx", ".ins"):
+        return extract_docstrip_skeleton(source, path, band=band)
+    if suf == ".jsp":
+        return extract_jsp_skeleton(source, path, band=band)
+    if suf in (".xaml", ".axaml"):
+        return extract_xaml_skeleton(source, path, band=band)
+    if suf in (".textproto", ".prototxt"):
+        return extract_textproto_skeleton(source, path, band=band)
+    if suf == ".rl":
+        return extract_ragel_skeleton(source, path, band=band)
+    if suf == ".fea":
+        return extract_opentype_fea_skeleton(source, path, band=band)
+    if suf in (".vb", ".bas"):
+        return extract_vbnet_skeleton(source, path, band=band)
+    if suf in (".q", ".k"):
+        return extract_q_kdb_skeleton(source, path, band=band)
+    if suf in (".apl", ".dyalog"):
+        return extract_apl_skeleton(source, path, band=band)
+    if suf == ".jcl":
+        return extract_jcl_skeleton(source, path, band=band)
+    if suf in (".rpgle", ".rpg"):
+        return extract_rpgle_skeleton(source, path, band=band)
+    if suf == ".qss":
+        return extract_qss_skeleton(source, path, band=band)
+    if suf in (".conf", ".htaccess") or Path(path).name == ".htaccess":
+        return extract_server_conf_skeleton(source, path, band=band)
+    if suf == ".editorconfig" or Path(path).name == ".editorconfig":
+        return extract_editorconfig_skeleton(source, path, band=band)
+    if suf == ".resx":
+        return extract_resx_skeleton(source, path, band=band)
+    if suf in (".xib", ".storyboard"):
+        return extract_apple_ib_skeleton(source, path, band=band)
+    if suf in (".ucf", ".qsf", ".lpf"):
+        return extract_fpga_constraints_skeleton(source, path, band=band)
+    if suf in (".aspx", ".asp"):
+        return extract_aspx_skeleton(source, path, band=band)
+    if suf == ".gsp":
+        return extract_gsp_skeleton(source, path, band=band)
+    if suf == ".slim":
+        return extract_slim_skeleton(source, path, band=band)
+    if suf == ".inf":
+        return extract_win_inf_skeleton(source, path, band=band)
+    if suf in (".sfd", ".bdf"):
+        return extract_sfd_bdf_skeleton(source, path, band=band)
+    if suf in (".kicad_mod", ".kicad_sym"):
+        return extract_kicad_lib_skeleton(source, path, band=band)
+    if suf in (".gbr", ".drl"):
+        return extract_gerber_skeleton(source, path, band=band)
+    if suf == ".vcd":
+        return extract_vcd_skeleton(source, path, band=band)
+    if suf == ".arb":
+        return extract_arb_skeleton(source, path, band=band)
+    if suf in (".prg", ".ch"):
+        return extract_xbase_skeleton(source, path, band=band)
+    if suf == ".properties":
+        return extract_properties_skeleton(source, path, band=band)
+    if suf == ".bp":
+        return extract_soong_bp_skeleton(source, path, band=band)
+    if suf == ".ebuild" or Path(path).name in ("PKGBUILD", "APKBUILD"):
+        return extract_ebuild_pkgbuild_skeleton(source, path, band=band)
+    if suf in (".obj", ".mtl"):
+        return extract_wavefront_obj_skeleton(source, path, band=band)
+    if suf == ".nasm":
+        return extract_nasm_skeleton(source, path, band=band)
+    if suf in (".gitignore", ".gitattributes", ".dockerignore") or Path(path).name.lower() in (".gitignore", ".gitattributes", ".dockerignore"):
+        return extract_git_rules_skeleton(source, path, band=band)
+    if suf in (".vba", ".frm", ".ctl"):
+        return extract_vba_form_skeleton(source, path, band=band)
+    if suf in (".dae", ".wrl", ".x3d"):
+        return extract_scene3d_skeleton(source, path, band=band)
+    if suf in (".ics", ".vcf", ".ldif"):
+        return extract_rfc_pim_ldif_skeleton(source, path, band=band)
+    if suf == ".psd1":
+        return extract_psd1_skeleton(source, path, band=band)
+    if suf in (".xlf", ".tmx"):
+        return extract_xlf_tmx_skeleton(source, path, band=band)
+    if suf in (".latte", ".rhtml"):
+        return extract_latte_rhtml_skeleton(source, path, band=band)
+    if suf in (".ply", ".stl"):
+        return extract_ply_stl_skeleton(source, path, band=band)
+    if suf in (".m3u", ".m3u8", ".pls"):
+        return extract_m3u_pls_skeleton(source, path, band=band)
+    if suf == ".cnf":
+        return extract_cnf_skeleton(source, path, band=band)
+    if suf in (".xsd", ".dtd", ".rng"):
+        return extract_xsd_dtd_skeleton(source, path, band=band)
+    if suf == ".mib":
+        return extract_snmp_mib_skeleton(source, path, band=band)
+    if suf == ".cedar":
+        return extract_cedar_skeleton(source, path, band=band)
+    if suf in (".wxs", ".wxi"):
+        return extract_wix_skeleton(source, path, band=band)
+    if suf == ".nomad":
+        return extract_nomad_skeleton(source, path, band=band)
+    if suf in (".fx", ".cg"):
+        return extract_fx_shader_skeleton(source, path, band=band)
+    if suf in (".wsdl", ".wadl"):
+        return extract_wsdl_wadl_skeleton(source, path, band=band)
+    if suf in (".gdb", ".lldb"):
+        return extract_gdb_lldb_skeleton(source, path, band=band)
+    if suf == ".ohm":
+        return extract_ohm_grammar_skeleton(source, path, band=band)
+    if suf in (".raml", ".apib"):
+        return extract_raml_apib_skeleton(source, path, band=band)
+    if suf in (".pom", ".ivy", ".ant"):
+        return extract_maven_pom_skeleton(source, path, band=band)
+    if suf in (".g", ".g3", ".lemon"):
+        return extract_antlr_lemon_skeleton(source, path, band=band)
+    if suf in (".mediawiki", ".wiki", ".textile"):
+        return extract_wiki_markup_skeleton(source, path, band=band)
+    if suf in (".clang-format", ".clang-tidy", ".flake8", ".pylintrc") or Path(path).name.lower() in (".clang-format", ".clang-tidy", ".flake8", ".pylintrc"):
+        return extract_linter_rc_skeleton(source, path, band=band)
+    if suf in (".vh", ".do"):
+        return extract_verilog_hdr_do_skeleton(source, path, band=band)
+    if suf == ".dsc":
+        return extract_debian_dsc_skeleton(source, path, band=band)
+    if Path(path).name.lower() in ("gemfile", "rakefile", "vagrantfile", "brewfile", "fastfile", "procfile"):
+        return extract_ruby_devops_dsl_skeleton(source, path, band=band)
+    if suf == ".sbt":
+        return extract_sbt_skeleton(source, path, band=band)
+    if suf in (".nc", ".tap"):
+        return extract_cnc_nc_skeleton(source, path, band=band)
+    if suf in (".npmrc", ".yarnrc", ".mailmap") or Path(path).name.lower() in (".npmrc", ".yarnrc", ".mailmap"):
+        return extract_npmrc_mailmap_skeleton(source, path, band=band)
+    if suf in (".mojom", ".fidl", ".aidl"):
+        return extract_ipc_idl_skeleton(source, path, band=band)
+    if suf in (".modulemap", ".apinotes"):
+        return extract_modulemap_skeleton(source, path, band=band)
+    if suf in (".jj", ".jjt", ".jflex", ".cup"):
+        return extract_javacc_jflex_skeleton(source, path, band=band)
+    if suf in (".gyp", ".gypi", ".qbs"):
+        return extract_gyp_qbs_skeleton(source, path, band=band)
+    if suf in (".edn", ".hocon", ".neon"):
+        return extract_edn_hocon_skeleton(source, path, band=band)
+    if suf == ".mak":
+        return extract_mak_skeleton(source, path, band=band)
+    if suf in (".entitlements", ".xcent"):
+        return extract_entitlements_skeleton(source, path, band=band)
+    if suf == ".wast":
+        return extract_wast_skeleton(source, path, band=band)
+    if suf in (".midl", ".odl"):
+        return extract_midl_odl_skeleton(source, path, band=band)
+    if suf in (".eslintrc", ".prettierrc", ".babelrc", ".coveragerc") or Path(path).name.lower() in (".eslintrc", ".prettierrc", ".babelrc", ".coveragerc"):
+        return extract_devrc_skeleton(source, path, band=band)
+    if suf in (".sch", ".brd"):
+        return extract_eda_sch_brd_skeleton(source, path, band=band)
+    if suf in (".pcf", ".wcfg"):
+        return extract_pcf_wcfg_skeleton(source, path, band=band)
+    if suf == ".spef":
+        return extract_spef_skeleton(source, path, band=band)
+    if suf == ".glyphs":
+        return extract_glyphs_skeleton(source, path, band=band)
+    if suf == ".r2":
+        return extract_radare2_skeleton(source, path, band=band)
+    if suf == ".cabal":
+        return extract_cabal_skeleton(source, path, band=band)
+    if suf in (".ly", ".ily"):
+        return extract_lilypond_skeleton(source, path, band=band)
+    if suf in (".rbs", ".rbi"):
+        return extract_rbs_rbi_skeleton(source, path, band=band)
+    if suf in (".nft", ".pf"):
+        return extract_nft_pf_skeleton(source, path, band=band)
+    if suf in (".heex", ".eex", ".leex"):
+        return extract_heex_eex_skeleton(source, path, band=band)
+    if suf in (".tsp", ".cadl"):
+        return extract_typespec_skeleton(source, path, band=band)
+    if suf in (".tscn", ".tres"):
+        return extract_godot_scene_skeleton(source, path, band=band)
+    if suf in (".rtlil", ".blif", ".bench"):
+        return extract_rtlil_blif_skeleton(source, path, band=band)
+    if suf in (".rc", ".manifest"):
+        return extract_win_rc_manifest_skeleton(source, path, band=band)
+    if suf in (".mll", ".mly", ".flex", ".bison"):
+        return extract_ocamllex_menhir_skeleton(source, path, band=band)
+    if suf == ".asd":
+        return extract_asdf_skeleton(source, path, band=band)
+    if suf == ".gpr":
+        return extract_gnat_gpr_skeleton(source, path, band=band)
+    if suf in (".gff", ".gff3", ".gtf"):
+        return extract_gff_gtf_skeleton(source, path, band=band)
+    if suf in (".pgn", ".sgf"):
+        return extract_pgn_sgf_skeleton(source, path, band=band)
+    if suf in (".qmd", ".rmd"):
+        return extract_quarto_rmd_skeleton(source, path, band=band)
+    if suf == ".rules":
+        return extract_udev_rules_skeleton(source, path, band=band)
+    if suf in (".vimrc", ".bashrc", ".zshrc", ".gitconfig") or Path(path).name.lower() in (".vimrc", ".bashrc", ".zshrc", ".gitconfig"):
+        return extract_shell_vim_rc_skeleton(source, path, band=band)
+    if suf in (".pdb", ".cif"):
+        return extract_pdb_cif_skeleton(source, path, band=band)
+    if suf in (".veryl", ".spade"):
+        return extract_veryl_spade_skeleton(source, path, band=band)
+    if suf in (".kcl", ".surql", ".esdl", ".edgeql"):
+        return extract_kcl_surql_skeleton(source, path, band=band)
+    if suf == ".ak":
+        return extract_aiken_skeleton(source, path, band=band)
+    if suf in (".ha", ".c3", ".c3i"):
+        return extract_hare_c3_skeleton(source, path, band=band)
+    if suf in (".dpr", ".lpr", ".dfm", ".lfm"):
+        return extract_delphi_form_skeleton(source, path, band=band)
+    if suf in (".sld", ".mlb"):
+        return extract_r7rs_mlb_skeleton(source, path, band=band)
+    if suf in (".xsh", ".elv", ".xcstrings"):
+        return extract_xonsh_elvish_skeleton(source, path, band=band)
+    if suf in (".bond", ".bebop"):
+        return extract_bond_bebop_skeleton(source, path, band=band)
+    if suf == ".il":
+        return extract_msil_cil_skeleton(source, path, band=band)
+    if suf in (".aj", ".xtend"):
+        return extract_aspectj_xtend_skeleton(source, path, band=band)
+    if suf in (".cel", ".polar"):
+        return extract_cel_polar_skeleton(source, path, band=band)
+    if suf in (".mcfunction", ".yarn", ".twee"):
+        return extract_mcfunc_yarn_skeleton(source, path, band=band)
+    if suf in (".lfe", ".u"):
+        return extract_lfe_unison_skeleton(source, path, band=band)
+    if suf in (".roc", ".mint"):
+        return extract_roc_mint_skeleton(source, path, band=band)
+    if suf in (".lhs", ".hsc", ".chs"):
+        return extract_lhs_hsc_skeleton(source, path, band=band)
+    if suf in (".di", ".nimble"):
+        return extract_di_nimble_skeleton(source, path, band=band)
+    if suf in (".mxml", ".vapi"):
+        return extract_mxml_vapi_skeleton(source, path, band=band)
+    if suf in (".ixx", ".cppm"):
+        return extract_cpp20_module_skeleton(source, path, band=band)
+    if suf in (".hack", ".hhi"):
+        return extract_hack_skeleton(source, path, band=band)
+    if suf in (".mligo", ".jsligo", ".tz", ".teal"):
+        return extract_ligo_teal_skeleton(source, path, band=band)
+    if suf in (".nelua", ".terra", ".carp"):
+        return extract_nelua_terra_carp_skeleton(source, path, band=band)
+    if suf in (".malloy", ".hql", ".plsql"):
+        return extract_malloy_hql_plsql_skeleton(source, path, band=band)
+    if suf in (".pyi", ".mts", ".cts"):
+        return extract_pyi_mts_cts_skeleton(source, path, band=band)
+    if suf in (".hip", ".sycl"):
+        return extract_hip_sycl_skeleton(source, path, band=band)
+    if suf in (".why", ".boogie", ".smt"):
+        return extract_why_boogie_smt_skeleton(source, path, band=band)
+    if suf in (".gms", ".ampl", ".zpl"):
+        return extract_gams_ampl_zpl_skeleton(source, path, band=band)
+    if suf in (".firrtl", ".edif", ".aag"):
+        return extract_firrtl_edif_aag_skeleton(source, path, band=band)
+    if suf in (".gap", ".sage", ".wxm", ".mac"):
+        return extract_gap_sage_maxima_skeleton(source, path, band=band)
+    if suf in (".curry", ".mercury", ".clingo"):
+        return extract_curry_mercury_clingo_skeleton(source, path, band=band)
+    if suf in (".step", ".iges", ".igs", ".dxf"):
+        return extract_step_iges_dxf_skeleton(source, path, band=band)
+    if suf in (".fasta", ".bed", ".xyz", ".mol"):
+        return extract_fasta_bed_xyz_mol_skeleton(source, path, band=band)
+    if suf in (".pcss", ".postcss", ".ecr", ".uproject", ".uplugin"):
+        return extract_pcss_ecr_unreal_skeleton(source, path, band=band)
+    if suf in (".abc", ".mei", ".musicxml"):
+        return extract_abc_mei_musicxml_skeleton(source, path, band=band)
+    if suf in (".pact", ".ride", ".fe", ".scilla", ".tolk"):
+        return extract_pact_ride_fe_scilla_tolk_skeleton(source, path, band=band)
+    if suf in (".gltf", ".off", ".kicad_pro"):
+        return extract_gltf_off_kicadpro_skeleton(source, path, band=band)
+    if suf in (".jags", ".bugs", ".mata", ".codon", ".coco"):
+        return extract_jags_mata_codon_coco_skeleton(source, path, band=band)
+    if suf in (".nq", ".trig", ".xproc", ".xpl", ".ion"):
+        return extract_nq_trig_xproc_ion_skeleton(source, path, band=band)
+    if suf in (".kml", ".gpx", ".geojson", ".topojson"):
+        return extract_kml_gpx_geojson_skeleton(source, path, band=band)
+    if suf in (".re2c", ".sexp", ".skylark"):
+        return extract_re2c_sexp_skylark_skeleton(source, path, band=band)
+    if suf in (".troff", ".1", ".3", ".5"):
+        return extract_manpage_troff_skeleton(source, path, band=band)
+    if suf in (".mount", ".target", ".gdbinit", ".lldbinit"):
+        return extract_systemd_dbginit_skeleton(source, path, band=band)
+    if suf in (".mumps", ".pli", ".jai", ".flx", ".eff"):
+        return extract_mumps_pli_jai_skeleton(source, path, band=band)
+    if suf == ".rnc":
+        return extract_rnc_skeleton(source, path, band=band)
+    if suf in (".sentinel", ".hcl2", ".pkr"):
+        return extract_sentinel_hcl2_skeleton(source, path, band=band)
+    if suf in (".slurm", ".sbatch", ".pbs", ".condor"):
+        return extract_hpc_batch_skeleton(source, path, band=band)
+    if suf in (".spi", ".scs", ".ngspice"):
+        return extract_spice_spectre_skeleton(source, path, band=band)
+    if suf in (".bvh", ".vrml"):
+        return extract_bvh_vrml_skeleton(source, path, band=band)
+    if suf in (".sam", ".fastq", ".fq"):
+        return extract_sam_fastq_skeleton(source, path, band=band)
+    if suf in (".jsonl", ".ndjson", ".tfstate"):
+        return extract_jsonl_tfstate_skeleton(source, path, band=band)
+    if suf in (".ssa", ".xspf", ".ical"):
+        return extract_ssa_xspf_ical_skeleton(source, path, band=band)
+    if suf in (".wixproj", ".vcproj"):
+        return extract_wixproj_vcproj_skeleton(source, path, band=band)
+    if suf in (".sps", ".dc", ".joy"):
+        return extract_spss_dc_joy_skeleton(source, path, band=band)
+    if suf in (".smk", ".snakemake", ".wdl", ".cwl"):
+        return extract_snakemake_wdl_cwl_skeleton(source, path, band=band)
+    if suf in (".opam", ".rockspec"):
+        return extract_opam_rockspec_skeleton(source, path, band=band)
+    if suf in (".asy", ".mp"):
+        return extract_asymptote_metapost_skeleton(source, path, band=band)
+    if suf in (".mdp", ".itp", ".gro", ".nex", ".nwk"):
+        return extract_gromacs_nexus_skeleton(source, path, band=band)
+    if suf in (".csl", ".glade", ".ged", ".opml"):
+        return extract_csl_glade_ged_skeleton(source, path, band=band)
+    if suf in (".bst", ".ris", ".enw"):
+        return extract_bst_ris_skeleton(source, path, band=band)
+    if suf in (".exp", ".wsf", ".hta"):
+        return extract_expect_wsf_skeleton(source, path, band=band)
+    if suf in (".fxh", ".mdl"):
+        return extract_fxh_mdl_skeleton(source, path, band=band)
+    if suf in (".texinfo", ".rdoc", ".creole", ".bbcode"):
+        return extract_texinfo_rdoc_skeleton(source, path, band=band)
+    if suf in (".dpk", ".fmx", ".4gl", ".hlasm", ".clle"):
+        return extract_dpk_4gl_hlasm_skeleton(source, path, band=band)
+    if suf in (".wig", ".bedgraph", ".maf", ".phy"):
+        return extract_wig_maf_phy_skeleton(source, path, band=band)
+    if suf in (".rss", ".atom"):
+        return extract_rss_atom_skeleton(source, path, band=band)
+    if suf in (".pdc", ".ibs", ".cpf", ".dsn", ".ses"):
+        return extract_eda_pdc_ibis_skeleton(source, path, band=band)
+    if suf in (".wkt", ".prj", ".qgs", ".osm"):
+        return extract_geo_wkt_qgs_skeleton(source, path, band=band)
+    if suf in (".cho", ".chopro", ".crd", ".fen", ".kif"):
+        return extract_chordpro_board_skeleton(source, path, band=band)
+    if suf in (".urdf", ".xacro", ".mjcf", ".launch", ".world"):
+        return extract_urdf_xacro_mjcf_skeleton(source, path, band=band)
+    if suf == ".slint":
+        return extract_slint_skeleton(source, path, band=band)
+    if suf in (".pest", ".lark"):
+        return extract_pest_lark_skeleton(source, path, band=band)
+    if suf in (".csd", ".orc", ".sco", ".ck", ".sfz"):
+        return extract_csound_chuck_sfz_skeleton(source, path, band=band)
+    if suf in (".ipdl", ".xdr"):
+        return extract_ipdl_xdr_skeleton(source, path, band=band)
+    if suf in (".fc", ".func", ".zok"):
+        return extract_func_zokrates_skeleton(source, path, band=band)
+    if suf in (".aum", ".aui", ".vale", ".carbon"):
+        return extract_austral_vale_carbon_skeleton(source, path, band=band)
+    if suf in (".al", ".apex", ".trigger"):
+        return extract_al_apex_skeleton(source, path, band=band)
+    if suf in (".sci", ".sce", ".scl", ".awl", ".pou"):
+        return extract_scilab_plc_skeleton(source, path, band=band)
+    if suf in (".tikz", ".pgf", ".pikchr", ".marko", ".riot"):
+        return extract_tikz_marko_skeleton(source, path, band=band)
+    if suf in (".gjf", ".nw", ".cml", ".mmcif", ".inp"):
+        return extract_qchem_mmcif_skeleton(source, path, band=band)
+    if suf in (".gtl", ".gbl", ".gts", ".gbs", ".lbr", ".xln"):
+        return extract_gerber_eagle_skeleton(source, path, band=band)
+    if suf in (".sto", ".stockholm", ".aln", ".clustal", ".narrowpeak"):
+        return extract_stockholm_clustal_skeleton(source, path, band=band)
+    if suf in (".gotmpl", ".smarty", ".blade", ".sass", ".stylus"):
+        return extract_gotmpl_sass_skeleton(source, path, band=band)
+    if suf in (".ttml", ".dfxp", ".lrc", ".vcard", ".eml"):
+        return extract_ttml_vcard_eml_skeleton(source, path, band=band)
+    if suf in (".unity", ".prefab", ".godot", ".uss"):
+        return extract_unity_godot_uss_skeleton(source, path, band=band)
+    if suf in (".rgen", ".rmiss", ".rchit", ".rahit", ".tesc", ".tese", ".geom"):
+        return extract_vk_rt_shader_skeleton(source, path, band=band)
+    if suf in (".pc", ".stringsdict", ".appxmanifest", ".dlg"):
+        return extract_pkgconfig_manifest_skeleton(source, path, band=band)
+    if suf in (".hs-boot", ".mir", ".chisel", ".spinal"):
+        return extract_hsboot_mir_skeleton(source, path, band=band)
+    if suf in (".json5", ".jsonc", ".hjson", ".jsonld"):
+        return extract_json5_jsonld_skeleton(source, path, band=band)
+    if suf in (".control", ".changes"):
+        return extract_debian_pkg_skeleton(source, path, band=band)
+    if suf in (".ihex", ".s19", ".map"):
+        return extract_firmware_hex_map_skeleton(source, path, band=band)
+    if suf in (".fa", ".faa", ".fna", ".mol2", ".smi", ".smiles"):
+        return extract_bio_fa_mol2_skeleton(source, path, band=band)
+    if suf in (".pd", ".maxpat", ".rib"):
+        return extract_pd_maxpat_rib_skeleton(source, path, band=band)
+    if suf in (".graphqls", ".mdx", ".mermaid", ".wsd"):
+        return extract_graphqls_mdx_mermaid_skeleton(source, path, band=band)
+    if suf in (".luau", ".yue", ".tl"):
+        return extract_luau_yue_teal_skeleton(source, path, band=band)
+    if suf in (".blp", ".fxml", ".jrxml", ".ui", ".qrc"):
+        return extract_blp_fxml_qtui_skeleton(source, path, band=band)
+    if suf in (".nf", ".msg", ".srv", ".action", ".srdf"):
+        return extract_nextflow_ros_idl_skeleton(source, path, band=band)
+    if suf in (".vdf", ".vmt", ".vmf", ".qc", ".smd"):
+        return extract_valve_vdf_qc_skeleton(source, path, band=band)
+    if suf in (".promql", ".logql", ".kql", ".flux", ".soql", ".sosl"):
+        return extract_obs_query_dsl_skeleton(source, path, band=band)
+    if suf in (".reb", ".rebol", ".dm", ".dme", ".gs", ".golo"):
+        return extract_rebol_dm_genie_golo_skeleton(source, path, band=band)
+    if suf in (".admx", ".adml", ".network", ".netdev", ".link", ".slice", ".path"):
+        return extract_admx_networkd_skeleton(source, path, band=band)
+    if suf in (".gb", ".gbk", ".embl", ".msf", ".pir"):
+        return extract_genbank_embl_msf_skeleton(source, path, band=band)
+    if suf in (".zone", ".rpz", ".squid", ".htpasswd"):
+        return extract_dns_zone_squid_skeleton(source, path, band=band)
+    if suf in (".fountain", ".fdx", ".smil", ".sbv", ".ny", ".tidal"):
+        return extract_fountain_nyquist_tidal_skeleton(source, path, band=band)
+    if suf in (".cj", ".mod", ".ada", ".self"):
+        return extract_cangjie_modula_self_skeleton(source, path, band=band)
+    if suf in (".phtml", ".jspx", ".vbhtml", ".eta"):
+        return extract_phtml_jspx_eta_skeleton(source, path, band=band)
+    if suf in (".ddl", ".dml", ".pks", ".pkb", ".trg", ".vw", ".prc", ".fnc", ".n1ql", ".cyp"):
+        return extract_db_ddl_plsql_n1ql_skeleton(source, path, band=band)
+    if suf in (".coe", ".mif", ".mem", ".srec", ".saif", ".qpf", ".ccf"):
+        return extract_fpga_mem_srec_skeleton(source, path, band=band)
+    if suf in (".3mf", ".amf", ".hpgl", ".plt", ".csg", ".openscad", ".brep"):
+        return extract_cad_hpgl_csg_skeleton(source, path, band=band)
+    if suf in (".page", ".component", ".cmp", ".evt", ".intf", ".app"):
+        return extract_visualforce_aura_skeleton(source, path, band=band)
+    if suf in (".ash", ".dash", ".oil", ".ysh", ".earthfile", ".buck", ".mill"):
+        return extract_shell_earth_mill_skeleton(source, path, band=band)
+    if suf in (".mxl", ".tab", ".ptb", ".tg", ".strudel", ".faust"):
+        return extract_music_tab_strudel_skeleton(source, path, band=band)
+    if suf in (".mbox", ".mime", ".mdoc", ".me", ".ms", ".2", ".7", ".8"):
+        return extract_mbox_mdoc_man_skeleton(source, path, band=band)
+    if suf in (".mcmeta", ".tw", ".ks", ".celtx", ".nfo", ".ase"):
+        return extract_game_mod_twine_skeleton(source, path, band=band)
+    if suf in (".vasp", ".poscar", ".incar", ".kpoints", ".orca", ".gamess", ".qchem", ".prm"):
+        return extract_hpc_vasp_orca_skeleton(source, path, band=band)
+    if suf in (".hidl", ".xpcom", ".casbin", ".oscal", ".polkit", ".rev", ".la"):
+        return extract_hidl_casbin_polkit_skeleton(source, path, band=band)
+    if suf in (".shadergraph", ".hlslinc", ".mat", ".anim", ".asset", ".meta"):
+        return extract_shadergraph_unity_asset_skeleton(source, path, band=band)
+    if suf in (".forth", ".lsp", ".gst", ".objc", ".eiffel"):
+        return extract_classic_forth_lsp_objc_skeleton(source, path, band=band)
+    if suf in (".apkbuild", ".pkgbuild", ".pkgproj", ".containerfile", ".jenkinsfile", ".justfile", ".vagrantfile", ".packer"):
+        return extract_pkgbuild_jenkins_packer_skeleton(source, path, band=band)
+    if suf in (".masm", ".gas", ".yasm", ".arm", ".riscv", ".inc"):
+        return extract_asm_dialect_inc_skeleton(source, path, band=band)
+    if suf in (".spl", ".yq", ".directory", ".menu", ".net", ".ent"):
+        return extract_spl_yq_xdg_skeleton(source, path, band=band)
+    if suf in (".bom", ".cpl", ".pos", ".ncd", ".gerber", ".gto", ".gbo", ".gko", ".gm1"):
+        return extract_pcb_cam_bom_skeleton(source, path, band=band)
+    if suf in (".newick", ".nexus", ".tre", ".tree", ".broadpeak", ".sth", ".genbank", ".nbib", ".medline", ".endnote"):
+        return extract_phylo_medline_skeleton(source, path, band=band)
+    if suf in (".p6", ".pm6", ".ru", ".tk", ".itcl", ".expect", ".ltx", ".fsx", ".lidr", ".fzn"):
+        return extract_raku_rack_fsx_fzn_skeleton(source, path, band=band)
+    if suf == ".its":
+        return extract_devicetree_dts_skeleton(source, path, band=band)
+    if suf in (".bbappend", ".scc"):
+        return extract_kconfig_bbappend_skeleton(source, path, band=band)
+    if suf in (".vtk", ".vtu", ".vtp", ".vti", ".vtr", ".vts", ".pvd", ".xdmf", ".xmf", ".geo", ".msh"):
+        return extract_vtk_xdmf_gmsh_skeleton(source, path, band=band)
+    if suf in (".va", ".vams", ".ckt"):
+        return extract_veriloga_ams_skeleton(source, path, band=band)
+    if suf in (".cil", ".if", ".policy", ".pkla", ".vtc", ".ferm"):
+        return extract_selinux_cil_vtc_skeleton(source, path, band=band)
+    if suf in (".gfa", ".gfa2", ".paf", ".gvcf", ".bedpe", ".xvg", ".ndx"):
+        return extract_bio_gfa_xvg_skeleton(source, path, band=band)
+    if suf in (".pig", ".aql", ".gremlin", ".shacl", ".shex", ".nt", ".rdfs"):
+        return extract_pig_aql_shacl_skeleton(source, path, band=band)
+    if suf in (".mesh", ".task", ".rint", ".rcall"):
+        return extract_vk_mesh_task_shader_skeleton(source, path, band=band)
+    if suf in (".sct", ".icf", ".lkr", ".s28", ".s37", ".ihx", ".hex"):
+        return extract_embed_scatter_hex_skeleton(source, path, band=band)
+    if suf in (".mscx", ".epd", ".ki2", ".mf", ".mom"):
+        return extract_musescore_metafont_skeleton(source, path, band=band)
+    if suf in (".zeek", ".bro", ".bird", ".frr", ".ipf", ".unbound", ".acl"):
+        return extract_zeek_bird_routing_skeleton(source, path, band=band)
+    if suf in (".tle", ".sp3", ".vot", ".ssc", ".stc", ".las"):
+        return extract_orbital_astro_las_skeleton(source, path, band=band)
+    if suf in (".sqf", ".pwn", ".zsc", ".acs", ".decorate", ".lsl", ".wml"):
+        return extract_game_zscript_sqf_wml_skeleton(source, path, band=band)
+    if suf in (".graphml", ".gexf", ".pajek", ".tgf", ".ncol", ".sif"):
+        return extract_graphml_gexf_pajek_skeleton(source, path, band=band)
+    if suf in (".pvs", ".acl2", ".mizar", ".miz", ".lf", ".twelf", ".hal"):
+        return extract_pvs_mizar_twelf_hal_skeleton(source, path, band=band)
+    if suf in (".grc", ".s1p", ".s2p", ".s4p", ".snp", ".nec", ".ez", ".sub"):
+        return extract_gnuradio_rf_nec_skeleton(source, path, band=band)
+    if suf in (".rpp", ".ardour", ".mmp", ".kbm", ".pat"):
+        return extract_daw_reaper_ardour_skeleton(source, path, band=band)
+    if suf in (".mapcss", ".osc", ".nmea", ".igc", ".proj"):
+        return extract_mapcss_nmea_igc_skeleton(source, path, band=band)
+    if suf in (".z80", ".6502", ".68k", ".s65", ".a65", ".ca65", ".rgbds", ".dasm", ".fasm", ".qb"):
+        return extract_retro_z80_6502_fasm_skeleton(source, path, band=band)
+    if suf in (".docbook", ".dbk", ".tei", ".jats", ".nxml", ".fb2"):
+        return extract_docbook_tei_jats_skeleton(source, path, band=band)
+    if suf in (".top", ".lmp", ".lammps", ".pw", ".zmat", ".car", ".mdf", ".amber", ".charmm", ".namd"):
+        return extract_md_lammps_top_skeleton(source, path, band=band)
+    if suf in (".glif", ".ufo", ".afm", ".vpl"):
+        return extract_font_glif_afm_skeleton(source, path, band=band)
+    if suf in (".gtkw", ".flist", ".bluespec", ".jam", ".slackbuild"):
+        return extract_gtkw_jam_slackbuild_skeleton(source, path, band=band)
+    if suf in (".tmpl", ".sss", ".avro"):
+        return extract_gotmpl_sugarss_skeleton(source, path, band=band)
+    if suf in (".j", ".b", ".bf"):
+        return extract_objj_b_bf_skeleton(source, path, band=band)
+    if suf in (".sbml", ".cellml", ".sedml", ".obo", ".gaf", ".mzml", ".cdxml"):
+        return extract_sbml_obo_sysbio_skeleton(source, path, band=band)
+    if suf in (".pbrt", ".rad", ".mi", ".usd"):
+        return extract_pbrt_radiance_scene_skeleton(source, path, band=band)
+    if suf in (".ibis", ".spf", ".ragel", ".cartfile"):
+        return extract_ibis_ragel_cartfile_skeleton(source, path, band=band)
+    if suf in (".ovpn", ".wg", ".ipsec", ".hosts", ".resolv", ".fstab"):
+        return extract_vpn_wg_netops_skeleton(source, path, band=band)
+    if suf in (".apparmor", ".aa", ".sudoers", ".crontab", ".logrotate", ".rsyslog", ".audit"):
+        return extract_apparmor_rsyslog_sec_skeleton(source, path, band=band)
+    if suf in (".prism", ".maude", ".uppaal", ".xta", ".promela", ".nusmv", ".casl", ".zed"):
+        return extract_prism_maude_uppaal_skeleton(source, path, band=band)
+    if suf in (".clif", ".qbe", ".sil", ".hir", ".tir", ".bir", ".gimple", ".rtl"):
+        return extract_clif_qbe_sil_ir_skeleton(source, path, band=band)
+    if suf in (".arff", ".pcd", ".pts", ".grd", ".hdr", ".ewkt", ".libsvm"):
+        return extract_arff_pcd_envi_skeleton(source, path, band=band)
+    if suf in (".clp", ".jess", ".icn", ".icon", ".sno", ".snobol", ".sim", ".simula", ".alg", ".pl1"):
+        return extract_clips_icon_simula_skeleton(source, path, band=band)
+    if suf in (".dj", ".djot", ".markdoc", ".tid", ".t2t", ".krn", ".mml"):
+        return extract_djot_markdoc_kern_skeleton(source, path, band=band)
+    if suf in (".beancount", ".ledger", ".hledger", ".journal", ".hl7", ".x12", ".edi", ".ofx", ".qif", ".xbrl"):
+        return extract_beancount_ledger_hl7_skeleton(source, path, band=band)
+    if suf in (".baml", ".prompty", ".prompt", ".lmql", ".pbtxt"):
+        return extract_baml_prompty_pbtxt_skeleton(source, path, band=band)
+    if suf in (".hurl", ".bru", ".http", ".rest", ".robot", ".jmx", ".gherkin", ".story"):
+        return extract_hurl_bruno_robot_skeleton(source, path, band=band)
+    if suf in (".caddyfile", ".sieve", ".dovecot", ".exim", ".postfix", ".dhcpd", ".named", ".tinydns"):
+        return extract_caddy_sieve_dhcpd_skeleton(source, path, band=band)
+    if suf in (".sk", ".snbt", ".agr", ".xmgr", ".cnc", ".mpf", ".apt"):
+        return extract_skript_xmgrace_cnc_skeleton(source, path, band=band)
+    if suf in (".bazelrc", ".buckconfig", ".dune", ".brewfile", ".work", ".esy", ".pants", ".stack"):
+        return extract_bazelrc_dune_work_skeleton(source, path, band=band)
+    if suf in (".spice", ".edf", ".pla", ".qdimacs", ".wcnf", ".mps", ".opb"):
+        return extract_spice_mps_wcnf_skeleton(source, path, band=band)
+    if suf in (".bpmn", ".dmn", ".cmmn", ".uml", ".xmi", ".ecore", ".genmodel", ".emf", ".fo"):
+        return extract_bpmn_ecore_xmi_skeleton(source, path, band=band)
+    if suf in (".cdl", ".rinex", ".rnx", ".ionex", ".antex", ".sinex", ".snx", ".votable"):
+        return extract_cdl_rinex_sinex_skeleton(source, path, band=band)
+    if suf in (".bend", ".hvm", ".koka", ".unison", ".austral", ".grain", ".fennel", ".coconut", ".\U0001f525"):
+        return extract_bend_hvm_koka_skeleton(source, path, band=band)
+    if suf == ".kconfig" or Path(path).name in ("Kconfig", "Config.in") or Path(path).name.startswith("Kconfig."):
+        return extract_kconfig_skeleton(source, path, band=band)
+    if suf in (".dts", ".dtsi", ".dtso"):
+        return extract_devicetree_skeleton(source, path, band=band)
+    _bn = Path(path).name
+    _bn_low = _bn.lower()
+    if (
+        suf in (".config", ".defconfig")
+        or _bn_low == ".config"
+        or _bn_low == "defconfig"
+        or _bn_low.endswith("_defconfig")
+        or _bn_low.endswith("-defconfig")
+        or _bn_low.startswith("config-")
+    ):
+        return extract_kernel_config_skeleton(source, path, band=band)
+    if suf in (".yaml", ".yml"):
+        return extract_yaml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
@@ -3686,30 +9072,6 @@ def assign_relative_tiers(events: Sequence[SkeletonEvent]) -> tuple[SkeletonEven
         frac = (rank + 1) / n
         tier_by_idx[idx] = "low" if frac <= 1 / 3 else "mid" if frac <= 2 / 3 else "high"
     return tuple(replace(e, relative_tier=tier_by_idx[i]) for i, e in enumerate(events))
-
-
-def _stem(word: str) -> str:
-    """A crude English stem: enough that "refuses" meets `_Refused` and "pages" meets "page"."""
-    for _ in range(3):
-        for suffix, repl in _SUFFIXES:
-            stem = word[: -len(suffix)] + repl
-            if word.endswith(suffix) and len(stem) >= 3 and not (suffix == "s" and word.endswith("ss")):
-                word = stem
-                break
-        else:
-            break
-    return word
-
-
-def _terms(text: str) -> set[str]:
-    """Stems of the words of 3+ letters, with identifiers also split at `_` and camelCase."""
-    out: set[str] = set()
-    for ident in _IDENT_RX.findall(text):
-        for part in (ident, *_IDENT_PARTS_RX.split(ident)):
-            word = part.lower().strip("_")
-            if len(word) >= 3 and word not in _TASK_STOP:
-                out.add(_stem(word))
-    return out
 
 
 def _named(eid: str, ids: set[str]) -> bool:
@@ -4079,7 +9441,7 @@ def hydrate_spans(
                 [end, ev.container_end_line]
                 + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(eid + ".")]
             )
-        raw = "\n".join(sources_by_path[ev.path].splitlines()[ev.start_line - 1 : end])
+        raw = "\n".join(split_source_lines(sources_by_path[ev.path])[ev.start_line - 1 : end])
         out.append(HydratedSpan(ev.event_id, ev.path, ev.start_line, end, raw, estimate_tokens(raw)))
     return tuple(out)
 
@@ -4292,7 +9654,7 @@ def _walk(path: Path) -> Iterator[Path]:
             continue
         if not p.is_file() or _is_sensitive_file(p):
             continue
-        if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES:
+        if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES and p.name not in SUPPORTED_SKELETON_FILENAMES:
             continue
         try:
             resolved = p.resolve()
@@ -4329,6 +9691,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     comp = compress_skeleton(events, sidechain_key_ids=args.key, focus_ids=args.focus, task=args.task)
     sys.stdout.write(render_skeleton(comp, sources))
     return 0
+
+
+register_core_extractor("python", extract_python_skeleton)
+register_core_extractor("ts", extract_ts_skeleton)
+register_core_extractor("cpp", extract_cpp_skeleton)
+register_core_extractor("compress", compress_skeleton)
 
 
 if __name__ == "__main__":

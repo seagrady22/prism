@@ -77,7 +77,18 @@ from prism.keys import (
     extract_process_skeleton,
     is_process_or_contract_doc,
 )
+from prism.security_gate import (
+    SecurityError,
+    _ALLOW_ENV_EXCEPTIONS,
+    _DENY_EXACT_NAMES,
+    _DENY_KEY_PREFIXES,
+    _DENY_PATH_PAIRS,
+    _DENY_SUFFIXES,
+    _matches_deny_list,
+    _split_components_lower,
+)
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
+from prism.eidophone import compute_graph_spectrum
 from prism.llm_anatomy import (
     measure_compression_density,
     scan_dataset_pipeline_scars,
@@ -94,6 +105,7 @@ from prism.synth import (
     phaser_order_events,
 )
 from prism.skeleton import (
+    SUPPORTED_SKELETON_FILENAMES,
     SUPPORTED_SKELETON_SUFFIXES,
     CompressedEvent,
     CompressedSkeleton,
@@ -175,77 +187,12 @@ LARGE_MD_TOC_TOKENS = 10_000            # large Markdown (>10k tok, no task) -> 
 LARGE_CONTAINER_TOKENS = 3_000          # guard container hydration dumping whole files
 
 _SESSION_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-_LINE_RANGE_RX = re.compile(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*$")
+_LINE_RANGE_RX = re.compile(r"^\s*[Ll]?(\d+)(?:\s*-\s*[Ll]?(\d+))?\s*$")
 _BINARY_XRAY_SUFFIXES: frozenset[str] = frozenset({".wasm", ".dylib", ".so", ".o"})
 
-_DENY_EXACT_NAMES: frozenset[str] = frozenset(
-    {
-        ".env",
-        ".envrc",
-        ".secrets",
-        ".claude.json",
-        ".netrc",
-        ".npmrc",
-        ".pypirc",
-        ".htpasswd",
-        "credentials.json",
-        "secrets.json",
-        "authorized_keys",
-        "known_hosts",
-    }
-)
-_ALLOW_ENV_EXCEPTIONS: frozenset[str] = frozenset({".env.example"})
-_DENY_SUFFIXES: tuple[str, ...] = (
-    # Private keys / certificates / keystores
-    ".pem",
-    ".key",
-    ".p12",
-    ".pfx",
-    ".jks",
-    ".keystore",
-    ".ppk",
-    ".p8",
-    ".gpg",
-    ".asc",
-    # SQLite databases & journals
-    ".db",
-    ".db-wal",
-    ".db-shm",
-    ".sqlite",
-    ".sqlite-wal",
-    ".sqlite-shm",
-    ".sqlite3",
-    ".sqlite3-wal",
-    ".sqlite3-shm",
-    # Raw tabular / document formats (never bypass PII/schema peek gates like bin/peek.py)
-    ".xlsx",
-    ".xlsm",
-    ".xls",
-    ".csv",
-    ".tsv",
-    ".pdf",
-    ".parquet",
-    ".docx",
-    ".doc",
-)
-_DENY_KEY_PREFIXES: tuple[str, ...] = (
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "id_dsa",
-)
-_DENY_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
-    {
-        (".claude", "projects"),
-        (".claude", "settings.local.json"),
-        (".aws", "credentials"),
-        (".ssh", "config"),
-        (".git", "config"),
-    }
-)
 _EXTRA_CPP_SUFFIXES: frozenset[str] = frozenset({".c", ".cxx", ".hh", ".hxx"})
 _JSX_SUFFIXES: frozenset[str] = frozenset({".tsx", ".jsx"})
-_MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown"})
+_MD_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".config"})
 _DIR_EXPAND_SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -266,51 +213,6 @@ _DIR_EXPAND_SOURCE_ANCESTORS: frozenset[str] = frozenset(
     {"src", "lib", "pkg", "java", "kotlin", "scala", "python", "packages", "crates"}
 )
 _DIR_EXPAND_SUFFIXES: frozenset[str] = SUPPORTED_SKELETON_SUFFIXES
-
-
-class SecurityError(ValueError):
-    """Raised when a path or input violates Blue-Team confinement or deny-list rules."""
-
-
-def _split_components_lower(raw_path: str) -> list[str]:
-    norm = raw_path.replace("\\", "/")
-    return [part.lower() for part in norm.split("/") if part and part != "."]
-
-
-def _matches_deny_list(raw_path: str) -> bool:
-    """Return True if ANY component or basename violates the unconditional deny-list."""
-    parts = _split_components_lower(raw_path)
-    if not parts:
-        return False
-
-    # Block sensitive path pairs anywhere in path (case-insensitive)
-    for idx in range(len(parts) - 1):
-        if (parts[idx], parts[idx + 1]) in _DENY_PATH_PAIRS:
-            return True
-
-    # Block any directory or file segment matching .secrets*, .claude.json, or .env* (except .env.example)
-    for part in parts:
-        if part == ".secrets" or part.startswith(".secrets."):
-            return True
-        if part == ".claude.json":
-            return True
-        if (
-            part == ".env"
-            or part == ".envrc"
-            or (part.startswith((".env.", ".env-", ".env_")) and part not in _ALLOW_ENV_EXCEPTIONS)
-        ):
-            return True
-
-    base = parts[-1]
-    if base in _ALLOW_ENV_EXCEPTIONS:
-        return False
-    if base in _DENY_EXACT_NAMES:
-        return True
-    if any(base.endswith(suf) for suf in _DENY_SUFFIXES):
-        return True
-    if any(base.startswith(pfx) for pfx in _DENY_KEY_PREFIXES):
-        return True
-    return False
 
 
 def _is_within_root(real_path: str, real_root: str) -> bool:
@@ -1479,10 +1381,17 @@ class PrismMCPServer:
             raw = fh.read(file_cap + 1)
         if len(raw) > file_cap:
             raise ValueError(f"File {label!r} exceeds per-file size limit ({file_cap:,} bytes).")
-        if b"\x00" in raw[:8192]:
-            raise ValueError(f"Binary file refused: {label}")
-
-        text = raw.decode("utf-8", errors="replace")
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")) and not raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            try:
+                text = raw.decode("utf-16")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Binary file refused: {label}") from exc
+            if "\x00" in text[:4096]:
+                raise ValueError(f"Binary file refused: {label}")
+        else:
+            if b"\x00" in raw[:8192]:
+                raise ValueError(f"Binary file refused: {label}")
+            text = raw.decode("utf-8", errors="replace")
         compact = self._compact_event_label(real, matched_root)
         fp = _FileFingerprint(
             label=label,
@@ -1520,7 +1429,14 @@ class PrismMCPServer:
                 kept_dirs.append(d)
             dirnames[:] = kept_dirs
             for fn in sorted(filenames):
-                if Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES:
+                fn_low = fn.lower()
+                if (
+                    Path(fn).suffix.lower() not in _DIR_EXPAND_SUFFIXES
+                    and fn not in SUPPORTED_SKELETON_FILENAMES
+                    and not fn.startswith("Kconfig.")
+                    and not fn_low.endswith(("_defconfig", "-defconfig"))
+                    and not fn_low.startswith("config-")
+                ):
                     continue
                 cand_f = os.path.join(dirpath, fn)
                 if os.path.islink(cand_f):
@@ -1534,6 +1450,16 @@ class PrismMCPServer:
                     continue
                 file_cap = MAX_MD_FILE_BYTES if Path(real_f).suffix.lower() in _MD_SUFFIXES else MAX_FILE_BYTES
                 if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_size > file_cap:
+                    continue
+                try:
+                    with open(real_f, "rb") as _fh:
+                        _head = _fh.read(8192)
+                except OSError:
+                    continue
+                if b"\x00" in _head and not (
+                    _head.startswith((b"\xff\xfe", b"\xfe\xff"))
+                    and not _head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"))
+                ):
                     continue
                 found.append(real_f)
                 if len(found) >= max_count:
@@ -2123,7 +2049,8 @@ class PrismMCPServer:
 
         # Exact 1-indexed line-range hydration (replaces `sed -n` / `head` shell bypasses)
         if raw_lines:
-            src_lines = text.splitlines(keepends=True)
+            from prism.skeleton import split_source_lines
+            src_lines = split_source_lines(text, keepends=True)
             total_lines = len(src_lines)
             for spec in raw_lines:
                 m = _LINE_RANGE_RX.match(spec)
@@ -2583,8 +2510,10 @@ class PrismMCPServer:
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             non_atomic = scan_non_atomic_writes(sources_by_ev, ev_by_ev_lbl, max_findings=10)
             policy = scan_policy_scars(sources_by_ev, max_findings=10)
+            graph_spec = compute_graph_spectrum(sources_by_ev, events_by_path=ev_by_ev_lbl, max_modes=6)
             audit_block: dict[str, Any] = {
                 "mode": audit_mode,
+                "graph_spectrum": graph_spec,
                 "non_atomic_writes": non_atomic,
                 "policy_scars": policy,
             }
