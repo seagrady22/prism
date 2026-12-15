@@ -1273,6 +1273,11 @@ __all__ = [
     "extract_textx_parser_comb_skeleton",
     "extract_xcix_xcassets_snap_skeleton",
     "extract_neuron_hoc_neuroml_skeleton",
+    "extract_nmodl_wfdb_biosignal_skeleton",
+    "extract_sil_flextext_lift_sfm_skeleton",
+    "extract_flight_aero_sim_skeleton",
+    "extract_seismo_climate_model_skeleton",
+    "extract_optics_openrpc_hol_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2249,6 +2254,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".textx", ".javacc", ".parsimonious", ".pyparsing", ".chumsky", ".nom", ".winnow",
         ".xcix", ".xcassets", ".snap",
         ".hoc", ".nml2", ".kegg", ".traml",
+        ".nmodl", ".hea", ".wfdb",
+        ".flextext", ".lift", ".sfm",
+        ".jsbsim", ".yasim", ".airfoil", ".xfoil", ".xfl", ".openrocket",
+        ".ndk", ".nordic", ".sfile", ".wrf", ".roms", ".mitgcm", ".cesm", ".nemo",
+        ".zemax", ".codev", ".lumerical", ".eznec", ".openrpc", ".legalruleml", ".nuprl", ".lambdaprolog",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13810,6 +13820,36 @@ def extract_neuron_hoc_neuroml_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_nmodl_wfdb_biosignal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier248 import extract_nmodl_wfdb_biosignal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sil_flextext_lift_sfm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier248 import extract_sil_flextext_lift_sfm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_flight_aero_sim_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier248 import extract_flight_aero_sim_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_seismo_climate_model_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier248 import extract_seismo_climate_model_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_optics_openrpc_hol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier248 import extract_optics_openrpc_hol_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16367,6 +16407,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_xcix_xcassets_snap_skeleton(source, path, band=band)
     if suf in (".hoc", ".nml2", ".kegg", ".traml"):
         return extract_neuron_hoc_neuroml_skeleton(source, path, band=band)
+    if suf in (".nmodl", ".hea", ".wfdb"):
+        return extract_nmodl_wfdb_biosignal_skeleton(source, path, band=band)
+    if suf in (".flextext", ".lift", ".sfm"):
+        return extract_sil_flextext_lift_sfm_skeleton(source, path, band=band)
+    if suf in (".jsbsim", ".yasim", ".airfoil", ".xfoil", ".xfl", ".openrocket"):
+        return extract_flight_aero_sim_skeleton(source, path, band=band)
+    if suf in (".ndk", ".nordic", ".sfile", ".wrf", ".roms", ".mitgcm", ".cesm", ".nemo"):
+        return extract_seismo_climate_model_skeleton(source, path, band=band)
+    if suf in (".zemax", ".codev", ".lumerical", ".eznec", ".openrpc", ".legalruleml", ".nuprl", ".lambdaprolog"):
+        return extract_optics_openrpc_hol_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

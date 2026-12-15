@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v394"
+    assert PARSER_CACHE_VERSION == "prism-skel-v395"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12658,6 +12658,38 @@ def test_java_cs_static_brace_init_field_heal26() -> None:
     _assert_disjoint_invariants(cevs, len(cs_src.splitlines()))
     cids = [e.event_id for e in cevs]
     assert any(i.endswith("::Registry.Items") for i in cids), cids
+
+
+def test_tier248_extractors() -> None:
+    # 1. NEURON NMODL & PhysioNet WFDB (.nmodl/.hea/.wfdb, #1222)
+    hea = "100 2 360 650000\n100.dat 212 200 11 1024 995 -22131 0 MLII\n100.dat 212 200 11 1024 1011 20052 0 V5\n"
+    hevs = extract_skeleton(hea, "100.hea")
+    _assert_disjoint_invariants(hevs, len(hea.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 2. SIL FieldWorks, LIFT Lexicon & SFM (.flextext/.lift/.sfm, #1223)
+    sfm = "\\id DICT\n\\lx kasa\n\\ps n\n\\ge house\n"
+    sevs = extract_skeleton(sfm, "dict.sfm")
+    _assert_disjoint_invariants(sevs, len(sfm.splitlines()))
+    assert len(sevs) >= 3, sevs
+
+    # 3. Flight-Dynamics & Aerodynamics (.jsbsim/.yasim/.airfoil/.xfl, #1224)
+    jsb = '<fdm_config name="c172">\n  <metrics><wingarea>174</wingarea></metrics>\n  <aerodynamics><axis name="LIFT"/></aerodynamics>\n</fdm_config>\n'
+    jevs = extract_skeleton(jsb, "c172.jsbsim")
+    _assert_disjoint_invariants(jevs, len(jsb.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+    # 4. Seismology Global-CMT & Climate/Ocean Models (.ndk/.wrf/.roms, #1225)
+    ndk = "PDEW 2020/01/01 00:00:00.0 -15.5 167.2 33.0 5.5 5.4 VANUATU\nC202001010000A B: 10 20 30 S: 12 24 36\n"
+    nevs = extract_skeleton(ndk, "cmt.ndk")
+    _assert_disjoint_invariants(nevs, len(ndk.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 5. Optical/EM, OpenRPC & Higher-Order Logic (.zemax/.openrpc/.nuprl, #1226)
+    zmx = "VERS 140124\nMODE SEQ\nSURF 1\n  TYPE STANDARD\n  CURV 0.012\n"
+    zevs = extract_skeleton(zmx, "lens.zemax")
+    _assert_disjoint_invariants(zevs, len(zmx.splitlines()))
+    assert len(zevs) >= 3, zevs
 
 
 
