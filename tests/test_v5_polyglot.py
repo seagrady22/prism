@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v377"
+    assert PARSER_CACHE_VERSION == "prism-skel-v378"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12138,6 +12138,39 @@ def test_cpp20_template_braced_default_initializer() -> None:
     assert ("omath.Camera", "class") in names, names
     assert ("omath.Camera.aspect", "method") in names, names
     assert ("omath.Camera.set_fov", "method") in names, names
+
+
+def test_tier235_extractors() -> None:
+    """Tier-235 (#1157-#1161 -> 1,161 Universal Languages, Prism v28.2)."""
+    # 1. KDE Konsole/Kate Config & Keytabs (.colorscheme/.keytab, #1157)
+    kc = "[Background]\nColor=30,30,46\n[Foreground]\nColor=205,214,244\n"
+    kevs = extract_skeleton(kc, "dark.colorscheme")
+    _assert_disjoint_invariants(kevs, len(kc.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 2. .NET App/Web Config & Windows WPR (.config/.wprp, #1158)
+    ac = '<configuration>\n  <appSettings>\n    <add key="env" value="prod"/>\n  </appSettings>\n  <runtime/>\n</configuration>\n'
+    aevs = extract_skeleton(ac, "App.config")
+    _assert_disjoint_invariants(aevs, len(ac.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 3. Sublime SBNF Grammar & B4 (.sbnf/.b4, #1159)
+    sb = "NAME = 'Demo'\nmain : ident | number ;\nident : '[a-z]+' ;\n"
+    sevs = extract_skeleton(sb, "lang.sbnf")
+    _assert_disjoint_invariants(sevs, len(sb.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 4. Cito Transpiler & CoreImage Kernel (.ci, #1160)
+    ci = "public class Math {\n  public static int Add(int a, int b) { return a + b; }\n  public static int Sub(int a, int b) { return a - b; }\n}\n"
+    cevs = extract_skeleton(ci, "Math.ci")
+    _assert_disjoint_invariants(cevs, len(ci.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 5. Modern Linter & TerraformIgnore Specs (.terraformignore/.codespellrc, #1161)
+    ti = ".git/\n*.tfstate\nbuild/\n"
+    tevs = extract_skeleton(ti, ".terraformignore")
+    _assert_disjoint_invariants(tevs, len(ti.splitlines()))
+    assert len(tevs) >= 2, tevs
 
 
 

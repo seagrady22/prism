@@ -1208,6 +1208,11 @@ __all__ = [
     "extract_js_bundler_linter_cfg_skeleton",
     "extract_mol_elec_sim_deck_skeleton",
     "extract_lsys_packrat_tracker_skeleton",
+    "extract_kde_konsole_kate_skeleton",
+    "extract_dotnet_wpr_config_skeleton",
+    "extract_sublime_sbnf_b4_skeleton",
+    "extract_cito_coreimage_skeleton",
+    "extract_linter_ignore_policy_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2111,6 +2116,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".webpack", ".rollup", ".vite", ".esbuild", ".babel", ".stylelint", ".grunt", ".gulp", ".parcel",
         ".gromacs", ".openmm", ".hoomd", ".dlpoly", ".gaussian", ".mrcc", ".bagel", ".octopus",
         ".lindenmayer", ".packrat", ".famitracker", ".magefile", ".whitespace",
+        ".colorscheme", ".keytab", ".kateconfig", ".kateschema", ".kdevelop", ".katehlcolor",
+        ".config", ".wprp", ".etw",
+        ".sbnf", ".b4",
+        ".ci",
+        ".terraformignore", ".cspell", ".codespellrc", ".taplo", ".biome", ".oxlint", ".pytest", ".black", ".pre-commit",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2122,6 +2132,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".editorconfig", ".htaccess",
         "PKGBUILD",
         ".gitignore", ".gitattributes", ".dockerignore",
+        ".terraformignore", ".codespellrc",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -13251,6 +13262,36 @@ def extract_lsys_packrat_tracker_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_kde_konsole_kate_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier235 import extract_kde_konsole_kate_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dotnet_wpr_config_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier235 import extract_dotnet_wpr_config_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sublime_sbnf_b4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier235 import extract_sublime_sbnf_b4_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cito_coreimage_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier235 import extract_cito_coreimage_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_linter_ignore_policy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier235 import extract_linter_ignore_policy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15678,6 +15719,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_mol_elec_sim_deck_skeleton(source, path, band=band)
     if suf in (".lindenmayer", ".packrat", ".famitracker", ".magefile", ".whitespace"):
         return extract_lsys_packrat_tracker_skeleton(source, path, band=band)
+    if suf in (".colorscheme", ".keytab", ".kateconfig", ".kateschema", ".kdevelop", ".katehlcolor"):
+        return extract_kde_konsole_kate_skeleton(source, path, band=band)
+    if suf in (".config", ".wprp", ".etw"):
+        return extract_dotnet_wpr_config_skeleton(source, path, band=band)
+    if suf in (".sbnf", ".b4"):
+        return extract_sublime_sbnf_b4_skeleton(source, path, band=band)
+    if suf in (".ci",):
+        return extract_cito_coreimage_skeleton(source, path, band=band)
+    if suf in (".terraformignore", ".cspell", ".codespellrc", ".taplo", ".biome", ".oxlint", ".pytest", ".black", ".pre-commit") or Path(path).name.lower() in (".terraformignore", ".codespellrc"):
+        return extract_linter_ignore_policy_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
