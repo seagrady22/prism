@@ -768,6 +768,11 @@ __all__ = [
     "extract_quantum_eqasm_xbb_qobj_skeleton",
     "extract_toolchain_asdf_mise_lint_skeleton",
     "extract_lsdyna_explicit_fea_deck_skeleton",
+    "extract_closure_soy_dust_template_skeleton",
+    "extract_dotnet_slnx_sqlproj_runsettings_skeleton",
+    "extract_nasa_pvl_ivoa_adql_sci_skeleton",
+    "extract_omg_bpmn2_dmn2_sirius_xml_skeleton",
+    "extract_swig_iface_rockstar_dsl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1168,6 +1173,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".eqasm", ".xbb", ".qobj", ".qsharp", ".braket", ".ionq",
         ".tool-versions", ".mise", ".goreleaser", ".yamllint", ".rubocop",
         ".lsdyna", ".key2", ".dat2", ".inp3", ".gmapping",
+        ".soy", ".dust",
+        ".slnx", ".sqlproj", ".runsettings", ".shfbproj", ".vdproj",
+        ".pvl", ".adql", ".ncdump", ".iraf", ".ucd",
+        ".bpmn2", ".dmn2", ".aird",
+        ".i", ".rock", ".lolcode", ".befunge", ".intercal",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9222,6 +9232,36 @@ def extract_lsdyna_explicit_fea_deck_skeleton(source: str, path: str, *, band: s
     return _fn(source, path, band=band)
 
 
+def extract_closure_soy_dust_template_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier147 import extract_closure_soy_dust_template_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dotnet_slnx_sqlproj_runsettings_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier147 import extract_dotnet_slnx_sqlproj_runsettings_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nasa_pvl_ivoa_adql_sci_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier147 import extract_nasa_pvl_ivoa_adql_sci_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_omg_bpmn2_dmn2_sirius_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier147 import extract_omg_bpmn2_dmn2_sirius_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_swig_iface_rockstar_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier147 import extract_swig_iface_rockstar_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10661,6 +10701,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_toolchain_asdf_mise_lint_skeleton(source, path, band=band)
     if suf in (".lsdyna", ".key2", ".dat2", ".inp3", ".gmapping"):
         return extract_lsdyna_explicit_fea_deck_skeleton(source, path, band=band)
+    if suf in (".soy", ".dust"):
+        return extract_closure_soy_dust_template_skeleton(source, path, band=band)
+    if suf in (".slnx", ".sqlproj", ".runsettings", ".shfbproj", ".vdproj"):
+        return extract_dotnet_slnx_sqlproj_runsettings_skeleton(source, path, band=band)
+    if suf in (".pvl", ".adql", ".ncdump", ".iraf", ".ucd"):
+        return extract_nasa_pvl_ivoa_adql_sci_skeleton(source, path, band=band)
+    if suf in (".bpmn2", ".dmn2", ".aird"):
+        return extract_omg_bpmn2_dmn2_sirius_xml_skeleton(source, path, band=band)
+    if suf in (".i", ".rock", ".lolcode", ".befunge", ".intercal"):
+        return extract_swig_iface_rockstar_dsl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v232"
+    assert PARSER_CACHE_VERSION == "prism-skel-v234"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7694,6 +7694,59 @@ def test_tier146_javaee_a51_qir_toolchain_lsdyna_extractors() -> None:
     devs = extract_skeleton(dyna, "crash.lsdyna")
     _assert_disjoint_invariants(devs, len(dyna.splitlines()))
     assert any("dyna:CONTROL_TERMINATION" in e.event_id for e in devs)
+
+
+def test_tier147_soy_slnx_pvl_bpmn2_swig_extractors() -> None:
+    # 1. Google Closure Soy / DustJS (.soy/.dust, #717)
+    soy = "{namespace app.ui}\n{template .card}\n  {@param title: string}\n  <h1>{$title}</h1>\n{/template}\n"
+    sevs = extract_skeleton(soy, "card.soy")
+    _assert_disjoint_invariants(sevs, len(soy.splitlines()))
+    assert any("soy:template_card" in e.event_id for e in sevs)
+
+    # 2. Modern .NET Solutions & SQL/Test Projects (.slnx/.sqlproj/.runsettings, #718)
+    slnx = '<Solution>\n  <Folder Name="/src/">\n    <Project Path="src/Core.csproj"/>\n  </Folder>\n</Solution>\n'
+    nevs = extract_skeleton(slnx, "App.slnx")
+    _assert_disjoint_invariants(nevs, len(slnx.splitlines()))
+    assert any("sln:Folder_src" in e.event_id for e in nevs)
+
+    # 3. NASA Planetary PVL & IVOA ADQL (.pvl/.adql, #719)
+    pvl = "PDS_VERSION_ID = PDS3\nOBJECT = IMAGE\n  LINES = 1024\nEND_OBJECT = IMAGE\n"
+    pevs = extract_skeleton(pvl, "mars.pvl")
+    _assert_disjoint_invariants(pevs, len(pvl.splitlines()))
+    assert any("pvl:object_IMAGE" in e.event_id for e in pevs)
+
+    # 4. OMG BPMN2 / DMN2 / Sirius XML (.bpmn2/.dmn2/.aird, #720)
+    bpmn = '<bpmn2:definitions id="d1">\n  <bpmn2:process id="order_proc">\n    <bpmn2:serviceTask id="charge" name="ChargeCard"/>\n  </bpmn2:process>\n</bpmn2:definitions>\n'
+    bevs = extract_skeleton(bpmn, "flow.bpmn2")
+    _assert_disjoint_invariants(bevs, len(bpmn.splitlines()))
+    assert any("bpmn:serviceTask_ChargeCard" in e.event_id for e in bevs)
+
+    # 5. SWIG C/C++ Multi-Language Bridge (.i, #721)
+    swig = '%module swigfaiss\n%include "std_vector.i"\n%typemap(in) float* {\n  $1 = NULL;\n}\n%template(FloatVector) std::vector<float>;\nclass IndexFlat {\npublic:\n  void add(int n);\n};\n'
+    wevs = extract_skeleton(swig, "faiss.i")
+    _assert_disjoint_invariants(wevs, len(swig.splitlines()))
+    assert any("swig:template_FloatVector" in e.event_id for e in wevs)
+
+
+def test_csharp_preprocessor_split_modifier_header() -> None:
+    src = (
+        "using System;\n"
+        "namespace Mono.Math {\n"
+        "#if INSIDE_CORLIB\n"
+        "    internal\n"
+        "#else\n"
+        "    public\n"
+        "#endif\n"
+        "    class BigInteger {\n"
+        "        public int Add(int a, int b) {\n"
+        "            return a + b;\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "BigInteger.cs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("BigInteger.Add" in e.event_id for e in evs)
 
 
 

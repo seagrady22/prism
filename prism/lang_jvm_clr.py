@@ -894,6 +894,8 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 parts = list(ml[i:open_at[0]]) + [ml[open_at[0]][: open_at[1]]]
             else:
                 parts = list(ml[i : end + 1])
+            if hash_lines:
+                parts = [p for p in parts if not p.lstrip().startswith("#") or p.lstrip().startswith('#"')]
             header = " ".join(" ".join(parts).split())
             header = _CS_ATTR_LEAD_RX.sub("", header) if cs else " ".join(_ANNOT_RX.sub(" ", header).split())
             res = classify(header.rstrip(";").strip(), cls, ckind, open_at is not None)
