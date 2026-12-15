@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v319"
+    assert PARSER_CACHE_VERSION == "prism-skel-v321"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10431,6 +10431,58 @@ def test_tier199_extractors() -> None:
     _assert_disjoint_invariants(rb_evs, len(rb_src.splitlines()))
     c_ev = next(e for e in rb_evs if "Net::HTTP::STATUS_CODES" in e.event_id)
     assert c_ev.start_line == 2 and c_ev.end_line == 5, rb_evs
+
+
+def test_tier200_extractors() -> None:
+    """Tier-200 (#982-#986 -> 986 Universal Languages, Prism v24.7)."""
+    # 1. CVC / CVC4 SMT (.cvc, #982)
+    cvc = "x, y: INT;\nASSERT x + y = 10;\nQUERY x > 0;\n"
+    cevs = extract_skeleton(cvc, "arith.cvc")
+    _assert_disjoint_invariants(cevs, len(cvc.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. Smalltalk STON (.ston, #983)
+    st = "OrderedCollection [\n  Point { #x : 1, #y : 2 },\n  Point { #x : 3, #y : 4 }\n]\n"
+    sevs = extract_skeleton(st, "points.ston")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert len(sevs) >= 1, sevs
+
+    # 3. Groovy .gvy (#984)
+    gv = "package demo\nclass Greeter {\n  def hello(name) { println name }\n}\n"
+    gevs = extract_skeleton(gv, "greeter.gvy")
+    _assert_disjoint_invariants(gevs, len(gv.splitlines()))
+    assert len(gevs) >= 1, gevs
+
+    # 4. YAP Prolog (.yap, #985)
+    yp = ":- module(lists, [append/3]).\nappend([], L, L).\nappend([H|T], L, [H|R]) :- append(T, L, R).\n"
+    yevs = extract_skeleton(yp, "lists.yap")
+    _assert_disjoint_invariants(yevs, len(yp.splitlines()))
+    assert len(yevs) >= 2, yevs
+
+    # 5. MetaImage / NRRD (.mhd, #986)
+    mh = "ObjectType = Image\nNDims = 3\nDimSize = 128 128 64\nElementType = MET_SHORT\nElementDataFile = vol.raw\n"
+    mevs = extract_skeleton(mh, "scan.mhd")
+    _assert_disjoint_invariants(mevs, len(mh.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # Wave 206 core heal: Haskell multi-line QuasiQuote (`[r| ... |]`) containing col-0 lines
+    hs_qq = (
+        "{-# LANGUAGE QuasiQuotes #-}\n"
+        "module Html where\n"
+        "heading :: String\n"
+        "heading =\n"
+        "  [r|\n"
+        "<!doctype html>\n"
+        "<html></html>\n"
+        "|]\n"
+        "footer :: String\n"
+        'footer = "ok"\n'
+    )
+    h_evs = extract_skeleton(hs_qq, "Html.hs")
+    _assert_disjoint_invariants(h_evs, len(hs_qq.splitlines()))
+    hd_ev = next(e for e in h_evs if "heading" in e.event_id)
+    assert hd_ev.start_line == 3 and hd_ev.end_line == 8, h_evs
+    assert any("footer" in e.event_id for e in h_evs), h_evs
 
 
 

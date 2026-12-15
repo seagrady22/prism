@@ -1785,17 +1785,36 @@ _HS_KW_SKIP = frozenset({
 })
 
 
+_HS_QQ_OPEN_RX = re.compile(r"\[(?:[A-Za-z_][A-Za-z0-9_'.]*)?\|")
+
+
 def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
-    """Blank `--` / nested `{- ... -}` comments and quoted strings (incl. Haskell §2.6 `\\...\\` string gaps)."""
+    """Blank `--` / nested `{- ... -}` comments, QuasiQuotes (`[qq| ... |]`), and quoted strings (incl. Haskell §2.6 `\\...\\` string gaps)."""
     out: list[str] = []
     block_depth = 0
     in_str = False
     in_str_gap = False
-    for line in lines:
+    in_qq = False
+    last_qq_close = max((idx for idx, ln in enumerate(lines) if "|]" in ln), default=-1)
+    for line_idx, line in enumerate(lines):
         buf: list[str] = []
         i = 0
         n = len(line)
         while i < n:
+            if in_qq:
+                q = line.find("|]", i)
+                if q < 0:
+                    buf.append(" " * (n - i))
+                    i = n
+                else:
+                    # Keep closing `|]` indented in masked output so `_hs_block_end` includes col-0 `|]` lines
+                    if q == 0 and not buf:
+                        buf.append(" |]")
+                    else:
+                        buf.append(" " * (q - i) + "|]")
+                    i = q + 2
+                    in_qq = False
+                continue
             if block_depth > 0:
                 if line.startswith("{-", i):
                     block_depth += 1
@@ -1870,6 +1889,13 @@ def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
                     buf.append(" " * (j + 1 - i))
                     i = j + 1
                     continue
+            if ch == "[" and line_idx <= last_qq_close:
+                m_qq = _HS_QQ_OPEN_RX.match(line, i)
+                if m_qq:
+                    in_qq = True
+                    buf.append(" " * (m_qq.end() - i))
+                    i = m_qq.end()
+                    continue
             buf.append(ch)
             i += 1
         out.append("".join(buf))
@@ -1915,16 +1941,16 @@ def _hs_block_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, n
             # CPP directive (`#ifdef`, `#else`, `#endif`): keep scanning only if indented body follows
             j += 1
             continue
-        if raw[0].isspace():
+        if raw[0].isspace() or (m.strip() and m[0].isspace()):
             end_idx = j
             j += 1
             continue
         if not m.strip():
-            # Top-level comment line: peek ahead — if indented code follows, it's inside the block
+            # Top-level comment or QuasiQuote interior line: peek ahead — if indented code or `|]` follows, it's inside the block
             k = j + 1
             while k < n and (not lines[k].strip() or not masked[k].strip()):
                 k += 1
-            if k < n and lines[k][0].isspace():
+            if k < n and (lines[k][0].isspace() or (masked[k].strip() and masked[k][0].isspace())):
                 j += 1
                 continue
             break

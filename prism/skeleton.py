@@ -1033,6 +1033,11 @@ __all__ = [
     "extract_fortran_fypp_cuf_skeleton",
     "extract_cakephp_ctp_ruby_builder_skeleton",
     "extract_erlang_escript_stata_smcl_skeleton",
+    "extract_cvc_cvc4_smt_skeleton",
+    "extract_smalltalk_ston_slate_skeleton",
+    "extract_groovy_gvy_bloop_skeleton",
+    "extract_yap_kawa_rkts_skeleton",
+    "extract_nrrd_metaimage_stata_dct_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1760,6 +1765,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fypp", ".fpp", ".cuf", ".hpf",
         ".ctp", ".builder", ".rjs",
         ".escript", ".sthlp", ".smcl",
+        ".cvc", ".cvc4",
+        ".ston", ".slate",
+        ".gvy", ".gy", ".bloop",
+        ".yap", ".kawa", ".rkts",
+        ".nrrd", ".mhd", ".mha", ".dct",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11525,6 +11535,36 @@ def extract_erlang_escript_stata_smcl_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_cvc_cvc4_smt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier200 import extract_cvc_cvc4_smt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_smalltalk_ston_slate_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier200 import extract_smalltalk_ston_slate_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_groovy_gvy_bloop_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier200 import extract_groovy_gvy_bloop_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_yap_kawa_rkts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier200 import extract_yap_kawa_rkts_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nrrd_metaimage_stata_dct_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier200 import extract_nrrd_metaimage_stata_dct_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13600,6 +13640,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cakephp_ctp_ruby_builder_skeleton(source, path, band=band)
     if suf in (".escript", ".sthlp", ".smcl"):
         return extract_erlang_escript_stata_smcl_skeleton(source, path, band=band)
+    if suf in (".cvc", ".cvc4"):
+        return extract_cvc_cvc4_smt_skeleton(source, path, band=band)
+    if suf in (".ston", ".slate"):
+        return extract_smalltalk_ston_slate_skeleton(source, path, band=band)
+    if suf in (".gvy", ".gy", ".bloop"):
+        return extract_groovy_gvy_bloop_skeleton(source, path, band=band)
+    if suf in (".yap", ".kawa", ".rkts"):
+        return extract_yap_kawa_rkts_skeleton(source, path, band=band)
+    if suf in (".nrrd", ".mhd", ".mha", ".dct"):
+        return extract_nrrd_metaimage_stata_dct_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
