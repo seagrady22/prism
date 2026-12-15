@@ -1051,6 +1051,7 @@ def build_codex_argv(
     permission_mode: str = "plan",
     readonly: bool = False,
     sandbox: str | None = None,
+    strict_mcp: bool = True,
     disable_mcp_servers: Sequence[str] = (),
     ephemeral: bool = False,
     output_schema_path: str | Path | None = None,
@@ -1080,10 +1081,14 @@ def build_codex_argv(
         "codex",
         "exec",
         "--json",
+        "--color", "never",
         "--sandbox", eff_sandbox,
         "-c", 'approval_policy="never"',
         "-m", resolved_model,
     ]
+    if strict_mcp:
+        # Codex CLI 0.177+: ignore $CODEX_HOME/config.toml (strips unrelated user MCPs) while keeping auth.
+        argv.append("--ignore-user-config")
     if effort:
         codex_effort = "xhigh" if effort == "max" else str(effort)
         argv.extend(["-c", f"model_reasoning_effort={_toml_str(codex_effort)}"])
@@ -1220,14 +1225,18 @@ def parse_codex_jsonl_output(
         elif etype == "turn.failed":
             saw_failure = True
             err = ev.get("error")
+            msg_s = ""
             if isinstance(err, dict) and err.get("message"):
-                error_messages.append(str(err["message"]))
+                msg_s = str(err["message"])
             elif isinstance(err, str) and err:
-                error_messages.append(err)
+                msg_s = err
+            if msg_s and msg_s not in error_messages:
+                error_messages.append(msg_s)
         elif etype == "error":
             saw_failure = True
-            if ev.get("message"):
-                error_messages.append(str(ev["message"]))
+            msg_s = str(ev["message"]) if ev.get("message") else ""
+            if msg_s and msg_s not in error_messages:
+                error_messages.append(msg_s)
 
     # Normalize cached_input_tokens (subset of input_tokens) -> uncached input + cache_read
     cache_read = min(max(0, cached_in_tok), max(0, raw_in_tok))
@@ -1770,6 +1779,7 @@ def _resolve_runner_argv(
             effort=effort,
             permission_mode=permission_mode,
             readonly=readonly,
+            strict_mcp=strict_mcp,
             disable_mcp_servers=disable_mcp_servers if strict_mcp else (),
             ephemeral=ephemeral,
             output_schema_path=output_schema_path,

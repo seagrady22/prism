@@ -434,7 +434,8 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
         output_schema_path=tmp_path / "handoff.schema.json",
         skip_git_repo_check=True,
     )
-    assert ro_argv[:3] == ["codex", "exec", "--json"]
+    assert ro_argv[:5] == ["codex", "exec", "--json", "--color", "never"]
+    assert "--ignore-user-config" in ro_argv
     assert ro_argv[ro_argv.index("--sandbox") + 1] == "read-only"
     assert ro_argv[ro_argv.index("-m") + 1] == "gpt-6.3-astra"
     assert 'approval_policy="never"' in ro_argv
@@ -484,16 +485,18 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     tel_unknown = parse_codex_jsonl_output(jsonl_ok, model="custom-future-model")
     assert tel_unknown is not None and tel_unknown["total_cost_usd"] == 0.0 and tel_unknown["cost_estimated"] is False
 
-    # turn.failed and truncated stream both flip is_error=True
+    # turn.failed + duplicate error event deduplicate cleanly and flip is_error=True
     jsonl_fail = "\n".join(
         [
             json.dumps({"type": "thread.started", "thread_id": "t-fail"}),
             json.dumps({"type": "turn.started"}),
+            json.dumps({"type": "error", "message": "stream ended unexpectedly"}),
             json.dumps({"type": "turn.failed", "error": {"message": "stream ended unexpectedly"}}),
         ]
     )
     tel_fail = parse_codex_jsonl_output(jsonl_fail, model="astra")
-    assert tel_fail is not None and tel_fail["is_error"] is True and "stream ended" in tel_fail["error_message"]
+    assert tel_fail is not None and tel_fail["is_error"] is True
+    assert tel_fail["error_message"] == "stream ended unexpectedly"
 
     jsonl_trunc = json.dumps({"type": "thread.started", "thread_id": "t-trunc"}) + "\n" + json.dumps({"type": "turn.started"})
     tel_trunc = parse_codex_jsonl_output(jsonl_trunc, model="astra")
