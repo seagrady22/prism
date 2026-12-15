@@ -1093,6 +1093,11 @@ __all__ = [
     "extract_borgo_myr_chapel_skeleton",
     "extract_nimcfg_systemd_skeleton",
     "extract_contcar_turbomole_skeleton",
+    "extract_vhdl_inst_template_skeleton",
+    "extract_pfam_alignment_skeleton",
+    "extract_gold_jflex_grammar_skeleton",
+    "extract_cobol_itk_skeleton",
+    "extract_aafig_mpx_changelog_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1880,6 +1885,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".borgo", ".myr", ".chapel", ".sisal",
         ".nimcfg", ".foreman", ".systemd",
         ".contcar", ".turbomole",
+        ".vhi", ".vha",
+        ".pfam",
+        ".gold", ".jf",
+        ".cobol", ".itk",
+        ".aafigure", ".mpx", ".changelog",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12035,6 +12045,36 @@ def extract_contcar_turbomole_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_vhdl_inst_template_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier212 import extract_vhdl_inst_template_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pfam_alignment_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier212 import extract_pfam_alignment_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gold_jflex_grammar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier212 import extract_gold_jflex_grammar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cobol_itk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier212 import extract_cobol_itk_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aafig_mpx_changelog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier212 import extract_aafig_mpx_changelog_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14230,6 +14270,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nimcfg_systemd_skeleton(source, path, band=band)
     if suf in (".contcar", ".turbomole"):
         return extract_contcar_turbomole_skeleton(source, path, band=band)
+    if suf in (".vhi", ".vha"):
+        return extract_vhdl_inst_template_skeleton(source, path, band=band)
+    if suf in (".pfam",):
+        return extract_pfam_alignment_skeleton(source, path, band=band)
+    if suf in (".gold", ".jf"):
+        return extract_gold_jflex_grammar_skeleton(source, path, band=band)
+    if suf in (".cobol", ".itk"):
+        return extract_cobol_itk_skeleton(source, path, band=band)
+    if suf in (".aafigure", ".mpx", ".changelog"):
+        return extract_aafig_mpx_changelog_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

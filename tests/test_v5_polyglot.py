@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v339"
+    assert PARSER_CACHE_VERSION == "prism-skel-v341"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10996,6 +10996,56 @@ def test_julia_toplevel_macro_decl_coalescing() -> None:
     assert len(evs) == 2, evs
     assert all(e.end_line - e.start_line + 1 <= 80 for e in evs)
     assert sum(e.end_line - e.start_line + 1 for e in evs) == 100
+
+
+def test_tier212_extractors() -> None:
+    """Tier-212 (#1042-#1046 -> 1,046 Universal Languages, Prism v25.9)."""
+    # 1. VHDL Instantiation Templates (.vhi, #1042)
+    vh = "COMPONENT alu\n  PORT(a : IN std_logic);\nEND COMPONENT;\nInst_alu: alu PORT MAP(a => sig);\n"
+    vevs = extract_skeleton(vh, "alu.vhi")
+    _assert_disjoint_invariants(vevs, len(vh.splitlines()))
+    assert len(vevs) >= 2, vevs
+
+    # 2. Pfam Seed Alignments (.pfam, #1043)
+    pf = "# STOCKHOLM 1.0\n#=GF ID Piwi\n#=GF AC PF02171\nSEQ1 ACDEF\n//\n"
+    pevs = extract_skeleton(pf, "fam.pfam")
+    _assert_disjoint_invariants(pevs, len(pf.splitlines()))
+    assert len(pevs) >= 4, pevs
+
+    # 3. GOLD / JFlex Grammars (.gold/.jf, #1044)
+    gd = "Ident = {Letter}+\n<Expr> ::= <Expr> '+' Ident | Ident\n"
+    gevs = extract_skeleton(gd, "expr.gold")
+    _assert_disjoint_invariants(gevs, len(gd.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 4. GNU COBOL / Itk (.cobol, #1045)
+    cb = "IDENTIFICATION DIVISION.\nPROGRAM-ID. PAY.\nPROCEDURE DIVISION.\n  STOP RUN.\n"
+    cevs = extract_skeleton(cb, "pay.cobol")
+    _assert_disjoint_invariants(cevs, len(cb.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 5. AAFigure / MetaPost / Changelog (.changelog, #1046)
+    cl = "2026-01-01 v1.2.0\n  * Fixed bug\n2025-12-01 v1.1.0\n  * Added feature\n"
+    levs = extract_skeleton(cl, "NEWS.changelog")
+    _assert_disjoint_invariants(levs, len(cl.splitlines()))
+    assert len(levs) >= 2, levs
+
+
+def test_swift_leading_comma_and_bracket_extension() -> None:
+    """Wave 218 double heal: Swift leading-comma conformance list & `extension [T]` shorthand."""
+    src = (
+        "class PrefsVC: NSWindowController\n"
+        "    , NSTableViewDataSource, NSTableViewDelegate {\n"
+        "    func reload() {}\n"
+        "}\n"
+        "extension [String] {\n"
+        "    func trimmed() -> [String] { self }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Prefs.swift")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::", 1)[1] for e in evs}
+    assert "PrefsVC.reload" in ids and "[String].trimmed" in ids, ids
 
 
 

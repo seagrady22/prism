@@ -367,7 +367,7 @@ _KOTLIN_LEAD_RX = re.compile(
     r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|by)\b"
     r"|(?:(?:private|protected|internal|public)\s+)?(?:get|set)\b\s*(?:\(|$))"
 )
-_SWIFT_LEAD_RX = re.compile(r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|throws|rethrows)\b)")
+_SWIFT_LEAD_RX = re.compile(r"\s*(?:,|\.|\?|:|=|\{|->|&&|\|\||(?:where|else|throws|rethrows)\b)")
 _SCALA_LEAD_RX = re.compile(r"\s*(?:\.|\?|:|=|\{|=>|&&|\|\||(?:extends|with|derives|match|else|yield)\b)")
 _IMPORT_NAME_RX = re.compile(r"^\s*(?:@\w+\s+)?(?:global\s+)?(package|import|using|export|part|library)\s+(.*?)\s*;?\s*$")
 
@@ -735,7 +735,9 @@ _SW_INIT_RX = re.compile(r"^" + _SW_MODS + r"(init|subscript)\s*[?!]?\s*(?:<[^>]
 _SW_DEINIT_RX = re.compile(r"^deinit\b")
 _SW_PROP_RX = re.compile(r"^" + _SW_MODS + r"(?:let|var)\s+(" + _SW_NAME + r")")
 _SW_ALIAS_RX = re.compile(r"^" + _SW_MODS + r"(?:typealias|associatedtype)\s+(" + _SW_NAME + r")")
-_SW_TYPE_RX = re.compile(r"^" + _SW_MODS + r"(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_][\w.]*)")
+_SW_TYPE_RX = re.compile(
+    r"^" + _SW_MODS + r"(class|struct|enum|protocol|actor|extension)\s+(\[[^\]]+\]|[A-Za-z_][\w.]*)"
+)
 _SW_MACRO_BLOCK_RX = re.compile(r"^#([A-Z][A-Za-z0-9_]*)\b")
 
 
@@ -759,7 +761,7 @@ def _classify_swift(h: str, cls: str, ckind: str, has_body: bool):
         return ("member", m.group(1).strip("`"), "const")
     m = _SW_TYPE_RX.match(h)
     if m:
-        return ("type", m.group(2), m.group(1))
+        return ("type", re.sub(r"\s+", "", m.group(2)), m.group(1))
     if has_body:
         m = _SW_MACRO_BLOCK_RX.match(h)
         if m:
