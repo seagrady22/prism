@@ -1028,6 +1028,11 @@ __all__ = [
     "extract_capistrano_cap_skeleton",
     "extract_x11_session_keybind_skeleton",
     "extract_snmp_smiv2_mib_skeleton",
+    "extract_metamath_mm0_mm1_skeleton",
+    "extract_ocaml_eliom_ocp_skeleton",
+    "extract_fortran_fypp_cuf_skeleton",
+    "extract_cakephp_ctp_ruby_builder_skeleton",
+    "extract_erlang_escript_stata_smcl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1750,6 +1755,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".cap",
         ".xsession", ".xprofile", ".xbindkeysrc", ".xscreensaver",
         ".snmp", ".mibs", ".smiv2",
+        ".mm0", ".mm1",
+        ".eliom", ".eliomi", ".ocp", ".ml4",
+        ".fypp", ".fpp", ".cuf", ".hpf",
+        ".ctp", ".builder", ".rjs",
+        ".escript", ".sthlp", ".smcl",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11485,6 +11495,36 @@ def extract_snmp_smiv2_mib_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_metamath_mm0_mm1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier199 import extract_metamath_mm0_mm1_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ocaml_eliom_ocp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier199 import extract_ocaml_eliom_ocp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fortran_fypp_cuf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier199 import extract_fortran_fypp_cuf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cakephp_ctp_ruby_builder_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier199 import extract_cakephp_ctp_ruby_builder_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_erlang_escript_stata_smcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier199 import extract_erlang_escript_stata_smcl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13550,6 +13590,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_x11_session_keybind_skeleton(source, path, band=band)
     if suf in (".snmp", ".mibs", ".smiv2"):
         return extract_snmp_smiv2_mib_skeleton(source, path, band=band)
+    if suf in (".mm0", ".mm1"):
+        return extract_metamath_mm0_mm1_skeleton(source, path, band=band)
+    if suf in (".eliom", ".eliomi", ".ocp", ".ml4"):
+        return extract_ocaml_eliom_ocp_skeleton(source, path, band=band)
+    if suf in (".fypp", ".fpp", ".cuf", ".hpf"):
+        return extract_fortran_fypp_cuf_skeleton(source, path, band=band)
+    if suf in (".ctp", ".builder", ".rjs"):
+        return extract_cakephp_ctp_ruby_builder_skeleton(source, path, band=band)
+    if suf in (".escript", ".sthlp", ".smcl"):
+        return extract_erlang_escript_stata_smcl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

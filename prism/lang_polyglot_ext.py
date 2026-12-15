@@ -324,6 +324,28 @@ _EX_END_RX = re.compile(r"(?<!:)\bend\b(?!:)")
 _EX_INLINE_DO_RX = re.compile(r"(?:,\s*|\A\s*)do:")
 
 
+def _find_unescaped(line: str, needle: str, start: int = 0) -> int:
+    """Return index of first unescaped occurrence of `needle` in `line[start:]`, or -1."""
+    pos = start
+    while True:
+        q = line.find(needle, pos)
+        if q < 0:
+            return -1
+        bs = 0
+        k = q - 1
+        while k >= 0 and line[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 0:
+            return q
+        pos = q + len(needle)
+
+
+def _is_elixir_heredoc_close(line: str, delim: str) -> bool:
+    """Elixir heredoc closers (`\"\"\"` or `'''`) must be preceded only by whitespace on their line."""
+    return line.lstrip().startswith(delim)
+
+
 def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
     """Blank `#` comments, `\"\"\"`/`'''` heredocs, sigils, and quoted strings preserving line count."""
     out: list[str] = []
@@ -335,14 +357,25 @@ def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
         n = len(line)
         while i < n:
             if heredoc is not None:
-                q = line.find(heredoc, i)
-                if q < 0:
-                    buf.append(" " * (n - i))
-                    i = n
+                if i == 0:
+                    ls = line.lstrip()
+                    if ls.startswith(heredoc):
+                        q = n - len(ls)
+                        buf.append(" " * (q + 3))
+                        i = q + 3
+                        heredoc = None
+                    else:
+                        buf.append(" " * n)
+                        i = n
                 else:
-                    buf.append(" " * (q + 3 - i))
-                    i = q + 3
-                    heredoc = None
+                    q = _find_unescaped(line, heredoc, i)
+                    if q < 0:
+                        buf.append(" " * (n - i))
+                        i = n
+                    else:
+                        buf.append(" " * (q + 3 - i))
+                        i = q + 3
+                        heredoc = None
                 continue
             if sigil_state is not None:
                 closer, raw_sigil = sigil_state
@@ -444,12 +477,15 @@ def _attach_elixir_leading(lines: Sequence[str], masked: Sequence[str], idx: int
             cur = prev_idx
             continue
         # Walk back over a `@doc """..."""` or `@doc ~S"""..."""` heredoc directly above
-        if prev.endswith('"""') or prev.endswith("'''"):
+        if (prev.endswith('"""') and not prev.endswith('\\"""')) or (
+            prev.endswith("'''") and not prev.endswith("\\'''")
+        ):
             delim = prev[-3:]
             k = prev_idx
-            if prev.count(delim) == 1:
+            first_u = _find_unescaped(prev, delim, 0)
+            if first_u < 0 or _find_unescaped(prev, delim, first_u + 3) < 0:
                 k -= 1
-                while k >= floor and delim not in lines[k]:
+                while k >= floor and _find_unescaped(lines[k], delim, 0) < 0:
                     k -= 1
             if k >= floor and _EX_ATTR_RX.match(lines[k].strip()):
                 cur = k
@@ -550,10 +586,11 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
             # Standalone `@moduledoc """..."""` / `@moduledoc ~S"""..."""` inside a module
             if _EX_MODDOC_RX.match(lines[i]) and ('"""' in lines[i] or "'''" in lines[i]):
                 delim = '"""' if '"""' in lines[i] else "'''"
+                open_pos = _find_unescaped(lines[i], delim, 0)
                 end_doc = i
-                if lines[i].count(delim) == 1:
+                if open_pos >= 0 and _find_unescaped(lines[i], delim, open_pos + 3) < 0:
                     end_doc = i + 1
-                    while end_doc < end_lim and delim not in lines[end_doc]:
+                    while end_doc < end_lim and not _is_elixir_heredoc_close(lines[end_doc], delim):
                         end_doc += 1
                     if end_doc >= end_lim:
                         end_doc = end_lim - 1
@@ -749,10 +786,10 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 first = _attach_elixir_leading(lines, masked, i, floor)
                 end_idx = i
                 if delim in ('"""', "'''"):
-                    if lines[i].find(delim, m_sigil.end()) < 0:
+                    if _find_unescaped(lines[i], delim, m_sigil.end()) < 0:
                         for j in range(i + 1, end_lim):
                             end_idx = j
-                            if delim in lines[j]:
+                            if _is_elixir_heredoc_close(lines[j], delim):
                                 break
                 else:
                     closer = {"(": ")", "[": "]", "{": "}", "<": ">"}[delim]

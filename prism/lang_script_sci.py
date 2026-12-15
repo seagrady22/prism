@@ -464,7 +464,7 @@ _RB_REQ_RX = re.compile(r"^\s*(?:require|require_relative|autoload)\b")
 _RB_CONTAINER_RX = re.compile(r"^\s*(class|module)\s+([A-Za-z_][A-Za-z0-9_:]*)\b")
 _RB_VIS_PFX = r"(?:(?:public|private|protected|module_function)\s+)?"
 _RB_DEF_RX = re.compile(r"^\s*" + _RB_VIS_PFX + r"def\s+((?:self\.)?[A-Za-z_][A-Za-z0-9_]*[?!=]?|\[[\]=]?|[+\-*/%&|^~<>!=]+)")
-_RB_CONST_RX = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*=")
+_RB_CONST_RX = re.compile(r"^\s*((?:[A-Z][A-Za-z0-9_]*::)*[A-Z][A-Z0-9_]{1,})\s*=(?!=)")
 _RB_HEREDOC_RX = re.compile(r"<<[-~]?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 _RB_ENDLESS_DEF_RX = re.compile(
     r"^\s*" + _RB_VIS_PFX + r"def\s+[^\n=]+\)\s*=(?!=)|^\s*" + _RB_VIS_PFX + r"def\s+[A-Za-z_][A-Za-z0-9_?!]*\s+=(?!=)"
@@ -656,9 +656,36 @@ def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) ->
                 cname = m_const.group(1)
                 full_name = f"{prefix}.{cname}" if prefix else cname
                 first = _attach_leading_comments(lines, i, floor, ("#",))
-                events.append(_ev(path, unique(full_name, first + 1), "assign", first + 1, i + 1, _sig_from_line(lines[i]), lines, b))
-                floor = i + 1
-                i += 1
+                end_i = i
+                depth = (
+                    s.count("{") - s.count("}")
+                    + s.count("[") - s.count("]")
+                    + s.count("(") - s.count(")")
+                )
+                if depth > 0:
+                    j = i + 1
+                    while j < end_lim and depth > 0:
+                        cs = cleaned[j]
+                        depth += (
+                            cs.count("{") - cs.count("}")
+                            + cs.count("[") - cs.count("]")
+                            + cs.count("(") - cs.count(")")
+                        )
+                        end_i = j
+                        j += 1
+                else:
+                    m_chd = _RB_HEREDOC_RX.search(s)
+                    if m_chd:
+                        hd_tag = m_chd.group(1)
+                        j = i + 1
+                        while j < end_lim:
+                            end_i = j
+                            if lines[j].strip() == hd_tag:
+                                break
+                            j += 1
+                events.append(_ev(path, unique(full_name, first + 1), "assign", first + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_i + 1
+                i = end_i + 1
                 continue
 
             if not prefix and re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", s):

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v317"
+    assert PARSER_CACHE_VERSION == "prism-skel-v319"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10366,6 +10366,71 @@ def test_tier198_extractors() -> None:
     sevs = extract_skeleton(sm, "if.smiv2")
     _assert_disjoint_invariants(sevs, len(sm.splitlines()))
     assert any("smiv2:definitions_IF-MIB" in e.event_id for e in sevs), sevs
+
+
+def test_tier199_extractors() -> None:
+    """Tier-199 (#977-#981 -> 981 Universal Languages, Prism v24.6)."""
+    # 1. Metamath Zero (.mm0, #977)
+    mm = "sort wff;\nterm imp (ph ps: wff): wff;\naxiom ax1 (a b: wff): $ a -> b -> a $;\ntheorem id (a: wff): $ a -> a $;\n"
+    mevs = extract_skeleton(mm, "peano.mm0")
+    _assert_disjoint_invariants(mevs, len(mm.splitlines()))
+    assert any("mm0:theorem_id" in e.event_id for e in mevs), mevs
+
+    # 2. OCaml Eliom (.eliom, #978)
+    el = "[%%shared\n  open Eliom_content\n]\nmodule App = Eliom_registration.App(struct end)\n"
+    eevs = extract_skeleton(el, "app.eliom")
+    _assert_disjoint_invariants(eevs, len(el.splitlines()))
+    assert any("eliom:sec_shared_L1" in e.event_id for e in eevs), eevs
+
+    # 3. Fortran Fypp (.fypp, #979)
+    fy = "#:def kinds()\n#:enddef\nmodule linalg_mod\ncontains\n  subroutine gemm_kern(a, b)\n  end subroutine\nend module\n"
+    fevs = extract_skeleton(fy, "linalg.fypp")
+    _assert_disjoint_invariants(fevs, len(fy.splitlines()))
+    assert any("fypp:subroutine_gemm_kern" in e.event_id for e in fevs), fevs
+
+    # 4. Ruby Builder XML (.builder, #980)
+    bl = "xml.instruct! :xml\nxml.rss version: '2.0' do\n  xml.channel do\n    xml.title 'Feed'\n  end\nend\n"
+    bevs = extract_skeleton(bl, "feed.xml.builder")
+    _assert_disjoint_invariants(bevs, len(bl.splitlines()))
+    assert any("builder:xml.rss_L2" in e.event_id for e in bevs), bevs
+
+    # 5. Erlang Escript (.escript, #981)
+    es = '#!/usr/bin/env escript\n-mode(compile).\nmain(Args) ->\n    io:format("~p~n", [Args]).\n'
+    sevs = extract_skeleton(es, "cli.escript")
+    _assert_disjoint_invariants(sevs, len(es.splitlines()))
+    assert any("escript:fn_main" in e.event_id for e in sevs), sevs
+
+    # Wave 205 core heals:
+    # (a) Elixir escaped `\"""` inside `@moduledoc """..."""` must not terminate heredoc early
+    ex_doc = (
+        "defmodule SEO.LLMs do\n"
+        '  @moduledoc """\n'
+        "  Example:\n"
+        '      \\"""\n'
+        "      body\n"
+        '      \\"""\n'
+        '  """\n'
+        "  def render(x), do: x\n"
+        "end\n"
+    )
+    ex_evs = extract_skeleton(ex_doc, "llms.ex")
+    _assert_disjoint_invariants(ex_evs, len(ex_doc.splitlines()))
+    doc_ev = next(e for e in ex_evs if e.kind == "doc")
+    assert doc_ev.start_line == 2 and doc_ev.end_line == 7, ex_evs
+    assert any(e.kind == "method" and "render" in e.event_id for e in ex_evs), ex_evs
+
+    # (b) Ruby namespaced multi-line constant hash (`Net::HTTP::STATUS_CODES = { ... }`)
+    rb_src = (
+        "require_relative '../http'\n"
+        "Net::HTTP::STATUS_CODES = {\n"
+        "  200 => 'OK',\n"
+        "  404 => 'Not Found',\n"
+        "}\n"
+    )
+    rb_evs = extract_skeleton(rb_src, "status.rb")
+    _assert_disjoint_invariants(rb_evs, len(rb_src.splitlines()))
+    c_ev = next(e for e in rb_evs if "Net::HTTP::STATUS_CODES" in e.event_id)
+    assert c_ev.start_line == 2 and c_ev.end_line == 5, rb_evs
 
 
 
