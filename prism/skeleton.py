@@ -763,6 +763,11 @@ __all__ = [
     "extract_dotnet_pubxml_settings_xml_skeleton",
     "extract_android_proguard_renderscript_skeleton",
     "extract_dft_abinit_siesta_papyrus_skeleton",
+    "extract_javaee_tld_xjb_jnlp_xml_skeleton",
+    "extract_retro_8051_6809_a51_asm_skeleton",
+    "extract_quantum_eqasm_xbb_qobj_skeleton",
+    "extract_toolchain_asdf_mise_lint_skeleton",
+    "extract_lsdyna_explicit_fea_deck_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1158,6 +1163,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pubxml", ".settings", ".xaml2",
         ".proguard", ".renderscript",
         ".abinit", ".siesta", ".fdf2", ".psf2", ".papyrus", ".skript",
+        ".tld", ".xjb", ".jnlp", ".hbm", ".orm", ".persistence",
+        ".a51", ".6809", ".6800", ".8085", ".z8a", ".snes",
+        ".eqasm", ".xbb", ".qobj", ".qsharp", ".braket", ".ionq",
+        ".tool-versions", ".mise", ".goreleaser", ".yamllint", ".rubocop",
+        ".lsdyna", ".key2", ".dat2", ".inp3", ".gmapping",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9182,6 +9192,36 @@ def extract_dft_abinit_siesta_papyrus_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_javaee_tld_xjb_jnlp_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier146 import extract_javaee_tld_xjb_jnlp_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_retro_8051_6809_a51_asm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier146 import extract_retro_8051_6809_a51_asm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_quantum_eqasm_xbb_qobj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier146 import extract_quantum_eqasm_xbb_qobj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_toolchain_asdf_mise_lint_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier146 import extract_toolchain_asdf_mise_lint_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lsdyna_explicit_fea_deck_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier146 import extract_lsdyna_explicit_fea_deck_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10611,6 +10651,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_android_proguard_renderscript_skeleton(source, path, band=band)
     if suf in (".abinit", ".siesta", ".fdf2", ".psf2", ".papyrus", ".skript"):
         return extract_dft_abinit_siesta_papyrus_skeleton(source, path, band=band)
+    if suf in (".tld", ".xjb", ".jnlp", ".hbm", ".orm", ".persistence"):
+        return extract_javaee_tld_xjb_jnlp_xml_skeleton(source, path, band=band)
+    if suf in (".a51", ".6809", ".6800", ".8085", ".z8a", ".snes"):
+        return extract_retro_8051_6809_a51_asm_skeleton(source, path, band=band)
+    if suf in (".eqasm", ".xbb", ".qobj", ".qsharp", ".braket", ".ionq"):
+        return extract_quantum_eqasm_xbb_qobj_skeleton(source, path, band=band)
+    if suf in (".tool-versions", ".mise", ".goreleaser", ".yamllint", ".rubocop"):
+        return extract_toolchain_asdf_mise_lint_skeleton(source, path, band=band)
+    if suf in (".lsdyna", ".key2", ".dat2", ".inp3", ".gmapping"):
+        return extract_lsdyna_explicit_fea_deck_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

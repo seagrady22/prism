@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v231"
+    assert PARSER_CACHE_VERSION == "prism-skel-v232"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7662,6 +7662,38 @@ def test_scala3_braceless_match_body() -> None:
     pe = [e for e in evs if e.event_id.endswith("::pEval")][0]
     assert pe.start_line == 1 and pe.end_line == 5
     assert any(e.event_id.endswith("::helper") for e in evs)
+
+
+def test_tier146_javaee_a51_qir_toolchain_lsdyna_extractors() -> None:
+    # 1. Java EE / Jakarta XML (.tld/.xjb/.jnlp/.hbm, #712)
+    tld = '<taglib version="2.1">\n  <tag>\n    <name>forEach</name>\n    <tag-class>c.ForEachTag</tag-class>\n  </tag>\n</taglib>\n'
+    tevs = extract_skeleton(tld, "core.tld")
+    _assert_disjoint_invariants(tevs, len(tld.splitlines()))
+    assert any("jee:tag_forEach" in e.event_id for e in tevs)
+
+    # 2. Intel 8051 / Motorola 6809 Assembly (.a51/.6809/.8085, #713)
+    a51 = "$NOMOD51\nNAME STARTUP\nCSEG AT 0\nMAIN:\n  MOV A, #0FFH\n  SJMP MAIN\n"
+    aevs = extract_skeleton(a51, "startup.a51")
+    _assert_disjoint_invariants(aevs, len(a51.splitlines()))
+    assert any("asm8:MAIN" in e.event_id for e in aevs)
+
+    # 3. Quantum Photonic & Pulse IR (.eqasm/.xbb/.qobj, #714)
+    xbb = "name bell\nversion 1.0\ntarget fock (cutoff_dim=5)\nSgate(0.5) | 0\n"
+    qevs = extract_skeleton(xbb, "bell.xbb")
+    _assert_disjoint_invariants(qevs, len(xbb.splitlines()))
+    assert any("qir:name_bell" in e.event_id for e in qevs)
+
+    # 4. Toolchain & Linter Configs (.tool-versions/.mise/.goreleaser, #715)
+    tv = "python 3.12.4\nrust 1.80.0\nzig 0.13.0\n"
+    cevs = extract_skeleton(tv, "proj.tool-versions")
+    _assert_disjoint_invariants(cevs, len(tv.splitlines()))
+    assert any("tool:rust" in e.event_id for e in cevs)
+
+    # 5. LS-DYNA Explicit FEA Decks (.lsdyna/.key2/.dat2, #716)
+    dyna = "*KEYWORD\n*TITLE\nBumper Impact\n*PART\nBumper\n*CONTROL_TERMINATION\n0.05\n*END\n"
+    devs = extract_skeleton(dyna, "crash.lsdyna")
+    _assert_disjoint_invariants(devs, len(dyna.splitlines()))
+    assert any("dyna:CONTROL_TERMINATION" in e.event_id for e in devs)
 
 
 

@@ -126,7 +126,7 @@ def _apply_band(events: List[SkeletonEvent], band: str | None) -> tuple[Skeleton
 # #707: Power BI Tabular Model, DAX & PowerQuery M (.tmdl/.dax/.pq/.rdlc/.bim2)
 # ---------------------------------------------------------------------------
 _TMDL_DECL_RE = re.compile(
-    r"^\s*(model|database|table|measure|column|hierarchy|level|partition|relationship|role|tablePermission|expression|perspective|culture|calculationGroup|calculationItem|kpi|annotation)\s+['\"]?([^='\":\r\n]{1,56})",
+    r"^\s*(model|database|table|measure|column|hierarchy|level|partition|relationship|role|tablePermission|expression|perspective|cultureInfo|culture|calculationGroup|calculationItem|kpi|annotation)\s+['\"]?([^='\":\r\n]{1,56})",
 )
 _DAX_DECL_RE = re.compile(
     r"^\s*(DEFINE|EVALUATE|ORDER\s+BY|MEASURE|VAR|TABLE|COLUMN|CREATE\s+MEASURE)\b\s*([^=\r\n]{0,48})",
@@ -225,7 +225,7 @@ def extract_dotnet_pubxml_settings_xml_skeleton(source: str, path: str, *, band:
     lines = source.splitlines()
     anchors: List[Tuple[int, str, str, str]] = []
     for i, ln in enumerate(lines, 1):
-        st = ln.strip()
+        st = ln.lstrip("\ufeff").strip()
         if not st or st.startswith(("<!--", "<?")):
             continue
         m = _DOTNET_XML_RE.match(st)
