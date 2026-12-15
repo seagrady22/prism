@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v250"
+    assert PARSER_CACHE_VERSION == "prism-skel-v251"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8236,6 +8236,38 @@ def test_tier158_eblif_stockholm_sal_xinetd_tads_extractors() -> None:
     tevs = extract_skeleton(td, "dungeon.tads")
     _assert_disjoint_invariants(tevs, len(td.splitlines()))
     assert any("tads:obj_startRoom" in e.event_id for e in tevs)
+
+
+def test_tier159_kv3_jasm_bgpd_webmanifest_ros_extractors() -> None:
+    # 1. Valve Source/Source 2 KV3 & GZDoom (.kv3/.kv/.qci, #777)
+    kv = '<!-- kv3 encoding:text:version{e21c7f3c} -->\n{\n  HeroData =\n  {\n    hp = 600\n  }\n}\n'
+    kevs = extract_skeleton(kv, "hero.kv3")
+    _assert_disjoint_invariants(kevs, len(kv.splitlines()))
+    assert any("kv:HeroData" in e.event_id for e in kevs)
+
+    # 2. OpenJDK JASM/JCOD, Krakatau & NXC (.jasm/.jcod/.nxc, #778)
+    ja = 'super public class Main version 65:0 {\n  public Method main:"([Ljava/lang/String;)V" stack 2 {\n    return;\n  }\n}\n'
+    jevs = extract_skeleton(ja, "Main.jasm")
+    _assert_disjoint_invariants(jevs, len(ja.splitlines()))
+    assert any("jasm:class_Main" in e.event_id for e in jevs)
+
+    # 3. FRR Routing, Web & Mail Daemons (.bgpd/.varnish/.rspamd, #779)
+    bg = "hostname edge-rtr\nrouter bgp 65001\n neighbor 10.0.0.1 remote-as 65002\n!\nroute-map ALLOW permit 10\n"
+    bevs = extract_skeleton(bg, "edge.bgpd")
+    _assert_disjoint_invariants(bevs, len(bg.splitlines()))
+    assert any("frr:router_bgp" in e.event_id for e in bevs)
+
+    # 4. RPM Provisioning & Web/Media Manifests (.webmanifest/.rpmmacros, #780)
+    wm = '{\n  "name": "Prism",\n  "short_name": "Prism",\n  "display": "standalone"\n}\n'
+    wevs = extract_skeleton(wm, "app.webmanifest")
+    _assert_disjoint_invariants(wevs, len(wm.splitlines()))
+    assert any("pwa:short_name" in e.event_id for e in wevs)
+
+    # 5. RINEX GNSS, Weather & Roswell/RouterOS (.obs/.nav/.ros, #781)
+    rs = '#!/bin/sh\n(defun main (&rest argv)\n  (format t "~A~%" argv))\n'
+    revs = extract_skeleton(rs, "cli.ros")
+    _assert_disjoint_invariants(revs, len(rs.splitlines()))
+    assert any("ros:defun_main" in e.event_id for e in revs)
 
 
 

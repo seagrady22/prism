@@ -828,6 +828,11 @@ __all__ = [
     "extract_reaper_sal_troff_info_skeleton",
     "extract_unix_xinetd_rc_daemon_skeleton",
     "extract_if_tads_game_formal_alias_skeleton",
+    "extract_valve_kv3_gzdoom_mod_skeleton",
+    "extract_jvm_jasm_parrot_nxc_skeleton",
+    "extract_routing_httpd_mail_infra_skeleton",
+    "extract_rpm_provisioning_manifest_skeleton",
+    "extract_rinex_geodesy_metar_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1292,6 +1297,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fetchmailrc", ".irbrc", ".pryrc", ".rspec", ".stylelintrc", ".profile",
         ".tads", ".moo", ".mush", ".angelscript", ".squirrel", ".renpy",
         ".why3", ".lean4", ".verus", ".creusot", ".prusti", ".kani", ".daf",
+        ".kv", ".kv3", ".qci", ".vdata", ".vpost", ".vtex", ".cvarinfo", ".keyconf", ".lockdefs", ".terrain", ".voxeldef", ".trnslate",
+        ".jasm", ".jcod", ".krakatau", ".pasm", ".imc", ".nxc", ".nqc", ".nbc",
+        ".bgpd", ".ospfd", ".knot", ".lighttpd", ".httpd", ".apache", ".varnish", ".rspamd", ".clamd", ".freshclam", ".opendkim", ".amavis", ".sendmail", ".spamassassin",
+        ".rpmmacros", ".specfile", ".copr", ".cloud-config", ".autoinst", ".webmanifest", ".appcache", ".asx", ".wpl", ".idx",
+        ".obs", ".nav", ".metar", ".taf", ".synop", ".ros",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9733,6 +9743,36 @@ def extract_if_tads_game_formal_alias_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_valve_kv3_gzdoom_mod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier159 import extract_valve_kv3_gzdoom_mod_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jvm_jasm_parrot_nxc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier159 import extract_jvm_jasm_parrot_nxc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_routing_httpd_mail_infra_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier159 import extract_routing_httpd_mail_infra_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rpm_provisioning_manifest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier159 import extract_rpm_provisioning_manifest_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rinex_geodesy_metar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier159 import extract_rinex_geodesy_metar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11292,6 +11332,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_unix_xinetd_rc_daemon_skeleton(source, path, band=band)
     if suf in (".tads", ".moo", ".mush", ".angelscript", ".squirrel", ".renpy", ".why3", ".lean4", ".verus", ".creusot", ".prusti", ".kani", ".daf"):
         return extract_if_tads_game_formal_alias_skeleton(source, path, band=band)
+    if suf in (".kv", ".kv3", ".qci", ".vdata", ".vpost", ".vtex", ".cvarinfo", ".keyconf", ".lockdefs", ".terrain", ".voxeldef", ".trnslate"):
+        return extract_valve_kv3_gzdoom_mod_skeleton(source, path, band=band)
+    if suf in (".jasm", ".jcod", ".krakatau", ".pasm", ".imc", ".nxc", ".nqc", ".nbc"):
+        return extract_jvm_jasm_parrot_nxc_skeleton(source, path, band=band)
+    if suf in (".bgpd", ".ospfd", ".knot", ".lighttpd", ".httpd", ".apache", ".varnish", ".rspamd", ".clamd", ".freshclam", ".opendkim", ".amavis", ".sendmail", ".spamassassin"):
+        return extract_routing_httpd_mail_infra_skeleton(source, path, band=band)
+    if suf in (".rpmmacros", ".specfile", ".copr", ".cloud-config", ".autoinst", ".webmanifest", ".appcache", ".asx", ".wpl", ".idx"):
+        return extract_rpm_provisioning_manifest_skeleton(source, path, band=band)
+    if suf in (".obs", ".nav", ".metar", ".taf", ".synop", ".ros"):
+        return extract_rinex_geodesy_metar_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
