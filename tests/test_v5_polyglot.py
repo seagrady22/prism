@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v308"
+    assert PARSER_CACHE_VERSION == "prism-skel-v310"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10095,6 +10095,68 @@ def test_tier193_extractors() -> None:
     pevs = extract_skeleton(pg, "db.pgbouncer")
     _assert_disjoint_invariants(pevs, len(pg.splitlines()))
     assert any("pgbouncer:sec_pgbouncer" in e.event_id for e in pevs), pevs
+
+
+def test_tier194_extractors() -> None:
+    """Tier-194 (#952-#956 -> 956 Universal Languages, Prism v24.1 · HISTORIC WAVE 200)."""
+    # 1. PulseAudio Daemon Script (.pa, #952)
+    pa = ".ifexists module-udev-detect.so\nload-module module-udev-detect\n.endif\nset-default-sink alsa_output\n"
+    pevs = extract_skeleton(pa, "default.pa")
+    _assert_disjoint_invariants(pevs, len(pa.splitlines()))
+    assert any("pa:load-module_module-udev-detect" in e.event_id for e in pevs), pevs
+
+    # 2. Gerris CFD (.gfs, #953)
+    gf = "1 0 GfsSimulation GfsBox GfsGEdge {} {\n  Time { end = 10 }\n  Refine 6\n  OutputPPM { step = 0.1 } out.ppm\n}\n"
+    gevs = extract_skeleton(gf, "vortex.gfs")
+    _assert_disjoint_invariants(gevs, len(gf.splitlines()))
+    assert any("gfs:Time_L2" in e.event_id for e in gevs), gevs
+
+    # 3. MSBuild VS Project Filters (.filters, #954)
+    fl = '<Project ToolsVersion="4.0">\n  <ItemGroup>\n    <Filter Include="Source Files"/>\n  </ItemGroup>\n</Project>\n'
+    fevs = extract_skeleton(fl, "app.filters")
+    _assert_disjoint_invariants(fevs, len(fl.splitlines()))
+    assert any("filters:filter_Source_Files" in e.event_id for e in fevs), fevs
+
+    # 4. ARPA N-Gram Language Model (.arpa, #955)
+    ar = "\\data\\\nngram 1=3\n\\1-grams:\n-1.2 hello\n\\2-grams:\n-0.5 hello world\n\\end\\\n"
+    aevs = extract_skeleton(ar, "lm.arpa")
+    _assert_disjoint_invariants(aevs, len(ar.splitlines()))
+    assert any("arpa:sec_1-grams" in e.event_id for e in aevs), aevs
+
+    # 5. CVRPLIB Vehicle Routing (.vrp, #956)
+    vr = "NAME : A-n32-k5\nDIMENSION : 32\nNODE_COORD_SECTION\n1 82 76\nDEMAND_SECTION\n1 0\nDEPOT_SECTION\n1\nEOF\n"
+    vevs = extract_skeleton(vr, "route.vrp")
+    _assert_disjoint_invariants(vevs, len(vr.splitlines()))
+    assert any("vrp:sec_node_coord_section" in e.event_id for e in vevs), vevs
+
+
+def test_wave200_scala_ctor_blocks_and_php_obj_call_chain() -> None:
+    """Wave 200 core heals: Scala primary-constructor imperative blocks & PHP top-level $obj->method(...) chains."""
+    sc = (
+        "class TileBlock(x: Int, y: Int) extends BlockTrait {\n"
+        "  val io = new IO()\n"
+        "  for (j <- 0 until y) {\n"
+        "    for (i <- 0 until x) {\n"
+        "      connect(i, j)\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sc, "TileBlock.scala")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert any(e.kind == "block" and "TileBlock.init_L3" in e.event_id for e in sevs), sevs
+
+    ph = (
+        "<?php declare(strict_types=1);\n"
+        "$config = new Config;\n"
+        "$config->setFinder($finder)\n"
+        "    ->setRules([\n"
+        "        'array_syntax' => ['syntax' => 'short'],\n"
+        "    ]);\n"
+    )
+    pevs = extract_skeleton(ph, ".php-cs-fixer.dist.php")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert any(e.kind == "block" and "config.setFinder" in e.event_id and e.end_line == 6 for e in pevs), pevs
 
 
 

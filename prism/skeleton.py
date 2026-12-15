@@ -1003,6 +1003,11 @@ __all__ = [
     "extract_tas_emulator_dosbox_skeleton",
     "extract_vesta_nexml_crystal_skeleton",
     "extract_neomutt_pgbouncer_unix_skeleton",
+    "extract_pulseaudio_alsa_skeleton",
+    "extract_gerris_moose_xspec_skeleton",
+    "extract_vs_filters_keil_uvproj_skeleton",
+    "extract_arpa_ngram_htk_mlf_skeleton",
+    "extract_cvrplib_vrp_pdn_pbn_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1700,6 +1705,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fm2", ".bk2", ".dtm", ".dosbox",
         ".vesta", ".nexml", ".3le",
         ".neomuttrc", ".sssd", ".pgbouncer", ".patroni", ".mycnf",
+        ".pa", ".asoundrc", ".drm",
+        ".gfs", ".moose", ".xcm",
+        ".filters", ".uvproj",
+        ".arpa", ".mlf",
+        ".vrp", ".pdn", ".pbn",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11251,6 +11261,36 @@ def extract_neomutt_pgbouncer_unix_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_pulseaudio_alsa_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier194 import extract_pulseaudio_alsa_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gerris_moose_xspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier194 import extract_gerris_moose_xspec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vs_filters_keil_uvproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier194 import extract_vs_filters_keil_uvproj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arpa_ngram_htk_mlf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier194 import extract_arpa_ngram_htk_mlf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cvrplib_vrp_pdn_pbn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier194 import extract_cvrplib_vrp_pdn_pbn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13266,6 +13306,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_vesta_nexml_crystal_skeleton(source, path, band=band)
     if suf in (".neomuttrc", ".sssd", ".pgbouncer", ".patroni", ".mycnf"):
         return extract_neomutt_pgbouncer_unix_skeleton(source, path, band=band)
+    if suf in (".pa", ".asoundrc", ".drm"):
+        return extract_pulseaudio_alsa_skeleton(source, path, band=band)
+    if suf in (".gfs", ".moose", ".xcm"):
+        return extract_gerris_moose_xspec_skeleton(source, path, band=band)
+    if suf in (".filters", ".uvproj"):
+        return extract_vs_filters_keil_uvproj_skeleton(source, path, band=band)
+    if suf in (".arpa", ".mlf"):
+        return extract_arpa_ngram_htk_mlf_skeleton(source, path, band=band)
+    if suf in (".vrp", ".pdn", ".pbn"):
+        return extract_cvrplib_vrp_pdn_pbn_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

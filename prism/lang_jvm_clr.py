@@ -997,6 +997,9 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
             header = " ".join(" ".join(parts).split())
             header = _CS_ATTR_LEAD_RX.sub("", header) if cs else " ".join(_ANNOT_RX.sub(" ", header).split())
             res = classify(header.rstrip(";").strip(), cls, ckind, open_at is not None)
+            if res is None and lang == "scala" and not top and open_at is not None and (end - first + 1) >= 4:
+                # Scala primary-constructor imperative blocks (`for (...) { ... }`, `if (...) { ... }`, Chisel `when (...) { ... }`)
+                res = ("member", f"init_L{first + 1}", "block")
             if res is None:
                 i = end + 1
                 continue
