@@ -132,6 +132,20 @@ __all__ = [
     "identify_driver",
     "evaluate_leave_one_out",
     "format_fingerprint_report",
+    "CochangeHistory",
+    "FocusContext",
+    "LambdaphoneSpec",
+    "FocusHit",
+    "FocusResult",
+    "DEFAULT_LAMBDAPHONES",
+    "tokenize_code_terms",
+    "build_git_cochange",
+    "score_bm25_lexical",
+    "score_norm_adj_d12",
+    "score_test_sibling",
+    "score_cosine_cochange",
+    "focus_lambdaphones",
+    "focus_repo",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -208,6 +222,22 @@ _FINGERPRINTS_EXPORTS = frozenset({
     "evaluate_leave_one_out",
     "format_fingerprint_report",
 })
+_LAMBDAPHONE_EXPORTS = frozenset({
+    "CochangeHistory",
+    "FocusContext",
+    "LambdaphoneSpec",
+    "FocusHit",
+    "FocusResult",
+    "DEFAULT_LAMBDAPHONES",
+    "tokenize_code_terms",
+    "build_git_cochange",
+    "score_bm25_lexical",
+    "score_norm_adj_d12",
+    "score_test_sibling",
+    "score_cosine_cochange",
+    "focus_lambdaphones",
+    "focus_repo",
+})
 
 
 def __getattr__(name: str):
@@ -238,4 +268,7 @@ def __getattr__(name: str):
     if name in _FINGERPRINTS_EXPORTS:
         from prism import fingerprints
         return getattr(fingerprints, name)
+    if name in _LAMBDAPHONE_EXPORTS:
+        from prism import lambdaphone
+        return getattr(lambdaphone, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
