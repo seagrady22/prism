@@ -748,7 +748,8 @@ _JL_KW_SKIP = frozenset({
 })
 _JL_SHORT_HEAD_RX = re.compile(r"^\s*(?:(?:[\w!]+\.)*)([^\s()\[\]{},;:#\"'`=.]+)\s*(?:\{[^}]*\})?\s*\(")
 _JL_INFIX_FN_RX = re.compile(r"^\s*(?:@[A-Za-z_][\w!.]*\([^)]*\)|[\w!]+)\s+([^\s\w()\[\]{},;:#\"'`=.]+)\s+(?:@[A-Za-z_][\w!.]*\([^)]*\)|[\w!]+)\s*=(?![=>])")
-_JL_CONST_RX = re.compile(r"^\s*const\s+([^\s()\[\]{},;:#\"'`=]+)\s*=")
+_JL_CONST_RX = re.compile(r"^\s*const\s+([^\s()\[\]{},;:#\"'`=]+)(?:\s*,\s*[^\s()\[\]{},;:#\"'`=]+)*\s*=")
+_JL_ATDOC_RX = re.compile(r"^\s*(?:Base\.)?@doc\s+(?:[A-Za-z_]*\"\"\")")
 
 
 def _match_julia_short_fn(masked_line: str) -> str | None:
@@ -1171,6 +1172,35 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 floor = end_idx + 1
                 i = end_idx + 1
                 continue
+
+            # Standalone Julia `@doc """...""" sym` documentation macro
+            if _JL_ATDOC_RX.match(lines[i]):
+                first = _attach_julia_leading(lines, i, floor)
+                open_pos = lines[i].find('"""')
+                rest_same = lines[i][open_pos + 3 :]
+                close_pos = rest_same.find('"""')
+                if close_pos >= 0:
+                    end_idx = i
+                    tail = rest_same[close_pos + 3 :].strip()
+                else:
+                    end_idx = i + 1
+                    tail = ""
+                    while end_idx < end_lim:
+                        cp = lines[end_idx].find('"""')
+                        if cp >= 0:
+                            tail = lines[end_idx][cp + 3 :].strip()
+                            break
+                        end_idx += 1
+                    if end_idx >= end_lim:
+                        end_idx = end_lim - 1
+                if tail and not re.match(r"^(?:function|macro|struct|mutable|abstract|primitive|module|baremodule|const)\b", tail):
+                    sym_tok = re.split(r"[\s,;(#]+", tail, maxsplit=1)[0].strip() or f"L{i + 1}"
+                    dname = f"doc:{sym_tok}"
+                    full_name = f"{prefix}.{dname}" if prefix else dname
+                    events.append(_ev(path, unique(full_name, first + 1), "doc", first + 1, end_idx + 1, f"@doc {tail[:80]}", lines, b))
+                    floor = end_idx + 1
+                    i = end_idx + 1
+                    continue
 
             # Top-level Julia metaprogramming / workload / macro blocks (`for ... end`, `@eval begin ... end`, `@setup_workload begin ... end`)
             if re.match(r"^\s*(?:(?:for|if|let|begin|while|quote)\b|(?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!.]*\b)", s) and _JL_OPEN_RX.search(s):

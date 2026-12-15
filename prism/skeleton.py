@@ -753,6 +753,11 @@ __all__ = [
     "extract_autodock_dpf_inchi_ctab_skeleton",
     "extract_audio_aupreset_h2p_sampler_skeleton",
     "extract_pld_stapl_bsdl_jedec_cupl_skeleton",
+    "extract_omnetpp_ned_network_skeleton",
+    "extract_fricas_spad_aldor_cas_skeleton",
+    "extract_w3c_vxml_grxml_ssml_skeleton",
+    "extract_eclipse_exsd_product_rcp_skeleton",
+    "extract_xml_xslfo_nvdl_ditaval_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1138,6 +1143,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dpf", ".gpf", ".inchi", ".ctab",
         ".aupreset", ".h2p", ".decentsampler", ".xpm",
         ".stapl", ".bsd", ".jed", ".jedec", ".cupl", ".pld", ".abel", ".abl", ".tt2",
+        ".ned", ".omnet", ".ini2",
+        ".spad", ".aldor", ".axiom", ".fri",
+        ".vxml", ".ccxml", ".grxml", ".srgs", ".ssml",
+        ".exsd", ".product", ".classpath", ".epf", ".p2f",
+        ".xslfo", ".nvdl", ".ditaval", ".pdp11", ".hc11", ".tms",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9102,6 +9112,36 @@ def extract_pld_stapl_bsdl_jedec_cupl_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_omnetpp_ned_network_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier144 import extract_omnetpp_ned_network_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fricas_spad_aldor_cas_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier144 import extract_fricas_spad_aldor_cas_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_w3c_vxml_grxml_ssml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier144 import extract_w3c_vxml_grxml_ssml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eclipse_exsd_product_rcp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier144 import extract_eclipse_exsd_product_rcp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xml_xslfo_nvdl_ditaval_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier144 import extract_xml_xslfo_nvdl_ditaval_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10511,6 +10551,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_audio_aupreset_h2p_sampler_skeleton(source, path, band=band)
     if suf in (".stapl", ".bsd", ".jed", ".jedec", ".cupl", ".pld", ".abel", ".abl", ".tt2"):
         return extract_pld_stapl_bsdl_jedec_cupl_skeleton(source, path, band=band)
+    if suf in (".ned", ".omnet", ".ini2"):
+        return extract_omnetpp_ned_network_skeleton(source, path, band=band)
+    if suf in (".spad", ".aldor", ".axiom", ".fri"):
+        return extract_fricas_spad_aldor_cas_skeleton(source, path, band=band)
+    if suf in (".vxml", ".ccxml", ".grxml", ".srgs", ".ssml"):
+        return extract_w3c_vxml_grxml_ssml_skeleton(source, path, band=band)
+    if suf in (".exsd", ".product", ".classpath", ".epf", ".p2f"):
+        return extract_eclipse_exsd_product_rcp_skeleton(source, path, band=band)
+    if suf in (".xslfo", ".nvdl", ".ditaval", ".pdp11", ".hc11", ".tms"):
+        return extract_xml_xslfo_nvdl_ditaval_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v227"
+    assert PARSER_CACHE_VERSION == "prism-skel-v229"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7562,6 +7562,57 @@ def test_tier143_proof_md5_autodock_audio_pld_extractors() -> None:
     jevs = extract_skeleton(jed, "gal16v8.jed")
     _assert_disjoint_invariants(jevs, len(jed.splitlines()))
     assert any("jed:QF_2194" in e.event_id for e in jevs)
+
+
+def test_tier144_ned_spad_vxml_exsd_xslfo_extractors() -> None:
+    # 1. OMNeT++ NED (.ned/.omnet, #702)
+    ned = "package inet.node;\nimport inet.linklayer.Ieee80211;\nmodule Router {\n  parameters:\n    int mtu = 1500;\n  submodules:\n    nic: Ieee80211;\n}\n"
+    nevs = extract_skeleton(ned, "Router.ned")
+    _assert_disjoint_invariants(nevs, len(ned.splitlines()))
+    assert any("ned:module_Router" in e.event_id for e in nevs)
+
+    # 2. FriCAS / Axiom / Aldor (.spad/.aldor, #703)
+    spad = ")abbrev domain POLY Polynomial\nPolynomial(R: Ring): Exports == Implementation where\n  add\n    degree(p: %) == 0\n"
+    sevs = extract_skeleton(spad, "poly.spad")
+    _assert_disjoint_invariants(sevs, len(spad.splitlines()))
+    assert any("spad:domain_Polynomial" in e.event_id for e in sevs)
+
+    # 3. W3C VoiceXML / Speech Grammar (.vxml/.grxml/.ssml, #704)
+    vxml = '<vxml version="2.1">\n  <form id="welcome">\n    <field name="pin"/>\n  </form>\n</vxml>\n'
+    vevs = extract_skeleton(vxml, "ivr.vxml")
+    _assert_disjoint_invariants(vevs, len(vxml.splitlines()))
+    assert any("vxml:form_welcome" in e.event_id for e in vevs)
+
+    # 4. Eclipse RCP / OSGi Schema (.exsd/.product/.classpath, #705)
+    exsd = '<schema targetNamespace="org.eclipse.ui">\n  <element name="view">\n    <attribute name="id" type="string"/>\n  </element>\n</schema>\n'
+    eevs = extract_skeleton(exsd, "views.exsd")
+    _assert_disjoint_invariants(eevs, len(exsd.splitlines()))
+    assert any("ecl:element_view" in e.event_id for e in eevs)
+
+    # 5. XSL-FO / DITAVal / PDP-11 (.xslfo/.nvdl/.ditaval/.pdp11, #706)
+    fo = '<fo:root>\n  <fo:page-sequence master-reference="A4">\n    <fo:flow flow-name="body"/>\n  </fo:page-sequence>\n</fo:root>\n'
+    fevs = extract_skeleton(fo, "doc.xslfo")
+    _assert_disjoint_invariants(fevs, len(fo.splitlines()))
+    assert any("pub:page-sequence_A4" in e.event_id for e in fevs)
+
+
+def test_julia_at_doc_and_tuple_const() -> None:
+    src = (
+        "const EMU2019, ESU2019 = EMU, ESU\n"
+        '@doc """\n'
+        "    turn(U)\n"
+        "Complete rotation angle.\n"
+        '""" turn\n'
+        '@doc """\n'
+        "    spat(U)\n"
+        "Complete solid angle.\n"
+        '""" spat, steradian\n'
+    )
+    evs = extract_skeleton(src, "units.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("EMU2019" in e.event_id for e in evs)
+    assert any("doc:turn" in e.event_id for e in evs)
+    assert any("doc:spat" in e.event_id for e in evs)
 
 
 
