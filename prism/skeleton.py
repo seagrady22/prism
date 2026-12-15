@@ -1123,6 +1123,11 @@ __all__ = [
     "extract_cafeobj_mozart_skeleton",
     "extract_symvers_ampl_nl_skeleton",
     "extract_fullname_alt_src_skeleton",
+    "extract_mplus_limdep_sem_skeleton",
+    "extract_ed_caf_boron_iol_skeleton",
+    "extract_babashka_tvm_pymc_skeleton",
+    "extract_id_sac_sepia_skeleton",
+    "extract_aml_vv_eft_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1940,6 +1945,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".cafeobj", ".mozart",
         ".symvers", ".nl", ".osr",
         ".pascal", ".modula", ".smalltalk", ".ocaml", ".crystal", ".vlang", ".spitbol",
+        ".mplus", ".limdep", ".nlogit", ".shazam",
+        ".ed", ".caf", ".boron", ".iol",
+        ".babashka", ".tvm", ".pymc", ".turing",
+        ".id", ".singleassignment", ".sepia",
+        ".aml", ".vv", ".eft",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12486,6 +12496,36 @@ def extract_fullname_alt_src_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_mplus_limdep_sem_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier218 import extract_mplus_limdep_sem_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ed_caf_boron_iol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier218 import extract_ed_caf_boron_iol_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_babashka_tvm_pymc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier218 import extract_babashka_tvm_pymc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_id_sac_sepia_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier218 import extract_id_sac_sepia_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aml_vv_eft_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier218 import extract_aml_vv_eft_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14741,6 +14781,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_symvers_ampl_nl_skeleton(source, path, band=band)
     if suf in (".pascal", ".modula", ".smalltalk", ".ocaml", ".crystal", ".vlang", ".spitbol"):
         return extract_fullname_alt_src_skeleton(source, path, band=band)
+    if suf in (".mplus", ".limdep", ".nlogit", ".shazam"):
+        return extract_mplus_limdep_sem_skeleton(source, path, band=band)
+    if suf in (".ed", ".caf", ".boron", ".iol"):
+        return extract_ed_caf_boron_iol_skeleton(source, path, band=band)
+    if suf in (".babashka", ".tvm", ".pymc", ".turing"):
+        return extract_babashka_tvm_pymc_skeleton(source, path, band=band)
+    if suf in (".id", ".singleassignment", ".sepia"):
+        return extract_id_sac_sepia_skeleton(source, path, band=band)
+    if suf in (".aml", ".vv", ".eft"):
+        return extract_aml_vv_eft_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

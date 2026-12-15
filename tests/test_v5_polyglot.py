@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v349"
+    assert PARSER_CACHE_VERSION == "prism-skel-v350"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11275,6 +11275,39 @@ def test_cpp20_export_module_class_heal() -> None:
     assert "pe.TracedAtomic" in ids, ids
     assert "pe.TracedAtomic.load" in ids and "pe.TracedAtomic.store" in ids, ids
     assert not any(e.kind == "const" and e.event_id.endswith("TracedAtomic") for e in evs), evs
+
+
+def test_tier218_extractors() -> None:
+    """Tier-218 (#1072-#1076 -> 1,076 Universal Languages, Prism v26.5)."""
+    # 1. Econometrics & SEM (.mplus, #1072)
+    mp = "TITLE: CFA;\nDATA: FILE = d.dat;\nMODEL:\n  f1 BY y1-y3;\n"
+    mevs = extract_skeleton(mp, "cfa.mplus")
+    _assert_disjoint_invariants(mevs, len(mp.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 2. Unix ed / Coarray Fortran / Boron (.ed, #1073)
+    ed = "1,3s/foo/bar/g\nw\nq\n"
+    eevs = extract_skeleton(ed, "patch.ed")
+    _assert_disjoint_invariants(eevs, len(ed.splitlines()))
+    assert len(eevs) >= 1, eevs
+
+    # 3. Babashka / TVM / PyMC / Turing (.babashka, #1074)
+    bb = "(ns demo.cli)\n(defn run [args]\n  (println args))\n"
+    bevs = extract_skeleton(bb, "cli.babashka")
+    _assert_disjoint_invariants(bevs, len(bb.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. Dataflow / Functional Array (.id, #1075)
+    id_src = "def dot a b =\n  a + b;\nfunction norm x =\n  x * x;\n"
+    ievs = extract_skeleton(id_src, "vec.id")
+    _assert_disjoint_invariants(ievs, len(id_src.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. ACPI AML / Verilog-VV / EFT (.aml, #1076)
+    am = 'DefinitionBlock ("dsdt.aml", "DSDT", 2, "OEM", "ID", 1) {\n  Method (_INI, 0) { Return (0) }\n}\n'
+    aevs = extract_skeleton(am, "dsdt.aml")
+    _assert_disjoint_invariants(aevs, len(am.splitlines()))
+    assert len(aevs) >= 2, aevs
 
 
 
