@@ -124,21 +124,68 @@ def _cs_str_end(src: str, s: int, m_end: int, tok: str, n: int, depth: int = 0) 
     return _str_end(src, m_end, n, "csi" if "$" in prefix else "", depth=depth)
 
 
-def _interp_end(src: str, i: int, n: int, open_ch: str, close_ch: str, lang: str) -> int:
-    """Index just past the `close_ch` matching an interpolation opened before `i` (stops at a newline)."""
-    depth = 1
+def _interp_end(src: str, i: int, n: int, open_ch: str, close_ch: str, lang: str, depth: int = 0) -> int:
+    """Index just past the `close_ch` matching an interpolation opened before `i`.
+
+    Kotlin and Dart `${...}` interpolations may span multiple lines and contain
+    comments, nested strings, and char literals; other single-line interpolations
+    stop at a newline.
+    """
+    multiline = lang in ("kotlin", "dart") and depth < 12
+    bdepth = 1
     while i < n:
         c = src[i]
-        if c == "\n":
+        if c == "\n" and not multiline:
             return i
+        if multiline and c == "/" and i + 1 < n:
+            nxt = src[i + 1]
+            if nxt == "/":
+                nl = src.find("\n", i + 2)
+                i = n if nl < 0 else nl + 1
+                continue
+            if nxt == "*":
+                e = i + 2
+                cd = 1
+                while cd:
+                    mc = _NESTED_COMMENT_RX.search(src, e)
+                    if not mc:
+                        return n
+                    e = mc.end()
+                    if mc.group() == "*/":
+                        cd -= 1
+                    elif lang == "kotlin":
+                        cd += 1
+                i = e
+                continue
+        if multiline and lang == "kotlin" and c == "'":
+            mc = _CHAR_LIT_RX.match(src, i)
+            if mc:
+                i = mc.end()
+                continue
+        if multiline and lang == "kotlin" and src.startswith('"""', i):
+            q = src.find('"""', i + 3)
+            e = n if q < 0 else q + 3
+            while e < n and src[e] == '"':
+                e += 1
+            i = e
+            continue
+        if multiline and lang == "dart" and src.startswith('"""', i):
+            i = _dart_triple_end(src, i + 3, n, '"""', False)
+            continue
         if c == '"':
-            i = _str_end(src, i + 1, n, lang)
+            i = _str_end(src, i + 1, n, lang, depth=depth + 1)
+            continue
+        if multiline and lang == "dart" and c == "'":
+            if src.startswith("'''", i):
+                i = _dart_triple_end(src, i + 3, n, "'''", False)
+            else:
+                i = _str_end(src, i + 1, n, "dart", quote="'", depth=depth + 1)
             continue
         if c == open_ch:
-            depth += 1
+            bdepth += 1
         elif c == close_ch:
-            depth -= 1
-            if depth == 0:
+            bdepth -= 1
+            if bdepth == 0:
                 return i + 1
         i += 1
     return n
@@ -154,7 +201,7 @@ def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"', depth: int =
         c = src[i]
         if c == "\\":
             if lang == "swift" and src.startswith("(", i + 1):
-                i = _interp_end(src, i + 2, n, "(", ")", lang)
+                i = _interp_end(src, i + 2, n, "(", ")", lang, depth=depth)
             else:
                 i += 2
             continue
@@ -163,7 +210,7 @@ def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"', depth: int =
         if c == "\n":
             return i
         if lang in ("kotlin", "scala", "dart") and c == "$" and src.startswith("{", i + 1):
-            i = _interp_end(src, i + 2, n, "{", "}", lang)
+            i = _interp_end(src, i + 2, n, "{", "}", lang, depth=depth)
             continue
         if lang == "csi" and c == "{":
             if src.startswith("{", i + 1):

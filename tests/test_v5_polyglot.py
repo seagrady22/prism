@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v263"
+    assert PARSER_CACHE_VERSION == "prism-skel-v265"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8651,6 +8651,67 @@ def test_swift_top_level_main_script_statements() -> None:
     _assert_disjoint_invariants(sevs, len(sw.splitlines()))
     assert any(e.event_id.endswith("::argc") for e in sevs)
     assert any(e.event_id.endswith("::top_level") and e.start_line == 3 and e.end_line == 13 for e in sevs)
+
+
+def test_tier168_xtext_kcfg_kte_lyx_quakec_extractors() -> None:
+    # 1. Eclipse Xtext, MWE2, OMG SysML v2 & ReqIF (.xtext/.sysml/.reqif, #822)
+    xt = "grammar org.demo.Arith with org.eclipse.xtext.common.Terminals\nExpr: Term ('+' Term)*;\n"
+    xevs = extract_skeleton(xt, "Arith.xtext")
+    _assert_disjoint_invariants(xevs, len(xt.splitlines()))
+    assert any("xtext:rule_Expr" in e.event_id for e in xevs)
+
+    # 2. KDE KConfigXT & systemd/udev .hwdb (.kcfg/.kcfgc/.hwdb, #823)
+    kc = '<kcfg>\n  <group name="General">\n    <entry name="Theme" type="String"/>\n  </group>\n</kcfg>\n'
+    kevs = extract_skeleton(kc, "prefs.kcfg")
+    _assert_disjoint_invariants(kevs, len(kc.splitlines()))
+    assert any("kcfg:entry_Theme" in e.event_id for e in kevs)
+
+    # 3. JVM Templates (.jspf/.kte/.qute/.pebble/.jad, #824)
+    kt = "@import java.util.List\n@param items: List<String>\n<ul></ul>\n"
+    tevs = extract_skeleton(kt, "home.kte")
+    _assert_disjoint_invariants(tevs, len(kt.splitlines()))
+    assert any("kte:import_java.util.List" in e.event_id for e in tevs)
+
+    # 4. LyX Scientific Docs, Julia Weave .jmd & Sweave .snw (.lyx/.jmd/.snw, #825)
+    lx = "\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Section\nIntroduction\n\\end_layout\n\\end_body\n"
+    levs = extract_skeleton(lx, "paper.lyx")
+    _assert_disjoint_invariants(levs, len(lx.splitlines()))
+    assert any("lyx:begin_layout_Section_Introduction" in e.event_id for e in levs)
+
+    # 5. QuakeC Headers .qh, Build Engine .con & FOMOD (.qh/.con/.fomod, #826)
+    cn = "define MAX_AMMO 200\nstate fire_laser\n  shoot LASER\nends\n"
+    cevs = extract_skeleton(cn, "duke.con")
+    _assert_disjoint_invariants(cevs, len(cn.splitlines()))
+    assert any("con:state_fire_laser" in e.event_id for e in cevs)
+
+
+def test_kotlin_multiline_string_interpolation_braces() -> None:
+    """Wave 174 heal: Kotlin multi-line `${...}` string template must not unbalance enclosing braces."""
+    src = (
+        "package crypto.test\n\n"
+        "val SymmetricTest by suite {\n"
+        '    "CBC" - {\n'
+        '        withClue(\n'
+        '            "KEY: ${\n'
+        '                key.toHexString()\n'
+        '            }, iv: ${iv.toHexString()}"\n'
+        '        ) {\n'
+        '            check(true)\n'
+        '        }\n'
+        '    }\n'
+        '    "GCM" - {\n'
+        '        check(true)\n'
+        '    }\n'
+        "}\n"
+        "fun trailingHelper(): Int = 42\n"
+    )
+    evs = extract_skeleton(src, "SymmetricTest.kt")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    sym = [e for e in evs if e.event_id.endswith("::SymmetricTest")]
+    assert len(sym) == 1
+    assert sym[0].start_line == 3 and sym[0].end_line == 16
+    assert any(e.event_id.endswith("::trailingHelper") for e in evs)
+
 
 
 

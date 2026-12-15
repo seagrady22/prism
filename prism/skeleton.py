@@ -873,6 +873,11 @@ __all__ = [
     "extract_biopath_gpml_kgml_rsf_skeleton",
     "extract_vs_wapproj_trx_rproj_skeleton",
     "extract_slicer_cura_fff_cad_skeleton",
+    "extract_xtext_mwe2_sysml_reqif_skeleton",
+    "extract_kde_kcfg_notify_hwdb_skeleton",
+    "extract_jvm_jspf_kte_qute_jad_skeleton",
+    "extract_lyx_jmd_sweave_wiki_skeleton",
+    "extract_quakec_con_fomod_decaldef_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1400,6 +1405,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gpml", ".kgml", ".ucinet", ".vna", ".eda", ".noa", ".rsf",
         ".wapproj", ".trx", ".testsettings", ".rproj", ".xproj", ".kproj", ".stylecop", ".msbuildproj", ".deployproj", ".smproj", ".ghostdoc",
         ".curaprofile", ".fff", ".prusa", ".bambu", ".build123d", ".fas",
+        ".xtext", ".mwe2", ".xcore", ".sysml", ".reqif", ".egl", ".emg", ".flock", ".odesign", ".sirius", ".oml", ".ssv", ".xforms",
+        ".kcfg", ".kcfgc", ".knsrc", ".notifyrc", ".hwdb", ".binfmt", ".modules-load",
+        ".jspf", ".kte", ".qute", ".pebble", ".facelets", ".jpql", ".jad",
+        ".lyx", ".jmd", ".snw", ".pweave", ".dokuwiki", ".twiki", ".tiki", ".csljson", ".biblatex", ".xmcd",
+        ".qh", ".con", ".fomod", ".modinfo", ".decaldef", ".vscript", ".lscripts",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10157,6 +10167,36 @@ def extract_slicer_cura_fff_cad_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_xtext_mwe2_sysml_reqif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier168 import extract_xtext_mwe2_sysml_reqif_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kde_kcfg_notify_hwdb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier168 import extract_kde_kcfg_notify_hwdb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jvm_jspf_kte_qute_jad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier168 import extract_jvm_jspf_kte_qute_jad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lyx_jmd_sweave_wiki_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier168 import extract_lyx_jmd_sweave_wiki_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_quakec_con_fomod_decaldef_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier168 import extract_quakec_con_fomod_decaldef_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11806,6 +11846,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_vs_wapproj_trx_rproj_skeleton(source, path, band=band)
     if suf in (".curaprofile", ".fff", ".prusa", ".bambu", ".build123d", ".fas"):
         return extract_slicer_cura_fff_cad_skeleton(source, path, band=band)
+    if suf in (".xtext", ".mwe2", ".xcore", ".sysml", ".reqif", ".egl", ".emg", ".flock", ".odesign", ".sirius", ".oml", ".ssv", ".xforms"):
+        return extract_xtext_mwe2_sysml_reqif_skeleton(source, path, band=band)
+    if suf in (".kcfg", ".kcfgc", ".knsrc", ".notifyrc", ".hwdb", ".binfmt", ".modules-load"):
+        return extract_kde_kcfg_notify_hwdb_skeleton(source, path, band=band)
+    if suf in (".jspf", ".kte", ".qute", ".pebble", ".facelets", ".jpql", ".jad"):
+        return extract_jvm_jspf_kte_qute_jad_skeleton(source, path, band=band)
+    if suf in (".lyx", ".jmd", ".snw", ".pweave", ".dokuwiki", ".twiki", ".tiki", ".csljson", ".biblatex", ".xmcd"):
+        return extract_lyx_jmd_sweave_wiki_skeleton(source, path, band=band)
+    if suf in (".qh", ".con", ".fomod", ".modinfo", ".decaldef", ".vscript", ".lscripts"):
+        return extract_quakec_con_fomod_decaldef_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
