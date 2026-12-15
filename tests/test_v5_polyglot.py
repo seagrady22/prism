@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v337"
+    assert PARSER_CACHE_VERSION == "prism-skel-v339"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10953,6 +10953,49 @@ def test_ruby_const_class_new_do_end() -> None:
     assert by_id["RDF.OWL"].kind == "class"
     assert by_id["RDF.OWL"].container_end_line == 7
     assert "RDF.OWL.self.label" in by_id, by_id
+
+
+def test_tier211_extractors() -> None:
+    """Tier-211 (#1037-#1041 -> 1,041 Universal Languages, Prism v25.8)."""
+    # 1. Raku / Perl 6 (.pl6/.rakutest, #1037)
+    rk = "use Test;\nclass Foo {\n  method bar() { 1 }\n}\nsub baz() { 2 }\n"
+    revs = extract_skeleton(rk, "t.rakutest")
+    _assert_disjoint_invariants(revs, len(rk.splitlines()))
+    assert len(revs) >= 4, revs
+
+    # 2. Puppet EPP / Salt / Ansible (.epp, #1038)
+    ep = "<%- | $host | -%>\n<% if $host { %>\nserver <%= $host %>\n<% } %>\n"
+    eevs = extract_skeleton(ep, "cfg.epp")
+    _assert_disjoint_invariants(eevs, len(ep.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 3. Borgo / Myrddin / Chapel / SISAL (.borgo/.myr, #1039)
+    bg = "use fmt\nstruct Node { val: int }\nfn run() { fmt.Println(1) }\n"
+    bevs = extract_skeleton(bg, "main.borgo")
+    _assert_disjoint_invariants(bevs, len(bg.splitlines()))
+    assert len(bevs) >= 3, bevs
+
+    # 4. Nim Config / Foreman / Systemd (.systemd, #1040)
+    sd = "[Unit]\nDescription=Demo\n[Service]\nExecStart=/usr/bin/demo\n"
+    sevs = extract_skeleton(sd, "app.systemd")
+    _assert_disjoint_invariants(sevs, len(sd.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. VASP CONTCAR / Turbomole (.contcar, #1041)
+    cc = "Si diamond\n1.0\n5.43 0 0\n0 5.43 0\n0 0 5.43\nSi\n2\nDirect\n0 0 0\n"
+    cevs = extract_skeleton(cc, "si.contcar")
+    _assert_disjoint_invariants(cevs, len(cc.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_julia_toplevel_macro_decl_coalescing() -> None:
+    """Wave 217 heal: top-level Julia `@macro ...` decl runs coalesce into bounded <=80L blocks."""
+    src = "\n".join(f"@non_differentiable f_{k}(::Any)" for k in range(100)) + "\n"
+    evs = extract_skeleton(src, "nondiff.jl")
+    _assert_disjoint_invariants(evs, 100)
+    assert len(evs) == 2, evs
+    assert all(e.end_line - e.start_line + 1 <= 80 for e in evs)
+    assert sum(e.end_line - e.start_line + 1 for e in evs) == 100
 
 
 

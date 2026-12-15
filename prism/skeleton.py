@@ -1088,6 +1088,11 @@ __all__ = [
     "extract_ldap_oid_spec_skeleton",
     "extract_vfp_plsql_pll_skeleton",
     "extract_elixir_wlt_skeleton",
+    "extract_raku_pl6_test_skeleton",
+    "extract_puppet_epp_ops_skeleton",
+    "extract_borgo_myr_chapel_skeleton",
+    "extract_nimcfg_systemd_skeleton",
+    "extract_contcar_turbomole_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1870,6 +1875,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ldap", ".oid",
         ".vfp", ".pll",
         ".elixir", ".wlt",
+        ".pl6", ".rakutest",
+        ".epp", ".salt", ".ansible",
+        ".borgo", ".myr", ".chapel", ".sisal",
+        ".nimcfg", ".foreman", ".systemd",
+        ".contcar", ".turbomole",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11995,6 +12005,36 @@ def extract_elixir_wlt_skeleton(source: str, path: str, *, band: str | None = No
     return _fn(source, path, band=band)
 
 
+def extract_raku_pl6_test_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier211 import extract_raku_pl6_test_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_puppet_epp_ops_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier211 import extract_puppet_epp_ops_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_borgo_myr_chapel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier211 import extract_borgo_myr_chapel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nimcfg_systemd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier211 import extract_nimcfg_systemd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_contcar_turbomole_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier211 import extract_contcar_turbomole_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14180,6 +14220,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_vfp_plsql_pll_skeleton(source, path, band=band)
     if suf in (".elixir", ".wlt"):
         return extract_elixir_wlt_skeleton(source, path, band=band)
+    if suf in (".pl6", ".rakutest"):
+        return extract_raku_pl6_test_skeleton(source, path, band=band)
+    if suf in (".epp", ".salt", ".ansible"):
+        return extract_puppet_epp_ops_skeleton(source, path, band=band)
+    if suf in (".borgo", ".myr", ".chapel", ".sisal"):
+        return extract_borgo_myr_chapel_skeleton(source, path, band=band)
+    if suf in (".nimcfg", ".foreman", ".systemd"):
+        return extract_nimcfg_systemd_skeleton(source, path, band=band)
+    if suf in (".contcar", ".turbomole"):
+        return extract_contcar_turbomole_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

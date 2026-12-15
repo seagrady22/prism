@@ -1495,6 +1495,46 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 continue
 
+            # Top-level Julia macro declarations (`@non_differentiable ...`, `@scalar_rule ...`, `@deprecate ...`, `@enum ...`)
+            m_smac = re.match(r"^\s*((?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!]*)\b", s)
+            if m_smac:
+                mac_name = m_smac.group(1)
+                first = _attach_julia_leading(lines, i, floor)
+                close_idx = _find_paren_end(masked, i, end_lim) if s.count("(") > s.count(")") else (
+                    _find_bracket_end(masked, i, end_lim) if s.count("[") > s.count("]") else i
+                )
+                # Coalesce consecutive calls to the same macro (<= 80 lines per block)
+                j = close_idx + 1
+                while j < end_lim and (j - first) < 80:
+                    mj = masked[j].strip()
+                    if not mj:
+                        j += 1
+                        continue
+                    m_nxt = re.match(r"^\s*((?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!]*)\b", mj)
+                    if (
+                        m_nxt
+                        and m_nxt.group(1) == mac_name
+                        and not _JL_OPEN_RX.search(mj)
+                        and not _JL_FUNC_RX.match(_JL_LEAD_MACRO_RX.sub("", mj))
+                        and not _JL_TYPE_RX.match(_JL_LEAD_MACRO_RX.sub("", mj))
+                        and not _JL_IMP_RX.match(_JL_LEAD_MACRO_RX.sub("", mj))
+                    ):
+                        nxt_end = _find_paren_end(masked, j, end_lim) if mj.count("(") > mj.count(")") else (
+                            _find_bracket_end(masked, j, end_lim) if mj.count("[") > mj.count("]") else j
+                        )
+                        if (nxt_end - first) >= 80:
+                            break
+                        close_idx = nxt_end
+                        j = nxt_end + 1
+                        continue
+                    break
+                bname = f"{mac_name}_L{i + 1}"
+                full_name = f"{prefix}.{bname}" if prefix else bname
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
             # Top-level Julia value/problem assignments (`sa1sys = let ... end`, `prob = ODEProblem(...)`)
             m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_!]*)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_!]*)*\s*=(?![=>])", s)
             if m_as and m_as.group(1) not in _JL_KW_SKIP:
