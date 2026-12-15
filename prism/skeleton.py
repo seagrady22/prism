@@ -688,6 +688,11 @@ __all__ = [
     "extract_dimacs_gmpl_gams_opt_skeleton",
     "extract_context_mkiv_eqn_typeset_skeleton",
     "extract_qgc_mission_ccsds_aero_skeleton",
+    "extract_dyalog_apl_link_skeleton",
+    "extract_algol68_bcpl_bliss_sys_skeleton",
+    "extract_idtech_ogre_material_game_skeleton",
+    "extract_gel_partiql_yql_epl_query_skeleton",
+    "extract_sdp_siv_netdaemon_ctl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1008,6 +1013,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dimacs", ".gmpl", ".gams", ".dat", ".hdd", ".nm", ".pct",
         ".ctx", ".mkiv", ".mkxl", ".eqn", ".refer",
         ".plan", ".mission", ".fence", ".rally", ".ardupilot", ".aem", ".tdm", ".ephem",
+        ".aplf", ".apln", ".aplc", ".apli", ".aplo", ".apla",
+        ".a68", ".bcpl", ".bli", ".b32", ".r32", ".m2", ".sather", ".clu", ".mesa", ".setl",
+        ".mtr", ".sndshd", ".compositor", ".overlay", ".fontdef", ".sqm", ".pu", ".program",
+        ".gel", ".cypherl", ".partiql", ".yql", ".sqlpp", ".uql", ".oql", ".epl",
+        ".sdp", ".siv", ".radvd", ".hostapd", ".swanctl", ".vtysh", ".chrony", ".keepalived",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8554,6 +8564,36 @@ def extract_qgc_mission_ccsds_aero_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_dyalog_apl_link_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier131 import extract_dyalog_apl_link_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_algol68_bcpl_bliss_sys_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier131 import extract_algol68_bcpl_bliss_sys_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_idtech_ogre_material_game_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier131 import extract_idtech_ogre_material_game_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gel_partiql_yql_epl_query_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier131 import extract_gel_partiql_yql_epl_query_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sdp_siv_netdaemon_ctl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier131 import extract_sdp_siv_netdaemon_ctl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9833,6 +9873,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_context_mkiv_eqn_typeset_skeleton(source, path, band=band)
     if suf in (".plan", ".mission", ".fence", ".rally", ".ardupilot", ".aem", ".tdm", ".ephem"):
         return extract_qgc_mission_ccsds_aero_skeleton(source, path, band=band)
+    if suf in (".aplf", ".apln", ".aplc", ".apli", ".aplo", ".apla"):
+        return extract_dyalog_apl_link_skeleton(source, path, band=band)
+    if suf in (".a68", ".bcpl", ".bli", ".b32", ".r32", ".m2", ".sather", ".clu", ".mesa", ".setl"):
+        return extract_algol68_bcpl_bliss_sys_skeleton(source, path, band=band)
+    if suf in (".mtr", ".sndshd", ".compositor", ".overlay", ".fontdef", ".sqm", ".pu", ".program"):
+        return extract_idtech_ogre_material_game_skeleton(source, path, band=band)
+    if suf in (".gel", ".cypherl", ".partiql", ".yql", ".sqlpp", ".uql", ".oql", ".epl"):
+        return extract_gel_partiql_yql_epl_query_skeleton(source, path, band=band)
+    if suf in (".sdp", ".siv", ".radvd", ".hostapd", ".swanctl", ".vtysh", ".chrony", ".keepalived"):
+        return extract_sdp_siv_netdaemon_ctl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

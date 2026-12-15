@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v208"
+    assert PARSER_CACHE_VERSION == "prism-skel-v209"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6998,6 +6998,38 @@ def test_tier130_easybuild_jscad_dimacs_mkiv_plan_extractors() -> None:
     pevs = extract_skeleton(plan, "flight.plan")
     _assert_disjoint_invariants(pevs, len(plan.splitlines()))
     assert any("qgc:mission" in e.event_id for e in pevs)
+
+
+def test_tier131_aplf_a68_mtr_gel_sdp_extractors() -> None:
+    # 1. Dyalog APL Link Source (.aplf/.apln/.aplc, #637)
+    apl = ":Namespace Math\n  ∇ r ← Sum v\n    r ← +/v\n  ∇\n:EndNamespace\n"
+    aevs = extract_skeleton(apl, "Math.apln")
+    _assert_disjoint_invariants(aevs, len(apl.splitlines()))
+    assert any("apl:Sum" in e.event_id for e in aevs)
+
+    # 2. Historic Systems Languages Algol68/BCPL/BLISS (.a68/.bcpl/.bli, #638)
+    a68 = "PROC gcd = (INT a, b) INT:\n  (b = 0 | a | gcd(b, a MOD b));\n"
+    hevs = extract_skeleton(a68, "math.a68")
+    _assert_disjoint_invariants(hevs, len(a68.splitlines()))
+    assert any("sys:gcd" in e.event_id for e in hevs)
+
+    # 3. id Tech 4 / OGRE 3D Materials (.mtr/.compositor/.overlay, #639)
+    mtr = "textures/base/metal_floor\n{\n  diffusemap textures/base/metal_d.tga\n}\n"
+    mevs = extract_skeleton(mtr, "base.mtr")
+    _assert_disjoint_invariants(mevs, len(mtr.splitlines()))
+    assert any("mat:textures_base_metal_floor" in e.event_id for e in mevs)
+
+    # 4. Modern/Graph/CEP Query DSLs (.gel/.yql/.partiql/.epl, #640)
+    gel = "module default {\n  type Repo {\n    required name: str;\n  }\n}\n"
+    gevs = extract_skeleton(gel, "schema.gel")
+    _assert_disjoint_invariants(gevs, len(gel.splitlines()))
+    assert any("qry:Repo" in e.event_id for e in gevs)
+
+    # 5. Telecom SDP & Net-Daemon Controls (.sdp/.siv/.radvd/.hostapd, #641)
+    sdp = "v=0\no=prism 123 456 IN IP4 127.0.0.1\ns=Stream\nm=video 5004 RTP/AVP 96\n"
+    sevs = extract_skeleton(sdp, "call.sdp")
+    _assert_disjoint_invariants(sevs, len(sdp.splitlines()))
+    assert any("sdp:m_video" in e.event_id for e in sevs)
 
 
 
