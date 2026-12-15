@@ -1,0 +1,213 @@
+# Sean's Hypotheses Ledger — What Held, What Broke, and What's Open to Test
+
+> **Navigation:** [Docs Hub](README.md) · [How Prism Works](how-prism-works.md) · [Operator Runbook](running-and-working-with-prism.md) · [Agents & MCP](agents-and-mcp-architecture.md) · [Math & Binning](binning-and-mathematics.md) · [ASCII Fluid Lab](ascii-fluid-generator.md) · [Why C++ & Benchmarks](cpp-and-benchmarks.md) · [Glossary](glossary.md) · [Roadmap](ROADMAP.md)
+
+A living, brutally honest engineering ledger of the hypotheses explored while building Prism and the GEX C++20/WASM stack. Every entry records **the intuition**, **where it proved right**, **where it broke or hit a real boundary**, and **exact links to the evidence** — so we can come back, revisit open leads, and never re-litigate settled experiments.
+
+---
+
+## Unifying Lens — Search vs. Verification ($P$, $NP$, and $P/\text{poly}$)
+
+Every hypothesis below sits on one recurring axis:
+
+- **Verification is fast ($P$):** Given a candidate and a closed boundary (`TYPES`, `CONTRACT`, `UNIT`, `pytest`, `-Werror`, ASan/UBSan/TSan, a 429k-case differential), *checking* takes milliseconds to seconds on a laptop CPU.
+- **Unbounded Search blows up (the Rabbit Hole):** Searching an open-world domain (`str` = $\Sigma^*$, dark-matter params, untyped $\lambda$, ungrounded business problems) explodes exponentially.
+- **Sean's refinement — *"we built $P$ from thousands of years of $NP$"* (Amortized Search → Precomputed Advice / [$P/\text{poly}$](https://en.wikipedia.org/wiki/P/poly)):** Even if worst-case $P \neq NP$ holds formally, human engineering progresses by paying the hard open-ended search *once*, ratcheting what we find into a compressed closed-world representation (mathematics, double-entry bookkeeping, Modern C++ `std::`, finite `Enum`s, Golden Images, Prism's semantic maps), and turning yesterday's search into today's polynomial check inside that bounded domain.
+
+---
+
+## Summary Scorecard
+
+| ID | Hypothesis (Short Form) | Verdict | Primary Evidence |
+|---|---|---|---|
+| [**H-01**](#h-01--rabbit-holes-are-unbounded-assumptions-without-requirements) | Rabbit holes happen when proving unbounded assumptions instead of bounding requirements | **Confirmed** (`3.28×` lift) | [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md) |
+| [**H-02**](#h-02--replace-markdown-with-latex-to-stop-octave-ringing) | Replacing Markdown with LaTeX stops ringing and sharpens RHD | **Partially Confirmed / Nuanced** | [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md), [`prism/skeleton.py`](../prism/skeleton.py) |
+| [**H-03**](#h-03--base-everything-in-lambda-calculus-or-functional-syntax--regex) | Base everything in lambda calculus (or functional syntax / regex) from the start | **Split Verdict** ($\lambda_\to$ #1, untyped $\lambda$ fails) | [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md) |
+| [**H-04**](#h-04--regex-pre-typing-exposes-positional-space-so-regex-may-be-unneeded) | Regex pre-typing reveals positional syntactic+semantic space (making regex unnecessary) | **Confirmed** (`89.0%` agreement) | [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md) |
+| [**H-05**](#h-05--dark-matter-parameters--primitives-are-black-holes--cap-tag-and-ratchet) | Dark-matter params & open primitives are black holes — cap, tag, ratchet on exceptions | **Confirmed + Plot Twist** | [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md) |
+| [**H-06**](#h-06--three-spaces-oop--asm--binary-show-c--modern-c-std-is-prism-compression) | Three Spaces (`OOP → ASM → Binary`) show `C → Modern C++ std::` is Prism compression & explain UB | **Confirmed** (`-16%` binary, BND `12.9%→0%`) | [Note 13](../notes/13-cpp-asm-binary-case-study.md), [`lab/cpp_study.py`](../lab/cpp_study.py) |
+| [**H-07**](#h-07--with-a-correct-map-swap-binary-functions-without-recompiling) | With the right binary map, swap functions & call graphs without recompiling | **Partially Right / Constrained** | [Note 13](../notes/13-cpp-asm-binary-case-study.md) |
+| [**H-08**](#h-08--compile-python-to-c-via-cython-for-gex) | Compile existing Python GEX directly to C++ binaries using Cython | **Nuanced / Trap Exposed** (`0.98×` untyped!) | [Note 13](../notes/13-cpp-asm-binary-case-study.md), [Benchmarks](cpp-and-benchmarks.md) |
+| [**H-09**](#h-09--bare-metal-c20--wasm-for-gex-compute-beats-scripting) | Move GEX compute to bare-metal C++20 + standalone WASM | **Confirmed for Batch, Corrected for Scalars** | [Benchmarks](cpp-and-benchmarks.md) |
+| [**H-10**](#h-10--tickets-as-a-compiled-functional-library-libticket-instead-of-prose) | Model tickets as a compiled functional DAG library with its own test suite (`libticket`) | **Confirmed (Pilot Green)** | [Agents & MCP](agents-and-mcp-architecture.md) |
+| [**H-11**](#h-11--semantic-buddy-inclusion-replaces-dead-end-skip-rules) | Overlapping semantic sets ("link or create the missing buddy") answer "when to skip" | **Ticketed (`PRISM-H11`, Hold for Sean)** | [`ROADMAP.md`](ROADMAP.md#prism-h11--semantic-buddy-inclusion--unpaired-majorminor-scaffolding-h-11), [`prism/bands.py`](../prism/bands.py) |
+| [**H-12**](#h-12--self-building--200-word-object-system-covers-the-programming-domain-not-the-problem-itself) | `< 200`-word self-relating objects + Prism cover the *programming domain*, not the *problem itself* | **Ticketed (`PRISM-H12`, Hold for Sean)** | [`ROADMAP.md`](ROADMAP.md#prism-h12---200-word-self-building-object-graph--programming-vs-problem-boundary-study-h-12) |
+| [**H-13**](#h-13--latin--japanesekanji-assembly-and-c-expose-semantic-deltas-english-truncates) | `EN ↔ Latin ↔ Kanji` cross-study probe: what Prism shows when switching to & from English | **First Run Confirmed + Ticketed (`PRISM-H13`)** | [Note 14](../notes/14-cross-domain-n-to-p-and-language-probe.md), [`ROADMAP.md`](ROADMAP.md#prism-h13--latin--japanesekanji-cross-study-translation-probe-en--latin--kanji-h-13) |
+| [**H-14**](#h-14--empirical-n--p-phase-binning-on-public-datasets-reality-boundary-test) | Phase-bin a public dataset ($N$) until it matches computational $P$, self-build inside it, and test held-out reality agreement | **First 6-Domain Science Pass Done** | [Note 14](../notes/14-cross-domain-n-to-p-and-language-probe.md), [`lab/cross_domain_study.py`](../lab/cross_domain_study.py) |
+| [**H-15**](#h-15--spoken-human-solidarity-structure-and-dialogue-misunderstanding-key) | Spoken human solidarity obeys crisp `LNK ↔ ORD` / `SEP` spectral geometry; Mid/Side + `imd_risk` can act as a Dialogue / Misunderstanding Key on public human corpora | **First Observation Logged (Queued for Social Phase)** | Prism `v0.2.0` (`origin/main` @ `08c70c6`), anonymized spoken-guidance probe |
+
+---
+
+## Tested Hypotheses (Empirical Verdicts)
+
+### H-01 — Rabbit Holes Are Unbounded Assumptions Without Requirements
+
+- **Sean's hypothesis:** Human rabbit holes mirror LLM hallucinations: both burn energy trying to prove widely-settled or inherently unbounded assumptions. Explicit finite requirements / acceptance criteria bound the set and stop the spiral.
+- **Verdict:** **Confirmed.**
+- **Where you were right:** Across `349` real GEX tickets (zero-leakage pre-build controls, [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md)), target code boundary wall density (`code_bnd`) produced a **`3.28×` lift** separating clean work from multi-round rabbit holes. Clear `Done when:` charters cut multi-day drift in half.
+- **Where it needed nuance:** Checking *mid-flight* phase delta (`compute_phase_delta`) revealed a real **length confounder** — longer documents drifted naturally unless length-normalized. Boundary walls (`code_bnd` + explicit `Done when:`) were far cleaner predictors than raw transcript drift.
+
+---
+
+### H-02 — Replace Markdown With LaTeX to Stop Octave Ringing
+
+- **Sean's hypothesis:** Instead of Markdown, write specs/logs in LaTeX to eliminate carrier/payload octave ringing and improve Rabbit-Hole Detection.
+- **Verdict:** **Partially Confirmed / Nuanced.**
+- **Where you were right:** On **fixed-cadence symbolic frames** (`\round{k} \domain{...}`), LaTeX's `\` command prefix creates a razor-sharp lexical firewall between structural carrier and domain payload: **`22.0×` / `6.2×`** on real rabbit holes (`100%` repeat, `Ring=True`) vs. **`22.0×` / `0.0×`** on convergent multi-step work (`0.0%` repeat, `Ring=False`). By contrast, Python keyword arguments (`domain=...`) bled into the payload channel and triggered a **`58.3%` false-positive ring**! We shipped native `extract_latex_skeleton` in [`prism/skeleton.py`](../prism/skeleton.py) mapping `\begin{definition}`/`\begin{theorem}` directly into `TYPES`/`CONTRACT`/`UNIT`.
+- **Where it was wrong / bounded:** Simply wrapping *variable-length English prose* inside LaTeX tags does **not** induce or fix octave ringing (`violet` mid-octave stayed flat at `0.97–1.09` with `1.17×` token overhead) — variable paragraph lengths smear Fourier harmonics into white noise regardless of markup. The win comes from **structured symbolic cadence + `\` prefix separation**, not from LaTeX syntax around prose.
+
+---
+
+### H-03 — Base Everything in Lambda Calculus (or Functional Syntax / Regex)
+
+- **Sean's hypothesis:** Everything should be grounded in lambda calculus from the start — or try `.md` specs in a functional language or regex.
+- **Verdict:** **Split Verdict (Crucial Distinction Between Typed and Untyped $\lambda$!).**
+- **Where you were right:** On the 6-formalism benchmark ([Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md)), **Simply-Typed / Strongly-Normalizing Functional $\lambda_\to$** (Haskell/Lean ADTs) scored **#1 across the entire board**: highest boundary density (**`BND = 32.9%`**), **`R_rew = 0.00`**, fewest semantic tokens (`76`), and compile-time exhaustiveness checking that bans infinite loops by construction.
+- **Where it was wrong / bounded:**
+  - **Untyped $\lambda$-calculus** scored **worst** (`BND = 3.8%`!) because it is Turing-complete and undecidable — it literally admits the infinite rabbit hole $\Omega = (\lambda x.\,x\,x)(\lambda x.\,x\,x)$!
+  - **Pure Type-3 Regex** was compact (`74` tok, decidable $O(n)$), but cannot express arithmetic invariants or exhaustive case coverage (`R_rew = 0.73`).
+  - **Practical takeaway:** Typed Python (`Literal` + `@dataclass` + `assert`: `BND = 26.4%`, `TRU+MAG = 14.1%`) hits the closest executable sweet spot to $\lambda_\to$ inside a Python repo.
+
+---
+
+### H-04 — Regex Pre-Typing Exposes Positional Space (So Regex May Be Unneeded)
+
+- **Sean's hypothesis:** You could strongly type untyped Python with a regex precompile step — and if that works, it proves the type data is already stored in positional syntactic/semantic space, so you may not even need regex at all.
+- **Verdict:** **Confirmed.**
+- **Where you were right:** Across `148` zero-leakage slices (`15,788` distinct Python variables, [Note 11](../notes/11-rhd-dataset-latex-and-domain-ratcheting.md)), a zero-regex **positional syntactic+semantic neighborhood model (`lag ±1..3`)** agreed with an 11-rule regex pre-typer **`89.0%` of the time globally** (`90.9%–93.8%` on core billing modules). Even better, the unresolved "dark-matter" residual (`rx_unresolved_rate`) was **`3.8×` higher on rabbit-hole code** (`12.9%` vs. `3.4%`), pinpointing the exact untyped parameters behind real historical spirals (`unit`, `from_unit`, `to_unit`, `lunch_seconds`, `pieces`, `roster`).
+- **Where it was bounded:** `11%` of variables remained genuinely dark-matter (no local literal/call clues), which is exactly where human/data-backed domain ratcheting is required.
+
+---
+
+### H-05 — Dark-Matter Parameters & Primitives Are Black Holes — Cap, Tag, and Ratchet
+
+- **Sean's hypothesis:** Both dark-matter parameters and unbounded primitive types are black holes; scan the real input data, cap and tag them into closed finite sets/tuples, and expand *only* when a real exception parameter arrives.
+- **Verdict:** **Confirmed (With a Major Plot Twist on Python Type Hints).**
+- **Where you were right:** Closed-World Domain Ratcheting (`Enum`, `Literal`, finite lookup tables, explicit error tags on unseen inputs) directly prevents speculative algebra over infinite sets and matches the exact pattern that made our C++20 kernels small and bug-free.
+- **The surprise nuance:** Nominal Python AST annotation coverage (`ast_typed_rate`) turned out to be **U-shaped (`AUC = 0.520`)** — files with **`100%` type annotations STILL had `45.9%` RHD**! Why? Because typing a parameter as `text: str` ($\Sigma^*$) or `qty: float` (`NaN`/`1e308`) satisfies `mypy` without creating a finite boundary wall! Only **finite-domain walls** (`code_bnd` + `Literal`/`Enum` ratchets) actually close the black hole.
+
+---
+
+### H-06 — Three Spaces (`OOP → ASM → Binary`) Show `C → Modern C++ std::` Is Prism Compression
+
+- **Sean's hypothesis:** Comparing Old vs. Modern C++ `std::` across Space 1 (OOP), Space 2 (Assembly), and Space 3 (Binary) will show that `C` is the open-world primitive nightmare, `Modern C++ std::` is what Prism outputs, binary holds the compression, and Space 3 exposes why runtime failures become Undefined Behavior.
+- **Verdict:** **Confirmed.**
+- **Where you were right:** Running [`lab/cpp_study.py`](../lab/cpp_study.py) across 8 Old vs. Modern C++20 pairs ([Note 13](../notes/13-cpp-asm-binary-case-study.md)) produced all three empirical laws:
+  1. **Zero-overhead compression inversion:** At `-O0`, Modern C++ templates look huge (`1,826 B`, $P_4 = 46.96\times$); at `-O2`, they melt to **`288 B` — `16%` smaller than Old C (`342 B`)** with higher Shannon entropy (`H = 5.57` b/B, $P_4 = 3.74\times$).
+  2. **The BND Evaporation Law:** Semantic boundaries evaporate across compilation: **`12.9%` (Space 1) → `0.1%` (Space 2) → `0.0%` (Space 3)**.
+  3. **UB deletes bounds in Space 3:** On `08_overflow_ub`, `-O2` legally deleted all `14` signed-overflow guard branches down to `0` (`16 B`), proving directly why Space-1 bounds cannot be assumed to survive into Space 3.
+- **Where it needed nuance:** `std::` compression only activates under optimization (`-O2`) and closed-world sum types (`std::variant`, `std::span`, `std::string_view`); open-world OOP (`virtual` + `dynamic_cast`) still pays RTTI/vtable cost in Space 3.
+
+---
+
+### H-07 — With a Correct Map, Swap Binary Functions Without Recompiling
+
+- **Sean's hypothesis:** Scripting loses compression, and raw binary scripting causes undefined behavior — *but* if you have the right map of the compression and call graph, why recompile? Just sub out functions and connected graphs directly in binary.
+- **Verdict:** **Partially Right — Bounded by the Optimization–Linkability Conservation Law.**
+- **Where you were right:** Across **explicit, un-inlined ABI seams** (`extern "C"` C ABI boundaries, `.dylib`/`.so` symbol tables, standalone `.wasm` exports, or JIT dispatch tables), you *can* swap out individual compiled modules or recall pre-compiled kernels without recompiling the whole program! That is literally how our `native/libgex_*` libraries and standalone `.wasm` modules work.
+- **Where it was wrong / bounded:** **The Optimization–Linkability Conservation Law ([Note 13](../notes/13-cpp-asm-binary-case-study.md)):** the reason `-O2` achieves its `16%` shrinkage and `100×` speedups is **cross-function inlining, register allocation, and dead-code elimination**, which *erases* internal function boundaries from Space 3. You face an inescapable trade-off:
+  - Keep a seam linkable/swappable → pay an ABI boundary wall (blocking cross-boundary inlining).
+  - Let `-O2` compress fully across calls → internal call-graph boundaries disappear from Space 3, so changing an inner helper requires recompiling that compilation unit.
+
+---
+
+### H-08 — Compile Python to C++ via Cython for GEX
+
+- **Sean's hypothesis:** Since Python can compile to C++ via Cython, can we compile existing GEX Python directly into binaries and use the 3-way deltas (`Python → Cython → C++20`) as a blueprint for a C++ rewrite?
+- **Verdict:** **Nuanced — Exposed a Huge Practical Trap, Validated the Delta Method.**
+- **Where you were right:** Comparing the 4 stages on GEX's `bid_control` (`100k` evals) *did* produce an exact roadmap of every Python dynamic-typing bottleneck (Cython `-a` yellow lines + Prism `P4` crystal peak). Once types were ratcheted (`cdef`), Cython jumped to **`376×`** (`1.77 ms`).
+- **Where naive Cython broke:** **Untyped Cython was actually *slower* than pure Python (`677.1 ms` vs. `665.5 ms` = `0.98×`)** and bloated to **`77,960 B`** with **`P4 = 701.8×`** (`93/126` yellow lines of repetitive `PyObject*` refcounting and type checks!). Simply running Cython over untyped Python buys zero compression; **type ratcheting** is what does the work — and going all the way to native C++20 shrank the kernel another `20×` (`1,020 B`, `P4 = 7.56×`) while unlocking zero-import standalone `.wasm` and multi-core `std::thread`.
+
+---
+
+### H-09 — Bare-Metal C++20 + WASM for GEX Compute Beats Scripting
+
+- **Sean's hypothesis:** Moving GEX compute to bare metal (C++20 + WASM) gives us full-stack execution visibility, stronger types that expose rabbit holes, multithreading, and `std::` compression — whereas scripting separates abstraction from execution.
+- **Verdict:** **Confirmed for Measured Batch Kernels; Corrected for Silent Scalar Wiring.**
+- **Where you were right:** Across 5 production GEX libraries (`libgex_billing`, `libgex_hours`, `libgex_gps`, `libgex_ap_match`, `libgex_gps_route` — `gemini/native-unwired` @ `9407867e74fc`, `PRE-GATE GREEN` `6,092 passed`), batch C++20 kernels hit **`100×–2,130×`** (`50,176×` on naive all-pairs AP), passed ASan/UBSan + TSan + 0-import standalone `.wasm` (`14.5–32.5 KB`), and stayed `0` drift after fixing every core edge case caught by Claude's 429,653-case differential.
+- **Where it was wrong / corrected by profiling & Claude's second read:**
+  1. **Per-scalar FFI loses to Python:** Single-call `ctypes` made **8 of 17 scalar functions slower** than pure Python (`unit_key`, `round_quarter`, `point_in_polygon`, `haversine_m`, `roll_up`). Native wins require crossing the ABI once per **batch**.
+  2. **Silent default wiring in `gex/` is a footgun:** It broke GEX's pure-logic repo rule (`test_gex_does_no_io`), left an unsealed path root, and caused `shadow.py` (editing Python constants silently did nothing when the `.dylib` was loaded).
+  3. **Not every module is worth porting:** `cProfile` proved `notation.py` was already `87.8%` LRU-cached + `73%` C `re.Pattern.search` — dropped immediately.
+  4. **Resulting rule:** Land `native/` unwired first, profile before porting, and wire explicitly only at measured batch call sites with a fail-closed differential gate.
+
+---
+
+### H-10 — Tickets as a Compiled Functional Library (`libticket`) Instead of Prose
+
+- **Sean's hypothesis:** Write the ticketing/process layer as typed functional nodes with dependency ordering, shared functions, and its own unit-test library instead of prose Markdown boards.
+- **Verdict:** **Confirmed (Standalone Pilot Shipped & Green).**
+- **Where you were right:** The `prism-libticket` pilot (`feat/libticket-pilot` @ `b95f908`, `22/22` tests passing, extended by Claude with `owner_approved`, `WaitsOnGate`, and `ExecutionRef`) proved ticket scheduling, dependency resolution, and owner-gate enforcement work cleanly as a deterministic algebraic DAG with zero regex board parsing.
+- **What's still open:** Adopting it incrementally on live workflows without creating a second copy alongside existing boards.
+
+---
+
+## Open Hypotheses (Captured to Revisit & Test)
+
+### H-11 — Semantic Buddy Inclusion Replaces Dead-End "Skip" Rules
+
+- **Sean's hypothesis (2026-12-11):** The "Skip Prism when a file is small or untested" rule misses the deeper point: an artifact's **semantic meaning** determines its membership across several overlapping sets and fields. When something looks like *"this doesn't work here"*, you don't skip — you **draw the link to its semantic buddy** (or **create the missing buddy**) and keep moving. Especially powerful in **Golden Image** for automating startup in unfamiliar problem domains.
+- **Why it fits Prism directly:** Prism's `SE_MAJOR_MINOR_PAIRS` already pairs every implementation band (`MODEL`, `CONTROLLER`, `VIEW`, `ARCH`) with a structural buddy (`TYPES`, `CONTRACT`, `UNIT`, `DOMAIN`), and `mag_tru_deficit` already flags slices missing `MAG`/`TRU` walls. Turning that flag from *"don't compress"* into *"link or scaffold the missing buddy"* is a clean next design step.
+- **Falsifiable test to revisit:** On a real Golden Image bootstrap in an unfamiliar domain, measure whether auto-detecting unpaired Major/Minor buddies (e.g., code with no `TYPES` or `UNIT` oracle) reduces first-pass rabbit holes compared to plain prompt instructions.
+
+---
+
+### H-12 — Self-Building `< 200`-Word Object System Covers the *Programming Domain*, Not the *Problem Itself*
+
+- **Sean's hypothesis (2026-12-11):** Build a system of atomic single objects (all `< 200` words) that trigger to build and relate themselves to other objects, then fire Prism with the semantic-buddy rule (H-11): you get a **self-building system covering the programming domain of the problem — not the problem itself**. Closing the gap to the real problem requires real semantic understanding, not merely computational semantics.
+- **Why this distinction is crucial:**
+  - **What the self-building graph CAN close autonomously (*computational semantics*):** structural types, interfaces, ABI boundaries, call graphs, algebraic invariants, unit/property test harnesses, and compile-time completeness.
+  - **What it CANNOT close autonomously (*grounded / referential semantics*):** what a real-world business fact, physical excavation job, billing dispute, or human judgment *means* outside the formal symbol system (the exact boundary codified in GEX's `GEX-5048`: machines do the brute-force technical closure; humans hold ground truth in reality).
+- **Open lead to revisit:** Prototype a minimal `< 200`-word object kernel graph (each object declares its overlapping set tags + required buddy slots) and measure *where* autonomous closure stops cleanly and hands off a crisp, bounded question to the human owner.
+
+---
+
+### H-13 — Latin & Japanese/Kanji Assembly and C++ Expose Semantic Deltas English Truncates
+
+- **Sean's hypothesis (2026-12-11):** Rewrite Assembly (or chunks of Assembly + C++) in **Latin**, and even better in **Japanese/Kanji**, then measure the semantic delta back to English in Prism. English is a "freeformed giant" whose conversion likely truncates or smears important semantic structure that inflected or logographic languages encode cleanly.
+- **Existing foundation in Prism:** [Note 01](../notes/01-translation-phase-delta.md) (translation phase delta) and [Note 04](../notes/04-real-wordnet-and-compositional-grammar.md) (4-language WordNet k-core renormalization + SVO/SOV directional grammar) already give us the spectral machinery (`lab/spectrum.py`, `lab/cpp_study.py`).
+- **Testable predictions & honest falsification checks (ready when we run the experiment):**
+  1. **Predicted Space-3 Invariant (must hold):** English C++, Latin-mapped C++, and Kanji-mapped C++ (using C++20 Unicode identifiers / `#define` macro-mapped keywords + localized asm mnemonics) compile to the **exact same Space-3 binary bytes (`0` delta)** — isolating any real signal strictly to **Space 1 (cognitive + token-spectral space)**.
+  2. **Predicted Latin Signal (inflected case morphology):** Encoding grammatical role (`nominative` source vs. `accusative`/`dative` destination) directly inside word inflections removes positional ambiguity (`MOV dst, src` Intel vs. AT&T!) and should shift `ORD`/`SEP` glue energy into tighter per-token `BND` markers.
+  3. **Predicted Japanese/Kanji Signal (logographic roots + explicit syntactic particles):** Single Kanji characters pack whole multi-syllable semantic roots into 1–2 graphemes while particles (`は`, `が`, `を`, `に`, `へ`) act as crisp, unambiguous syntactic pole markers — predicting **higher semantic density and sharper carrier/payload separation** than polysemous English words (`set`, `run`, `check`, `load`).
+  4. **Built-in confounder to control for (so we don't fool ourselves!):** Standard English-centric LLM BPE tokenizers often shatter Kanji into `2–3` UTF-8 byte tokens, artificially inflating *LLM token count* even when *character/morpheme entropy* is way tighter — so our test must measure **character/morpheme-level Prism spectra AND BPE token-level spectra separately**, plus round-trip `Source (JA/LA) → English → Source` information loss!
+  5. **Cross-study rule (Sean, 2026-12-12):** Keep `EN ↔ Latin ↔ Kanji` active as a standing control probe across **all `H-14` studies** (Assembly/C++, Biology, Astronomy, Physics, Chemistry, Math, and later Social) to isolate *true problem-domain complexity* from *English lexical/polysemy overhead* — asking in every field: *"What does Prism tell us when we switch to and from English?"*
+  6. **First empirical pass ([Note 14](../notes/14-cross-domain-n-to-p-and-language-probe.md), `lab/cross_domain_study.py`):**
+     - **Space-3 invariance confirmed:** English, Latin, and Kanji C++20 compiled under `clang++ -O2` to the **identical `424 B` ARM64 `.text` (`SHA-256 = c5eb2cb2f4e60eb4`)**.
+     - **English-hardcoded Prism blindness exposed:** Default Prism scored `BND = 0.00%` on both Latin and Kanji (missing keywords & particles), while language-aware mapping recovered `23.88%` on code and **`9.41%` on Kanji rule sentences** (vs `8.22%` Latin, `6.90%` English).
+     - **Kanji sits halfway to Symbolic $P$:** `3.8×` fewer chars (`6.33` vs `23.97`), `1.50×` higher char entropy (`6.503` bits/ch), and `21%` fewer UTF-8 bytes across 30 science concepts; Latin cut word count `-16%` (`73` vs `87`) and achieved tightest prose `zlib` (`324 B`). Round-trip `JA/LA → EN → JA/LA` loss remains held for `PRISM-H13` with Sean.
+
+---
+
+### H-14 — Empirical N → P Phase-Binning on Public Datasets (Reality Boundary Test)
+
+- **Sean's hypothesis (2026-12-11):** Start building out the $P$ set empirically: take a messy real-world public dataset (call it $N$), iteratively phase-bin its categorical/structural fields until its Prism spectrum bins like our computational $P$ (`TYPES`/`CONTRACT`/`UNIT` / C++20 cores), practice self-building `< 200`-word semantic-buddy objects inside those boundaries, and test whether **reality agrees with the discovered boundaries**.
+- **Clean falsifiable experiment protocol (ready to run whenever we revisit):**
+  1. Split a messy public dataset $N$ (e.g., public DOT bid tabulations, OpenStreetMap tags, or NOAA records) into **train (discovery)** and **held-out (reality check)** halves.
+  2. Iteratively ratchet and phase-bin categorical/structural columns from the discovery half until Prism's `BND%`, `R_rework`, and octave profile match computational $P$.
+  3. Generate the `< 200`-word semantic-buddy object graph (types ↔ models ↔ contracts ↔ tests) solely inside those phased boundaries.
+  4. **Score against held-out reality:** Measure whether the unseen exception rate drops as Prism's spectrum approaches computational $P$ — directly testing where computational closure matches real-world boundaries and where grounded reality forces a ratchet.
+- **Curated `30–79`-Year Open Longitudinal Candidate Datasets (Scouted 2026-12-12, Science First → Social Next):**
+  - **Assembly Companion (`1949 → 2017+`, 75+ yrs):** `EDSAC Initial Orders → IBM 704 SAP → PDP-11 → x86-64 → ARM64 → WebAssembly LEB128` (zero download; direct companion to `lab/cpp_study.py`).
+  - **Biology (`44–55` yrs):** Protein Data Bank / wwPDB (`1971`, 80-col PDB → mmCIF), GenBank (`1982`, public domain), Swiss-Prot / UniProt (`1986`/`2002`).
+  - **Astronomy (`34–79` yrs):** Minor Planet Center (`1947`, 80-col punch cards → ADES XML/JSON), SIMBAD (`1972`, cross-ID & `otype` hierarchy), NASA ADS / VizieR (`1992`/`1996`).
+  - **Physics (`60–69` yrs):** Particle Data Group (`1957`, Particle Zoo → Standard Model quantum numbers, `pdgLive`), CODATA Fundamental Constants (`1966 → 2019` SI exact-constant wall), NIST ASD.
+  - **Chemistry (`38–66` yrs):** NIST-JANAF (`1960`), HITRAN (`1973`), SMILES (`1988`) → InChI (`2000s`) 4-notation compression ladder, PubChem / COD.
+  - **Mathematics (`34–62` yrs):** OEIS (`1964`, 400k+ seqs `CC BY-SA`, empirical list $N$ → formula/program $P$), Mizar MML (`1973`/`1989`), Metamath (`1992`, `CC0`), arXiv math (`1991`) → Lean 4 Mathlib (`2017+`).
+  - **Social (Queued After Science Calibration):** `30+`-yr datasets with drifting observer-dependent categories (e.g., US Census / IPUMS, FRED, Supreme Court reports, ICD codes).
+
+---
+
+### H-15 — Spoken Human Solidarity Structure and Dialogue Misunderstanding Key
+
+- **Discovery (2026-12-14, Prism `v0.2.0` / `origin/main` @ `08c70c6`):** Running Prism's recursive Depth-2 (`12×12`), Hermitian purity, Mid/Side, and `lab/spectrum.py` analyzers on an anonymized, spoken high-solidarity human-guidance passage (`616` words, `786` est. tokens, `13` sections; raw personal text intentionally not stored) exposed an unexpectedly clean structural geometry:
+  - **High purity & sparse support:** **`95.7%`** Hermitian top-3 purity (`91.4%` dipole purity) concentrated in only **`6/144`** active Depth-2 cells.
+  - **Symmetric `LNK ↔ ORD` spine (`55.0%`):** `LNK.ORD` (`27.7%`) paired evenly with `ORD.LNK` (`27.3%`) — human connection coupled directly to concrete next indicated action.
+  - **Localized `ORD.SEP` (`21.1%`):** Isolation/skipping warnings landed cleanly in `ORD.SEP` rather than bleeding across the whole text, alongside two `100%` atomic fixed points (`SET.LNK`, `BND.LNK`).
+  - **Zero phase crosstalk:** Mid/Side analysis across the passage's two sequential phases measured **`imd_risk = 0.0`** (`stereo_width = 0.933`) — clean handoff without muddy overlap.
+  - **Solidarity voice & density peak:** Pronoun distribution was `we = 39`, `I = 7` (appearing exclusively in lived-experience sections), `you = 3`; the densest `LNK`/`BND` spectral chord (`81.1%` offset) aligned directly with the single step explicitly described as hardest.
+  - **Honest instrument boundary:** `ReworkRisk` (`R = 1.416`, `bnd = 3.5%`) detected conversational boundary thinness rather than grammar errors directly; minor spoken-to-written slips were caught only by reading the actual spans.
+- **Open design lead (Queued for the Social phase of `H-14` & `PRISM-H13`):**
+  - **Candidate 3rd Key in `prism/keys.py` (Dialogue / Communication Key, sibling to `Process/Contract` and `Ledger/Ops`):** Track `LNK ↔ SEP` polarity (connection vs. isolation/alienation), `we / I / you` voice shifts, and two-party Mid/Side + `imd_risk` crosstalk to separate **shared ground (Mid)**, **genuine divergence (Side)**, and **talking past each other (crosstalk)** across misunderstandings or cross-lingual translations (`EN ↔ Latin ↔ Kanji`).
+  - **Falsifiable public testbed (zero private text):** Test on public conflict-and-repair pairs — multilingual treaty articles, resolved vs. stalled open-source RFC debates, public mediation transcripts, or legal majority vs. dissent opinions.
+  - **Hard philosophical boundary:** Software stays a **mirror for clearing fog** (and local zero-dep tooling pushing back against centralized economics), never a substitute for real human connection.

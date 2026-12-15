@@ -21,19 +21,26 @@ Core ideas:
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 import numpy as np
 
-from prism.bands import SE_BIN_KEYS
+from prism.bands import DEFAULT_MULTIBAND_RACK, SE_BIN_KEYS, BandCompressorSpec
 
 __all__ = [
+    "FORM_MINOR_BANDS",
+    "SOLO_MAJOR_BANDS",
     "ADSRCurve",
     "EQProfile",
     "EnvelopeStep",
     "CrossEnvelopeResult",
     "SidechainResult",
+    "SoftSaturationResult",
+    "PumpPatternSpec",
+    "PumpStep",
     "PRESET_ENVELOPES",
+    "RHYTHMIC_PUMP_PATTERNS",
     "sample_adsr",
     "evaluate_lifetime_envelope",
     "measure_lshape_efficiency",
@@ -41,7 +48,14 @@ __all__ = [
     "compose_enveloped_handoff",
     "sidechain_compress_signal",
     "sidechain_duck_bands",
+    "soft_saturate_bands",
+    "evaluate_rhythmic_pump",
 ]
+
+#: Note 09 Form / Chord-Changes bands: exempt from slow-release sidechain pumping so soloists never drift off-contract.
+FORM_MINOR_BANDS: frozenset[str] = frozenset({"TYPES", "CONTRACT", "UNIT"})
+#: Major implementation bands that can breathe rhythmically around the pinned Form bed.
+SOLO_MAJOR_BANDS: frozenset[str] = frozenset({"MODEL", "CONTROLLER", "VIEW", "INTEGRATION", "DOMAIN", "PROCESS"})
 
 
 @dataclass(frozen=True)
@@ -322,3 +336,263 @@ def sidechain_duck_bands(
         else:
             out[band] = round(float(g) * duck_mult, 4)
     return out
+
+
+# ------------------------------------------------ Soft-Knee Saturation (Warmth) & Rhythmic Pumping
+
+
+@dataclass(frozen=True)
+class SoftSaturationResult:
+    """Soft-knee tanh saturation over per-band token loads (replaces hard brickwall cliffs)."""
+
+    drive: float
+    warmth: float
+    per_band_raw: Mapping[str, int]
+    per_band_saturated: Mapping[str, int]
+    per_band_headroom_ratio: Mapping[str, float]   # saturated / ceiling in [0, 1]
+    per_band_harmonic_glow: Mapping[str, float]    # [0, 1] soft-knee saturation activity (warm contour signal)
+    total_raw: int
+    total_saturated: int
+    compression_ratio: float
+
+
+def soft_saturate_bands(
+    raw_band_tokens: Mapping[str, int],
+    rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
+    *,
+    drive: float = 1.25,
+    warmth: float = 0.5,
+) -> SoftSaturationResult:
+    """Apply smooth `tanh` soft-knee saturation to per-band token budgets.
+
+    - At `warmth=0.0`, matches dry hard-knee `multiband_compress_bands` exactly.
+    - At `warmth in (0, 1]`, rounds off the sharp threshold/ceiling cliff into a smooth
+      monotone `ceiling * tanh(raw * drive / ceiling)` curve that never breaches `ceiling`
+      or exceeds `raw`, and emits `per_band_harmonic_glow` indicating how deeply each band
+      is engaging warm `"contour"` preservation.
+    """
+    drv = max(0.25, min(4.0, float(drive)))
+    w = max(0.0, min(1.0, float(warmth)))
+
+    per_raw: dict[str, int] = {}
+    per_sat: dict[str, int] = {}
+    per_headroom: dict[str, float] = {}
+    per_glow: dict[str, float] = {}
+
+    for band, raw_val in raw_band_tokens.items():
+        raw = max(0, int(raw_val))
+        per_raw[band] = raw
+        spec = rack.get(band, BandCompressorSpec(4_000, 3.0, 12_000))
+        ceil_tok = max(1.0, float(spec.ceiling_tokens))
+        if raw == 0:
+            per_sat[band] = 0
+            per_headroom[band] = 0.0
+            per_glow[band] = 0.0
+            continue
+
+        if raw <= spec.threshold_tokens:
+            hard = float(raw)
+        else:
+            over = raw - spec.threshold_tokens
+            hard = min(ceil_tok, float(spec.threshold_tokens) + over / max(1.0, spec.ratio))
+
+        u = (raw * drv) / ceil_tok
+        soft = min(float(raw), ceil_tok * math.tanh(u))
+        blended = (1.0 - w) * hard + w * soft
+        sat = max(1, min(raw, int(round(blended))))
+
+        # Smooth nonlinear compression activity: 0 in linear zone, approaches 1 deep in the knee
+        knee_activity = 1.0 - (math.tanh(u) / max(1e-9, u))
+        glow = round(min(1.0, max(0.0, knee_activity * (0.35 + 0.65 * w))), 4) if w > 0.0 else 0.0
+
+        per_sat[band] = sat
+        per_headroom[band] = round(min(1.0, sat / ceil_tok), 4)
+        per_glow[band] = glow
+
+    total_raw = sum(per_raw.values())
+    total_sat = sum(per_sat.values())
+    return SoftSaturationResult(
+        drive=round(drv, 3),
+        warmth=round(w, 3),
+        per_band_raw=per_raw,
+        per_band_saturated=per_sat,
+        per_band_headroom_ratio=per_headroom,
+        per_band_harmonic_glow=per_glow,
+        total_raw=total_raw,
+        total_saturated=total_sat,
+        compression_ratio=round(total_raw / max(1, total_sat), 2),
+    )
+
+
+@dataclass(frozen=True)
+class PumpPatternSpec:
+    """Rhythmic sidechain pumping groove (Note 09: breathing within Form)."""
+
+    name: str
+    description: str
+    beats_per_bar: int
+    pulse_steps: tuple[int, ...]             # 16th-note indices in 0..15 where key pulse triggers
+    attack: float                            # fast downward duck coeff
+    release: float                           # upward recovery coeff between beats
+    duck_floor: float                        # minimum gain floor for pumped pads
+    ratio: float                             # ducking ratio
+    form_floor: float                        # pinned floor for FORM_MINOR_BANDS when exempt_form=True
+    ghost_key: bool = False                  # True = silent rhythmic key (sculpts groove without key surge)
+    cross_pulse_steps: tuple[int, ...] = ()  # optional polyrhythmic secondary pulse grid
+
+
+@dataclass(frozen=True)
+class PumpStep:
+    """Instantaneous 12-band rhythmic pumping snapshot at one bar step."""
+
+    step: int
+    beat: int                                # 1-based beat index within bar
+    bar_phase: float                         # [0.0, 1.0)
+    pulse_active: bool
+    gain_reduction_db: float                 # <= 0.0 dB on pumped pads
+    gains: Mapping[str, float]
+
+
+#: Five Note-09 rhythmic pumping curves with Form exemption (`TYPES`/`CONTRACT`/`UNIT` pinned warm).
+RHYTHMIC_PUMP_PATTERNS: dict[str, PumpPatternSpec] = {
+    "bar_breathing": PumpPatternSpec(
+        name="bar_breathing",
+        description="4-beat steady breathing: pads duck on downbeats and swell smoothly between beats.",
+        beats_per_bar=4,
+        pulse_steps=(0, 4, 8, 12),
+        attack=0.72,
+        release=0.22,
+        duck_floor=0.28,
+        ratio=4.5,
+        form_floor=0.88,
+        ghost_key=False,
+    ),
+    "ghost_key": PumpPatternSpec(
+        name="ghost_key",
+        description="Silent ghost-key metronome: sculpts negative breathing space without injecting a loud key block.",
+        beats_per_bar=4,
+        pulse_steps=(0, 4, 8, 12),
+        attack=0.80,
+        release=0.26,
+        duck_floor=0.22,
+        ratio=5.5,
+        form_floor=0.90,
+        ghost_key=True,
+    ),
+    "fast_triage": PumpPatternSpec(
+        name="fast_triage",
+        description="Rapid 8th-note triage pump: snappy attack + fast release for urgent hotfix debugging.",
+        beats_per_bar=4,
+        pulse_steps=(0, 2, 4, 6, 8, 10, 12, 14),
+        attack=0.90,
+        release=0.55,
+        duck_floor=0.16,
+        ratio=7.0,
+        form_floor=0.92,
+        ghost_key=False,
+    ),
+    "slow_refactor": PumpPatternSpec(
+        name="slow_refactor",
+        description="Deep half-note exhale: slow release keeps exploration spacious while Form stays locked warm.",
+        beats_per_bar=4,
+        pulse_steps=(0, 8),
+        attack=0.58,
+        release=0.09,
+        duck_floor=0.24,
+        ratio=5.0,
+        form_floor=0.95,
+        ghost_key=False,
+    ),
+    "polyrhythmic": PumpPatternSpec(
+        name="polyrhythmic",
+        description="3-against-4 polyrhythm: Major pads breathe on 4-grid while ARCH/DEVOPS breathe on 3-grid.",
+        beats_per_bar=4,
+        pulse_steps=(0, 4, 8, 12),
+        attack=0.75,
+        release=0.24,
+        duck_floor=0.26,
+        ratio=5.0,
+        form_floor=0.90,
+        ghost_key=False,
+        cross_pulse_steps=(0, 3, 6, 9, 12, 15),
+    ),
+}
+
+_CROSS_PUMP_BANDS = frozenset({"INTERACTION", "ARCH", "DEVOPS"})
+
+
+def evaluate_rhythmic_pump(
+    pattern: str | PumpPatternSpec = "bar_breathing",
+    steps: int = 16,
+    *,
+    base_gains: Mapping[str, float] | None = None,
+    key_band: str = "MODEL",
+    exempt_form: bool = True,
+    ghost_intensity: float = 1.0,
+) -> tuple[PumpStep, ...]:
+    """Evaluate a 12-band rhythmic sidechain pumping curve over `steps` 16th-note subdivisions.
+
+    When `exempt_form=True` (default, per Note 09 §3), `FORM_MINOR_BANDS` (`TYPES`, `CONTRACT`,
+    `UNIT`) stay pinned >= `spec.form_floor` so soloists never drift off-contract during slow release.
+    """
+    if isinstance(pattern, str):
+        key = pattern.strip().lower()
+        if key not in RHYTHMIC_PUMP_PATTERNS:
+            raise ValueError(
+                f"Unknown pump pattern {pattern!r}. Valid patterns: {', '.join(RHYTHMIC_PUMP_PATTERNS)}"
+            )
+        spec = RHYTHMIC_PUMP_PATTERNS[key]
+    else:
+        spec = pattern
+
+    n_steps = max(1, int(steps))
+    intensity = max(0.0, min(1.0, float(ghost_intensity)))
+    base = {b: max(0.0, float((base_gains or {}).get(b, 1.0))) for b in SE_BIN_KEYS}
+    pulse_set = set(spec.pulse_steps)
+    cross_set = set(spec.cross_pulse_steps)
+
+    pad_env = 1.0
+    cross_env = 1.0
+    duck_target = max(spec.duck_floor, 1.0 / (1.0 + spec.ratio * intensity))
+    out: list[PumpStep] = []
+
+    for s in range(n_steps):
+        bar_idx = s % 16
+        hit = bar_idx in pulse_set
+        desired_pad = duck_target if hit else 1.0
+        coeff_pad = spec.attack if desired_pad < pad_env else spec.release
+        pad_env = pad_env + coeff_pad * (desired_pad - pad_env)
+
+        if cross_set:
+            c_hit = bar_idx in cross_set
+            desired_cross = duck_target if c_hit else 1.0
+            coeff_cross = spec.attack if desired_cross < cross_env else spec.release
+            cross_env = cross_env + coeff_cross * (desired_cross - cross_env)
+        else:
+            cross_env = pad_env
+
+        gains: dict[str, float] = {}
+        for b in SE_BIN_KEYS:
+            g0 = base[b]
+            if exempt_form and b in FORM_MINOR_BANDS:
+                gains[b] = round(max(g0, spec.form_floor), 4)
+            elif b == key_band and not spec.ghost_key:
+                gains[b] = round(max(g0, 1.0) if hit else g0, 4)
+            elif cross_set and b in _CROSS_PUMP_BANDS:
+                gains[b] = round(max(0.0, g0 * cross_env), 4)
+            else:
+                gains[b] = round(max(0.0, g0 * pad_env), 4)
+
+        beat = (bar_idx // max(1, 16 // max(1, spec.beats_per_bar))) + 1
+        gr_db = round(20.0 * math.log10(max(1e-4, pad_env)), 2)
+        out.append(
+            PumpStep(
+                step=s,
+                beat=beat,
+                bar_phase=round(bar_idx / 16.0, 4),
+                pulse_active=hit,
+                gain_reduction_db=gr_db,
+                gains=gains,
+            )
+        )
+    return tuple(out)

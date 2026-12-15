@@ -8,9 +8,11 @@ from lab.spectrum import (
     assess_rework_risk,
     assess_slice_rework_risk,
     classify_bands,
+    compute_asymmetric_diff_distortion,
     compute_phase_delta,
     extract_phase_chords,
     filter_semantic_tokens,
+    measure_carrier_payload_ringing,
     octave_spectrum,
     tokenize,
 )
@@ -164,3 +166,121 @@ def test_strip_layout_and_rework_risk_separates_branching_temporal_code_from_sch
     })
     assert slice_risk.risk_tier == "high"
     assert slice_risk.per_file_ratios["api/services/replay.py"] > slice_risk.per_file_ratios["api/schemas/contract.py"]
+
+
+def test_latex_atomic_tokenization_12pole_mapping_and_python_escape_safety():
+    # Single-letter Python escapes (\n, \t, \d) must NOT merge into LaTeX commands
+    py_str = r'pat = "\n\t\d+"'
+    py_toks = tokenize(py_str)
+    assert "\\n" not in py_toks and "\\t" not in py_toks and "\\d" not in py_toks
+
+    # LaTeX commands tokenize atomically and map to true optical & 12-pole semantic atoms
+    tex = (
+        r"\begin{requirement} "
+        r"\forall x \in \mathcal{D} \implies \neg\exists y \notin \mathcal{D} \vdash \top \neq \bot "
+        r"\lambda z \mapsto \sum_i z_i "
+        r"\end{requirement}"
+    )
+    toks = tokenize(tex)
+    assert "\\forall" in toks and "\\implies" in toks and "\\begin" in toks and "\\end" in toks
+    assert "\\" not in toks
+
+    # 4-band keeps structural/math commands in amber and domain identifiers in violet (exceptions: \bot -> violet)
+    b4, _ = classify_bands(toks, resolution=4)
+    by4 = dict(zip(toks, b4))
+    assert by4["\\begin"] == "amber"
+    assert by4["\\forall"] == "amber"
+    assert by4["\\bot"] == "violet"
+    assert by4["requirement"] == "violet"
+
+    # 7-band routes math operators to orange, layout commands to amber, \mathcal to cyan, \bot to violet
+    b7, _ = classify_bands(toks, resolution=7)
+    by7 = dict(zip(toks, b7))
+    assert by7["\\forall"] == "orange"
+    assert by7["\\implies"] == "orange"
+    assert by7["\\begin"] == "amber"
+    assert by7["\\mathcal"] == "cyan"
+    assert by7["\\bot"] == "violet"
+
+    # strip_layout=True drops \begin / \end while keeping semantic math operators in 12-pole space
+    sem = filter_semantic_tokens(toks)
+    assert "\\begin" not in sem and "\\end" not in sem
+    assert "\\forall" in sem and "\\implies" in sem and "\\vdash" in sem and "\\bot" in sem
+    b12, _ = classify_bands(toks, resolution=12, strip_layout=True)
+    by12 = dict(zip(sem, b12))
+    assert by12["\\forall"] == "BND" and by12["\\in"] == "BND"
+    assert by12["\\notin"] == "SEP" and by12["\\neg"] == "SEP" and by12["\\neq"] == "SEP"
+    assert by12["\\lambda"] == "TRN" and by12["\\implies"] == "TRN" and by12["\\mapsto"] == "TRN"
+    assert by12["\\vdash"] == "TRU" and by12["\\top"] == "TRU"
+    assert by12["\\bot"] == "ERR"
+    assert by12["\\sum"] == "MAG"
+
+
+def test_carrier_payload_ringing_separates_rabbit_hole_from_convergent_chain():
+    # Cyclic 6-round rabbit hole: same failure payload repeats at fixed cadence
+    rhd = "\n".join(
+        rf"\round{{{k}}} \domain{{ast_guard}} \quant{{\forall}} \target{{shares_blank}} \fault{{alias_bypass}} \probe{{synthetic}} \verdict{{bounce}}"
+        for k in range(1, 7)
+    )
+    # Convergent 6-step chain: same LaTeX carrier cadence, but every step resolves a distinct real entity
+    steps = [
+        ("corliss_sand", "missing_rate", "row_2005_a", "probe_a", "land_a"),
+        ("granite_haul", "wrong_unit", "row_2314_b", "probe_b", "land_b"),
+        ("calportland_pit", "dup_ticket", "row_2602_c", "probe_c", "land_c"),
+        ("miles_gravel", "credit_sign", "row_2401_d", "probe_d", "land_d"),
+        ("lakeside_asphalt", "void_flag", "row_2303_e", "probe_e", "land_e"),
+        ("cadman_agg", "tax_line", "row_2607_f", "probe_f", "land_f"),
+    ]
+    conv = "\n".join(
+        rf"\round{{{k}}} \domain{{{d}}} \quant{{\exists}} \target{{{t}}} \fault{{{f}}} \probe{{{p}}} \verdict{{{v}}}"
+        for k, (d, f, t, p, v) in enumerate(steps, 1)
+    )
+
+    rep_rhd = measure_carrier_payload_ringing(rhd)
+    rep_conv = measure_carrier_payload_ringing(conv)
+
+    assert rep_rhd.carrier_peak_ratio >= 4.0
+    assert rep_rhd.payload_peak_ratio >= 4.0
+    assert rep_rhd.repeating_payload_ratio == 1.0
+    assert rep_rhd.ringing_detected is True
+
+    # Carrier still ticks periodically on the convergent chain, but payload does NOT ring!
+    assert rep_conv.carrier_peak_ratio >= 4.0
+    assert rep_conv.payload_peak_ratio == 0.0
+    assert rep_conv.repeating_payload_ratio == 0.0
+    assert rep_conv.ringing_detected is False
+
+
+def test_asymmetric_diff_distortion_alarms_on_deleted_guards_and_stays_quiet_on_additions():
+    # 1. Pure benign feature addition stays completely quiet
+    benign = compute_asymmetric_diff_distortion(
+        removed_text="",
+        added_text="def format_label(name: str) -> str:\n    return name.strip().upper()\n",
+    )
+    assert benign.guard_drop_score == 0.0
+    assert benign.alarm is False
+    assert benign.dropped_guard_tokens == ()
+
+    # 2. Strengthening guards (net gain of BND/MAG/TRU) stays quiet
+    stronger = compute_asymmetric_diff_distortion(
+        removed_text="if qty > 0:\n    return qty\n",
+        added_text="assert qty is not None\nif qty >= 1 and qty <= 500:\n    return qty\nraise ValueError('bad qty')\n",
+    )
+    assert stronger.alarm is False
+    assert stronger.net_pole_deltas["TRU"] >= 0
+
+    # 3. Deleting asserts, bounds, null checks & raises triggers sharp asymmetric alarm
+    dropped = compute_asymmetric_diff_distortion(
+        removed_text=(
+            "assert max_limit > 0\n"
+            "if invoice_total is None or invoice_total > max_limit:\n"
+            "    raise ValueError('limit exceeded')\n"
+        ),
+        added_text="return invoice_total\n",
+    )
+    assert dropped.alarm is True
+    assert dropped.guard_drop_score >= 8.0
+    assert dropped.thd_ratio > 4.0
+    assert any(tok.startswith(("BND:", "TRU:", "ERR:", "MAG:")) for tok in dropped.dropped_guard_tokens)
+
+

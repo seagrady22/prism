@@ -1,0 +1,74 @@
+# Prism Documentation Hub
+
+Welcome to the semantic documentation suite for **Prism** — a zero-dependency, CPU-only pre-LLM token-compression engine, polyglot code skeletonizer, byte-locked KV-cache manager, local agent broker, and signal-processing research lab.
+
+Every guide below follows two strict engineering rules:
+1. **Semantic & hyperlinked:** Concepts link directly to their exact Prism source module, formal mathematical foundation, and reproducible benchmark.
+2. **Present tense means shipped today:** Planned tickets and roadmap capabilities are explicitly tagged as **Planned ([`ROADMAP.md`](ROADMAP.md))** so you never confuse live code with upcoming design.
+
+---
+
+## Choose Your Reading Path
+
+```mermaid
+flowchart LR
+    START["New to Prism?"] --> A["Plain-English Overview<br/>how-prism-works.md"]
+    START --> B["Run It Today<br/>running-and-working-with-prism.md"]
+    B --> C["Agent & MCP Integration<br/>agents-and-mcp-architecture.md"]
+    B --> D["Live ASCII Fluid Lab<br/>ascii-fluid-generator.md"]
+    A --> E["Math & Practical Binning<br/>binning-and-mathematics.md"]
+    E --> F["Why C++20 & Benchmarks<br/>cpp-and-benchmarks.md"]
+    C --> G["Open Roadmap<br/>ROADMAP.md"]
+    F --> G
+```
+
+- **Want the 5-minute intuition first?** Start with [**How Prism Works**](how-prism-works.md), then scan the [**Glossary**](glossary.md).
+- **Want to run Prism on your repo right now?** Go straight to [**Running & Working With Prism**](running-and-working-with-prism.md).
+- **Connecting Claude Code, Antigravity, local brokers, or MCP?** Read [**Architecture Between Agents and MCP**](agents-and-mcp-architecture.md).
+- **Want to know why binning saves rework (and see the math)?** Read [**Semantic Mathematics & Practical Binning**](binning-and-mathematics.md).
+- **Curious how the terminal fluid physics & visualizer work?** Read [**The Truecolor ASCII Fluid Generator**](ascii-fluid-generator.md).
+- **Evaluating C++20 / Standalone WASM rewrites and empirical numbers?** Read [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md).
+- **Looking for what ships next or picking up a ticket?** Go to the [**Prism Roadmap & Open Tickets**](ROADMAP.md).
+
+---
+
+## Documentation Map
+
+| Guide | What It Covers | Audience |
+|---|---|---|
+| [**How Prism Works**](how-prism-works.md) | Visual, plain-English walkthrough of Token Skeletons, 12-Band Multiband Compression, Sidechain Ducking, Frozen KV Prefixes, and signal-processing intuition. | Everyone |
+| [**Running & Working With Prism**](running-and-working-with-prism.md) | Complete operator runbook: install, `python3 -m prism` CLI, `FrozenPrefixSession` Python API, `prism.hub` Control Deck, `lab.knobs` leaderboards, `lab.fluid`, `lab.cpp_study`, and troubleshooting. | Operators & developers |
+| [**Architecture Between Agents & MCP**](agents-and-mcp-architecture.md) | Core vs. Lab split, Blue-Team hardened local HTTP broker (`prism.hub`), `/prism` skill & adapters, cross-family swarm + `libticket` DAGs, and the **Planned** stdlib `prism-mcp` slim-profile & lazy-proxy architecture (`LEARN-03`, `LEARN-12`, `PRISM-003`). | Agent & tool integrators |
+| [**Semantic Mathematics & Practical Binning**](binning-and-mathematics.md) | Hyperlinked math (piecewise multiband curves, $\tanh$ soft-knee warmth, permutation-normalized Wiener–Khinchin FFT, 12-pole $R_{\text{rework}}$, ADSR/sidechain curves, KV-cache amortization, Shannon entropy & $P_4$) paired with day-to-day binning decisions. | Engineers & researchers |
+| [**The Truecolor ASCII Fluid Generator**](ascii-fluid-generator.md) | Jos Stam 2D Navier–Stokes `FluidField`, shallow-water mixer tanks, Endoh melting source tokens, 4 scenes, 4/7/12-band switching, Note-09 pumping grooves, hotkeys, and how `lab/fluid.py` relates to `PRISM-001` & `PRISM-003`. | Visual & TUI engineers |
+| [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md) | Why Prism's compression philosophy maps to Modern C++20 + zero-glue standalone `.wasm`, the Three-Space Laws (`BND` evaporation, UB visibility, zero-copy `std::span` batch seams), and every verified benchmark across Prism and 5 production GEX native pilots. | Systems & performance engineers |
+| [**Key Terms Glossary**](glossary.md) | Cross-linked reference dictionary for every Prism concept, formula symbol, mode name, and architecture term. | Reference |
+| [**Sean's Hypotheses Ledger**](hypotheses-ledger.md) | Living, honest scorecard of every hypothesis explored (H-01..H-15) — what held, what broke or needed nuance, and open experiments to revisit (self-building `< 200`-word graphs, Latin/Kanji probes, Dialogue Key). | Research & reference |
+| [**Defensive Primitives**](DEFENSIVE_PRIMITIVES.md) | Stage-1 AST defect scanner & White-Light 6-pair security refraction playbook (`prism/defects.py`, `prism/security_gate.py`). | Security & reviewers |
+| [**Open Prompt & Trajectory Benchmarks**](open-prompt-and-trajectory-benchmarks.md) | Signal-Dense Prompt Linter (`prism.prompt_lint`), Rabbit-Hole Circuit Breaker (`prism.watchdog`), and Counterfactual Replay (`prism.replay`). | Agent engineers |
+| [**LLM Triad Audit**](LLM_TRIAD_AUDIT.md) | Reproducible 21-repo LLM / Dataset / Eval structural triad audit (`prism.llm_anatomy`). | ML & eval engineers |
+| [**Roadmap & Open Tickets**](ROADMAP.md) | Canonical backlog: `PRISM-001`..`004`, Research Track (`PRISM-H11`..`H13`), and the GEX C++20/WASM companion track. | Contributors & planners |
+
+---
+
+## Shipped Today (`v0.3.x`) vs. Planned Roadmap (At a Glance)
+
+| Capability | Status | Exact Module / Ticket |
+|---|---|---|
+| Zero-dependency polyglot skeletonizer (`566` languages, `0` import cycles via `prism/skeleton_types.py`) & `prism xray` CLI | **Shipped (`v0.3.0`)** | [`prism/skeleton.py`](../prism/skeleton.py), [`prism/skeleton_types.py`](../prism/skeleton_types.py), [`prism/cli.py`](../prism/cli.py) |
+| Pure-stdlib stdio MCP Server (`prism-mcp`), `security_gate.py`, 12-Band SE Multiband Rack & byte-locked `FrozenPrefixSession` | **Shipped (`v0.3.0`)** | [`prism/mcp_server.py`](../prism/mcp_server.py), [`prism/security_gate.py`](../prism/security_gate.py), [`prism/bands.py`](../prism/bands.py) |
+| White-Light Security Refraction, Stage-1 AST defect scanner, causal bug timelapse & Reiss/McPherson DSP FX (`Mid/Side`, `Vocoder`, `Ring-Diff`) | **Shipped (`v0.3.0`)** | [`prism/defects.py`](../prism/defects.py), [`prism/timelapse.py`](../prism/timelapse.py), [`prism/dsp_fx.py`](../prism/dsp_fx.py) |
+| Signal-Dense Prompt Linter, Rabbit-Hole Circuit Breaker Watchdog, Counterfactual Replay & proportional multi-file budgeting | **Shipped (`v0.3.0`)** | [`prism/prompt_lint.py`](../prism/prompt_lint.py), [`prism/watchdog.py`](../prism/watchdog.py), [`prism/replay.py`](../prism/replay.py) |
+| Blue-Team hardened loopback HTTP Hub (`prism.hub`), Linux kernel extractors & Tag-Team runner | **Shipped (`v0.3.0`)** | [`prism/hub.py`](../prism/hub.py), [`prism/lang_linux_kernel.py`](../prism/lang_linux_kernel.py), [`prism/tag_team.py`](../prism/tag_team.py) |
+| Typed algebraic ticket & governance pilots (`libticket`, `libagreement`), 4/7/12-band spectroscopy, soft-saturation envelopes, ASCII fluid lab, C++ 3-Space & 6-Domain $N \to P$ studies | **Shipped (`lab/`)** | [`lab/libticket.py`](../lab/libticket.py), [`lab/libagreement.py`](../lab/libagreement.py), [`lab/spectrum.py`](../lab/spectrum.py), [`lab/envelope.py`](../lab/envelope.py), [`lab/cpp_study.py`](../lab/cpp_study.py), [`lab/cross_domain_study.py`](../lab/cross_domain_study.py) |
+| Universal 786+ language pack merge (`feat/prism-mcp` Tier-117..161+) | **Queued (`v0.4.0`)** | Branch `origin/feat/prism-mcp` |
+| Zero-dep 2-pane broker monitor (`prism/monitor.py`), Reverse-Prism `POST /cue` + SSE `/events`, Anti-Rush tempo governor & Research Track (`PRISM-H11`..`H13`) | **Planned** | [`ROADMAP.md`](ROADMAP.md) (`PRISM-001`, `PRISM-003`, `PRISM-004`, `PRISM-H11`..`H13`) |
+
+---
+
+## Companion Repository Docs
+
+- [**Repository Root README**](../README.md) — Quick-start summary and contribution policy.
+- [**Research Lab Guide (`lab/README.md`)**](../lab/README.md) — Module-by-module index of experimental NumPy, WordNet, and governance tooling.
+- [**Working Notes (`notes/00`–`14`)**](../notes/README.md) — Chronological research logs, honest negative results, and falsifiable proof sketches.
+- [**Agent Skill Spec (`skills/prism/SKILL.md`)**](../skills/prism/SKILL.md) — Model-agnostic `/prism` operating instructions for Claude Code and Antigravity.

@@ -17,6 +17,8 @@ logs, not results.
 | `graph_basis.py`, `lang.py`, `grammar.py` | A 12-concept basis from a dictionary graph's Laplacian, plus a directional cross-lingual grammar (`EN`/`ES`/`FR`/`JA`) built on it. |
 | `rationals.py` | Prime-factorized rationals, Stern–Brocot frequency snapping, and non-commutative continued-fraction sentences. |
 | `wordnet_lab.py`, `wordnet_duolingo.py` | Real 4-language Open Multilingual WordNet 1.4 (`EN`, `ES`, `FR`, `JA`) Graph Laplacian & k-core experiments, read from `.wn_data/` at the repo root. |
+| `libticket.py`, `libagreement.py` | Typed algebraic ticket DAG (`libticket`) and 3D+4D linker-style governance engine (`libagreement`) pilots with standalone invariant test suites. |
+| `cpp_study.py`, `cross_domain_study.py` | Old vs. Modern C++20 Three-Space (`OOP → ASM → Binary`) entropy & $P_4$ study ([Note 13](../notes/13-cpp-asm-binary-case-study.md)) and 6-domain longitudinal $N \to P$ + `EN ↔ Latin ↔ Kanji` probe ([Note 14](../notes/14-cross-domain-n-to-p-and-language-probe.md)). |
 
 ## Running it
 
