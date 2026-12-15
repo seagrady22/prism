@@ -1293,6 +1293,11 @@ __all__ = [
     "extract_pcsx2_pnach_watch_skeleton",
     "extract_visualsfm_nvm_colmap_skeleton",
     "extract_stardict_ifo_awp_met_skeleton",
+    "extract_nqp_raku_ir_skeleton",
+    "extract_energyplus_hbjson_wea_skeleton",
+    "extract_seismo_isf_gse2_skeleton",
+    "extract_nastran_vlg_nvvm_skeleton",
+    "extract_cartocss_pica_accurip_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2289,6 +2294,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pnach", ".wch",
         ".nvm", ".colmap", ".bpw",
         ".ifo", ".awp", ".met",
+        ".nqp", ".t6",
+        ".imf", ".hbjson", ".wea", ".rdd", ".mdd", ".eio",
+        ".isf", ".gse", ".gse2", ".fdsnxml",
+        ".bulk", ".vlg", ".nvvm",
+        ".cartocss", ".picaplus", ".unimarc", ".accurip",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5661,6 +5671,8 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                             and code_toks[j].start_line == code_toks[end_p].end_line
                             and code_toks[j].kind == "IDENT"
                             and code_toks[j].text not in _CPP_QUAL_KW
+                            and code_toks[j].text != "requires"
+                            and code_toks[j].text not in _CPP_NON_FUNC_NAMES
                             and not _CPP_CAPS_MACRO_RX.match(code_toks[j].text)
                             and code_toks[j + 1].text == "("
                         ):
@@ -5680,6 +5692,8 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                             and code_toks[j].kind == "IDENT"
                             and code_toks[j].text not in _CPP_QUAL_KW
                             and code_toks[j].text not in _CPP_ATTR_KW
+                            and code_toks[j].text != "requires"
+                            and code_toks[j].text not in _CPP_NON_FUNC_NAMES
                             and not _cpp_is_attr_macro(code_toks[j].text)
                             and not _CPP_CAPS_MACRO_RX.match(code_toks[j].text)
                             and code_toks[j + 1].text == "("
@@ -13970,6 +13984,36 @@ def extract_stardict_ifo_awp_met_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_nqp_raku_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier252 import extract_nqp_raku_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_energyplus_hbjson_wea_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier252 import extract_energyplus_hbjson_wea_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_seismo_isf_gse2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier252 import extract_seismo_isf_gse2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nastran_vlg_nvvm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier252 import extract_nastran_vlg_nvvm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cartocss_pica_accurip_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier252 import extract_cartocss_pica_accurip_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16567,6 +16611,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_visualsfm_nvm_colmap_skeleton(source, path, band=band)
     if suf in (".ifo", ".awp", ".met"):
         return extract_stardict_ifo_awp_met_skeleton(source, path, band=band)
+    if suf in (".nqp", ".t6"):
+        return extract_nqp_raku_ir_skeleton(source, path, band=band)
+    if suf in (".imf", ".hbjson", ".wea", ".rdd", ".mdd", ".eio"):
+        return extract_energyplus_hbjson_wea_skeleton(source, path, band=band)
+    if suf in (".isf", ".gse", ".gse2", ".fdsnxml"):
+        return extract_seismo_isf_gse2_skeleton(source, path, band=band)
+    if suf in (".bulk", ".vlg", ".nvvm"):
+        return extract_nastran_vlg_nvvm_skeleton(source, path, band=band)
+    if suf in (".cartocss", ".picaplus", ".unimarc", ".accurip"):
+        return extract_cartocss_pica_accurip_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v399"
+    assert PARSER_CACHE_VERSION == "prism-skel-v401"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12821,6 +12821,62 @@ def test_tier251_extractors() -> None:
     ievs = extract_skeleton(ifo, "en_de.ifo")
     _assert_disjoint_invariants(ievs, len(ifo.splitlines()))
     assert len(ievs) >= 3, ievs
+
+
+def test_tier252_extractors() -> None:
+    # 1. Raku/MoarVM NQP Compiler IR & Raku Tests (.nqp/.t6, #1242)
+    nqp = "use QAST;\ngrammar Actions {\n  method TOP($/) { make 1; }\n  token ident { <[a..z]>+ }\n}\n"
+    nevs = extract_skeleton(nqp, "Grammar.nqp")
+    _assert_disjoint_invariants(nevs, len(nqp.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 2. EnergyPlus Macro/Report & Honeybee (.imf/.hbjson/.wea, #1243)
+    imf = "##def ZONE_TEMP 21\n##include schedules.idf\nBuilding,\n  Office;\nZone,\n  WestZone;\n"
+    eevs = extract_skeleton(imf, "zone.imf")
+    _assert_disjoint_invariants(eevs, len(imf.splitlines()))
+    assert len(eevs) >= 3, eevs
+
+    # 3. Seismology ISC ISF, CTBTO GSE2 & FDSNXML (.isf/.gse2/.fdsnxml, #1244)
+    gse = "BEGIN GSE2.0\nDATA_TYPE WAVEFORM GSE2.0\nWID2 2026/01/01 00:00:00.000 ANMO BHZ CM6 100 20.0\nDAT2\nSTOP\n"
+    gevs = extract_skeleton(gse, "wave.gse2")
+    _assert_disjoint_invariants(gevs, len(gse.splitlines()))
+    assert len(gevs) >= 3, gevs
+
+    # 4. NASTRAN Bulk Data, Verilog Legacy & NVVM IR (.bulk/.vlg/.nvvm, #1245)
+    blk = "SOL 101\nCEND\nSUBCASE 1\nBEGIN BULK\nGRID 1 0 0.0 0.0 0.0\nMAT1 1 70000. 0.33\nENDDATA\n"
+    bevs = extract_skeleton(blk, "wing.bulk")
+    _assert_disjoint_invariants(bevs, len(blk.splitlines()))
+    assert len(bevs) >= 3, bevs
+
+    # 5. CartoCSS, PICA+/UNIMARC & AccurateRip (.cartocss/.picaplus/.accurip, #1246)
+    cc = "@road-color: #ffffff;\n#roads[zoom>=10] {\n  line-color: @road-color;\n}\n"
+    cevs = extract_skeleton(cc, "roads.cartocss")
+    _assert_disjoint_invariants(cevs, len(cc.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_cpp20_const_requires_paren_method_heal28() -> None:
+    src = (
+        "template <typename T, int n>\n"
+        "class Hand {\n"
+        "public:\n"
+        "    Circle<T> getFingerCircle(const Vec<T> &pos) const\n"
+        "        requires(n == 3)\n"
+        "    {\n"
+        "        return Circle<T>();\n"
+        "    }\n\n"
+        "    Sphere<T> getFingerSphere(const Vec<T> &pos) const\n"
+        "        requires(n == 4)\n"
+        "    {\n"
+        "        return Sphere<T>();\n"
+        "    }\n"
+        "};\n"
+    )
+    evs = extract_skeleton(src, "Hand.hpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any(i.endswith("::Hand.getFingerCircle") for i in ids), ids
+    assert any(i.endswith("::Hand.getFingerSphere") for i in ids), ids
 
 
 
