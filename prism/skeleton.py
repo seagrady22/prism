@@ -693,6 +693,11 @@ __all__ = [
     "extract_idtech_ogre_material_game_skeleton",
     "extract_gel_partiql_yql_epl_query_skeleton",
     "extract_sdp_siv_netdaemon_ctl_skeleton",
+    "extract_jsfx_eel2_dspreset_audio_skeleton",
+    "extract_xul_xbl_xrc_ui_skeleton",
+    "extract_robot_karate_bdd_test_skeleton",
+    "extract_cicd_earthly_drone_pipeline_skeleton",
+    "extract_spirv_ptxas_onnxtxt_ir_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1018,6 +1023,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mtr", ".sndshd", ".compositor", ".overlay", ".fontdef", ".sqm", ".pu", ".program",
         ".gel", ".cypherl", ".partiql", ".yql", ".sqlpp", ".uql", ".oql", ".epl",
         ".sdp", ".siv", ".radvd", ".hostapd", ".swanctl", ".vtysh", ".chrony", ".keepalived",
+        ".jsfx", ".eel", ".eel2", ".dspreset", ".txprog", ".reabank", ".reascale", ".sfz2",
+        ".xul", ".xbl", ".xrc", ".rc2", ".wxl", ".rxml",
+        ".resource", ".karate", ".bdd", ".specflow", ".gatling", ".locust",
+        ".buildkite", ".circleci", ".travis", ".appveyor", ".drone", ".woodpecker", ".concourse", ".earthly",
+        ".spirv", ".ptxas", ".onnxtxt", ".torchscript", ".wgsl_ir", ".mlmodel_spec",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1799,6 +1809,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
     paren_d = brace_d = bracket_d = angle_d = 0
     in_tpl = False
     saw_value_tok = False
+    awaiting_class_body = False
     last_li = start_idx
     last_tok = ""
     closed_top_block = False
@@ -1824,6 +1835,7 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
             and bracket_d == 0
             and angle_d == 0
             and not in_tpl
+            and not awaiting_class_body
             and last_tok not in _TS_CONTINUATION_TAIL
             and (closed_top_block or not lines[li].startswith((" ", "\t")))
             and tok not in _TS_CONTINUATION_LEAD
@@ -1863,6 +1875,10 @@ def _ts_find_decl_end(lines: Sequence[str], start_idx: int, kw: str) -> int:
                 elif tok == ";":
                     return li + 1
         else:
+            if not saw_value_tok and tok == "class" and paren_d == 0 and brace_d == 0 and bracket_d == 0:
+                awaiting_class_body = True
+            elif awaiting_class_body and tok == "{" and paren_d == 0 and brace_d == 0 and bracket_d == 0:
+                awaiting_class_body = False
             saw_value_tok = True
             if tok == "(":
                 paren_d += 1
@@ -2120,6 +2136,7 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
                 raw_ln.startswith("export ")
                 or "=>" in raw_ln
                 or "function" in raw_ln
+                or bool(re.search(r"=\s*(?:abstract\s+)?class\b", raw_ln))
                 or raw_ln.rstrip().endswith(("{", "[", "(", "`"))
                 or (raw_ln.count("`") % 2 == 1)
                 or name.isupper()
@@ -2140,11 +2157,14 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             kind = "const"
         elif kw in ("const", "let", "var"):
             hdr_txt = " ".join(lines[k].split("//", 1)[0] for k in range(i, min(end, i + 30)))
+            is_class_val = bool(re.search(r"=\s*(?:abstract\s+)?class\b", hdr_txt))
             is_fn_val = bool(
                 re.search(r"=\s*(?:async\s+)?(?:function\b|\(|<[^>]*>\s*\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)", hdr_txt)
                 and ("=>" in hdr_txt or re.search(r"\bfunction\b", hdr_txt))
             )
-            if is_fn_val:
+            if is_class_val:
+                kind = "class"
+            elif is_fn_val:
                 kind = "async_func" if re.search(r"=\s*async\b", hdr_txt) else "func"
             else:
                 kind = "const"
@@ -8594,6 +8614,36 @@ def extract_sdp_siv_netdaemon_ctl_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_jsfx_eel2_dspreset_audio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier132 import extract_jsfx_eel2_dspreset_audio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xul_xbl_xrc_ui_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier132 import extract_xul_xbl_xrc_ui_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_robot_karate_bdd_test_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier132 import extract_robot_karate_bdd_test_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cicd_earthly_drone_pipeline_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier132 import extract_cicd_earthly_drone_pipeline_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spirv_ptxas_onnxtxt_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier132 import extract_spirv_ptxas_onnxtxt_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9883,6 +9933,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gel_partiql_yql_epl_query_skeleton(source, path, band=band)
     if suf in (".sdp", ".siv", ".radvd", ".hostapd", ".swanctl", ".vtysh", ".chrony", ".keepalived"):
         return extract_sdp_siv_netdaemon_ctl_skeleton(source, path, band=band)
+    if suf in (".jsfx", ".eel", ".eel2", ".dspreset", ".txprog", ".reabank", ".reascale", ".sfz2"):
+        return extract_jsfx_eel2_dspreset_audio_skeleton(source, path, band=band)
+    if suf in (".xul", ".xbl", ".xrc", ".rc2", ".wxl", ".rxml"):
+        return extract_xul_xbl_xrc_ui_skeleton(source, path, band=band)
+    if suf in (".resource", ".karate", ".bdd", ".specflow", ".gatling", ".locust"):
+        return extract_robot_karate_bdd_test_skeleton(source, path, band=band)
+    if suf in (".buildkite", ".circleci", ".travis", ".appveyor", ".drone", ".woodpecker", ".concourse", ".earthly"):
+        return extract_cicd_earthly_drone_pipeline_skeleton(source, path, band=band)
+    if suf in (".spirv", ".ptxas", ".onnxtxt", ".torchscript", ".wgsl_ir", ".mlmodel_spec"):
+        return extract_spirv_ptxas_onnxtxt_ir_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

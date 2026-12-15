@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v209"
+    assert PARSER_CACHE_VERSION == "prism-skel-v211"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7030,6 +7030,63 @@ def test_tier131_aplf_a68_mtr_gel_sdp_extractors() -> None:
     sevs = extract_skeleton(sdp, "call.sdp")
     _assert_disjoint_invariants(sevs, len(sdp.splitlines()))
     assert any("sdp:m_video" in e.event_id for e in sevs)
+
+
+def test_tier132_jsfx_xul_resource_cicd_spirv_extractors() -> None:
+    # 1. REAPER JSFX/EEL2 & DecentSampler (.jsfx/.eel/.dspreset, #642)
+    jsfx = "desc:Soft Clipper\n@init\n  gain = 1.0;\nfunction clamp(x) ( max(-1, min(1, x)); );\n@sample\n  spl0 = clamp(spl0 * gain);\n"
+    jevs = extract_skeleton(jsfx, "clip.jsfx")
+    _assert_disjoint_invariants(jevs, len(jsfx.splitlines()))
+    assert any("eel:clamp" in e.event_id for e in jevs)
+
+    # 2. Mozilla XUL/XBL & wxWidgets XRC (.xul/.xbl/.xrc, #643)
+    xul = '<window id="main-win">\n  <dialog id="prefs">\n  </dialog>\n</window>\n'
+    xevs = extract_skeleton(xul, "app.xul")
+    _assert_disjoint_invariants(xevs, len(xul.splitlines()))
+    assert any("ui:prefs" in e.event_id for e in xevs)
+
+    # 3. Robot Framework Resource / Karate / BDD (.resource/.karate/.bdd, #644)
+    rf = "*** Settings ***\nLibrary    OperatingSystem\n\n*** Keywords ***\nDeploy Prism\n    Log    OK\n"
+    revs = extract_skeleton(rf, "common.resource")
+    _assert_disjoint_invariants(revs, len(rf.splitlines()))
+    assert any("kw:Deploy_Prism" in e.event_id for e in revs)
+
+    # 4. CI/CD Pipelines (.buildkite/.drone/.earthly, #645)
+    ci = "steps:\n  - label: Test\n    command: pytest -q\n"
+    cevs = extract_skeleton(ci, "ci.buildkite")
+    _assert_disjoint_invariants(cevs, len(ci.splitlines()))
+    assert any("ci:steps" in e.event_id for e in cevs)
+
+    # 5. GPU SPIR-V / PTXAS / ONNX-Text IR (.spirv/.ptxas/.onnxtxt, #646)
+    spv = "%main = OpFunction %void None %fn_type\n  OpReturn\nOpFunctionEnd\n"
+    sevs = extract_skeleton(spv, "kern.spirv")
+    _assert_disjoint_invariants(sevs, len(spv.splitlines()))
+    assert any("spv:main" in e.event_id for e in sevs)
+
+
+def test_ts_const_multiline_class_expression() -> None:
+    """Real-OSS regression (lobe-editor): `export const X: T = class\\n  extends A\\n  implements B\\n{` must not ASI-terminate before `{`."""
+    ts_src = (
+        "export interface Opts { delay?: number; }\n"
+        "\n"
+        "export const AutoPlugin: Ctor<Opts> = class\n"
+        "  extends KernelPlugin\n"
+        "  implements IPlugin<Opts>\n"
+        "{\n"
+        "  static pluginName = 'AutoPlugin';\n"
+        "  run(): void {\n"
+        "    console.log('ok');\n"
+        "  }\n"
+        "};\n"
+        "\n"
+        "export function helper(): number { return 1; }\n"
+    )
+    evs = extract_skeleton(ts_src, "index.ts")
+    _assert_disjoint_invariants(evs, len(ts_src.splitlines()))
+    plug = [e for e in evs if e.event_id.endswith("::AutoPlugin")][0]
+    assert plug.kind == "class"
+    assert plug.start_line == 3 and plug.end_line == 11
+    assert any(e.event_id.endswith("::helper") for e in evs)
 
 
 
