@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v197"
+    assert PARSER_CACHE_VERSION == "prism-skel-v199"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6618,6 +6618,58 @@ def test_ts_fluent_route_blocks_and_call_comparison_lt_no_swallow() -> None:
     assert "routes.ts::initMap.set_L13" in by_id
     assert by_id["routes.ts::initMap.set_L13"].end_line == 20
     assert "routes.ts::default" in by_id
+
+
+def test_tier123_pkgvm_chordpro_banking_geodesy_freebasic_extractors() -> None:
+    # 1. Linux Packaging & VM Descriptors (.srcinfo/.ovf/.vbox/.vmx/.kickstart, #597)
+    si = "pkgbase = prism\n\tpkgver = 17.0\npkgname = prism-cli\n\tarch = any\n"
+    sevs = extract_skeleton(si, "pkg.srcinfo")
+    _assert_disjoint_invariants(sevs, len(si.splitlines()))
+    assert any("pkgvm:pkgname_prism-cli" in e.event_id for e in sevs)
+
+    # 2. Music Notation / ChordPro / Synth Patches (.chordpro/.vital/.vcv/.lv2, #598)
+    cp = "{title: Aurora}\n{start_of_verse}\n[C]Shine\n{end_of_verse}\n{start_of_chorus}\n[Am]Glow\n"
+    cevs = extract_skeleton(cp, "song.chordpro")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("mus:Aurora" in e.event_id for e in cevs)
+    assert any("mus:start_of_chorus" in e.event_id for e in cevs)
+
+    # 3. Financial EDI / FIX / ISO-20022 / GnuCash (.edifact/.fix/.mt940/.gnucash, #599)
+    mt = ":20:REF123\n:25:ACCT99\n:60F:C240101USD100,00\n:61:240102D50,00\n:62F:C240102USD50,00\n"
+    mevs = extract_skeleton(mt, "stmt.mt940")
+    _assert_disjoint_invariants(mevs, len(mt.splitlines()))
+    assert any("fin:60F" in e.event_id for e in mevs)
+
+    # 4. GNSS Geodesy & Nautical (.atx/.tro/.clk/.erp/.bias/.kap, #600)
+    atx = "START OF ANTENNA\nTYPE / SERIAL NO\n  TRM59800\nEND OF ANTENNA\n"
+    aevs = extract_skeleton(atx, "igs.atx")
+    _assert_disjoint_invariants(aevs, len(atx.splitlines()))
+    assert any("geo:END_OF_ANTENNA" in e.event_id for e in aevs)
+
+    # 5. FreeBASIC .bi / GAWK / XGMML / GDF (.bi/.gawk/.xgmml/.gdf, #601)
+    bi = "type Vec2\n  x as double\nend type\ndeclare function dot(a as Vec2) as double\n"
+    bevs = extract_skeleton(bi, "math.bi")
+    _assert_disjoint_invariants(bevs, len(bi.splitlines()))
+    assert any("misc:dot" in e.event_id for e in bevs)
+
+
+def test_julia_short_fn_multiline_namedtuple_paren_end() -> None:
+    src = (
+        "export name_map\n\n"
+        "name_map(::Type{AirProperties}) = (;\n"
+        "    :gas_constant_dry => :R_d,\n"
+        "    :molar_mass_dry => :M_d,\n"
+        ")\n\n"
+        "name_map(::Type{WaterProperties}) = (;\n"
+        "    :density_liquid => :rho_w,\n"
+        ")\n"
+    )
+    evs = extract_skeleton(src, "name_maps.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    funcs = [e for e in evs if e.kind == "func"]
+    assert len(funcs) == 2
+    assert funcs[0].start_line == 3 and funcs[0].end_line == 6
+    assert funcs[1].start_line == 8 and funcs[1].end_line == 10
 
 
 

@@ -155,9 +155,7 @@ def _find_paren_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> in
                 opened = True
                 depth += 1
             elif ch == ")" and opened:
-                depth -= 1
-                if depth == 0:
-                    return j
+                depth = max(0, depth - 1)
         if opened and depth == 0:
             return j
     return start_idx
@@ -2282,9 +2280,7 @@ def _find_sexp_end(masked: Sequence[str], start_idx: int, n: int) -> int:
                 opened = True
                 depth += 1
             elif ch == ")" and opened:
-                depth -= 1
-                if depth == 0:
-                    return j
+                depth = max(0, depth - 1)
         if opened and depth == 0:
             return j
     return n - 1

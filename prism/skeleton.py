@@ -648,6 +648,11 @@ __all__ = [
     "extract_dita_sdoc_mets_pub_skeleton",
     "extract_ifc_poly_bim_geo_skeleton",
     "extract_chai_ahk2_eql_embed_skeleton",
+    "extract_pkg_vm_kickstart_skeleton",
+    "extract_chordpro_synth_patch_skeleton",
+    "extract_edi_fix_banking_xml_skeleton",
+    "extract_gnss_geodesy_nautical_skeleton",
+    "extract_freebasic_gawk_xgmml_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -928,6 +933,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dita", ".ditamap", ".sdoc", ".mets", ".mods", ".omdoc", ".fodt", ".fods", ".fodp", ".fodg", ".tbx",
         ".ifc", ".poly", ".eagle", ".bzlmod", ".p4i",
         ".chai", ".ahk2", ".lpc", ".eql", ".ppl", ".esql", ".sqlrpgle", ".nat", ".nsp", ".nsn", ".rtn",
+        ".srcinfo", ".pkginfo", ".mtree", ".postinst", ".prerm", ".triggers", ".buildinfo", ".vmx", ".ovf", ".vbox", ".kickstart", ".mock", ".rpmlintrc", ".xbps",
+        ".chordpro", ".sng", ".bww", ".vital", ".vcv", ".lv2", ".lmms", ".xrns", ".amxd",
+        ".edifact", ".fix", ".mt940", ".camt", ".pain", ".qfx", ".qbo", ".iif", ".gnucash", ".kmymoney", ".blueprint",
+        ".atx", ".tro", ".clk", ".erp", ".bias", ".orb", ".bsb", ".kap", ".s57", ".exo", ".cgns", ".med",
+        ".bi", ".gawk", ".mawk", ".wsn", ".btm", ".arexx", ".gpad", ".gpi", ".xgmml", ".gdf", ".cytoscape",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8234,6 +8244,36 @@ def extract_chai_ahk2_eql_embed_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_pkg_vm_kickstart_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier123 import extract_pkg_vm_kickstart_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_chordpro_synth_patch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier123 import extract_chordpro_synth_patch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_edi_fix_banking_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier123 import extract_edi_fix_banking_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnss_geodesy_nautical_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier123 import extract_gnss_geodesy_nautical_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_freebasic_gawk_xgmml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier123 import extract_freebasic_gawk_xgmml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9433,6 +9473,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ifc_poly_bim_geo_skeleton(source, path, band=band)
     if suf in (".chai", ".ahk2", ".lpc", ".eql", ".ppl", ".esql", ".sqlrpgle", ".nat", ".nsp", ".nsn", ".rtn"):
         return extract_chai_ahk2_eql_embed_skeleton(source, path, band=band)
+    if suf in (".srcinfo", ".pkginfo", ".mtree", ".postinst", ".prerm", ".triggers", ".buildinfo", ".vmx", ".ovf", ".vbox", ".kickstart", ".mock", ".rpmlintrc", ".xbps"):
+        return extract_pkg_vm_kickstart_skeleton(source, path, band=band)
+    if suf in (".chordpro", ".sng", ".bww", ".vital", ".vcv", ".lv2", ".lmms", ".xrns", ".amxd"):
+        return extract_chordpro_synth_patch_skeleton(source, path, band=band)
+    if suf in (".edifact", ".fix", ".mt940", ".camt", ".pain", ".qfx", ".qbo", ".iif", ".gnucash", ".kmymoney", ".blueprint"):
+        return extract_edi_fix_banking_xml_skeleton(source, path, band=band)
+    if suf in (".atx", ".tro", ".clk", ".erp", ".bias", ".orb", ".bsb", ".kap", ".s57", ".exo", ".cgns", ".med"):
+        return extract_gnss_geodesy_nautical_skeleton(source, path, band=band)
+    if suf in (".bi", ".gawk", ".mawk", ".wsn", ".btm", ".arexx", ".gpad", ".gpi", ".xgmml", ".gdf", ".cytoscape"):
+        return extract_freebasic_gawk_xgmml_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
