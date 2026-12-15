@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v396"
+    assert PARSER_CACHE_VERSION == "prism-skel-v398"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12722,6 +12722,73 @@ def test_tier249_extractors() -> None:
     gevs = extract_skeleton(bia, "igs.bia")
     _assert_disjoint_invariants(gevs, len(bia.splitlines()))
     assert len(gevs) >= 2, gevs
+
+
+def test_tier250_extractors() -> None:
+    # 1. Quadratic Programming QPS, OSoL/OSrL & Gretl (.qps/.osol/.osrl/.gdt, #1232)
+    qps = "NAME PORTFOLIO\nROWS\n N OBJ\nCOLUMNS\n X1 OBJ 1.0\nQUADOBJ\n X1 X1 2.0\nENDATA\n"
+    qevs = extract_skeleton(qps, "portfolio.qps")
+    _assert_disjoint_invariants(qevs, len(qps.splitlines()))
+    assert len(qevs) >= 4, qevs
+
+    # 2. Proteomics MS2 Tandem Spectra & QTAIM/VASP (.ms2/.aim/.sum/.chg, #1233)
+    ms2 = "H\tCreationDate\t2026\nS\t101\t101\t524.28\nZ\t2\t1047.55\n120.1 500\nS\t102\t102\t612.40\n"
+    mevs = extract_skeleton(ms2, "spec.ms2")
+    _assert_disjoint_invariants(mevs, len(ms2.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 3. Baduk/Go GIB/NGF, Sudoku SDK/SDM & CrossFire (.gib/.sdk/.cfp, #1234)
+    gib = "\\[HEADER]\n\\[GAMEBLACKNAME=Lee]\n\\[GAMEWHITENAME=Alpha]\nSTO 0 1 1 15 3\n"
+    gevs2 = extract_skeleton(gib, "game.gib")
+    _assert_disjoint_invariants(gevs2, len(gib.splitlines()))
+    assert len(gevs2) >= 3, gevs2
+
+    # 4. ASN.1 XER/OER, DWARF/Stabs & DIN 66025 CNC (.xer/.dwarf/.din, #1235)
+    dw = "0x0000000b: DW_TAG_compile_unit\n0x0000002a: DW_TAG_subprogram\n0x00000048: DW_TAG_formal_parameter\n"
+    devs = extract_skeleton(dw, "a.dwarf")
+    _assert_disjoint_invariants(devs, len(dw.splitlines()))
+    assert len(devs) >= 3, devs
+
+    # 5. Stage/Lighting Cue Sheets, KNX ETS ESF & FamilyX (.show/.esf/.familyx, #1236)
+    esf = "Lights.Ground.0/0/1\tLivingRoom\tEIS 1\tLow\nLights.Ground.0/0/2\tKitchen\tEIS 1\tLow\n"
+    eevs = extract_skeleton(esf, "house.esf")
+    _assert_disjoint_invariants(eevs, len(esf.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+
+def test_cpp_bare_macro_before_const_fn_and_cs_readonly_brace_heal27() -> None:
+    cpp_src = (
+        'Q_LOGGING_CATEGORY(AppLog, "app.log", QtWarningMsg)\n\n'
+        "const Foo &operator>>(const Foo &a, Bar &b)\n"
+        "{\n"
+        "    return a;\n"
+        "}\n\n"
+        "void Widget::init()\n"
+        "{\n"
+        "    setup();\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cpp_src, "widget.cpp")
+    _assert_disjoint_invariants(cevs, len(cpp_src.splitlines()))
+    cids = [e.event_id for e in cevs]
+    assert any("Q_LOGGING_CATEGORY" in i for i in cids), cids
+    assert any("operator>>" in i for i in cids), cids
+    assert any("Widget.init" in i for i in cids), cids
+
+    cs_src = (
+        "public class PluginTests {\n"
+        "    private readonly IList<int> _cases = new List<int>\n"
+        "    {\n"
+        "        1,\n"
+        "        2\n"
+        "    };\n"
+        "    public void Run() {}\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(cs_src, "PluginTests.cs")
+    _assert_disjoint_invariants(sevs, len(cs_src.splitlines()))
+    sids = [e.event_id for e in sevs]
+    assert any(i.endswith("::PluginTests._cases") for i in sids), sids
 
 
 

@@ -1283,6 +1283,11 @@ __all__ = [
     "extract_nuclear_phits_apbs_skeleton",
     "extract_bioc_pubtator_clinical_skeleton",
     "extract_gnss_bia_irr_maec_skeleton",
+    "extract_qps_osol_gretl_opt_skeleton",
+    "extract_ms2_qtaim_vasp_chg_skeleton",
+    "extract_gib_sudoku_puzzle_skeleton",
+    "extract_xer_dwarf_din_cnc_skeleton",
+    "extract_show_knx_esf_gen_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2269,6 +2274,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".endf", ".pendf", ".phits", ".openmc", ".tinker", ".apbs",
         ".bioc", ".pubtator", ".snomed", ".loinc", ".pdbx", ".cif2",
         ".bia", ".geoid", ".irr", ".openconfig", ".maec", ".attack",
+        ".qps", ".osol", ".osrl", ".gdt",
+        ".ms2", ".aim", ".sum", ".chg", ".cclib",
+        ".gib", ".ngf", ".sdk", ".sdm", ".lurd", ".cfp",
+        ".xer", ".oer", ".stabs", ".dwarf", ".din",
+        ".show", ".esf", ".familyx", ".ahnen",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5977,7 +5987,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     and paren_close < hi
                     and code_toks[paren_close].text == ")"
                     and nxt_text not in (";", "{", "=", "->", ":", "&", "&&", ",", "[", "(", ".")
-                    and nxt_text not in _CPP_QUAL_KW
+                    and (nxt_text not in _CPP_QUAL_KW or is_bare_macro_call)
                     and nxt_text != "requires"
                 ):
                     end_l = code_toks[paren_close].end_line
@@ -13890,6 +13900,36 @@ def extract_gnss_bia_irr_maec_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_qps_osol_gretl_opt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier250 import extract_qps_osol_gretl_opt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ms2_qtaim_vasp_chg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier250 import extract_ms2_qtaim_vasp_chg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gib_sudoku_puzzle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier250 import extract_gib_sudoku_puzzle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xer_dwarf_din_cnc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier250 import extract_xer_dwarf_din_cnc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_show_knx_esf_gen_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier250 import extract_show_knx_esf_gen_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16467,6 +16507,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_bioc_pubtator_clinical_skeleton(source, path, band=band)
     if suf in (".bia", ".geoid", ".irr", ".openconfig", ".maec", ".attack"):
         return extract_gnss_bia_irr_maec_skeleton(source, path, band=band)
+    if suf in (".qps", ".osol", ".osrl", ".gdt"):
+        return extract_qps_osol_gretl_opt_skeleton(source, path, band=band)
+    if suf in (".ms2", ".aim", ".sum", ".chg", ".cclib"):
+        return extract_ms2_qtaim_vasp_chg_skeleton(source, path, band=band)
+    if suf in (".gib", ".ngf", ".sdk", ".sdm", ".lurd", ".cfp"):
+        return extract_gib_sudoku_puzzle_skeleton(source, path, band=band)
+    if suf in (".xer", ".oer", ".stabs", ".dwarf", ".din"):
+        return extract_xer_dwarf_din_cnc_skeleton(source, path, band=band)
+    if suf in (".show", ".esf", ".familyx", ".ahnen"):
+        return extract_show_knx_esf_gen_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
