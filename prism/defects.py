@@ -380,18 +380,28 @@ def _file_has_safe_ruamel_yaml(code_no_comments: str) -> bool:
     )
 
 
-def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
+def _scan_one_python_file(
+    path: str,
+    src: str,
+    *,
+    guard_ledger: Any = None,
+) -> list[dict[str, Any]]:
     try:
         tree = ast.parse(src, filename=path)
     except SyntaxError:
         return []
 
+    def _guard_trusted(rule_id: str) -> bool:
+        return True if guard_ledger is None else bool(guard_ledger.is_trusted(rule_id))
+
     lines = split_source_lines(src)
     code_no_comments = _strip_py_comments(src)
     code_lines = split_source_lines(code_no_comments)
     findings: list[dict[str, Any]] = []
-    has_data_filter_guard = "data_filter" in code_no_comments
-    has_safe_ruamel = _file_has_safe_ruamel_yaml(code_no_comments)
+    raw_data_filter = "data_filter" in code_no_comments
+    has_data_filter_guard = raw_data_filter and _guard_trusted("data_filter_guard")
+    raw_safe_ruamel = _file_has_safe_ruamel_yaml(code_no_comments)
+    has_safe_ruamel = raw_safe_ruamel and _guard_trusted("ruamel_safe_yaml_guard")
 
     def line_text(lineno: int) -> str:
         return lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
@@ -781,21 +791,27 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 is_exact_tar = fn.value.id in tarfile_vars
                 # Check preceding 25 lines (comments stripped) for an explicit member path + link/type validation loop
                 pre_window = "\n".join(code_lines[max(0, node.lineno - 26) : max(0, node.lineno - 1)])
-                has_hand_guard = (
+                raw_hand_guard = (
                     "TarSafe" in pre_window
                     or (
                         ("is_absolute" in pre_window or "isabs" in pre_window or "commonpath" in pre_window or "_safe_" in pre_window)
                         and ("isfile" in pre_window or "isreg" in pre_window or "issym" in pre_window or "islnk" in pre_window)
                     )
                 )
+                has_hand_guard = raw_hand_guard and _guard_trusted("hand_tar_guard")
                 if not has_hand_guard and (
                     is_exact_tar or "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower()
                 ):
+                    override_note = ""
+                    if raw_data_filter and not has_data_filter_guard:
+                        override_note = " [guard disqualified: data_filter_guard]"
+                    elif raw_hand_guard and not has_hand_guard:
+                        override_note = " [guard disqualified: hand_tar_guard]"
                     add(
                         "tarfile_extractall_no_filter",
                         "high",
                         node.lineno,
-                        "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
+                        "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)" + override_note,
                         "safe_archive_and_paths",
                     )
 
@@ -815,7 +831,8 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     dumped = ast.dump(expr)
                     return "Safe" in dumped or "Base" in dumped
 
-                has_safe_loader = fn.attr != "unsafe_load" and ("# noqa: S506" in line_text(node.lineno))
+                raw_noqa = fn.attr != "unsafe_load" and ("# noqa: S506" in line_text(node.lineno))
+                has_safe_loader = raw_noqa and _guard_trusted("noqa_s506_guard")
                 if fn.attr != "unsafe_load":
                     for kw in node.keywords:
                         if kw.arg == "Loader" and _is_safe_loader_expr(kw.value):
@@ -823,11 +840,16 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     if len(node.args) >= 2 and _is_safe_loader_expr(node.args[1]):
                         has_safe_loader = True
                 if not has_safe_loader:
+                    override_note = ""
+                    if fn.attr != "unsafe_load" and raw_safe_ruamel and not has_safe_ruamel:
+                        override_note = " [guard disqualified: ruamel_safe_yaml_guard]"
+                    elif raw_noqa and not _guard_trusted("noqa_s506_guard"):
+                        override_note = " [guard disqualified: noqa_s506_guard]"
                     add(
                         "unsafe_yaml_load",
                         "critical",
                         node.lineno,
-                        f"`yaml.{fn.attr}()` called without SafeLoader/BaseLoader (arbitrary object deserialization CWE-502)",
+                        f"`yaml.{fn.attr}()` called without SafeLoader/BaseLoader (arbitrary object deserialization CWE-502){override_note}",
                         "safe_eval_and_parsers",
                     )
 
@@ -846,13 +868,19 @@ def scan_python_defects(
     sources_by_path: Mapping[str, str],
     *,
     max_findings: int = 40,
+    guard_ledger: Any = None,
 ) -> list[dict[str, Any]]:
-    """Stage-1 deterministic Python AST defect & security-boundary scar scanner."""
+    """Stage-1 deterministic Python AST defect & security-boundary scar scanner.
+
+    When `guard_ledger` (`prism.guard_tallies.GuardLedger`) is provided, any suppression
+    rule marked disqualified (`contradicted > confirmed`) is refused so it cannot silence
+    findings (ADR-0017 fail-toward-visible-error invariant).
+    """
     out: list[dict[str, Any]] = []
     for path, src in sorted(sources_by_path.items()):
         if not path.endswith(".py") or _is_test_band(path):
             continue
-        out.extend(_scan_one_python_file(path, src))
+        out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger))
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
     return out[:max_findings]

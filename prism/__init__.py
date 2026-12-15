@@ -99,6 +99,12 @@ __all__ = [
     "format_timelapse_report",
     "trace_commit_timelapses",
     "trace_security_timelapse",
+    "GuardRule",
+    "GuardTally",
+    "GuardLedger",
+    "PRISM_GUARD_RULES",
+    "readiness_summary",
+    "audit_prism_guard_rules",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -134,6 +140,14 @@ _TIMELAPSE_EXPORTS = frozenset({
     "trace_commit_timelapses",
     "trace_security_timelapse",
 })
+_GUARD_TALLIES_EXPORTS = frozenset({
+    "GuardRule",
+    "GuardTally",
+    "GuardLedger",
+    "PRISM_GUARD_RULES",
+    "readiness_summary",
+    "audit_prism_guard_rules",
+})
 
 
 def __getattr__(name: str):
@@ -152,4 +166,7 @@ def __getattr__(name: str):
     if name in _TIMELAPSE_EXPORTS:
         from prism import timelapse
         return getattr(timelapse, name)
+    if name in _GUARD_TALLIES_EXPORTS:
+        from prism import guard_tallies
+        return getattr(guard_tallies, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

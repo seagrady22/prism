@@ -601,6 +601,7 @@ def scan_eval_grader_scars(
     sources_by_path: Mapping[str, str],
     *,
     max_findings: int = 40,
+    guard_ledger: Any = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Deterministic Eval Grader Scar Scanner (zero LLM calls).
 
@@ -637,7 +638,12 @@ def scan_eval_grader_scars(
 
             guard_src = _strip_py_comments(src)
 
-        has_robust = bool(_ROBUST_GRADER_RX.search(guard_src))
+        def _guard_trusted(rule_id: str) -> bool:
+            return True if guard_ledger is None else bool(guard_ledger.is_trusted(rule_id))
+
+        raw_robust = bool(_ROBUST_GRADER_RX.search(guard_src))
+        has_robust = raw_robust and _guard_trusted("eval_robust_grader_guard")
+        robust_note = " [guard disqualified: eval_robust_grader_guard]" if (raw_robust and not has_robust) else ""
 
         # 1. Brittle regex / exact-string grader
         m_brittle = _BRITTLE_GRADER_RX.search(src)
@@ -651,7 +657,7 @@ def scan_eval_grader_scars(
                     "evidence": _snip(m_brittle.group(0), 80),
                     "detail": (
                         "Grader/task relies on brittle regex or exact-string matching without "
-                        "AST, symbolic equivalence, or execution verification"
+                        "AST, symbolic equivalence, or execution verification" + robust_note
                     ),
                 }
             )
@@ -659,8 +665,11 @@ def scan_eval_grader_scars(
         # 2. AST-verified unsandboxed / monkeypatch-only execution of generated code
         if suf == ".py":
             exec_hit = _scan_py_unsafe_exec(src)
-            if exec_hit and _GENERATED_CODE_CTX_RX.search(src) and not _OS_SANDBOX_GUARD_RX.search(guard_src):
+            raw_os_sandbox = bool(_OS_SANDBOX_GUARD_RX.search(guard_src))
+            has_os_sandbox = raw_os_sandbox and _guard_trusted("eval_os_sandbox_guard")
+            if exec_hit and _GENERATED_CODE_CTX_RX.search(src) and not has_os_sandbox:
                 kind, lineno, ev_txt = exec_hit
+                sandbox_note = " [guard disqualified: eval_os_sandbox_guard]" if (raw_os_sandbox and not has_os_sandbox) else ""
                 if kind == "inproc_exec" and _INPROC_MONKEYPATCH_RX.search(guard_src):
                     findings.append(
                         {
@@ -671,7 +680,7 @@ def scan_eval_grader_scars(
                             "evidence": ev_txt,
                             "detail": (
                                 "Executes candidate code via in-process exec()/eval() guarded only by "
-                                "Python-level monkey-patching/rlimit instead of OS/container sandbox"
+                                "Python-level monkey-patching/rlimit instead of OS/container sandbox" + sandbox_note
                             ),
                         }
                     )
@@ -685,7 +694,7 @@ def scan_eval_grader_scars(
                             "evidence": ev_txt,
                             "detail": (
                                 "Executes untrusted/candidate code via builtin exec()/eval() or "
-                                "dynamic shell=True subprocess without container/OS sandbox isolation"
+                                "dynamic shell=True subprocess without container/OS sandbox isolation" + sandbox_note
                             ),
                         }
                     )
@@ -730,7 +739,7 @@ def scan_eval_grader_scars(
                                 "evidence": _snip(m_fmt.group(0), 80),
                                 "detail": (
                                     "Grader checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
-                                    "'####', markdown fences, or XML tags) without semantic fallback"
+                                    "'####', markdown fences, or XML tags) without semantic fallback" + robust_note
                                 ),
                             }
                         )
@@ -747,7 +756,7 @@ def scan_eval_grader_scars(
                             "evidence": _snip(m_fmt.group(0), 80),
                             "detail": (
                                 "Task config checks rigid prompt-wrapper formatting (e.g., 'Final Answer:', "
-                                "'####', markdown fences, or XML tags) without semantic fallback"
+                                "'####', markdown fences, or XML tags) without semantic fallback" + robust_note
                             ),
                         }
                     )
