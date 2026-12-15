@@ -41,8 +41,87 @@ _MASK_RX = {
 }
 _NESTED_COMMENT_RX = re.compile(r"/\*|\*/")
 _CHAR_LIT_RX = re.compile(r"'(?:\\.[^'\n]{0,8}|[^'\\\n])'")
+_CS_STR_START_RX = re.compile(r'(?:\$+@?|@\$?)?"+')
 _ESC_TRIPLE_END_RX = re.compile(r'(?:\\.|[^\\])*?"""', re.S)
 _NON_NL_RX = re.compile(r"[^\n]")
+
+
+def _cs_interp_hole_end(src: str, i: int, n: int, depth: int) -> int:
+    """Index just past the `}` closing a C# `{...}` interpolation hole (supports C# 11 multi-line & nested strings)."""
+    if depth >= 12:
+        return _interp_end(src, i, n, "{", "}", "cs")
+    bdepth = 1
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n:
+            nxt = src[i + 1]
+            if nxt == "/":
+                nl = src.find("\n", i + 2)
+                i = n if nl < 0 else nl + 1
+                continue
+            if nxt == "*":
+                close = src.find("*/", i + 2)
+                i = n if close < 0 else close + 2
+                continue
+        if c in '@$"':
+            ms = _CS_STR_START_RX.match(src, i)
+            if ms:
+                i = _cs_str_end(src, ms.start(), ms.end(), ms.group(), n, depth + 1)
+                continue
+        if c == "'":
+            mc = _CHAR_LIT_RX.match(src, i)
+            if mc:
+                i = mc.end()
+                continue
+        if c == "{":
+            bdepth += 1
+        elif c == "}":
+            bdepth -= 1
+            if bdepth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _cs_str_end(src: str, s: int, m_end: int, tok: str, n: int, depth: int = 0) -> int:
+    """Index just past the closing quote(s) of a C# regular, verbatim (`@`), interpolated (`$`), or raw string."""
+    quotes = len(tok) - len(tok.rstrip('"'))
+    prefix = tok[: len(tok) - quotes]
+    if "@" in prefix:  # verbatim (`@"..."`) or interpolated verbatim (`@$"..."` / `$@"..."`)
+        e = s + len(prefix) + 1
+        if "$" not in prefix:
+            while True:
+                q = src.find('"', e)
+                if q < 0:
+                    return n
+                if src.startswith('"', q + 1):
+                    e = q + 2
+                    continue
+                return q + 1
+        while e < n:
+            ch = src[e]
+            if ch == '"':
+                if e + 1 < n and src[e + 1] == '"':
+                    e += 2
+                    continue
+                return e + 1
+            if ch == "{":
+                if e + 1 < n and src[e + 1] == "{":
+                    e += 2
+                    continue
+                e = _cs_interp_hole_end(src, e + 1, n, depth)
+                continue
+            e += 1
+        return n
+    if quotes >= 3:  # raw string: closed by the same run of quotes
+        q = src.find('"' * quotes, m_end)
+        e = n if q < 0 else q + quotes
+        while e < n and src[e] == '"':
+            e += 1
+        return e
+    if quotes == 2:  # empty string (`""`, `$""`)
+        return m_end
+    return _str_end(src, m_end, n, "csi" if "$" in prefix else "", depth=depth)
 
 
 def _interp_end(src: str, i: int, n: int, open_ch: str, close_ch: str, lang: str) -> int:
@@ -65,7 +144,7 @@ def _interp_end(src: str, i: int, n: int, open_ch: str, close_ch: str, lang: str
     return n
 
 
-def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"') -> int:
+def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"', depth: int = 0) -> int:
     """Index just past the closing quote of a single-line string whose body starts at `i`.
 
     `lang` selects the interpolation syntax to step over: Kotlin/Scala/Dart `${...}`, Swift `\\(...)`,
@@ -90,7 +169,7 @@ def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"') -> int:
             if src.startswith("{", i + 1):
                 i += 2
             else:
-                i = _interp_end(src, i + 1, n, "{", "}", "cs")
+                i = _cs_interp_hole_end(src, i + 1, n, depth)
             continue
         i += 1
     return n
@@ -165,29 +244,7 @@ def _mask(lines: Sequence[str], lang: str) -> list[str]:
             e = mc.end() if mc else s + 1
             is_str = mc is not None
         elif lang == "cs":
-            quotes = len(tok) - len(tok.rstrip('"'))
-            prefix = tok[: len(tok) - quotes]
-            if "@" in prefix:  # verbatim: `""` is an escaped quote, newlines allowed
-                e = s + len(prefix) + 1
-                while True:
-                    q = src.find('"', e)
-                    if q < 0:
-                        e = n
-                        break
-                    if src.startswith('"', q + 1):
-                        e = q + 2
-                        continue
-                    e = q + 1
-                    break
-            elif quotes >= 3:  # raw string: closed by the same run of quotes
-                q = src.find('"' * quotes, m.end())
-                e = n if q < 0 else q + quotes
-                while e < n and src[e] == '"':
-                    e += 1
-            elif quotes == 2:  # empty string
-                e = m.end()
-            else:
-                e = _str_end(src, m.end(), n, "csi" if prefix else "")
+            e = _cs_str_end(src, s, m.end(), tok, n)
         elif lang == "swift" and tok.startswith("#"):
             hashes = tok[: len(tok) - len(tok.lstrip("#"))]
             closer = tok[len(hashes):] + hashes

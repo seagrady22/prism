@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v203"
+    assert PARSER_CACHE_VERSION == "prism-skel-v205"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6839,6 +6839,69 @@ def test_julia_short_fn_trailing_equals_multiline_rhs() -> None:
     assert by_id["wrappers.jl::get_creation_time"].end_line == 3
     assert by_id["wrappers.jl::get_version"].start_line == 5
     assert by_id["wrappers.jl::get_version"].end_line == 6
+
+
+def test_tier127_candbc_tofu_conllu_nef_ipkg_extractors() -> None:
+    # 1. Automotive CAN DBC & Drone/ROS Repos (.dbc/.param/.repos/.rosinstall, #617)
+    dbc = 'BU_: ECM ABS\n\nBO_ 256 ENGINE_DATA: 8 ECM\n  SG_ RPM : 0|16@1+ (0.25,0) [0|8000] "rpm" ABS\n\nBO_ 512 BRAKE_STATUS: 4 ABS\n  SG_ PRES : 0|16@1+ (1,0) [0|1000] "kPa" ECM\n'
+    devs = extract_skeleton(dbc, "car.dbc")
+    _assert_disjoint_invariants(devs, len(dbc.splitlines()))
+    assert any("can:ENGINE_DATA" in e.event_id for e in devs)
+    assert any("can:BRAKE_STATUS" in e.event_id for e in devs)
+
+    # 2. Cloud IaC: OpenTofu / TFTest / Skaffold / Tilt (.tofu/.tftest/.skaffold, #618)
+    tofu = 'resource "aws_s3_bucket" "logs" {\n  bucket = "gex"\n}\n\noutput "arn" {\n  value = aws_s3_bucket.logs.arn\n}\n'
+    tevs = extract_skeleton(tofu, "infra.tofu")
+    _assert_disjoint_invariants(tevs, len(tofu.splitlines()))
+    assert any("iac:aws_s3_bucket_logs" in e.event_id for e in tevs)
+
+    # 3. Computational Linguistics & Speech (.conllu/.textgrid/.usfm/.eaf, #619)
+    ud = "# sent_id = s1\n1\tHello\thello\tINTJ\t_\t_\t0\troot\t_\t_\n\n# sent_id = s2\n1\tWorld\tworld\tNOUN\t_\t_\t0\troot\t_\t_\n"
+    uevs = extract_skeleton(ud, "tree.conllu")
+    _assert_disjoint_invariants(uevs, len(ud.splitlines()))
+    assert any("ling:s2" in e.event_id for e in uevs)
+
+    # 4. NMR Structural Biology & Diffraction (.nef/.bmrb/.tbl/.xye/.dx, #620)
+    nef = "data_nef_my_prot\n\nsave_nef_nmr_meta_data\n  _nef_nmr_meta_data.sf_category nef_nmr_meta_data\nsave_\n"
+    nevs = extract_skeleton(nef, "prot.nef")
+    _assert_disjoint_invariants(nevs, len(nef.splitlines()))
+    assert any("nmr:nef_nmr_meta_data" in e.event_id for e in nevs)
+
+    # 5. Formal-Proof & Package Descriptors (.ipkg/.merlin/.drat/.lrat, #621)
+    ipkg = "package prism\nversion = 0.1.0\n\nmodules = Prism.Core\nexecutable = prism\n"
+    pevs = extract_skeleton(ipkg, "pkg.ipkg")
+    _assert_disjoint_invariants(pevs, len(ipkg.splitlines()))
+    assert any("prf:Prism.Core" in e.event_id for e in pevs)
+
+
+def test_csharp_interpolated_verbatim_multiline_string() -> None:
+    """Real-OSS regression (FastGenericNew): `@$"..."` multiline interpolation containing `"..."` must not close the method early."""
+    cs_src = (
+        "public class FastGen {\n"
+        "    public string Generate(bool flag) {\n"
+        '        var s = @$"class Foo\n'
+        "        {{\n"
+        '            public static readonly string X = GetFlags({(flag\n'
+        '                ? "BindingFlags.Public | BindingFlags.NonPublic"\n'
+        '                : "BindingFlags.Public")});\n'
+        '            public static readonly bool FakeInsideString = true;\n'
+        '        }}";\n'
+        "        return s;\n"
+        "    }\n"
+        "\n"
+        "    public int AfterMethod() {\n"
+        "        return 42;\n"
+        "    }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(cs_src, "FastGen.cs")
+    _assert_disjoint_invariants(evs, len(cs_src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any("FastGen.Generate" in eid for eid in ids)
+    assert any("FastGen.AfterMethod" in eid for eid in ids)
+    assert not any("FakeInsideString" in eid for eid in ids)
+    gen = [e for e in evs if "FastGen.Generate" in e.event_id][0]
+    assert gen.start_line == 2 and gen.end_line == 11
 
 
 

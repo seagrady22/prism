@@ -668,6 +668,11 @@ __all__ = [
     "extract_asmdef_gdextension_rsp_skeleton",
     "extract_a3m_hhm_uniprot_msa_skeleton",
     "extract_appstream_flatpak_world_skeleton",
+    "extract_candbc_drone_ros_repos_skeleton",
+    "extract_opentofu_tftest_cloud_iac_skeleton",
+    "extract_conllu_textgrid_usfm_ling_skeleton",
+    "extract_nmr_nef_bmrb_spectro_skeleton",
+    "extract_ipkg_merlin_drat_proof_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -968,6 +973,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".asmdef", ".asmref", ".gdextension", ".raytrace", ".rsp", ".scene",
         ".a3m", ".a2m", ".hhr", ".hhm", ".pssm", ".clustalw", ".selex", ".swiss", ".uniprot", ".ena",
         ".appdata", ".metainfo", ".flatpakrepo", ".snapcraft", ".scope", ".dnssd", ".lin", ".wld", ".tfw", ".lyrx",
+        ".dbc", ".param", ".parm", ".waypoints", ".px4", ".rosinstall", ".repos", ".mavlink", ".blf",
+        ".tofu", ".tftest", ".vault", ".consul", ".helmfile", ".kustomize", ".tiltfile", ".skaffold", ".werf", ".dagger",
+        ".conllu", ".conll", ".conllx", ".textgrid", ".eaf", ".cha", ".ann", ".usfm", ".usx", ".osis", ".folia", ".naf",
+        ".nef", ".bmrb", ".tbl", ".mr", ".xye", ".gsa", ".dx", ".sparky",
+        ".ipkg", ".merlin", ".drat", ".lrat", ".grat", ".glob", ".coq", ".isabelle",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8394,6 +8404,36 @@ def extract_appstream_flatpak_world_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_candbc_drone_ros_repos_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier127 import extract_candbc_drone_ros_repos_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opentofu_tftest_cloud_iac_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier127 import extract_opentofu_tftest_cloud_iac_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_conllu_textgrid_usfm_ling_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier127 import extract_conllu_textgrid_usfm_ling_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nmr_nef_bmrb_spectro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier127 import extract_nmr_nef_bmrb_spectro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ipkg_merlin_drat_proof_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier127 import extract_ipkg_merlin_drat_proof_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9633,6 +9673,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_a3m_hhm_uniprot_msa_skeleton(source, path, band=band)
     if suf in (".appdata", ".metainfo", ".flatpakrepo", ".snapcraft", ".scope", ".dnssd", ".lin", ".wld", ".tfw", ".lyrx"):
         return extract_appstream_flatpak_world_skeleton(source, path, band=band)
+    if suf in (".dbc", ".param", ".parm", ".waypoints", ".px4", ".rosinstall", ".repos", ".mavlink", ".blf"):
+        return extract_candbc_drone_ros_repos_skeleton(source, path, band=band)
+    if suf in (".tofu", ".tftest", ".vault", ".consul", ".helmfile", ".kustomize", ".tiltfile", ".skaffold", ".werf", ".dagger"):
+        return extract_opentofu_tftest_cloud_iac_skeleton(source, path, band=band)
+    if suf in (".conllu", ".conll", ".conllx", ".textgrid", ".eaf", ".cha", ".ann", ".usfm", ".usx", ".osis", ".folia", ".naf"):
+        return extract_conllu_textgrid_usfm_ling_skeleton(source, path, band=band)
+    if suf in (".nef", ".bmrb", ".tbl", ".mr", ".xye", ".gsa", ".dx", ".sparky"):
+        return extract_nmr_nef_bmrb_spectro_skeleton(source, path, band=band)
+    if suf in (".ipkg", ".merlin", ".drat", ".lrat", ".grat", ".glob", ".coq", ".isabelle"):
+        return extract_ipkg_merlin_drat_proof_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
