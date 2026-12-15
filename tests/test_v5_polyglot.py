@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v242"
+    assert PARSER_CACHE_VERSION == "prism-skel-v243"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7998,6 +7998,38 @@ def test_tier152_nrx_cm_cell_sbe_volume_extractors() -> None:
     vevs = extract_skeleton(vol, "app.volume")
     _assert_disjoint_invariants(vevs, len(vol.splitlines()))
     assert any("rc:sec_Volume" in e.event_id for e in vevs)
+
+
+def test_tier153_hdl_ur_yyp_ridl_amm_extractors() -> None:
+    # 1. Functional HDL / SPARK (.clash/.spark/.amaranth, #747)
+    clash = "module ALU where\ndata Op = Add | Sub\nlet step x = x\n"
+    cevs = extract_skeleton(clash, "alu.clash")
+    _assert_disjoint_invariants(cevs, len(clash.splitlines()))
+    assert any("hdl:data_Op" in e.event_id for e in cevs)
+
+    # 2. Ur/Web & HPCC ECL (.ur/.urs/.ecl, #748)
+    ecl = "EXPORT Layout := RECORD\n  STRING name;\nEND;\nEXPORT Run := DATASET('f', Layout, FLAT);\n"
+    eevs = extract_skeleton(ecl, "sales.ecl")
+    _assert_disjoint_invariants(eevs, len(ecl.splitlines()))
+    assert any("ecl:record_Layout" in e.event_id for e in eevs)
+
+    # 3. Godot GDNative / GameMaker / HXSL (.gdnlib/.yyp/.hxsl, #749)
+    gdn = '[general]\nsingleton=false\n[entry]\nX11.64="res://lib.so"\n'
+    gevs = extract_skeleton(gdn, "lib.gdnlib")
+    _assert_disjoint_invariants(gevs, len(gdn.splitlines()))
+    assert any("godot:general_general" in e.event_id for e in gevs)
+
+    # 4. WebRPC RIDL / HL7 CDA / SCAP OCIL (.ridl/.widl/.cda, #750)
+    ridl = "webrpc = v1\nname = demo\nstruct User\n  - id: uint64\nservice Api\n  - GetUser(id: uint64) => (user: User)\n"
+    revs = extract_skeleton(ridl, "api.ridl")
+    _assert_disjoint_invariants(revs, len(ridl.splitlines()))
+    assert any("idl:rpc_GetUser" in e.event_id for e in revs)
+
+    # 5. Plan 9 mk / Ammonite / Jake (.mkfile/.amm/.jake, #751 — 751 UNIVERSAL LANGUAGES!)
+    mk = "CC=8c\nall:V: main.8\n\t8l -o main main.8\n"
+    mevs = extract_skeleton(mk, "build.mkfile")
+    _assert_disjoint_invariants(mevs, len(mk.splitlines()))
+    assert any("mk:target_all" in e.event_id for e in mevs)
 
 
 

@@ -798,6 +798,11 @@ __all__ = [
     "extract_nuxmv_ta_castep_vcml_formal_sci_skeleton",
     "extract_otio_ale_sbe_jgf_vfx_schema_skeleton",
     "extract_kicad_table_quadlet_metalink_rc_skeleton",
+    "extract_pyhdl_clash_hardcaml_spark_skeleton",
+    "extract_urweb_ecl_dlv_links_logic_skeleton",
+    "extract_godot_gdn_yyp_hxsl_game_skeleton",
+    "extract_ridl_widl_cda_ocil_idl_xml_skeleton",
+    "extract_mkfile_amm_jake_xstate_build_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1228,6 +1233,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".nuxmv", ".fstar", ".idris", ".dtmc", ".ctmc", ".pta", ".ta", ".castep", ".cell", ".vcml",
         ".otio", ".ale", ".ccc", ".sbe", ".csa", ".usi", ".jgf", ".gedcom", ".gramps",
         ".fp-lib-table", ".sym-lib-table", ".quadlet", ".volume", ".procmailrc", ".psqlrc", ".curlrc", ".wgetrc", ".gemrc", ".pypirc", ".meta4", ".metalink",
+        ".amaranth", ".nmigen", ".migen", ".myhdl", ".clash", ".lava", ".hardcaml", ".spark",
+        ".ur", ".urs", ".ecl", ".dlv", ".links", ".pakcs", ".frank", ".alice",
+        ".gdnlib", ".gdns", ".escn", ".yyp", ".hxsl", ".as3", ".monkey", ".monkey2", ".cerberus",
+        ".ridl", ".widl", ".xidl", ".cda", ".fhir", ".ocil", ".oas", ".edql", ".cyjs", ".sioc", ".xpath",
+        ".mkfile", ".gnumakefile", ".amm", ".jake", ".fake", ".mage", ".xstate", ".nickel", ".hare", ".ponyc", ".cone", ".c3t",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9462,6 +9472,36 @@ def extract_kicad_table_quadlet_metalink_rc_skeleton(source: str, path: str, *, 
     return _fn(source, path, band=band)
 
 
+def extract_pyhdl_clash_hardcaml_spark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier153 import extract_pyhdl_clash_hardcaml_spark_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_urweb_ecl_dlv_links_logic_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier153 import extract_urweb_ecl_dlv_links_logic_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_godot_gdn_yyp_hxsl_game_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier153 import extract_godot_gdn_yyp_hxsl_game_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ridl_widl_cda_ocil_idl_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier153 import extract_ridl_widl_cda_ocil_idl_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mkfile_amm_jake_xstate_build_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier153 import extract_mkfile_amm_jake_xstate_build_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10961,6 +11001,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_otio_ale_sbe_jgf_vfx_schema_skeleton(source, path, band=band)
     if suf in (".fp-lib-table", ".sym-lib-table", ".quadlet", ".volume", ".procmailrc", ".psqlrc", ".curlrc", ".wgetrc", ".gemrc", ".pypirc", ".meta4", ".metalink"):
         return extract_kicad_table_quadlet_metalink_rc_skeleton(source, path, band=band)
+    if suf in (".amaranth", ".nmigen", ".migen", ".myhdl", ".clash", ".lava", ".hardcaml", ".spark"):
+        return extract_pyhdl_clash_hardcaml_spark_skeleton(source, path, band=band)
+    if suf in (".ur", ".urs", ".ecl", ".dlv", ".links", ".pakcs", ".frank", ".alice"):
+        return extract_urweb_ecl_dlv_links_logic_skeleton(source, path, band=band)
+    if suf in (".gdnlib", ".gdns", ".escn", ".yyp", ".hxsl", ".as3", ".monkey", ".monkey2", ".cerberus"):
+        return extract_godot_gdn_yyp_hxsl_game_skeleton(source, path, band=band)
+    if suf in (".ridl", ".widl", ".xidl", ".cda", ".fhir", ".ocil", ".oas", ".edql", ".cyjs", ".sioc", ".xpath"):
+        return extract_ridl_widl_cda_ocil_idl_xml_skeleton(source, path, band=band)
+    if suf in (".mkfile", ".gnumakefile", ".amm", ".jake", ".fake", ".mage", ".xstate", ".nickel", ".hare", ".ponyc", ".cone", ".c3t"):
+        return extract_mkfile_amm_jake_xstate_build_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
