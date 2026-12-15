@@ -1148,6 +1148,11 @@ __all__ = [
     "extract_latex_glg_brf_lai_skeleton",
     "extract_chem_can_inchikey_skeleton",
     "extract_axd_legend_cnv_skeleton",
+    "extract_sanitizer_supp_skeleton",
+    "extract_sysv_manpage_skeleton",
+    "extract_debian_aux_rc_skeleton",
+    "extract_miranda_hope_ick_skeleton",
+    "extract_xindy_ipset_boot_lang_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1991,6 +1996,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".glg", ".brf", ".lai",
         ".can", ".inchikey",
         ".axd", ".legend", ".cnv",
+        ".asan", ".tsan", ".ubsan", ".lsan", ".msan", ".memcheck",
+        ".1m", ".3c", ".3f", ".3m", ".3n", ".3s", ".3t", ".5m", ".7d", ".7i", ".7m", ".7p", ".8m",
+        ".dirs", ".docs", ".maildrop", ".editrc", ".hgrc", ".pdbrc", ".svnignore",
+        ".miranda", ".hope", ".hop", ".ick", ".unl", ".blc",
+        ".xdy", ".ipset", ".pxelinux", ".isolinux", ".extlinux", ".lang",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12734,6 +12744,36 @@ def extract_axd_legend_cnv_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_sanitizer_supp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier223 import extract_sanitizer_supp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sysv_manpage_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier223 import extract_sysv_manpage_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_debian_aux_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier223 import extract_debian_aux_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_miranda_hope_ick_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier223 import extract_miranda_hope_ick_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xindy_ipset_boot_lang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier223 import extract_xindy_ipset_boot_lang_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12769,6 +12809,8 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_kotlin_skeleton(source, path, band=band)
     if suf == ".swift":
         return extract_swift_skeleton(source, path, band=band)
+    if path.lower().endswith(".blade.php"):
+        return extract_gotmpl_sass_skeleton(source, path, band=band)
     if suf == ".php":
         return extract_php_skeleton(source, path, band=band)
     if suf in _RUBY_SUFFIXES:
@@ -15039,6 +15081,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_chem_can_inchikey_skeleton(source, path, band=band)
     if suf in (".axd", ".legend", ".cnv"):
         return extract_axd_legend_cnv_skeleton(source, path, band=band)
+    if suf in (".asan", ".tsan", ".ubsan", ".lsan", ".msan", ".memcheck"):
+        return extract_sanitizer_supp_skeleton(source, path, band=band)
+    if suf in (".1m", ".3c", ".3f", ".3m", ".3n", ".3s", ".3t", ".5m", ".7d", ".7i", ".7m", ".7p", ".8m"):
+        return extract_sysv_manpage_skeleton(source, path, band=band)
+    if suf in (".dirs", ".docs", ".maildrop", ".editrc", ".hgrc", ".pdbrc", ".svnignore"):
+        return extract_debian_aux_rc_skeleton(source, path, band=band)
+    if suf in (".miranda", ".hope", ".hop", ".ick", ".unl", ".blc"):
+        return extract_miranda_hope_ick_skeleton(source, path, band=band)
+    if suf in (".xdy", ".ipset", ".pxelinux", ".isolinux", ".extlinux", ".lang"):
+        return extract_xindy_ipset_boot_lang_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

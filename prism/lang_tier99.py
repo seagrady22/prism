@@ -189,12 +189,17 @@ def extract_stockholm_clustal_skeleton(source: str, path: str, *, band: str | No
 # 4. Go-Template / Smarty / Blade / Indented Sass / Stylus (.gotmpl, .smarty, .blade, .sass, .stylus)
 _GOTMPL_RE = re.compile(r"\{\{-?\s*(define|block|template)\s+\"([^\"]+)\"")
 _SMARTY_RE = re.compile(r"\{\s*(function|block|include|extends)\b([^}]*)\}")
+_BLADE_RE = re.compile(
+    r"(?:^\s*@(extends|section|yield|include|component|slot|php|push|stack|livewire|props|foreach|if)\b|"
+    r"^\s*<(x-[a-z0-9:._-]+)\b)",
+    re.I,
+)
 _SASS_RE = re.compile(r"^(@import|@use|@forward|@mixin|@function|=|\+|%[A-Za-z_]|[.#][A-Za-z_][A-Za-z0-9_-]*|[a-z][a-z0-9_-]*\s*\()")
 
 
 def extract_gotmpl_sass_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     lines = source.splitlines()
-    ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
+    ext = ".blade" if path.lower().endswith(".blade.php") else ("." + path.lower().rsplit(".", 1)[-1] if "." in path else "")
     anchors: List[Tuple[int, str, str, str]] = []
     if ext == ".gotmpl":
         for idx, ln in enumerate(lines):
@@ -202,7 +207,16 @@ def extract_gotmpl_sass_skeleton(source: str, path: str, *, band: str | None = N
             if m:
                 kw, nm = m.group(1), m.group(2)[:32]
                 anchors.append((idx + 1, "func" if kw in ("define", "block") else "imports", f"tmpl:{nm}", ln.strip()))
-    elif ext in (".smarty", ".blade"):
+    elif ext == ".blade":
+        for idx, ln in enumerate(lines):
+            if len(anchors) >= 80:
+                break
+            m = _BLADE_RE.search(ln)
+            if m:
+                kw = (m.group(1) or m.group(2)).lower()
+                kind = "imports" if kw in ("extends", "include") else ("func" if kw in ("section", "component", "slot", "php") else "block")
+                anchors.append((idx + 1, kind, f"blade:{kw}:L{idx+1}", ln.strip()))
+    elif ext == ".smarty":
         for idx, ln in enumerate(lines):
             m = _SMARTY_RE.search(ln)
             if m and len(anchors) < 100:

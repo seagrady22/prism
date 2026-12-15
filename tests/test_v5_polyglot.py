@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v358"
+    assert PARSER_CACHE_VERSION == "prism-skel-v360"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3837,11 +3837,11 @@ def test_tier53_spice_selinux_asl_cfengine_roff_extractors() -> None:
     _assert_disjoint_invariants(spevs, len(sp.splitlines()))
     assert spevs[0].kind == "imports" and any("inv" in e.event_id for e in spevs) and any("netlist" in e.event_id for e in spevs)
 
-    # 1b. Laravel Blade `.blade.php` fallback (`tweety_php`)
+    # 1b. Laravel Blade `.blade.php` structured extraction (`tweety_php` / Wave 229 Core Heal #15)
     blade = "<x-master>\n  <form method='POST'>@csrf</form>\n</x-master>\n"
     bevs = extract_skeleton(blade, "login.blade.php")
     _assert_disjoint_invariants(bevs, len(blade.splitlines()))
-    assert bevs and bevs[0].event_id.endswith("php_template")
+    assert bevs and "blade:x-master" in bevs[0].event_id and bevs[0].start_line == 1 and bevs[0].end_line == 3
 
     # 2. SELinux TE (.te)
     te = "policy_module(app, 1.0)\ntype app_t;\nallow app_t self:process fork;\n"
@@ -11557,6 +11557,58 @@ def test_julia_triple_quote_const_and_atdoc_heal() -> None:
     assert by_id["LLVM_IR"].start_line == 1 and by_id["LLVM_IR"].end_line == 5, evs
     assert by_id["solve"].start_line == 7 and by_id["solve"].end_line == 13, evs
     assert not any("@doc_L" in k for k in by_id), by_id
+
+
+def test_tier223_extractors() -> None:
+    """Tier-223 (#1097-#1101 -> 1,101 Universal Languages, Prism v27.0!)."""
+    # 1. Sanitizer Suppression & Valgrind Memcheck (.tsan/.asan, #1097)
+    san = "race:my_cache_lookup\ndeadlock:legacy_lock\n"
+    sevs = extract_skeleton(san, "app.tsan")
+    _assert_disjoint_invariants(sevs, len(san.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. SysV & illumos Manpage Sections (.1m/.3c/.7d, #1098)
+    man = ".TH ZPOOL 1M\n.SH NAME\nzpool\n.SH DESCRIPTION\nManages pools.\n"
+    mevs = extract_skeleton(man, "zpool.1m")
+    _assert_disjoint_invariants(mevs, len(man.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 3. Debian Packaging Aux & RC Filter Specs (.hgrc/.dirs, #1099)
+    rc = "[ui]\nusername = dev\n[extensions]\nrebase =\n"
+    revs = extract_skeleton(rc, "pkg.hgrc")
+    _assert_disjoint_invariants(revs, len(rc.splitlines()))
+    assert len(revs) >= 3, revs
+
+    # 4. Miranda, Hope, INTERCAL & Unlambda (.ick/.hope, #1100)
+    ick = "PLEASE DO ,1 <- #13\nDO (1000) NEXT\n"
+    ievs = extract_skeleton(ick, "hello.ick")
+    _assert_disjoint_invariants(ievs, len(ick.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. Xindy, FireHOL IPSet, Bootloader & GtkSourceView Lang (.lang/.xdy, #1101)
+    gl = '<language id="rust" name="Rust">\n  <context id="comment"/>\n</language>\n'
+    gevs = extract_skeleton(gl, "rust.lang")
+    _assert_disjoint_invariants(gevs, len(gl.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+
+def test_laravel_blade_php_double_suffix_heal() -> None:
+    """Wave 229 real-OSS heal (spatie_be_php): `.blade.php` dispatches to Blade extractor instead of PHP."""
+    src = (
+        "@extends('layouts.app')\n"
+        "<x-page title=\"Packages\">\n"
+        "  @php\n"
+        "    $items = [1, 2, 3];\n"
+        "  @endphp\n"
+        "  @foreach ($items as $item)\n"
+        "    <x-oss-link-card :item=\"$item\" />\n"
+        "  @endforeach\n"
+        "</x-page>\n"
+    )
+    evs = extract_skeleton(src, "resources/views/packages.blade.php")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert any("blade:extends" in x for x in ids) and any("blade:x-page" in x for x in ids), ids
 
 
 
