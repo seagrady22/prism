@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v367"
+    assert PARSER_CACHE_VERSION == "prism-skel-v369"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11842,6 +11842,62 @@ def test_csharp14_extension_blocks_core_heal() -> None:
     assert "GeometryUtil.extension_double.ToRadians" in by_name, by_name
     assert "GeometryUtil.extension_Transform.GetColumn3d" in by_name, by_name
     assert by_name["GeometryUtil.extension_Transform.GetColumn3d"].kind == "method"
+
+
+def test_tier228_extractors() -> None:
+    """Tier-228 (#1122-#1126 -> 1,126 Universal Languages, Prism v27.5)."""
+    # 1. ASIC STA & Magic VLSI Tech (.tech/.aocv, #1122)
+    tech = "tech\n  format 32\n  sky130A\nend\nplanes\n  well\nend\n"
+    tevs = extract_skeleton(tech, "sky130.tech")
+    _assert_disjoint_invariants(tevs, len(tech.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 2. Seismology IRIS RESP/PZ (.resp/.pz, #1123)
+    resp = "B050F03     Station:     ANMO\nB052F04     Channel:     BHZ\nB053F03     Transfer:    A\n"
+    revs = extract_skeleton(resp, "ANMO.resp")
+    _assert_disjoint_invariants(revs, len(resp.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 3. HSPICE Measurement Tables (.mt0/.lis, #1124)
+    mt0 = "$DATA1 SOURCE='HSPICE'\n.TITLE sar_adc\n delay_rise power_avg alter#\n 1.2e-9 3.4e-4 1\n"
+    mevs = extract_skeleton(mt0, "adc.mt0")
+    _assert_disjoint_invariants(mevs, len(mt0.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. DokuWiki/Trac/Weave (.doku/.trac, #1125)
+    dk = "====== Main Title ======\nIntro text.\n===== Section Two =====\nBody.\n"
+    devs = extract_skeleton(dk, "guide.doku")
+    _assert_disjoint_invariants(devs, len(dk.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. JMeter JTL/F4M/ABIDiff (.jtl/.abidiff, #1126)
+    jtl = '<testResults version="1.2">\n<httpSample t="12" lb="Login"/>\n<httpSample t="8" lb="Checkout"/>\n</testResults>\n'
+    jevs = extract_skeleton(jtl, "load.jtl")
+    _assert_disjoint_invariants(jevs, len(jtl.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+
+def test_ts_multiline_generic_return_arrow_core_heal() -> None:
+    """Core Heal #20: TS arrow consts with multi-line generic return type closing at column-0 `> =>`."""
+    ts = (
+        'import { Effect } from "effect";\n'
+        "const maybePrompt = (\n"
+        "  ok: boolean,\n"
+        "): Effect.Effect<\n"
+        "  { readonly cancelled: boolean },\n"
+        "  never,\n"
+        '  import("./Vscode").Vscode\n'
+        "> =>\n"
+        "  Effect.gen(function* () {\n"
+        "    return { cancelled: !ok } as const;\n"
+        "  });\n"
+    )
+    evs = extract_skeleton(ts, "handlers.ts")
+    _assert_disjoint_invariants(evs, len(ts.splitlines()))
+    by_name = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert "maybePrompt" in by_name, by_name
+    assert by_name["maybePrompt"].kind == "func"
+    assert by_name["maybePrompt"].start_line == 2 and by_name["maybePrompt"].end_line == 11
 
 
 

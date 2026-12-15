@@ -1173,6 +1173,11 @@ __all__ = [
     "extract_kbuild_plist_quilt_skeleton",
     "extract_amber_namd_md_skeleton",
     "extract_crystal_xrd_shelx_skeleton",
+    "extract_asic_sta_magic_skeleton",
+    "extract_seismo_iris_resp_skeleton",
+    "extract_hspice_meas_tbl_skeleton",
+    "extract_doku_trac_weave_skeleton",
+    "extract_jtl_f4m_abidiff_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2041,6 +2046,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".kbuild", ".pkg-plist", ".distinfo", ".dpatch", ".quilt", ".series", ".debhelper",
         ".parm7", ".inpcrd", ".rst7", ".prepi", ".prepc", ".mdout", ".mden", ".mdinfo", ".xsc", ".xst",
         ".vasprun", ".hkl", ".pcr", ".shelx", ".uxd", ".gsas", ".chi",
+        ".aocv", ".pocv", ".lvf", ".tech", ".rsim", ".tmax", ".atpg", ".fdo", ".udo",
+        ".resp", ".pz", ".pha", ".hypo", ".bln", ".vel",
+        ".mt0", ".ms0", ".tr0", ".ac0", ".dc0", ".sw0", ".ic0", ".pa0", ".st0", ".lis",
+        ".doku", ".trac", ".jlmd", ".texw", ".typst",
+        ".jtl", ".f4m", ".krc", ".vermap", ".abidiff",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2510,7 +2520,7 @@ _TS_REGEX_PRECEDERS = frozenset({
 })
 _TS_RETURN_TYPE_BRACE_PRECEDERS = frozenset({":", "|", "&", "<", ",", "(", "[", "=>", "extends", "?"})
 _TS_CONTINUATION_TAIL = frozenset({"=", "=>", "+", "-", "*", "/", "?", ":", "|", "&", ",", ".", "(", "{", "[", "<"})
-_TS_CONTINUATION_LEAD = (".", "?", ":", "|", "&", "=>", ")", "}", "]")
+_TS_CONTINUATION_LEAD = (".", "?", ":", "|", "&", "=>", ")", "}", "]", ">")
 
 
 def _ts_clean_comment_line(text: str) -> str:
@@ -12965,6 +12975,36 @@ def extract_crystal_xrd_shelx_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_asic_sta_magic_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier228 import extract_asic_sta_magic_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_seismo_iris_resp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier228 import extract_seismo_iris_resp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hspice_meas_tbl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier228 import extract_hspice_meas_tbl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_doku_trac_weave_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier228 import extract_doku_trac_weave_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jtl_f4m_abidiff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier228 import extract_jtl_f4m_abidiff_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15322,6 +15362,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_amber_namd_md_skeleton(source, path, band=band)
     if suf in (".vasprun", ".hkl", ".pcr", ".shelx", ".uxd", ".gsas", ".chi"):
         return extract_crystal_xrd_shelx_skeleton(source, path, band=band)
+    if suf in (".aocv", ".pocv", ".lvf", ".tech", ".rsim", ".tmax", ".atpg", ".fdo", ".udo"):
+        return extract_asic_sta_magic_skeleton(source, path, band=band)
+    if suf in (".resp", ".pz", ".pha", ".hypo", ".bln", ".vel"):
+        return extract_seismo_iris_resp_skeleton(source, path, band=band)
+    if suf in (".mt0", ".ms0", ".tr0", ".ac0", ".dc0", ".sw0", ".ic0", ".pa0", ".st0", ".lis"):
+        return extract_hspice_meas_tbl_skeleton(source, path, band=band)
+    if suf in (".doku", ".trac", ".jlmd", ".texw", ".typst"):
+        return extract_doku_trac_weave_skeleton(source, path, band=band)
+    if suf in (".jtl", ".f4m", ".krc", ".vermap", ".abidiff"):
+        return extract_jtl_f4m_abidiff_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
