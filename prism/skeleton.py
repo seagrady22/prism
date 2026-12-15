@@ -998,6 +998,11 @@ __all__ = [
     "extract_motif_uil_skeleton",
     "extract_installshield_aimms_skeleton",
     "extract_miranda_mesh_skeleton",
+    "extract_freebsd_ucl_illumos_mog_skeleton",
+    "extract_rpsl_stig_ckl_skeleton",
+    "extract_tas_emulator_dosbox_skeleton",
+    "extract_vesta_nexml_crystal_skeleton",
+    "extract_neomutt_pgbouncer_unix_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1690,6 +1695,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".uil",
         ".rul", ".ams",
         ".mira", ".stl_ascii", ".fur",
+        ".ucl", ".mog",
+        ".rpsl", ".ckl",
+        ".fm2", ".bk2", ".dtm", ".dosbox",
+        ".vesta", ".nexml", ".3le",
+        ".neomuttrc", ".sssd", ".pgbouncer", ".patroni", ".mycnf",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11211,6 +11221,36 @@ def extract_miranda_mesh_skeleton(source: str, path: str, *, band: str | None = 
     return _fn(source, path, band=band)
 
 
+def extract_freebsd_ucl_illumos_mog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier193 import extract_freebsd_ucl_illumos_mog_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rpsl_stig_ckl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier193 import extract_rpsl_stig_ckl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tas_emulator_dosbox_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier193 import extract_tas_emulator_dosbox_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vesta_nexml_crystal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier193 import extract_vesta_nexml_crystal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_neomutt_pgbouncer_unix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier193 import extract_neomutt_pgbouncer_unix_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13216,6 +13256,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_installshield_aimms_skeleton(source, path, band=band)
     if suf in (".mira", ".stl_ascii", ".fur"):
         return extract_miranda_mesh_skeleton(source, path, band=band)
+    if suf in (".ucl", ".mog"):
+        return extract_freebsd_ucl_illumos_mog_skeleton(source, path, band=band)
+    if suf in (".rpsl", ".ckl"):
+        return extract_rpsl_stig_ckl_skeleton(source, path, band=band)
+    if suf in (".fm2", ".bk2", ".dtm", ".dosbox"):
+        return extract_tas_emulator_dosbox_skeleton(source, path, band=band)
+    if suf in (".vesta", ".nexml", ".3le"):
+        return extract_vesta_nexml_crystal_skeleton(source, path, band=band)
+    if suf in (".neomuttrc", ".sssd", ".pgbouncer", ".patroni", ".mycnf"):
+        return extract_neomutt_pgbouncer_unix_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

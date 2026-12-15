@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v307"
+    assert PARSER_CACHE_VERSION == "prism-skel-v308"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10062,6 +10062,40 @@ def test_wave198_elixir_multiline_module_macro_call() -> None:
     _assert_disjoint_invariants(evs, len(ex.splitlines()))
     m_ev = [e for e in evs if e.event_id.endswith("::Phone.Countries.matcher")]
     assert m_ev and m_ev[0].start_line == 3 and m_ev[0].end_line == 6, evs
+
+
+def test_tier193_extractors() -> None:
+    """Tier-193 (#947-#951 -> HISTORIC 951 Universal Languages, Prism v24.0)."""
+    # 1. FreeBSD UCL & Illumos IPS .mog (#947)
+    uc = '.include "base.ucl"\nrepository {\n  url = "pkg+http://pkg.FreeBSD.org";\n}\n'
+    uevs = extract_skeleton(uc, "pkg.ucl")
+    _assert_disjoint_invariants(uevs, len(uc.splitlines()))
+    assert any("ucl:sec_repository" in e.event_id for e in uevs), uevs
+
+    # 2. BGP/IRR RPSL (.rpsl, #948)
+    rp = "aut-num: AS64500\nimport: from AS64501 accept ANY\nroute: 192.0.2.0/24\norigin: AS64500\n"
+    revs = extract_skeleton(rp, "as64500.rpsl")
+    _assert_disjoint_invariants(revs, len(rp.splitlines()))
+    assert any("rpsl:aut-num_AS64500" in e.event_id for e in revs), revs
+
+    # 3. TASVideos .fm2 (#949)
+    fm = "version 3\nemuVersion 22020\n|0|........|........||\n|0|R.......|........||\n"
+    fevs = extract_skeleton(fm, "run.fm2")
+    _assert_disjoint_invariants(fevs, len(fm.splitlines()))
+    assert any("fm2:frames_L3" in e.event_id for e in fevs), fevs
+
+    # 4. VESTA Crystallography (.vesta, #950)
+    vs = "#VESTA_FORMAT_VERSION 3.5.4\nCRYSTAL\nCELLP\n  5.43 5.43 5.43 90 90 90\nSTRUC\n  1 Si Si1 1.0 0 0 0\n"
+    vevs = extract_skeleton(vs, "si.vesta")
+    _assert_disjoint_invariants(vevs, len(vs.splitlines()))
+    assert any("vesta:sec_STRUC" in e.event_id for e in vevs), vevs
+
+    # 5. PgBouncer / NeoMutt / SSSD (.pgbouncer, #951)
+    pg = "[databases]\napp = host=127.0.0.1 port=5432\n[pgbouncer]\npool_mode = transaction\n"
+    pevs = extract_skeleton(pg, "db.pgbouncer")
+    _assert_disjoint_invariants(pevs, len(pg.splitlines()))
+    assert any("pgbouncer:sec_pgbouncer" in e.event_id for e in pevs), pevs
+
 
 
 
