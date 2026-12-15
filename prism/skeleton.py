@@ -988,6 +988,11 @@ __all__ = [
     "extract_valgrind_supp_secrules_skeleton",
     "extract_neuromorpho_swc_prover9_skeleton",
     "extract_tracktion_daw_patch_skeleton",
+    "extract_retroarch_shader_preset_skeleton",
+    "extract_gzdoom_opentoonz_skeleton",
+    "extract_drake_gmat_aerospace_skeleton",
+    "extract_wrf_wps_njoy_skeleton",
+    "extract_lintian_firejail_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1670,6 +1675,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".supp", ".secrules", ".ftrace",
         ".swc", ".p9", ".mace4",
         ".tracktionedit", ".bsk", ".xrni",
+        ".slangp", ".glslp", ".cgp", ".remap", ".cht",
+        ".zmapinfo", ".tnz",
+        ".dmd", ".gmat", ".ork", ".fgfs",
+        ".wps", ".njoy",
+        ".lintian", ".firejail",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11131,6 +11141,36 @@ def extract_tracktion_daw_patch_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_retroarch_shader_preset_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier191 import extract_retroarch_shader_preset_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gzdoom_opentoonz_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier191 import extract_gzdoom_opentoonz_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_drake_gmat_aerospace_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier191 import extract_drake_gmat_aerospace_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wrf_wps_njoy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier191 import extract_wrf_wps_njoy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lintian_firejail_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier191 import extract_lintian_firejail_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13116,6 +13156,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_neuromorpho_swc_prover9_skeleton(source, path, band=band)
     if suf in (".tracktionedit", ".bsk", ".xrni"):
         return extract_tracktion_daw_patch_skeleton(source, path, band=band)
+    if suf in (".slangp", ".glslp", ".cgp", ".remap", ".cht"):
+        return extract_retroarch_shader_preset_skeleton(source, path, band=band)
+    if suf in (".zmapinfo", ".tnz"):
+        return extract_gzdoom_opentoonz_skeleton(source, path, band=band)
+    if suf in (".dmd", ".gmat", ".ork", ".fgfs"):
+        return extract_drake_gmat_aerospace_skeleton(source, path, band=band)
+    if suf in (".wps", ".njoy"):
+        return extract_wrf_wps_njoy_skeleton(source, path, band=band)
+    if suf in (".lintian", ".firejail"):
+        return extract_lintian_firejail_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

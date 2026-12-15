@@ -121,6 +121,11 @@ _PHP_CONST_RX = re.compile(
     r"^\s*(?:(?:public|protected|private|final)\s+)*const\s+([A-Za-z_][A-Za-z0-9_]*)\b"
     r"|^\s*define\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"
 )
+_PHP_PROP_RX = re.compile(
+    r"^\s*(?:(?:public|protected|private|static|readonly|var)\s+)+"
+    r"(?:[?\\A-Za-z_][\\A-Za-z0-9_|&?]*\s+)?"
+    r"\$([A-Za-z_][A-Za-z0-9_]*)\b"
+)
 _PHP_HEREDOC_RX = re.compile(r"<<<\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*$")
 
 
@@ -318,6 +323,15 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         m_first = _attach_leading_comments(lines, k, m_floor, ("//", "#"), allow_block_end=True, allow_attr_prefix=("#[",))
                         _, m_end = _find_brace_block(masked, k, close_idx)
                         members.append((m_first, m_end, cname, "assign", _sig_from_line(lines[k])))
+                        m_floor = m_end + 1
+                        k = m_end + 1
+                        continue
+                    mp = _PHP_PROP_RX.match(ms)
+                    if mp:
+                        pname = mp.group(1)
+                        m_first = _attach_leading_comments(lines, k, m_floor, ("//", "#"), allow_block_end=True, allow_attr_prefix=("#[",))
+                        m_end = _find_php_stmt_end(masked, k, close_idx)
+                        members.append((m_first, m_end, pname, "assign", _sig_from_line(lines[k])))
                         m_floor = m_end + 1
                         k = m_end + 1
                         continue

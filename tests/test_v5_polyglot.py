@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v303"
+    assert PARSER_CACHE_VERSION == "prism-skel-v305"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9958,6 +9958,62 @@ def test_tier190_extractors() -> None:
     tevs = extract_skeleton(tr, "song.tracktionedit")
     _assert_disjoint_invariants(tevs, len(tr.splitlines()))
     assert any("tracktionedit:track_1001" in e.event_id for e in tevs), tevs
+
+
+def test_tier191_extractors() -> None:
+    """Tier-191 (#937-#941 -> 941 Universal Languages, Prism v23.8)."""
+    # 1. RetroArch Shader Preset (.slangp, #937)
+    ra = '#reference "base.slangp"\nshaders = 2\nshader0 = shaders/linearize.slang\nshader1 = shaders/blur.slang\n'
+    revs = extract_skeleton(ra, "crt.slangp")
+    _assert_disjoint_invariants(revs, len(ra.splitlines()))
+    assert any("slangp:shader0_linearize.slang" in e.event_id for e in revs), revs
+
+    # 2. GZDoom ZMAPINFO (.zmapinfo, #938)
+    zm = 'gameinfo {\n  titlepage = "TITLEPIC"\n}\nmap MAP01 "Entryway" {\n  next = "MAP02"\n}\n'
+    zevs = extract_skeleton(zm, "maps.zmapinfo")
+    _assert_disjoint_invariants(zevs, len(zm.splitlines()))
+    assert any("zmapinfo:map_MAP01" in e.event_id for e in zevs), zevs
+
+    # 3. NASA GMAT Aerospace (.gmat, #939)
+    gm = "Create Spacecraft Sat;\nBeginMissionSequence;\nPropagate Prop(Sat) {Sat.ElapsedSecs = 12000.0};\n"
+    gevs = extract_skeleton(gm, "orbit.gmat")
+    _assert_disjoint_invariants(gevs, len(gm.splitlines()))
+    assert any("gmat:create_Sat" in e.event_id for e in gevs), gevs
+
+    # 4. WRF WPS & NJOY (.wps, #940)
+    wp = "&share\n wrf_core = 'ARW',\n/\n&geogrid\n parent_id = 1,\n/\n"
+    wevs = extract_skeleton(wp, "namelist.wps")
+    _assert_disjoint_invariants(wevs, len(wp.splitlines()))
+    assert any("wps:namelist_geogrid" in e.event_id for e in wevs), wevs
+
+    # 5. Firejail Linux Sandbox (.firejail, #941)
+    fj = "include globals.local\nblacklist ${HOME}/.ssh\ncaps.drop all\nseccomp\n"
+    fevs = extract_skeleton(fj, "firefox.firejail")
+    _assert_disjoint_invariants(fevs, len(fj.splitlines()))
+    assert any("firejail:include_globals.local" in e.event_id for e in fevs), fevs
+
+
+def test_wave197_php_class_properties() -> None:
+    """Wave 197 real-OSS heal: PHP class properties (`public static $paths = [...]`, typed/nullable props)."""
+    php = (
+        "<?php\n"
+        "class Svg {\n"
+        "    /** Available SVG icons */\n"
+        "    public static $paths = [\n"
+        "        'key' => '<path/>',\n"
+        "    ];\n"
+        "    private readonly ?string $tag = 'svg';\n"
+        "    public function render() { return ''; }\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(php, "Svg.php")
+    _assert_disjoint_invariants(pevs, len(php.splitlines()))
+    pids = [e.event_id for e in pevs]
+    assert any(i.endswith("::Svg.paths") for i in pids), pids
+    assert any(i.endswith("::Svg.tag") for i in pids), pids
+    assert any(i.endswith("::Svg.render") for i in pids), pids
+
+
 
 
 
