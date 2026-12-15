@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v328"
+    assert PARSER_CACHE_VERSION == "prism-skel-v329"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10685,6 +10685,39 @@ def test_tier204_extractors() -> None:
     bevs = extract_skeleton(bd, "si.bands")
     _assert_disjoint_invariants(bevs, len(bd.splitlines()))
     assert len(bevs) >= 2, bevs
+
+
+def test_tier205_extractors() -> None:
+    """Tier-205 (#1007-#1011 -> 1,011 Universal Languages, Prism v25.2)."""
+    # 1. Cron (.cron, #1007)
+    cr = "MAILTO=ops@example.org\n@daily /usr/local/bin/backup.sh\n0 3 * * 0 root /usr/sbin/prune\n"
+    cevs = extract_skeleton(cr, "backup.cron")
+    _assert_disjoint_invariants(cevs, len(cr.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. GHC Heap Profile (.hp, #1008)
+    hp = 'JOB "prog"\nBEGIN_SAMPLE 0.0\n  Main 1024\nEND_SAMPLE 0.0\n'
+    hevs = extract_skeleton(hp, "prog.hp")
+    _assert_disjoint_invariants(hevs, len(hp.splitlines()))
+    assert len(hevs) >= 2, hevs
+
+    # 3. Bioinformatics GVF/BLAST (.blast, #1009)
+    bl = "##gff-version 3\nQuery= seq1\n>ref_hit1\n  Score = 100\n"
+    bevs = extract_skeleton(bl, "hits.blast")
+    _assert_disjoint_invariants(bevs, len(bl.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. CIL/ILASM & LLVM (.ilasm, #1010)
+    il = ".assembly Demo {}\n.class public Foo {\n  .method static void Main() {\n    ret\n  }\n}\n"
+    ievs = extract_skeleton(il, "mod.ilasm")
+    _assert_disjoint_invariants(ievs, len(il.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. Nix Narinfo (.narinfo, #1011)
+    nr = "StorePath: /nix/store/abc-foo\nURL: nar/abc.nar.xz\nNarSize: 4096\n"
+    nevs = extract_skeleton(nr, "pkg.narinfo")
+    _assert_disjoint_invariants(nevs, len(nr.splitlines()))
+    assert len(nevs) >= 2, nevs
 
 
 

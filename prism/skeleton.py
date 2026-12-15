@@ -1058,6 +1058,11 @@ __all__ = [
     "extract_linker_ver_abi_skeleton",
     "extract_arm_scatter_embedded_skeleton",
     "extract_vasp_qe_electronic_skeleton",
+    "extract_cron_anacron_skeleton",
+    "extract_ghc_profile_hpc_skeleton",
+    "extract_bio_gvf_blast_skeleton",
+    "extract_ilasm_kasm_llvm_skeleton",
+    "extract_toolchain_version_narinfo_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1810,6 +1815,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ver", ".abignore", ".expsym", ".syms",
         ".scat", ".cmsis", ".xtensa",
         ".outcar", ".chgcar", ".bands", ".kpts", ".dos",
+        ".cron", ".anacron",
+        ".hp", ".tix",
+        ".gvf", ".m8", ".blast",
+        ".ilasm", ".kasm", ".llvm",
+        ".bazelversion", ".rust-version", ".version", ".narinfo",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11755,6 +11765,36 @@ def extract_vasp_qe_electronic_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_cron_anacron_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier205 import extract_cron_anacron_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ghc_profile_hpc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier205 import extract_ghc_profile_hpc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bio_gvf_blast_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier205 import extract_bio_gvf_blast_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ilasm_kasm_llvm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier205 import extract_ilasm_kasm_llvm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_toolchain_version_narinfo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier205 import extract_toolchain_version_narinfo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13880,6 +13920,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_arm_scatter_embedded_skeleton(source, path, band=band)
     if suf in (".outcar", ".chgcar", ".bands", ".kpts", ".dos"):
         return extract_vasp_qe_electronic_skeleton(source, path, band=band)
+    if suf in (".cron", ".anacron"):
+        return extract_cron_anacron_skeleton(source, path, band=band)
+    if suf in (".hp", ".tix"):
+        return extract_ghc_profile_hpc_skeleton(source, path, band=band)
+    if suf in (".gvf", ".m8", ".blast"):
+        return extract_bio_gvf_blast_skeleton(source, path, band=band)
+    if suf in (".ilasm", ".kasm", ".llvm"):
+        return extract_ilasm_kasm_llvm_skeleton(source, path, band=band)
+    if suf in (".bazelversion", ".rust-version", ".version", ".narinfo"):
+        return extract_toolchain_version_narinfo_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
