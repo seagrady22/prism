@@ -601,9 +601,16 @@ def _semi_method_name(h: str, cls: str, cs: bool, *, strip_generic: bool = False
                 if m:
                     name = m.group(1)
                     before = pre[: m.start()].strip()
-                    ok = name not in _CTRL_KW and (cs or "." not in name)
+                    if name in _CTRL_KW and not before:
+                        return ""
+                    ok = name not in _CTRL_KW and ((cs and bool(cls)) or "." not in name)
                     if ok and before:
-                        ok = (before[-1].isalnum() or before[-1] in "_>])?*$") and before.split()[0] not in _STMT_KW
+                        first_tok = before.split()[0]
+                        ok = (
+                            (before[-1].isalnum() or before[-1] in "_>])?*$")
+                            and first_tok not in _STMT_KW
+                            and first_tok not in _CTRL_KW
+                        )
                     elif ok:
                         ok = bool(cls) and name.lstrip("~") == cls
                     if ok:

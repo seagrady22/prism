@@ -1193,6 +1193,11 @@ __all__ = [
     "extract_sqlfluff_asdf_cfg_skeleton",
     "extract_comppascal_mod2_clu_skeleton",
     "extract_ibm_s370_ispf_skeleton",
+    "extract_term_mux_shell_cfg_skeleton",
+    "extract_nbo_archive_pyscf_skeleton",
+    "extract_golf_esolang_array_skeleton",
+    "extract_cicd_pipeline_tool_skeleton",
+    "extract_nzb_synctex_policy_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2081,6 +2086,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sqlfluff", ".asdf",
         ".cp", ".mod2", ".equ", ".spc",
         ".s370", ".pan", ".skel",
+        ".zellij", ".foot", ".screen", ".byobu", ".urxvt", ".pwsh", ".nvim",
+        ".47", ".pyscf",
+        ".vyxal", ".jelly", ".golfscript", ".cjam", ".05ab1e", ".matl", ".brachylog", ".rockstar",
+        ".jenkins", ".tekton", ".argo", ".azure", ".husky", ".commitlint", ".eslint", ".prettier",
+        ".nzb", ".synctex", ".forward", ".cyrus", ".security",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13125,6 +13135,36 @@ def extract_ibm_s370_ispf_skeleton(source: str, path: str, *, band: str | None =
     return _fn(source, path, band=band)
 
 
+def extract_term_mux_shell_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier232 import extract_term_mux_shell_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nbo_archive_pyscf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier232 import extract_nbo_archive_pyscf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_golf_esolang_array_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier232 import extract_golf_esolang_array_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cicd_pipeline_tool_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier232 import extract_cicd_pipeline_tool_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nzb_synctex_policy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier232 import extract_nzb_synctex_policy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15522,6 +15562,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_comppascal_mod2_clu_skeleton(source, path, band=band)
     if suf in (".s370", ".pan", ".skel"):
         return extract_ibm_s370_ispf_skeleton(source, path, band=band)
+    if suf in (".zellij", ".foot", ".screen", ".byobu", ".urxvt", ".pwsh", ".nvim"):
+        return extract_term_mux_shell_cfg_skeleton(source, path, band=band)
+    if suf in (".47", ".pyscf"):
+        return extract_nbo_archive_pyscf_skeleton(source, path, band=band)
+    if suf in (".vyxal", ".jelly", ".golfscript", ".cjam", ".05ab1e", ".matl", ".brachylog", ".rockstar"):
+        return extract_golf_esolang_array_skeleton(source, path, band=band)
+    if suf in (".jenkins", ".tekton", ".argo", ".azure", ".husky", ".commitlint", ".eslint", ".prettier"):
+        return extract_cicd_pipeline_tool_skeleton(source, path, band=band)
+    if suf in (".nzb", ".synctex", ".forward", ".cyrus", ".security"):
+        return extract_nzb_synctex_policy_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

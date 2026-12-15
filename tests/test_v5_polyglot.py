@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v372"
+    assert PARSER_CACHE_VERSION == "prism-skel-v374"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11997,6 +11997,57 @@ def test_tier231_extractors() -> None:
     mevs = extract_skeleton(pan, "main.pan")
     _assert_disjoint_invariants(mevs, len(pan.splitlines()))
     assert len(mevs) >= 2, mevs
+
+
+def test_tier232_extractors() -> None:
+    """Tier-232 (#1142-#1146 -> 1,146 Universal Languages, Prism v27.9)."""
+    # 1. Terminal Mux & Shell Config (.foot/.zellij/.screen, #1142)
+    foot = "[main]\nfont=monospace:size=11\n[colors]\nbackground=1e1e2e\n"
+    fevs = extract_skeleton(foot, "term.foot")
+    _assert_disjoint_invariants(fevs, len(foot.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. NBO Archive & PySCF (.47/.pyscf, #1143)
+    nbo = "$GENNBO NATOMS=3 NBAS=7 $END\n$COORD\nO 8 0.0 0.0 0.0\n$END\n$BASIS\n 1 2 3\n$END\n"
+    nevs = extract_skeleton(nbo, "h2o.47")
+    _assert_disjoint_invariants(nevs, len(nbo.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 3. Code-Golf & Esoteric Array/Logic (.rockstar/.vyxal, #1144)
+    rock = "Midnight takes your heart and your soul\nWhile your heart is as high as your soul\nModulus takes x and y\nGive back x\n"
+    revs = extract_skeleton(rock, "fizz.rockstar")
+    _assert_disjoint_invariants(revs, len(rock.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. CI/CD & Frontend Tooling (.jenkins/.tekton/.eslint, #1145)
+    jk = "pipeline {\n  agent any\n  stages {\n    stage('Build') {\n      steps { sh 'make' }\n    }\n    stage('Test') {\n      steps { sh 'pytest' }\n    }\n  }\n}\n"
+    jevs = extract_skeleton(jk, "build.jenkins")
+    _assert_disjoint_invariants(jevs, len(jk.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+    # 5. NZB XML, SyncTeX & Mail/Security Policy (.nzb/.security, #1146)
+    nzb = '<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">\n  <file subject="demo.part01">\n    <segments><segment>abc</segment></segments>\n  </file>\n</nzb>\n'
+    zevs = extract_skeleton(nzb, "arch.nzb")
+    _assert_disjoint_invariants(zevs, len(nzb.splitlines()))
+    assert len(zevs) >= 2, zevs
+
+
+def test_csharp_top_level_control_stmt_not_func() -> None:
+    """Core Heal #21: C# top-level `if (cond) app.Foo();` must not masquerade as a func."""
+    src = (
+        "using Microsoft.AspNetCore.Builder;\n"
+        "var builder = WebApplication.CreateSlimBuilder(args);\n"
+        "var app = builder.Build();\n"
+        "if (Directory.Exists(app.Environment.WebRootPath))\n"
+        "    app.UseStaticFiles();\n"
+        "app.MapGet(\"/\", () => \"ok\");\n"
+        "await app.RunAsync();\n"
+    )
+    evs = extract_skeleton(src, "Program.cs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    kinds = [(e.event_id.split("::", 1)[1], e.kind) for e in evs]
+    assert not any(k == "func" for _, k in kinds), kinds
+    assert any(name == "top_level" and k == "block" for name, k in kinds), kinds
 
 
 
