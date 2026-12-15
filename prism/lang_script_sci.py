@@ -688,12 +688,13 @@ def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) ->
                 i = end_i + 1
                 continue
 
-            if not prefix and re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", s):
+            if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", s):
                 first = _attach_leading_comments(lines, i, floor, ("#",))
                 close_idx = _find_rb_end(cleaned, i, end_lim)
                 m_nm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_.:]*)", s)
                 nm = re.sub(r"[^A-Za-z0-9_.]+", "_", m_nm.group(1)).strip("_") if m_nm else f"block_L{i + 1}"
-                events.append(_ev(path, unique(nm, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                full_name = f"{prefix}.{nm}" if prefix else nm
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
                 continue

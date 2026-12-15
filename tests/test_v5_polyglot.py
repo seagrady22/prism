@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v321"
+    assert PARSER_CACHE_VERSION == "prism-skel-v323"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10483,6 +10483,72 @@ def test_tier200_extractors() -> None:
     hd_ev = next(e for e in h_evs if "heading" in e.event_id)
     assert hd_ev.start_line == 3 and hd_ev.end_line == 8, h_evs
     assert any("footer" in e.event_id for e in h_evs), h_evs
+
+
+def test_tier201_extractors() -> None:
+    """Tier-201 (#987-#991 -> 991 Universal Languages, Prism v24.8)."""
+    # 1. Tera / Askama (.tera, #987)
+    tr = "{% extends 'base.html' %}\n{% block content %}\n<h1>{{ title }}</h1>\n{% endblock %}\n"
+    tevs = extract_skeleton(tr, "page.tera")
+    _assert_disjoint_invariants(tevs, len(tr.splitlines()))
+    assert len(tevs) >= 1, tevs
+
+    # 2. Autoconf/Make (.make, #988)
+    mk = "CC = gcc\nall: build\n\t$(CC) main.c -o app\nclean:\n\trm -f app\n"
+    mevs = extract_skeleton(mk, "rules.make")
+    _assert_disjoint_invariants(mevs, len(mk.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 3. gEDA PCB (.pcb, #989)
+    pcb = 'PCB["board" 600000 500000]\nGrid[1000.0 0 0 0]\nLayer(1 "top")\n(\n  Line[0 0 100 100 10 20 "clearline"]\n)\n'
+    pevs = extract_skeleton(pcb, "board.pcb")
+    _assert_disjoint_invariants(pevs, len(pcb.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 4. RScript (.rscript, #990)
+    rs = "#!/usr/bin/env Rscript\nlibrary(stats)\ncompute <- function(x) {\n  mean(x)\n}\n"
+    revs = extract_skeleton(rs, "fit.rscript")
+    _assert_disjoint_invariants(revs, len(rs.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 5. XBEL Bookmarks (.xbel, #991)
+    xb = '<?xml version="1.0"?>\n<xbel version="1.0">\n  <folder id="f1">\n    <title>Docs</title>\n    <bookmark href="https://example.org"><title>Ex</title></bookmark>\n  </folder>\n</xbel>\n'
+    xevs = extract_skeleton(xb, "marks.xbel")
+    _assert_disjoint_invariants(xevs, len(xb.splitlines()))
+    assert len(xevs) >= 1, xevs
+
+    # Wave 207 core heals:
+    # (a) Swift 5.9+ `#Preview(...) { ... }` freestanding macro blocks
+    sw_src = (
+        "import SwiftUI\n"
+        '#Preview("Default") {\n'
+        "    Text(\"Hello\")\n"
+        "}\n"
+        '#Preview("Dark") {\n'
+        "    Text(\"World\")\n"
+        "}\n"
+    )
+    sw_evs = extract_skeleton(sw_src, "View.swift")
+    _assert_disjoint_invariants(sw_evs, len(sw_src.splitlines()))
+    previews = [e for e in sw_evs if e.kind == "block" and "Preview" in e.event_id]
+    assert len(previews) == 2 and previews[0].start_line == 2 and previews[1].end_line == 7, sw_evs
+
+    # (b) Ruby class/module-body `do ... end` DSL blocks (Rails Engine initializer / RSpec)
+    rb_dsl = (
+        "module Spotlight\n"
+        "  class Engine < ::Rails::Engine\n"
+        "    initializer :yamlbuilder do\n"
+        "      ActiveSupport.on_load :action_view do\n"
+        "        register_handler\n"
+        "      end\n"
+        "    end\n"
+        "  end\n"
+        "end\n"
+    )
+    rb_evs = extract_skeleton(rb_dsl, "engine.rb")
+    _assert_disjoint_invariants(rb_evs, len(rb_dsl.splitlines()))
+    init_ev = next(e for e in rb_evs if e.kind == "block" and "initializer" in e.event_id)
+    assert init_ev.start_line == 3 and init_ev.end_line == 7, rb_evs
 
 
 

@@ -736,6 +736,7 @@ _SW_DEINIT_RX = re.compile(r"^deinit\b")
 _SW_PROP_RX = re.compile(r"^" + _SW_MODS + r"(?:let|var)\s+(" + _SW_NAME + r")")
 _SW_ALIAS_RX = re.compile(r"^" + _SW_MODS + r"(?:typealias|associatedtype)\s+(" + _SW_NAME + r")")
 _SW_TYPE_RX = re.compile(r"^" + _SW_MODS + r"(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_][\w.]*)")
+_SW_MACRO_BLOCK_RX = re.compile(r"^#([A-Z][A-Za-z0-9_]*)\b")
 
 
 def _classify_swift(h: str, cls: str, ckind: str, has_body: bool):
@@ -759,6 +760,10 @@ def _classify_swift(h: str, cls: str, ckind: str, has_body: bool):
     m = _SW_TYPE_RX.match(h)
     if m:
         return ("type", m.group(2), m.group(1))
+    if has_body:
+        m = _SW_MACRO_BLOCK_RX.match(h)
+        if m:
+            return ("member", m.group(1), "block")
     return None
 
 
@@ -945,7 +950,7 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 run = -1
                 i += 1
                 continue
-            if hash_lines and stripped[0] == "#" and not stripped.startswith('#"'):
+            if hash_lines and stripped[0] == "#" and not stripped.startswith('#"') and not (lang == "swift" and _SW_MACRO_BLOCK_RX.match(stripped)):
                 # Keep `run` intact across `#if`/`#else`/`#endif` so Swift/C# doc comments above `#if` stay attached
                 i += 1
                 continue
@@ -993,7 +998,13 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
             else:
                 parts = list(ml[i : end + 1])
             if hash_lines:
-                parts = [p for p in parts if not p.lstrip().startswith("#") or p.lstrip().startswith('#"')]
+                parts = [
+                    p
+                    for p in parts
+                    if not p.lstrip().startswith("#")
+                    or p.lstrip().startswith('#"')
+                    or (lang == "swift" and bool(_SW_MACRO_BLOCK_RX.match(p.lstrip())))
+                ]
             header = " ".join(" ".join(parts).split())
             header = _CS_ATTR_LEAD_RX.sub("", header) if cs else " ".join(_ANNOT_RX.sub(" ", header).split())
             res = classify(header.rstrip(";").strip(), cls, ckind, open_at is not None)

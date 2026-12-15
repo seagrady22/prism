@@ -1038,6 +1038,11 @@ __all__ = [
     "extract_groovy_gvy_bloop_skeleton",
     "extract_yap_kawa_rkts_skeleton",
     "extract_nrrd_metaimage_stata_dct_skeleton",
+    "extract_tera_askama_djhtml_skeleton",
+    "extract_autoconf_in_make_skeleton",
+    "extract_geda_pcb_drc_lvs_skeleton",
+    "extract_rscript_rpres_skeleton",
+    "extract_xbel_sami_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1770,6 +1775,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gvy", ".gy", ".bloop",
         ".yap", ".kawa", ".rkts",
         ".nrrd", ".mhd", ".mha", ".dct",
+        ".tera", ".askama", ".djhtml",
+        ".in", ".make",
+        ".pcb", ".drc", ".lvs", ".pex", ".rcx",
+        ".rscript", ".rpres",
+        ".xbel", ".sami",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11565,6 +11575,36 @@ def extract_nrrd_metaimage_stata_dct_skeleton(source: str, path: str, *, band: s
     return _fn(source, path, band=band)
 
 
+def extract_tera_askama_djhtml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier201 import extract_tera_askama_djhtml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_autoconf_in_make_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier201 import extract_autoconf_in_make_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_geda_pcb_drc_lvs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier201 import extract_geda_pcb_drc_lvs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rscript_rpres_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier201 import extract_rscript_rpres_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xbel_sami_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier201 import extract_xbel_sami_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13650,6 +13690,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_yap_kawa_rkts_skeleton(source, path, band=band)
     if suf in (".nrrd", ".mhd", ".mha", ".dct"):
         return extract_nrrd_metaimage_stata_dct_skeleton(source, path, band=band)
+    if suf in (".tera", ".askama", ".djhtml"):
+        return extract_tera_askama_djhtml_skeleton(source, path, band=band)
+    if suf in (".in", ".make"):
+        return extract_autoconf_in_make_skeleton(source, path, band=band)
+    if suf in (".pcb", ".drc", ".lvs", ".pex", ".rcx"):
+        return extract_geda_pcb_drc_lvs_skeleton(source, path, band=band)
+    if suf in (".rscript", ".rpres"):
+        return extract_rscript_rpres_skeleton(source, path, band=band)
+    if suf in (".xbel", ".sami"):
+        return extract_xbel_sami_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
