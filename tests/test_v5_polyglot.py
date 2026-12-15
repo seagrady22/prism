@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v385"
+    assert PARSER_CACHE_VERSION == "prism-skel-v386"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12389,6 +12389,38 @@ def test_tier241_extractors() -> None:
     aevs = extract_skeleton(art, "logo.art")
     _assert_disjoint_invariants(aevs, len(art.splitlines()))
     assert len(aevs) >= 1, aevs
+
+
+def test_tier242_extractors() -> None:
+    # 1. Velociraptor VQL & Forensics/Query DSLs (.vql/.cvss, #1192)
+    vql = "name: Windows.System.Pslist\nLET procs = SELECT Pid FROM pslist()\nSELECT * FROM procs\n"
+    vevs = extract_skeleton(vql, "pslist.vql")
+    _assert_disjoint_invariants(vevs, len(vql.splitlines()))
+    assert len(vevs) >= 2, vevs
+
+    # 2. idTech4 / Doom 3 Decl & Classic Adventure Scripts (.decl/.scumm, #1193)
+    decl = 'entityDef monster_imp {\n  "health" "130"\n}\nmaterial textures/metal {\n  diffusemap m.tga\n}\n'
+    devs = extract_skeleton(decl, "imp.decl")
+    _assert_disjoint_invariants(devs, len(decl.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 3. BeamNG JBeam Vehicle Physics & Aviation Flight Plans (.jbeam/.fac, #1194)
+    jb = '{\n"etk800_body": {\n  "slotType": "etk800_body",\n  "nodes": [],\n  "beams": []\n}\n}\n'
+    jevs = extract_skeleton(jb, "etk.jbeam")
+    _assert_disjoint_invariants(jevs, len(jb.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+    # 4. Knitout, FOLD Origami & Seamly2D Craft Pattern DSLs (.knitout/.fold, #1195)
+    kn = ";!knitout-2\n;;Carriers: 1 2\nin 1\nknit + f1 1\nout 1\n"
+    kevs = extract_skeleton(kn, "swatch.knitout")
+    _assert_disjoint_invariants(kevs, len(kn.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 5. Crossword, Sokoban & Board Game Notation DSLs (.xd/.ipuz/.xgid, #1196)
+    xd = "Title: Sunday\nAuthor: Jane\nAcross:\nA1. Hi ~ HELLO\nDown:\nD1. World ~ EARTH\n"
+    xevs = extract_skeleton(xd, "sun.xd")
+    _assert_disjoint_invariants(xevs, len(xd.splitlines()))
+    assert len(xevs) >= 2, xevs
 
 
 

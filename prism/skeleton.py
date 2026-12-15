@@ -1243,6 +1243,11 @@ __all__ = [
     "extract_systemd_repart_rpc_skeleton",
     "extract_hls_dahlia_kicadfp_skeleton",
     "extract_scene_ascii_art_skeleton",
+    "extract_vql_forensics_query_skeleton",
+    "extract_idtech_decl_adventure_skeleton",
+    "extract_jbeam_sim_flight_skeleton",
+    "extract_craft_knit_pattern_skeleton",
+    "extract_puzzle_board_notation_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2189,6 +2194,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".repart", ".sysupdate", ".oomd", ".homed", ".rpc", ".shells",
         ".dahlia", ".pipelinec", ".pymtl", ".rohd", ".kicad_fp",
         ".art", ".tnd", ".xb",
+        ".vql", ".jql", ".zql", ".nql", ".luc", ".cvss",
+        ".decl", ".scumm", ".agi",
+        ".jbeam", ".fac", ".flt", ".pln",
+        ".knitout", ".fold", ".val", ".vit", ".sm2d", ".smis", ".oripa",
+        ".xd", ".ipuz", ".jpz", ".slc", ".sok", ".psn", ".xgid",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13547,6 +13557,36 @@ def extract_scene_ascii_art_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_vql_forensics_query_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier242 import extract_vql_forensics_query_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_idtech_decl_adventure_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier242 import extract_idtech_decl_adventure_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jbeam_sim_flight_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier242 import extract_jbeam_sim_flight_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_craft_knit_pattern_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier242 import extract_craft_knit_pattern_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_puzzle_board_notation_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier242 import extract_puzzle_board_notation_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16044,6 +16084,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_hls_dahlia_kicadfp_skeleton(source, path, band=band)
     if suf in (".art", ".tnd", ".xb"):
         return extract_scene_ascii_art_skeleton(source, path, band=band)
+    if suf in (".vql", ".jql", ".zql", ".nql", ".luc", ".cvss"):
+        return extract_vql_forensics_query_skeleton(source, path, band=band)
+    if suf in (".decl", ".scumm", ".agi"):
+        return extract_idtech_decl_adventure_skeleton(source, path, band=band)
+    if suf in (".jbeam", ".fac", ".flt", ".pln"):
+        return extract_jbeam_sim_flight_skeleton(source, path, band=band)
+    if suf in (".knitout", ".fold", ".val", ".vit", ".sm2d", ".smis", ".oripa"):
+        return extract_craft_knit_pattern_skeleton(source, path, band=band)
+    if suf in (".xd", ".ipuz", ".jpz", ".slc", ".sok", ".psn", ".xgid"):
+        return extract_puzzle_board_notation_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
