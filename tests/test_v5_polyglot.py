@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v379"
+    assert PARSER_CACHE_VERSION == "prism-skel-v380"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12204,6 +12204,39 @@ def test_tier236_extractors() -> None:
     nevs = extract_skeleton(nek, "eddy.par")
     _assert_disjoint_invariants(nevs, len(nek.splitlines()))
     assert len(nevs) >= 2, nevs
+
+
+def test_tier237_extractors() -> None:
+    """Tier-237 (#1167-#1171 -> 1,171 Universal Languages, Prism v28.4)."""
+    # 1. Graph & Semantic DB Query Languages (.surrealql/.tql, #1167)
+    sql = "DEFINE NAMESPACE app;\nDEFINE TABLE user SCHEMAFULL;\nDEFINE FIELD email ON user TYPE string;\n"
+    sevs = extract_skeleton(sql, "schema.surrealql")
+    _assert_disjoint_invariants(sevs, len(sql.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. Privacy Proxy & Edge Server Configs (.torrc/.privoxy, #1168)
+    tor = "Nickname FastRelay\nORPort 9001\nExitPolicy reject *:*\n"
+    tevs = extract_skeleton(tor, "relay.torrc")
+    _assert_disjoint_invariants(tevs, len(tor.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 3. CI Merge-Queue & Static-Quality Policies (.mergify/.bors, #1169)
+    mg = "pull_request_rules:\n  - name: auto-merge\n    conditions: []\nqueue_rules:\n  - name: default\n"
+    mevs = extract_skeleton(mg, "ci.mergify")
+    _assert_disjoint_invariants(mevs, len(mg.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. Astronomy, Photometry & Scientific Plotting (.galfit/.pyxplot, #1170)
+    gf = "A) img.fits\nB) out.fits\n0) sersic\n1) 50.0 50.0\n"
+    gevs = extract_skeleton(gf, "disk.galfit")
+    _assert_disjoint_invariants(gevs, len(gf.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 5. Tiling WM Keybinds & Protobuf/FAST Wire Specs (.sxhkdrc/.protobuf, #1171)
+    pb = 'syntax = "proto3";\nmessage Req { string id = 1; }\nservice Api {\n  rpc Ping(Req) returns (Req);\n}\n'
+    pevs = extract_skeleton(pb, "rpc.protobuf")
+    _assert_disjoint_invariants(pevs, len(pb.splitlines()))
+    assert len(pevs) >= 2, pevs
 
 
 

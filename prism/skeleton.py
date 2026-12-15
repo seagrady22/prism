@@ -1218,6 +1218,11 @@ __all__ = [
     "extract_prolog_dialect_skeleton",
     "extract_tool_ignore_shell_policy_skeleton",
     "extract_nek_cfd_dft_deck_skeleton",
+    "extract_graph_semantic_db_skeleton",
+    "extract_privacy_edge_proxy_skeleton",
+    "extract_ci_merge_quality_skeleton",
+    "extract_astro_sci_plot_skeleton",
+    "extract_tiling_wm_proto_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2135,6 +2140,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore",
         ".usr", ".par", ".tecplot", ".ansys", ".fenics", ".dealii",
         ".openmolcas", ".gpaw", ".sprkkr", ".kkr", ".boltztrap", ".shengbte", ".alamode", ".phono3py",
+        ".surrealql", ".edgedb", ".typeql", ".tql", ".ngql", ".rql",
+        ".torrc", ".privoxy", ".i2pd", ".h2o", ".openresty", ".angie", ".cherokee",
+        ".mergify", ".bors", ".coveralls", ".zuul", ".gocd", ".teamcity",
+        ".bamboo", ".semaphore", ".hound", ".codacy", ".sonarcloud", ".lgtm",
+        ".sextractor", ".galfit", ".fitsheader", ".casa", ".ephemeris",
+        ".pyxplot", ".xmgrace", ".paraview", ".visit", ".ensight6",
+        ".sxhkdrc", ".bspwmrc", ".twmrc", ".protobuf", ".fast",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2148,6 +2160,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".gitignore", ".gitattributes", ".dockerignore",
         ".terraformignore", ".codespellrc",
         ".ghci", ".ocamlformat", ".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore",
+        ".torrc", ".sxhkdrc", ".bspwmrc", ".twmrc",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -13337,6 +13350,36 @@ def extract_nek_cfd_dft_deck_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_graph_semantic_db_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier237 import extract_graph_semantic_db_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_privacy_edge_proxy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier237 import extract_privacy_edge_proxy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ci_merge_quality_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier237 import extract_ci_merge_quality_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_astro_sci_plot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier237 import extract_astro_sci_plot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tiling_wm_proto_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier237 import extract_tiling_wm_proto_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15784,6 +15827,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_tool_ignore_shell_policy_skeleton(source, path, band=band)
     if suf in (".usr", ".par", ".tecplot", ".ansys", ".fenics", ".dealii", ".openmolcas", ".gpaw", ".sprkkr", ".kkr", ".boltztrap", ".shengbte", ".alamode", ".phono3py"):
         return extract_nek_cfd_dft_deck_skeleton(source, path, band=band)
+    if suf in (".surrealql", ".edgedb", ".typeql", ".tql", ".ngql", ".rql"):
+        return extract_graph_semantic_db_skeleton(source, path, band=band)
+    if suf in (".torrc", ".privoxy", ".i2pd", ".h2o", ".openresty", ".angie", ".cherokee") or Path(path).name.lower() == ".torrc":
+        return extract_privacy_edge_proxy_skeleton(source, path, band=band)
+    if suf in (".mergify", ".bors", ".coveralls", ".zuul", ".gocd", ".teamcity", ".bamboo", ".semaphore", ".hound", ".codacy", ".sonarcloud", ".lgtm"):
+        return extract_ci_merge_quality_skeleton(source, path, band=band)
+    if suf in (".sextractor", ".galfit", ".fitsheader", ".casa", ".ephemeris", ".pyxplot", ".xmgrace", ".paraview", ".visit", ".ensight6"):
+        return extract_astro_sci_plot_skeleton(source, path, band=band)
+    if suf in (".sxhkdrc", ".bspwmrc", ".twmrc", ".protobuf", ".fast") or Path(path).name.lower() in (".sxhkdrc", ".bspwmrc", ".twmrc"):
+        return extract_tiling_wm_proto_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
