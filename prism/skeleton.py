@@ -823,6 +823,11 @@ __all__ = [
     "extract_tptp_zimpl_gobra_formal_skeleton",
     "extract_retro_asm_uxntal_forth_skeleton",
     "extract_debian_pkg_gnome_schema_skeleton",
+    "extract_eda_vlsi_eblif_cad_skeleton",
+    "extract_bio_stockholm_charmm_qchem_skeleton",
+    "extract_reaper_sal_troff_info_skeleton",
+    "extract_unix_xinetd_rc_daemon_skeleton",
+    "extract_if_tads_game_formal_alias_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1280,6 +1285,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gforth", ".pforth", ".mecrisp", ".amforth", ".cforth", ".eforth", ".retro",
         ".symbols", ".shlibs", ".maintscript", ".lintian-overrides", ".postrm", ".preinst",
         ".gschema", ".gresource", ".gtkrc", ".copyright", ".watch", ".templates", ".conffiles", ".manpages",
+        ".eblif", ".irsim", ".dru", ".cam", ".scr", ".ext", ".x_t", ".sat", ".exc", ".gtp", ".gbp",
+        ".stk", ".str", ".gam", ".mop", ".mopac", ".pwscf",
+        ".rfxchain", ".reapermenu", ".reapertheme", ".sal", ".grap", ".soelim", ".info",
+        ".xinetd", ".inetd", ".inittab", ".exports", ".syslog", ".mbsyncrc", ".offlineimaprc",
+        ".fetchmailrc", ".irbrc", ".pryrc", ".rspec", ".stylelintrc", ".profile",
+        ".tads", ".moo", ".mush", ".angelscript", ".squirrel", ".renpy",
+        ".why3", ".lean4", ".verus", ".creusot", ".prusti", ".kani", ".daf",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9691,6 +9703,36 @@ def extract_debian_pkg_gnome_schema_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_eda_vlsi_eblif_cad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier158 import extract_eda_vlsi_eblif_cad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bio_stockholm_charmm_qchem_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier158 import extract_bio_stockholm_charmm_qchem_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_reaper_sal_troff_info_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier158 import extract_reaper_sal_troff_info_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_unix_xinetd_rc_daemon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier158 import extract_unix_xinetd_rc_daemon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_if_tads_game_formal_alias_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier158 import extract_if_tads_game_formal_alias_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11240,6 +11282,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_retro_asm_uxntal_forth_skeleton(source, path, band=band)
     if suf in (".symbols", ".shlibs", ".maintscript", ".lintian-overrides", ".postrm", ".preinst", ".gschema", ".gresource", ".gtkrc", ".copyright", ".watch", ".templates", ".conffiles", ".manpages"):
         return extract_debian_pkg_gnome_schema_skeleton(source, path, band=band)
+    if suf in (".eblif", ".irsim", ".dru", ".cam", ".scr", ".ext", ".x_t", ".sat", ".exc", ".gtp", ".gbp"):
+        return extract_eda_vlsi_eblif_cad_skeleton(source, path, band=band)
+    if suf in (".stk", ".str", ".gam", ".mop", ".mopac", ".pwscf"):
+        return extract_bio_stockholm_charmm_qchem_skeleton(source, path, band=band)
+    if suf in (".rfxchain", ".reapermenu", ".reapertheme", ".sal", ".grap", ".soelim", ".info"):
+        return extract_reaper_sal_troff_info_skeleton(source, path, band=band)
+    if suf in (".xinetd", ".inetd", ".inittab", ".exports", ".syslog", ".mbsyncrc", ".offlineimaprc", ".fetchmailrc", ".irbrc", ".pryrc", ".rspec", ".stylelintrc", ".profile"):
+        return extract_unix_xinetd_rc_daemon_skeleton(source, path, band=band)
+    if suf in (".tads", ".moo", ".mush", ".angelscript", ".squirrel", ".renpy", ".why3", ".lean4", ".verus", ".creusot", ".prusti", ".kani", ".daf"):
+        return extract_if_tads_game_formal_alias_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

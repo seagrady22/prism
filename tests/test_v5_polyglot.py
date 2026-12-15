@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v249"
+    assert PARSER_CACHE_VERSION == "prism-skel-v250"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8204,6 +8204,38 @@ def test_rust_crate_inner_doc_comments() -> None:
     _assert_disjoint_invariants(evs, len(rs.splitlines()))
     assert any(e.kind == "doc" and e.event_id.endswith("::__doc__") and e.start_line == 3 and e.end_line == 5 for e in evs)
     assert any(e.event_id.endswith("::verify") for e in evs)
+
+
+def test_tier158_eblif_stockholm_sal_xinetd_tads_extractors() -> None:
+    # 1. EDA / VLSI EBLIF & CAD Layout Scripts (.eblif/.dru/.cam/.ext, #772)
+    eb = ".model alu\n.inputs a b\n.outputs y\n.names a b y\n11 1\n.end\n"
+    eevs = extract_skeleton(eb, "alu.eblif")
+    _assert_disjoint_invariants(eevs, len(eb.splitlines()))
+    assert any("eblif:model_alu" in e.event_id for e in eevs)
+
+    # 2. Computational Chemistry & Stockholm MSA (.stk/.str/.gam/.pwscf, #773)
+    stk = "# STOCKHOLM 1.0\n#=GF ID Kinase\n#=GF AC PF00069\nSEQ1 ACDEFGH\n//\n"
+    sevs = extract_skeleton(stk, "pfam.stk")
+    _assert_disjoint_invariants(sevs, len(stk.splitlines()))
+    assert any("stk:ID_Kinase" in e.event_id for e in sevs)
+
+    # 3. REAPER Chains, Nyquist SAL & Troff/Info (.rfxchain/.sal/.info, #774)
+    sal = "define function pluck(pitch)\n  return osc(pitch)\nexec play(pluck(60))\n"
+    revs = extract_skeleton(sal, "synth.sal")
+    _assert_disjoint_invariants(revs, len(sal.splitlines()))
+    assert any("sal:define_function_pluck" in e.event_id for e in revs)
+
+    # 4. Classic Unix Daemons & RC Specs (.xinetd/.mbsyncrc/.irbrc/.profile, #775)
+    xi = "service ftp\n{\n  disable = no\n  socket_type = stream\n}\n"
+    xevs = extract_skeleton(xi, "ftp.xinetd")
+    _assert_disjoint_invariants(xevs, len(xi.splitlines()))
+    assert any("xinetd:service_ftp" in e.event_id for e in xevs)
+
+    # 5. IF/TADS, Game Scripting & Formal Aliases (.tads/.angelscript/.why3, #776)
+    td = "startRoom: Room\n  roomName = 'Cellar'\n;\n+ lamp: LightSource\n;\n"
+    tevs = extract_skeleton(td, "dungeon.tads")
+    _assert_disjoint_invariants(tevs, len(td.splitlines()))
+    assert any("tads:obj_startRoom" in e.event_id for e in tevs)
 
 
 
