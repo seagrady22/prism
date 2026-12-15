@@ -748,6 +748,11 @@ __all__ = [
     "extract_gpu_cgfx_glslv_shader_skeleton",
     "extract_fpga_vivado_xpr_cbp_skeleton",
     "extract_cfd_openfoam_dict_cas_skeleton",
+    "extract_proof_dedukti_lambdapi_ott_skeleton",
+    "extract_idtech_md5_ldtk_level_skeleton",
+    "extract_autodock_dpf_inchi_ctab_skeleton",
+    "extract_audio_aupreset_h2p_sampler_skeleton",
+    "extract_pld_stapl_bsdl_jedec_cupl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1128,6 +1133,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".cgfx", ".glsli", ".glslv", ".glslf", ".hlsl2",
         ".xpr", ".vqm", ".cbp", ".sdc2", ".xdc2",
         ".dict", ".cas", ".blockmesh", ".msh2", ".inp2", ".mac2",
+        ".dedukti", ".dk", ".lambdapi", ".lprolog", ".abella", ".beluga", ".ott", ".thm", ".metamath", ".mm2",
+        ".md5mesh", ".md5anim", ".md5camera", ".ldtk", ".ogmo",
+        ".dpf", ".gpf", ".inchi", ".ctab",
+        ".aupreset", ".h2p", ".decentsampler", ".xpm",
+        ".stapl", ".bsd", ".jed", ".jedec", ".cupl", ".pld", ".abel", ".abl", ".tt2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9062,6 +9072,36 @@ def extract_cfd_openfoam_dict_cas_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_proof_dedukti_lambdapi_ott_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier143 import extract_proof_dedukti_lambdapi_ott_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_idtech_md5_ldtk_level_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier143 import extract_idtech_md5_ldtk_level_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_autodock_dpf_inchi_ctab_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier143 import extract_autodock_dpf_inchi_ctab_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_audio_aupreset_h2p_sampler_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier143 import extract_audio_aupreset_h2p_sampler_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pld_stapl_bsdl_jedec_cupl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier143 import extract_pld_stapl_bsdl_jedec_cupl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10461,6 +10501,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_fpga_vivado_xpr_cbp_skeleton(source, path, band=band)
     if suf in (".dict", ".cas", ".blockmesh", ".msh2", ".inp2", ".mac2"):
         return extract_cfd_openfoam_dict_cas_skeleton(source, path, band=band)
+    if suf in (".dedukti", ".dk", ".lambdapi", ".lprolog", ".abella", ".beluga", ".ott", ".thm", ".metamath", ".mm2"):
+        return extract_proof_dedukti_lambdapi_ott_skeleton(source, path, band=band)
+    if suf in (".md5mesh", ".md5anim", ".md5camera", ".ldtk", ".ogmo"):
+        return extract_idtech_md5_ldtk_level_skeleton(source, path, band=band)
+    if suf in (".dpf", ".gpf", ".inchi", ".ctab"):
+        return extract_autodock_dpf_inchi_ctab_skeleton(source, path, band=band)
+    if suf in (".aupreset", ".h2p", ".decentsampler", ".xpm"):
+        return extract_audio_aupreset_h2p_sampler_skeleton(source, path, band=band)
+    if suf in (".stapl", ".bsd", ".jed", ".jedec", ".cupl", ".pld", ".abel", ".abl", ".tt2"):
+        return extract_pld_stapl_bsdl_jedec_cupl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v226"
+    assert PARSER_CACHE_VERSION == "prism-skel-v227"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7526,6 +7526,42 @@ def test_scala_nextline_ctor_param_list() -> None:
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any("Base.run" in e.event_id for e in evs)
     assert any("Sub.k" in e.event_id for e in evs)
+
+
+def test_tier143_proof_md5_autodock_audio_pld_extractors() -> None:
+    # 1. Logical Frameworks / Proof IR (.dedukti/.dk/.lambdapi/.ott/.thm, #697)
+    lp = "require open Std.Nat;\nsymbol add : N -> N -> N;\ntheorem add_comm (x y : N) : x = y\nbegin\n  reflexivity;\nend;\n"
+    pevs = extract_skeleton(lp, "nat.lambdapi")
+    _assert_disjoint_invariants(pevs, len(lp.splitlines()))
+    assert any("proof:theorem_add_comm" in e.event_id for e in pevs)
+
+    # 2. idTech4 MD5 / LDtk (.md5mesh/.md5anim/.ldtk, #698)
+    md5 = 'MD5Version 10\nnumJoints 2\njoints {\n  "origin" -1 ( 0 0 0 ) ( 0 0 0 )\n}\nmesh {\n  shader "hero"\n}\n'
+    mevs = extract_skeleton(md5, "hero.md5mesh")
+    _assert_disjoint_invariants(mevs, len(md5.splitlines()))
+    assert any("md5:joints" in e.event_id for e in mevs)
+
+    # 3. AutoDock / Cheminformatics (.dpf/.gpf/.inchi/.ctab, #699)
+    dpf = "autodock_parameter_version 4.2\nreceptor prot.pdbqt\nga_run 50\nanalysis\n"
+    devs = extract_skeleton(dpf, "dock.dpf")
+    _assert_disjoint_invariants(devs, len(dpf.splitlines()))
+    assert any("chem:ga_run" in e.event_id for e in devs)
+
+    # 4. Audio Synth Preset & Sampler (.aupreset/.h2p/.decentsampler/.xpm, #700!)
+    ds = '<DecentSampler minVersion="1.0">\n  <groups>\n    <group name="Strings">\n      <sample path="c3.wav"/>\n    </group>\n  </groups>\n</DecentSampler>\n'
+    aevs = extract_skeleton(ds, "pad.decentsampler")
+    _assert_disjoint_invariants(aevs, len(ds.splitlines()))
+    assert any("aud:group_Strings" in e.event_id for e in aevs)
+
+    # 5. Hardware PLD / JTAG STAPL / JEDEC (.stapl/.bsd/.jed/.cupl/.pld, #701!)
+    stapl = 'NOTE "CREATOR" "QUARTUS";\nACTION PROGRAM = DO_ERASE;\nPROCEDURE DO_ERASE;\n  STATE RESET;\nENDPROC;\n'
+    sevs = extract_skeleton(stapl, "prog.stapl")
+    _assert_disjoint_invariants(sevs, len(stapl.splitlines()))
+    assert any("pld:procedure_DO_ERASE" in e.event_id for e in sevs)
+    jed = "JEDEC file*\nQF2194*\nQP20*\nL0000 11110000*\nC1A2B*\n"
+    jevs = extract_skeleton(jed, "gal16v8.jed")
+    _assert_disjoint_invariants(jevs, len(jed.splitlines()))
+    assert any("jed:QF_2194" in e.event_id for e in jevs)
 
 
 
