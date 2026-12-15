@@ -1308,6 +1308,11 @@ __all__ = [
     "extract_pvtr_crx_mdl_sd_skeleton",
     "extract_polyglot_linter_rc_skeleton",
     "extract_forth83_parrot_projectile_skeleton",
+    "extract_cityjson_railml_3d_skeleton",
+    "extract_gaussian_gjc_cjson_skeleton",
+    "extract_genpept_mzidentml_bio_skeleton",
+    "extract_praat_penman_pfsx_skeleton",
+    "extract_veripb_uppaal_zshenv_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2320,6 +2325,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pvtr", ".crx", ".sd", ".rgf",
         ".jshintrc", ".jscsrc", ".htmlhintrc", ".bowerrc", ".valgrindrc", ".splintrc", ".reek", ".solargraph",
         ".f83", ".parrot", ".moarvm", ".drd", ".projectile", ".dir-locals",
+        ".cityjson", ".railml", ".openrail",
+        ".gjc", ".zmt", ".cjson", ".gamout", ".nwout",
+        ".gpff", ".mzidentml", ".uniprotxml", ".insd", ".gbwithparts",
+        ".pitchtier", ".intensitytier", ".formant", ".penman", ".pfsx", ".vislcg3",
+        ".veripb", ".nta", ".aldebaran", ".zshenv", ".bash_logout",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2339,6 +2349,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".eleventyignore", ".nowignore",
         ".jshintrc", ".jscsrc", ".htmlhintrc", ".bowerrc", ".valgrindrc", ".splintrc", ".reek", ".solargraph",
         ".projectile", ".dir-locals",
+        ".zshenv", ".bash_logout",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -14117,6 +14128,36 @@ def extract_forth83_parrot_projectile_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_cityjson_railml_3d_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier255 import extract_cityjson_railml_3d_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gaussian_gjc_cjson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier255 import extract_gaussian_gjc_cjson_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_genpept_mzidentml_bio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier255 import extract_genpept_mzidentml_bio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_praat_penman_pfsx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier255 import extract_praat_penman_pfsx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_veripb_uppaal_zshenv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier255 import extract_veripb_uppaal_zshenv_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16744,6 +16785,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_polyglot_linter_rc_skeleton(source, path, band=band)
     if suf in (".f83", ".parrot", ".moarvm", ".drd", ".projectile", ".dir-locals") or Path(path).name.lower() in (".projectile", ".dir-locals"):
         return extract_forth83_parrot_projectile_skeleton(source, path, band=band)
+    if suf in (".cityjson", ".railml", ".openrail"):
+        return extract_cityjson_railml_3d_skeleton(source, path, band=band)
+    if suf in (".gjc", ".zmt", ".cjson", ".gamout", ".nwout"):
+        return extract_gaussian_gjc_cjson_skeleton(source, path, band=band)
+    if suf in (".gpff", ".mzidentml", ".uniprotxml", ".insd", ".gbwithparts"):
+        return extract_genpept_mzidentml_bio_skeleton(source, path, band=band)
+    if suf in (".pitchtier", ".intensitytier", ".formant", ".penman", ".pfsx", ".vislcg3"):
+        return extract_praat_penman_pfsx_skeleton(source, path, band=band)
+    if suf in (".veripb", ".nta", ".aldebaran", ".zshenv", ".bash_logout") or Path(path).name.lower() in (".zshenv", ".bash_logout"):
+        return extract_veripb_uppaal_zshenv_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

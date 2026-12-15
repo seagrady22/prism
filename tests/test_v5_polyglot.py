@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v405"
+    assert PARSER_CACHE_VERSION == "prism-skel-v406"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12977,6 +12977,42 @@ def test_cpp_templated_namespace_placeholder_heal30() -> None:
     assert any(i.endswith("::SanitizedCppName.Movement.OnInit") for i in ids), ids
     assert any(i.endswith("::SanitizedCppName.Movement.Compute") for i in ids), ids
     assert not any(e.kind == "const" and (e.end_line - e.start_line + 1) >= 6 for e in evs), evs
+
+
+def test_tier255_extractors() -> None:
+    # 1. CityJSON 3D & RailML (.cityjson/.railml, #1257)
+    cj = "{\n  \"type\": \"CityJSON\",\n  \"version\": \"2.0\",\n  \"CityObjects\": {\n    \"bldg_1\": { \"type\": \"Building\" }\n  }\n}\n"
+    cevs = extract_skeleton(cj, "town.cityjson")
+    _assert_disjoint_invariants(cevs, len(cj.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. Gaussian GJC & Chemical JSON (.gjc/.cjson, #1258)
+    gj = "%nprocshared=8\n#p B3LYP/6-31G(d) opt\n\nWater opt\n\n0 1\nO 0.0 0.0 0.0\n"
+    gevs = extract_skeleton(gj, "water.gjc")
+    _assert_disjoint_invariants(gevs, len(gj.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 3. GenPept GPFF & mzIdentML (.gpff/.mzidentml, #1259)
+    gp = "LOCUS       NP_000509 147 aa linear PRI\nDEFINITION  hemoglobin subunit beta.\nFEATURES             Location/Qualifiers\nORIGIN\n        1 mvhltpeeks\n//\n"
+    gpevs = extract_skeleton(gp, "hbb.gpff")
+    _assert_disjoint_invariants(gpevs, len(gp.splitlines()))
+    assert len(gpevs) >= 3, gpevs
+
+    # 4. Praat PitchTier, Penman AMR & ELAN PFSX (.pitchtier/.pfsx, #1260)
+    pf = "<preferences xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n  <pref key=\"FrameSize\">\n    <Object class=\"java.awt.Dimension\">800,600</Object>\n  </pref>\n  <prefGroup key=\"TierColors\"/>\n</preferences>\n"
+    pevs = extract_skeleton(pf, "doc.pfsx")
+    _assert_disjoint_invariants(pevs, len(pf.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 5. VeriPB Proofs, UPPAAL NTA & Zsh/Bash Login Profiles (.veripb/.zshenv, #1261)
+    vp = "pseudo-Boolean proof version 2.0\nf 12 0\npol 1 2 +\nred 1 x1 >= 1 ;\noutput NONE\nconclusion UNSAT : -1\nend pseudo-Boolean proof\n"
+    vevs = extract_skeleton(vp, "proof.veripb")
+    _assert_disjoint_invariants(vevs, len(vp.splitlines()))
+    assert len(vevs) >= 3, vevs
+    ze = "export PATH=\"$HOME/.local/bin:$PATH\"\nexport EDITOR=nvim\n"
+    zevs = extract_skeleton(ze, ".zshenv")
+    _assert_disjoint_invariants(zevs, len(ze.splitlines()))
+    assert len(zevs) >= 2, zevs
 
 
 
