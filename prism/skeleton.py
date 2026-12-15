@@ -808,6 +808,11 @@ __all__ = [
     "extract_hspice_liberty_silice_eda_skeleton",
     "extract_apple_tbd_msl_pkrvars_cfg_skeleton",
     "extract_md_forcefield_qchem_deck_skeleton",
+    "extract_aspnet_master_inx_isl_jxa_skeleton",
+    "extract_semweb_rdfxml_turtle_owl2_skeleton",
+    "extract_gem5_isa_aarch64_baksmali_hdl_skeleton",
+    "extract_dtrace_vtk_trc_lapw_sci_skeleton",
+    "extract_spin_gdmo_postscript_alt_lang_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1248,6 +1253,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".hsp", ".hspice", ".spectre", ".ltspice", ".liberty", ".silice", ".balsa", ".handelc", ".xsvf",
         ".tbd", ".msl", ".pkrvars", ".blazerc", ".eslintignore", ".prettierignore", ".helmignore",
         ".eam", ".meam", ".reax", ".tersoff", ".nwchem", ".psi4", ".molpro", ".gau", ".dalton", ".adf", ".fleur",
+        ".master", ".jsf", ".lzx", ".inx", ".isl", ".isp", ".osascript", ".jxa", ".osa",
+        ".ntriples", ".nquads", ".rdfxml", ".turtle", ".owl2", ".pddl2",
+        ".isa", ".aarch64", ".msp430", ".baksmali", ".systemc", ".vla", ".ger",
+        ".dtrace", ".kprobe", ".bpf", ".trc", ".vtm", ".elk", ".exciting", ".wien2k", ".vcell",
+        ".spin", ".gdmo", ".postscript", ".metapost", ".reason", ".fsharp", ".hylang", ".fortress", ".halide", ".taco",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9542,6 +9552,36 @@ def extract_md_forcefield_qchem_deck_skeleton(source: str, path: str, *, band: s
     return _fn(source, path, band=band)
 
 
+def extract_aspnet_master_inx_isl_jxa_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier155 import extract_aspnet_master_inx_isl_jxa_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_semweb_rdfxml_turtle_owl2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier155 import extract_semweb_rdfxml_turtle_owl2_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gem5_isa_aarch64_baksmali_hdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier155 import extract_gem5_isa_aarch64_baksmali_hdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dtrace_vtk_trc_lapw_sci_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier155 import extract_dtrace_vtk_trc_lapw_sci_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_spin_gdmo_postscript_alt_lang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier155 import extract_spin_gdmo_postscript_alt_lang_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11061,6 +11101,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_apple_tbd_msl_pkrvars_cfg_skeleton(source, path, band=band)
     if suf in (".eam", ".meam", ".reax", ".tersoff", ".nwchem", ".psi4", ".molpro", ".gau", ".dalton", ".adf", ".fleur"):
         return extract_md_forcefield_qchem_deck_skeleton(source, path, band=band)
+    if suf in (".master", ".jsf", ".lzx", ".inx", ".isl", ".isp", ".osascript", ".jxa", ".osa"):
+        return extract_aspnet_master_inx_isl_jxa_skeleton(source, path, band=band)
+    if suf in (".ntriples", ".nquads", ".rdfxml", ".turtle", ".owl2", ".pddl2"):
+        return extract_semweb_rdfxml_turtle_owl2_skeleton(source, path, band=band)
+    if suf in (".isa", ".aarch64", ".msp430", ".baksmali", ".systemc", ".vla", ".ger"):
+        return extract_gem5_isa_aarch64_baksmali_hdl_skeleton(source, path, band=band)
+    if suf in (".dtrace", ".kprobe", ".bpf", ".trc", ".vtm", ".elk", ".exciting", ".wien2k", ".vcell"):
+        return extract_dtrace_vtk_trc_lapw_sci_skeleton(source, path, band=band)
+    if suf in (".spin", ".gdmo", ".postscript", ".metapost", ".reason", ".fsharp", ".hylang", ".fortress", ".halide", ".taco"):
+        return extract_spin_gdmo_postscript_alt_lang_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

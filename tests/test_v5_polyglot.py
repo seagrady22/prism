@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v244"
+    assert PARSER_CACHE_VERSION == "prism-skel-v245"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8062,6 +8062,38 @@ def test_tier154_pyproj_atg_hsp_tbd_nwchem_extractors() -> None:
     nevs = extract_skeleton(nw, "water.nwchem")
     _assert_disjoint_invariants(nevs, len(nw.splitlines()))
     assert any("qchem:geometry" in e.event_id for e in nevs)
+
+
+def test_tier155_master_rdf_isa_dtrace_spin_extractors() -> None:
+    # 1. ASP.NET Master / Inkscape INX / Inno ISL (.master/.inx/.isl, #757)
+    mas = '<%@ Master Language="C#" Inherits="App.SiteMaster" %>\n<asp:ContentPlaceHolder ID="MainContent" runat="server"/>\n'
+    mevs = extract_skeleton(mas, "Site.master")
+    _assert_disjoint_invariants(mevs, len(mas.splitlines()))
+    assert any("asp:Master_App.SiteMaster" in e.event_id for e in mevs)
+
+    # 2. W3C Semantic Web RDF/OWL (.rdfxml/.turtle/.owl2, #758)
+    rdf = '<rdf:RDF>\n  <owl:Class rdf:about="#Person"/>\n  <owl:ObjectProperty rdf:about="#knows"/>\n</rdf:RDF>\n'
+    revs = extract_skeleton(rdf, "ont.rdfxml")
+    _assert_disjoint_invariants(revs, len(rdf.splitlines()))
+    assert any("owl:Class_Person" in e.event_id for e in revs)
+
+    # 3. gem5 ISA / AArch64 / Baksmali (.isa/.aarch64/.baksmali, #759)
+    isa = "def template BranchDeclare {{\n  class %(class_name)s;\n}};\ndecode OPCODE {\n  0x0: nop();\n}\n"
+    ievs = extract_skeleton(isa, "arm.isa")
+    _assert_disjoint_invariants(ievs, len(isa.splitlines()))
+    assert any("isa:decode_OPCODE" in e.event_id for e in ievs)
+
+    # 4. DTrace / VTK MultiBlock / LAPW DFT (.dtrace/.vtm/.trc, #760)
+    dt = "BEGIN {\n  @c = count();\n}\nsyscall::read:entry {\n  @r[execname] = count();\n}\n"
+    devs = extract_skeleton(dt, "io.dtrace")
+    _assert_disjoint_invariants(devs, len(dt.splitlines()))
+    assert any("dtrace:syscall_read_entry" in e.event_id for e in devs)
+
+    # 5. Parallax Spin / GDMO / PostScript (.spin/.gdmo/.postscript, #761)
+    sp = "CON\n  _clkmode = xtal1\nPUB Main\n  dira[16]~~\nPRI Toggle(pin)\n  !outa[pin]\n"
+    sevs = extract_skeleton(sp, "blink.spin")
+    _assert_disjoint_invariants(sevs, len(sp.splitlines()))
+    assert any("spin:PUB_Main" in e.event_id for e in sevs)
 
 
 
