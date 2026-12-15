@@ -1153,6 +1153,11 @@ __all__ = [
     "extract_debian_aux_rc_skeleton",
     "extract_miranda_hope_ick_skeleton",
     "extract_xindy_ipset_boot_lang_skeleton",
+    "extract_fltk_form_cas_skeleton",
+    "extract_net_tc_routing_cloudinit_skeleton",
+    "extract_clangd_re_wmi_skeleton",
+    "extract_menu_res_parslet_skeleton",
+    "extract_py_env_pkg_spec_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2001,6 +2006,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dirs", ".docs", ".maildrop", ".editrc", ".hgrc", ".pdbrc", ".svnignore",
         ".miranda", ".hope", ".hop", ".ick", ".unl", ".blc",
         ".xdy", ".ipset", ".pxelinux", ".isolinux", ".extlinux", ".lang",
+        ".fl", ".form", ".sp2",
+        ".tc", ".bgp", ".ospf", ".cloud-init",
+        ".clangd", ".ghidra", ".idapython", ".wmi",
+        ".mnu", ".rh", ".plate", ".parslet",
+        ".conda", ".pip", ".poetry", ".uv", ".hatch", ".pdm", ".rye", ".flit",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12774,6 +12784,36 @@ def extract_xindy_ipset_boot_lang_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_fltk_form_cas_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier224 import extract_fltk_form_cas_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_net_tc_routing_cloudinit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier224 import extract_net_tc_routing_cloudinit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clangd_re_wmi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier224 import extract_clangd_re_wmi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_menu_res_parslet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier224 import extract_menu_res_parslet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_py_env_pkg_spec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier224 import extract_py_env_pkg_spec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15091,6 +15131,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_miranda_hope_ick_skeleton(source, path, band=band)
     if suf in (".xdy", ".ipset", ".pxelinux", ".isolinux", ".extlinux", ".lang"):
         return extract_xindy_ipset_boot_lang_skeleton(source, path, band=band)
+    if suf in (".fl", ".form", ".sp2"):
+        return extract_fltk_form_cas_skeleton(source, path, band=band)
+    if suf in (".tc", ".bgp", ".ospf", ".cloud-init"):
+        return extract_net_tc_routing_cloudinit_skeleton(source, path, band=band)
+    if suf in (".clangd", ".ghidra", ".idapython", ".wmi"):
+        return extract_clangd_re_wmi_skeleton(source, path, band=band)
+    if suf in (".mnu", ".rh", ".plate", ".parslet"):
+        return extract_menu_res_parslet_skeleton(source, path, band=band)
+    if suf in (".conda", ".pip", ".poetry", ".uv", ".hatch", ".pdm", ".rye", ".flit"):
+        return extract_py_env_pkg_spec_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

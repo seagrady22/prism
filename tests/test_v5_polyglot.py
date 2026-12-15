@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v360"
+    assert PARSER_CACHE_VERSION == "prism-skel-v361"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11609,6 +11609,39 @@ def test_laravel_blade_php_double_suffix_heal() -> None:
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     ids = [e.event_id.split("::")[-1] for e in evs]
     assert any("blade:extends" in x for x in ids) and any("blade:x-page" in x for x in ids), ids
+
+
+def test_tier224_extractors() -> None:
+    """Tier-224 (#1102-#1106 -> 1,106 Universal Languages, Prism v27.1)."""
+    # 1. FLTK Fluid GUI & FORM CAS (.fl/.form/.sp2, #1102)
+    fl = "Function {make_window()} {open}\n  Fl_Window main_win {open}\n  }\n}\n"
+    fevs = extract_skeleton(fl, "ui.fl")
+    _assert_disjoint_invariants(fevs, len(fl.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. Linux TC, BGP/OSPF & Cloud-Init (.tc/.bgp/.ospf, #1103)
+    bgp = "router bgp 65001\n  neighbor 10.0.0.1 remote-as 65002\n"
+    bevs = extract_skeleton(bgp, "core.bgp")
+    _assert_disjoint_invariants(bevs, len(bgp.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 3. Clangd, Ghidra, IDAPython & WMI (.clangd/.wmi, #1104)
+    cd = "CompileFlags:\n  Add: [-Wall]\nDiagnostics:\n  UnusedIncludes: Strict\n"
+    cevs = extract_skeleton(cd, "proj.clangd")
+    _assert_disjoint_invariants(cevs, len(cd.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. Resource Menu, Header & Parslet (.rh/.mnu/.parslet, #1105)
+    rh = "#define ID_OPEN 101\n#define ID_SAVE 102\n"
+    revs = extract_skeleton(rh, "app.rh")
+    _assert_disjoint_invariants(revs, len(rh.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 5. Python Packaging & Env Specs (.pip/.conda/.uv, #1106)
+    pip = "numpy==1.26.4\nscipy>=1.13.0\n"
+    pevs = extract_skeleton(pip, "reqs.pip")
+    _assert_disjoint_invariants(pevs, len(pip.splitlines()))
+    assert len(pevs) >= 2, pevs
 
 
 
