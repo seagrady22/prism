@@ -1183,6 +1183,11 @@ __all__ = [
     "extract_bio_fofn_pileup_skeleton",
     "extract_luametatex_glyph_mus_skeleton",
     "extract_emacs_data_ghostty_skeleton",
+    "extract_zope_dtml_thyme_skeleton",
+    "extract_storm_cafeobj_formal_skeleton",
+    "extract_cfx_nastran_cfd_skeleton",
+    "extract_compiler_ir_text_skeleton",
+    "extract_ahdl_netplan_bake_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2061,6 +2066,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fofn", ".pileup", ".mpileup", ".rfa",
         ".agl", ".lmt", ".xym", ".gtex", ".mus",
         ".eld", ".readline", ".ghostty",
+        ".dtml", ".thyme",
+        ".cafe", ".eventb", ".tra", ".lab", ".sta", ".rew",
+        ".ccl", ".f06", ".f04", ".ensight", ".cse", ".trn",
+        ".lir", ".sir", ".vir", ".wir", ".eir",
+        ".ahdl", ".qws", ".netplan", ".networkd", ".bake",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13045,6 +13055,36 @@ def extract_emacs_data_ghostty_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_zope_dtml_thyme_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier230 import extract_zope_dtml_thyme_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_storm_cafeobj_formal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier230 import extract_storm_cafeobj_formal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cfx_nastran_cfd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier230 import extract_cfx_nastran_cfd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_compiler_ir_text_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier230 import extract_compiler_ir_text_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ahdl_netplan_bake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier230 import extract_ahdl_netplan_bake_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15422,6 +15462,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_luametatex_glyph_mus_skeleton(source, path, band=band)
     if suf in (".eld", ".readline", ".ghostty"):
         return extract_emacs_data_ghostty_skeleton(source, path, band=band)
+    if suf in (".dtml", ".thyme"):
+        return extract_zope_dtml_thyme_skeleton(source, path, band=band)
+    if suf in (".cafe", ".eventb", ".tra", ".lab", ".sta", ".rew"):
+        return extract_storm_cafeobj_formal_skeleton(source, path, band=band)
+    if suf in (".ccl", ".f06", ".f04", ".ensight", ".cse", ".trn"):
+        return extract_cfx_nastran_cfd_skeleton(source, path, band=band)
+    if suf in (".lir", ".sir", ".vir", ".wir", ".eir"):
+        return extract_compiler_ir_text_skeleton(source, path, band=band)
+    if suf in (".ahdl", ".qws", ".netplan", ".networkd", ".bake"):
+        return extract_ahdl_netplan_bake_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

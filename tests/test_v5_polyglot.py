@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v370"
+    assert PARSER_CACHE_VERSION == "prism-skel-v371"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11931,6 +11931,39 @@ def test_tier229_extractors() -> None:
     gevs = extract_skeleton(gh, "config.ghostty")
     _assert_disjoint_invariants(gevs, len(gh.splitlines()))
     assert len(gevs) >= 2, gevs
+
+
+def test_tier230_extractors() -> None:
+    """Tier-230 (#1132-#1136 -> 1,136 Universal Languages, Prism v27.7)."""
+    # 1. Zope DTML & Thymeleaf (.dtml/.thyme, #1132)
+    dtml = "<dtml-var header>\n<dtml-in items>\n  <dtml-var id>\n</dtml-in>\n"
+    devs = extract_skeleton(dtml, "main.dtml")
+    _assert_disjoint_invariants(devs, len(dtml.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 2. PRISM/Storm & CafeOBJ (.cafe/.lab, #1133)
+    cafe = "mod! NAT {\n  op 0 : -> Nat\n  eq 0 = 0 .\n}\n"
+    cevs = extract_skeleton(cafe, "nat.cafe")
+    _assert_disjoint_invariants(cevs, len(cafe.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. CFX CCL & Nastran F06 (.ccl/.f06, #1134)
+    ccl = "FLOW: Pump\n  DOMAIN: Fluid\n    BOUNDARY: Inlet\n  END\n"
+    fevs = extract_skeleton(ccl, "pump.ccl")
+    _assert_disjoint_invariants(fevs, len(ccl.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 4. Compiler IR Text (.lir/.sir/.vir, #1135)
+    ir = "func @add(a, b) {\nentry:\n  ret a\n}\nfunc @sub(a, b) {\n  ret b\n}\n"
+    ievs = extract_skeleton(ir, "opt.lir")
+    _assert_disjoint_invariants(ievs, len(ir.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. Altera AHDL & Netplan/Bake (.ahdl/.bake, #1136)
+    bk = 'group "default" {\n  targets = ["app"]\n}\ntarget "app" {\n  dockerfile = "Dockerfile"\n}\n'
+    bevs = extract_skeleton(bk, "docker.bake")
+    _assert_disjoint_invariants(bevs, len(bk.splitlines()))
+    assert len(bevs) >= 2, bevs
 
 
 
