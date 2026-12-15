@@ -963,6 +963,11 @@ __all__ = [
     "extract_ctest_vloga_ibis_skeleton",
     "extract_figlet_svgbob_spmd_skeleton",
     "extract_kuka_src_flowgraph_skeleton",
+    "extract_bsl_onescript_skeleton",
+    "extract_wenyan_nadeshiko_kumir_skeleton",
+    "extract_calyx_llhd_bluespec_skeleton",
+    "extract_hyperscript_lasso_netlogo_skeleton",
+    "extract_qe_abinit_gromacs_db_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1620,6 +1625,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ctest", ".cpack", ".vloga", ".crg", ".pkg", ".ebd",
         ".flf", ".tlf", ".svgbob", ".spmd",
         ".src", ".flowgraph",
+        ".bsl", ".os",
+        ".wy", ".wenyan", ".nako3", ".nako", ".kum", ".kumir",
+        ".futil", ".calyx", ".llhd", ".bs", ".bvi", ".qdf",
+        "._hs", ".hyperscript", ".lasso", ".kitten", ".nls", ".portfile",
+        ".pwi", ".pwo", ".abi", ".tdb", ".atp", ".n2t", ".gen", ".klist", ".nnkp",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10931,6 +10941,36 @@ def extract_kuka_src_flowgraph_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_bsl_onescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier186 import extract_bsl_onescript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wenyan_nadeshiko_kumir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier186 import extract_wenyan_nadeshiko_kumir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_calyx_llhd_bluespec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier186 import extract_calyx_llhd_bluespec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hyperscript_lasso_netlogo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier186 import extract_hyperscript_lasso_netlogo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qe_abinit_gromacs_db_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier186 import extract_qe_abinit_gromacs_db_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12866,6 +12906,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_figlet_svgbob_spmd_skeleton(source, path, band=band)
     if suf in (".src", ".flowgraph"):
         return extract_kuka_src_flowgraph_skeleton(source, path, band=band)
+    if suf in (".bsl", ".os"):
+        return extract_bsl_onescript_skeleton(source, path, band=band)
+    if suf in (".wy", ".wenyan", ".nako3", ".nako", ".kum", ".kumir"):
+        return extract_wenyan_nadeshiko_kumir_skeleton(source, path, band=band)
+    if suf in (".futil", ".calyx", ".llhd", ".bs", ".bvi", ".qdf"):
+        return extract_calyx_llhd_bluespec_skeleton(source, path, band=band)
+    if suf in ("._hs", ".hyperscript", ".lasso", ".kitten", ".nls", ".portfile"):
+        return extract_hyperscript_lasso_netlogo_skeleton(source, path, band=band)
+    if suf in (".pwi", ".pwo", ".abi", ".tdb", ".atp", ".n2t", ".gen", ".klist", ".nnkp"):
+        return extract_qe_abinit_gromacs_db_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

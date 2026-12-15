@@ -661,12 +661,12 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = end_idx + 1
                 continue
 
-            # Phoenix/Ecto/Absinthe/ExUnit DSL `do ... end` blocks inside modules (e.g. `pipeline :browser do`, `object :user do`)
+            # Phoenix/Ecto/Absinthe/Ash/Spark/ExUnit DSL `do ... end` blocks inside modules
             m_dsl = re.match(
-                r"^\s*(pipeline|scope|schema|embedded_schema|live_session|resources|socket|channel|object|input_object|interface|union|enum|scalar|query|mutation|subscription|describe|test|setup|if|unless|case|for|with|quote)\b.*\bdo\s*$",
+                r"^\s*([a-z_][a-z0-9_?!]*)(?:\s+.*)?\bdo\s*$",
                 s,
             )
-            if m_dsl:
+            if m_dsl and m_dsl.group(1) not in {"end", "else", "rescue", "catch", "after", "fn"}:
                 kw = m_dsl.group(1)
                 m_arg = re.match(r"^\s*" + re.escape(kw) + r"\s+(:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_.]*)", lines[i])
                 arg = re.sub(r"[^A-Za-z0-9_]+", "_", m_arg.group(1)).strip("_") if m_arg else ""
@@ -1410,6 +1410,12 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                     end_idx = _find_paren_end(masked, i, end_lim)
                 elif s.count("[") > s.count("]"):
                     end_idx = _find_bracket_end(masked, i, end_lim)
+                elif '"""' in lines[i] and lines[i].count('"""') % 2 == 1:
+                    end_idx = i + 1
+                    while end_idx < end_lim and '"""' not in lines[end_idx]:
+                        end_idx += 1
+                    if end_idx >= end_lim:
+                        end_idx = end_lim - 1
                 else:
                     end_idx = i
                 aname = m_as.group(1)

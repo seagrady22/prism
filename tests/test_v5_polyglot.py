@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v295"
+    assert PARSER_CACHE_VERSION == "prism-skel-v297"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9691,6 +9691,77 @@ def test_tier185_extractors() -> None:
     kevs = extract_skeleton(kk, "weld.src")
     _assert_disjoint_invariants(kevs, len(kk.splitlines()))
     assert any("src:WeldPath" in e.event_id for e in kevs)
+
+
+def test_tier186_extractors() -> None:
+    """Tier-186 (#912-#916 -> 916 Universal Languages, Prism v23.3)."""
+    # 1. 1C:Enterprise / OneScript BSL (.bsl, #912)
+    bsl = "#Region Public\nProcedure HandleEvent(Args) Export\n  Return;\nEndProcedure\n#EndRegion\n"
+    bevs = extract_skeleton(bsl, "mod.bsl")
+    _assert_disjoint_invariants(bevs, len(bsl.splitlines()))
+    assert any("bsl:HandleEvent" in e.event_id for e in bevs)
+
+    # 2. Wenyan Classical Chinese PL (.wy, #913)
+    wy = "吾有一術。名之曰「斐」。\n  乃得一。\n是謂「斐」之術也。\n"
+    wevs = extract_skeleton(wy, "fib.wy")
+    _assert_disjoint_invariants(wevs, len(wy.splitlines()))
+    assert any("wy:decl_L1" in e.event_id for e in wevs)
+
+    # 3. Cornell Calyx Hardware Accelerator IR (.futil, #914)
+    ft = 'import "primitives/core.futil";\ncomponent main() -> () {\n  cells { r = std_reg(32); }\n  wires {}\n  control {}\n}\n'
+    fevs = extract_skeleton(ft, "alu.futil")
+    _assert_disjoint_invariants(fevs, len(ft.splitlines()))
+    assert any("futil:main" in e.event_id for e in fevs)
+
+    # 4. Hyperscript (._hs, #915)
+    hs = "behavior Draggable\n  on pointerdown\n    add .dragging to me\nend\n"
+    hevs = extract_skeleton(hs, "ui._hs")
+    _assert_disjoint_invariants(hevs, len(hs.splitlines()))
+    assert any("_hs:Draggable" in e.event_id for e in hevs)
+
+    # 5. Quantum ESPRESSO (.pwi, #916)
+    pw = "&CONTROL\n  calculation = 'scf'\n/\n&SYSTEM\n  nat = 2\n/\nATOMIC_SPECIES\n  Si 28.086 Si.UPF\n"
+    pevs = extract_skeleton(pw, "si.pwi")
+    _assert_disjoint_invariants(pevs, len(pw.splitlines()))
+    assert any("pwi:CONTROL" in e.event_id for e in pevs)
+
+
+def test_wave192_elixir_ash_dsl_and_julia_triple_quoted_assign() -> None:
+    """Wave 192 double real-OSS heal: Elixir Ash/Spark 0-arg DSL `do ... end` blocks & Julia `x = \"\"\"...\"\"\"`."""
+    ex = (
+        "defmodule Radiator.Accounts.User do\n"
+        "  use Ash.Resource, domain: Radiator.Accounts\n"
+        "  authentication do\n"
+        "    tokens do\n"
+        "      enabled? true\n"
+        "    end\n"
+        "  end\n"
+        "  attributes do\n"
+        "    uuid_primary_key :id\n"
+        "  end\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex, "user.ex")
+    _assert_disjoint_invariants(xevs, len(ex.splitlines()))
+    xids = [e.event_id for e in xevs]
+    assert any("User.authentication" in i for i in xids), xids
+    assert any("User.attributes" in i for i in xids), xids
+
+    jl = (
+        "function helper(x)\n"
+        "    x + 1\n"
+        "end\n"
+        'byrow_docs_text = """\n'
+        "line 1\n"
+        "line 2\n"
+        '"""\n'
+    )
+    jevs = extract_skeleton(jl, "doc.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    doc_ev = [e for e in jevs if e.event_id.endswith("::byrow_docs_text")]
+    assert doc_ev and doc_ev[0].start_line == 4 and doc_ev[0].end_line == 7, jevs
+
+
 
 
 
