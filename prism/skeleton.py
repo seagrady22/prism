@@ -853,6 +853,11 @@ __all__ = [
     "extract_jakt_ante_zir_gle_skeleton",
     "extract_fastlane_rake_snake_mlproj_skeleton",
     "extract_xmp_spice_kvn_skos_skeleton",
+    "extract_defold_engine_proto_script_skeleton",
+    "extract_formal_arend_lem_btor_essence_skeleton",
+    "extract_unity_uxml_timeline_shaderinc_skeleton",
+    "extract_idtech_rf_sgdc_elmer_skeleton",
+    "extract_cloud_procfile_coredns_snyk_sys_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1346,6 +1351,19 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fastfile", ".appfile", ".matchfile", ".gymfile", ".scanfile", ".deliverfile", ".snapfile", ".pluginfile",
         ".rakefile", ".gemfile", ".guardfile", ".capfile", ".thorfile", ".snakefile", ".nextflow", ".mlproject", ".pipfile", ".buildfile", ".composefile",
         ".xmp", ".tm", ".metakernel", ".kvn", ".ndm", ".skos", ".xcal", ".xcard", ".icalendar", ".ifb",
+        ".collection", ".atlas", ".gui", ".gui_script", ".render_script", ".script_api",
+        ".fp", ".vp", ".tilemap", ".tilesource", ".display_profiles", ".gamepads",
+        ".input_binding", ".render", ".sprite", ".particlefx", ".collisionobject",
+        ".factory", ".collectionfactory", ".collectionproxy",
+        ".ard", ".lem", ".essence", ".eprime", ".btor", ".btor2", ".ttgir", ".ced", ".drn", ".jprf",
+        ".uxml", ".tss", ".shadersubgraph", ".playable", ".spriteatlas", ".shadervariants",
+        ".lighting", ".rendertexture", ".physicmaterial", ".physicsmaterial2d", ".mixer",
+        ".overridecontroller", ".guiskin", ".fontsettings", ".terrainlayer", ".signal",
+        ".timeline", ".vfx", ".gdshaderinc", ".glslinc",
+        ".rmf", ".prt", ".pda", ".af", ".xr", ".s6p", ".s8p", ".sgdc", ".ldac", ".elmer",
+        ".procfile", ".snyk", ".coredns", ".dnsmasq", ".ntpd", ".ptp4l", ".gpsd", ".limits",
+        ".nsswitch", ".dracut", ".refind", ".multipath", ".sepa", ".bazelignore",
+        ".stylelintignore", ".cfignore", ".gcloudignore", ".vercelignore", ".slugignore", ".ebignore",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9983,6 +10001,36 @@ def extract_xmp_spice_kvn_skos_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_defold_engine_proto_script_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier164 import extract_defold_engine_proto_script_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_formal_arend_lem_btor_essence_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier164 import extract_formal_arend_lem_btor_essence_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_unity_uxml_timeline_shaderinc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier164 import extract_unity_uxml_timeline_shaderinc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_idtech_rf_sgdc_elmer_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier164 import extract_idtech_rf_sgdc_elmer_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cloud_procfile_coredns_snyk_sys_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier164 import extract_cloud_procfile_coredns_snyk_sys_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11592,6 +11640,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_fastlane_rake_snake_mlproj_skeleton(source, path, band=band)
     if suf in (".xmp", ".tm", ".metakernel", ".kvn", ".ndm", ".skos", ".xcal", ".xcard", ".icalendar", ".ifb"):
         return extract_xmp_spice_kvn_skos_skeleton(source, path, band=band)
+    if suf in (".collection", ".atlas", ".gui", ".gui_script", ".render_script", ".script_api", ".fp", ".vp", ".tilemap", ".tilesource", ".display_profiles", ".gamepads", ".input_binding", ".render", ".sprite", ".particlefx", ".collisionobject", ".factory", ".collectionfactory", ".collectionproxy"):
+        return extract_defold_engine_proto_script_skeleton(source, path, band=band)
+    if suf in (".ard", ".lem", ".essence", ".eprime", ".btor", ".btor2", ".ttgir", ".ced", ".drn", ".jprf"):
+        return extract_formal_arend_lem_btor_essence_skeleton(source, path, band=band)
+    if suf in (".uxml", ".tss", ".shadersubgraph", ".playable", ".spriteatlas", ".shadervariants", ".lighting", ".rendertexture", ".physicmaterial", ".physicsmaterial2d", ".mixer", ".overridecontroller", ".guiskin", ".fontsettings", ".terrainlayer", ".signal", ".timeline", ".vfx", ".gdshaderinc", ".glslinc"):
+        return extract_unity_uxml_timeline_shaderinc_skeleton(source, path, band=band)
+    if suf in (".rmf", ".prt", ".pda", ".af", ".xr", ".s6p", ".s8p", ".sgdc", ".ldac", ".elmer"):
+        return extract_idtech_rf_sgdc_elmer_skeleton(source, path, band=band)
+    if suf in (".procfile", ".snyk", ".coredns", ".dnsmasq", ".ntpd", ".ptp4l", ".gpsd", ".limits", ".nsswitch", ".dracut", ".refind", ".multipath", ".sepa", ".bazelignore", ".stylelintignore", ".cfignore", ".gcloudignore", ".vercelignore", ".slugignore", ".ebignore"):
+        return extract_cloud_procfile_coredns_snyk_sys_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

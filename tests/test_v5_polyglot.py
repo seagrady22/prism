@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v257"
+    assert PARSER_CACHE_VERSION == "prism-skel-v258"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8469,6 +8469,38 @@ def test_ts_inline_decorator_interleaved_imports_and_cpp_if_zero_unbalanced_brac
     assert any("MapManipulator.pan" in e.event_id and e.end_line == 10 for e in cevs)
     assert any("MapManipulator.rotate" in e.event_id and e.start_line == 12 for e in cevs)
     assert not any(e.event_id.endswith("::else") for e in cevs)
+
+
+def test_tier164_defold_arend_uxml_sgdc_coredns_extractors() -> None:
+    # 1. Defold Engine Protobuf-Text & Scripts (.collection/.gui_script/.fp, #802)
+    df = 'local MAX_HP = 100\nfunction init(self)\n  self.hp = MAX_HP\nend\n'
+    devs = extract_skeleton(df, "hud.gui_script")
+    _assert_disjoint_invariants(devs, len(df.splitlines()))
+    assert any("defold:init" in e.event_id for e in devs)
+
+    # 2. Formal Proof & Hardware Model-Checking DSLs (.ard/.lem/.btor2/.essence, #803)
+    ar = "\\import Logic\n\\data Nat | zero | suc Nat\n\\func add (n m : Nat) : Nat => n\n"
+    aevs = extract_skeleton(ar, "Nat.ard")
+    _assert_disjoint_invariants(aevs, len(ar.splitlines()))
+    assert any("arend:func_add" in e.event_id for e in aevs)
+
+    # 3. Unity UXML / UI Toolkit / Timeline & Shader Includes (.uxml/.gdshaderinc, #804)
+    ux = '<ui:UXML xmlns:ui="UnityEngine.UIElements">\n  <Style src="panel.uss" />\n  <ui:VisualElement name="root-box" />\n</ui:UXML>\n'
+    uevs = extract_skeleton(ux, "panel.uxml")
+    _assert_disjoint_invariants(uevs, len(ux.splitlines()))
+    assert any("uxml:ui:VisualElement_root-box" in e.event_id for e in uevs)
+
+    # 4. idTech4/Quake, Touchstone RF & SpyGlass SGDC (.sgdc/.af/.s6p, #805)
+    sg = "current_design top_soc\nclock -name clk_sys -period 10\nreset -name rst_n -value 0\n"
+    sevs = extract_skeleton(sg, "chip.sgdc")
+    _assert_disjoint_invariants(sevs, len(sg.splitlines()))
+    assert any("sgdc:current_design_top_soc" in e.event_id for e in sevs)
+
+    # 5. Cloud-Native, Procfile, CoreDNS, Snyk & Sys Config (.procfile/.coredns/.snyk, #806)
+    cf = ".:53 {\n  errors\n  forward . 1.1.1.1\n}\n"
+    cevs = extract_skeleton(cf, "Corefile.coredns")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert any("netcfg:.:53" in e.event_id for e in cevs)
 
 
 
