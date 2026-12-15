@@ -1303,6 +1303,11 @@ __all__ = [
     "extract_picard_interval_fai_skeleton",
     "extract_nrrd_nhdr_hecras_skeleton",
     "extract_swift_mt103_eleventy_skeleton",
+    "extract_beam_caramel_hamler_skeleton",
+    "extract_blastxml_bnx_pdbml_skeleton",
+    "extract_pvtr_crx_mdl_sd_skeleton",
+    "extract_polyglot_linter_rc_skeleton",
+    "extract_forth83_parrot_projectile_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2310,6 +2315,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".interval_list", ".fai",
         ".nhdr", ".p01", ".g01", ".u01", ".f01", ".b01", ".c01",
         ".mt103", ".mt950", ".citeproc", ".eleventyignore", ".nowignore",
+        ".caramel", ".alpaca", ".hamler", ".efene", ".purserl",
+        ".blastxml", ".bnx", ".smap", ".pdbml", ".mcif", ".amos",
+        ".pvtr", ".crx", ".sd", ".rgf",
+        ".jshintrc", ".jscsrc", ".htmlhintrc", ".bowerrc", ".valgrindrc", ".splintrc", ".reek", ".solargraph",
+        ".f83", ".parrot", ".moarvm", ".drd", ".projectile", ".dir-locals",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2327,6 +2337,8 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".emacs", ".nvimrc", ".bash_profile", ".zprofile", ".zlogin", ".zlogout",
         ".czrc",
         ".eleventyignore", ".nowignore",
+        ".jshintrc", ".jscsrc", ".htmlhintrc", ".bowerrc", ".valgrindrc", ".splintrc", ".reek", ".solargraph",
+        ".projectile", ".dir-locals",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -5274,6 +5286,17 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         continue
                     if tk.text == "::":
                         k += 1
+                        continue
+                    if tk.text == "$" and k + 1 < hi and code_toks[k + 1].text == "{":
+                        end_ph = _cpp_match_balanced(code_toks, k + 1, "{", "}", hi)
+                        ph_txt = "".join(c.text for c in code_toks[k + 2 : end_ph]).strip()
+                        if ph_txt:
+                            ns_parts.append(ph_txt)
+                        k = end_ph + 1
+                        continue
+                    if tk.text == "@" and k + 2 < hi and code_toks[k + 1].kind == "IDENT" and code_toks[k + 2].text == "@":
+                        ns_parts.append(code_toks[k + 1].text)
+                        k += 3
                         continue
                     break
                 if k < hi and code_toks[k].text == "=":
@@ -14064,6 +14087,36 @@ def extract_swift_mt103_eleventy_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_beam_caramel_hamler_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier254 import extract_beam_caramel_hamler_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_blastxml_bnx_pdbml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier254 import extract_blastxml_bnx_pdbml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pvtr_crx_mdl_sd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier254 import extract_pvtr_crx_mdl_sd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_polyglot_linter_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier254 import extract_polyglot_linter_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_forth83_parrot_projectile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier254 import extract_forth83_parrot_projectile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16681,6 +16734,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_nrrd_nhdr_hecras_skeleton(source, path, band=band)
     if suf in (".mt103", ".mt950", ".citeproc", ".eleventyignore", ".nowignore") or Path(path).name.lower() in (".eleventyignore", ".nowignore"):
         return extract_swift_mt103_eleventy_skeleton(source, path, band=band)
+    if suf in (".caramel", ".alpaca", ".hamler", ".efene", ".purserl"):
+        return extract_beam_caramel_hamler_skeleton(source, path, band=band)
+    if suf in (".blastxml", ".bnx", ".smap", ".pdbml", ".mcif", ".amos"):
+        return extract_blastxml_bnx_pdbml_skeleton(source, path, band=band)
+    if suf in (".pvtr", ".crx", ".sd", ".rgf"):
+        return extract_pvtr_crx_mdl_sd_skeleton(source, path, band=band)
+    if suf in (".jshintrc", ".jscsrc", ".htmlhintrc", ".bowerrc", ".valgrindrc", ".splintrc", ".reek", ".solargraph") or Path(path).name.lower() in (".jshintrc", ".jscsrc", ".htmlhintrc", ".bowerrc", ".valgrindrc", ".splintrc", ".reek", ".solargraph"):
+        return extract_polyglot_linter_rc_skeleton(source, path, band=band)
+    if suf in (".f83", ".parrot", ".moarvm", ".drd", ".projectile", ".dir-locals") or Path(path).name.lower() in (".projectile", ".dir-locals"):
+        return extract_forth83_parrot_projectile_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

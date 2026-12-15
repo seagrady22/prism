@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v403"
+    assert PARSER_CACHE_VERSION == "prism-skel-v405"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12921,6 +12921,62 @@ def test_cpp_include_fragment_switch_block_heal29() -> None:
     evs = extract_skeleton(src, "cpucore.h")
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     assert any(e.kind == "block" and "switch" in e.event_id for e in evs), evs
+
+
+def test_tier254_extractors() -> None:
+    # 1. BEAM Functional Languages (.caramel/.alpaca/.hamler, #1252)
+    crm = "module Counter\ntype t = int\nlet inc x = x + 1\n"
+    cevs = extract_skeleton(crm, "counter.caramel")
+    _assert_disjoint_invariants(cevs, len(crm.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. Genomics BLAST XML & Bionano BNX/PDBML (.blastxml/.bnx, #1253)
+    bx = "<BlastOutput>\n  <Iteration>\n    <Hit>\n      <Hit_id>gi|1234</Hit_id>\n    </Hit>\n  </Iteration>\n</BlastOutput>\n"
+    bevs = extract_skeleton(bx, "out.blastxml")
+    _assert_disjoint_invariants(bevs, len(bx.splitlines()))
+    assert len(bevs) >= 3, bevs
+
+    # 3. Parallel VTK Rectilinear, Hatanaka RINEX GNSS & MDL SD (.pvtr/.crx, #1254)
+    crx = "3.0                 COMPACT RINEX FORMAT                    CRINEX VERS   / TYPE\n3.04           OBSERVATION DATA    M                   RINEX VERSION / TYPE\n                                                            END OF HEADER\n> 2026 12 15 00 00  0.0000000  0 12\n"
+    revs = extract_skeleton(crx, "site.crx")
+    _assert_disjoint_invariants(revs, len(crx.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. Polyglot Linter & Tooling RC Configs (.jshintrc/.jscsrc, #1255)
+    js = "{\n  \"esversion\": 11,\n  \"node\": true,\n  \"undef\": true\n}\n"
+    jevs = extract_skeleton(js, ".jshintrc")
+    _assert_disjoint_invariants(jevs, len(js.splitlines()))
+    assert len(jevs) >= 3, jevs
+
+    # 5. Forth-83, Parrot/MoarVM & Emacs Projectile (.f83/.projectile, #1256)
+    f83 = "\\ Forth-83 parser\n: square ( n -- n^2 ) dup * ;\n: cube ( n -- n^3 ) dup square * ;\n"
+    fevs = extract_skeleton(f83, "math.f83")
+    _assert_disjoint_invariants(fevs, len(f83.splitlines()))
+    assert len(fevs) >= 2, fevs
+    pr = "+/src\n-/dist\n-/node_modules\n"
+    pevs = extract_skeleton(pr, ".projectile")
+    _assert_disjoint_invariants(pevs, len(pr.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_cpp_templated_namespace_placeholder_heal30() -> None:
+    src = (
+        "namespace ${SanitizedCppName}\n"
+        "{\n"
+        "    void Movement::OnInit() {\n"
+        "        step();\n"
+        "    }\n"
+        "    int Movement::Compute(int x) {\n"
+        "        return x + 1;\n"
+        "    }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Movement.cpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any(i.endswith("::SanitizedCppName.Movement.OnInit") for i in ids), ids
+    assert any(i.endswith("::SanitizedCppName.Movement.Compute") for i in ids), ids
+    assert not any(e.kind == "const" and (e.end_line - e.start_line + 1) >= 6 for e in evs), evs
 
 
 
