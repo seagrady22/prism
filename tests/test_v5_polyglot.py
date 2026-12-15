@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v408"
+    assert PARSER_CACHE_VERSION == "prism-skel-v410"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -13064,6 +13064,42 @@ def test_cpp_namespace_macro_scope_heal31() -> None:
     assert any("empty" in i for i in ids), ids
     assert any("size" in i for i in ids), ids
     assert not any(e.kind == "const" and (e.end_line - e.start_line + 1) >= 5 for e in evs), evs
+
+
+def test_tier257_extractors() -> None:
+    # 1. NMR Structural Biology CYANA/Bruker (.upl/.acqus, #1267)
+    nm = "##TITLE= Parameter file\n##$BF1= 600.13\n##$SW= 12.0\n"
+    nevs = extract_skeleton(nm, "sample.acqus")
+    _assert_disjoint_invariants(nevs, len(nm.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 2. Geoscience WITSML/GSLIB/Hydrology (.witsml/.rpt, #1268)
+    wt = "<wells>\n  <well uid=\"W-01\">\n    <wellbore uid=\"WB-1\"/>\n  </well>\n</wells>\n"
+    wevs = extract_skeleton(wt, "well.witsml")
+    _assert_disjoint_invariants(wevs, len(wt.splitlines()))
+    assert len(wevs) >= 3, wevs
+
+    # 3. Minor Planet Center ADES Astrometry (.ades/.rwo, #1269)
+    ad = "<ades version=\"2017\">\n  <obsBlock>\n    <obsContext/>\n    <obsData/>\n  </obsBlock>\n</ades>\n"
+    aevs = extract_skeleton(ad, "obs.ades")
+    _assert_disjoint_invariants(aevs, len(ad.splitlines()))
+    assert len(aevs) >= 3, aevs
+
+    # 4. GNSS Troposphere, CDO Grids & XRD (.trop/.cdo/.xy, #1270)
+    cd = "gridtype = lonlat\nxsize = 360\nysize = 180\n"
+    cevs = extract_skeleton(cd, "grid.cdo")
+    _assert_disjoint_invariants(cevs, len(cd.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 5. CLI & Scientific Tool RC Configs (.ackrc/.sqliterc, #1271)
+    ak = "--ignore-dir=vendor\n--type-set=lus:ext:lus\n"
+    kevs = extract_skeleton(ak, ".ackrc")
+    _assert_disjoint_invariants(kevs, len(ak.splitlines()))
+    assert len(kevs) >= 2, kevs
+    sq = ".headers on\n.mode column\n"
+    sevs = extract_skeleton(sq, ".sqliterc")
+    _assert_disjoint_invariants(sevs, len(sq.splitlines()))
+    assert len(sevs) >= 2, sevs
 
 
 

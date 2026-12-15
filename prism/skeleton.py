@@ -1318,6 +1318,11 @@ __all__ = [
     "extract_speech_rttm_align_skeleton",
     "extract_apertium_umr_ling_skeleton",
     "extract_bmethod_hsail_ir_skeleton",
+    "extract_nmr_cyana_bruker_skeleton",
+    "extract_witsml_gslib_geo_skeleton",
+    "extract_mpc_ades_astro_skeleton",
+    "extract_gnss_cdo_xrd_skeleton",
+    "extract_cli_sci_tool_rc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2340,6 +2345,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rttm", ".stm", ".ctm", ".uem", ".phn", ".wrd",
         ".lrx", ".t4x", ".pmscript", ".umr", ".drs", ".nif",
         ".bxml", ".ebm", ".hsail", ".sair", ".aterm", ".het",
+        ".upl", ".aco", ".xeasy", ".cya", ".acqus", ".procs", ".peaks",
+        ".witsml", ".prodml", ".resqml", ".gslib", ".rpt", ".esmf",
+        ".ades", ".rwo", ".mpc", ".jpl", ".grf",
+        ".trop", ".nme", ".cdo", ".xy", ".mdi", ".cpi",
+        ".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2360,6 +2370,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".jshintrc", ".jscsrc", ".htmlhintrc", ".bowerrc", ".valgrindrc", ".splintrc", ".reek", ".solargraph",
         ".projectile", ".dir-locals",
         ".zshenv", ".bash_logout",
+        ".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -14228,6 +14239,36 @@ def extract_bmethod_hsail_ir_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_nmr_cyana_bruker_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier257 import extract_nmr_cyana_bruker_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_witsml_gslib_geo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier257 import extract_witsml_gslib_geo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mpc_ades_astro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier257 import extract_mpc_ades_astro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gnss_cdo_xrd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier257 import extract_gnss_cdo_xrd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cli_sci_tool_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier257 import extract_cli_sci_tool_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16875,6 +16916,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_apertium_umr_ling_skeleton(source, path, band=band)
     if suf in (".bxml", ".ebm", ".hsail", ".sair", ".aterm", ".het"):
         return extract_bmethod_hsail_ir_skeleton(source, path, band=band)
+    if suf in (".upl", ".aco", ".xeasy", ".cya", ".acqus", ".procs", ".peaks"):
+        return extract_nmr_cyana_bruker_skeleton(source, path, band=band)
+    if suf in (".witsml", ".prodml", ".resqml", ".gslib", ".rpt", ".esmf"):
+        return extract_witsml_gslib_geo_skeleton(source, path, band=band)
+    if suf in (".ades", ".rwo", ".mpc", ".jpl", ".grf"):
+        return extract_mpc_ades_astro_skeleton(source, path, band=band)
+    if suf in (".trop", ".nme", ".cdo", ".xy", ".mdi", ".cpi"):
+        return extract_gnss_cdo_xrd_skeleton(source, path, band=band)
+    if suf in (".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc") or Path(path).name.lower() in (".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc"):
+        return extract_cli_sci_tool_rc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
