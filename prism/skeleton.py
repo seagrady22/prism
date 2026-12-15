@@ -1228,6 +1228,11 @@ __all__ = [
     "extract_hpc_modulefile_pkg_skeleton",
     "extract_please_podman_pure_skeleton",
     "extract_pdl_muse_scroll_tex_skeleton",
+    "extract_slam_pose_graph_skeleton",
+    "extract_kaldi_thrax_darknet_skeleton",
+    "extract_infra_audit_openocd_skeleton",
+    "extract_compiler_ir_lambda_essl_skeleton",
+    "extract_zenscript_xbase_qef_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2158,6 +2163,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".plz", ".please", ".kompose", ".podman", ".pure",
         ".pdl", ".muse", ".txt2tags", ".pmwiki", ".moin", ".spartan",
         ".scroll", ".particles", ".luatex", ".xetex", ".metafont",
+        ".g2o", ".toro",
+        ".kaldi", ".scp", ".thrax", ".names", ".data", ".ud",
+        ".openwrt", ".openocd", ".aide", ".ossec", ".opa", ".gatekeeper", ".goss", ".serverspec",
+        ".cranelift", ".vcode", ".jbc", ".kir", ".lambda", ".anf", ".tac", ".essl",
+        ".zen", ".xbase", ".fant", ".qef", ".tiled", ".tmb",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13422,6 +13432,36 @@ def extract_pdl_muse_scroll_tex_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_slam_pose_graph_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier239 import extract_slam_pose_graph_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kaldi_thrax_darknet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier239 import extract_kaldi_thrax_darknet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_infra_audit_openocd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier239 import extract_infra_audit_openocd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_compiler_ir_lambda_essl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier239 import extract_compiler_ir_lambda_essl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_zenscript_xbase_qef_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier239 import extract_zenscript_xbase_qef_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15889,6 +15929,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_please_podman_pure_skeleton(source, path, band=band)
     if suf in (".pdl", ".muse", ".txt2tags", ".pmwiki", ".moin", ".spartan", ".scroll", ".particles", ".luatex", ".xetex", ".metafont"):
         return extract_pdl_muse_scroll_tex_skeleton(source, path, band=band)
+    if suf in (".g2o", ".toro"):
+        return extract_slam_pose_graph_skeleton(source, path, band=band)
+    if suf in (".kaldi", ".scp", ".thrax", ".names", ".data", ".ud"):
+        return extract_kaldi_thrax_darknet_skeleton(source, path, band=band)
+    if suf in (".openwrt", ".openocd", ".aide", ".ossec", ".opa", ".gatekeeper", ".goss", ".serverspec"):
+        return extract_infra_audit_openocd_skeleton(source, path, band=band)
+    if suf in (".cranelift", ".vcode", ".jbc", ".kir", ".lambda", ".anf", ".tac", ".essl"):
+        return extract_compiler_ir_lambda_essl_skeleton(source, path, band=band)
+    if suf in (".zen", ".xbase", ".fant", ".qef", ".tiled", ".tmb"):
+        return extract_zenscript_xbase_qef_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

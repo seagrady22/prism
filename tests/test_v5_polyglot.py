@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v381"
+    assert PARSER_CACHE_VERSION == "prism-skel-v382"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12270,6 +12270,39 @@ def test_tier238_extractors() -> None:
     pevs = extract_skeleton(pdl, "user.pdl")
     _assert_disjoint_invariants(pevs, len(pdl.splitlines()))
     assert len(pevs) >= 2, pevs
+
+
+def test_tier239_extractors() -> None:
+    """Tier-239 (#1177-#1181 -> 1,181 Universal Languages, Prism v28.6)."""
+    # 1. SLAM Pose-Graph Optimization (.g2o/.toro, #1177)
+    g2o = "VERTEX_SE3:QUAT 0 0 0 0 0 0 0 1\nVERTEX_SE3:QUAT 1 1 0 0 0 0 0 1\nEDGE_SE3:QUAT 0 1 1 0 0 0 0 0 1\n"
+    gevs = extract_skeleton(g2o, "sphere.g2o")
+    _assert_disjoint_invariants(gevs, len(g2o.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 2. Kaldi ASR, Thrax FST & Darknet/YOLO (.thrax/.scp/.names, #1178)
+    th = "import 'byte.far' as bytelib;\nfunc Strip[x] { return x; }\nexport MAIN = Strip['a'];\n"
+    tevs = extract_skeleton(th, "num.thrax")
+    _assert_disjoint_invariants(tevs, len(th.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 3. Infra Audit, Policy & OpenWRT/OpenOCD (.openocd/.aide/.goss, #1179)
+    ocd = "source [find interface/stlink.cfg]\ntransport select hla_swd\nproc flash_fw { bin } {\n  program $bin verify\n}\n"
+    oevs = extract_skeleton(ocd, "stm32.openocd")
+    _assert_disjoint_invariants(oevs, len(ocd.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 4. Compiler Lowering IR, Lambda & ESSL (.cranelift/.essl, #1180)
+    cl = "function %add(i32, i32) -> i32 {\nblock0(v0: i32, v1: i32):\n  v2 = iadd v0, v1\n  return v2\n}\n"
+    cevs = extract_skeleton(cl, "add.cranelift")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 5. ZenScript, Xbase, Fantom, QEF & TMB (.zen/.xbase/.qef, #1181)
+    zn = "import crafttweaker.item.IItemStack;\nval stick = <minecraft:stick>;\nfunction register() {}\n"
+    zevs = extract_skeleton(zn, "craft.zen")
+    _assert_disjoint_invariants(zevs, len(zn.splitlines()))
+    assert len(zevs) >= 2, zevs
 
 
 
