@@ -451,16 +451,18 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     rw_argv = build_codex_argv(allowed_roots=[repo], permission_mode="acceptEdits")
     assert rw_argv[rw_argv.index("--sandbox") + 1] == "workspace-write"
 
-    # 4. JSONL telemetry parser: cumulative multi-turn usage + cached_input_tokens subset normalization
+    # 4. JSONL telemetry parser: cumulative multi-turn usage + phase filtering + prism MCP count
     jsonl_ok = "\n".join(
         [
             "preflight diagnostic line (ignored)",
             json.dumps({"type": "thread.started", "thread_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"}),
             json.dumps({"type": "turn.started"}),
-            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10000, "cached_input_tokens": 8000, "output_tokens": 50}}),
+            json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Checking via Prism...", "phase": "commentary"}}),
+            json.dumps({"type": "item.completed", "item": {"id": "item_1", "type": "mcp_tool_call", "server": "prism", "tool": "prism_hydrate", "status": "completed"}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10000, "cached_input_tokens": 8000, "cache_write_input_tokens": 0, "output_tokens": 50, "reasoning_output_tokens": 10}}),
             json.dumps({"type": "turn.started"}),
-            json.dumps({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "VERDICT: HOLDS via prism_hydrate"}}),
-            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 24763, "cached_input_tokens": 24448, "output_tokens": 122}}),
+            json.dumps({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "VERDICT: HOLDS via prism_hydrate", "phase": "final_answer"}}),
+            json.dumps({"type": "turn.completed", "usage": {"input_tokens": 24763, "cached_input_tokens": 24448, "cache_write_input_tokens": 15, "output_tokens": 122, "reasoning_output_tokens": 42}}),
         ]
     )
     tel = parse_codex_jsonl_output(jsonl_ok, model="astra")
@@ -469,17 +471,20 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     assert tel["thread_id"] == "0199a213-81c0-7800-8aa1-bbab2a035a53"
     assert tel["session_id"] == tel["thread_id"]
     assert tel["num_turns"] == 2
-    # Cumulative (not 10000+24763) and normalized (uncached = 24763 - 24448 = 315)
+    assert tel["prism_mcp_calls"] == 1
+    # Cumulative (not 10000+24763) and normalized (uncached = 24763 - 24448 - 15 = 300)
     assert tel["raw_input_tokens"] == 24763
     assert tel["cache_read_tokens"] == 24448
-    assert tel["input_tokens"] == 315
-    assert tel["cache_creation_tokens"] == 0
+    assert tel["cache_creation_tokens"] == 15
+    assert tel["input_tokens"] == 300
     assert tel["output_tokens"] == 122
+    assert tel["reasoning_output_tokens"] == 42
     assert tel["cache_hit_pct"] == 98.7
-    expected_cost = round((315 * 8.0 + 24448 * 0.40 + 122 * 40.0) / 1_000_000.0, 6)
+    expected_cost = round(((300 + 15) * 8.0 + 24448 * 0.40 + 122 * 40.0) / 1_000_000.0, 6)
     assert tel["total_cost_usd"] == expected_cost
     assert tel["cost_estimated"] is True
-    assert "VERDICT: HOLDS" in tel["result_text"]
+    # Prefers final_answer over commentary preamble so baton excerpt leads with the verdict
+    assert tel["result_text"] == "VERDICT: HOLDS via prism_hydrate"
 
     # Unknown model does not fabricate pricing
     tel_unknown = parse_codex_jsonl_output(jsonl_ok, model="custom-future-model")

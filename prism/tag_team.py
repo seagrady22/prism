@@ -1192,8 +1192,12 @@ def parse_codex_jsonl_output(
     turns_completed = 0
     raw_in_tok = 0
     cached_in_tok = 0
+    cache_write_tok = 0
     out_tok = 0
+    reasoning_out_tok = 0
+    prism_mcp_calls = 0
     agent_messages: list[str] = []
+    final_messages: list[str] = []
     error_messages: list[str] = []
     saw_failure = False
 
@@ -1207,10 +1211,16 @@ def parse_codex_jsonl_output(
             turns_started += 1
         elif etype == "item.completed":
             item = ev.get("item")
-            if isinstance(item, dict) and item.get("type") == "agent_message":
-                msg = _extract_codex_item_text(item)
-                if msg:
-                    agent_messages.append(msg)
+            if isinstance(item, dict):
+                itype = item.get("type")
+                if itype == "agent_message":
+                    msg = _extract_codex_item_text(item)
+                    if msg:
+                        agent_messages.append(msg)
+                        if item.get("phase") == "final_answer":
+                            final_messages.append(msg)
+                elif itype == "mcp_tool_call" and item.get("server") == "prism" and item.get("status") == "completed":
+                    prism_mcp_calls += 1
         elif etype == "turn.completed":
             turns_completed += 1
             usage = ev.get("usage")
@@ -1218,10 +1228,14 @@ def parse_codex_jsonl_output(
                 # Cumulative session usage: keep latest/monotonic maximum, never sum across turns
                 cur_in = int(usage.get("input_tokens", 0) or 0)
                 cur_cached = int(usage.get("cached_input_tokens", 0) or 0)
+                cur_write = int(usage.get("cache_write_input_tokens", 0) or 0)
                 cur_out = int(usage.get("output_tokens", 0) or 0)
+                cur_reason = int(usage.get("reasoning_output_tokens", 0) or 0)
                 raw_in_tok = max(raw_in_tok, cur_in)
                 cached_in_tok = max(cached_in_tok, cur_cached)
+                cache_write_tok = max(cache_write_tok, cur_write)
                 out_tok = max(out_tok, cur_out)
+                reasoning_out_tok = max(reasoning_out_tok, cur_reason)
         elif etype == "turn.failed":
             saw_failure = True
             err = ev.get("error")
@@ -1238,9 +1252,10 @@ def parse_codex_jsonl_output(
             if msg_s and msg_s not in error_messages:
                 error_messages.append(msg_s)
 
-    # Normalize cached_input_tokens (subset of input_tokens) -> uncached input + cache_read
+    # Normalize cached_input_tokens (subset of input_tokens) -> uncached input + cache_read + cache_create
     cache_read = min(max(0, cached_in_tok), max(0, raw_in_tok))
-    uncached_in = max(0, raw_in_tok - cache_read)
+    cache_create = min(max(0, cache_write_tok), max(0, raw_in_tok - cache_read))
+    uncached_in = max(0, raw_in_tok - cache_read - cache_create)
     cache_hit_pct = round(100.0 * cache_read / raw_in_tok, 1) if raw_in_tok > 0 else 0.0
 
     resolved_model = resolve_codex_model(model) if model is not None else ""
@@ -1248,7 +1263,7 @@ def parse_codex_jsonl_output(
     if rates is not None:
         in_rate, cache_rate, out_rate = rates
         cost_usd = round(
-            (uncached_in * in_rate + cache_read * cache_rate + out_tok * out_rate) / 1_000_000.0,
+            ((uncached_in + cache_create) * in_rate + cache_read * cache_rate + out_tok * out_rate) / 1_000_000.0,
             6,
         )
         cost_estimated = True
@@ -1259,7 +1274,8 @@ def parse_codex_jsonl_output(
     incomplete_stream = (turns_started > 0 or bool(thread_id)) and turns_completed == 0
     is_error = saw_failure or incomplete_stream
     err_msg = "; ".join(error_messages) if error_messages else ("Codex stream ended before turn.completed" if incomplete_stream else "")
-    result_text = "\n\n".join(agent_messages) if agent_messages else err_msg
+    chosen_msgs = final_messages if final_messages else agent_messages
+    result_text = "\n\n".join(chosen_msgs) if chosen_msgs else err_msg
 
     return {
         "runner": "codex",
@@ -1270,11 +1286,13 @@ def parse_codex_jsonl_output(
         "is_error": is_error,
         "error_message": err_msg,
         "num_turns": turns_completed or turns_started,
+        "prism_mcp_calls": prism_mcp_calls,
         "raw_input_tokens": raw_in_tok,
         "input_tokens": uncached_in,
         "cache_read_tokens": cache_read,
-        "cache_creation_tokens": 0,
+        "cache_creation_tokens": cache_create,
         "output_tokens": out_tok,
+        "reasoning_output_tokens": reasoning_out_tok,
         "cache_hit_pct": cache_hit_pct,
         "total_cost_usd": cost_usd,
         "cost_estimated": cost_estimated,
