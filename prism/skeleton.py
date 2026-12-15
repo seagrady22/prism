@@ -1113,6 +1113,11 @@ __all__ = [
     "extract_flamegraph_objdump_perf_skeleton",
     "extract_htmlhelp_hhp_hhc_skeleton",
     "extract_i18n_bio_psv_skeleton",
+    "extract_theme_cursor_cfg_skeleton",
+    "extract_wx_eda_altium_skeleton",
+    "extract_oai_marc_acronym_skeleton",
+    "extract_fwf_adv_sbx_skeleton",
+    "extract_plg_at_simulink_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1920,6 +1925,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".folded", ".flamegraph", ".objdump", ".readelf", ".perf",
         ".hhp", ".hhc", ".hhk",
         ".i18n", ".l10n", ".bio", ".psv",
+        ".theme", ".cursor",
+        ".wx", ".altium", ".orcad", ".allegro",
+        ".oai", ".marc", ".acn", ".acr",
+        ".fwf", ".adv", ".sbx",
+        ".plg", ".at", ".acausal", ".simulink",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12363,6 +12373,36 @@ def extract_i18n_bio_psv_skeleton(source: str, path: str, *, band: str | None = 
     return _fn(source, path, band=band)
 
 
+def extract_theme_cursor_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier216 import extract_theme_cursor_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wx_eda_altium_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier216 import extract_wx_eda_altium_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_oai_marc_acronym_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier216 import extract_oai_marc_acronym_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fwf_adv_sbx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier216 import extract_fwf_adv_sbx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_plg_at_simulink_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier216 import extract_plg_at_simulink_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14598,6 +14638,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_htmlhelp_hhp_hhc_skeleton(source, path, band=band)
     if suf in (".i18n", ".l10n", ".bio", ".psv"):
         return extract_i18n_bio_psv_skeleton(source, path, band=band)
+    if suf in (".theme", ".cursor"):
+        return extract_theme_cursor_cfg_skeleton(source, path, band=band)
+    if suf in (".wx", ".altium", ".orcad", ".allegro"):
+        return extract_wx_eda_altium_skeleton(source, path, band=band)
+    if suf in (".oai", ".marc", ".acn", ".acr"):
+        return extract_oai_marc_acronym_skeleton(source, path, band=band)
+    if suf in (".fwf", ".adv", ".sbx"):
+        return extract_fwf_adv_sbx_skeleton(source, path, band=band)
+    if suf in (".plg", ".at", ".acausal", ".simulink"):
+        return extract_plg_at_simulink_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v345"
+    assert PARSER_CACHE_VERSION == "prism-skel-v347"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11166,6 +11166,58 @@ def test_tier215_extractors() -> None:
     ievs = extract_skeleton(i1, "en.i18n")
     _assert_disjoint_invariants(ievs, len(i1.splitlines()))
     assert len(ievs) >= 2, ievs
+
+
+def test_tier216_extractors() -> None:
+    """Tier-216 (#1062-#1066 -> 1,066 Universal Languages, Prism v26.3)."""
+    # 1. Desktop Theme / Cursor Config (.theme, #1062)
+    th = "[Icon Theme]\nName=Adwaita\n[48x48/apps]\nSize=48\n"
+    tevs = extract_skeleton(th, "index.theme")
+    _assert_disjoint_invariants(tevs, len(th.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 2. wxWidgets / Altium / OrCAD / Allegro EDA (.wx, #1063)
+    wx = '<object class="wxFrame" name="MainFrame">\n  <title>App</title>\n</object>\n'
+    wevs = extract_skeleton(wx, "ui.wx")
+    _assert_disjoint_invariants(wevs, len(wx.splitlines()))
+    assert len(wevs) >= 1, wevs
+
+    # 3. OAI-PMH / MARC / TeX Acronym (.marc, #1064)
+    mc = "=LDR  00500nam  2200157Ia 4500\n=245  10$aCompiler Design\n"
+    mevs = extract_skeleton(mc, "cat.marc")
+    _assert_disjoint_invariants(mevs, len(mc.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. Fixed-Width / Interactive Fiction (.adv, #1065)
+    ad = "ROOM Entrance\n  desc: Dark cave.\nITEM Lantern\n  desc: Brass lamp.\n"
+    aevs = extract_skeleton(ad, "cave.adv")
+    _assert_disjoint_invariants(aevs, len(ad.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 5. Prolog Alt / GNU At / Simulink (.at, #1066)
+    at = "AT_SETUP([lexer basics])\nAT_CHECK([run_lex], [0])\nAT_CLEANUP\nAT_SETUP([parser basics])\nAT_CLEANUP\n"
+    atevs = extract_skeleton(at, "suite.at")
+    _assert_disjoint_invariants(atevs, len(at.splitlines()))
+    assert len(atevs) >= 2, atevs
+
+
+def test_haskell_haddock_blank_and_inlinable_pragma_heal() -> None:
+    """Wave 222 real-OSS heal (parsec_hs): attach blank-separated `-- |` Haddock & merge across `{-# INLINABLE #-}`."""
+    src = (
+        "module Demo where\n\n"
+        "-- | Parses any character in @cs@.\n"
+        "--\n"
+        "-- > vowel = oneOf \"aeiou\"\n\n"
+        "oneOf :: [Char] -> Char\n"
+        "{-# INLINABLE oneOf #-}\n"
+        "oneOf cs = head cs\n"
+    )
+    evs = extract_skeleton(src, "Demo.hs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    fn_evs = [e for e in evs if e.kind == "func"]
+    assert len(fn_evs) == 1, fn_evs
+    assert fn_evs[0].event_id.endswith("::oneOf")
+    assert fn_evs[0].start_line == 3 and fn_evs[0].end_line == 9, fn_evs[0]
 
 
 

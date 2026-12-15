@@ -1946,9 +1946,35 @@ def _attach_haskell_leading(lines: Sequence[str], idx: int, floor: int) -> int:
     """Attach leading `--` / `{- ... -}` Haddock comments and `{-# ... #-}` pragmas above a col-0 decl."""
     cur = idx
     in_block = False
+    bridged_blank = False
     while cur > floor:
         prev = lines[cur - 1].strip()
         if not prev:
+            # Haddock allows a blank line between a `-- |` / `{-|` doc block and its declaration.
+            if not in_block and not bridged_blank and cur - 2 >= floor:
+                above = lines[cur - 2].strip()
+                if above.startswith("--") or above.endswith("-}"):
+                    # Verify the block immediately above actually carries a Haddock doc marker (`-- |` or `{-|`)
+                    scan = cur - 2
+                    has_haddock = False
+                    if above.startswith("--"):
+                        while scan >= floor and lines[scan].strip().startswith("--"):
+                            st_s = lines[scan].strip()
+                            if st_s.startswith("-- |"):
+                                has_haddock = True
+                            scan -= 1
+                    else:
+                        while scan >= floor:
+                            st_s = lines[scan].strip()
+                            if st_s.startswith("{-|"):
+                                has_haddock = True
+                            if "{-" in st_s:
+                                break
+                            scan -= 1
+                    if has_haddock:
+                        bridged_blank = True
+                        cur -= 1
+                        continue
             break
         if in_block:
             cur -= 1
@@ -2162,8 +2188,17 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             j = end_idx + 1
             while j < n:
                 k = j
-                while k < n and (not lines[k].strip() or lines[k].startswith("#")):
-                    k += 1
+                while k < n:
+                    st_k = lines[k].strip()
+                    if not st_k or lines[k].startswith("#"):
+                        k += 1
+                        continue
+                    if st_k.startswith("{-#"):
+                        while k < n and "-}" not in lines[k]:
+                            k += 1
+                        k += 1
+                        continue
+                    break
                 if k >= n or lines[k][0].isspace() or not masked[k].strip():
                     break
                 m_next = _HS_EQ_RX.match(masked[k])
