@@ -1163,6 +1163,11 @@ __all__ = [
     "extract_lut_sxml_bencode_skeleton",
     "extract_tinker_hin_rsmi_skeleton",
     "extract_cdxj_mail_rsync_skeleton",
+    "extract_bazel_puppet_sys_skeleton",
+    "extract_unix_svc_desktop_skeleton",
+    "extract_isi_ciw_vcal_skeleton",
+    "extract_iscas_tek_rinex_skeleton",
+    "extract_fontforge_pe_earley_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2021,6 +2026,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".lut", ".sxml", ".bencode",
         ".txyz", ".hin", ".rsmi", ".nwc", ".qcout", ".gout",
         ".cdxj", ".surt", ".weechat", ".irssi", ".mutt", ".msmtprc", ".isyncrc", ".rsyncd",
+        ".build", ".workspace", ".module", ".puppet", ".initramfs",
+        ".services", ".protocols", ".applications", ".autostart", ".abook",
+        ".isi", ".ciw", ".vcal", ".htgroups",
+        ".iscas", ".aig", ".tek", ".rinex2", ".rinex3", ".dcb",
+        ".pe", ".earley", ".underload", ".lazy", ".grass",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12885,6 +12895,36 @@ def extract_cdxj_mail_rsync_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_bazel_puppet_sys_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier226 import extract_bazel_puppet_sys_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_unix_svc_desktop_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier226 import extract_unix_svc_desktop_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_isi_ciw_vcal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier226 import extract_isi_ciw_vcal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_iscas_tek_rinex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier226 import extract_iscas_tek_rinex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fontforge_pe_earley_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier226 import extract_fontforge_pe_earley_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15222,6 +15262,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_tinker_hin_rsmi_skeleton(source, path, band=band)
     if suf in (".cdxj", ".surt", ".weechat", ".irssi", ".mutt", ".msmtprc", ".isyncrc", ".rsyncd"):
         return extract_cdxj_mail_rsync_skeleton(source, path, band=band)
+    if suf in (".build", ".workspace", ".module", ".puppet", ".initramfs"):
+        return extract_bazel_puppet_sys_skeleton(source, path, band=band)
+    if suf in (".services", ".protocols", ".applications", ".autostart", ".abook"):
+        return extract_unix_svc_desktop_skeleton(source, path, band=band)
+    if suf in (".isi", ".ciw", ".vcal", ".htgroups"):
+        return extract_isi_ciw_vcal_skeleton(source, path, band=band)
+    if suf in (".iscas", ".aig", ".tek", ".rinex2", ".rinex3", ".dcb"):
+        return extract_iscas_tek_rinex_skeleton(source, path, band=band)
+    if suf in (".pe", ".earley", ".underload", ".lazy", ".grass"):
+        return extract_fontforge_pe_earley_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

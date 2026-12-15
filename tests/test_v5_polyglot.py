@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v363"
+    assert PARSER_CACHE_VERSION == "prism-skel-v365"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11726,6 +11726,63 @@ def test_cpp_trailing_attr_macro_and_ts_multiline_ns_assign() -> None:
     assert "assert.arrayLength" in by_name and by_name["assert.arrayLength"].kind == "func", by_name
     assert "assert.asyncCheck" in by_name and by_name["assert.asyncCheck"].kind == "async_func", by_name
     assert by_name["assert.arrayLength"].start_line == 4 and by_name["assert.arrayLength"].end_line == 10
+
+
+def test_tier226_extractors() -> None:
+    """Tier-226 (#1112-#1116 -> 1,116 Universal Languages, Prism v27.3)."""
+    # 1. Bazel/Puppet/Initramfs (.build/.workspace/.puppet, #1112)
+    bzl = 'cc_library(\n    name = "core",\n)\ncc_test(\n    name = "core_test",\n)\n'
+    bevs = extract_skeleton(bzl, "core.build")
+    _assert_disjoint_invariants(bevs, len(bzl.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 2. Unix Services/Protocols & Desktop (.services/.abook, #1113)
+    svc = "http 80/tcp\nhttps 443/tcp\nssh 22/tcp\n"
+    sevs = extract_skeleton(svc, "net.services")
+    _assert_disjoint_invariants(sevs, len(svc.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 3. Bibliography ISI/CIW & VCal (.isi/.vcal/.htgroups, #1114)
+    isi = "PT J\nAU Smith, J.\nTI Fast Prism\nER\nPT J\nAU Doe, A.\nER\n"
+    ievs = extract_skeleton(isi, "refs.isi")
+    _assert_disjoint_invariants(ievs, len(isi.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 4. Hardware ISCAS/AIG/TekHex & RINEX (.iscas/.aig/.rinex3, #1115)
+    isc = "INPUT(a)\nINPUT(b)\nOUTPUT(z)\nz = AND(a, b)\n"
+    aevs = extract_skeleton(isc, "and2.iscas")
+    _assert_disjoint_invariants(aevs, len(isc.splitlines()))
+    assert len(aevs) >= 3, aevs
+    aig = "aag 3 2 0 1 1\n2\n4\n6\n6 2 4\n"
+    aig_evs = extract_skeleton(aig, "and2.aig")
+    _assert_disjoint_invariants(aig_evs, len(aig.splitlines()))
+    assert len(aig_evs) >= 1, aig_evs
+
+    # 5. FontForge PE & Grammar/Esoteric (.pe/.earley, #1116)
+    pe = 'Open($1)\nGenerate("out.ttf")\nClose()\n'
+    pevs = extract_skeleton(pe, "build.pe")
+    _assert_disjoint_invariants(pevs, len(pe.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_php_guarded_define_config_core_heal() -> None:
+    """Core Heal #18: PHP guarded `defined('X') or define('X', ...)` config constants."""
+    php = (
+        "<?php\n"
+        "// Site name\n"
+        "defined('SITE_NAME') or define('SITE_NAME', 'Gazelle');\n"
+        "defined('SITE_HOST') || define('SITE_HOST', 'localhost');\n"
+        "!defined('PG_DSN') && define(\n"
+        "    'PG_DSN',\n"
+        "    'pgsql:host=localhost'\n"
+        ");\n"
+    )
+    evs = extract_skeleton(php, "config.php")
+    _assert_disjoint_invariants(evs, len(php.splitlines()))
+    names = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert "SITE_NAME" in names and names["SITE_NAME"].start_line == 2 and names["SITE_NAME"].end_line == 3, names
+    assert "SITE_HOST" in names and names["SITE_HOST"].start_line == 4 and names["SITE_HOST"].end_line == 4, names
+    assert "PG_DSN" in names and names["PG_DSN"].start_line == 5 and names["PG_DSN"].end_line == 8, names
 
 
 

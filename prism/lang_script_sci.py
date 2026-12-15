@@ -257,8 +257,10 @@ _PHP_RETURN_RX = re.compile(r"^return\s*(?:\[|array\s*\(|new\b)")
 _PHP_TOP_VAR_RX = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _PHP_STATIC_CALL_RX = re.compile(r"^\\?([A-Za-z_][A-Za-z0-9_\\]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _PHP_OBJ_CALL_RX = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)->([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-_PHP_DEFINE_RX = re.compile(r"^\\?define\s*\(")
-_PHP_DEFINE_NAME_RX = re.compile(r"define\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_\\]*)['\"]")
+_PHP_DEFINE_RX = re.compile(
+    r"^(?:\\?define\s*\(|!?\s*\\?defined\s*\([^)]*\)\s*(?:or|\|\||and|&&)\s*\\?define\s*\()"
+)
+_PHP_DEFINE_NAME_RX = re.compile(r"(?<!defined)\bdefine\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_\\]*)['\"]")
 
 
 def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -438,7 +440,7 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
             continue
 
         if _PHP_DEFINE_RX.match(s):
-            m_dn = _PHP_DEFINE_NAME_RX.search(lines[i])
+            m_dn = _PHP_DEFINE_NAME_RX.search(" ".join(lines[i : min(n, i + 3)]))
             dname = (m_dn.group(1).rsplit("\\", 1)[-1]) if m_dn else f"define_L{i + 1}"
             first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
             close_idx = _find_php_stmt_end(masked, i, n)
