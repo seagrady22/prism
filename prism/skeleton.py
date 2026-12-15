@@ -1198,6 +1198,11 @@ __all__ = [
     "extract_golf_esolang_array_skeleton",
     "extract_cicd_pipeline_tool_skeleton",
     "extract_nzb_synctex_policy_skeleton",
+    "extract_rhythm_chart_step_skeleton",
+    "extract_finance_xhb_peppol_skeleton",
+    "extract_linux_autofs_boot_skeleton",
+    "extract_dns_route_daemon_skeleton",
+    "extract_soap_physics_input_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2091,6 +2096,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vyxal", ".jelly", ".golfscript", ".cjam", ".05ab1e", ".matl", ".brachylog", ".rockstar",
         ".jenkins", ".tekton", ".argo", ".azure", ".husky", ".commitlint", ".eslint", ".prettier",
         ".nzb", ".synctex", ".forward", ".cyrus", ".security",
+        ".tja", ".dwi", ".pms",
+        ".xhb", ".peppol", ".bai", ".cii", ".zugferd",
+        ".blacklist", ".autofs", ".boot", ".mtab",
+        ".dns", ".bind9", ".pdns", ".ripd", ".isisd",
+        ".soap", ".wannier90", ".qespresso", ".yambo", ".phonopy", ".cfour",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13165,6 +13175,36 @@ def extract_nzb_synctex_policy_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_rhythm_chart_step_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier233 import extract_rhythm_chart_step_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_finance_xhb_peppol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier233 import extract_finance_xhb_peppol_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_linux_autofs_boot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier233 import extract_linux_autofs_boot_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dns_route_daemon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier233 import extract_dns_route_daemon_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_soap_physics_input_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier233 import extract_soap_physics_input_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15572,6 +15612,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cicd_pipeline_tool_skeleton(source, path, band=band)
     if suf in (".nzb", ".synctex", ".forward", ".cyrus", ".security"):
         return extract_nzb_synctex_policy_skeleton(source, path, band=band)
+    if suf in (".tja", ".dwi", ".pms"):
+        return extract_rhythm_chart_step_skeleton(source, path, band=band)
+    if suf in (".xhb", ".peppol", ".bai", ".cii", ".zugferd"):
+        return extract_finance_xhb_peppol_skeleton(source, path, band=band)
+    if suf in (".blacklist", ".autofs", ".boot", ".mtab"):
+        return extract_linux_autofs_boot_skeleton(source, path, band=band)
+    if suf in (".dns", ".bind9", ".pdns", ".ripd", ".isisd"):
+        return extract_dns_route_daemon_skeleton(source, path, band=band)
+    if suf in (".soap", ".wannier90", ".qespresso", ".yambo", ".phonopy", ".cfour"):
+        return extract_soap_physics_input_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

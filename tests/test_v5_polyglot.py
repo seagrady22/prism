@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v374"
+    assert PARSER_CACHE_VERSION == "prism-skel-v375"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12048,6 +12048,39 @@ def test_csharp_top_level_control_stmt_not_func() -> None:
     kinds = [(e.event_id.split("::", 1)[1], e.kind) for e in evs]
     assert not any(k == "func" for _, k in kinds), kinds
     assert any(name == "top_level" and k == "block" for name, k in kinds), kinds
+
+
+def test_tier233_extractors() -> None:
+    """Tier-233 (#1147-#1151 -> 1,151 Universal Languages, Prism v28.0)."""
+    # 1. Rhythm-Game Chart & Stepfile Specs (.tja/.dwi/.pms, #1147)
+    tja = "TITLE:Sample Track\nBPM:180\nCOURSE:Oni\n#START\n10201020,\n#END\n"
+    tevs = extract_skeleton(tja, "song.tja")
+    _assert_disjoint_invariants(tevs, len(tja.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 2. HomeBank, Peppol & BAI Financial Specs (.xhb/.peppol/.bai, #1148)
+    xhb = '<homebank v="1.4">\n  <account key="1" name="Checking"/>\n  <cat key="1" name="Food"/>\n</homebank>\n'
+    xevs = extract_skeleton(xhb, "budget.xhb")
+    _assert_disjoint_invariants(xevs, len(xhb.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+    # 3. Linux Blacklist, AutoFS & Boot Specs (.blacklist/.autofs/.boot, #1149)
+    bl = "blacklist nouveau\noptions nouveau modeset=0\ninstall firewire-core /bin/true\n"
+    bevs = extract_skeleton(bl, "gpu.blacklist")
+    _assert_disjoint_invariants(bevs, len(bl.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. DNS Zone & Routing Daemon Configs (.dns/.bind9/.pdns, #1150)
+    dns = "$TTL 3600\n@ IN SOA ns1.example.com. admin.example.com. (1 3600 600 86400 300)\nwww IN A 93.184.216.34\n"
+    devs = extract_skeleton(dns, "example.dns")
+    _assert_disjoint_invariants(devs, len(dns.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. SOAP Envelope & Physics Input Specs (.soap/.qespresso/.phonopy, #1151)
+    soap = "<soap:Envelope>\n  <soap:Header/>\n  <soap:Body>\n    <GetPriceRequest/>\n  </soap:Body>\n</soap:Envelope>\n"
+    sevs = extract_skeleton(soap, "req.soap")
+    _assert_disjoint_invariants(sevs, len(soap.splitlines()))
+    assert len(sevs) >= 2, sevs
 
 
 
