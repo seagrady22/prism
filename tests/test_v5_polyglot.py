@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v375"
+    assert PARSER_CACHE_VERSION == "prism-skel-v377"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12081,6 +12081,63 @@ def test_tier233_extractors() -> None:
     sevs = extract_skeleton(soap, "req.soap")
     _assert_disjoint_invariants(sevs, len(soap.splitlines()))
     assert len(sevs) >= 2, sevs
+
+
+def test_tier234_extractors() -> None:
+    """Tier-234 (#1152-#1156 -> 1,156 Universal Languages, Prism v28.1)."""
+    # 1. Line-Delimited JSON & Structured Logs (.ldjson/.log, #1152)
+    ldj = '{"event":"boot","ts":1}\n{"event":"ready","ts":2}\n'
+    levs = extract_skeleton(ldj, "events.ldjson")
+    _assert_disjoint_invariants(levs, len(ldj.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 2. EDA ERC & SPICE3 Netlists (.erc/.spice3, #1153)
+    sp = ".SUBCKT opamp in+ in- out\n.MODEL nmos NMOS\n.TRAN 1n 10u\n.ENDS\n"
+    eevs = extract_skeleton(sp, "amp.spice3")
+    _assert_disjoint_invariants(eevs, len(sp.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 3. JS/TS Bundler & Linter Configs (.webpack/.babel/.vite, #1154)
+    wp = 'module.exports = {\n  entry: "./src/index.ts",\n  plugins: []\n}\n'
+    wevs = extract_skeleton(wp, "app.webpack")
+    _assert_disjoint_invariants(wevs, len(wp.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 4. Molecular & Electronic-Structure Decks (.octopus/.gromacs/.gaussian, #1155)
+    oct_src = "CalculationMode = gs\n%Coordinates\n 'H' | 0 | 0 | 0\n%\nRadius = 5.0\n"
+    oevs = extract_skeleton(oct_src, "inp.octopus")
+    _assert_disjoint_invariants(oevs, len(oct_src.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 5. L-System, Packrat & FamiTracker Specs (.packrat/.famitracker, #1156)
+    pk = "Expr <- Term ('+' Term)*\nTerm <- [0-9]+\n"
+    pevs = extract_skeleton(pk, "expr.packrat")
+    _assert_disjoint_invariants(pevs, len(pk.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_cpp20_template_braced_default_initializer() -> None:
+    """Core Heal #22: C++20 `template<..., Cfg cfg = {}> requires ... class Camera` must parse class & methods."""
+    src = (
+        "namespace omath {\n"
+        "template<class Mat, class Trait, Axes axes = {}, class Num = float>\n"
+        "requires CameraConcept<Trait, Mat>\n"
+        "class Camera final {\n"
+        "public:\n"
+        "    constexpr Camera() noexcept {}\n"
+        "    constexpr float aspect() const noexcept { return 1.0f; }\n"
+        "    void set_fov(float f) noexcept { m_fov = f; }\n"
+        "private:\n"
+        "    float m_fov = 90.0f;\n"
+        "};\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "camera.hpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    names = [(e.event_id.split("::", 1)[1], e.kind) for e in evs]
+    assert ("omath.Camera", "class") in names, names
+    assert ("omath.Camera.aspect", "method") in names, names
+    assert ("omath.Camera.set_fov", "method") in names, names
 
 
 

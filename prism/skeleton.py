@@ -1203,6 +1203,11 @@ __all__ = [
     "extract_linux_autofs_boot_skeleton",
     "extract_dns_route_daemon_skeleton",
     "extract_soap_physics_input_skeleton",
+    "extract_ldjson_struct_log_skeleton",
+    "extract_eda_erc_spice3_skeleton",
+    "extract_js_bundler_linter_cfg_skeleton",
+    "extract_mol_elec_sim_deck_skeleton",
+    "extract_lsys_packrat_tracker_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2101,6 +2106,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".blacklist", ".autofs", ".boot", ".mtab",
         ".dns", ".bind9", ".pdns", ".ripd", ".isisd",
         ".soap", ".wannier90", ".qespresso", ".yambo", ".phonopy", ".cfour",
+        ".ldjson", ".log",
+        ".erc", ".spice3",
+        ".webpack", ".rollup", ".vite", ".esbuild", ".babel", ".stylelint", ".grunt", ".gulp", ".parcel",
+        ".gromacs", ".openmm", ".hoomd", ".dlpoly", ".gaussian", ".mrcc", ".bagel", ".octopus",
+        ".lindenmayer", ".packrat", ".famitracker", ".magefile", ".whitespace",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4382,7 +4392,7 @@ def _cpp_match_balanced(toks: Sequence[_CppTok], idx: int, open_ch: str, close_c
     return limit - 1
 
 
-def _cpp_skip_angles(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
+def _cpp_skip_angles(toks: Sequence[_CppTok], idx: int, limit: int, *, allow_braces: bool = False) -> int:
     """Given `toks[idx].text == '<'`, return index of matching `'>'` (respecting `(...)` / `[...]`)."""
     depth = 0
     k = idx
@@ -4397,6 +4407,12 @@ def _cpp_skip_angles(toks: Sequence[_CppTok], idx: int, limit: int) -> int:
         if t.text == "[":
             k = _cpp_match_balanced(toks, k, "[", "]", limit) + 1
             continue
+        if allow_braces and t.text == "{" and depth > 0:
+            # C++20 structural non-type template default initializer: `template<..., CameraAxes axes = {}>`
+            close_b = _cpp_match_balanced(toks, k, "{", "}", limit)
+            if close_b < limit and not any(toks[j].text == ";" for j in range(k + 1, close_b)):
+                k = close_b + 1
+                continue
         if t.text == "<":
             depth += 1
         elif t.text == ">":
@@ -5107,7 +5123,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
             while cur < hi and code_toks[cur].kind == "IDENT" and code_toks[cur].text == "template":
                 if cur + 1 < hi and code_toks[cur + 1].text == "<":
                     has_template = True
-                    cur = _cpp_skip_angles(code_toks, cur + 1, hi) + 1
+                    cur = _cpp_skip_angles(code_toks, cur + 1, hi, allow_braces=True) + 1
                     if cur < hi and code_toks[cur].kind == "IDENT" and code_toks[cur].text == "requires":
                         cur = _cpp_skip_requires_clause(code_toks, cur, hi)
                 else:
@@ -13205,6 +13221,36 @@ def extract_soap_physics_input_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_ldjson_struct_log_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier234 import extract_ldjson_struct_log_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eda_erc_spice3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier234 import extract_eda_erc_spice3_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_js_bundler_linter_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier234 import extract_js_bundler_linter_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_mol_elec_sim_deck_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier234 import extract_mol_elec_sim_deck_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lsys_packrat_tracker_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier234 import extract_lsys_packrat_tracker_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15622,6 +15668,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_dns_route_daemon_skeleton(source, path, band=band)
     if suf in (".soap", ".wannier90", ".qespresso", ".yambo", ".phonopy", ".cfour"):
         return extract_soap_physics_input_skeleton(source, path, band=band)
+    if suf in (".ldjson", ".log"):
+        return extract_ldjson_struct_log_skeleton(source, path, band=band)
+    if suf in (".erc", ".spice3"):
+        return extract_eda_erc_spice3_skeleton(source, path, band=band)
+    if suf in (".webpack", ".rollup", ".vite", ".esbuild", ".babel", ".stylelint", ".grunt", ".gulp", ".parcel"):
+        return extract_js_bundler_linter_cfg_skeleton(source, path, band=band)
+    if suf in (".gromacs", ".openmm", ".hoomd", ".dlpoly", ".gaussian", ".mrcc", ".bagel", ".octopus"):
+        return extract_mol_elec_sim_deck_skeleton(source, path, band=band)
+    if suf in (".lindenmayer", ".packrat", ".famitracker", ".magefile", ".whitespace"):
+        return extract_lsys_packrat_tracker_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
