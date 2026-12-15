@@ -703,6 +703,11 @@ __all__ = [
     "extract_fpga_hwh_qsys_soc_skeleton",
     "extract_extxyz_gromacs_rtp_chem_skeleton",
     "extract_ead_onix_ubl_archive_xml_skeleton",
+    "extract_quadlet_butane_cloudinit_sys_skeleton",
+    "extract_jte_pebble_volt_tpl_web_skeleton",
+    "extract_gabc_pmx_humdrum_music_skeleton",
+    "extract_ncml_citygml_landxml_geo_skeleton",
+    "extract_gimple_ghc_stg_compiler_ir_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1038,6 +1043,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".hwh", ".qsys", ".sopcinfo", ".ipx", ".ldc", ".prf", ".gao",
         ".extxyz", ".rtp", ".ff", ".hdb_gmx",
         ".ead", ".onix", ".nitf", ".newsml", ".ubl", ".sitemap",
+        ".container", ".kube", ".butane", ".ignition", ".cloudinit", ".uenv",
+        ".jte", ".peb", ".volt", ".tpl", ".eta_html", ".eta_js",
+        ".gabc", ".pmx", ".mup", ".humdrum", ".lytex",
+        ".ncml", ".citygml", ".landxml", ".ifcxml", ".fgdc", ".grads",
+        ".gim", ".core_hs", ".stg", ".s_expr", ".wat2", ".bc_ll",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8684,6 +8694,36 @@ def extract_ead_onix_ubl_archive_xml_skeleton(source: str, path: str, *, band: s
     return _fn(source, path, band=band)
 
 
+def extract_quadlet_butane_cloudinit_sys_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier134 import extract_quadlet_butane_cloudinit_sys_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jte_pebble_volt_tpl_web_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier134 import extract_jte_pebble_volt_tpl_web_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gabc_pmx_humdrum_music_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier134 import extract_gabc_pmx_humdrum_music_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ncml_citygml_landxml_geo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier134 import extract_ncml_citygml_landxml_geo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gimple_ghc_stg_compiler_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier134 import extract_gimple_ghc_stg_compiler_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9993,6 +10033,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_extxyz_gromacs_rtp_chem_skeleton(source, path, band=band)
     if suf in (".ead", ".onix", ".nitf", ".newsml", ".ubl", ".sitemap"):
         return extract_ead_onix_ubl_archive_xml_skeleton(source, path, band=band)
+    if suf in (".container", ".kube", ".butane", ".ignition", ".cloudinit", ".uenv"):
+        return extract_quadlet_butane_cloudinit_sys_skeleton(source, path, band=band)
+    if suf in (".jte", ".peb", ".volt", ".tpl", ".eta_html", ".eta_js"):
+        return extract_jte_pebble_volt_tpl_web_skeleton(source, path, band=band)
+    if suf in (".gabc", ".pmx", ".mup", ".humdrum", ".lytex"):
+        return extract_gabc_pmx_humdrum_music_skeleton(source, path, band=band)
+    if suf in (".ncml", ".citygml", ".landxml", ".ifcxml", ".fgdc", ".grads"):
+        return extract_ncml_citygml_landxml_geo_skeleton(source, path, band=band)
+    if suf in (".gim", ".core_hs", ".stg", ".s_expr", ".wat2", ".bc_ll"):
+        return extract_gimple_ghc_stg_compiler_ir_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

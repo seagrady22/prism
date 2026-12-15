@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v213"
+    assert PARSER_CACHE_VERSION == "prism-skel-v214"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7140,6 +7140,38 @@ def test_scala3_braceless_enum_indentation() -> None:
     assert enum_ev.start_line == 3 and enum_ev.end_line == 8
     obj_evs = [e for e in evs if e.start_line == 10]
     assert len(obj_evs) == 1 and obj_evs[0].end_line == 11
+
+
+def test_tier134_quadlet_jte_gabc_ncml_gimple_extractors() -> None:
+    # 1. Podman Quadlet / Butane / Ignition (.container/.kube/.butane, #652)
+    qd = "[Unit]\nDescription=Prism\n\n[Container]\nImage=ghcr.io/prism:latest\n"
+    qevs = extract_skeleton(qd, "prism.container")
+    _assert_disjoint_invariants(qevs, len(qd.splitlines()))
+    assert any("unit:Container" in e.event_id for e in qevs)
+
+    # 2. Java-JTE / Pebble / Phalcon-Volt / Tpl (.jte/.peb/.volt/.tpl, #653)
+    jte = '@param String title\n<h1>${title}</h1>\n{{- define "footer" }}\n<footer>ok</footer>\n{{- end }}\n'
+    jevs = extract_skeleton(jte, "page.jte")
+    _assert_disjoint_invariants(jevs, len(jte.splitlines()))
+    assert any("tpl:footer" in e.event_id for e in jevs)
+
+    # 3. Gregorian GABC / PMX / Humdrum (.gabc/.pmx/.humdrum, #654)
+    gabc = "name: Kyrie;\nmode: 1;\n%%\n(c4) Ky(f)ri(g)e(h)\n"
+    gevs = extract_skeleton(gabc, "kyrie.gabc")
+    _assert_disjoint_invariants(gevs, len(gabc.splitlines()))
+    assert any("gabc:chant_body" in e.event_id for e in gevs)
+
+    # 4. Geospatial NcML / CityGML / LandXML (.ncml/.citygml/.landxml, #655)
+    ncml = '<netcdf>\n  <dimension name="time" length="10"/>\n  <variable name="temp" type="float"/>\n</netcdf>\n'
+    nevs = extract_skeleton(ncml, "grid.ncml")
+    _assert_disjoint_invariants(nevs, len(ncml.splitlines()))
+    assert any("geo:temp" in e.event_id for e in nevs)
+
+    # 5. Compiler IRs GCC-GIMPLE / GHC-STG (.gim/.stg/.s_expr, #656)
+    gim = "main (int argc)\n{\n  return 0;\n}\n"
+    ievs = extract_skeleton(gim, "dump.gim")
+    _assert_disjoint_invariants(ievs, len(gim.splitlines()))
+    assert any("ir:main" in e.event_id for e in ievs)
 
 
 

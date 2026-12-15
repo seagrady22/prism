@@ -48,6 +48,7 @@ _NATIVE_JIT_DECORATOR_RX = re.compile(
     r"^(?:(?:numba|nb|cuda|triton|jax|torch\.jit|cython|wp|warp|ti|taichi)\.)?"
     r"(?:njit|jit|vectorize|guvectorize|stencil|cfunc|ccall|script|compile|kernel|aot_compile)$"
     r"|^(?:wp|warp|ti|taichi|triton|cuda|numba|nb)\.(?:func|device|jit|njit|kernel)$"
+    r"|(?:^|\.)(?:njit|guvectorize|cfunc|aot_compile)$"
 )
 
 
