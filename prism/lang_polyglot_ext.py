@@ -2389,6 +2389,11 @@ def _find_ocaml_item_end(
         if ms:
             last_code = j
         if is_container and saw_struct and depth == 0 and ms.endswith("end"):
+            nxt = j + 1
+            while nxt < end_lim and not masked[nxt].strip():
+                nxt += 1
+            if nxt < end_lim and masked[nxt].strip().startswith(("=", ":", "(", ")", "->", "with ")):
+                continue
             return j
     return last_code
 
@@ -2577,24 +2582,36 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 hdr_idx = len(events)
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
-                # Recurse into multi-line `struct ... end` / `sig ... end` bodies (skipping `sig` inside functor params `(AM: sig ... end)`)
-                struct_line: int | None = None
+                # Recurse into multi-line `struct ... end` / `sig ... end` bodies.
+                # Skip `sig ... end` inside functor params `(U: sig ... end)` AND prefer `= struct` over a preceding `: sig ... end` return signature.
+                first_struct_line: int | None = None
+                first_sig_line: int | None = None
                 pdepth = 0
-                for k in range(i, min(i + 40, close_idx + 1)):
+                bdepth = 0
+                for k in range(i, close_idx + 1):
                     mk = masked[k]
-                    pd_line = pdepth
-                    for tok in re.finditer(r"[()]|\b(?:struct|sig)\b", mk):
+                    for tok in re.finditer(r"[()]|\b(?:struct|sig|object|begin|end)\b", mk):
                         t = tok.group(0)
                         if t == "(":
-                            pd_line += 1
+                            pdepth += 1
                         elif t == ")":
-                            pd_line = max(0, pd_line - 1)
-                        elif pd_line == 0:
-                            struct_line = k
-                            break
-                    if struct_line is not None:
+                            pdepth = max(0, pdepth - 1)
+                        elif t == "end":
+                            bdepth = max(0, bdepth - 1)
+                        elif t in ("object", "begin"):
+                            bdepth += 1
+                        elif t == "sig":
+                            if pdepth == 0 and bdepth == 0 and first_sig_line is None:
+                                first_sig_line = k
+                            bdepth += 1
+                        elif t == "struct":
+                            if pdepth == 0 and bdepth == 0:
+                                first_struct_line = k
+                                break
+                            bdepth += 1
+                    if first_struct_line is not None:
                         break
-                    pdepth = pd_line
+                struct_line = first_struct_line if first_struct_line is not None else first_sig_line
                 if close_idx > i + 2 and struct_line is not None:
                     inner_ind = _ocaml_body_indent(lines, masked, struct_line + 1, close_idx, indent)
                     if inner_ind is not None:

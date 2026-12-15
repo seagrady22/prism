@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v333"
+    assert PARSER_CACHE_VERSION == "prism-skel-v335"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10843,6 +10843,63 @@ def test_tier208_extractors() -> None:
     vevs = extract_skeleton(cv, "q.cvc5")
     _assert_disjoint_invariants(vevs, len(cv.splitlines()))
     assert len(vevs) >= 4, vevs
+
+
+def test_tier209_extractors() -> None:
+    """Tier-209 (#1027-#1031 -> 1,031 Universal Languages, Prism v25.6)."""
+    # 1. JShell / Groovy DSL (.jsh/.gant, #1027)
+    js = "import java.util.*;\nclass Helper {\n  void run() {}\n}\n"
+    jevs = extract_skeleton(js, "init.jsh")
+    _assert_disjoint_invariants(jevs, len(js.splitlines()))
+    assert len(jevs) >= 3, jevs
+
+    # 2. Pharo / Squeak (.pharo, #1028)
+    ph = "Object subclass: #Point2D!\n!Point2D methodsFor: 'accessing'!\nx: val\n  x := val!\n"
+    pevs = extract_skeleton(ph, "point.pharo")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 3. CNC Firmware Config (.klipper/.grbl, #1029)
+    kl = "[stepper_x]\nstep_pin: PF0\n[extruder]\nnozzle_diameter: 0.4\n"
+    kevs = extract_skeleton(kl, "printer.klipper")
+    _assert_disjoint_invariants(kevs, len(kl.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 4. Thymeleaf / Kid / Rocker (.thymeleaf, #1030)
+    th = '<div th:fragment="header">\n  <h1>Title</h1>\n</div>\n<section>\n  <p>Body</p>\n</section>\n'
+    tevs = extract_skeleton(th, "view.thymeleaf")
+    _assert_disjoint_invariants(tevs, len(th.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 5. OpenCL C++ / SYCL DPC++ (.clc, #1031)
+    cl = "#include <sycl/sycl.hpp>\n__kernel void saxpy(float a, __global float* x) {\n  x[0] *= a;\n}\n"
+    cevs = extract_skeleton(cl, "saxpy.clc")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_ocaml_functor_return_sig_before_struct() -> None:
+    """Wave 215 heal: OCaml `module Make (U: sig ... end) : sig ... end = struct ... end` walks the `struct` body."""
+    src = (
+        "module Make\n"
+        "  (O : Config)\n"
+        "  (U : sig\n"
+        "    val helper : int -> int\n"
+        "  end)\n"
+        "  :\n"
+        "  sig\n"
+        "    val run : int -> int\n"
+        "  end\n"
+        "  =\n"
+        "struct\n"
+        "  let step x = U.helper x + 1\n"
+        "  let run x = step x\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "interpreter.ml")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::", 1)[1] for e in evs}
+    assert "Make" in ids and "Make.step" in ids and "Make.run" in ids, ids
 
 
 

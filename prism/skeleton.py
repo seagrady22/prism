@@ -1078,6 +1078,11 @@ __all__ = [
     "extract_racket_dat_lpy_skeleton",
     "extract_arch_asm_rv_arm64_skeleton",
     "extract_cvc5_byacc_skeleton",
+    "extract_jshell_groovy_dsl_skeleton",
+    "extract_pharo_squeak_skeleton",
+    "extract_cnc_firmware_cfg_skeleton",
+    "extract_java_tpl_thymeleaf_skeleton",
+    "extract_opencl_dpcpp_kernel_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1850,6 +1855,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rktl", ".rktd", ".lpy",
         ".rv32", ".rv64", ".arm64", ".x64",
         ".cvc5", ".byacc",
+        ".jsh", ".gant", ".spock", ".geb", ".grails",
+        ".pharo", ".squeak",
+        ".grbl", ".marlin", ".klipper",
+        ".thymeleaf", ".kid", ".rocker",
+        ".clc", ".dpcpp",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11915,6 +11925,36 @@ def extract_cvc5_byacc_skeleton(source: str, path: str, *, band: str | None = No
     return _fn(source, path, band=band)
 
 
+def extract_jshell_groovy_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier209 import extract_jshell_groovy_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pharo_squeak_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier209 import extract_pharo_squeak_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cnc_firmware_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier209 import extract_cnc_firmware_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_java_tpl_thymeleaf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier209 import extract_java_tpl_thymeleaf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opencl_dpcpp_kernel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier209 import extract_opencl_dpcpp_kernel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14080,6 +14120,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_arch_asm_rv_arm64_skeleton(source, path, band=band)
     if suf in (".cvc5", ".byacc"):
         return extract_cvc5_byacc_skeleton(source, path, band=band)
+    if suf in (".jsh", ".gant", ".spock", ".geb", ".grails"):
+        return extract_jshell_groovy_dsl_skeleton(source, path, band=band)
+    if suf in (".pharo", ".squeak"):
+        return extract_pharo_squeak_skeleton(source, path, band=band)
+    if suf in (".grbl", ".marlin", ".klipper"):
+        return extract_cnc_firmware_cfg_skeleton(source, path, band=band)
+    if suf in (".thymeleaf", ".kid", ".rocker"):
+        return extract_java_tpl_thymeleaf_skeleton(source, path, band=band)
+    if suf in (".clc", ".dpcpp"):
+        return extract_opencl_dpcpp_kernel_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
