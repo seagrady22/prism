@@ -43,6 +43,7 @@ from prism.driver_lang import (
     maneuver_from_tool_call,
     parse_maneuver,
 )
+from prism.eidophone import solve_laplacian_modes
 
 __all__ = [
     "FINGERPRINT_VERSION",
@@ -51,6 +52,11 @@ __all__ = [
     "HOST_VISIBLE_LEVELS",
     "AgentFingerprint",
     "classify_trip_road",
+    "compute_sideband_entropy",
+    "fold_trip_contacts",
+    "cluster_verbs_blind",
+    "cluster_trips_blind",
+    "format_cluster_report",
     "ingest_audit_ledger",
     "ingest_worker_transcript",
     "ingest_tag_team_dir",
@@ -137,6 +143,94 @@ def _mean(vals: Sequence[float | int]) -> float | None:
     return round(sum(float(v) for v in vals) / len(vals), 3)
 
 
+def _shannon_bits(counts: Mapping[Any, int]) -> float:
+    tot = sum(v for v in counts.values() if v > 0)
+    if tot <= 0:
+        return 0.0
+    return -sum((c / tot) * math.log2(c / tot) for c in counts.values() if c > 0)
+
+
+def compute_sideband_entropy(maneuvers: Sequence[DriverManeuver]) -> dict[str, Any]:
+    """Compute synonymous driver sideband entropy `H(VERB+MODS) - H(VERB)` over Prism maneuvers.
+
+    Biological twin of `H_codon - H_AA` (SARS-CoV-2 WT 1.359 -> Pfizer 0.737 -> Moderna 0.312):
+    measures how much extra information a driver packs into choice modifiers (budgets, `k`, `top_n`,
+    addressing, modes, overrides) inside each control verb.
+    """
+    p_mvs = [m for m in maneuvers if m.is_prism]
+    if not p_mvs:
+        return {
+            "prism_calls": 0,
+            "verb_entropy_bits": None,
+            "spelling_entropy_bits": None,
+            "sideband_entropy_bits": None,
+            "unique_prism_spellings": 0,
+        }
+    verb_c = Counter(m.verb for m in p_mvs)
+    spell_c = Counter(f"{m.verb}[{' '.join(m.modifiers)}]" for m in p_mvs)
+    h_verb = _shannon_bits(verb_c)
+    h_spell = _shannon_bits(spell_c)
+    h_side = max(0.0, h_spell - h_verb)
+    return {
+        "prism_calls": len(p_mvs),
+        "verb_entropy_bits": round(h_verb, 3),
+        "spelling_entropy_bits": round(h_spell, 3),
+        "sideband_entropy_bits": round(h_side, 3),
+        "unique_prism_spellings": len(spell_c),
+    }
+
+
+def fold_trip_contacts(maneuvers: Sequence[DriverManeuver]) -> dict[str, Any]:
+    """Fold a 1D maneuver trace into its 3D same-file contact graph via privacy-safe `path_hashes`.
+
+    Biological twin of 1D amino-acid ribbon vs. 3D folded protein contacts: consecutive touches on
+    the same target file (`path_hash_8`) bridge intervening `Bash` ('intron') turns, exposing real
+    `SKL -> HYD -> EDT/WRT` circuits hidden in flat lag-1 bigrams.
+    """
+    flat_pairs = 0
+    flat_prism_action = 0
+    for a, b in zip(maneuvers, maneuvers[1:]):
+        flat_pairs += 1
+        if a.verb in ("SKL", "HYD") and b.verb in ("HYD", "EDT", "WRT"):
+            flat_prism_action += 1
+
+    contacts: Counter[str] = Counter()
+    intron_spans: list[int] = []
+    last_touch: dict[str, tuple[int, str]] = {}
+    folded_prism_action = 0
+    total_contacts = 0
+
+    for idx, mv in enumerate(maneuvers):
+        if not mv.path_hashes:
+            continue
+        for ph in mv.path_hashes:
+            if ph in last_touch:
+                prev_idx, prev_v = last_touch[ph]
+                gap = idx - prev_idx - 1
+                if gap > 0:
+                    intron_spans.append(gap)
+                key = f"{prev_v}->{mv.verb}"
+                contacts[key] += 1
+                total_contacts += 1
+                if prev_v in ("SKL", "HYD") and mv.verb in ("HYD", "EDT", "WRT"):
+                    folded_prism_action += 1
+            last_touch[ph] = (idx, mv.verb)
+
+    flat_pct = round(100.0 * flat_prism_action / flat_pairs, 2) if flat_pairs > 0 else 0.0
+    folded_pct = round(100.0 * folded_prism_action / total_contacts, 2) if total_contacts > 0 else 0.0
+    lift = round(folded_pct / flat_pct, 2) if (flat_pct > 0.0 and total_contacts > 0) else None
+    return {
+        "total_contacts": total_contacts,
+        "intron_bridged_contacts": len(intron_spans),
+        "median_intron_span": _median(intron_spans),
+        "max_intron_span": max(intron_spans) if intron_spans else None,
+        "flat_prism_action_pct": flat_pct,
+        "folded_prism_action_pct": folded_pct,
+        "signal_lift": lift,
+        "contact_counts": dict(contacts.most_common(12)),
+    }
+
+
 # ---------------------------------------------------------------------------
 # 1. Five Auditable Source Ingesters
 # ---------------------------------------------------------------------------
@@ -178,6 +272,7 @@ def ingest_audit_ledger(path: str | Path) -> list[DriverTrip]:
             ch = rec.get("choices") if isinstance(rec.get("choices"), Mapping) else {}
             tel = rec.get("telemetry") if isinstance(rec.get("telemetry"), Mapping) else {}
             exts = tuple(str(e) for e in (ch.get("extensions") or ()) if isinstance(e, str))
+            p_hashes = tuple(str(h) for h in (ch.get("path_hashes_8") or ()) if isinstance(h, str))
             tuned = tuple(str(t) for t in (ch.get("tuned_knobs") or parsed.tuned_knobs) if isinstance(t, str))
             maneuvers.append(
                 DriverManeuver(
@@ -192,6 +287,7 @@ def ingest_audit_ledger(path: str | Path) -> list[DriverTrip]:
                     tuned_knobs=tuned,
                     file_count=int(ch.get("file_count", parsed.file_count) or 0),
                     extensions=exts,
+                    path_hashes=p_hashes,
                     error_code=str(tel.get("error_code") or ""),
                     ts=ts,
                     seq=int(rec.get("seq") or len(maneuvers) + 1),
@@ -547,6 +643,7 @@ def ingest_replay_results(path: str | Path) -> list[DriverTrip]:
                                 tool_name=str(tr.get("tool_name") or ""),
                                 tuned_knobs=tuple(tr.get("tuned_knobs") or parsed.tuned_knobs),
                                 file_count=int(tr.get("file_count", parsed.file_count) or 0),
+                                path_hashes=tuple(str(h) for h in (tr.get("path_hashes") or ()) if isinstance(h, str)),
                                 seq=idx,
                             )
                         )
@@ -677,6 +774,9 @@ class AgentFingerprint:
     idiom_counts: Mapping[str, int]
     top_prism_bigrams: tuple[tuple[str, int], ...]
     top_action_bigrams: tuple[tuple[str, int], ...]
+    top_3d_contacts: tuple[tuple[str, int], ...]
+    fold_summary: Mapping[str, Any]
+    sideband_entropy_bits: float | None
     param_profile: Mapping[str, Any]
     efficiency: Mapping[str, Any]
     fingerprint_code: str
@@ -700,9 +800,12 @@ class AgentFingerprint:
             "prism_verb_counts": dict(self.prism_verb_counts),
             "host_verb_counts": dict(self.host_verb_counts),
             "axes": dict(self.axes),
+            "sideband_entropy_bits": self.sideband_entropy_bits,
             "idiom_counts": dict(self.idiom_counts),
             "top_prism_bigrams": [[k, v] for k, v in self.top_prism_bigrams],
             "top_action_bigrams": [[k, v] for k, v in self.top_action_bigrams],
+            "top_3d_contacts": [[k, v] for k, v in self.top_3d_contacts],
+            "fold_summary": dict(self.fold_summary),
             "param_profile": dict(self.param_profile),
             "efficiency": dict(self.efficiency),
         }
@@ -724,6 +827,13 @@ def build_fingerprint(model: str, trips: Sequence[DriverTrip]) -> AgentFingerpri
     idiom_counts: Counter[str] = Counter()
     prism_bigrams: Counter[str] = Counter()
     action_bigrams: Counter[str] = Counter()
+    all_prism_mvs: list[DriverManeuver] = []
+    contacts_3d: Counter[str] = Counter()
+    fold_intron_spans: list[int] = []
+    fold_flat_pairs = 0
+    fold_flat_pa = 0
+    fold_total_contacts = 0
+    fold_pa_contacts = 0
 
     chains_verified = 0
     chains_broken = 0
@@ -907,6 +1017,26 @@ def build_fingerprint(model: str, trips: Sequence[DriverTrip]) -> AgentFingerpri
             prism_bigrams[f"{a.verb}->{b.verb}"] += 1
         for a, b in zip(mvs, mvs[1:]):
             action_bigrams[f"{a.verb}->{b.verb}"] += 1
+        all_prism_mvs.extend(p_seq)
+
+        # Accumulate 3D same-file folded contacts per trip (never crossing session boundaries)
+        last_touch: dict[str, tuple[int, str]] = {}
+        for a, b in zip(mvs, mvs[1:]):
+            fold_flat_pairs += 1
+            if a.verb in ("SKL", "HYD") and b.verb in ("HYD", "EDT", "WRT"):
+                fold_flat_pa += 1
+        for idx_m, mv in enumerate(mvs):
+            for ph in mv.path_hashes:
+                if ph in last_touch:
+                    prev_idx, prev_v = last_touch[ph]
+                    gap = idx_m - prev_idx - 1
+                    if gap > 0:
+                        fold_intron_spans.append(gap)
+                    contacts_3d[f"{prev_v}->{mv.verb}"] += 1
+                    fold_total_contacts += 1
+                    if prev_v in ("SKL", "HYD") and mv.verb in ("HYD", "EDT", "WRT"):
+                        fold_pa_contacts += 1
+                last_touch[ph] = (idx_m, mv.verb)
 
     prism_dist = {
         v: round(prism_verbs[v] / prism_maneuvers, 4) if prism_maneuvers > 0 else 0.0
@@ -932,7 +1062,27 @@ def build_fingerprint(model: str, trips: Sequence[DriverTrip]) -> AgentFingerpri
         "reliability": round(1.0 - (prism_err_total / prism_maneuvers), 3) if prism_maneuvers > 0 else None,
     }
 
+    sb = compute_sideband_entropy(all_prism_mvs)
+    sideband_h = sb["sideband_entropy_bits"]
+
+    flat_pa_pct = round(100.0 * fold_flat_pa / fold_flat_pairs, 2) if fold_flat_pairs > 0 else 0.0
+    folded_pa_pct = round(100.0 * fold_pa_contacts / fold_total_contacts, 2) if fold_total_contacts > 0 else 0.0
+    fold_lift = round(folded_pa_pct / flat_pa_pct, 2) if (flat_pa_pct > 0.0 and fold_total_contacts > 0) else None
+    fold_summary: dict[str, Any] = {
+        "total_contacts": fold_total_contacts,
+        "intron_bridged_contacts": len(fold_intron_spans),
+        "median_intron_span": _median(fold_intron_spans),
+        "max_intron_span": max(fold_intron_spans) if fold_intron_spans else None,
+        "flat_prism_action_pct": flat_pa_pct,
+        "folded_prism_action_pct": folded_pa_pct,
+        "signal_lift": fold_lift,
+    }
+
     param_profile: dict[str, Any] = {
+        "verb_entropy_bits": sb["verb_entropy_bits"],
+        "spelling_entropy_bits": sb["spelling_entropy_bits"],
+        "sideband_entropy_bits": sideband_h,
+        "unique_prism_spellings": sb["unique_prism_spellings"],
         "skel_calls": skel_total,
         "skel_median_budget": _median(skel_budgets),
         "skel_median_files": _median(skel_files),
@@ -991,7 +1141,8 @@ def build_fingerprint(model: str, trips: Sequence[DriverTrip]) -> AgentFingerpri
             ("rel", "reliability"),
         )
     )
-    code = f"{FINGERPRINT_VERSION}[{model} | {ax_str} | top={top_ctrl_str} | idioms={idiom_str}]"
+    hside_str = "na" if sideband_h is None else f"{sideband_h:.2f}"
+    code = f"{FINGERPRINT_VERSION}[{model} | {ax_str} hside={hside_str} | top={top_ctrl_str} | idioms={idiom_str}]"
 
     return AgentFingerprint(
         model=model,
@@ -1012,6 +1163,9 @@ def build_fingerprint(model: str, trips: Sequence[DriverTrip]) -> AgentFingerpri
         idiom_counts=dict(sorted(idiom_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
         top_prism_bigrams=tuple(prism_bigrams.most_common(6)),
         top_action_bigrams=tuple(action_bigrams.most_common(6)),
+        top_3d_contacts=tuple(contacts_3d.most_common(6)),
+        fold_summary=fold_summary,
+        sideband_entropy_bits=sideband_h,
         param_profile=param_profile,
         efficiency=efficiency,
         fingerprint_code=code,
@@ -1117,6 +1271,10 @@ def compare_fingerprints(a: AgentFingerprint, b: AgentFingerprint) -> dict[str, 
     for v, delta, pa, pb in ctrl_diffs[:3]:
         if abs(delta) >= 0.08:
             divergences.append(f"control.{v}: {100*pa:.0f}% vs {100*pb:.0f}% ({100*delta:+.0f}pp)")
+    if a.sideband_entropy_bits is not None and b.sideband_entropy_bits is not None:
+        sd = round(b.sideband_entropy_bits - a.sideband_entropy_bits, 2)
+        if abs(sd) >= 0.30:
+            divergences.append(f"sideband_H: {a.sideband_entropy_bits:.2f} vs {b.sideband_entropy_bits:.2f} ({sd:+.2f} bits)")
 
     return {
         "model_a": a.model,
@@ -1356,6 +1514,303 @@ def evaluate_leave_one_out(
 
 
 # ---------------------------------------------------------------------------
+# 3B. Blind Eidophone Fiedler Discovery (Zero Model Labels!)
+# ---------------------------------------------------------------------------
+
+
+def _largest_connected_component(adj: Sequence[Sequence[tuple[int, float]]]) -> list[int]:
+    n = len(adj)
+    visited = [False] * n
+    best: list[int] = []
+    for start in range(n):
+        if visited[start]:
+            continue
+        comp: list[int] = []
+        stack = [start]
+        visited[start] = True
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v, w in adj[u]:
+                if w > 0.0 and not visited[v]:
+                    visited[v] = True
+                    stack.append(v)
+        if len(comp) > len(best):
+            best = sorted(comp)
+    return best
+
+
+def cluster_verbs_blind(
+    trips: Sequence[DriverTrip],
+    *,
+    drop_introns: bool = True,
+) -> dict[str, Any]:
+    """Run blind Eidophone Graph Laplacian on verb transitions (zero semantic labels)."""
+    verbs_present = sorted({
+        mv.verb
+        for t in trips
+        for mv in t.maneuvers
+        if not (drop_introns and mv.verb == "SH")
+    })
+    if len(verbs_present) < 3:
+        return {"ok": False, "verbs": verbs_present, "axis": [], "note": "Need >=3 verbs."}
+
+    v2i = {v: i for i, v in enumerate(verbs_present)}
+    w_map: dict[tuple[int, int], float] = defaultdict(float)
+    for t in trips:
+        seq = [mv.verb for mv in t.maneuvers if not (drop_introns and mv.verb == "SH")]
+        for a, b in zip(seq, seq[1:]):
+            if a != b and a in v2i and b in v2i:
+                ia, ib = v2i[a], v2i[b]
+                w_map[(ia, ib)] += 1.0
+                w_map[(ib, ia)] += 1.0
+
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(len(verbs_present))]
+    for (ia, ib), w in sorted(w_map.items()):
+        adj[ia].append((ib, w))
+    lcc = _largest_connected_component(adj)
+    if len(lcc) < 3:
+        return {"ok": False, "verbs": verbs_present, "axis": [], "note": "Verb graph disconnected (<3 nodes in LCC)."}
+
+    l2i = {old: idx for idx, old in enumerate(lcc)}
+    sub_adj: list[list[tuple[int, float]]] = [[] for _ in range(len(lcc))]
+    for old in lcc:
+        ni = l2i[old]
+        for nb, w in adj[old]:
+            if nb in l2i:
+                sub_adj[ni].append((l2i[nb], w))
+
+    evals, evecs, resids = solve_laplacian_modes(sub_adj, num_modes=min(2, len(lcc) - 1))
+    if not evals:
+        return {"ok": False, "verbs": verbs_present, "axis": [], "note": "Eigensolver returned no modes."}
+    fvec = evecs[0]
+    axis = sorted(
+        ({"verb": verbs_present[lcc[i]], "fiedler": round(float(fvec[i]), 4)} for i in range(len(lcc))),
+        key=lambda item: (item["fiedler"], item["verb"]),
+    )
+    hinge = sorted(axis, key=lambda item: abs(item["fiedler"]))[:3]
+    return {
+        "ok": True,
+        "drop_introns": drop_introns,
+        "lambda_2": round(float(evals[0]), 4),
+        "residual": float(resids[0]) if resids else None,
+        "axis": axis,
+        "hinge_verbs": [h["verb"] for h in hinge],
+    }
+
+
+def cluster_trips_blind(
+    trips: Sequence[DriverTrip],
+    *,
+    road: str | None = None,
+    drop_introns: bool = True,
+    include_3d_contacts: bool = True,
+    min_similarity: float = 0.01,
+) -> dict[str, Any]:
+    """Unsupervised Eidophone Fiedler discovery over `PDN/1` trips (ZERO model labels used!).
+
+    Biological twin of the blind Codon-Graph Laplacian: constructs a trip-to-trip similarity
+    graph purely from intron-spliced `PDN/1` signatures + 3D same-file contacts, computes its
+    Fiedler eigenvector via `prism.eidophone.solve_laplacian_modes`, and detects:
+      1. Natural behavioral clusters (largest-gap & zero-crossing bipartitions)
+      2. Unannounced / hidden sub-populations inside a single labeled model (`hidden_split_alerts`).
+    """
+    pool = [
+        t for t in trips
+        if t.maneuvers and (road is None or classify_trip_road(t) == road)
+    ]
+    if len(pool) < 3:
+        return {
+            "ok": False,
+            "road": road or "all",
+            "trips_evaluated": len(pool),
+            "note": "Need >=3 trips with maneuvers for blind Fiedler clustering.",
+            "ordered_trips": [],
+            "hidden_split_alerts": [],
+        }
+
+    # Build per-trip signature bags (STRICTLY zero model labels!)
+    bags: list[Counter[str]] = []
+    for t in pool:
+        bag: Counter[str] = Counter()
+        for mv in t.maneuvers:
+            if drop_introns and mv.verb == "SH":
+                continue
+            bag[mv.core_signature()] += 1
+        if include_3d_contacts:
+            f_res = fold_trip_contacts(t.maneuvers)
+            for ck, cnt in (f_res.get("contact_counts") or {}).items():
+                bag[f"3d:{ck}"] += cnt
+        bags.append(bag)
+
+    n = len(pool)
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    for i in range(n):
+        va = bags[i]
+        na = math.sqrt(sum(v * v for v in va.values()))
+        if na <= 0.0:
+            continue
+        for j in range(i + 1, n):
+            vb = bags[j]
+            nb = math.sqrt(sum(v * v for v in vb.values()))
+            if nb <= 0.0:
+                continue
+            dot = sum(va[k] * vb[k] for k in va if k in vb)
+            sim = dot / (na * nb)
+            if sim >= min_similarity:
+                adj[i].append((j, sim))
+                adj[j].append((i, sim))
+
+    lcc = _largest_connected_component(adj)
+    isolated = [pool[i].trip_id for i in range(n) if i not in set(lcc)]
+    if len(lcc) < 3:
+        return {
+            "ok": False,
+            "road": road or "all",
+            "trips_evaluated": len(pool),
+            "lcc_size": len(lcc),
+            "isolated_trip_ids": isolated,
+            "note": "Trip similarity graph has <3 connected trips.",
+            "ordered_trips": [],
+            "hidden_split_alerts": [],
+        }
+
+    l2i = {old: idx for idx, old in enumerate(lcc)}
+    sub_adj: list[list[tuple[int, float]]] = [[] for _ in range(len(lcc))]
+    for old in lcc:
+        ni = l2i[old]
+        for nb, w in adj[old]:
+            if nb in l2i:
+                sub_adj[ni].append((l2i[nb], w))
+
+    evals, evecs, resids = solve_laplacian_modes(sub_adj, num_modes=min(2, len(lcc) - 1))
+    if not evals:
+        return {
+            "ok": False,
+            "road": road or "all",
+            "trips_evaluated": len(pool),
+            "note": "Eigensolver returned no modes.",
+            "ordered_trips": [],
+            "hidden_split_alerts": [],
+        }
+    fvec = evecs[0]
+    ordered = sorted(
+        (
+            {
+                "fiedler": round(float(fvec[i]), 4),
+                "trip_id": pool[lcc[i]].trip_id,
+                "model": pool[lcc[i]].model,
+                "road": classify_trip_road(pool[lcc[i]]),
+                "source": pool[lcc[i]].source,
+                "prism_calls": len(pool[lcc[i]].prism_maneuvers),
+            }
+            for i in range(len(lcc))
+        ),
+        key=lambda item: (item["fiedler"], item["trip_id"]),
+    )
+
+    # Largest spectral gap split along sorted Fiedler coordinate
+    best_gap = -1.0
+    best_cut = len(ordered) // 2
+    for idx in range(1, len(ordered)):
+        gap = ordered[idx]["fiedler"] - ordered[idx - 1]["fiedler"]
+        if gap > best_gap:
+            best_gap = gap
+            best_cut = idx
+
+    cluster_left = ordered[:best_cut]
+    cluster_right = ordered[best_cut:]
+
+    # Post-hoc audit metrics (comparing blind partition against observed model labels)
+    def _maj(items: Sequence[Mapping[str, Any]]) -> tuple[str, int]:
+        if not items:
+            return "", 0
+        c = Counter(str(x["model"]) for x in items)
+        return c.most_common(1)[0]
+
+    left_dom, left_hits = _maj(cluster_left)
+    right_dom, right_hits = _maj(cluster_right)
+    distinct_models = sorted({str(x["model"]) for x in ordered})
+    purity_pct = round(100.0 * (left_hits + right_hits) / len(ordered), 1) if ordered else None
+
+    # Hidden sub-population detector: does a single labeled model split across a large spectral gap?
+    hidden_alerts: list[dict[str, Any]] = []
+    if best_gap >= 0.30:
+        left_by_m = Counter(str(x["model"]) for x in cluster_left)
+        right_by_m = Counter(str(x["model"]) for x in cluster_right)
+        for m in distinct_models:
+            if left_by_m[m] >= 2 and right_by_m[m] >= 2:
+                hidden_alerts.append({
+                    "model": m,
+                    "left_trips": left_by_m[m],
+                    "right_trips": right_by_m[m],
+                    "spectral_gap": round(best_gap, 4),
+                    "reason": f"Single labeled model `{m}` split across Fiedler gap {best_gap:.3f} ({left_by_m[m]} vs {right_by_m[m]} trips) — inspect for silent model update or hidden task regime.",
+                })
+
+    verb_axis = cluster_verbs_blind(pool, drop_introns=drop_introns)
+    return {
+        "ok": True,
+        "road": road or "all",
+        "drop_introns": drop_introns,
+        "include_3d_contacts": include_3d_contacts,
+        "trips_evaluated": len(pool),
+        "lcc_size": len(lcc),
+        "isolated_trip_ids": isolated,
+        "lambda_2": round(float(evals[0]), 4),
+        "residual": float(resids[0]) if resids else None,
+        "largest_gap": round(best_gap, 4),
+        "cut_index": best_cut,
+        "cluster_left_size": len(cluster_left),
+        "cluster_right_size": len(cluster_right),
+        "cluster_left_dominant_model": left_dom,
+        "cluster_right_dominant_model": right_dom,
+        "distinct_models": distinct_models,
+        "bipartition_purity_pct": purity_pct,
+        "hidden_split_alerts": hidden_alerts,
+        "ordered_trips": ordered,
+        "verb_fiedler": verb_axis,
+    }
+
+
+def format_cluster_report(res: Mapping[str, Any]) -> str:
+    """Format a `cluster_trips_blind()` result into an auditable Markdown report."""
+    if not res.get("ok"):
+        return f"# Blind Eidophone Fiedler Discovery\n\n- **Status:** skipped ({res.get('note', 'insufficient data')})\n"
+
+    lines = [
+        "# Blind Eidophone Fiedler Discovery (Zero Model Labels)",
+        "",
+        f"- **Road:** `{res['road']}` · **Trips (LCC):** `{res['lcc_size']}/{res['trips_evaluated']}` · "
+        f"**λ₂:** `{res['lambda_2']:.4f}` · **Largest spectral gap:** `{res['largest_gap']:.4f}`",
+        f"- **Blind Bipartition:** Left (`n={res['cluster_left_size']}`, dom=`{res['cluster_left_dominant_model']}`) | "
+        f"Right (`n={res['cluster_right_size']}`, dom=`{res['cluster_right_dominant_model']}`) · "
+        f"**Post-hoc Purity:** `{res['bipartition_purity_pct']}%`",
+    ]
+    if res.get("hidden_split_alerts"):
+        lines.append("- **Hidden Sub-Population Alerts:**")
+        for al in res["hidden_split_alerts"]:
+            lines.append(f"  - {al['reason']}")
+    vf = res.get("verb_fiedler") or {}
+    if vf.get("ok"):
+        v_str = "  ".join(f"{x['verb']}({x['fiedler']:+.2f})" for x in vf["axis"])
+        lines.append(f"- **Blind Verb Fiedler Axis (λ₂={vf['lambda_2']:.4f}, hinge={','.join(vf['hinge_verbs'])}):** `{v_str}`")
+
+    lines.extend([
+        "",
+        "| Fiedler v₂ | Side | Model (post-hoc) | Road | Prism Calls | Source |",
+        "|---:|---|---|---|---:|---|",
+    ])
+    cut = int(res.get("cut_index") or 0)
+    for idx, row in enumerate(res.get("ordered_trips") or ()):
+        side = "LEFT" if idx < cut else "RIGHT"
+        lines.append(
+            f"| `{row['fiedler']:+.4f}` | {side} | `{row['model']}` | `{row['road']}` | {row['prism_calls']} | `{row['source']}` |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
 # 4. Auditable Markdown / Terminal Report Formatter
 # ---------------------------------------------------------------------------
 
@@ -1374,8 +1829,8 @@ def format_fingerprint_report(
         "",
         "## 1. Driver Fingerprint Summary",
         "",
-        "| Model | Trips | Prism Calls | Visibility | Adopt | Map | Sym | Tune | Batch | KV | Edit | Rel | Top Controls |",
-        "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Model | Trips | Prism Calls | Visibility | Adopt | Map | Sym | Tune | Batch | KV | Edit | Rel | Sideband H | Top Controls |",
+        "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for model in sorted(fingerprints.keys()):
         fp = fingerprints[model]
@@ -1387,12 +1842,13 @@ def format_fingerprint_report(
         ) or ("KNB:100%" if fp.host_verb_counts.get("KNB", 0) > 0 else "—")
         ax = fp.axes
         fmt = lambda x: "—" if x is None else f"{100 * x:.0f}%"
+        hside = "—" if fp.sideband_entropy_bits is None else f"{fp.sideband_entropy_bits:.2f}b"
         lines.append(
             f"| `{model}` | {fp.trips} | {fp.prism_maneuvers} | `{vis_s}` | "
             f"{fmt(ax['prism_adoption'])} | {fmt(ax['map_discipline'])} | "
             f"{fmt(ax['symbol_precision'])} | {fmt(ax['knob_tuning'])} | "
             f"{fmt(ax['batch_leverage'])} | {fmt(ax['kv_cruise'])} | "
-            f"{fmt(ax['edit_surgicality'])} | {fmt(ax['reliability'])} | `{top_c}` |"
+            f"{fmt(ax['edit_surgicality'])} | {fmt(ax['reliability'])} | `{hside}` | `{top_c}` |"
         )
 
     lines.extend(["", "## 2. Canonical `FPR/1` Fingerprint Codes", ""])
@@ -1401,6 +1857,13 @@ def format_fingerprint_report(
         lines.append(f"- `{fp.fingerprint_code}`")
         if sample_trips and model in sample_trips:
             lines.append(f"  - Sample trip: `{sample_trips[model]}`")
+        if fp.top_3d_contacts:
+            c3 = ", ".join(f"{k}×{v}" for k, v in fp.top_3d_contacts[:4])
+            lift = fp.fold_summary.get("signal_lift")
+            med_gap = fp.fold_summary.get("median_intron_span")
+            lift_s = f" · lift={lift:.2f}x" if lift is not None else ""
+            gap_s = f" · med_intron={med_gap:.0f}t" if med_gap is not None else ""
+            lines.append(f"  - 3D Folded Contacts: `{c3}`{lift_s}{gap_s}")
 
     if comparisons:
         lines.extend([

@@ -24,10 +24,12 @@ from prism.cli import main as cli_main, render_mcp_config
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
+    brake_survival_check,
     detect_trip_idioms,
     encode_maneuver,
     encode_trip,
     explain_maneuver,
+    hash_target_paths,
     maneuver_from_knob_event,
     maneuver_from_tool_call,
     normalize_tool_verb,
@@ -38,9 +40,14 @@ from prism.fingerprints import (
     build_fingerprint,
     build_fingerprints_by_model,
     classify_trip_road,
+    cluster_trips_blind,
+    cluster_verbs_blind,
     compare_fingerprints,
+    compute_sideband_entropy,
     cosine_similarity,
     evaluate_leave_one_out,
+    fold_trip_contacts,
+    format_cluster_report,
     format_fingerprint_report,
     identify_driver,
     ingest_audit_ledger,
@@ -654,3 +661,170 @@ print('DRIVER_ZERO_DEP_OK')
 """
     proc = subprocess.run([sys.executable, "-c", code], cwd=repo_root, capture_output=True, text=True, check=True)
     assert "DRIVER_ZERO_DEP_OK" in proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# 5. Bio-Prism Upgrades: Stop-Brake Preservation, Sideband H, 3D Fold, Blind Fiedler
+# ---------------------------------------------------------------------------
+
+
+def test_stop_brake_preserving_encode_trip_prevents_moderna_trap():
+    # Long 22-step trip with security denial & !large override buried right in the middle
+    mvs: list[DriverManeuver] = []
+    for i in range(10):
+        mvs.append(parse_maneuver(f"SKL[f{(i % 3) + 1} +task b{5000 + i * 100}]->ok"))
+    mvs.append(parse_maneuver("LOG[f1 @compiler #path]->deny"))
+    mvs.append(parse_maneuver("HYD[f1 #ln !large]->ok"))
+    for i in range(10):
+        mvs.append(parse_maneuver(f"BIN[f1 n{(i % 4) + 2}]->ok"))
+
+    trip = DriverTrip(
+        trip_id="long-brake",
+        model="claude-fable-5-2",
+        agent="claude",
+        visibility="mcp_blackbox",
+        source="demo.jsonl",
+        maneuvers=tuple(mvs),
+    )
+
+    # Naive truncation (preserve_brakes=False) commits the Moderna Trap and drops both brakes!
+    naive = encode_trip(trip, max_steps=6, preserve_brakes=False)
+    naive_chk = brake_survival_check(trip, naive)
+    assert naive_chk["ok"] is False
+    assert naive_chk["survived_brakes"] == 0
+
+    # Default preserve_brakes=True auto-pins both middle brakes AND round-trips through parse_trip!
+    safe = encode_trip(trip, max_steps=6, preserve_brakes=True)
+    assert "LOG[f1 @compiler #path]->deny" in safe
+    assert "HYD[f1 #ln !large]->ok" in safe
+    safe_chk = brake_survival_check(trip, safe)
+    assert safe_chk["ok"] is True
+    assert safe_chk["survival_pct"] == 100.0
+    parsed = parse_trip(safe)
+    assert parsed["truncated"] is True
+    assert any(m.outcome == "deny" for m in parsed["maneuvers"])
+
+
+def test_sideband_entropy_and_3d_folded_contacts_across_introns(tmp_path: Path):
+    # Path-hash alignment: absolute host path and repo-relative MCP path share identical tail2 hash!
+    h_abs = hash_target_paths(["/Users/alice/repo/prism_pkg/billing.py"])
+    h_rel = hash_target_paths(["prism_pkg/billing.py"])
+    h_other = hash_target_paths(["tests/billing.py"])
+    assert h_abs == h_rel
+    assert h_abs != h_other
+
+    # High-sideband tuner vs zero-sideband default cruiser
+    tuner_mvs = [
+        maneuver_from_tool_call("prism_skeleton", {"paths": ["prism_pkg/billing.py"], "task": "fix", "max_tokens": 6000}, {"ok": True}),
+        maneuver_from_tool_call("Bash", {"command": "pytest"}, {"ok": True}),
+        maneuver_from_tool_call("Bash", {"command": "git status"}, {"ok": True}),
+        maneuver_from_tool_call("Bash", {"command": "ls"}, {"ok": True}),
+        maneuver_from_tool_call("prism_hydrate", {"path": "/Users/alice/repo/prism_pkg/billing.py", "event_ids": ["billing.py::fn"]}, {"ok": True}, prior_mapped=True),
+        maneuver_from_tool_call("Bash", {"command": "pytest"}, {"ok": True}),
+        maneuver_from_tool_call("Edit", {"file_path": "/Users/alice/repo/prism_pkg/billing.py"}, {"ok": True}),
+        maneuver_from_tool_call("prism_skeleton", {"paths": ["prism_pkg/billing.py", "prism_pkg/hours.py"], "task": "fix", "max_tokens": 9000}, {"ok": True}),
+        maneuver_from_tool_call("prism_binary", {"path": "build/lib.o", "k": 2, "top_n": 3}, {"ok": True}),
+        maneuver_from_tool_call("prism_binary", {"path": "build/lib.o", "k": 4, "top_n": 8}, {"ok": True}),
+    ]
+    cruiser_mvs = [
+        maneuver_from_tool_call("prism_binary", {"path": "build/a.o"}, {"ok": True}),
+        maneuver_from_tool_call("prism_binary", {"path": "build/b.o"}, {"ok": True}),
+        maneuver_from_tool_call("prism_binary", {"path": "build/c.o"}, {"ok": True}),
+    ]
+    sb_tuner = compute_sideband_entropy(tuner_mvs)
+    sb_cruiser = compute_sideband_entropy(cruiser_mvs)
+    assert sb_tuner["sideband_entropy_bits"] > 0.5
+    assert sb_cruiser["sideband_entropy_bits"] == 0.0
+
+    # 3D folding bridges the 3 intervening Bash introns between SKL -> HYD -> EDT!
+    fold = fold_trip_contacts(tuner_mvs)
+    assert fold["total_contacts"] >= 3
+    assert fold["intron_bridged_contacts"] >= 2
+    assert fold["contact_counts"]["SKL->HYD"] == 1
+    assert fold["contact_counts"]["HYD->EDT"] == 1
+    assert fold["median_intron_span"] >= 1.0
+
+    # Audit ledger round-trip preserves path_hashes_8 for 3D folding without leaking filenames!
+    audit_p = tmp_path / "fold_audit.jsonl"
+    lg = PrismAuditLedger(audit_p, model="claude-fable-5-2", agent="claude", session_id="fold-1")
+    lg.record_tool_call("prism_skeleton", {"paths": ["prism_pkg/billing.py"], "task": "fix", "max_tokens": 6000}, {"ok": True})
+    lg.record_tool_call("prism_binary", {"path": "build/lib.o", "k": 2, "top_n": 3}, {"ok": True})
+    lg.record_tool_call("prism_hydrate", {"path": "/Users/alice/repo/prism_pkg/billing.py", "event_ids": ["billing.py::fn"]}, {"ok": True})
+    trips = ingest_audit_ledger(audit_p)
+    fp = build_fingerprint("claude-fable-5-2", trips)
+    assert fp.sideband_entropy_bits is not None
+    assert fp.fold_summary["total_contacts"] == 1
+    assert dict(fp.top_3d_contacts)["SKL->HYD"] == 1
+    assert "hside=" in fp.fingerprint_code
+
+
+def test_blind_eidophone_fiedler_clusters_models_and_flags_hidden_split(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    # Two distinct behavioral styles — fed blind (zero model labels used in clustering!)
+    g1_conn = [
+        _make_synthetic_trip(
+            f"fc{i}", "driver-alpha",
+            ["RD[f1]->ok", "SKL[f3 +task b6000]->ok", "HYD[f1 #ln]->ok", "HYD[f1 #ln]->ok", "WRT[f1]->ok"],
+            f"2026-12-1{i}T01:00:00Z",
+        )
+        for i in range(1, 5)
+    ]
+    g2_conn = [
+        _make_synthetic_trip(
+            f"oc{i}", "driver-beta",
+            ["RD[f1]->ok", "RD[f1 !bypass]->ok", "HYD[f1 #ln !blind]->ok", "BIN[f1]->ok", "EDT[f1]->ok"],
+            f"2026-12-1{i}T02:00:00Z",
+        )
+        for i in range(1, 5)
+    ]
+    res_conn = cluster_trips_blind(g1_conn + g2_conn, road="code_map")
+    assert res_conn["ok"] is True
+    assert res_conn["lcc_size"] == 8
+    assert res_conn["bipartition_purity_pct"] == 100.0
+    assert res_conn["cluster_left_dominant_model"] != res_conn["cluster_right_dominant_model"]
+
+    # Hidden sub-population test: pretend all 8 trips carry the SAME API model string -> must fire alert!
+    masked = [
+        DriverTrip(
+            trip_id=t.trip_id,
+            model="vendor-opaque-v1",
+            agent="api",
+            visibility=t.visibility,
+            source=t.source,
+            started_at=t.started_at,
+            ended_at=t.ended_at,
+            maneuvers=t.maneuvers,
+        )
+        for t in (g1_conn + g2_conn)
+    ]
+    res_hidden = cluster_trips_blind(masked, road="code_map")
+    assert res_hidden["ok"] is True
+    assert len(res_hidden["hidden_split_alerts"]) == 1
+    assert res_hidden["hidden_split_alerts"][0]["model"] == "vendor-opaque-v1"
+
+    v_axis = cluster_verbs_blind(g1_conn + g2_conn)
+    assert v_axis["ok"] is True
+    assert len(v_axis["axis"]) >= 5
+
+    md = format_cluster_report(res_hidden)
+    assert "Hidden Sub-Population Alerts" in md
+
+    # CLI `prism fingerprint cluster` end-to-end check on a replay JSON
+    rep_p = tmp_path / "cluster_replay.json"
+    rep_rows = [
+        {
+            "arm_name": t.trip_id,
+            "verify_passed": True,
+            "assistant_turns": 3,
+            "tool_turns": len(t.maneuvers),
+            "elapsed_seconds": 10.0,
+            "watchdog_status": "ok",
+            "agent_usage": {"backend": "test", "resolved_model": t.model},
+            "driver_trace": [m.to_dict() for m in t.maneuvers],
+        }
+        for t in (g1_conn + g2_conn)
+    ]
+    rep_p.write_text(json.dumps(rep_rows), encoding="utf-8")
+    assert cli_main(["fingerprint", "cluster", str(rep_p), "--road", "code_map", "--json"]) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["bipartition_purity_pct"] == 100.0
+

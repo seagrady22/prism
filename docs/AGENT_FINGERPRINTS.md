@@ -6,6 +6,7 @@
 > **Reproduce anytime:**
 > ```bash
 > prism fingerprint scan <paths...> --loocv --drift-mode halves
+> prism fingerprint cluster <paths...> --road code_map
 > prism fingerprint verify <audit.jsonl>
 > prism fingerprint identify <trip.jsonl> --against <corpus...>
 > prism fingerprint decode "SKL[f3 +task b6000]->ok(7060>3752t 1.88x 12ms)"
@@ -110,7 +111,18 @@ From [`PRISM_EVOLUTION_MATRIX.md`](PRISM_EVOLUTION_MATRIX.md) §4 (same GEX-para
 
 ---
 
-## 4. Turning On Always-On Black-Box Auditing
+## 4. Bio-Prism Structural Parallels (`DNA → mRNA → Protein` ↔ `PDN/1 · FPR/1`)
+
+Running Prism's biological toolkit (codon sideband entropy, blind Eidophone Graph Laplacian, Hermitian chirality, and 3D folded contact graphs) directly against the real 36-worker `PDN/1` corpus revealed four mechanics now built directly into `PDN/1` and `FPR/1`:
+
+1. **Stop-Brake-Preserving `encode_trip()` (Anti-"Moderna Trap"):** Just as aggressive vaccine mRNA compression (`GC3 = 95.4%`) deleted `98.6%` of backup `-1/+2` ambush `STOP` brakes (`145 → 2`), naive head/tail truncation of a long PDN trip silently drops mid-trip brakes (`22/44` = `50.0%` survival across the 36-worker corpus at `max_steps=16`, `11` trips losing brakes). `encode_trip(..., preserve_brakes=True)` auto-pins middle `->deny`, `->err`, `->stale`, `->trunc`, `->miss`, `!large`, `!full`, and `!blind` brakes in chronological order (prioritizing `deny > err/stale/override > blind/trunc/miss`), restoring **`44/44` (`100.0%`)** survival (`0` trips losing brakes), verified by `brake_survival_check()`.
+2. **Synonymous Driver Sideband Entropy (`sideband_entropy_bits` = \(H(\text{VERB+MODS}) - H(\text{VERB})\)):** Exact twin of \(H_{\text{codon}} - H_{\text{AA}}\) (SARS-CoV-2 WT `1.359` → Pfizer `0.737` → Moderna `0.312` bits/codon). Measured live: **`claude-fable-5-2` = `2.15` bits/call** (`2.07b` on `code_map`, `36` spellings) vs **`claude-opus-5-5` = `0.42` bits/call** (`0.21b` on `code_map`, `5` spellings — `9.9×` tighter on `code_map`) vs **`claude-opus-4-8` = `0.00` bits/call** (`1` spelling).
+3. **3D Same-File Folded Contact Graph (`fold_trip_contacts`, privacy-safe `path_hashes_8`):** Just as genomic introns (`70–90%` of DNA) and 1D amino-acid order hide long-range 3D protein contacts, `Bash` (`SH`, `69.1%` of all calls) acts as the genomic intron. Folding trips across shared `path_hashes_8` reveals completely distinct 3D file circuits on `code_map`: **`claude-fable-5-2`** is led by `SKL->HYD×40` (**`11.76×` lift**, median `6` intron turns bridged), whereas **`claude-opus-5-5`** is led by `EDT->EDT×34, RD->EDT×18` (**`1.25×`**, median `14` intron turns bridged).
+4. **Blind Eidophone Fiedler Discovery (`prism fingerprint cluster` / `cluster_trips_blind`):** Just as `solve_laplacian_modes` rediscovered Woese polarity (`r = -0.856`) from codon wiring with zero chemistry labels, running it blind over intron-spliced `PDN/1` + 3D contact graphs separated `claude-fable-5-2` (`-0.742 .. +0.590`) from `claude-opus-5-5` (`+0.924, +1.000`) with **`100%` (`16/16`) linear Fiedler separation** on `code_map` (`0` model labels fed in) — and fires `hidden_split_alerts` whenever a single labeled model fractures across a large spectral gap (silent model update or hidden regime detector).
+
+---
+
+## 5. Turning On Always-On Black-Box Auditing
 
 ```bash
 # 1. Generate audit-wired MCP config for Claude / Codex / Cursor / Antigravity
@@ -125,6 +137,7 @@ prism mcp --root . \
 # 3. Verify hash chain integrity at any time (exit 0 = verified, exit 1 = tampered)
 prism fingerprint verify .prism_hub/telemetry/mcp_audit.jsonl
 
-# 4. Compare models, detect drift, and test driver attribution
+# 4. Compare models, detect drift, and discover hidden clusters blind
 prism fingerprint scan .prism_hub/telemetry/mcp_audit.jsonl --loocv --drift-mode day
+prism fingerprint cluster .prism_hub/telemetry/mcp_audit.jsonl --road code_map
 ```

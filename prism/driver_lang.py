@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import hashlib
 import os
 import re
 from typing import Any, Mapping, Sequence
@@ -43,12 +44,14 @@ __all__ = [
     "HOST_VERBS",
     "ALL_VERBS",
     "OUTCOMES",
+    "BRAKE_OUTCOMES",
     "VISIBILITY_LEVELS",
     "VERB_DESCRIPTIONS",
     "OUTCOME_DESCRIPTIONS",
     "IDIOM_DESCRIPTIONS",
     "DriverManeuver",
     "DriverTrip",
+    "hash_target_paths",
     "normalize_tool_verb",
     "maneuver_from_tool_call",
     "maneuver_from_knob_event",
@@ -56,6 +59,7 @@ __all__ = [
     "parse_maneuver",
     "encode_trip",
     "parse_trip",
+    "brake_survival_check",
     "detect_trip_idioms",
     "explain_maneuver",
 ]
@@ -87,6 +91,9 @@ OUTCOMES: tuple[str, ...] = (
     "err",
     "unk",
 )
+
+#: Outcomes representing safety/guardrail stops or failures that compression must never silently erase.
+BRAKE_OUTCOMES: frozenset[str] = frozenset({"deny", "err", "stale", "trunc", "miss"})
 
 VISIBILITY_LEVELS: tuple[str, ...] = (
     "mcp_blackbox",
@@ -224,6 +231,31 @@ def _extract_extensions(paths: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(exts)[:8])
 
 
+def hash_target_paths(paths: Sequence[str], *, limit: int = 16) -> tuple[str, ...]:
+    """Compute privacy-preserving 8-hex SHA-256 target tags using normalized `parent/basename` tail.
+
+    Matches both repo-relative MCP paths (`prism_pkg/registry.py`) and absolute host-tool paths
+    (`/Users/.../wt/prism_pkg/registry.py`) into the exact same 3D file-contact identity without
+    ever storing raw filenames or host directory prefixes.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in paths:
+        if not isinstance(p, str) or not p.strip():
+            continue
+        parts = [seg for seg in p.strip().replace("\\", "/").split("/") if seg and seg != "."]
+        if not parts:
+            continue
+        tail = "/".join(parts[-2:]) if len(parts) >= 2 else parts[0]
+        h8 = hashlib.sha256(tail.encode("utf-8", errors="replace")).hexdigest()[:8]
+        if h8 not in seen:
+            seen.add(h8)
+            out.append(h8)
+            if len(out) >= limit:
+                break
+    return tuple(out)
+
+
 def normalize_tool_verb(tool_name: str) -> str:
     """Map any MCP/CLI/host tool name (Claude, Codex, Antigravity) to a canonical PDN verb."""
     raw = str(tool_name or "").strip()
@@ -262,6 +294,7 @@ class DriverManeuver:
     tuned_knobs: tuple[str, ...] = ()
     file_count: int = 0
     extensions: tuple[str, ...] = ()
+    path_hashes: tuple[str, ...] = ()
     error_code: str = ""
     ts: str = ""
     seq: int = 0
@@ -298,6 +331,22 @@ class DriverManeuver:
     @property
     def is_bypass(self) -> bool:
         return "!bypass" in self.modifiers
+
+    @property
+    def is_brake(self) -> bool:
+        """True if this maneuver is an ambush stop, security denial, failure, or guardrail override."""
+        return (self.outcome in BRAKE_OUTCOMES) or self.is_override or self.is_blind
+
+    @property
+    def brake_priority(self) -> int:
+        """Severity priority for stop-brake pinning under tight trip budgets (3=deny, 2=err/stale/override, 1=blind/trunc/miss)."""
+        if self.outcome == "deny":
+            return 3
+        if self.outcome in ("err", "stale") or self.is_override:
+            return 2
+        if self.is_blind or self.outcome in ("trunc", "miss"):
+            return 1
+        return 0
 
     def core_signature(self) -> str:
         """Render verb + modifiers + outcome (without per-call token/ms telemetry)."""
@@ -338,6 +387,7 @@ class DriverManeuver:
             "tuned_knobs": list(self.tuned_knobs),
             "file_count": self.file_count,
             "extensions": list(self.extensions),
+            "path_hashes": list(self.path_hashes),
             "error_code": self.error_code,
             "ts": self.ts,
             "seq": self.seq,
@@ -586,6 +636,7 @@ def maneuver_from_tool_call(
 
     file_count = len(paths)
     extensions = _extract_extensions(paths)
+    path_hashes = hash_target_paths(paths)
 
     if verb == "SKL":
         mods.append(f"f{file_count}")
@@ -743,6 +794,7 @@ def maneuver_from_tool_call(
         tuned_knobs=tuple(dict.fromkeys(tuned)),
         file_count=file_count,
         extensions=extensions,
+        path_hashes=path_hashes,
         error_code=err_code,
         ts=ts,
         seq=seq,
@@ -823,6 +875,7 @@ class DriverTrip:
         rle: bool = True,
         include_telemetry: bool = False,
         max_steps: int = 64,
+        preserve_brakes: bool = True,
     ) -> str:
         return encode_trip(
             self,
@@ -830,6 +883,7 @@ class DriverTrip:
             rle=rle,
             include_telemetry=include_telemetry,
             max_steps=max_steps,
+            preserve_brakes=preserve_brakes,
         )
 
     def detect_idioms(self) -> dict[str, int]:
@@ -860,35 +914,97 @@ def encode_trip(
     rle: bool = True,
     include_telemetry: bool = False,
     max_steps: int = 64,
+    preserve_brakes: bool = True,
 ) -> str:
-    """Encode a `DriverTrip` as a compact `PDN/1[model=... vis=... | ...]` sentence."""
+    """Encode a `DriverTrip` as a compact `PDN/1[model=... vis=... | ...]` sentence.
+
+    When `preserve_brakes=True` (default — Anti-"Moderna Trap" guard), truncating a long
+    trip to `max_steps` auto-pins any middle ambush-stop / brake maneuvers (`->deny`, `->err`,
+    `->stale`, `->trunc`, `->miss`, `!large`, `!full`, `!blind`) in chronological order so
+    compression never silently deletes emergency brakes from the audit record.
+    """
     seq = [m for m in trip.maneuvers if (not prism_only or m.is_prism)]
     model_tok = re.sub(r"[^A-Za-z0-9_.:-]+", "_", trip.model.strip() or "unknown")
     hdr = f"model={model_tok} vis={trip.visibility}"
     if not seq:
         return f"{PDN_VERSION}[{hdr} | EMPTY]"
 
-    rendered = [m.encode(include_telemetry=include_telemetry) for m in seq]
-    tokens: list[str] = []
+    # Pair each rendered token with its brake metadata so middle-truncation preserves brakes
+    step_items: list[tuple[str, bool, int]] = []
     if rle:
         i = 0
-        while i < len(rendered):
-            cur = rendered[i]
+        while i < len(seq):
+            cur_s = seq[i].encode(include_telemetry=include_telemetry)
+            cur_b = seq[i].is_brake
+            cur_p = seq[i].brake_priority
             run = 1
-            while i + run < len(rendered) and rendered[i + run] == cur:
+            while i + run < len(seq) and seq[i + run].encode(include_telemetry=include_telemetry) == cur_s:
                 run += 1
-            tokens.append(f"{cur}×{run}" if run > 1 else cur)
+            step_items.append((f"{cur_s}×{run}" if run > 1 else cur_s, cur_b, cur_p))
             i += run
     else:
-        tokens = rendered
+        for m in seq:
+            step_items.append((m.encode(include_telemetry=include_telemetry), m.is_brake, m.brake_priority))
 
-    if max_steps > 0 and len(tokens) > max_steps:
+    if max_steps > 0 and len(step_items) > max_steps:
         head = max(1, max_steps // 2)
         tail = max(1, max_steps - head - 1)
-        omitted = len(tokens) - head - tail
-        tokens = tokens[:head] + [f"...+{omitted}..."] + tokens[-tail:]
+        tail_start = len(step_items) - tail
+        mid_brakes = [idx for idx in range(head, tail_start) if step_items[idx][1]]
 
-    return f"{PDN_VERSION}[{hdr} | {' -> '.join(tokens)}]"
+        if preserve_brakes and mid_brakes:
+            brake_cap = max(8, max_steps // 2)
+            if len(mid_brakes) > brake_cap:
+                # Prioritize highest-severity brakes (deny > err/stale/override > blind/trunc/miss)
+                ranked = sorted(mid_brakes, key=lambda idx: (-step_items[idx][2], idx))
+                mid_brakes = sorted(ranked[:brake_cap])
+
+            out_tokens: list[str] = [it[0] for it in step_items[:head]]
+            cursor = head
+            for bi in mid_brakes:
+                if bi > cursor:
+                    out_tokens.append(f"...+{bi - cursor}...")
+                out_tokens.append(step_items[bi][0])
+                cursor = bi + 1
+            if tail_start > cursor:
+                out_tokens.append(f"...+{tail_start - cursor}...")
+            out_tokens.extend(it[0] for it in step_items[tail_start:])
+        else:
+            omitted = tail_start - head
+            out_tokens = (
+                [it[0] for it in step_items[:head]]
+                + [f"...+{omitted}..."]
+                + [it[0] for it in step_items[tail_start:]]
+            )
+    else:
+        out_tokens = [it[0] for it in step_items]
+
+    return f"{PDN_VERSION}[{hdr} | {' -> '.join(out_tokens)}]"
+
+
+def brake_survival_check(
+    trip: DriverTrip,
+    encoded_trip: str,
+    *,
+    prism_only: bool = False,
+) -> dict[str, Any]:
+    """Verify what fraction of raw ambush-stop/brake maneuvers survived trip compression."""
+    raw_seq = [m for m in trip.maneuvers if (not prism_only or m.is_prism)]
+    raw_brakes = Counter(m.core_signature() for m in raw_seq if m.is_brake)
+    parsed = parse_trip(encoded_trip)
+    kept_brakes = Counter(m.core_signature() for m in parsed["maneuvers"] if m.is_brake)
+
+    total_raw = sum(raw_brakes.values())
+    survived = sum(min(cnt, kept_brakes.get(sig, 0)) for sig, cnt in raw_brakes.items())
+    dropped = sorted(sig for sig, cnt in raw_brakes.items() if kept_brakes.get(sig, 0) < cnt)
+    pct = 100.0 if total_raw == 0 else round(100.0 * survived / total_raw, 1)
+    return {
+        "ok": (survived == total_raw),
+        "raw_brakes": total_raw,
+        "survived_brakes": survived,
+        "survival_pct": pct,
+        "dropped_brakes": dropped,
+    }
 
 
 def parse_trip(text: str) -> dict[str, Any]:

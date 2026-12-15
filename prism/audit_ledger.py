@@ -36,6 +36,7 @@ from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
     MAP_VERBS,
+    hash_target_paths,
     maneuver_from_tool_call,
     parse_maneuver,
 )
@@ -91,7 +92,7 @@ def sanitize_tool_choices(
     choices: dict[str, Any] = {
         "file_count": maneuver.file_count,
         "extensions": list(maneuver.extensions),
-        "path_hashes_8": [_short_hash(p.replace("\\", "/")) for p in paths[:16]],
+        "path_hashes_8": list(maneuver.path_hashes or hash_target_paths(paths)),
         "tuned_knobs": list(maneuver.tuned_knobs),
     }
 

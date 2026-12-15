@@ -576,8 +576,10 @@ def _fingerprint_main(argv: Sequence[str]) -> int:
     from prism.fingerprints import (
         build_fingerprints_by_model,
         classify_trip_road,
+        cluster_trips_blind,
         compare_fingerprints,
         evaluate_leave_one_out,
+        format_cluster_report,
         format_fingerprint_report,
         identify_driver,
         ingest_path,
@@ -610,6 +612,13 @@ def _fingerprint_main(argv: Sequence[str]) -> int:
 
     p_dec = sub.add_parser("decode", help="Decode and explain a PDN/1 maneuver or trip sentence")
     p_dec.add_argument("expr", help="PDN/1 maneuver or trip string")
+
+    p_clu = sub.add_parser("cluster", help="Unsupervised blind Eidophone Fiedler discovery over trips (zero model labels)")
+    p_clu.add_argument("paths", nargs="+", help="Files or directories to ingest")
+    p_clu.add_argument("--road", default="", help="Optional road filter (code_map|binary_audit|knob_deck|host_only)")
+    p_clu.add_argument("--keep-introns", action="store_true", help="Include raw Bash (SH) turns instead of splicing introns")
+    p_clu.add_argument("--no-3d-contacts", action="store_true", help="Disable 3D same-file folded contact edges")
+    p_clu.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON payload")
 
     args = ap.parse_args(list(argv))
     if not args.subcmd:
@@ -659,6 +668,20 @@ def _fingerprint_main(argv: Sequence[str]) -> int:
                 )
                 print(f"  Probe: {r['probe_fingerprint_code']}")
         return 0
+
+    if args.subcmd == "cluster":
+        trips = ingest_sources(args.paths)
+        res = cluster_trips_blind(
+            trips,
+            road=args.road or None,
+            drop_introns=not args.keep_introns,
+            include_3d_contacts=not args.no_3d_contacts,
+        )
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(format_cluster_report(res))
+        return 0 if res.get("ok") else 1
 
     # scan
     trips = ingest_sources(args.paths)
