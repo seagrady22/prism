@@ -155,9 +155,22 @@ def _find_paren_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> in
                 opened = True
                 depth += 1
             elif ch == ")" and opened:
-                depth -= 1
-                if depth == 0:
-                    return j
+                depth = max(0, depth - 1)
+        if opened and depth == 0:
+            return j
+    return start_idx
+
+
+def _find_bracket_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> int:
+    depth = 0
+    opened = False
+    for j in range(start_idx, limit_idx):
+        for ch in masked[j]:
+            if ch == "[":
+                opened = True
+                depth += 1
+            elif ch == "]" and opened:
+                depth = max(0, depth - 1)
         if opened and depth == 0:
             return j
     return start_idx
@@ -308,27 +321,76 @@ _EX_STRUCT_RX = re.compile(r"^\s*(defstruct|defexception)\b")
 _EX_ATTR_RX = re.compile(r"^\s*@(?:doc|moduledoc|typedoc|spec|type|typep|opaque|callback|macrocallback|impl|behaviour|behavior|deprecated|compile|enforce_keys|derive|before_compile)\b")
 _EX_DO_OPEN_RX = re.compile(r"(?<!:)\b(?:do|fn)\b(?!:)")
 _EX_END_RX = re.compile(r"(?<!:)\bend\b(?!:)")
-_EX_INLINE_DO_RX = re.compile(r",\s*do:")
+_EX_INLINE_DO_RX = re.compile(r"(?:,\s*|\A\s*)do:")
+
+
+def _find_unescaped(line: str, needle: str, start: int = 0) -> int:
+    """Return index of first unescaped occurrence of `needle` in `line[start:]`, or -1."""
+    pos = start
+    while True:
+        q = line.find(needle, pos)
+        if q < 0:
+            return -1
+        bs = 0
+        k = q - 1
+        while k >= 0 and line[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 0:
+            return q
+        pos = q + len(needle)
+
+
+def _is_elixir_heredoc_close(line: str, delim: str) -> bool:
+    """Elixir heredoc closers (`\"\"\"` or `'''`) must be preceded only by whitespace on their line."""
+    return line.lstrip().startswith(delim)
 
 
 def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
     """Blank `#` comments, `\"\"\"`/`'''` heredocs, sigils, and quoted strings preserving line count."""
     out: list[str] = []
     heredoc: str | None = None
+    sigil_state: tuple[str, bool] | None = None
     for line in lines:
         buf: list[str] = []
         i = 0
         n = len(line)
         while i < n:
             if heredoc is not None:
-                q = line.find(heredoc, i)
-                if q < 0:
-                    buf.append(" " * (n - i))
-                    i = n
+                if i == 0:
+                    ls = line.lstrip()
+                    if ls.startswith(heredoc):
+                        q = n - len(ls)
+                        buf.append(" " * (q + 3))
+                        i = q + 3
+                        heredoc = None
+                    else:
+                        buf.append(" " * n)
+                        i = n
                 else:
-                    buf.append(" " * (q + 3 - i))
-                    i = q + 3
-                    heredoc = None
+                    q = _find_unescaped(line, heredoc, i)
+                    if q < 0:
+                        buf.append(" " * (n - i))
+                        i = n
+                    else:
+                        buf.append(" " * (q + 3 - i))
+                        i = q + 3
+                        heredoc = None
+                continue
+            if sigil_state is not None:
+                closer, raw_sigil = sigil_state
+                while i < n:
+                    if not raw_sigil and line[i] == "\\" and i + 1 < n:
+                        buf.append("  ")
+                        i += 2
+                        continue
+                    if line[i] == closer:
+                        buf.append(" ")
+                        i += 1
+                        sigil_state = None
+                        break
+                    buf.append(" ")
+                    i += 1
                 continue
             ch = line[i]
             if ch == "#":
@@ -352,6 +414,7 @@ def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
                     raw_sigil = line[i + 1].isupper()
                     buf.append("   ")
                     i += 3
+                    closed = False
                     while i < n:
                         if not raw_sigil and line[i] == "\\" and i + 1 < n:
                             buf.append("  ")
@@ -360,9 +423,12 @@ def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
                         if line[i] == closer:
                             buf.append(" ")
                             i += 1
+                            closed = True
                             break
                         buf.append(" ")
                         i += 1
+                    if not closed and delim in pairs:
+                        sigil_state = (closer, raw_sigil)
                     continue
             if ch in ('"', "'"):
                 qch = ch
@@ -411,12 +477,15 @@ def _attach_elixir_leading(lines: Sequence[str], masked: Sequence[str], idx: int
             cur = prev_idx
             continue
         # Walk back over a `@doc """..."""` or `@doc ~S"""..."""` heredoc directly above
-        if prev.endswith('"""') or prev.endswith("'''"):
+        if (prev.endswith('"""') and not prev.endswith('\\"""')) or (
+            prev.endswith("'''") and not prev.endswith("\\'''")
+        ):
             delim = prev[-3:]
             k = prev_idx
-            if prev.count(delim) == 1:
+            first_u = _find_unescaped(prev, delim, 0)
+            if first_u < 0 or _find_unescaped(prev, delim, first_u + 3) < 0:
                 k -= 1
-                while k >= floor and delim not in lines[k]:
+                while k >= floor and _find_unescaped(lines[k], delim, 0) < 0:
                     k -= 1
             if k >= floor and _EX_ATTR_RX.match(lines[k].strip()):
                 cur = k
@@ -463,20 +532,23 @@ def _find_elixir_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> i
 
 
 def _find_elixir_def_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> int:
-    """Resolve `def foo(...) do ... end`, single-line `def foo(...), do: ...`, or bodyless heads."""
+    """Resolve `def foo(...) do ... end`, single-line/multi-line `def foo(...), do: ...`, or bodyless heads."""
     pd = 0
+    seen_inline_do = False
     for j in range(start_idx, limit_idx):
         s = masked[j]
-        if _EX_DO_OPEN_RX.search(s):
-            return _find_elixir_end(masked, start_idx, limit_idx)
+        if not seen_inline_do and pd == 0 and _EX_INLINE_DO_RX.search(s):
+            seen_inline_do = True
         for ch in s:
             if ch in "([{":
                 pd += 1
             elif ch in ")]}":
                 pd = max(0, pd - 1)
-        if _EX_INLINE_DO_RX.search(s):
-            # Single-line `, do: expr` — stay while parens/brackets open or line ends with continuation
-            if pd == 0 and not s.rstrip().endswith((",", "\\", "|>", "+", "-", "and", "or", "when")):
+        if not seen_inline_do and pd == 0 and _EX_DO_OPEN_RX.search(s):
+            return _find_elixir_end(masked, start_idx, limit_idx)
+        if seen_inline_do:
+            # Inline `, do: expr` (possibly multi-line map/list or `defp foo,\n  do:\n    expr`)
+            if pd == 0 and not s.rstrip().endswith((",", "\\", "|>", "+", "-", "and", "or", "when", "do:", "else:", "rescue:", "catch:", "after:")):
                 return j
         elif pd == 0:
             st = s.rstrip()
@@ -485,7 +557,7 @@ def _find_elixir_def_end(masked: Sequence[str], start_idx: int, limit_idx: int) 
                 nxt = j + 1
                 while nxt < limit_idx and not masked[nxt].strip():
                     nxt += 1
-                if nxt < limit_idx and re.match(r"^\s*(?:when\b|do\b|,\s*do:)", masked[nxt]):
+                if nxt < limit_idx and re.match(r"^\s*(?:when\b|do\b|,\s*do:|do:)", masked[nxt]):
                     continue
                 return j
     return start_idx
@@ -514,10 +586,11 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
             # Standalone `@moduledoc """..."""` / `@moduledoc ~S"""..."""` inside a module
             if _EX_MODDOC_RX.match(lines[i]) and ('"""' in lines[i] or "'''" in lines[i]):
                 delim = '"""' if '"""' in lines[i] else "'''"
+                open_pos = _find_unescaped(lines[i], delim, 0)
                 end_doc = i
-                if lines[i].count(delim) == 1:
+                if open_pos >= 0 and _find_unescaped(lines[i], delim, open_pos + 3) < 0:
                     end_doc = i + 1
-                    while end_doc < end_lim and delim not in lines[end_doc]:
+                    while end_doc < end_lim and not _is_elixir_heredoc_close(lines[end_doc], delim):
                         end_doc += 1
                     if end_doc >= end_lim:
                         end_doc = end_lim - 1
@@ -529,12 +602,29 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
 
             if _EX_USE_RX.match(s):
                 st = _attach_elixir_leading(lines, masked, i, floor)
+                base_ind = len(lines[i]) - len(lines[i].lstrip())
                 j = i
+                prev_cont = False
+                b_depth = 0
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
                         j += 1
-                    elif _EX_USE_RX.match(mj):
+                    elif _EX_USE_RX.match(mj) and b_depth <= 0 and not prev_cont:
+                        b_depth = (
+                            mj.count("(") - mj.count(")")
+                            + mj.count("[") - mj.count("]")
+                            + mj.count("{") - mj.count("}")
+                        )
+                        prev_cont = mj.endswith(",")
+                        j += 1
+                    elif b_depth > 0 or prev_cont or (len(lines[j]) - len(lines[j].lstrip())) > base_ind:
+                        b_depth += (
+                            mj.count("(") - mj.count(")")
+                            + mj.count("[") - mj.count("]")
+                            + mj.count("{") - mj.count("}")
+                        )
+                        prev_cont = mj.endswith(",")
                         j += 1
                     else:
                         break
@@ -625,30 +715,118 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = end_idx + 1
                 continue
 
-            # Phoenix/Ecto/Absinthe/ExUnit DSL `do ... end` blocks inside modules (e.g. `pipeline :browser do`, `object :user do`)
+            # Protobuf / Ecto / TypedStruct / Phoenix LiveView declarative `field`/`oneof`/`attr`/`set` runs inside modules
+            _ex_decl_run_rx = r"^(?:field|oneof|attr|set|belongs_to|has_many|has_one|many_to_many|embeds_one|embeds_many)\s+:"
+            if prefix and re.match(_ex_decl_run_rx, s):
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                base_ind = len(lines[i]) - len(lines[i].lstrip())
+                j = i
+                end_idx = i
+                while j < end_lim and (j - first) < 160:
+                    mj = masked[j].strip()
+                    if not mj:
+                        j += 1
+                        continue
+                    if re.match(_ex_decl_run_rx, mj) or (len(lines[j]) - len(lines[j].lstrip())) > base_ind:
+                        end_idx = j
+                        j += 1
+                    else:
+                        break
+                events.append(_ev(path, unique(f"{prefix}.fields", first + 1), "const", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+
+            # Phoenix/Ecto/Absinthe/Ash/Spark/ExUnit DSL `do ... end` blocks inside modules (single-line or multi-line `slot :name,\n  ... do`)
             m_dsl = re.match(
-                r"^\s*(pipeline|scope|schema|embedded_schema|live_session|resources|socket|channel|object|input_object|interface|union|enum|scalar|query|mutation|subscription|describe|test|setup|if|unless|case|for|with|quote)\b.*\bdo\s*$",
+                r"^\s*([a-z_][a-z0-9_?!]*)(?:\s+.*)?\bdo\s*$",
                 s,
             )
-            if m_dsl:
+            dsl_do_line = i
+            if not m_dsl and prefix and re.match(r"^(?:slot|schema|embedded_schema|scope|pipeline|live_session|describe|attributes|actions|relationships|validations|changes|preparations|calculations|aggregates|policies|resource)\b", s):
+                base_ind = len(lines[i]) - len(lines[i].lstrip())
+                for k in range(i + 1, min(end_lim, i + 8)):
+                    mk = masked[k].strip()
+                    if not mk:
+                        continue
+                    if (len(lines[k]) - len(lines[k].lstrip())) <= base_ind:
+                        break
+                    if re.search(r"\bdo\s*$", mk):
+                        m_dsl = re.match(r"^\s*([a-z_][a-z0-9_?!]*)\b", s)
+                        dsl_do_line = k
+                        break
+            if m_dsl and m_dsl.group(1) not in {"end", "else", "rescue", "catch", "after", "fn"}:
                 kw = m_dsl.group(1)
                 m_arg = re.match(r"^\s*" + re.escape(kw) + r"\s+(:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_.]*)", lines[i])
                 arg = re.sub(r"[^A-Za-z0-9_]+", "_", m_arg.group(1)).strip("_") if m_arg else ""
                 dname = f"{kw}_{arg}" if arg else kw
                 full_name = f"{prefix}.{dname}" if prefix else dname
                 first = _attach_elixir_leading(lines, masked, i, floor)
-                close_idx = _find_elixir_end(masked, i, end_lim)
+                close_idx = _find_elixir_end(masked, dsl_do_line, end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "method" if prefix else "func", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
                 continue
 
-            # Compile-time module-body multi-line data assignments (`country_attrs = [ ... ]` or `@core_checks [ ... ]` inside `defmodule`)
+            # Compile-time module-body multi-line sigil or plain heredoc constants
+            # (`@safe_modules ~w( ... )a`, `@mix_template """..."""`, `words = ~w(...)`)
+            m_sigil = (
+                re.match(
+                    r"""^\s*(?:@([a-z_][A-Za-z0-9_?!]*)\s+|([a-z_][A-Za-z0-9_?!]*)\s*=\s*)(?:~([A-Za-z])(\"{3}|'{3}|[\(\[\{<])|(\"{3}|'{3}))""",
+                    lines[i],
+                )
+                if prefix and not _EX_ATTR_RX.match(lines[i])
+                else None
+            )
+            if m_sigil:
+                aname = m_sigil.group(1) or m_sigil.group(2)
+                sig_ch = m_sigil.group(3) or ""
+                delim = m_sigil.group(4) or m_sigil.group(5)
+                full_name = f"{prefix}.{aname}" if prefix else aname
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                end_idx = i
+                if delim in ('"""', "'''"):
+                    if _find_unescaped(lines[i], delim, m_sigil.end()) < 0:
+                        for j in range(i + 1, end_lim):
+                            end_idx = j
+                            if _is_elixir_heredoc_close(lines[j], delim):
+                                break
+                else:
+                    closer = {"(": ")", "[": "]", "{": "}", "<": ">"}[delim]
+                    raw_sig = sig_ch.isupper()
+                    found_close = False
+                    for j in range(i, end_lim):
+                        ln_txt = lines[j]
+                        k = m_sigil.end() if j == i else 0
+                        end_idx = j
+                        while k < len(ln_txt):
+                            if not raw_sig and ln_txt[k] == "\\" and k + 1 < len(ln_txt):
+                                k += 2
+                                continue
+                            if ln_txt[k] == closer:
+                                found_close = True
+                                break
+                            k += 1
+                        if found_close:
+                            break
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+
+            # Compile-time module-body multi-line data assignments & macro calls (`country_attrs = [ ... ]`,
+            # `@core_checks [ ... ]`, `matcher(:modules, [ ... ])` inside `defmodule`)
             m_assign = (
-                re.match(r"^\s*([a-z_][A-Za-z0-9_?!]*)\s*=\s*(?:%\{|\[|\{)", s)
+                re.match(r"^\s*([a-z_][A-Za-z0-9_?!]*)\s*=\s*(?:%?[A-Za-z0-9_.]*[\[\{\(])", s)
                 or (
-                    re.match(r"^\s*@([a-z_][A-Za-z0-9_?!]*)\s+(?:%\{|\[|\{)", s)
+                    re.match(r"^\s*@([a-z_][A-Za-z0-9_?!]*)\s+(?:%?[A-Za-z0-9_.]*[\[\{\(])", s)
                     if not _EX_ATTR_RX.match(lines[i])
+                    else None
+                )
+                or (
+                    re.match(r"^\s*([a-z_][a-z0-9_?!]*)\s*\(", s)
+                    if (s.count("(") > s.count(")") or s.count("[") > s.count("]") or s.count("{") > s.count("}"))
                     else None
                 )
             ) if prefix else None
@@ -735,7 +913,8 @@ _JL_KW_SKIP = frozenset({
 })
 _JL_SHORT_HEAD_RX = re.compile(r"^\s*(?:(?:[\w!]+\.)*)([^\s()\[\]{},;:#\"'`=.]+)\s*(?:\{[^}]*\})?\s*\(")
 _JL_INFIX_FN_RX = re.compile(r"^\s*(?:@[A-Za-z_][\w!.]*\([^)]*\)|[\w!]+)\s+([^\s\w()\[\]{},;:#\"'`=.]+)\s+(?:@[A-Za-z_][\w!.]*\([^)]*\)|[\w!]+)\s*=(?![=>])")
-_JL_CONST_RX = re.compile(r"^\s*const\s+([^\s()\[\]{},;:#\"'`=]+)\s*=")
+_JL_CONST_RX = re.compile(r"^\s*const\s+([^\s()\[\]{},;:#\"'`=]+)(?:\s*,\s*[^\s()\[\]{},;:#\"'`=]+)*\s*=")
+_JL_ATDOC_RX = re.compile(r"^\s*(?:Base\.)?@doc\s+(?:[A-Za-z_]*\"\"\")")
 
 
 def _match_julia_short_fn(masked_line: str) -> str | None:
@@ -774,12 +953,25 @@ _JL_OPEN_RX = re.compile(
 _JL_CLOSE_RX = re.compile(r"(?<![.@:])\bend\b")
 
 
+_JL_PAREN_BLOCK_KWS = frozenset(
+    {"baremodule", "module", "struct", "function", "macro", "if", "for", "while", "try", "let", "begin", "quote", "do"}
+)
+
+
 def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
-    """Blank `#` / nested `#=...=#` comments, triple/double/backtick/char strings, and `[...]` contents."""
+    """Blank `#` / nested `#=...=#` comments, triple/double/backtick/char strings, `[...]` interiors, and parenthesized generator `for`/`if`."""
     out: list[str] = []
     block_depth = 0
     in_triple = False
     bracket_depth = 0
+    # Unified context stack for tracking parenthesized generator comprehensions `(expr for x in xs [if cond])`
+    # Elements: ["(", has_expr_token: bool, in_generator: bool] or ["block"]
+    ctx_stack: list[list] = []
+
+    def _mark_expr() -> None:
+        if ctx_stack and ctx_stack[-1][0] == "(":
+            ctx_stack[-1][1] = True
+
     for line in lines:
         buf: list[str] = []
         i = 0
@@ -807,6 +999,8 @@ def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
                     in_triple = False
                     buf.append("   ")
                     i += 3
+                    if bracket_depth == 0:
+                        _mark_expr()
                     continue
                 buf.append(" ")
                 i += 1
@@ -840,6 +1034,8 @@ def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
                         break
                     buf.append(" ")
                     i += 1
+                if bracket_depth == 0:
+                    _mark_expr()
                 continue
             if ch == "'":
                 prev_ch = line[i - 1] if i > 0 else " "
@@ -856,33 +1052,121 @@ def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
                 if j < n and line[j] == "'":
                     buf.append(" " * (j + 1 - i))
                     i = j + 1
+                    if bracket_depth == 0:
+                        _mark_expr()
                 else:
                     buf.append(" ")
                     i += 1
                 continue
             if ch == "[":
+                if bracket_depth == 0:
+                    buf.append("[")
+                else:
+                    buf.append(" ")
                 bracket_depth += 1
-                buf.append(" ")
                 i += 1
                 continue
             if ch == "]":
-                bracket_depth = max(0, bracket_depth - 1)
+                if bracket_depth == 1:
+                    buf.append("]")
+                    bracket_depth = 0
+                    _mark_expr()
+                else:
+                    bracket_depth = max(0, bracket_depth - 1)
+                    buf.append(" ")
+                i += 1
+                continue
+            if bracket_depth > 0:
                 buf.append(" ")
                 i += 1
                 continue
-            buf.append(" " if bracket_depth > 0 else ch)
+            if ch == "(":
+                ctx_stack.append(["(", False, False])
+                buf.append("(")
+                i += 1
+                continue
+            if ch == ")":
+                # Pop back to matching "(" (defensively unwinding any unclosed block frames)
+                for k in range(len(ctx_stack) - 1, -1, -1):
+                    if ctx_stack[k][0] == "(":
+                        del ctx_stack[k:]
+                        break
+                _mark_expr()
+                buf.append(")")
+                i += 1
+                continue
+            if ch == ";":
+                if ctx_stack and ctx_stack[-1][0] == "(":
+                    ctx_stack[-1][1] = False
+                    ctx_stack[-1][2] = False
+                buf.append(";")
+                i += 1
+                continue
+            if ch == ",":
+                if ctx_stack and ctx_stack[-1][0] == "(":
+                    ctx_stack[-1][1] = False
+                buf.append(",")
+                i += 1
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (line[j].isalnum() or line[j] == "_"):
+                    j += 1
+                word = line[i:j]
+                prev_ch = line[i - 1] if i > 0 else " "
+                is_kw_pos = prev_ch not in ".@:"
+                if is_kw_pos and ctx_stack:
+                    top = ctx_stack[-1]
+                    if word == "for" and top[0] == "(" and top[1]:
+                        # Parenthesized generator comprehension `(expr for x in iter)`: no matching `end`
+                        top[2] = True
+                        buf.append(" " * len(word))
+                        i = j
+                        continue
+                    if word == "if" and top[0] == "(" and top[2]:
+                        # Generator filter clause `(... for x in iter if cond)`: no matching `end`
+                        buf.append(" " * len(word))
+                        i = j
+                        continue
+                    if word == "end" and top[0] == "block":
+                        ctx_stack.pop()
+                        _mark_expr()
+                        buf.append(word)
+                        i = j
+                        continue
+                    if word in _JL_PAREN_BLOCK_KWS:
+                        ctx_stack.append(["block"])
+                        buf.append(word)
+                        i = j
+                        continue
+                _mark_expr()
+                buf.append(word)
+                i = j
+                continue
+            if ch.isdigit() or ch == "}":
+                _mark_expr()
+            buf.append(ch)
             i += 1
         out.append("".join(buf))
     return out
 
 
 def _attach_julia_leading(lines: Sequence[str], idx: int, floor: int) -> int:
-    """Attach leading `#` comments, `@inline`/`@noinline` macros, and `\"\"\"...\"\"\"` docstrings."""
+    """Attach leading `#` / `#=...=#` comments, `@inline`/`@noinline` macros, and `\"\"\"...\"\"\"` docstrings."""
     cur = idx
     while cur > floor:
         prev = lines[cur - 1].strip()
         if not prev:
             break
+        if prev.endswith("=#"):
+            k = cur - 1
+            depth = lines[k].count("=#") - lines[k].count("#=")
+            while depth > 0 and k > floor:
+                k -= 1
+                depth += lines[k].count("=#") - lines[k].count("#=")
+            if depth <= 0 and k >= floor:
+                cur = k
+                continue
         if prev.startswith("#") or prev.startswith("@") or re.match(r"^(?:[A-Za-z_][\w!]*\.)+@", prev):
             cur -= 1
             continue
@@ -922,11 +1206,98 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
     events: list[SkeletonEvent] = []
     n = len(lines)
 
+    # Pluto.jl reactive notebooks (`### A Pluto.jl notebook ###` + `# ╔═╡ <uuid>` cell markers)
+    if lines[0].lstrip().startswith("### A Pluto.jl notebook ###"):
+        cell_starts = [idx for idx, ln in enumerate(lines) if ln.lstrip().startswith("# ╔═╡ ")]
+        if cell_starts:
+            if cell_starts[0] > 0:
+                end_h = cell_starts[0] - 1
+                while end_h > 0 and not lines[end_h].strip():
+                    end_h -= 1
+                events.append(_ev(path, unique("pluto_header", 1), "imports", 1, end_h + 1, _sig_from_line(lines[0]), lines, b))
+            for ci, cs in enumerate(cell_starts):
+                ce = (cell_starts[ci + 1] - 1) if (ci + 1 < len(cell_starts)) else (n - 1)
+                while ce > cs and not lines[ce].strip():
+                    ce -= 1
+                label = lines[cs].lstrip()[len("# ╔═╡ "):].strip()
+                if label.lower().startswith("cell order"):
+                    cname, ckind = "pluto_cell_order", "block"
+                    sig = _sig_from_line(lines[cs])
+                else:
+                    first_code_i = next((k for k in range(cs + 1, ce + 1) if lines[k].strip()), cs)
+                    fc = lines[first_code_i].strip()
+                    sig = _sig_from_line(fc)
+                    short_id = re.sub(r"[^A-Za-z0-9_]", "", label)[:8] or f"L{cs + 1}"
+                    if fc.startswith(('md"', 'md"""')):
+                        m_hd = re.search(r"#+\s*([A-Za-z0-9_][^\n\"#]{0,40})", fc)
+                        slug = re.sub(r"[^A-Za-z0-9_]+", "_", m_hd.group(1)).strip("_") if m_hd else short_id
+                        cname, ckind = f"md_{slug or short_id}", "doc"
+                    elif _JL_FUNC_RX.match(fc):
+                        mf = _JL_FUNC_RX.match(fc)
+                        cname = mf.group(1) or mf.group(2) or mf.group(3) or f"cell_{short_id}"
+                        ckind = "func"
+                    elif _JL_TYPE_RX.match(fc):
+                        cname, ckind = _JL_TYPE_RX.match(fc).group(1), "class"
+                    elif _JL_IMP_RX.match(fc):
+                        cname, ckind = f"imports_{short_id}", "imports"
+                    else:
+                        sn = _match_julia_short_fn(masked[first_code_i])
+                        if sn:
+                            cname, ckind = sn, "func"
+                        else:
+                            m_var = re.match(r"^([A-Za-z_\u0370-\u03ff][A-Za-z0-9_!\u0370-\u03ff]*)\s*=", fc)
+                            cname = f"cell_{m_var.group(1)}" if m_var else f"cell_{short_id}"
+                            ckind = "block"
+                events.append(_ev(path, unique(cname, cs + 1), ckind, cs + 1, ce + 1, sig, lines, b))
+            return tuple(events)
+
     def _walk(start_i: int, end_lim: int, prefix: str) -> None:
         floor = start_i
         i = start_i
         while i < end_lim:
+            raw_s = lines[i].lstrip()
             s = masked[i].strip()
+            # Standalone Julia docstring attached to a bare symbol (`"""..."""\nSymbolName`)
+            if not s and re.match(r'^(?:[A-Za-z_]*""")', raw_s):
+                open_pos = lines[i].find('"""')
+                rest_same = lines[i][open_pos + 3 :]
+                if '"""' in rest_same:
+                    end_doc = i
+                else:
+                    end_doc = i + 1
+                    while end_doc < end_lim and '"""' not in lines[end_doc]:
+                        end_doc += 1
+                if end_doc < end_lim:
+                    nxt = end_doc + 1
+                    while nxt < end_lim and not lines[nxt].strip():
+                        nxt += 1
+                    if nxt < end_lim:
+                        nxt_m = masked[nxt].strip()
+                        nxt_unmac = _JL_LEAD_MACRO_RX.sub("", nxt_m)
+                        is_decl = (
+                            not nxt_m
+                            or bool(_JL_MOD_RX.match(nxt_m))
+                            or bool(_JL_TYPE_RX.match(nxt_unmac))
+                            or bool(_JL_FUNC_RX.match(nxt_unmac))
+                            or bool(_JL_MACRO_RX.match(nxt_m))
+                            or bool(_JL_CONST_RX.match(nxt_m))
+                            or bool(_JL_IMP_RX.match(nxt_unmac))
+                            or bool(_match_julia_short_fn(nxt_m))
+                            or bool(re.match(r"^[A-Za-z_][A-Za-z0-9_!]*\s*=(?![=>])", nxt_m))
+                            or bool(re.match(r"^(?:end|else|elseif|catch|finally)\b", nxt_m))
+                            or bool(_JL_OPEN_RX.search(nxt_m))
+                        )
+                        if not is_decl and re.match(r"^[A-Za-z_(:@]", nxt_m):
+                            # Attach any multi-line signature target (e.g. `foo(\n  x\n)`)
+                            tgt_end = _find_paren_end(masked, nxt, end_lim) if nxt_m.count("(") > nxt_m.count(")") else nxt
+                            sym_tok = re.split(r"[\s,;(#]+", lines[nxt].strip(), maxsplit=1)[0].strip("()\"'") or f"L{nxt + 1}"
+                            dname = f"doc:{sym_tok}"
+                            full_name = f"{prefix}.{dname}" if prefix else dname
+                            first = _attach_julia_leading(lines, i, floor)
+                            events.append(_ev(path, unique(full_name, first + 1), "doc", first + 1, tgt_end + 1, _sig_from_line(f'"""...""" {lines[nxt].strip()}'), lines, b))
+                            floor = tgt_end + 1
+                            i = tgt_end + 1
+                            continue
             if not s:
                 i += 1
                 continue
@@ -935,19 +1306,27 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
             if _JL_IMP_RX.match(s_unmac):
                 st = _attach_julia_leading(lines, i, floor)
                 j = i
+                last_imp = i
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
                         j += 1
                     elif _JL_IMP_RX.match(_JL_LEAD_MACRO_RX.sub("", mj)):
+                        last_imp = j
                         j += 1
-                        while j < end_lim and masked[j - 1].rstrip().endswith(","):
-                            j += 1
+                        while j < end_lim:
+                            prev_s = masked[j - 1].strip()
+                            if prev_s in {"export", "using", "import"} or prev_s.endswith((",", ":")):
+                                while j < end_lim and not masked[j].strip():
+                                    j += 1
+                                if j < end_lim:
+                                    last_imp = j
+                                    j += 1
+                            else:
+                                break
                     else:
                         break
-                end_inc = j - 1
-                while end_inc > st and not lines[end_inc].strip():
-                    end_inc -= 1
+                end_inc = last_imp
                 ename = f"{prefix}.imports" if prefix else "imports"
                 events.append(_ev(path, unique(ename, st + 1), "imports", st + 1, end_inc + 1, _sig_from_line(lines[i]), lines, b))
                 floor = end_inc + 1
@@ -1026,6 +1405,18 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                     close_idx = _find_julia_end(masked, i, end_lim)
                 elif s.count("(") > s.count(")"):
                     close_idx = _find_paren_end(masked, i, end_lim)
+                elif s.count("[") > s.count("]"):
+                    close_idx = _find_bracket_end(masked, i, end_lim)
+                elif s.rstrip().endswith("=") and i + 1 < end_lim:
+                    nxt = masked[i + 1].strip()
+                    if _JL_OPEN_RX.search(nxt):
+                        close_idx = _find_julia_end(masked, i + 1, end_lim)
+                    elif nxt.count("(") > nxt.count(")"):
+                        close_idx = _find_paren_end(masked, i + 1, end_lim)
+                    elif nxt.count("[") > nxt.count("]"):
+                        close_idx = _find_bracket_end(masked, i + 1, end_lim)
+                    else:
+                        close_idx = i + 1 if nxt else i
                 else:
                     close_idx = i
                 events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
@@ -1038,13 +1429,57 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 cname = m_c.group(1)
                 full_name = f"{prefix}.{cname}" if prefix else cname
                 first = _attach_julia_leading(lines, i, floor)
-                end_idx = _find_julia_end(masked, i, end_lim) if _JL_OPEN_RX.search(s) else (
-                    _find_paren_end(masked, i, end_lim) if s.count("(") > s.count(")") else i
-                )
+                if _JL_OPEN_RX.search(s):
+                    end_idx = _find_julia_end(masked, i, end_lim)
+                elif s.count("(") > s.count(")"):
+                    end_idx = _find_paren_end(masked, i, end_lim)
+                elif s.count("[") > s.count("]"):
+                    end_idx = _find_bracket_end(masked, i, end_lim)
+                elif lines[i].count('"""') % 2 == 1:
+                    end_idx = i + 1
+                    while end_idx < end_lim and '"""' not in lines[end_idx]:
+                        end_idx += 1
+                    if end_idx >= end_lim:
+                        end_idx = end_lim - 1
+                else:
+                    end_idx = i
                 events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = end_idx + 1
                 i = end_idx + 1
                 continue
+
+            # Standalone Julia `@doc """...""" sym` or preceding `@doc doc"""..."""\nfunction ...`
+            if _JL_ATDOC_RX.match(lines[i]):
+                first = _attach_julia_leading(lines, i, floor)
+                open_pos = lines[i].find('"""')
+                rest_same = lines[i][open_pos + 3 :]
+                close_pos = rest_same.find('"""')
+                if close_pos >= 0:
+                    end_idx = i
+                    tail = rest_same[close_pos + 3 :].strip()
+                else:
+                    end_idx = i + 1
+                    tail = ""
+                    while end_idx < end_lim:
+                        cp = lines[end_idx].find('"""')
+                        if cp >= 0:
+                            tail = lines[end_idx][cp + 3 :].strip()
+                            break
+                        end_idx += 1
+                    if end_idx >= end_lim:
+                        end_idx = end_lim - 1
+                if tail and not re.match(r"^(?:function|macro|struct|mutable|abstract|primitive|module|baremodule|const)\b", tail):
+                    sym_tok = re.split(r"[\s,;(#]+", tail, maxsplit=1)[0].strip() or f"L{i + 1}"
+                    dname = f"doc:{sym_tok}"
+                    full_name = f"{prefix}.{dname}" if prefix else dname
+                    events.append(_ev(path, unique(full_name, first + 1), "doc", first + 1, end_idx + 1, f"@doc {tail[:80]}", lines, b))
+                    floor = end_idx + 1
+                    i = end_idx + 1
+                    continue
+                if not tail:
+                    # Leave `floor` intact so `_attach_julia_leading` on the following decl absorbs `@doc [doc]"""..."""`
+                    i = end_idx + 1
+                    continue
 
             # Top-level Julia metaprogramming / workload / macro blocks (`for ... end`, `@eval begin ... end`, `@setup_workload begin ... end`)
             if re.match(r"^\s*(?:(?:for|if|let|begin|while|quote)\b|(?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!.]*\b)", s) and _JL_OPEN_RX.search(s):
@@ -1056,6 +1491,84 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1
+                continue
+
+            # Top-level Julia multi-line parenthesized macro calls (`@docapode("Name", ..., begin ... end)`)
+            m_pmac = re.match(r"^\s*((?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!]*)\s*\(", s)
+            if m_pmac and s.count("(") > s.count(")"):
+                first = _attach_julia_leading(lines, i, floor)
+                close_idx = _find_paren_end(masked, i, end_lim)
+                bname = f"{m_pmac.group(1)}_L{i + 1}"
+                full_name = f"{prefix}.{bname}" if prefix else bname
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
+            # Top-level Julia macro declarations (`@non_differentiable ...`, `@scalar_rule ...`, `@deprecate ...`, `@enum ...`)
+            m_smac = re.match(r"^\s*((?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!]*)\b", s)
+            if m_smac:
+                mac_name = m_smac.group(1)
+                first = _attach_julia_leading(lines, i, floor)
+                close_idx = _find_paren_end(masked, i, end_lim) if s.count("(") > s.count(")") else (
+                    _find_bracket_end(masked, i, end_lim) if s.count("[") > s.count("]") else i
+                )
+                # Coalesce consecutive calls to the same macro (<= 80 lines per block)
+                j = close_idx + 1
+                while j < end_lim and (j - first) < 80:
+                    mj = masked[j].strip()
+                    if not mj:
+                        j += 1
+                        continue
+                    m_nxt = re.match(r"^\s*((?:[A-Za-z_][\w!]*\.)*@[A-Za-z_][\w!]*)\b", mj)
+                    if (
+                        m_nxt
+                        and m_nxt.group(1) == mac_name
+                        and not _JL_OPEN_RX.search(mj)
+                        and not _JL_FUNC_RX.match(_JL_LEAD_MACRO_RX.sub("", mj))
+                        and not _JL_TYPE_RX.match(_JL_LEAD_MACRO_RX.sub("", mj))
+                        and not _JL_IMP_RX.match(_JL_LEAD_MACRO_RX.sub("", mj))
+                    ):
+                        nxt_end = _find_paren_end(masked, j, end_lim) if mj.count("(") > mj.count(")") else (
+                            _find_bracket_end(masked, j, end_lim) if mj.count("[") > mj.count("]") else j
+                        )
+                        if (nxt_end - first) >= 80:
+                            break
+                        close_idx = nxt_end
+                        j = nxt_end + 1
+                        continue
+                    break
+                bname = f"{mac_name}_L{i + 1}"
+                full_name = f"{prefix}.{bname}" if prefix else bname
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
+                continue
+
+            # Top-level Julia value/problem assignments (`sa1sys = let ... end`, `prob = ODEProblem(...)`)
+            m_as = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_!]*)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_!]*)*\s*=(?![=>])", s)
+            if m_as and m_as.group(1) not in _JL_KW_SKIP:
+                first = _attach_julia_leading(lines, i, floor)
+                if _JL_OPEN_RX.search(s):
+                    end_idx = _find_julia_end(masked, i, end_lim)
+                elif s.count("(") > s.count(")"):
+                    end_idx = _find_paren_end(masked, i, end_lim)
+                elif s.count("[") > s.count("]"):
+                    end_idx = _find_bracket_end(masked, i, end_lim)
+                elif '"""' in lines[i] and lines[i].count('"""') % 2 == 1:
+                    end_idx = i + 1
+                    while end_idx < end_lim and '"""' not in lines[end_idx]:
+                        end_idx += 1
+                    if end_idx >= end_lim:
+                        end_idx = end_lim - 1
+                else:
+                    end_idx = i
+                aname = m_as.group(1)
+                full_name = f"{prefix}.{aname}" if prefix else aname
+                kind = "block" if (end_idx - first >= 25) else "const"
+                events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
                 continue
 
             i += 1
@@ -1076,7 +1589,11 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 end_idx = (
                     _find_julia_end(masked, i, n)
                     if _JL_OPEN_RX.search(s)
-                    else (_find_paren_end(masked, i, n) if s.count("(") > s.count(")") else i)
+                    else (
+                        _find_paren_end(masked, i, n)
+                        if s.count("(") > s.count(")")
+                        else (_find_bracket_end(masked, i, n) if s.count("[") > s.count("]") else i)
+                    )
                 )
                 kind = "block" if (end_idx - first >= 25) else "const"
                 events.append(_ev(path, unique(m_as.group(1), first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
@@ -1304,13 +1821,13 @@ _HS_MOD_RX = re.compile(r"^module\s+([A-Za-z0-9_.]+)")
 _HS_IMP_RX = re.compile(r"^import\b")
 _HS_TYPE_RX = re.compile(
     r"^(data|newtype|type|class|instance)\s+(?:(?:family|instance)\s+)?"
-    r"(?:(?:\([^)]*\)|[A-Za-z0-9_.\s]+)\s*=>\s*)?"
-    r"([A-Za-z_][A-Za-z0-9_'.]*|\([^)]+\))"
+    r"(?:(?:\([^)]*\)|[A-Za-z0-9_.\s#]+)\s*=>\s*)?"
+    r"([A-Za-z_][A-Za-z0-9_'.#]*|\([^)]+\))"
 )
-_HS_FOREIGN_RX = re.compile(r"^foreign\s+(?:import|export)\b.*?\b([a-z_][A-Za-z0-9_']*)\s*::")
-_HS_SIG_RX = re.compile(r"^([a-z_][A-Za-z0-9_']*|\([^)\s]+\))\s*::")
-_HS_EQ_RX = re.compile(r"^([a-z_][A-Za-z0-9_']*|\([^)\s]+\))(?:\s|=|\(|$)")
-_HS_PAT_RX = re.compile(r"^pattern\s+([A-Z][A-Za-z0-9_']*)")
+_HS_FOREIGN_RX = re.compile(r"^foreign\s+(?:import|export)\b.*?\b([a-z_][A-Za-z0-9_'#]*)\s*::")
+_HS_SIG_RX = re.compile(r"^([a-z_][A-Za-z0-9_'#]*|\([^)\s]+\))\s*::")
+_HS_EQ_RX = re.compile(r"^([a-z_][A-Za-z0-9_'#]*|\([^)\s]+\))(?:\s|=|\(|$)")
+_HS_PAT_RX = re.compile(r"^pattern\s+([A-Z][A-Za-z0-9_'#]*)")
 _HS_INFIX_RX = re.compile(r"^infix[lr]?\s+\d*\s*(.+)")
 _HS_KW_SKIP = frozenset({
     "module", "import", "data", "newtype", "type", "class", "instance", "where",
@@ -1318,16 +1835,36 @@ _HS_KW_SKIP = frozenset({
 })
 
 
+_HS_QQ_OPEN_RX = re.compile(r"\[(?:[A-Za-z_][A-Za-z0-9_'.]*)?\|")
+
+
 def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
-    """Blank `--` / nested `{- ... -}` comments and quoted strings preserving exact line count."""
+    """Blank `--` / nested `{- ... -}` comments, QuasiQuotes (`[qq| ... |]`), and quoted strings (incl. Haskell §2.6 `\\...\\` string gaps)."""
     out: list[str] = []
     block_depth = 0
     in_str = False
-    for line in lines:
+    in_str_gap = False
+    in_qq = False
+    last_qq_close = max((idx for idx, ln in enumerate(lines) if "|]" in ln), default=-1)
+    for line_idx, line in enumerate(lines):
         buf: list[str] = []
         i = 0
         n = len(line)
         while i < n:
+            if in_qq:
+                q = line.find("|]", i)
+                if q < 0:
+                    buf.append(" " * (n - i))
+                    i = n
+                else:
+                    # Keep closing `|]` indented in masked output so `_hs_block_end` includes col-0 `|]` lines
+                    if q == 0 and not buf:
+                        buf.append(" |]")
+                    else:
+                        buf.append(" " * (q - i) + "|]")
+                    i = q + 2
+                    in_qq = False
+                continue
             if block_depth > 0:
                 if line.startswith("{-", i):
                     block_depth += 1
@@ -1342,7 +1879,22 @@ def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
                     i += 1
                 continue
             if in_str:
-                if line[i] == "\\" and i + 1 < n:
+                if in_str_gap:
+                    if line[i] == "\\":
+                        in_str_gap = False
+                    elif not line[i].isspace():
+                        # Malformed gap recovery: treat as normal string char
+                        in_str_gap = False
+                        continue
+                    buf.append(" ")
+                    i += 1
+                    continue
+                if line[i] == "\\":
+                    # Trailing `\` followed only by whitespace to EOL opens a Haskell §2.6 string gap
+                    if i + 1 == n or not line[i + 1 :].strip():
+                        in_str_gap = True
+                        buf.append(" " * (n - i))
+                        break
                     buf.append("  ")
                     i += 2
                     continue
@@ -1387,6 +1939,13 @@ def _mask_haskell_lines(lines: Sequence[str]) -> list[str]:
                     buf.append(" " * (j + 1 - i))
                     i = j + 1
                     continue
+            if ch == "[" and line_idx <= last_qq_close:
+                m_qq = _HS_QQ_OPEN_RX.match(line, i)
+                if m_qq:
+                    in_qq = True
+                    buf.append(" " * (m_qq.end() - i))
+                    i = m_qq.end()
+                    continue
             buf.append(ch)
             i += 1
         out.append("".join(buf))
@@ -1397,9 +1956,35 @@ def _attach_haskell_leading(lines: Sequence[str], idx: int, floor: int) -> int:
     """Attach leading `--` / `{- ... -}` Haddock comments and `{-# ... #-}` pragmas above a col-0 decl."""
     cur = idx
     in_block = False
+    bridged_blank = False
     while cur > floor:
         prev = lines[cur - 1].strip()
         if not prev:
+            # Haddock allows a blank line between a `-- |` / `{-|` doc block and its declaration.
+            if not in_block and not bridged_blank and cur - 2 >= floor:
+                above = lines[cur - 2].strip()
+                if above.startswith("--") or above.endswith("-}"):
+                    # Verify the block immediately above actually carries a Haddock doc marker (`-- |` or `{-|`)
+                    scan = cur - 2
+                    has_haddock = False
+                    if above.startswith("--"):
+                        while scan >= floor and lines[scan].strip().startswith("--"):
+                            st_s = lines[scan].strip()
+                            if st_s.startswith("-- |"):
+                                has_haddock = True
+                            scan -= 1
+                    else:
+                        while scan >= floor:
+                            st_s = lines[scan].strip()
+                            if st_s.startswith("{-|"):
+                                has_haddock = True
+                            if "{-" in st_s:
+                                break
+                            scan -= 1
+                    if has_haddock:
+                        bridged_blank = True
+                        cur -= 1
+                        continue
             break
         if in_block:
             cur -= 1
@@ -1432,16 +2017,16 @@ def _hs_block_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, n
             # CPP directive (`#ifdef`, `#else`, `#endif`): keep scanning only if indented body follows
             j += 1
             continue
-        if raw[0].isspace():
+        if raw[0].isspace() or (m.strip() and m[0].isspace()):
             end_idx = j
             j += 1
             continue
         if not m.strip():
-            # Top-level comment line: peek ahead — if indented code follows, it's inside the block
+            # Top-level comment or QuasiQuote interior line: peek ahead — if indented code or `|]` follows, it's inside the block
             k = j + 1
             while k < n and (not lines[k].strip() or not masked[k].strip()):
                 k += 1
-            if k < n and lines[k][0].isspace():
+            if k < n and (lines[k][0].isspace() or (masked[k].strip() and masked[k][0].isspace())):
                 j += 1
                 continue
             break
@@ -1514,7 +2099,7 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
                     end_idx = j
                     if re.search(r"\bwhere\b", masked[j]):
                         break
-                    if masked[j].strip() and not lines[j][0].isspace() and not lines[j].startswith((")", "where")):
+                    if masked[j].strip() and not lines[j][0].isspace() and not lines[j].startswith((")", ",", "where")):
                         end_idx = j - 1
                         break
             events.append(_ev(path, unique(mname, first + 1), "class", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
@@ -1541,23 +2126,55 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             continue
 
         m_ty = _HS_TYPE_RX.match(m)
+        kw = tname = None
+        sig_txt = _sig_from_line(lines[i])
         if m_ty:
             kw, tname = m_ty.group(1), m_ty.group(2).strip("()")
+        else:
+            m_kw = re.match(r"^(data|newtype|type|class|instance)(?:\s+(?:family|instance))?(?:\s|\(|$)", m)
+            if m_kw:
+                kw = m_kw.group(1)
+                hdr_parts = [m.strip()]
+                for j in range(i + 1, min(n, i + 24)):
+                    lj = masked[j]
+                    if not lj.strip():
+                        continue
+                    if not lj[0].isspace():
+                        break
+                    hdr_parts.append(lj.strip())
+                    if re.search(r"\bwhere\b|(?<![=!<>])=(?![=>])", lj):
+                        break
+                hdr = " ".join(hdr_parts)
+                head = re.split(r"\bwhere\b|(?<![=!<>])=(?![=>])", hdr, maxsplit=1)[0]
+                if "=>" in head:
+                    after_ctx = head.rsplit("=>", 1)[1].strip()
+                else:
+                    after_ctx = re.sub(r"^(?:data|newtype|type|class|instance)(?:\s+(?:family|instance))?\s*", "", head).strip()
+                m_nm = re.match(r"([A-Za-z_][A-Za-z0-9_'.]*|\([^)]+\))", after_ctx)
+                if m_nm:
+                    tname = m_nm.group(1).strip("()")
+                    sig_txt = " ".join(hdr.split())[:110]
+        if kw and tname:
             if kw == "instance":
                 tname = f"instance_{tname}"
             first = _attach_haskell_leading(lines, i, floor)
             end_idx = _hs_block_end(lines, masked, i, n)
             ev_b = band or ("TYPES" if kw in ("data", "newtype", "type", "class") else b)
-            events.append(_ev(path, unique(tname, first + 1), "class", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, ev_b))
+            events.append(_ev(path, unique(tname, first + 1), "class", first + 1, end_idx + 1, sig_txt, lines, ev_b))
             floor = end_idx + 1
             i = end_idx + 1
             continue
 
-        m_for = _HS_FOREIGN_RX.match(m)
-        if m_for:
+        if re.match(r"^foreign\s+(?:import|export)\b", m):
             first = _attach_haskell_leading(lines, i, floor)
             end_idx = _hs_block_end(lines, masked, i, n)
-            events.append(_ev(path, unique(m_for.group(1), first + 1), "func", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            hdr_joined = " ".join(masked[k].strip() for k in range(i, min(end_idx + 1, i + 6)))
+            m_for = _HS_FOREIGN_RX.match(hdr_joined)
+            fname = m_for.group(1) if m_for else f"foreign_L{i + 1}"
+            sig_src = lines[i]
+            if end_idx > i and "::" not in lines[i]:
+                sig_src = f"{lines[i].strip()} {lines[i + 1].strip()}"
+            events.append(_ev(path, unique(fname, first + 1), "func", first + 1, end_idx + 1, _sig_from_line(sig_src), lines, b))
             floor = end_idx + 1
             i = end_idx + 1
             continue
@@ -1581,8 +2198,17 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             j = end_idx + 1
             while j < n:
                 k = j
-                while k < n and (not lines[k].strip() or lines[k].startswith("#")):
-                    k += 1
+                while k < n:
+                    st_k = lines[k].strip()
+                    if not st_k or lines[k].startswith("#"):
+                        k += 1
+                        continue
+                    if st_k.startswith("{-#"):
+                        while k < n and "-}" not in lines[k]:
+                            k += 1
+                        k += 1
+                        continue
+                    break
                 if k >= n or lines[k][0].isspace() or not masked[k].strip():
                     break
                 m_next = _HS_EQ_RX.match(masked[k])
@@ -1602,6 +2228,30 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             events.append(_ev(path, unique("infix", first + 1), "const", first + 1, i + 1, _sig_from_line(lines[i]), lines, b))
             floor = i + 1
             i += 1
+            continue
+
+        if m.startswith(("$(" , "$$(")):
+            # Template Haskell top-level splice: `$(singletonsOnly [d| ... |])`
+            first = _attach_haskell_leading(lines, i, floor)
+            pdepth = 0
+            end_idx = i
+            for k in range(i, n):
+                mk = masked[k]
+                for ch in mk:
+                    if ch == "(":
+                        pdepth += 1
+                    elif ch == ")":
+                        pdepth -= 1
+                        if pdepth <= 0:
+                            break
+                end_idx = k
+                if pdepth <= 0 and k >= i:
+                    break
+            m_sp = re.match(r"^\$\$?\(\s*([A-Za-z_][A-Za-z0-9_'.]*)", m)
+            sp_name = f"splice_{m_sp.group(1)}" if m_sp else "splice"
+            events.append(_ev(path, unique(sp_name, first + 1), "block", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = end_idx + 1
+            i = end_idx + 1
             continue
 
         i += 1
@@ -1635,23 +2285,27 @@ _ML_IMP_RX = re.compile(r"^\s*(?:open|include)!?\b")
 _ML_ANON_STRUCT_RX = re.compile(r"^\s*(open|include)!?\s+(?:struct|sig)\b")
 _ML_MOD_RX = re.compile(r"^\s*module(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
 _ML_TYPE_RX = re.compile(r"^\s*type(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
-_ML_LET_RX = re.compile(r"^\s*let(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
-_ML_AND_RX = re.compile(r"^\s*and(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_LET_RX = re.compile(r"^\s*let(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([A-Za-z_][A-Za-z0-9_']*))")
+_ML_PPX_LET_RX = re.compile(
+    r'^\s*let%([A-Za-z_][A-Za-z0-9_.\']*)(?:\s+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|"([^"\n]{1,80})"|([A-Za-z_][A-Za-z0-9_\']*)))?'
+)
+_ML_AND_RX = re.compile(r"^\s*and(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([A-Za-z_][A-Za-z0-9_']*))")
 _ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:(?:\s*\[@[^\]]*\])+\s*|\s+)(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
 _ML_EXC_RX = re.compile(r"^\s*exception\s+([A-Z][A-Za-z0-9_']*)")
 _ML_CLS_RX = re.compile(r"^\s*class\s+(?:virtual\s+)?(?:type\s+)?(?:\[[^\]]+\]\s+)?([a-z_][A-Za-z0-9_']*)")
 _ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object|begin)\b")
 _ML_STRUCT_CLOSE_RX = re.compile(r"\bend\b")
 _ML_TOP_STARTER_RX = re.compile(
-    r"^(?:open!?|include!?|module|type|let|and|val|external|exception|class)(?:\[@[^\]]*\])?\b|^;;"
+    r"^(?:open!?|include!?|module|type|let|and|val|external|exception|class)(?:%[A-Za-z_][A-Za-z0-9_'.]*\b|\[@[^\]]*\]|\b)|^;;"
 )
 
 
 def _mask_ocaml_lines(lines: Sequence[str]) -> list[str]:
-    """Blank nested `(* ... *)` comments (including multi-line strings inside comments), quoted strings, and char literals."""
+    """Blank nested `(* ... *)` comments (including strings, char literals `'\"'`, and `{|...|}` inside comments), quoted strings, and char literals."""
     out: list[str] = []
     comment_depth = 0
     in_comment_str = False
+    comment_quoted_end: str | None = None
     in_str = False
     quoted_end: str | None = None
     for line in lines:
@@ -1670,6 +2324,16 @@ def _mask_ocaml_lines(lines: Sequence[str]) -> list[str]:
                     quoted_end = None
                 continue
             if comment_depth > 0:
+                if comment_quoted_end is not None:
+                    q = line.find(comment_quoted_end, i)
+                    if q < 0:
+                        buf.append(" " * (n - i))
+                        i = n
+                    else:
+                        buf.append(" " * (q + len(comment_quoted_end) - i))
+                        i = q + len(comment_quoted_end)
+                        comment_quoted_end = None
+                    continue
                 if in_comment_str:
                     if line[i] == "\\" and i + 1 < n:
                         buf.append("  ")
@@ -1688,6 +2352,23 @@ def _mask_ocaml_lines(lines: Sequence[str]) -> list[str]:
                     comment_depth -= 1
                     buf.append("  ")
                     i += 2
+                elif line[i] == "'":
+                    mc = _ML_CHAR_RX.match(line, i)
+                    if mc:
+                        buf.append(" " * (mc.end() - i))
+                        i = mc.end()
+                    else:
+                        buf.append(" ")
+                        i += 1
+                elif line[i] == "{":
+                    mq = _ML_QUOTED_OPEN_RX.match(line, i)
+                    if mq:
+                        comment_quoted_end = f"|{mq.group(1)}}}"
+                        buf.append(" " * (mq.end() - i))
+                        i = mq.end()
+                    else:
+                        buf.append(" ")
+                        i += 1
                 elif line[i] == '"':
                     in_comment_str = True
                     buf.append(" ")
@@ -1777,7 +2458,7 @@ def _find_ocaml_item_end(
     for j in range(start_idx, end_lim):
         m = masked[j]
         ms = m.strip()
-        if j > start_idx and depth == 0 and ms:
+        if j > start_idx and depth == 0 and ms and not ms.startswith("#"):
             cur_ind = len(lines[j]) - len(lines[j].lstrip())
             if cur_ind < indent:
                 return last_code
@@ -1793,6 +2474,11 @@ def _find_ocaml_item_end(
         if ms:
             last_code = j
         if is_container and saw_struct and depth == 0 and ms.endswith("end"):
+            nxt = j + 1
+            while nxt < end_lim and not masked[nxt].strip():
+                nxt += 1
+            if nxt < end_lim and masked[nxt].strip().startswith(("=", ":", "(", ")", "->", "with ")):
+                continue
             return j
     return last_code
 
@@ -1809,6 +2495,54 @@ def _attach_ocaml_trailing_doc(lines: Sequence[str], close_idx: int, end_lim: in
                 return k
         return end_lim - 1
     return close_idx
+
+
+def _ocaml_body_indent(
+    lines: Sequence[str],
+    masked: Sequence[str],
+    start_i: int,
+    end_i: int,
+    parent_indent: int,
+) -> int | None:
+    """Detect the primary declaration indentation inside an OCaml `struct`/`sig` body.
+
+    Separates strictly-indented (`ci > parent_indent`) declarations from flush-with-parent
+    (`ci == parent_indent`, e.g. INRIA unindented functors) while ignoring col-0 `cppo`
+    directives and local `let ... in` bindings. Picks the minimum strictly-indented
+    declaration level (preventing deeper local `let`s inside functions from hijacking the
+    module body indent), falling back to `parent_indent` only when flush declarations
+    strictly outnumber the minimum strictly-indented level.
+    """
+    counts: dict[int, int] = {}
+    depth = 0
+    for k in range(start_i, end_i):
+        m = masked[k]
+        ms = m.strip()
+        if ms and not ms.startswith("#"):
+            ci = len(lines[k]) - len(lines[k].lstrip())
+            if (
+                depth == 0
+                and ci >= parent_indent
+                and _ML_TOP_STARTER_RX.match(ms)
+                and not (ms.startswith("let") and (ms.endswith(" in") or ms.startswith("let open ")))
+            ):
+                counts[ci] = counts.get(ci, 0) + 1
+        depth = max(0, depth + len(_ML_STRUCT_OPEN_RX.findall(m)) - len(_ML_STRUCT_CLOSE_RX.findall(m)))
+    strict = [ci for ci in counts if ci > parent_indent]
+    if strict:
+        min_strict = min(strict)
+        if counts.get(parent_indent, 0) > counts[min_strict]:
+            return parent_indent
+        return min_strict
+    if parent_indent in counts:
+        return parent_indent
+    for k in range(start_i, end_i):
+        ms = masked[k].strip()
+        if ms and not ms.startswith("#"):
+            ci = len(lines[k]) - len(lines[k].lstrip())
+            if ci >= parent_indent:
+                return ci
+    return None
 
 
 def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -1847,13 +2581,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 if close_idx > i + 1:
-                    inner_ind: int | None = None
-                    for k in range(i + 1, close_idx):
-                        if masked[k].strip():
-                            ci = len(lines[k]) - len(lines[k].lstrip())
-                            if ci > indent:
-                                inner_ind = ci
-                                break
+                    inner_ind = _ocaml_body_indent(lines, masked, i + 1, close_idx, indent)
                     if inner_ind is not None:
                         _walk(i + 1, close_idx, prefix, inner_ind)
                 if len(events) > hdr_idx + 1:
@@ -1878,7 +2606,24 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
             if _ML_IMP_RX.match(ms):
                 st = _attach_ocaml_leading(lines, i, floor)
                 end_idx = i
+                pd = ms.count("(") - ms.count(")")
+                bd = ms.count("[") - ms.count("]")
                 j = i + 1
+                if pd == 0 and bd == 0 and ms in ("include", "include!", "open", "open!"):
+                    while j < end_lim and not masked[j].strip():
+                        j += 1
+                    if j < end_lim and (len(lines[j]) - len(lines[j].lstrip())) > indent and masked[j].strip().startswith(("[%", "(")):
+                        mj_raw = masked[j]
+                        pd += mj_raw.count("(") - mj_raw.count(")")
+                        bd += mj_raw.count("[") - mj_raw.count("]")
+                        end_idx = j
+                        j += 1
+                while j < end_lim and (pd > 0 or bd > 0):
+                    mj_raw = masked[j]
+                    pd += mj_raw.count("(") - mj_raw.count(")")
+                    bd += mj_raw.count("[") - mj_raw.count("]")
+                    end_idx = j
+                    j += 1
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
@@ -1886,7 +2631,24 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                         continue
                     if (len(lines[j]) - len(lines[j].lstrip())) == indent and _ML_IMP_RX.match(mj) and not _ML_ANON_STRUCT_RX.match(mj):
                         end_idx = j
+                        pd = mj.count("(") - mj.count(")")
+                        bd = mj.count("[") - mj.count("]")
                         j += 1
+                        if pd == 0 and bd == 0 and mj in ("include", "include!", "open", "open!"):
+                            while j < end_lim and not masked[j].strip():
+                                j += 1
+                            if j < end_lim and (len(lines[j]) - len(lines[j].lstrip())) > indent and masked[j].strip().startswith(("[%", "(")):
+                                mj_raw = masked[j]
+                                pd += mj_raw.count("(") - mj_raw.count(")")
+                                bd += mj_raw.count("[") - mj_raw.count("]")
+                                end_idx = j
+                                j += 1
+                        while j < end_lim and (pd > 0 or bd > 0):
+                            mj_raw = masked[j]
+                            pd += mj_raw.count("(") - mj_raw.count(")")
+                            bd += mj_raw.count("[") - mj_raw.count("]")
+                            end_idx = j
+                            j += 1
                         continue
                     break
                 ename = f"{prefix}.imports" if prefix else "imports"
@@ -1905,20 +2667,38 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 hdr_idx = len(events)
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
-                # Recurse into multi-line `struct ... end` / `sig ... end` bodies
-                struct_line = next(
-                    (k for k in range(i, min(i + 20, close_idx + 1)) if re.search(r"\b(?:struct|sig)\b", masked[k])),
-                    None,
-                )
-                if close_idx > i + 2 and struct_line is not None:
-                    # Detect inner indentation of first non-empty code line inside struct/sig
-                    inner_ind: int | None = None
-                    for k in range(struct_line + 1, close_idx):
-                        if masked[k].strip():
-                            ci = len(lines[k]) - len(lines[k].lstrip())
-                            if ci > indent:
-                                inner_ind = ci
+                # Recurse into multi-line `struct ... end` / `sig ... end` bodies.
+                # Skip `sig ... end` inside functor params `(U: sig ... end)` AND prefer `= struct` over a preceding `: sig ... end` return signature.
+                first_struct_line: int | None = None
+                first_sig_line: int | None = None
+                pdepth = 0
+                bdepth = 0
+                for k in range(i, close_idx + 1):
+                    mk = masked[k]
+                    for tok in re.finditer(r"[()]|\b(?:struct|sig|object|begin|end)\b", mk):
+                        t = tok.group(0)
+                        if t == "(":
+                            pdepth += 1
+                        elif t == ")":
+                            pdepth = max(0, pdepth - 1)
+                        elif t == "end":
+                            bdepth = max(0, bdepth - 1)
+                        elif t in ("object", "begin"):
+                            bdepth += 1
+                        elif t == "sig":
+                            if pdepth == 0 and bdepth == 0 and first_sig_line is None:
+                                first_sig_line = k
+                            bdepth += 1
+                        elif t == "struct":
+                            if pdepth == 0 and bdepth == 0:
+                                first_struct_line = k
                                 break
+                            bdepth += 1
+                    if first_struct_line is not None:
+                        break
+                struct_line = first_struct_line if first_struct_line is not None else first_sig_line
+                if close_idx > i + 2 and struct_line is not None:
+                    inner_ind = _ocaml_body_indent(lines, masked, struct_line + 1, close_idx, indent)
                     if inner_ind is not None:
                         _walk(struct_line + 1, close_idx, full_name, inner_ind)
                 if len(events) > hdr_idx + 1:
@@ -1964,6 +2744,32 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 prev_was_type = False
                 continue
+
+            if ms.startswith("let%"):
+                m_ppx = _ML_PPX_LET_RX.match(lines[i])
+                if m_ppx:
+                    ext_nm = m_ppx.group(1).replace(".", "_")
+                    paren_nm = (m_ppx.group(2) or "").strip()
+                    desc = (m_ppx.group(3) or "").strip()
+                    ident = (m_ppx.group(4) or "").strip()
+                    if desc:
+                        slug = re.sub(r"[^A-Za-z0-9_]+", "_", desc).strip("_")[:48]
+                        fname = f"{ext_nm}_{slug}" if slug else ext_nm
+                    elif ident and ident != "_":
+                        fname = ident
+                    elif paren_nm:
+                        fname = paren_nm
+                    else:
+                        fname = ext_nm
+                    full_name = f"{prefix}.{fname}" if prefix else fname
+                    kind = "method" if prefix else "func"
+                    first = _attach_ocaml_leading(lines, i, floor)
+                    close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
+                    events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                    floor = close_idx + 1
+                    i = close_idx + 1
+                    prev_was_type = False
+                    continue
 
             m_and = _ML_AND_RX.match(ms)
             if m_and:
@@ -2282,9 +3088,7 @@ def _find_sexp_end(masked: Sequence[str], start_idx: int, n: int) -> int:
                 opened = True
                 depth += 1
             elif ch == ")" and opened:
-                depth -= 1
-                if depth == 0:
-                    return j
+                depth = max(0, depth - 1)
         if opened and depth == 0:
             return j
     return n - 1

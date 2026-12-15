@@ -54,7 +54,7 @@ __all__ = [
     "encode_negative_gap_runs",
 ]
 
-PARSER_CACHE_VERSION = "prism-skel-v187"
+PARSER_CACHE_VERSION = "prism-skel-v389"
 
 _COMMENT_LINE_RX = re.compile(r"^\s*(?://|#|/\*|\*/|\*)")
 _WS_RUN_RX = re.compile(r"\s+")
@@ -740,8 +740,10 @@ class SummaryBlockCache:
             return evs, env
 
         self._misses += 1
+        from prism.skeleton_types import split_source_lines
+
         evs = extract_skeleton(source, path, band=band)
-        lines = source.splitlines()
+        lines = split_source_lines(source)
         raw_lines = len(lines)
         raw_tok = estimate_tokens(source)
         cov_set: set[int] = set()

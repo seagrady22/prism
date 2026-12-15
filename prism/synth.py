@@ -411,6 +411,7 @@ def apply_reverb_halo(
     seed_ids: Sequence[str],
     max_added_tokens: int | None = None,
     duck_gain: float = 1.0,
+    call_edges: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Convolve seed symbols with a decaying 2-hop call-graph reverb halo (1-hop [stub], 2-hop [addr]).
 
@@ -421,7 +422,7 @@ def apply_reverb_halo(
     if not seed_ids or not comp.events:
         return comp, {"hop0": 0, "hop1": 0, "hop2": 0, "promoted_hop1": 0, "duck_gain": clamped_duck}
 
-    edges = extract_call_edges(skel_events, skel_sources)
+    edges = call_edges if call_edges is not None else extract_call_edges(skel_events, skel_sources)
     hop0 = set(seed_ids)
     hop1: set[str] = set()
     for sid in hop0:

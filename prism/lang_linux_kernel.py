@@ -41,7 +41,7 @@ _DTS_NODE_RX = re.compile(
 
 def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band_override: str | None = None) -> SkeletonEvent:
     sig_clean = " ".join(sig.strip().split())[:110]
-    band = band_override or infer_se_band(sig_clean)
+    band = band_override or infer_se_band(path)
     return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, band, sig_clean)
 
 

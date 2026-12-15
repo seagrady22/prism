@@ -41,31 +41,157 @@ _MASK_RX = {
 }
 _NESTED_COMMENT_RX = re.compile(r"/\*|\*/")
 _CHAR_LIT_RX = re.compile(r"'(?:\\.[^'\n]{0,8}|[^'\\\n])'")
+_CS_STR_START_RX = re.compile(r'(?:\$+@?|@\$?)?"+')
 _ESC_TRIPLE_END_RX = re.compile(r'(?:\\.|[^\\])*?"""', re.S)
 _NON_NL_RX = re.compile(r"[^\n]")
 
 
-def _interp_end(src: str, i: int, n: int, open_ch: str, close_ch: str, lang: str) -> int:
-    """Index just past the `close_ch` matching an interpolation opened before `i` (stops at a newline)."""
-    depth = 1
+def _cs_interp_hole_end(src: str, i: int, n: int, depth: int) -> int:
+    """Index just past the `}` closing a C# `{...}` interpolation hole (supports C# 11 multi-line & nested strings)."""
+    if depth >= 12:
+        return _interp_end(src, i, n, "{", "}", "cs")
+    bdepth = 1
     while i < n:
         c = src[i]
-        if c == "\n":
-            return i
-        if c == '"':
-            i = _str_end(src, i + 1, n, lang)
-            continue
-        if c == open_ch:
-            depth += 1
-        elif c == close_ch:
-            depth -= 1
-            if depth == 0:
+        if c == "/" and i + 1 < n:
+            nxt = src[i + 1]
+            if nxt == "/":
+                nl = src.find("\n", i + 2)
+                i = n if nl < 0 else nl + 1
+                continue
+            if nxt == "*":
+                close = src.find("*/", i + 2)
+                i = n if close < 0 else close + 2
+                continue
+        if c in '@$"':
+            ms = _CS_STR_START_RX.match(src, i)
+            if ms:
+                i = _cs_str_end(src, ms.start(), ms.end(), ms.group(), n, depth + 1)
+                continue
+        if c == "'":
+            mc = _CHAR_LIT_RX.match(src, i)
+            if mc:
+                i = mc.end()
+                continue
+        if c == "{":
+            bdepth += 1
+        elif c == "}":
+            bdepth -= 1
+            if bdepth == 0:
                 return i + 1
         i += 1
     return n
 
 
-def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"') -> int:
+def _cs_str_end(src: str, s: int, m_end: int, tok: str, n: int, depth: int = 0) -> int:
+    """Index just past the closing quote(s) of a C# regular, verbatim (`@`), interpolated (`$`), or raw string."""
+    quotes = len(tok) - len(tok.rstrip('"'))
+    prefix = tok[: len(tok) - quotes]
+    if "@" in prefix:  # verbatim (`@"..."`) or interpolated verbatim (`@$"..."` / `$@"..."`)
+        e = s + len(prefix) + 1
+        if "$" not in prefix:
+            while True:
+                q = src.find('"', e)
+                if q < 0:
+                    return n
+                if src.startswith('"', q + 1):
+                    e = q + 2
+                    continue
+                return q + 1
+        while e < n:
+            ch = src[e]
+            if ch == '"':
+                if e + 1 < n and src[e + 1] == '"':
+                    e += 2
+                    continue
+                return e + 1
+            if ch == "{":
+                if e + 1 < n and src[e + 1] == "{":
+                    e += 2
+                    continue
+                e = _cs_interp_hole_end(src, e + 1, n, depth)
+                continue
+            e += 1
+        return n
+    if quotes >= 3:  # raw string: closed by the same run of quotes
+        q = src.find('"' * quotes, m_end)
+        e = n if q < 0 else q + quotes
+        while e < n and src[e] == '"':
+            e += 1
+        return e
+    if quotes == 2:  # empty string (`""`, `$""`)
+        return m_end
+    return _str_end(src, m_end, n, "csi" if "$" in prefix else "", depth=depth)
+
+
+def _interp_end(src: str, i: int, n: int, open_ch: str, close_ch: str, lang: str, depth: int = 0) -> int:
+    """Index just past the `close_ch` matching an interpolation opened before `i`.
+
+    Kotlin and Dart `${...}` interpolations may span multiple lines and contain
+    comments, nested strings, and char literals; other single-line interpolations
+    stop at a newline.
+    """
+    multiline = lang in ("kotlin", "dart") and depth < 12
+    bdepth = 1
+    while i < n:
+        c = src[i]
+        if c == "\n" and not multiline:
+            return i
+        if multiline and c == "/" and i + 1 < n:
+            nxt = src[i + 1]
+            if nxt == "/":
+                nl = src.find("\n", i + 2)
+                i = n if nl < 0 else nl + 1
+                continue
+            if nxt == "*":
+                e = i + 2
+                cd = 1
+                while cd:
+                    mc = _NESTED_COMMENT_RX.search(src, e)
+                    if not mc:
+                        return n
+                    e = mc.end()
+                    if mc.group() == "*/":
+                        cd -= 1
+                    elif lang == "kotlin":
+                        cd += 1
+                i = e
+                continue
+        if multiline and lang == "kotlin" and c == "'":
+            mc = _CHAR_LIT_RX.match(src, i)
+            if mc:
+                i = mc.end()
+                continue
+        if multiline and lang == "kotlin" and src.startswith('"""', i):
+            q = src.find('"""', i + 3)
+            e = n if q < 0 else q + 3
+            while e < n and src[e] == '"':
+                e += 1
+            i = e
+            continue
+        if multiline and lang == "dart" and src.startswith('"""', i):
+            i = _dart_triple_end(src, i + 3, n, '"""', False)
+            continue
+        if c == '"':
+            i = _str_end(src, i + 1, n, lang, depth=depth + 1)
+            continue
+        if multiline and lang == "dart" and c == "'":
+            if src.startswith("'''", i):
+                i = _dart_triple_end(src, i + 3, n, "'''", False)
+            else:
+                i = _str_end(src, i + 1, n, "dart", quote="'", depth=depth + 1)
+            continue
+        if c == open_ch:
+            bdepth += 1
+        elif c == close_ch:
+            bdepth -= 1
+            if bdepth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"', depth: int = 0) -> int:
     """Index just past the closing quote of a single-line string whose body starts at `i`.
 
     `lang` selects the interpolation syntax to step over: Kotlin/Scala/Dart `${...}`, Swift `\\(...)`,
@@ -75,7 +201,7 @@ def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"') -> int:
         c = src[i]
         if c == "\\":
             if lang == "swift" and src.startswith("(", i + 1):
-                i = _interp_end(src, i + 2, n, "(", ")", lang)
+                i = _interp_end(src, i + 2, n, "(", ")", lang, depth=depth)
             else:
                 i += 2
             continue
@@ -84,13 +210,13 @@ def _str_end(src: str, i: int, n: int, lang: str, quote: str = '"') -> int:
         if c == "\n":
             return i
         if lang in ("kotlin", "scala", "dart") and c == "$" and src.startswith("{", i + 1):
-            i = _interp_end(src, i + 2, n, "{", "}", lang)
+            i = _interp_end(src, i + 2, n, "{", "}", lang, depth=depth)
             continue
         if lang == "csi" and c == "{":
             if src.startswith("{", i + 1):
                 i += 2
             else:
-                i = _interp_end(src, i + 1, n, "{", "}", "cs")
+                i = _cs_interp_hole_end(src, i + 1, n, depth)
             continue
         i += 1
     return n
@@ -165,29 +291,7 @@ def _mask(lines: Sequence[str], lang: str) -> list[str]:
             e = mc.end() if mc else s + 1
             is_str = mc is not None
         elif lang == "cs":
-            quotes = len(tok) - len(tok.rstrip('"'))
-            prefix = tok[: len(tok) - quotes]
-            if "@" in prefix:  # verbatim: `""` is an escaped quote, newlines allowed
-                e = s + len(prefix) + 1
-                while True:
-                    q = src.find('"', e)
-                    if q < 0:
-                        e = n
-                        break
-                    if src.startswith('"', q + 1):
-                        e = q + 2
-                        continue
-                    e = q + 1
-                    break
-            elif quotes >= 3:  # raw string: closed by the same run of quotes
-                q = src.find('"' * quotes, m.end())
-                e = n if q < 0 else q + quotes
-                while e < n and src[e] == '"':
-                    e += 1
-            elif quotes == 2:  # empty string
-                e = m.end()
-            else:
-                e = _str_end(src, m.end(), n, "csi" if prefix else "")
+            e = _cs_str_end(src, s, m.end(), tok, n)
         elif lang == "swift" and tok.startswith("#"):
             hashes = tok[: len(tok) - len(tok.lstrip("#"))]
             closer = tok[len(hashes):] + hashes
@@ -263,7 +367,7 @@ _KOTLIN_LEAD_RX = re.compile(
     r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|by)\b"
     r"|(?:(?:private|protected|internal|public)\s+)?(?:get|set)\b\s*(?:\(|$))"
 )
-_SWIFT_LEAD_RX = re.compile(r"\s*(?:\.|\?|:|=|\{|->|&&|\|\||(?:where|else|throws|rethrows)\b)")
+_SWIFT_LEAD_RX = re.compile(r"\s*(?:,|\.|\?|:|=|\{|->|&&|\|\||(?:where|else|throws|rethrows)\b)")
 _SCALA_LEAD_RX = re.compile(r"\s*(?:\.|\?|:|=|\{|=>|&&|\|\||(?:extends|with|derives|match|else|yield)\b)")
 _IMPORT_NAME_RX = re.compile(r"^\s*(?:@\w+\s+)?(?:global\s+)?(package|import|using|export|part|library)\s+(.*?)\s*;?\s*$")
 
@@ -273,6 +377,7 @@ def _scan_item(
 ) -> tuple[int, tuple[int, int] | None]:
     """`(0-based last line, (line, col) of the body's opening brace or None)` of the item at line `i`."""
     pd = bd = 0
+    in_ml_str = 0
     open_at: tuple[int, int] | None = None
     scala_indent_body = False
     base_indent = len(ml[i]) - len(ml[i].lstrip(" \t"))
@@ -280,8 +385,13 @@ def _scan_item(
         lead_rx is _SCALA_LEAD_RX
         and bool(_SCALA_DEF_RX.match(ml[i].lstrip()) or _SCALA_VAL_RX.match(ml[i].lstrip()))
     )
+    is_scala_enum_start = (
+        lead_rx is _SCALA_LEAD_RX
+        and bool(re.match(r"^(?:(?:private|protected|sealed|final|open|transparent)\s+)*enum\b", ml[i].lstrip()))
+    )
     for j in range(i, hi):
         line = ml[j]
+        in_ml_str = (in_ml_str + line.count('"')) & 1
         for m in _PUNCT_RX.finditer(line):
             ch = m.group()
             if ch in "([":
@@ -302,9 +412,15 @@ def _scan_item(
                         return j, open_at
             elif semi and bd == 0 and pd == 0:
                 return j, open_at
-        if semi or pd > 0 or bd > 0 or not line.strip():
+        if semi or pd > 0 or bd > 0 or in_ml_str or not line.strip():
             continue
-        if is_scala_member_start and not scala_indent_body and line.rstrip().endswith("="):
+        if is_scala_member_start and not scala_indent_body and (
+            line.rstrip().endswith("=")
+            or bool(re.search(r"\bwith\s*$", line.rstrip()))
+            or bool(re.search(r"(?<![=!<>])=(?![=>]).*\b(?:match|try|then|do|yield)\s*$", line))
+        ):
+            scala_indent_body = True
+        if is_scala_enum_start and not scala_indent_body and line.rstrip().endswith(":"):
             scala_indent_body = True
         if _TAIL_RX.search(line.rstrip()):
             continue
@@ -313,30 +429,49 @@ def _scan_item(
             nxt += 1
         if nxt < hi and lead_rx is not None and lead_rx.match(ml[nxt]):
             continue
+        # Swift / Kotlin multi-line generic parameter list: `class Foo<\n  T: Bar\n>: Proto {`
+        if (
+            open_at is None
+            and not semi
+            and lead_rx is not _SCALA_LEAD_RX
+            and nxt < hi
+            and "<" in ml[i]
+            and not _TOP_EQ_RX.search(ml[i])
+        ):
+            ang_clean = re.sub(r"->|<=|>=|<<|>>", "", "\n".join(ml[i : j + 1]))
+            if ang_clean.count("<") > ang_clean.count(">"):
+                continue
         # Scala 3 significant-indentation braceless def/val/given body (e.g. `def read(...) =\n  val ...`)
         if scala_indent_body and nxt < hi:
             nxt_stripped = ml[nxt].lstrip(" \t")
             nxt_indent = len(ml[nxt]) - len(nxt_stripped)
             if nxt_indent > base_indent and not nxt_stripped.startswith(("}", ")")):
                 continue
-        # Scala curried multi-param-list header (`class Foo(...)\n  (implicit ec: ...) extends ... {`)
+        # Scala curried or next-line param-list header (`class Foo\n(x: Int) ... {`, `class Foo[T]\n(...)`, `class Foo(...)\n(implicit ...)`)
         if (
             open_at is None
             and lead_rx is _SCALA_LEAD_RX
-            and line.rstrip().endswith(")")
             and nxt < hi
             and ml[nxt].lstrip().startswith("(")
             and (_SCALA_TYPE_RX.match(ml[i].lstrip()) or _SCALA_DEF_RX.match(ml[i].lstrip()))
+            and (line.rstrip().endswith((")", "]")) or (j == i and "=" not in line))
         ):
             continue
-        # Kotlin: `class Foo\n@InternalApi\n@JvmOverloads constructor(...) {`
+        # Kotlin: `class Foo\n@Deprecated(\n  "...",\n)\n@RestrictTo(...) internal constructor(...) {`
         if open_at is None and lead_rx is _KOTLIN_LEAD_RX and nxt < hi and re.match(r"\s*(?:@[A-Za-z_]|(?:(?:private|protected|internal|public)\s+)?constructor\b)", ml[nxt]):
             if re.match(r"^\s*(?:(?:public|private|protected|internal|sealed|open|abstract|final|data|value|enum|inner|annotation|expect|actual)\s+)*class\b", ml[i]):
                 k = nxt
-                while k < hi and (not ml[k].strip() or ml[k].lstrip().startswith("@")):
+                while k < hi:
+                    if not ml[k].strip():
+                        k += 1
+                        continue
                     if re.search(r"\bconstructor\b", ml[k]):
                         break
-                    k += 1
+                    if ml[k].lstrip().startswith("@"):
+                        pe = _prefix_end(ml, k, hi, False)
+                        k = (pe + 1) if pe >= 0 else (k + 1)
+                        continue
+                    break
                 if k < hi and re.search(r"\bconstructor\b", ml[k]):
                     continue
         return j, open_at
@@ -421,6 +556,10 @@ _CS_TYPE_RX = re.compile(
     r"^(?:(?:public|internal|private|protected|sealed|abstract|static|partial|readonly|ref|unsafe|new|file)\s+)*"
     r"(class|struct|interface|enum|record(?:\s+(?:struct|class))?|namespace)\s+([A-Za-z_@][\w.]*)"
 )
+# C# 14 extension blocks: `extension(ref Transform t) { ... }`, `extension<T>(IEnumerable<T> xs) where T : ... { ... }`
+_CS_EXTENSION_RX = re.compile(
+    r"^(?:(?:public|internal|private|protected)\s+)*extension\s*(?:<[^>]*>\s*)?\(\s*(?:(?:ref|in|out|scoped|readonly)\s+)*([A-Za-z_@][\w.]*)"
+)
 _TOP_EQ_RX = re.compile(r"(?<![=!<>])=(?!=)")
 _NAME_TAIL_RX = re.compile(r"(~?[A-Za-z_$][\w$.]*)$")
 _FIELD_NAME_RX = re.compile(r"([A-Za-z_$][\w$]*)\s*(?:\[\s*\]\s*)*$")
@@ -462,9 +601,16 @@ def _semi_method_name(h: str, cls: str, cs: bool, *, strip_generic: bool = False
                 if m:
                     name = m.group(1)
                     before = pre[: m.start()].strip()
-                    ok = name not in _CTRL_KW and (cs or "." not in name)
+                    if name in _CTRL_KW and not before:
+                        return ""
+                    ok = name not in _CTRL_KW and ((cs and bool(cls)) or "." not in name)
                     if ok and before:
-                        ok = (before[-1].isalnum() or before[-1] in "_>])?*$") and before.split()[0] not in _STMT_KW
+                        first_tok = before.split()[0]
+                        ok = (
+                            (before[-1].isalnum() or before[-1] in "_>])?*$")
+                            and first_tok not in _STMT_KW
+                            and first_tok not in _CTRL_KW
+                        )
                     elif ok:
                         ok = bool(cls) and name.lstrip("~") == cls
                     if ok:
@@ -486,6 +632,11 @@ def _classify_semi(h: str, cls: str, ckind: str, has_body: bool, cs: bool):  # -
         if kw == "namespace":
             return ("ns", m.group(2), "") if has_body else None
         return ("type", m.group(2), "interface" if kw.startswith("@") else kw)
+    if cs and has_body:
+        m_ext = _CS_EXTENSION_RX.match(h)
+        if m_ext:
+            recv = m_ext.group(1).rsplit(".", 1)[-1].lstrip("@")
+            return ("type", f"extension_{recv}", "extension")
     paren = h.find("(")
     m_eq = _TOP_EQ_RX.search(h, 0, paren if paren >= 0 else len(h))
     func_kind = "method" if cls else "func"
@@ -600,7 +751,10 @@ _SW_INIT_RX = re.compile(r"^" + _SW_MODS + r"(init|subscript)\s*[?!]?\s*(?:<[^>]
 _SW_DEINIT_RX = re.compile(r"^deinit\b")
 _SW_PROP_RX = re.compile(r"^" + _SW_MODS + r"(?:let|var)\s+(" + _SW_NAME + r")")
 _SW_ALIAS_RX = re.compile(r"^" + _SW_MODS + r"(?:typealias|associatedtype)\s+(" + _SW_NAME + r")")
-_SW_TYPE_RX = re.compile(r"^" + _SW_MODS + r"(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_][\w.]*)")
+_SW_TYPE_RX = re.compile(
+    r"^" + _SW_MODS + r"(class|struct|enum|protocol|actor|extension)\s+(\[[^\]]+\]|[A-Za-z_][\w.]*)"
+)
+_SW_MACRO_BLOCK_RX = re.compile(r"^#([A-Z][A-Za-z0-9_]*)\b")
 
 
 def _classify_swift(h: str, cls: str, ckind: str, has_body: bool):
@@ -613,12 +767,21 @@ def _classify_swift(h: str, cls: str, ckind: str, has_body: bool):
         return ("member", m.group(1), func_kind)
     if cls and _SW_DEINIT_RX.match(h):
         return ("member", "deinit", "method")
-    m = _SW_PROP_RX.match(h) or _SW_ALIAS_RX.match(h)
+    m = _SW_PROP_RX.match(h)
+    if m:
+        if has_body and "=" not in h:
+            return ("member", m.group(1).strip("`"), func_kind)
+        return ("member", m.group(1).strip("`"), "const")
+    m = _SW_ALIAS_RX.match(h)
     if m:
         return ("member", m.group(1).strip("`"), "const")
     m = _SW_TYPE_RX.match(h)
     if m:
-        return ("type", m.group(2), m.group(1))
+        return ("type", re.sub(r"\s+", "", m.group(2)), m.group(1))
+    if has_body:
+        m = _SW_MACRO_BLOCK_RX.match(h)
+        if m:
+            return ("member", m.group(1), "block")
     return None
 
 
@@ -630,7 +793,9 @@ _SCALA_NAME = r"[A-Za-z_]\w*|`[^`]+`"
 _SCALA_PKG_NS_RX = re.compile(r"^package\s+(?!object\b)([A-Za-z_][\w.]*)")
 _SCALA_TYPE_RX = re.compile(r"^" + _SCALA_MODS + r"(class|trait|object|enum)\s+(" + _SCALA_NAME + r")")
 _SCALA_DEF_RX = re.compile(r"^" + _SCALA_MODS + r"def\s+(" + _SCALA_NAME + r"|[^\s\w(\[]+)")
-_SCALA_VAL_RX = re.compile(r"^" + _SCALA_MODS + r"(?:val|var|type|given)\s+(" + _SCALA_NAME + r")")
+_SCALA_VAL_RX = re.compile(
+    r"^" + _SCALA_MODS + r"(?:val|var|type|given)\s+(?:(" + _SCALA_NAME + r")|\(\s*(" + _SCALA_NAME + r"))"
+)
 
 
 def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
@@ -641,7 +806,12 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
     m = _SCALA_TYPE_RX.match(h)
     if m:
         return ("type", m.group(2).strip("`"), m.group(1))
-    m_ext = re.match(r"^extension\b(?:\s*\[[^\]]*\])?\s*\(\s*(?:[^:)]+:\s*)?([A-Za-z_][\w.]*)", h)
+    m_ext = re.match(
+        r"^extension\b(?:\s*\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\])?"
+        r"(?:\s*\(\s*using\b[^()]*\))*"
+        r"\s*\(\s*(?:[^:)]+:\s*)?([A-Za-z_][\w.]*)",
+        h,
+    )
     if m_ext and has_body:
         return ("type", f"ext_{m_ext.group(1)}", "extension")
     m = _SCALA_DEF_RX.match(h)
@@ -649,9 +819,17 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
         return ("member", m.group(1).strip("`"), func_kind)
     m = _SCALA_VAL_RX.match(h)
     if m:
-        return ("member", m.group(1).strip("`"), "const")
+        vname = (m.group(1) or m.group(2)).strip("`")
+        if re.match(r"^" + _SCALA_MODS + r"given\b", h) and (has_body or re.search(r"\bwith\b", h)):
+            return ("type", vname, "given")
+        if has_body and re.search(
+            r"\bnew\s+(?:[A-Za-z_]\w*\.)*[A-Z][\w.\[\]]*(?:\s*\([^)]*\))?(?:\s+with\s+[\w.\[\]]+)*\s*$",
+            h,
+        ):
+            return ("type", vname, "anon")
+        return ("member", vname, "const")
     if cls and has_body:
-        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite)\s*\(", h)
+        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite|check|when)\s*\(", h)
         if m_dsl:
             return ("member", m_dsl.group(1), "method")
         m_spec = re.search(r"\b(should|must|can|when|which|in)\s*(?:forAll\b.*)?$", h)
@@ -795,7 +973,7 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 run = -1
                 i += 1
                 continue
-            if hash_lines and stripped[0] == "#" and not stripped.startswith('#"'):
+            if hash_lines and stripped[0] == "#" and not stripped.startswith('#"') and not (lang == "swift" and _SW_MACRO_BLOCK_RX.match(stripped)):
                 # Keep `run` intact across `#if`/`#else`/`#endif` so Swift/C# doc comments above `#if` stay attached
                 i += 1
                 continue
@@ -804,6 +982,25 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 if p_end >= 0:
                     run = i if run < 0 else run
                     i = p_end + 1
+                    continue
+            if lang == "kotlin" and re.match(r"^context\s*\(", stripped):
+                # Kotlin 1.9/2.0 context receivers `context(A, B)` sit between KDoc and `fun`/`class`
+                c_end, c_depth = i, 0
+                c_ok = False
+                while c_end < hi:
+                    for ch in ml[c_end]:
+                        if ch == "(":
+                            c_depth += 1
+                        elif ch == ")":
+                            c_depth -= 1
+                    if c_depth <= 0:
+                        tail = ml[c_end].rsplit(")", 1)[-1].strip()
+                        c_ok = not tail
+                        break
+                    c_end += 1
+                if c_ok:
+                    run = i if run < 0 else run
+                    i = c_end + 1
                     continue
             first = i if run < 0 else run
             run = -1
@@ -823,9 +1020,27 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 parts = list(ml[i:open_at[0]]) + [ml[open_at[0]][: open_at[1]]]
             else:
                 parts = list(ml[i : end + 1])
+            if hash_lines:
+                parts = [
+                    p
+                    for p in parts
+                    if not p.lstrip().startswith("#")
+                    or p.lstrip().startswith('#"')
+                    or (lang == "swift" and bool(_SW_MACRO_BLOCK_RX.match(p.lstrip())))
+                ]
             header = " ".join(" ".join(parts).split())
             header = _CS_ATTR_LEAD_RX.sub("", header) if cs else " ".join(_ANNOT_RX.sub(" ", header).split())
             res = classify(header.rstrip(";").strip(), cls, ckind, open_at is not None)
+            if (
+                res is None
+                and lang == "scala"
+                and not top
+                and (end - first + 1) >= 4
+                and (open_at is not None or (cls and not import_rx.match(stripped)))
+            ):
+                # Scala primary-constructor imperative blocks (`for (...) { ... }`, Chisel `when (...) { ... }`)
+                # and multi-line fluent/DSL statements (`node.addOutEdge(...)...`) inside a class/object/trait body
+                res = ("member", f"init_L{first + 1}", "block")
             if res is None:
                 i = end + 1
                 continue
@@ -834,13 +1049,30 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 walk(open_at[0] + 1, end, prefix, "", False)  # type: ignore[index]
                 i = end + 1
                 continue
-            sig = _signature(lines, first, i, end, open_at)
+            scala_braceless_type = (
+                lang == "scala"
+                and what == "type"
+                and kind == "given"
+                and open_at is None
+                and end > i
+            )
+            hdr_end_i = i
+            if scala_braceless_type:
+                for k in range(i, min(end, i + 12) + 1):
+                    if re.search(r"(?:\bwith|:\s*)$", ml[k].rstrip()):
+                        hdr_end_i = k
+                        break
+            sig = _signature(lines, first, i, hdr_end_i if scala_braceless_type else end, open_at)
             eid = unique(prefix + name, first + 1)
-            if what == "type":
+            if what == "type" and kind == "anon" and (end - first + 1) < 60:
+                events.append(make(eid, "block", first + 1, end + 1, sig))
+            elif what == "type":
                 slot = len(events)
                 events.append(None)
                 if open_at is not None and end > open_at[0]:
                     walk(open_at[0] + 1, end, f"{prefix}{name}.", kind, False)
+                elif scala_braceless_type and end > hdr_end_i:
+                    walk(hdr_end_i + 1, end + 1, f"{prefix}{name}.", kind, False)
                 child = events[slot + 1] if len(events) > slot + 1 else None
                 head_end = child.start_line - 1 if child is not None else end + 1
                 events[slot] = make(eid, "class", first + 1, max(first + 1, head_end), sig, end + 1)
@@ -850,6 +1082,26 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
 
     walk(0, len(lines), "", "", True)
     out = [ev for ev in events if ev is not None]
+    if (cs and not out) or (lang == "swift" and not any(ev.kind in ("class", "func", "method") for ev in out)):
+        after_imp = import_spans[-1][1] if import_spans else 0
+        after_ev = max((ev.end_line for ev in out), default=0)
+        start_tl = max(after_imp, after_ev)
+        code_lines = [idx for idx in range(start_tl, len(lines)) if ml[idx].strip()]
+        if code_lines and (cs or len(code_lines) >= 10):
+            cur = code_lines[0]
+            last_code = code_lines[-1]
+            chunk_idx = 0
+            while cur <= last_code:
+                hi_c = min(last_code, cur + 119)
+                while cur <= hi_c and not lines[cur].strip():
+                    cur += 1
+                while hi_c >= cur and not lines[hi_c].strip():
+                    hi_c -= 1
+                if cur <= hi_c:
+                    chunk_idx += 1
+                    lbl = "top_level" if chunk_idx == 1 else f"top_level_L{cur + 1}"
+                    out.append(make(unique(lbl, cur + 1), "block", cur + 1, hi_c + 1, _clip(lines[cur].strip())))
+                cur = hi_c + 1
     if import_spans:
         start = import_spans[0][0]
         end = import_spans[-1][1]

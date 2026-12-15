@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v187"
+    assert PARSER_CACHE_VERSION == "prism-skel-v389"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -3844,11 +3844,11 @@ def test_tier53_spice_selinux_asl_cfengine_roff_extractors() -> None:
     _assert_disjoint_invariants(spevs, len(sp.splitlines()))
     assert spevs[0].kind == "imports" and any("inv" in e.event_id for e in spevs) and any("netlist" in e.event_id for e in spevs)
 
-    # 1b. Laravel Blade `.blade.php` fallback (`tweety_php`)
+    # 1b. Laravel Blade `.blade.php` structured extraction (`tweety_php` / Wave 229 Core Heal #15)
     blade = "<x-master>\n  <form method='POST'>@csrf</form>\n</x-master>\n"
     bevs = extract_skeleton(blade, "login.blade.php")
     _assert_disjoint_invariants(bevs, len(blade.splitlines()))
-    assert bevs and bevs[0].event_id.endswith("php_template")
+    assert bevs and "blade:x-master" in bevs[0].event_id and bevs[0].start_line == 1 and bevs[0].end_line == 3
 
     # 2. SELinux TE (.te)
     te = "policy_module(app, 1.0)\ntype app_t;\nallow app_t self:process fork;\n"
@@ -6320,6 +6320,6237 @@ def test_tier116_bazelrc_mps_bpmn_cdl_bend_extractors() -> None:
     revs = extract_skeleton(bend, "sum.bend")
     _assert_disjoint_invariants(revs, len(bend.splitlines()))
     assert any("ml:sum" in e.event_id for e in revs)
+
+
+def test_tier117_sby_jcamp_eclass_osu_modula3_extractors() -> None:
+    # 1. SymbiYosys / Gowin CST / Synplify FDC / Viper / Dafny (.sby/.cst/.fdc/.viper/.dafny, #567)
+    sby = "[tasks]\nbmc\n[options]\nmode bmc\n[engines]\nsmtbmc z3\n[script]\nread -formal top.sv\n"
+    sevs = extract_skeleton(sby, "top.sby")
+    _assert_disjoint_invariants(sevs, len(sby.splitlines()))
+    assert any("sby:engines" in e.event_id for e in sevs)
+
+    # 2. JCAMP-DX / PDBQT / Molden / Gaussian FCHK (.jdx/.pdbqt/.molden/.fchk, #568)
+    jdx = "##TITLE=Ethanol\n##JCAMP-DX=4.24\n##XYDATA=(X++(Y..Y))\n450 100 99\n##END=\n"
+    jevs = extract_skeleton(jdx, "ir.jdx")
+    _assert_disjoint_invariants(jevs, len(jdx.splitlines()))
+    assert any("chem:TITLE" in e.event_id for e in jevs)
+
+    # 3. Gentoo Eclass & Systemd Aux (.eclass/.automount/.nspawn/.tmpfiles, #569)
+    ec = "# @ECLASS: meson.eclass\nmeson_src_configure() {\n  echo ok\n}\nEXPORT_FUNCTIONS src_configure\n"
+    eevs = extract_skeleton(ec, "meson.eclass")
+    _assert_disjoint_invariants(eevs, len(ec.splitlines()))
+    assert any("ec:meson_src_configure" in e.event_id for e in eevs)
+
+    # 4. Rhythm Beatmaps & Microtonal (.osu/.sm/.bms/.chart/.tun, #570)
+    osu = "osu file format v14\n[General]\nAudioFilename: a.mp3\n[HitObjects]\n256,192,1000,1,0\n"
+    oevs = extract_skeleton(osu, "map.osu")
+    _assert_disjoint_invariants(oevs, len(osu.splitlines()))
+    assert any("rhy:HitObjects" in e.event_id for e in oevs)
+
+    # 5. Modula-3 / Seed7 / Literate Agda / TXR / Shen (.m3/.i3/.sd7/.lagda/.txr, #571)
+    m3 = "MODULE Main;\nIMPORT IO;\nPROCEDURE Run() =\nBEGIN\n  IO.Put(\"ok\");\nEND Run;\nEND Main.\n"
+    mevs = extract_skeleton(m3, "Main.m3")
+    _assert_disjoint_invariants(mevs, len(m3.splitlines()))
+    assert any("pl:Run" in e.event_id for e in mevs)
+
+
+def test_fortran2008_submodule_and_module_procedure_regression() -> None:
+    # Wave 123 real-OSS heal: Fortran 2008 SUBMODULE (parent) name + MODULE PROCEDURE ... END PROCEDURE (morfeus_source_f90)
+    fsrc = (
+        "SUBMODULE (tools_mesh) rd_exodus_impl\n"
+        "  implicit none\n"
+        "contains\n"
+        "  module procedure rd_exodus_mesh\n"
+        "    integer :: n\n"
+        "    n = 42\n"
+        "  end procedure rd_exodus_mesh\n"
+        "END SUBMODULE rd_exodus_impl\n"
+    )
+    fevs = extract_skeleton(fsrc, "rd_exodus.f90")
+    _assert_disjoint_invariants(fevs, len(fsrc.splitlines()))
+    ids = {e.event_id for e in fevs}
+    assert "rd_exodus.f90::rd_exodus_impl" in ids
+    assert "rd_exodus.f90::rd_exodus_impl.rd_exodus_mesh" in ids
+
+
+def test_tier118_yara_hmmer_cartocss_mtlx_inform7_and_eclass_id_heal() -> None:
+    # W123 W1 QA heal: Gentoo eclass long function names must not truncate at 28 chars
+    ec = "_distutils-r1_check_all_phase_mismatch() {\n  echo ok\n}\n"
+    eevs = extract_skeleton(ec, "distutils-r1.eclass")
+    _assert_disjoint_invariants(eevs, len(ec.splitlines()))
+    assert any("ec:_distutils-r1_check_all_phase_mismatch" in e.event_id for e in eevs)
+
+    # 1. YARA / Snort / Suricata / OVAL / XCCDF (.yar/.yara/.snort/.oval, #572)
+    yar = 'import "pe"\nrule SuspiciousDropper {\n  meta:\n    author = "prism"\n  condition:\n    true\n}\n'
+    yevs = extract_skeleton(yar, "mal.yar")
+    _assert_disjoint_invariants(yevs, len(yar.splitlines()))
+    assert any("yar:SuspiciousDropper" in e.event_id for e in yevs)
+
+    # 2. HMMER / MEME / JASPAR / UCSC Chain (.hmm/.meme/.jaspar/.chain, #573)
+    hmm = "HMMER3/f [3.3.2]\nNAME  Globin\nLENG  141\nHMM          A        C\n  1   2.3   1.1\n//\n"
+    hevs = extract_skeleton(hmm, "globin.hmm")
+    _assert_disjoint_invariants(hevs, len(hmm.splitlines()))
+    assert any("bio:HMM" in e.event_id for e in hevs)
+
+    # 3. CartoCSS / GDAL VRT / Nastran / LS-DYNA (.mss/.vrt/.nas/.dyn, #574)
+    mss = "#roads {\n  line-width: 2;\n}\n.highway {\n  line-color: #f00;\n}\n"
+    mevs = extract_skeleton(mss, "roads.mss")
+    _assert_disjoint_invariants(mevs, len(mss.splitlines()))
+    assert any("gis:roads" in e.event_id for e in mevs)
+
+    # 4. MaterialX / RenderMan SL / Valve FGD / MoCap (.mtlx/.sl/.fgd/.asf, #575)
+    mtlx = '<materialx version="1.38">\n  <standard_surface name="SR_gold"/>\n  <surfacematerial name="M_gold"/>\n</materialx>\n'
+    xevs = extract_skeleton(mtlx, "gold.mtlx")
+    _assert_disjoint_invariants(xevs, len(mtlx.splitlines()))
+    assert any("vfx:surfacematerial" in e.event_id for e in xevs)
+
+    # 5. Inform 7 / TADS / KiriKiri TJS & IBM i DDS (.i7x/.ni/.tjs/.dds, #576)
+    i7 = "Book 1 - Entrance\nChapter 1 - Hall\nTo greet the player:\n  say \"Welcome.\";\n"
+    ievs = extract_skeleton(i7, "story.i7x")
+    _assert_disjoint_invariants(ievs, len(i7.splitlines()))
+    assert any("if:To greet the player" in e.event_id for e in ievs)
+
+
+def test_tier119_a2l_ttx_ttcn3_mtx_source2_extractors() -> None:
+    # 1. Automotive/Fieldbus AUTOSAR/A2L/CANopen/EtherCAT (.arxml/.a2l/.eds/.esi, #577)
+    a2l = "/begin PROJECT EngineECU\n  /begin MODULE Main\n    /begin MEASUREMENT RPM\n      ULONG\n    /end MEASUREMENT\n  /end MODULE\n/end PROJECT\n"
+    aevs = extract_skeleton(a2l, "ecu.a2l")
+    _assert_disjoint_invariants(aevs, len(a2l.splitlines()))
+    assert any("bus:EngineECU" in e.event_id for e in aevs)
+
+    # 2. FontTools TTX / DesignSpace / PPD / CMap (.ttx/.designspace/.ppd/.cmap, #578)
+    ttx = '<ttFont sfntVersion="\\x00\\x01">\n  <GlyphOrder>\n    <GlyphID id="0" name=".notdef"/>\n  </GlyphOrder>\n  <head>\n    <unitsPerEm value="1000"/>\n  </head>\n</ttFont>\n'
+    tevs = extract_skeleton(ttx, "font.ttx")
+    _assert_disjoint_invariants(tevs, len(ttx.splitlines()))
+    assert any("fnt:head" in e.event_id for e in tevs)
+
+    # 3. Telecom TTCN-3 / YIN / SDL / MSC / SIPp (.ttcn/.ttcn3/.yin/.sdl/.sipp, #579)
+    ttcn = "module SIP_Tests {\n  import from SIP_Types all;\n  testcase tc_invite() runs on CT {\n    setverdict(pass);\n  }\n}\n"
+    cevs = extract_skeleton(ttcn, "sip.ttcn3")
+    _assert_disjoint_invariants(cevs, len(ttcn.splitlines()))
+    assert any("tel:tc_invite" in e.event_id for e in cevs)
+
+    # 4. Astronomy ECSV / SPICE / MatrixMarket (.ecsv/.ds9/.tls/.mtx/.phyloxml, #580)
+    mtx = "%%MatrixMarket matrix coordinate real general\n3 3 2\n1 1 1.0\n2 3 4.5\n"
+    mevs = extract_skeleton(mtx, "mat.mtx")
+    _assert_disjoint_invariants(mevs, len(mtx.splitlines()))
+    assert any("sci:MatrixMarket" in e.event_id for e in mevs)
+
+    # 5. Source 2 / GSC / HTCondor DAG / DVC (.vmat/.gsc/.submit/.dag/.dvc, #581)
+    dag = "JOB A a.sub\nJOB B b.sub\nPARENT A CHILD B\nRETRY B 2\n"
+    devs = extract_skeleton(dag, "run.dag")
+    _assert_disjoint_invariants(devs, len(dag.splitlines()))
+    assert any("s2:PARENT" in e.event_id for e in devs)
+
+
+def test_ts_export_equals_and_declare_global_regressions() -> None:
+    # Wave 125 real-OSS heal 1: TypeScript `export = function validator(...) { ... }` (asl_validator_ts)
+    ts1 = (
+        "const DefaultOptions = { check: true };\n"
+        "export = function validator(def: any): { ok: boolean } {\n"
+        "  return { ok: Boolean(def) };\n"
+        "}\n"
+    )
+    evs1 = extract_skeleton(ts1, "validator.ts")
+    _assert_disjoint_invariants(evs1, len(ts1.splitlines()))
+    assert any(e.event_id.endswith("::validator") and e.kind == "func" for e in evs1)
+
+    # Wave 125 real-OSS heal 2: TypeScript ambient `declare global { ... }` & `declare module "x" { ... }` (baahu_ts)
+    ts2 = (
+        "import { b } from './el';\n"
+        "declare global {\n"
+        "  module JSX {\n"
+        "    interface IntrinsicElements { a: any; }\n"
+        "  }\n"
+        "}\n"
+        "declare module 'virtual:mod' {\n"
+        "  export const v: number;\n"
+        "}\n"
+    )
+    evs2 = extract_skeleton(ts2, "index.ts")
+    _assert_disjoint_invariants(evs2, len(ts2.splitlines()))
+    ids2 = {e.event_id for e in evs2}
+    assert "index.ts::declare_global" in ids2
+    assert "index.ts::declare_virtual_mod" in ids2
+
+
+def test_tier120_ipxe_nearley_mgf_blackbird_eos_extractors() -> None:
+    # 1. Bootloaders & Provisioning (.ipxe/.bu/.rsc/.junos/.sysctl, #582)
+    ipxe = "#!ipxe\n:start\nmenu Boot Menu\nitem linux Boot Linux\n:linux\nkernel vmlinuz\nboot\n"
+    ievs = extract_skeleton(ipxe, "boot.ipxe")
+    _assert_disjoint_invariants(ievs, len(ipxe.splitlines()))
+    assert any("boot:linux" in e.event_id for e in ievs)
+
+    # 2. Parser Generators & TTIR (.ne/.nearley/.treetop/.happy/.ttir, #583)
+    ne = '@builtin "whitespace.ne"\nmain -> expr {% id %}\nexpr -> number "+" number\n'
+    nevs = extract_skeleton(ne, "calc.ne")
+    _assert_disjoint_invariants(nevs, len(ne.splitlines()))
+    assert any("grm:expr" in e.event_id for e in nevs)
+
+    # 3. Mass-Spec MGF / AMBER / GenBank / PLINK (.mgf/.prmtop/.gbff/.ped, #584)
+    mgf = "BEGIN IONS\nTITLE=Scan 1\nPEPMASS=500.2\n100.1 50\nEND IONS\n"
+    mevs = extract_skeleton(mgf, "spec.mgf")
+    _assert_disjoint_invariants(mevs, len(mgf.splitlines()))
+    assert any("bio:BEGIN IONS" in e.event_id for e in mevs)
+
+    # 4. Quantum Photonics / Nuclear / Tecplot (.blackbird/.jaqal/.serpent/.tec, #585)
+    blk = "name gbs\nversion 1.0\ntarget gaussian (shots=100)\nSgate(0.5) | 0\nMeasureFock() | 0\n"
+    bevs = extract_skeleton(blk, "circ.blackbird")
+    _assert_disjoint_invariants(bevs, len(blk.splitlines()))
+    assert any("qph:gaussian" in e.event_id for e in bevs)
+
+    # 5. Switch Configs & Network ACLs (.eos/.nxos/.hba/.bind/.shorewall, #586)
+    eos = "vlan 100\n  name MGMT\ninterface Ethernet1\n  switchport access vlan 100\nrouter bgp 65001\n  neighbor 10.0.0.1 remote-as 65002\n"
+    eevs = extract_skeleton(eos, "sw.eos")
+    _assert_disjoint_invariants(eevs, len(eos.splitlines()))
+    assert any("acl:Ethernet1" in e.event_id for e in eevs)
+
+
+def test_tier121_zscript_rdl_plc_modflow_bpftrace_extractors() -> None:
+    # 1. Game-Modding ZScript / Papyrus / UnrealScript (.zs/.psc/.uc/.deh, #587)
+    psc = "ScriptName PlayerQuest extends Quest\nEvent OnInit()\n  Debug.Trace(\"hi\")\nEndEvent\nFunction CalcDamage(int x)\n  return x * 2\nEndFunction\n"
+    pevs = extract_skeleton(psc, "quest.psc")
+    _assert_disjoint_invariants(pevs, len(psc.splitlines()))
+    assert any("gmod:PlayerQuest" in e.event_id for e in pevs)
+    assert any("gmod:CalcDamage" in e.event_id for e in pevs)
+
+    # 2. Hardware Registers & VLSI (.rdl/.sysrdl/.ipxact/.mag/.ils, #588)
+    rdl = "addrmap spi_ctrl {\n  reg status {\n    field busy {} busy[0:0];\n  } STATUS @ 0x0;\n};\n"
+    revs = extract_skeleton(rdl, "spi.rdl")
+    _assert_disjoint_invariants(revs, len(rdl.splitlines()))
+    assert any("rdl:spi_ctrl" in e.event_id for e in revs)
+
+    # 3. Industrial PLC & SCADA (.l5x/.l5k/.fbt/.gvl/.dut, #589)
+    l5x = '<RSLogix5000Content>\n  <Controller Name="Line1">\n    <Routine Name="PumpSafety">\n    </Routine>\n  </Controller>\n</RSLogix5000Content>\n'
+    levs = extract_skeleton(l5x, "plant.l5x")
+    _assert_disjoint_invariants(levs, len(l5x.splitlines()))
+    assert any("plc:Line1" in e.event_id for e in levs)
+
+    # 4. Hydrology & Bio-Grid (.nam/.dis/.swmm/.ga/.sge, #590)
+    nam = "BEGIN OPTIONS\n  LIST model.lst\nEND OPTIONS\nBEGIN PACKAGES\n  DIS6 grid.dis\nEND PACKAGES\n"
+    nevs = extract_skeleton(nam, "mfsim.nam")
+    _assert_disjoint_invariants(nevs, len(nam.splitlines()))
+    assert any("hydro:PACKAGES" in e.event_id for e in nevs)
+
+    # 5. Kernel Trace & Auth Policy (.bpftrace/.schema/.pam/.krb5/.nftables, #591)
+    bt = 'BEGIN { printf("start\\n"); }\nkprobe:vfs_read {\n  @reads[comm] = count();\n}\n'
+    bevs = extract_skeleton(bt, "io.bpftrace")
+    _assert_disjoint_invariants(bevs, len(bt.splitlines()))
+    assert any("sec:kprobe:vfs_read" in e.event_id for e in bevs)
+
+
+def test_ts_arrow_member_assignment_and_async_void_iife() -> None:
+    worker = (
+        "import JSZip from 'jszip';\n\n"
+        "self.onmessage = async (e) => {\n"
+        "  const data = await fetch(e.data.url);\n"
+        "  self.postMessage({ ok: Boolean(data) });\n"
+        "};\n"
+    )
+    wevs = extract_skeleton(worker, "ast.worker.ts")
+    _assert_disjoint_invariants(wevs, len(worker.splitlines()))
+    assert any(e.event_id == "ast.worker.ts::self.onmessage" and e.kind == "async_func" and e.end_line == 6 for e in wevs)
+
+    iife = (
+        "import { t } from '.';\n\n"
+        "void (async () => {\n"
+        "  const res = await Promise.resolve(t);\n"
+        "  console.log(res);\n"
+        "})();\n"
+    )
+    ievs = extract_skeleton(iife, "example.ts")
+    _assert_disjoint_invariants(ievs, len(iife.splitlines()))
+    assert any(e.event_id == "example.ts::iife_L3" and e.end_line == 6 for e in ievs)
+
+
+def test_tier122_smali_gdml_sdoc_ifc_chai_extractors() -> None:
+    # 1. Bytecode & IR (.smali/.jasmin/.msil/.chirrtl/.gir/.witx, #592)
+    sm = ".class public LApp;\n.super Ljava/lang/Object;\n.method public static main([Ljava/lang/String;)V\n  return-void\n.end method\n"
+    sevs = extract_skeleton(sm, "App.smali")
+    _assert_disjoint_invariants(sevs, len(sm.splitlines()))
+    assert any("irbc:main" in e.event_id for e in sevs)
+
+    # 2. Aerospace / Physics / FEA (.gdml/.xtce/.apdl/.oem, #593)
+    gdml = '<gdml>\n  <solids>\n    <box name="World" x="10"/>\n  </solids>\n  <structure>\n    <volume name="Det"/>\n  </structure>\n</gdml>\n'
+    gevs = extract_skeleton(gdml, "det.gdml")
+    _assert_disjoint_invariants(gevs, len(gdml.splitlines()))
+    assert any("aero:structure" in e.event_id for e in gevs)
+
+    # 3. Technical Publishing XML / StrictDoc (.dita/.sdoc/.mets/.fodt, #594)
+    sdoc = "[DOCUMENT]\nTITLE: Core Spec\n\n[REQUIREMENT]\nUID: REQ-1\nSTATEMENT: Must hold.\n"
+    pevs = extract_skeleton(sdoc, "spec.sdoc")
+    _assert_disjoint_invariants(pevs, len(sdoc.splitlines()))
+    assert any("pub:REQUIREMENT" in e.event_id for e in pevs)
+
+    # 4. OpenBIM IFC / TetGen Poly / EAGLE (.ifc/.poly/.eagle/.bzlmod, #595)
+    ifc = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#10=IFCPROJECT('a');\n#20=IFCWALL('w');\nENDSEC;\n"
+    ievs = extract_skeleton(ifc, "bldg.ifc")
+    _assert_disjoint_invariants(ievs, len(ifc.splitlines()))
+    assert any("bim:IFCPROJECT_10" in e.event_id for e in ievs)
+
+    # 5. Embedded / 4GL / Query (.chai/.ahk2/.lpc/.eql/.sqlrpgle, #596)
+    ch = "class Vec2 {\n  var x;\n}\ndef dot(a, b) {\n  return a.x * b.x;\n}\n"
+    cevs = extract_skeleton(ch, "math.chai")
+    _assert_disjoint_invariants(cevs, len(ch.splitlines()))
+    assert any("emb:dot" in e.event_id for e in cevs)
+
+
+def test_ts_fluent_route_blocks_and_call_comparison_lt_no_swallow() -> None:
+    src = (
+        "import router from '../router';\n\n"
+        "router\n"
+        "  .route('/cluster/:name')\n"
+        "  /* comment between chained calls */\n"
+        "  .get(async (req, res) => {\n"
+        "    for (let i = 0; i < 10; i++) {\n"
+        "      res.write(String(i));\n"
+        "    }\n"
+        "    res.end();\n"
+        "  });\n\n"
+        "initMap.set(\n"
+        "  0,\n"
+        "  (n: number) => {\n"
+        "    for (let u = 0; u < n; u++) {\n"
+        "      console.log(u);\n"
+        "    }\n"
+        "  },\n"
+        ");\n\n"
+        "export default router;\n"
+    )
+    evs = extract_skeleton(src, "routes.ts")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id: e for e in evs}
+    assert "routes.ts::router_cluster_name" in by_id
+    assert by_id["routes.ts::router_cluster_name"].end_line == 11
+    assert "routes.ts::initMap.set_L13" in by_id
+    assert by_id["routes.ts::initMap.set_L13"].end_line == 20
+    assert "routes.ts::default" in by_id
+
+
+def test_tier123_pkgvm_chordpro_banking_geodesy_freebasic_extractors() -> None:
+    # 1. Linux Packaging & VM Descriptors (.srcinfo/.ovf/.vbox/.vmx/.kickstart, #597)
+    si = "pkgbase = prism\n\tpkgver = 17.0\npkgname = prism-cli\n\tarch = any\n"
+    sevs = extract_skeleton(si, "pkg.srcinfo")
+    _assert_disjoint_invariants(sevs, len(si.splitlines()))
+    assert any("pkgvm:pkgname_prism-cli" in e.event_id for e in sevs)
+
+    # 2. Music Notation / ChordPro / Synth Patches (.chordpro/.vital/.vcv/.lv2, #598)
+    cp = "{title: Aurora}\n{start_of_verse}\n[C]Shine\n{end_of_verse}\n{start_of_chorus}\n[Am]Glow\n"
+    cevs = extract_skeleton(cp, "song.chordpro")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("mus:Aurora" in e.event_id for e in cevs)
+    assert any("mus:start_of_chorus" in e.event_id for e in cevs)
+
+    # 3. Financial EDI / FIX / ISO-20022 / GnuCash (.edifact/.fix/.mt940/.gnucash, #599)
+    mt = ":20:REF123\n:25:ACCT99\n:60F:C240101USD100,00\n:61:240102D50,00\n:62F:C240102USD50,00\n"
+    mevs = extract_skeleton(mt, "stmt.mt940")
+    _assert_disjoint_invariants(mevs, len(mt.splitlines()))
+    assert any("fin:60F" in e.event_id for e in mevs)
+
+    # 4. GNSS Geodesy & Nautical (.atx/.tro/.clk/.erp/.bias/.kap, #600)
+    atx = "START OF ANTENNA\nTYPE / SERIAL NO\n  TRM59800\nEND OF ANTENNA\n"
+    aevs = extract_skeleton(atx, "igs.atx")
+    _assert_disjoint_invariants(aevs, len(atx.splitlines()))
+    assert any("geo:END_OF_ANTENNA" in e.event_id for e in aevs)
+
+    # 5. FreeBASIC .bi / GAWK / XGMML / GDF (.bi/.gawk/.xgmml/.gdf, #601)
+    bi = "type Vec2\n  x as double\nend type\ndeclare function dot(a as Vec2) as double\n"
+    bevs = extract_skeleton(bi, "math.bi")
+    _assert_disjoint_invariants(bevs, len(bi.splitlines()))
+    assert any("misc:dot" in e.event_id for e in bevs)
+
+
+def test_julia_short_fn_multiline_namedtuple_paren_end() -> None:
+    src = (
+        "export name_map\n\n"
+        "name_map(::Type{AirProperties}) = (;\n"
+        "    :gas_constant_dry => :R_d,\n"
+        "    :molar_mass_dry => :M_d,\n"
+        ")\n\n"
+        "name_map(::Type{WaterProperties}) = (;\n"
+        "    :density_liquid => :rho_w,\n"
+        ")\n"
+    )
+    evs = extract_skeleton(src, "name_maps.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    funcs = [e for e in evs if e.kind == "func"]
+    assert len(funcs) == 2
+    assert funcs[0].start_line == 3 and funcs[0].end_line == 6
+    assert funcs[1].start_line == 8 and funcs[1].end_line == 10
+
+
+def test_tier124_proteomics_hoa_archasm_rccfg_schematron_extractors() -> None:
+    # 1. Proteomics & Systems Biology XML (.idxml/.featurexml/.pepxml/.mzxml/.biopax, #602)
+    xml = '<IdXML>\n  <ProteinIdentification id="P1"/>\n  <PeptideIdentification id="Pep1"/>\n</IdXML>\n'
+    xevs = extract_skeleton(xml, "res.idxml")
+    _assert_disjoint_invariants(xevs, len(xml.splitlines()))
+    assert any("prot:Pep1" in e.event_id for e in xevs)
+
+    # 2. Formal Automata & ATPG Logic (.hoa/.ltl/.ba/.fof/.aut/.stil, #603)
+    hoa = "HOA: v1\nStates: 2\nStart: 0\n--BODY--\nState: 0\n[0] 1\n--END--\n"
+    hevs = extract_skeleton(hoa, "aut.hoa")
+    _assert_disjoint_invariants(hevs, len(hoa.splitlines()))
+    assert any("auto:State" in e.event_id for e in hevs)
+
+    # 3. Arch-Specific Assembly (.m68k/.mips/.avr/.ppc/.tasm, #604)
+    asm = "  .section .text\nstart:\n  move.l d0,d1\nloop:\n  bra loop\n"
+    aevs = extract_skeleton(asm, "boot.m68k")
+    _assert_disjoint_invariants(aevs, len(asm.splitlines()))
+    assert any("asm:loop" in e.event_id for e in aevs)
+
+    # 4. Unix Shell / X11 / Editor RC Configs (.nanorc/.muttrc/.screenrc/.inputrc, #605)
+    rc = 'syntax "rust" "\\.rs$"\ncolor green "fn"\ncolor yellow "struct"\n'
+    revs = extract_skeleton(rc, "rust.nanorc")
+    _assert_disjoint_invariants(revs, len(rc.splitlines()))
+    assert any("rc:yellow" in e.event_id for e in revs)
+
+    # 5. Schematron / MathML / Garmin TCX / Gmsh (.schematron/.mathml/.tcx/.gmsh, #606)
+    sch = '<sch:schema id="s1">\n  <sch:pattern id="p1">\n    <sch:rule context="item"/>\n  </sch:pattern>\n</sch:schema>\n'
+    sevs = extract_skeleton(sch, "rules.schematron")
+    _assert_disjoint_invariants(sevs, len(sch.splitlines()))
+    assert any("schm:item" in e.event_id for e in sevs)
+
+
+def test_py_to_cpp_tagger_skips_numba_warp_cython_jit_decorators() -> None:
+    from prism.py_to_cpp_tagger import TAG_ALREADY_NATIVE, TAG_PRIME_FOR_CPP, tag_python_file_for_cpp
+
+    src = (
+        "import numba\n\n"
+        "@numba.jit(nopython=True)\n"
+        "def compiled_dtw(a, b, n, m):\n"
+        "    total = 0.0\n"
+        "    for i in range(n):\n"
+        "        for j in range(m):\n"
+        "            d = a[i] - b[j]\n"
+        "            total += d * d + a[i] * 0.5\n"
+        "            if total > 100.0:\n"
+        "                total -= 0.25 * d\n"
+        "    return total\n\n"
+        "def pure_py_kernel(a, b, n, m):\n"
+        "    total = 0.0\n"
+        "    scale = 0.5\n"
+        "    for i in range(n):\n"
+        "        row_sum = 0.0\n"
+        "        for j in range(m):\n"
+        "            d = a[i] - b[j]\n"
+        "            row_sum += d * d + a[i] * scale\n"
+        "            if row_sum > 100.0:\n"
+        "                row_sum -= 0.25 * d\n"
+        "            if d < 0.0:\n"
+        "                row_sum += (d * d) * 0.1\n"
+        "        total += row_sum\n"
+        "    return total\n"
+    )
+    res = tag_python_file_for_cpp(src, "dtw.py")
+    by_name = {f["name"]: f for f in res}
+    assert by_name["compiled_dtw"]["tag"] == TAG_ALREADY_NATIVE
+    assert "numba.jit" in by_name["compiled_dtw"]["reason"]
+    assert by_name["pure_py_kernel"]["tag"] == TAG_PRIME_FOR_CPP
+
+
+def test_tier125_templ_souffle_xcode_rviz_qchem_extractors() -> None:
+    # 1. Web Templates: Go templ / Mako / Nunjucks / etlua (.templ/.mako/.nunjucks, #607)
+    tpl = "package ui\n\ntempl Card(title string) {\n  <h1>{ title }</h1>\n}\n"
+    tevs = extract_skeleton(tpl, "page.templ")
+    _assert_disjoint_invariants(tevs, len(tpl.splitlines()))
+    assert any("tpl:Card" in e.event_id for e in tevs)
+
+    # 2. Logic & Query DSLs: Souffle / JSONata / FEEL / CHR (.souffle/.datalog/.jsonata/.feel, #608)
+    dl = ".decl edge(x:number, y:number)\n.decl reach(x:number, y:number)\nreach(x, y) :- edge(x, y).\n"
+    devs = extract_skeleton(dl, "flow.souffle")
+    _assert_disjoint_invariants(devs, len(dl.splitlines()))
+    assert any("dsl:reach" in e.event_id for e in devs)
+
+    # 3. Apple Xcode Scheme & Workspace XML (.xcscheme/.xcworkspacedata, #609)
+    xc = '<Scheme>\n  <BuildAction>\n    <BuildableReference BlueprintName="App"/>\n  </BuildAction>\n  <LaunchAction/>\n</Scheme>\n'
+    xevs = extract_skeleton(xc, "App.xcscheme")
+    _assert_disjoint_invariants(xevs, len(xc.splitlines()))
+    assert any("xc:App" in e.event_id for e in xevs)
+
+    # 4. ROS RViz / Gazebo & Legacy GLSL Shaders (.rviz/.gazebo/.vsh/.fsh, #610)
+    sh = "uniform vec4 uColor;\nvec4 shade(vec2 uv) {\n  return uColor;\n}\nvoid main() {\n  gl_FragColor = shade(vec2(0.0));\n}\n"
+    sevs = extract_skeleton(sh, "quad.fsh")
+    _assert_disjoint_invariants(sevs, len(sh.splitlines()))
+    assert any("rvsh:main" in e.event_id for e in sevs)
+
+    # 5. Quantum Chemistry & DFT Decks (.qcin/.dal/.cp2k/.qe/.potcar, #611)
+    qc = "$molecule\n0 1\nO 0 0 0\n$end\n$rem\nMETHOD B3LYP\n$end\n"
+    qevs = extract_skeleton(qc, "h2o.qcin")
+    _assert_disjoint_invariants(qevs, len(qc.splitlines()))
+    assert any("dft:molecule" in e.event_id for e in qevs)
+    assert any("dft:rem" in e.event_id for e in qevs)
+
+
+def test_extract_call_edges_linear_time_no_per_event_regex_compile() -> None:
+    import time
+    from prism.skeleton import extract_call_edges
+
+    # 1,500 distinct functions in one large header/file + two unrelated `def main()`
+    src_a = "\n".join(f"def fn_{i}(x):\n    return fn_{(i + 1) % 1500}(x) + {i}\n" for i in range(1500))
+    src_b = "def main():\n    return 1\n"
+    src_c = "def main():\n    return 2\n"
+    evs = (*extract_skeleton(src_a, "big.py"), *extract_skeleton(src_b, "b.py"), *extract_skeleton(src_c, "c.py"))
+    sources = {"big.py": src_a, "b.py": src_b, "c.py": src_c}
+    t0 = time.monotonic()
+    edges = extract_call_edges(evs, sources)
+    dt = time.monotonic() - t0
+    assert dt < 1.0, f"extract_call_edges took {dt:.2f}s on 1500 events (expected < 1.0s)"
+    assert "big.py::fn_1" in edges["big.py::fn_0"]
+    assert "c.py::main" not in edges.get("b.py::main", ())
+
+
+def test_tier126_lookml_hlo_asmdef_a3m_appstream_extractors() -> None:
+    # 1. LookML / DBML / SQL Dialects (.lkml/.lookml/.dbml/.tsql/.pgsql, #612)
+    lk = "view: orders {\n  dimension: id {\n    primary_key: yes\n  }\n  measure: total_usd {\n    type: sum\n  }\n}\n"
+    levs = extract_skeleton(lk, "orders.lkml")
+    _assert_disjoint_invariants(levs, len(lk.splitlines()))
+    assert any("bi:total_usd" in e.event_id for e in levs)
+
+    # 2. ML Compiler & GPU IRs (.hlo/.mhlo/.stablehlo/.tosa/.amdgcn/.nvptx, #613)
+    hlo = "HloModule dot_add\n\nENTRY %main (a: f32[4]) -> f32[4] {\n  %p = f32[4] parameter(0)\n  ROOT %r = add(%p, %p)\n}\n"
+    hevs = extract_skeleton(hlo, "mod.hlo")
+    _assert_disjoint_invariants(hevs, len(hlo.splitlines()))
+    assert any("hlo:main" in e.event_id for e in hevs)
+
+    # 3. Unity asmdef / Godot gdextension / RSP (.asmdef/.gdextension/.rsp, #614)
+    gd = '[configuration]\nentry_symbol = "init"\n\n[libraries]\nmacos.debug = "lib.dylib"\n'
+    gevs = extract_skeleton(gd, "ext.gdextension")
+    _assert_disjoint_invariants(gevs, len(gd.splitlines()))
+    assert any("eng:libraries" in e.event_id for e in gevs)
+
+    # 4. Protein MSA & Profile-HMM (.a3m/.hhr/.hhm/.pssm/.clustalw/.swiss, #615)
+    a3m = ">query\nMKTAYIAKQRQ\n>hit1\nMKTAYIAKQRQ\n>hit2\nMKTA-IAKQRQ\n"
+    aevs = extract_skeleton(a3m, "seq.a3m")
+    _assert_disjoint_invariants(aevs, len(a3m.splitlines()))
+    assert any("msa:hit2" in e.event_id for e in aevs)
+
+    # 5. Linux AppStream / Flatpak / World (.appdata/.metainfo/.flatpakrepo/.lin, #616)
+    app = '<component type="desktop">\n  <id>org.example.App</id>\n  <releases>\n    <release version="1.2.0"/>\n  </releases>\n</component>\n'
+    xevs = extract_skeleton(app, "app.appdata")
+    _assert_disjoint_invariants(xevs, len(app.splitlines()))
+    assert any("app:releases" in e.event_id for e in xevs)
+
+
+def test_julia_short_fn_trailing_equals_multiline_rhs() -> None:
+    src = (
+        "get_creation_time(metadata::Ptr{Cvoid}) =\n"
+        "    unix2datetime(ccall((:readstat_get_creation_time, libreadstat),\n"
+        "        UInt, (Ptr{Cvoid},), metadata))\n\n"
+        "get_version(metadata::Ptr{Cvoid}) =\n"
+        "    ccall((:readstat_version, libreadstat), Cint, (Ptr{Cvoid},), metadata)\n"
+    )
+    evs = extract_skeleton(src, "wrappers.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id: e for e in evs}
+    assert by_id["wrappers.jl::get_creation_time"].start_line == 1
+    assert by_id["wrappers.jl::get_creation_time"].end_line == 3
+    assert by_id["wrappers.jl::get_version"].start_line == 5
+    assert by_id["wrappers.jl::get_version"].end_line == 6
+
+
+def test_tier127_candbc_tofu_conllu_nef_ipkg_extractors() -> None:
+    # 1. Automotive CAN DBC & Drone/ROS Repos (.dbc/.param/.repos/.rosinstall, #617)
+    dbc = 'BU_: ECM ABS\n\nBO_ 256 ENGINE_DATA: 8 ECM\n  SG_ RPM : 0|16@1+ (0.25,0) [0|8000] "rpm" ABS\n\nBO_ 512 BRAKE_STATUS: 4 ABS\n  SG_ PRES : 0|16@1+ (1,0) [0|1000] "kPa" ECM\n'
+    devs = extract_skeleton(dbc, "car.dbc")
+    _assert_disjoint_invariants(devs, len(dbc.splitlines()))
+    assert any("can:ENGINE_DATA" in e.event_id for e in devs)
+    assert any("can:BRAKE_STATUS" in e.event_id for e in devs)
+
+    # 2. Cloud IaC: OpenTofu / TFTest / Skaffold / Tilt (.tofu/.tftest/.skaffold, #618)
+    tofu = 'resource "aws_s3_bucket" "logs" {\n  bucket = "gex"\n}\n\noutput "arn" {\n  value = aws_s3_bucket.logs.arn\n}\n'
+    tevs = extract_skeleton(tofu, "infra.tofu")
+    _assert_disjoint_invariants(tevs, len(tofu.splitlines()))
+    assert any("iac:aws_s3_bucket_logs" in e.event_id for e in tevs)
+
+    # 3. Computational Linguistics & Speech (.conllu/.textgrid/.usfm/.eaf, #619)
+    ud = "# sent_id = s1\n1\tHello\thello\tINTJ\t_\t_\t0\troot\t_\t_\n\n# sent_id = s2\n1\tWorld\tworld\tNOUN\t_\t_\t0\troot\t_\t_\n"
+    uevs = extract_skeleton(ud, "tree.conllu")
+    _assert_disjoint_invariants(uevs, len(ud.splitlines()))
+    assert any("ling:s2" in e.event_id for e in uevs)
+
+    # 4. NMR Structural Biology & Diffraction (.nef/.bmrb/.tbl/.xye/.dx, #620)
+    nef = "data_nef_my_prot\n\nsave_nef_nmr_meta_data\n  _nef_nmr_meta_data.sf_category nef_nmr_meta_data\nsave_\n"
+    nevs = extract_skeleton(nef, "prot.nef")
+    _assert_disjoint_invariants(nevs, len(nef.splitlines()))
+    assert any("nmr:nef_nmr_meta_data" in e.event_id for e in nevs)
+
+    # 5. Formal-Proof & Package Descriptors (.ipkg/.merlin/.drat/.lrat, #621)
+    ipkg = "package prism\nversion = 0.1.0\n\nmodules = Prism.Core\nexecutable = prism\n"
+    pevs = extract_skeleton(ipkg, "pkg.ipkg")
+    _assert_disjoint_invariants(pevs, len(ipkg.splitlines()))
+    assert any("prf:Prism.Core" in e.event_id for e in pevs)
+
+
+def test_csharp_interpolated_verbatim_multiline_string() -> None:
+    """Real-OSS regression (FastGenericNew): `@$"..."` multiline interpolation containing `"..."` must not close the method early."""
+    cs_src = (
+        "public class FastGen {\n"
+        "    public string Generate(bool flag) {\n"
+        '        var s = @$"class Foo\n'
+        "        {{\n"
+        '            public static readonly string X = GetFlags({(flag\n'
+        '                ? "BindingFlags.Public | BindingFlags.NonPublic"\n'
+        '                : "BindingFlags.Public")});\n'
+        '            public static readonly bool FakeInsideString = true;\n'
+        '        }}";\n'
+        "        return s;\n"
+        "    }\n"
+        "\n"
+        "    public int AfterMethod() {\n"
+        "        return 42;\n"
+        "    }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(cs_src, "FastGen.cs")
+    _assert_disjoint_invariants(evs, len(cs_src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any("FastGen.Generate" in eid for eid in ids)
+    assert any("FastGen.AfterMethod" in eid for eid in ids)
+    assert not any("FakeInsideString" in eid for eid in ids)
+    gen = [e for e in evs if "FastGen.Generate" in e.event_id][0]
+    assert gen.start_line == 2 and gen.end_line == 11
+
+
+def test_tier128_spdx_bsdl_pac_eps_mw_extractors() -> None:
+    # 1. Supply-Chain SBOM & SARIF (.spdx/.sarif/.cdx/.vex, #622)
+    spdx = "SPDXVersion: SPDX-2.3\nDataLicense: CC0-1.0\n\nPackageName: prism-core\nLicenseID: MIT\n"
+    sevs = extract_skeleton(spdx, "bom.spdx")
+    _assert_disjoint_invariants(sevs, len(spdx.splitlines()))
+    assert any("sbom:prism-core" in e.event_id for e in sevs)
+
+    # 2. IEEE-BSDL JTAG & RF Touchstone (.bsdl/.svf/.s3p, #623)
+    bsdl = "entity STM32F4 is\n  attribute BOUNDARY_LENGTH of STM32F4 : entity is 144;\n\n  attribute INSTRUCTION_OPCODE of STM32F4 : entity is\n    \"EXTEST (00000)\";\nend STM32F4;\n"
+    bevs = extract_skeleton(bsdl, "chip.bsdl")
+    _assert_disjoint_invariants(bevs, len(bsdl.splitlines()))
+    assert any("STM32F4" in e.event_id for e in bevs)
+
+    # 3. Browser Proxy-PAC / UserCSS / WARC (.pac/.usercss/.warc, #624)
+    pac = "function FindProxyForURL(url, host) {\n  if (shExpMatch(host, '*.internal')) return 'DIRECT';\n  return 'PROXY 10.0.0.1:8080';\n}\n"
+    pevs = extract_skeleton(pac, "proxy.pac")
+    _assert_disjoint_invariants(pevs, len(pac.splitlines()))
+    assert any("FindProxyForURL" in e.event_id for e in pevs)
+
+    # 4. TetGen FEM Mesh & Encapsulated PostScript (.node/.ele/.eps, #625)
+    eps = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n\n/drawbox { moveto lineto stroke } def\n%%EOF\n"
+    eevs = extract_skeleton(eps, "fig.eps")
+    _assert_disjoint_invariants(eevs, len(eps.splitlines()))
+    assert any("drawbox" in e.event_id for e in eevs)
+
+    # 5. Moodle-GIFT / MediaWiki / Groff (.gift/.mw/.groff, #626)
+    mw = "== Overview ==\nPrism indexes 626 languages.\n\n=== Architecture ===\nZero external deps.\n"
+    mevs = extract_skeleton(mw, "doc.mw")
+    _assert_disjoint_invariants(mevs, len(mw.splitlines()))
+    assert any("Architecture" in e.event_id for e in mevs)
+
+
+def test_tier129_sigma_nml_ulp_viz_scxml_extractors() -> None:
+    # 1. Threat-Intel / ClamAV / Osquery (.sigma/.osquery/.ndb/.ioc, #627)
+    sig = "title: Suspicious PowerShell\nid: 1234-abcd\ndetection:\n  selection:\n    Image: powershell.exe\n  condition: selection\n"
+    sevs = extract_skeleton(sig, "rule.sigma")
+    _assert_disjoint_invariants(sevs, len(sig.splitlines()))
+    assert any("sec:Suspicious_PowerShell" in e.event_id for e in sevs)
+
+    # 2. CFD / Chemkin / Fortran Namelist (.nml/.su2/.cti/.pqi, #628)
+    nml = "&grid_nml\n  nx = 128\n/\n\n&solver_nml\n  cfl = 0.5\n/\n"
+    nevs = extract_skeleton(nml, "input.nml")
+    _assert_disjoint_invariants(nevs, len(nml.splitlines()))
+    assert any("nml:solver_nml" in e.event_id for e in nevs)
+
+    # 3. EAGLE ULP / KiCad DRU / Gerber Job (.ulp/.kicad_dru/.gbrjob, #629)
+    dru = '(version 1)\n\n(rule "DiffPair90"\n  (constraint diff_pair_gap (min 0.15mm))\n)\n'
+    devs = extract_skeleton(dru, "board.kicad_dru")
+    _assert_disjoint_invariants(devs, len(dru.splitlines()))
+    assert any("dru:DiffPair90" in e.event_id for e in devs)
+
+    # 4. Declarative Diagrams Vega-Lite / BlockDiag / Nomnoml (.vl/.blockdiag/.nomnoml, #630)
+    bd = "blockdiag {\n  A -> B -> C;\n  group {\n    B; C;\n  }\n}\n"
+    bevs = extract_skeleton(bd, "arch.blockdiag")
+    _assert_disjoint_invariants(bevs, len(bd.splitlines()))
+    assert any("diag:blockdiag" in e.event_id for e in bevs)
+
+    # 5. Statecharts & MDE W3C-SCXML / BehaviorTree / ATL (.scxml/.btproj/.atl, #631)
+    sc = '<scxml initial="idle">\n  <state id="idle">\n    <transition event="go" target="run"/>\n  </state>\n  <state id="run"/>\n</scxml>\n'
+    xevs = extract_skeleton(sc, "fsm.scxml")
+    _assert_disjoint_invariants(xevs, len(sc.splitlines()))
+    assert any("st:run" in e.event_id for e in xevs)
+
+
+def test_tier130_easybuild_jscad_dimacs_mkiv_plan_extractors() -> None:
+    # 1. HPC EasyBuild / Spack / Conan / Guix (.eb/.spack/.conanfile/.guix, #632)
+    eb = 'easyblock = "CMakeMake"\nname = "OpenFOAM"\nversion = "11"\ntoolchain = {"name": "foss", "version": "2023a"}\n'
+    eevs = extract_skeleton(eb, "OpenFOAM.eb")
+    _assert_disjoint_invariants(eevs, len(eb.splitlines()))
+    assert any("pkg:toolchain" in e.event_id for e in eevs)
+
+    # 2. FreeCAD Macro & OpenJSCAD (.fcmacro/.jscad, #633)
+    jscad = 'const { cube } = require("@jscad/modeling").primitives;\nfunction main(params) {\n  return cube({ size: 10 });\n}\n'
+    jevs = extract_skeleton(jscad, "part.jscad")
+    _assert_disjoint_invariants(jevs, len(jscad.splitlines()))
+    assert any("cad:main" in e.event_id for e in jevs)
+
+    # 3. SAT-DIMACS & Optimization GMPL/GAMS (.dimacs/.gmpl/.gams/.dat, #634)
+    sat = "c 3-SAT instance\np cnf 3 2\n1 -2 0\n2 3 0\n"
+    sevs = extract_skeleton(sat, "inst.dimacs")
+    _assert_disjoint_invariants(sevs, len(sat.splitlines()))
+    assert any("sat:cnf_3" in e.event_id for e in sevs)
+
+    # 4. ConTeXt MkIV/MkXL & Troff-Eqn (.ctx/.mkiv/.mkxl/.eqn, #635)
+    mkiv = "\\unexpanded\\def\\prismbox#1{\\framed{#1}}\n\\starttext\n\\section{Overview}\nHello ConTeXt\n\\stoptext\n"
+    mevs = extract_skeleton(mkiv, "core.mkiv")
+    _assert_disjoint_invariants(mevs, len(mkiv.splitlines()))
+    assert any("ctx:prismbox" in e.event_id for e in mevs)
+
+    # 5. QGroundControl Mission Plans & CCSDS Ephemeris (.plan/.mission/.aem, #636)
+    plan = '{\n  "fileType": "Plan",\n  "geoFence": {"circles": []},\n  "mission": {"items": []}\n}\n'
+    pevs = extract_skeleton(plan, "flight.plan")
+    _assert_disjoint_invariants(pevs, len(plan.splitlines()))
+    assert any("qgc:mission" in e.event_id for e in pevs)
+
+
+def test_tier131_aplf_a68_mtr_gel_sdp_extractors() -> None:
+    # 1. Dyalog APL Link Source (.aplf/.apln/.aplc, #637)
+    apl = ":Namespace Math\n  ∇ r ← Sum v\n    r ← +/v\n  ∇\n:EndNamespace\n"
+    aevs = extract_skeleton(apl, "Math.apln")
+    _assert_disjoint_invariants(aevs, len(apl.splitlines()))
+    assert any("apl:Sum" in e.event_id for e in aevs)
+
+    # 2. Historic Systems Languages Algol68/BCPL/BLISS (.a68/.bcpl/.bli, #638)
+    a68 = "PROC gcd = (INT a, b) INT:\n  (b = 0 | a | gcd(b, a MOD b));\n"
+    hevs = extract_skeleton(a68, "math.a68")
+    _assert_disjoint_invariants(hevs, len(a68.splitlines()))
+    assert any("sys:gcd" in e.event_id for e in hevs)
+
+    # 3. id Tech 4 / OGRE 3D Materials (.mtr/.compositor/.overlay, #639)
+    mtr = "textures/base/metal_floor\n{\n  diffusemap textures/base/metal_d.tga\n}\n"
+    mevs = extract_skeleton(mtr, "base.mtr")
+    _assert_disjoint_invariants(mevs, len(mtr.splitlines()))
+    assert any("mat:textures_base_metal_floor" in e.event_id for e in mevs)
+
+    # 4. Modern/Graph/CEP Query DSLs (.gel/.yql/.partiql/.epl, #640)
+    gel = "module default {\n  type Repo {\n    required name: str;\n  }\n}\n"
+    gevs = extract_skeleton(gel, "schema.gel")
+    _assert_disjoint_invariants(gevs, len(gel.splitlines()))
+    assert any("qry:Repo" in e.event_id for e in gevs)
+
+    # 5. Telecom SDP & Net-Daemon Controls (.sdp/.siv/.radvd/.hostapd, #641)
+    sdp = "v=0\no=prism 123 456 IN IP4 127.0.0.1\ns=Stream\nm=video 5004 RTP/AVP 96\n"
+    sevs = extract_skeleton(sdp, "call.sdp")
+    _assert_disjoint_invariants(sevs, len(sdp.splitlines()))
+    assert any("sdp:m_video" in e.event_id for e in sevs)
+
+
+def test_tier132_jsfx_xul_resource_cicd_spirv_extractors() -> None:
+    # 1. REAPER JSFX/EEL2 & DecentSampler (.jsfx/.eel/.dspreset, #642)
+    jsfx = "desc:Soft Clipper\n@init\n  gain = 1.0;\nfunction clamp(x) ( max(-1, min(1, x)); );\n@sample\n  spl0 = clamp(spl0 * gain);\n"
+    jevs = extract_skeleton(jsfx, "clip.jsfx")
+    _assert_disjoint_invariants(jevs, len(jsfx.splitlines()))
+    assert any("eel:clamp" in e.event_id for e in jevs)
+
+    # 2. Mozilla XUL/XBL & wxWidgets XRC (.xul/.xbl/.xrc, #643)
+    xul = '<window id="main-win">\n  <dialog id="prefs">\n  </dialog>\n</window>\n'
+    xevs = extract_skeleton(xul, "app.xul")
+    _assert_disjoint_invariants(xevs, len(xul.splitlines()))
+    assert any("ui:prefs" in e.event_id for e in xevs)
+
+    # 3. Robot Framework Resource / Karate / BDD (.resource/.karate/.bdd, #644)
+    rf = "*** Settings ***\nLibrary    OperatingSystem\n\n*** Keywords ***\nDeploy Prism\n    Log    OK\n"
+    revs = extract_skeleton(rf, "common.resource")
+    _assert_disjoint_invariants(revs, len(rf.splitlines()))
+    assert any("kw:Deploy_Prism" in e.event_id for e in revs)
+
+    # 4. CI/CD Pipelines (.buildkite/.drone/.earthly, #645)
+    ci = "steps:\n  - label: Test\n    command: pytest -q\n"
+    cevs = extract_skeleton(ci, "ci.buildkite")
+    _assert_disjoint_invariants(cevs, len(ci.splitlines()))
+    assert any("ci:steps" in e.event_id for e in cevs)
+
+    # 5. GPU SPIR-V / PTXAS / ONNX-Text IR (.spirv/.ptxas/.onnxtxt, #646)
+    spv = "%main = OpFunction %void None %fn_type\n  OpReturn\nOpFunctionEnd\n"
+    sevs = extract_skeleton(spv, "kern.spirv")
+    _assert_disjoint_invariants(sevs, len(spv.splitlines()))
+    assert any("spv:main" in e.event_id for e in sevs)
+
+
+def test_ts_const_multiline_class_expression() -> None:
+    """Real-OSS regression (lobe-editor): `export const X: T = class\\n  extends A\\n  implements B\\n{` must not ASI-terminate before `{`."""
+    ts_src = (
+        "export interface Opts { delay?: number; }\n"
+        "\n"
+        "export const AutoPlugin: Ctor<Opts> = class\n"
+        "  extends KernelPlugin\n"
+        "  implements IPlugin<Opts>\n"
+        "{\n"
+        "  static pluginName = 'AutoPlugin';\n"
+        "  run(): void {\n"
+        "    console.log('ok');\n"
+        "  }\n"
+        "};\n"
+        "\n"
+        "export function helper(): number { return 1; }\n"
+    )
+    evs = extract_skeleton(ts_src, "index.ts")
+    _assert_disjoint_invariants(evs, len(ts_src.splitlines()))
+    plug = [e for e in evs if e.event_id.endswith("::AutoPlugin")][0]
+    assert plug.kind == "class"
+    assert plug.start_line == 3 and plug.end_line == 11
+    assert any(e.event_id.endswith("::helper") for e in evs)
+
+
+def test_tier133_rgbds_bean_hwh_extxyz_onix_extractors() -> None:
+    # 1. GameBoy RGBDS / 65816 / ARM Retro Assemblers (.rgbasm/.rgbinc/.65816, #647)
+    asm = 'SECTION "Main", ROM0\nStart::\n  ld a, 1\n  ret\n'
+    aevs = extract_skeleton(asm, "main.rgbasm")
+    _assert_disjoint_invariants(aevs, len(asm.splitlines()))
+    assert any("asm:Start" in e.event_id for e in aevs)
+
+    # 2. Beancount Plain-Text Accounting & FpML (.bean/.fpml, #648)
+    bean = 'option "title" "Ledger"\n2026-01-01 open Assets:Cash USD\n2026-01-02 * "Coffee"\n  Expenses:Food 5 USD\n'
+    bevs = extract_skeleton(bean, "books.bean")
+    _assert_disjoint_invariants(bevs, len(bean.splitlines()))
+    assert any("bean:2026-01-01_open" in e.event_id for e in bevs)
+
+    # 3. FPGA SoC Hardware Handoff Xilinx-HWH / Intel-Qsys (.hwh/.qsys, #649)
+    hwh = '<EDKSYSTEM>\n  <MODULE INSTANCE="axi_dma_0" MODTYPE="axi_dma">\n    <MEMRANGE NAME="Reg"/>\n  </MODULE>\n</EDKSYSTEM>\n'
+    hevs = extract_skeleton(hwh, "design.hwh")
+    _assert_disjoint_invariants(hevs, len(hwh.splitlines()))
+    assert any("soc:axi_dma_0" in e.event_id for e in hevs)
+
+    # 4. Atomistic Extended-XYZ & GROMACS Residue Topology (.extxyz/.rtp, #650)
+    rtp = "[ ALA ]\n  [ atoms ]\n    N NH1 -0.47 0\n"
+    revs = extract_skeleton(rtp, "amber.rtp")
+    _assert_disjoint_invariants(revs, len(rtp.splitlines()))
+    assert any("rtp:ALA" in e.event_id for e in revs)
+
+    # 5. Archival & Publishing XML EAD/ONIX/UBL (.ead/.onix/.ubl, #651)
+    onix = '<ONIXMessage>\n  <Product id="bk1">\n    <RecordReference>123</RecordReference>\n  </Product>\n</ONIXMessage>\n'
+    oevs = extract_skeleton(onix, "cat.onix")
+    _assert_disjoint_invariants(oevs, len(onix.splitlines()))
+    assert any("xml:ONIXMessage" in e.event_id for e in oevs)
+
+
+def test_scala3_braceless_enum_indentation() -> None:
+    """Real-OSS regression (pencil): Scala 3 colon-indented `enum Foo:` must cover all indented `case` variants."""
+    sc_src = (
+        "package demo\n\n"
+        "enum Code(val value: Int):\n"
+        "  case `220` extends Code(220)\n"
+        "  case `250` extends Code(250)\n"
+        "  case `500`\n"
+        "      extends Code(500)\n"
+        "  def ok: Boolean = value < 400\n\n"
+        "object Code:\n"
+        "  def parse(n: Int): Option[Code] = None\n"
+    )
+    evs = extract_skeleton(sc_src, "Code.scala")
+    _assert_disjoint_invariants(evs, len(sc_src.splitlines()))
+    enum_ev = [e for e in evs if e.event_id.endswith("::Code")][0]
+    assert enum_ev.start_line == 3 and enum_ev.end_line == 8
+    obj_evs = [e for e in evs if e.start_line == 10]
+    assert len(obj_evs) == 1 and obj_evs[0].end_line == 11
+
+
+def test_tier134_quadlet_jte_gabc_ncml_gimple_extractors() -> None:
+    # 1. Podman Quadlet / Butane / Ignition (.container/.kube/.butane, #652)
+    qd = "[Unit]\nDescription=Prism\n\n[Container]\nImage=ghcr.io/prism:latest\n"
+    qevs = extract_skeleton(qd, "prism.container")
+    _assert_disjoint_invariants(qevs, len(qd.splitlines()))
+    assert any("unit:Container" in e.event_id for e in qevs)
+
+    # 2. Java-JTE / Pebble / Phalcon-Volt / Tpl (.jte/.peb/.volt/.tpl, #653)
+    jte = '@param String title\n<h1>${title}</h1>\n{{- define "footer" }}\n<footer>ok</footer>\n{{- end }}\n'
+    jevs = extract_skeleton(jte, "page.jte")
+    _assert_disjoint_invariants(jevs, len(jte.splitlines()))
+    assert any("tpl:footer" in e.event_id for e in jevs)
+
+    # 3. Gregorian GABC / PMX / Humdrum (.gabc/.pmx/.humdrum, #654)
+    gabc = "name: Kyrie;\nmode: 1;\n%%\n(c4) Ky(f)ri(g)e(h)\n"
+    gevs = extract_skeleton(gabc, "kyrie.gabc")
+    _assert_disjoint_invariants(gevs, len(gabc.splitlines()))
+    assert any("gabc:chant_body" in e.event_id for e in gevs)
+
+    # 4. Geospatial NcML / CityGML / LandXML (.ncml/.citygml/.landxml, #655)
+    ncml = '<netcdf>\n  <dimension name="time" length="10"/>\n  <variable name="temp" type="float"/>\n</netcdf>\n'
+    nevs = extract_skeleton(ncml, "grid.ncml")
+    _assert_disjoint_invariants(nevs, len(ncml.splitlines()))
+    assert any("geo:temp" in e.event_id for e in nevs)
+
+    # 5. Compiler IRs GCC-GIMPLE / GHC-STG (.gim/.stg/.s_expr, #656)
+    gim = "main (int argc)\n{\n  return 0;\n}\n"
+    ievs = extract_skeleton(gim, "dump.gim")
+    _assert_disjoint_invariants(ievs, len(gim.splitlines()))
+    assert any("ir:main" in e.event_id for e in ievs)
+
+
+def test_tier135_psql_openinventor_csp_iob_bnfc_extractors() -> None:
+    # 1. Analytical/Warehouse SQL (.psql/.duckdb/.trino, #657)
+    psql = "\\set ON_ERROR_STOP on\nCREATE TABLE events (id INT, ts TIMESTAMP);\nWITH recent AS (\n  SELECT * FROM events\n)\nSELECT * FROM recent;\n"
+    pevs = extract_skeleton(psql, "schema.psql")
+    _assert_disjoint_invariants(pevs, len(psql.splitlines()))
+    assert any("sql:events" in e.event_id for e in pevs)
+
+    # 2. 3D Scene Graphs OpenInventor/X3DV/OOGL (.iv/.x3dv/.oogl, #658)
+    iv = "#Inventor V2.1 ascii\nDEF MainScene Separator {\n  Material { diffuseColor 0.8 0.2 0.2 }\n  Coordinate3 { point [ 0 0 0, 1 0 0 ] }\n}\n"
+    ivevs = extract_skeleton(iv, "scene.iv")
+    _assert_disjoint_invariants(ivevs, len(iv.splitlines()))
+    assert any("sg:MainScene" in e.event_id for e in ivevs)
+
+    # 3. Formal CSP & Web/PKI Security Policies (.csp/.openssl/.acme, #659)
+    csp = "channel a, b\nP = a -> b -> P\nassert P :[deadlock free [F]]\n"
+    cevs = extract_skeleton(csp, "proto.csp")
+    _assert_disjoint_invariants(cevs, len(csp.splitlines()))
+    assert any("proc:P" in e.event_id for e in cevs)
+
+    # 4. NLP Sequence Tagging & ML Corpora (.iob/.iob2/.conll03/.brat, #660)
+    iob = "-DOCSTART- -X- O\n# sent_id = s1\nJohn\tB-PER\nworks\tO\n"
+    nevs = extract_skeleton(iob, "ner.iob2")
+    _assert_disjoint_invariants(nevs, len(iob.splitlines()))
+    assert any("ml:" in e.event_id for e in nevs)
+
+    # 5. Bioinformatics GFF2/GTF2 & Parser-Gen Menhir/BNFC (.gff2/.gtf2/.bnfc, #661)
+    bnfc = "entrypoints Exp ;\nEAdd. Exp ::= Exp \"+\" Exp ;\nEInt. Exp ::= Integer ;\n"
+    bevs = extract_skeleton(bnfc, "calc.bnfc")
+    _assert_disjoint_invariants(bevs, len(bnfc.splitlines()))
+    assert any("bg:EAdd" in e.event_id for e in bevs)
+
+
+def test_julia_generator_comprehension_and_multiline_const_array() -> None:
+    # Real-OSS regression: moleculargraph_jl/src/querycontainment.jl (`for`/`if` inside parenthesized
+    # generator expression must NOT increment `end`-block depth) + periodictable_jl/src/elements.jl
+    # (multiline `const X = [ ... ]` must span through closing `]`).
+    jl = (
+        "const DEFAULT_QUERIES = let\n"
+        "    terms = Int[]\n"
+        "    for rcd in items\n"
+        "        t = NamedTuple((Symbol(k), v) for (k, v) in rcd if v > 0)\n"
+        "        push!(terms, t)\n"
+        "    end\n"
+        "    terms\n"
+        "end\n\n"
+        "function resolve_disjoint(x)\n"
+        "    return sum(v for v in x if v != 0)\n"
+        "end\n\n"
+        "const TABLE = [\n"
+        "    (1, \"H\"),\n"
+        "    (2, \"He\"),\n"
+        "]\n"
+    )
+    evs = extract_skeleton(jl, "query.jl")
+    _assert_disjoint_invariants(evs, len(jl.splitlines()))
+    by_sym = {e.event_id.split("::")[-1]: e for e in evs}
+    assert "DEFAULT_QUERIES" in by_sym
+    assert by_sym["DEFAULT_QUERIES"].start_line == 1 and by_sym["DEFAULT_QUERIES"].end_line == 8
+    assert "resolve_disjoint" in by_sym
+    assert by_sym["resolve_disjoint"].start_line == 10 and by_sym["resolve_disjoint"].end_line == 12
+    assert "TABLE" in by_sym
+    assert by_sym["TABLE"].start_line == 14 and by_sym["TABLE"].end_line == 17
+
+
+def test_tier136_nle_qec_capl_fst_bionetgen_extractors() -> None:
+    # 1. Video NLE & VFX Compositing (.nk/.mlt/.fcpxml/.edl, #662)
+    nk = "Root {\n inputs 0\n}\nRead {\n file plate.exr\n name ReadPlate\n}\n"
+    nevs = extract_skeleton(nk, "comp.nk")
+    _assert_disjoint_invariants(nevs, len(nk.splitlines()))
+    assert any("nk:Read.ReadPlate" in e.event_id for e in nevs)
+
+    # 2. Quantum QEC & Circuit IR (.stim/.dem/.qasm2/.quil, #663)
+    stim = "QUBIT_COORDS(0, 0) 0\nREPEAT 5 {\n  M 0\n  DETECTOR(0, 0) rec[-1]\n}\n"
+    sevs = extract_skeleton(stim, "surf.stim")
+    _assert_disjoint_invariants(sevs, len(stim.splitlines()))
+    assert any("repeat:5" in e.event_id for e in sevs)
+
+    # 3. Automotive CAPL & ODX Diagnostics (.capl/.odx-d/.fibex, #664)
+    capl = "variables {\n  int n = 0;\n}\non message 0x100 {\n  n++;\n}\n"
+    cevs = extract_skeleton(capl, "ecu.capl")
+    _assert_disjoint_invariants(cevs, len(capl.splitlines()))
+    assert any("on:message_0x100" in e.event_id for e in cevs)
+
+    # 4. Computational Linguistics FST/Praat/Hunspell (.lexc/.praat/.aff, #665)
+    lexc = "Multichar_Symbols +N +Pl\nLEXICON Root\n  cat +N+Pl:s # ;\n"
+    levs = extract_skeleton(lexc, "morph.lexc")
+    _assert_disjoint_invariants(levs, len(lexc.splitlines()))
+    assert any("lexicon:Root" in e.event_id for e in levs)
+
+    # 5. Systems Biology & Neuroscience (.bngl/.ka/.neuroml/.lems, #666)
+    bngl = "begin model\nbegin parameters\n  kf 0.1\nend parameters\nbegin reaction rules\n  A() -> B() kf\nend reaction rules\nend model\n"
+    bevs = extract_skeleton(bngl, "egfr.bngl")
+    _assert_disjoint_invariants(bevs, len(bngl.splitlines()))
+    assert any("bngl:reaction_rules" in e.event_id for e in bevs)
+
+
+def test_tier137_adif_68k_mcrl2_zil_p4info_extractors() -> None:
+    # 1. Amateur Radio / Seismology / EPANET (.adi/.stationxml/.epanet, #667)
+    epanet = "[TITLE]\nNet1\n[JUNCTIONS]\nJ1 100 0\n[PIPES]\nP1 R1 J1 1000\n"
+    eevs = extract_skeleton(epanet, "net1.epanet")
+    _assert_disjoint_invariants(eevs, len(epanet.splitlines()))
+    assert any("epanet:PIPES" in e.event_id for e in eevs)
+
+    # 2. Retro 68k/8080 Assembly & Chiptune (.s68/.a80/.tic, #668)
+    s68 = "    SECTION code\nSTART:\n    MOVE.L #$2000,A7\n    RTS\n"
+    aevs = extract_skeleton(s68, "boot.s68")
+    _assert_disjoint_invariants(aevs, len(s68.splitlines()))
+    assert any("lbl:START" in e.event_id for e in aevs)
+
+    # 3. Process Algebra & SyGuS (.mcrl2/.lnt/.sygus, #669)
+    mcrl = "sort D = struct d1 | d2;\nact r, s : D;\nproc S = r(d1) . S;\ninit S;\n"
+    mevs = extract_skeleton(mcrl, "abp.mcrl2")
+    _assert_disjoint_invariants(mevs, len(mcrl.splitlines()))
+    assert any("mcrl2:proc" in e.event_id for e in mevs)
+
+    # 4. Interactive Fiction ZIL / TADS3 / Twine2 (.zil/.t3/.tw2, #670)
+    zil = '<GLOBAL SCORE 0>\n<ROOM WEST-OF-HOUSE (DESC "West")>\n<ROUTINE GO () <RTRUE>>\n'
+    zevs = extract_skeleton(zil, "zork.zil")
+    _assert_disjoint_invariants(zevs, len(zil.splitlines()))
+    assert any("zil:routine_GO" in e.event_id for e in zevs)
+
+    # 5. Network Router OS & P4Info/RPKI (.ios/.mikrotik/.p4info, #671)
+    p4 = 'pkg_info {\n  arch: "v1model"\n}\ntables {\n  preamble {\n    name: "MyIngress.ipv4_lpm"\n  }\n}\n'
+    pevs = extract_skeleton(p4, "l3.p4info")
+    _assert_disjoint_invariants(pevs, len(p4.splitlines()))
+    assert any("p4:tables.MyIngress.ipv4_lpm" in e.event_id for e in pevs)
+
+
+def test_tier138_rle_openrc_openair_genexpr_mpost_extractors() -> None:
+    # 1. Cellular Automata Golly RLE & Rule (.rle/.rule/.cells, #672)
+    rle = "#N Glider\nx = 3, y = 3, rule = B3/S23\nbob$2bo$3o!\n"
+    revs = extract_skeleton(rle, "glider.rle")
+    _assert_disjoint_invariants(revs, len(rle.splitlines()))
+    assert any("rle:3x3_B3_S23" in e.event_id for e in revs)
+
+    # 2. Linux Init & Firewall (.openrc/.dinit/.ufw, #673)
+    rc = 'description="OpenSSH"\ndepend() {\n  need net\n}\n'
+    ievs = extract_skeleton(rc, "sshd.openrc")
+    _assert_disjoint_invariants(ievs, len(rc.splitlines()))
+    assert any("init:depend" in e.event_id for e in ievs)
+
+    # 3. Aviation Airspace & Flight Plans (.openair/.fpl/.aixm, #674)
+    oa = "AC B\nAN SEATTLE CLASS B\nAL SFC\nAH 10000FT\n"
+    aevs = extract_skeleton(oa, "sea.openair")
+    _assert_disjoint_invariants(aevs, len(oa.splitlines()))
+    assert any("oa:B_SEATTLE_CLASS_B" in e.event_id for e in aevs)
+
+    # 4. Audio DSP GenExpr/Nyquist/Zyn (.genexpr/.nyq/.xiz, #675)
+    ge = "Param cutoff(1000);\nonepole(x, c) {\n  return x * c;\n}\n"
+    gevs = extract_skeleton(ge, "flt.genexpr")
+    _assert_disjoint_invariants(gevs, len(ge.splitlines()))
+    assert any("gen:onepole" in e.event_id for e in gevs)
+
+    # 5. MetaPost & PCB Excellon (.mpost/.excellon/.ipc356, #676)
+    mp = "prologues := 3;\nbeginfig(1);\n  draw fullcircle scaled 10;\nendfig;\n"
+    mevs = extract_skeleton(mp, "fig.mpost")
+    _assert_disjoint_invariants(mevs, len(mp.splitlines()))
+    assert any("mp:beginfig_1" in e.event_id for e in mevs)
+
+
+def test_cpp_lowercase_guard_macro_before_namespace() -> None:
+    # Real-OSS regression: ddspp_cpp/ddspp.h places lowercase warning-push/pop macros
+    # (`ddspp_warning_underlying_enum_type_begin`) alone on a line right before `namespace ddspp {`.
+    cpp = (
+        "ddspp_warning_begin\n\n"
+        "namespace ddspp\n{\n"
+        "  struct Header { int magic; };\n"
+        "  inline int decode(const Header& h) { return h.magic; }\n"
+        "}\n"
+        "ddspp_warning_end\n"
+    )
+    evs = extract_skeleton(cpp, "ddspp.h")
+    _assert_disjoint_invariants(evs, len(cpp.splitlines()))
+    by_sym = {e.event_id.split("::")[-1]: e for e in evs}
+    assert "ddspp" in by_sym and by_sym["ddspp"].kind == "block"
+    assert "ddspp.Header" in by_sym and by_sym["ddspp.Header"].kind == "class"
+    assert "ddspp.decode" in by_sym and by_sym["ddspp.decode"].kind == "func"
+
+
+def test_tier139_zmx_gldefs_iso20022_ims_seclang_extractors() -> None:
+    # 1. Optical Raytracing Zemax/CODE-V (.zmx/.seq/.len, #677)
+    zmx = "VERS 140124\nMODE SEQ\nSURF 0\n  TYPE STANDARD\nSURF 1\n  CURV 0.045\n"
+    zevs = extract_skeleton(zmx, "lens.zmx")
+    _assert_disjoint_invariants(zevs, len(zmx.splitlines()))
+    assert any("opt:SURF_1" in e.event_id for e in zevs)
+
+    # 2. GZDoom Engine Defs (.gldefs/.sbarinfo/.dehacked, #678)
+    gld = 'pointlight TORCH {\n  color 1.0 0.6 0.2\n}\nobject Torch {\n  frame TRCH { light TORCH }\n}\n'
+    gevs = extract_skeleton(gld, "lights.gldefs")
+    _assert_disjoint_invariants(gevs, len(gld.splitlines()))
+    assert any("gzd:pointlight_TORCH" in e.event_id for e in gevs)
+
+    # 3. Financial ISO-20022 / FIXML (.iso20022/.pacs/.fixml, #679)
+    pacs = "<Document>\n  <FIToFICstmrCdtTrf>\n    <GrpHdr><MsgId>M1</MsgId></GrpHdr>\n  </FIToFICstmrCdtTrf>\n</Document>\n"
+    fevs = extract_skeleton(pacs, "pay.pacs")
+    _assert_disjoint_invariants(fevs, len(pacs.splitlines()))
+    assert any("fin:grphdr" in e.event_id for e in fevs)
+
+    # 4. IBM IMS Mainframe DBD/PSB/MFS (.dbd/.psb/.mfs, #680)
+    dbd = "         DBD NAME=ORDERDB,ACCESS=HDAM\n         SEGM NAME=ORDER,BYTES=120\n         DBDGEN\n"
+    ievs = extract_skeleton(dbd, "order.dbd")
+    _assert_disjoint_invariants(ievs, len(dbd.splitlines()))
+    assert any("ims:segm_ORDER" in e.event_id for e in ievs)
+
+    # 5. WAF ModSecurity SecLang & SELinux (.seclang/.modsec/.selinux, #681)
+    waf = 'SecRuleEngine On\nSecRule ARGS "@detectSQLi" \\\n  "id:942100,phase:2,deny"\n'
+    wevs = extract_skeleton(waf, "crs.seclang")
+    _assert_disjoint_invariants(wevs, len(waf.splitlines()))
+    assert any("waf:secrule_id_942100" in e.event_id for e in wevs)
+
+
+def test_tier140_edk2_gap_overpass_uiua_lazarus_extractors() -> None:
+    # 1. UEFI TianoCore EDK2 Firmware (.dec/.fdf/.vfr/.uni, #682)
+    dec = "[Defines]\n  PACKAGE_NAME = MdePkg\n[Protocols]\n  gEfiGuid = { 0x1, 0x2 }\n"
+    devs = extract_skeleton(dec, "MdePkg.dec")
+    _assert_disjoint_invariants(devs, len(dec.splitlines()))
+    assert any("edk2:Protocols" in e.event_id for e in devs)
+
+    # 2. Computer Algebra Systems GAP/Maple/Singular (.gi/.mpl/.sing, #683)
+    gi = "InstallMethod( Size, [ IsGroup ], function(G)\n  return 1;\nend );\nInstallGlobalFunction( OrbitLen, function(G) return 1; end );\n"
+    gevs = extract_skeleton(gi, "group.gi")
+    _assert_disjoint_invariants(gevs, len(gi.splitlines()))
+    assert any("gap:Size" in e.event_id for e in gevs)
+
+    # 3. GIS OverpassQL / CartoCSS / osm2pgsql (.overpassql/.carto/.style, #684)
+    oql = '[out:json][timeout:25];\n(\n  node["amenity"="cafe"](47.6,-122.4,47.7,-122.3);\n);\nout body;\n'
+    oevs = extract_skeleton(oql, "cafes.overpassql")
+    _assert_disjoint_invariants(oevs, len(oql.splitlines()))
+    assert any("oql:out_" in e.event_id for e in oevs)
+
+    # 4. Array/Stack/Esoteric Uiua / Forth-FRT (.uiua/.lol/.frt, #685)
+    uiua = '~ "math.ua"\n┌─╴Vec\n  Dot ← /+×\n└─╴\nMain ← Vec~Dot [1 2]\n'
+    uevs = extract_skeleton(uiua, "vec.uiua")
+    _assert_disjoint_invariants(uevs, len(uiua.splitlines()))
+    assert any("uiua:Dot" in e.event_id for e in uevs)
+
+    # 5. Lazarus / Oberon / FreePascal (.lpi/.oberon, #686)
+    lpi = '<CONFIG>\n  <ProjectOptions>\n    <BuildModes>\n      <Item Name="Release"/>\n    </BuildModes>\n  </ProjectOptions>\n</CONFIG>\n'
+    levs = extract_skeleton(lpi, "app.lpi")
+    _assert_disjoint_invariants(levs, len(lpi.splitlines()))
+    assert any("lpi:item_Release" in e.event_id for e in levs)
+
+
+def test_tier141_svd_krl_hddl_qtr_freemarker_extractors() -> None:
+    # 1. ARM CMSIS-SVD / ATDF / Pack (.svd/.atdf/.pdsc, #687)
+    svd = "<device>\n  <name>STM32F4</name>\n  <peripherals>\n    <peripheral>\n      <name>GPIOA</name>\n    </peripheral>\n  </peripherals>\n</device>\n"
+    sevs = extract_skeleton(svd, "stm32.svd")
+    _assert_disjoint_invariants(sevs, len(svd.splitlines()))
+    assert any("svd:peripheral_GPIOA" in e.event_id for e in sevs)
+
+    # 2. Industrial Robotics KRL / RAPID / URScript (.krl/.rapid/.urscript, #688)
+    krl = "DEF WELD()\n  PTP HOME\nEND\nGLOBAL DEF CAL()\n  WAIT SEC 1\nEND\n"
+    kevs = extract_skeleton(krl, "weld.krl")
+    _assert_disjoint_invariants(kevs, len(krl.splitlines()))
+    assert any("rob:def_WELD" in e.event_id for e in kevs)
+
+    # 3. Hierarchical AI Planning HDDL / XCSP3 / Gringo (.hddl/.xcsp/.gringo, #689)
+    hddl = "(define (domain transport)\n  (:task deliver :parameters (?v))\n  (:action drive :parameters (?v))\n)\n"
+    hevs = extract_skeleton(hddl, "trans.hddl")
+    _assert_disjoint_invariants(hevs, len(hddl.splitlines()))
+    assert any("hddl:task_deliver" in e.event_id for e in hevs)
+
+    # 4. Qtractor DAW & OpenType/CID Font Metrics (.qtr/.cid/.metrics, #690)
+    qtr = '<session name="Master">\n  <tracks>\n    <track name="Drums" type="audio"/>\n  </tracks>\n</session>\n'
+    qevs = extract_skeleton(qtr, "mix.qtr")
+    _assert_disjoint_invariants(qevs, len(qtr.splitlines()))
+    assert any("qtr:track_Drums" in e.event_id for e in qevs)
+
+    # 5. JVM Enterprise Web Templates (.tagx/.facelet/.freemarker, #691)
+    ftl = '<#import "lib.ftl" as lib>\n<#macro card title>\n  <div>${title}</div>\n</#macro>\n'
+    fevs = extract_skeleton(ftl, "page.freemarker")
+    _assert_disjoint_invariants(fevs, len(ftl.splitlines()))
+    assert any("ftl:macro_card" in e.event_id for e in fevs)
+
+
+def test_scala3_hkt_extension_and_check_dsl() -> None:
+    src = (
+        "package demo\n"
+        "object Ops {\n"
+        "  extension[F[_], K, V](using Monad[F])(self: Cache[F, K, V]) {\n"
+        "    def getOrUpdate(k: K): F[V] = {\n"
+        "      self.get(k)\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "abstract class Suite {\n"
+        '  check("appends") { s =>\n'
+        "    s.run()\n"
+        "  }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Ops.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("Ops.ext_Cache.getOrUpdate" in e.event_id for e in evs)
+    assert any("Suite.check" in e.event_id for e in evs)
+
+
+def test_tier142_ice_opf_cgfx_xpr_cfd_extractors() -> None:
+    # 1. ZeroC-Ice / Franca IDL (.ice/.fdepl/.rpcl, #692)
+    ice = '#include <Ice/Identity.ice>\nmodule Demo {\n  interface Printer {\n    void printString(string s);\n  };\n};\n'
+    ievs = extract_skeleton(ice, "Printer.ice")
+    _assert_disjoint_invariants(ievs, len(ice.splitlines()))
+    assert any("idl:interface_Printer" in e.event_id for e in ievs)
+
+    # 2. EPUB-OPF / NCX / ALTO (.opf/.ncx/.alto, #693)
+    opf = '<package version="3.0">\n  <metadata>\n    <dc:title>Book</dc:title>\n  </metadata>\n  <manifest>\n    <item id="ch1" href="c1.xhtml"/>\n  </manifest>\n</package>\n'
+    oevs = extract_skeleton(opf, "content.opf")
+    _assert_disjoint_invariants(oevs, len(opf.splitlines()))
+    assert any("doc:manifest" in e.event_id for e in oevs)
+
+    # 3. GPU CgFX / GLSL-Stage (.cgfx/.glslv/.glslf, #694)
+    cgfx = '#include "common.glsli"\nfloat4x4 WVP;\nfloat4 mainPS(float2 uv : TEXCOORD0) : COLOR {\n  return float4(uv, 0, 1);\n}\ntechnique Main {\n  pass P0 {\n    PixelShader = compile ps_3_0 mainPS();\n  }\n}\n'
+    cevs = extract_skeleton(cgfx, "mat.cgfx")
+    _assert_disjoint_invariants(cevs, len(cgfx.splitlines()))
+    assert any("gpu:technique_Main" in e.event_id for e in cevs)
+
+    # 4. Xilinx Vivado XPR / Code::Blocks CBP (.xpr/.vqm/.cbp, #695)
+    xpr = '<Project Version="7">\n  <FileSets>\n    <FileSet Name="sources_1" Type="DesignSrcs"/>\n  </FileSets>\n  <Runs>\n    <Run Id="synth_1" Type="Ft3:Synth"/>\n  </Runs>\n</Project>\n'
+    xevs = extract_skeleton(xpr, "soc.xpr")
+    _assert_disjoint_invariants(xevs, len(xpr.splitlines()))
+    assert any("ide:run_synth_1" in e.event_id for e in xevs)
+
+    # 5. OpenFOAM Dict / Fluent CAS (.dict/.cas/.blockmesh, #696)
+    foam = 'FoamFile {\n  version 2.0;\n  class dictionary;\n}\nsolvers {\n  p {\n    solver PCG;\n  }\n}\n'
+    fevs = extract_skeleton(foam, "fvSolution.dict")
+    _assert_disjoint_invariants(fevs, len(foam.splitlines()))
+    assert any("foam:solvers" in e.event_id for e in fevs)
+
+
+def test_scala_nextline_ctor_param_list() -> None:
+    src = (
+        "package demo\n"
+        "abstract class Base[E, S]\n"
+        "(\n"
+        "  x: Int,\n"
+        "  y: String\n"
+        ") extends Parent {\n"
+        "  def run(): Int = {\n"
+        "    x + 1\n"
+        "  }\n"
+        "}\n"
+        "class Sub\n"
+        "(\n"
+        "  a: Int\n"
+        ") {\n"
+        "  val k: Int = a\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Base.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("Base.run" in e.event_id for e in evs)
+    assert any("Sub.k" in e.event_id for e in evs)
+
+
+def test_tier143_proof_md5_autodock_audio_pld_extractors() -> None:
+    # 1. Logical Frameworks / Proof IR (.dedukti/.dk/.lambdapi/.ott/.thm, #697)
+    lp = "require open Std.Nat;\nsymbol add : N -> N -> N;\ntheorem add_comm (x y : N) : x = y\nbegin\n  reflexivity;\nend;\n"
+    pevs = extract_skeleton(lp, "nat.lambdapi")
+    _assert_disjoint_invariants(pevs, len(lp.splitlines()))
+    assert any("proof:theorem_add_comm" in e.event_id for e in pevs)
+
+    # 2. idTech4 MD5 / LDtk (.md5mesh/.md5anim/.ldtk, #698)
+    md5 = 'MD5Version 10\nnumJoints 2\njoints {\n  "origin" -1 ( 0 0 0 ) ( 0 0 0 )\n}\nmesh {\n  shader "hero"\n}\n'
+    mevs = extract_skeleton(md5, "hero.md5mesh")
+    _assert_disjoint_invariants(mevs, len(md5.splitlines()))
+    assert any("md5:joints" in e.event_id for e in mevs)
+
+    # 3. AutoDock / Cheminformatics (.dpf/.gpf/.inchi/.ctab, #699)
+    dpf = "autodock_parameter_version 4.2\nreceptor prot.pdbqt\nga_run 50\nanalysis\n"
+    devs = extract_skeleton(dpf, "dock.dpf")
+    _assert_disjoint_invariants(devs, len(dpf.splitlines()))
+    assert any("chem:ga_run" in e.event_id for e in devs)
+
+    # 4. Audio Synth Preset & Sampler (.aupreset/.h2p/.decentsampler/.xpm, #700!)
+    ds = '<DecentSampler minVersion="1.0">\n  <groups>\n    <group name="Strings">\n      <sample path="c3.wav"/>\n    </group>\n  </groups>\n</DecentSampler>\n'
+    aevs = extract_skeleton(ds, "pad.decentsampler")
+    _assert_disjoint_invariants(aevs, len(ds.splitlines()))
+    assert any("aud:group_Strings" in e.event_id for e in aevs)
+
+    # 5. Hardware PLD / JTAG STAPL / JEDEC (.stapl/.bsd/.jed/.cupl/.pld, #701!)
+    stapl = 'NOTE "CREATOR" "QUARTUS";\nACTION PROGRAM = DO_ERASE;\nPROCEDURE DO_ERASE;\n  STATE RESET;\nENDPROC;\n'
+    sevs = extract_skeleton(stapl, "prog.stapl")
+    _assert_disjoint_invariants(sevs, len(stapl.splitlines()))
+    assert any("pld:procedure_DO_ERASE" in e.event_id for e in sevs)
+    jed = "JEDEC file*\nQF2194*\nQP20*\nL0000 11110000*\nC1A2B*\n"
+    jevs = extract_skeleton(jed, "gal16v8.jed")
+    _assert_disjoint_invariants(jevs, len(jed.splitlines()))
+    assert any("jed:QF_2194" in e.event_id for e in jevs)
+
+
+def test_tier144_ned_spad_vxml_exsd_xslfo_extractors() -> None:
+    # 1. OMNeT++ NED (.ned/.omnet, #702)
+    ned = "package inet.node;\nimport inet.linklayer.Ieee80211;\nmodule Router {\n  parameters:\n    int mtu = 1500;\n  submodules:\n    nic: Ieee80211;\n}\n"
+    nevs = extract_skeleton(ned, "Router.ned")
+    _assert_disjoint_invariants(nevs, len(ned.splitlines()))
+    assert any("ned:module_Router" in e.event_id for e in nevs)
+
+    # 2. FriCAS / Axiom / Aldor (.spad/.aldor, #703)
+    spad = ")abbrev domain POLY Polynomial\nPolynomial(R: Ring): Exports == Implementation where\n  add\n    degree(p: %) == 0\n"
+    sevs = extract_skeleton(spad, "poly.spad")
+    _assert_disjoint_invariants(sevs, len(spad.splitlines()))
+    assert any("spad:domain_Polynomial" in e.event_id for e in sevs)
+
+    # 3. W3C VoiceXML / Speech Grammar (.vxml/.grxml/.ssml, #704)
+    vxml = '<vxml version="2.1">\n  <form id="welcome">\n    <field name="pin"/>\n  </form>\n</vxml>\n'
+    vevs = extract_skeleton(vxml, "ivr.vxml")
+    _assert_disjoint_invariants(vevs, len(vxml.splitlines()))
+    assert any("vxml:form_welcome" in e.event_id for e in vevs)
+
+    # 4. Eclipse RCP / OSGi Schema (.exsd/.product/.classpath, #705)
+    exsd = '<schema targetNamespace="org.eclipse.ui">\n  <element name="view">\n    <attribute name="id" type="string"/>\n  </element>\n</schema>\n'
+    eevs = extract_skeleton(exsd, "views.exsd")
+    _assert_disjoint_invariants(eevs, len(exsd.splitlines()))
+    assert any("ecl:element_view" in e.event_id for e in eevs)
+
+    # 5. XSL-FO / DITAVal / PDP-11 (.xslfo/.nvdl/.ditaval/.pdp11, #706)
+    fo = '<fo:root>\n  <fo:page-sequence master-reference="A4">\n    <fo:flow flow-name="body"/>\n  </fo:page-sequence>\n</fo:root>\n'
+    fevs = extract_skeleton(fo, "doc.xslfo")
+    _assert_disjoint_invariants(fevs, len(fo.splitlines()))
+    assert any("pub:page-sequence_A4" in e.event_id for e in fevs)
+
+
+def test_julia_at_doc_and_tuple_const() -> None:
+    src = (
+        "const EMU2019, ESU2019 = EMU, ESU\n"
+        '@doc """\n'
+        "    turn(U)\n"
+        "Complete rotation angle.\n"
+        '""" turn\n'
+        '@doc """\n'
+        "    spat(U)\n"
+        "Complete solid angle.\n"
+        '""" spat, steradian\n'
+    )
+    evs = extract_skeleton(src, "units.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("EMU2019" in e.event_id for e in evs)
+    assert any("doc:turn" in e.event_id for e in evs)
+    assert any("doc:spat" in e.event_id for e in evs)
+
+
+def test_tier145_tmdl_fga_pubxml_proguard_dft_extractors() -> None:
+    # 1. Power BI TMDL / DAX / PowerQuery (.tmdl/.dax/.pq, #707)
+    tmdl = "table Sales\n  measure 'Total Revenue' = SUM(Sales[Amount])\n  column Amount\n    dataType: double\n"
+    tevs = extract_skeleton(tmdl, "Sales.tmdl")
+    _assert_disjoint_invariants(tevs, len(tmdl.splitlines()))
+    assert any("tmdl:measure_Total_Revenue" in e.event_id for e in tevs)
+
+    # 2. Authorization DSLs OpenFGA / CedarSchema / XACML (.fga/.cedarschema/.xacml, #708)
+    fga = "model\n  schema 1.1\ntype user\ntype document\n  relations\n    define owner: [user]\n"
+    fevs = extract_skeleton(fga, "model.fga")
+    _assert_disjoint_invariants(fevs, len(fga.splitlines()))
+    assert any("authz:define_owner" in e.event_id for e in fevs)
+
+    # 3. .NET MSBuild Publish & Settings XML (.pubxml/.settings, #709)
+    pub = '<Project ToolsVersion="4.0">\n  <PropertyGroup>\n    <PublishProtocol>FileSystem</PublishProtocol>\n  </PropertyGroup>\n  <Target Name="AfterPublish"/>\n</Project>\n'
+    pevs = extract_skeleton(pub, "Release.pubxml")
+    _assert_disjoint_invariants(pevs, len(pub.splitlines()))
+    assert any("msxml:Target_AfterPublish" in e.event_id for e in pevs)
+
+    # 4. Android ProGuard / RenderScript (.proguard/.renderscript, #710)
+    pg = "-dontwarn okhttp3.**\n-keep class com.app.Model { *; }\n"
+    gevs = extract_skeleton(pg, "rules.proguard")
+    _assert_disjoint_invariants(gevs, len(pg.splitlines()))
+    assert any("pg:keep_class_com.app.Model" in e.event_id for e in gevs)
+
+    # 5. Quantum DFT & Game Scripting (.abinit/.siesta/.papyrus, #711)
+    si = "SystemName Silicon\n%block LatticeVectors\n  0.0 0.5 0.5\n%endblock LatticeVectors\n"
+    devs = extract_skeleton(si, "si.siesta")
+    _assert_disjoint_invariants(devs, len(si.splitlines()))
+    assert any("dft:block_LatticeVectors" in e.event_id for e in devs)
+
+
+def test_scala3_braceless_match_body() -> None:
+    src = (
+        "def pEval(env: Env, term: Term): IRPack = term match\n"
+        "  case Term.Brk => IRPack(1)\n"
+        "  case Term.Num(v) =>\n"
+        "    val x = v + 1\n"
+        "    IRPack(x)\n"
+        "\n"
+        "def helper(x: Int): Int = x + 1\n"
+    )
+    evs = extract_skeleton(src, "Eval.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    pe = [e for e in evs if e.event_id.endswith("::pEval")][0]
+    assert pe.start_line == 1 and pe.end_line == 5
+    assert any(e.event_id.endswith("::helper") for e in evs)
+
+
+def test_tier146_javaee_a51_qir_toolchain_lsdyna_extractors() -> None:
+    # 1. Java EE / Jakarta XML (.tld/.xjb/.jnlp/.hbm, #712)
+    tld = '<taglib version="2.1">\n  <tag>\n    <name>forEach</name>\n    <tag-class>c.ForEachTag</tag-class>\n  </tag>\n</taglib>\n'
+    tevs = extract_skeleton(tld, "core.tld")
+    _assert_disjoint_invariants(tevs, len(tld.splitlines()))
+    assert any("jee:tag_forEach" in e.event_id for e in tevs)
+
+    # 2. Intel 8051 / Motorola 6809 Assembly (.a51/.6809/.8085, #713)
+    a51 = "$NOMOD51\nNAME STARTUP\nCSEG AT 0\nMAIN:\n  MOV A, #0FFH\n  SJMP MAIN\n"
+    aevs = extract_skeleton(a51, "startup.a51")
+    _assert_disjoint_invariants(aevs, len(a51.splitlines()))
+    assert any("asm8:MAIN" in e.event_id for e in aevs)
+
+    # 3. Quantum Photonic & Pulse IR (.eqasm/.xbb/.qobj, #714)
+    xbb = "name bell\nversion 1.0\ntarget fock (cutoff_dim=5)\nSgate(0.5) | 0\n"
+    qevs = extract_skeleton(xbb, "bell.xbb")
+    _assert_disjoint_invariants(qevs, len(xbb.splitlines()))
+    assert any("qir:name_bell" in e.event_id for e in qevs)
+
+    # 4. Toolchain & Linter Configs (.tool-versions/.mise/.goreleaser, #715)
+    tv = "python 3.12.4\nrust 1.80.0\nzig 0.13.0\n"
+    cevs = extract_skeleton(tv, "proj.tool-versions")
+    _assert_disjoint_invariants(cevs, len(tv.splitlines()))
+    assert any("tool:rust" in e.event_id for e in cevs)
+
+    # 5. LS-DYNA Explicit FEA Decks (.lsdyna/.key2/.dat2, #716)
+    dyna = "*KEYWORD\n*TITLE\nBumper Impact\n*PART\nBumper\n*CONTROL_TERMINATION\n0.05\n*END\n"
+    devs = extract_skeleton(dyna, "crash.lsdyna")
+    _assert_disjoint_invariants(devs, len(dyna.splitlines()))
+    assert any("dyna:CONTROL_TERMINATION" in e.event_id for e in devs)
+
+
+def test_tier147_soy_slnx_pvl_bpmn2_swig_extractors() -> None:
+    # 1. Google Closure Soy / DustJS (.soy/.dust, #717)
+    soy = "{namespace app.ui}\n{template .card}\n  {@param title: string}\n  <h1>{$title}</h1>\n{/template}\n"
+    sevs = extract_skeleton(soy, "card.soy")
+    _assert_disjoint_invariants(sevs, len(soy.splitlines()))
+    assert any("soy:template_card" in e.event_id for e in sevs)
+
+    # 2. Modern .NET Solutions & SQL/Test Projects (.slnx/.sqlproj/.runsettings, #718)
+    slnx = '<Solution>\n  <Folder Name="/src/">\n    <Project Path="src/Core.csproj"/>\n  </Folder>\n</Solution>\n'
+    nevs = extract_skeleton(slnx, "App.slnx")
+    _assert_disjoint_invariants(nevs, len(slnx.splitlines()))
+    assert any("sln:Folder_src" in e.event_id for e in nevs)
+
+    # 3. NASA Planetary PVL & IVOA ADQL (.pvl/.adql, #719)
+    pvl = "PDS_VERSION_ID = PDS3\nOBJECT = IMAGE\n  LINES = 1024\nEND_OBJECT = IMAGE\n"
+    pevs = extract_skeleton(pvl, "mars.pvl")
+    _assert_disjoint_invariants(pevs, len(pvl.splitlines()))
+    assert any("pvl:object_IMAGE" in e.event_id for e in pevs)
+
+    # 4. OMG BPMN2 / DMN2 / Sirius XML (.bpmn2/.dmn2/.aird, #720)
+    bpmn = '<bpmn2:definitions id="d1">\n  <bpmn2:process id="order_proc">\n    <bpmn2:serviceTask id="charge" name="ChargeCard"/>\n  </bpmn2:process>\n</bpmn2:definitions>\n'
+    bevs = extract_skeleton(bpmn, "flow.bpmn2")
+    _assert_disjoint_invariants(bevs, len(bpmn.splitlines()))
+    assert any("bpmn:serviceTask_ChargeCard" in e.event_id for e in bevs)
+
+    # 5. SWIG C/C++ Multi-Language Bridge (.i, #721)
+    swig = '%module swigfaiss\n%include "std_vector.i"\n%typemap(in) float* {\n  $1 = NULL;\n}\n%template(FloatVector) std::vector<float>;\nclass IndexFlat {\npublic:\n  void add(int n);\n};\n'
+    wevs = extract_skeleton(swig, "faiss.i")
+    _assert_disjoint_invariants(wevs, len(swig.splitlines()))
+    assert any("swig:template_FloatVector" in e.event_id for e in wevs)
+
+
+def test_csharp_preprocessor_split_modifier_header() -> None:
+    src = (
+        "using System;\n"
+        "namespace Mono.Math {\n"
+        "#if INSIDE_CORLIB\n"
+        "    internal\n"
+        "#else\n"
+        "    public\n"
+        "#endif\n"
+        "    class BigInteger {\n"
+        "        public int Add(int a, int b) {\n"
+        "            return a + b;\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "BigInteger.cs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("BigInteger.Add" in e.event_id for e in evs)
+
+
+def test_tier148_ipp_bnd_rnw_rgs_arc_extractors() -> None:
+    # 1. C++ Template Implementation Headers (.ipp/.tpp/.tcc/.icc, #722)
+    ipp = "namespace math {\ntemplate <typename T>\nT dot(const T* a, const T* b, int n) {\n  T s = 0;\n  for (int i = 0; i < n; ++i) s += a[i] * b[i];\n  return s;\n}\n}\n"
+    ievs = extract_skeleton(ipp, "vec.ipp")
+    _assert_disjoint_invariants(ievs, len(ipp.splitlines()))
+    assert any("math.dot" in e.event_id for e in ievs)
+
+    # 2. OSGi Bnd / Bndtools & Eclipse e4 (.bnd/.bndrun/.e4xmi, #723)
+    bnd = "-buildpath: osgi.core\nBundle-SymbolicName: com.demo.core\nExport-Package: com.demo.api\n"
+    bevs = extract_skeleton(bnd, "bnd.bnd")
+    _assert_disjoint_invariants(bevs, len(bnd.splitlines()))
+    assert any("bnd:Export-Package" in e.event_id for e in bevs)
+
+    # 3. Sweave R-LaTeX & Ox/Dynare (.rnw/.ox/.dynare, #724)
+    rnw = "\\section{Model}\n<<fit_ols, echo=TRUE>>=\nm <- lm(y ~ x)\n@\n"
+    revs = extract_skeleton(rnw, "paper.rnw")
+    _assert_disjoint_invariants(revs, len(rnw.splitlines()))
+    assert any("rnw:chunk_fit_ols" in e.event_id for e in revs)
+
+    # 4. Windows ATL COM Registry & Unity Animator (.rgs/.controller, #725)
+    rgs = "HKCR\n{\n  ForceRemove 'Demo.Server.1' = s 'Demo'\n  {\n    CLSID = s '{1234}'\n  }\n}\n"
+    gevs = extract_skeleton(rgs, "com.rgs")
+    _assert_disjoint_invariants(gevs, len(rgs.splitlines()))
+    assert any("rgs:ForceRemove_Demo.Server.1" in e.event_id for e in gevs)
+
+    # 5. Alternative Lisps Arc / PicoLisp / newLISP (.arc/.picolisp/.newlisp, #726)
+    arc = '(require "lib.arc")\n(def fib (n)\n  (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))\n'
+    aevs = extract_skeleton(arc, "web.arc")
+    _assert_disjoint_invariants(aevs, len(arc.splitlines()))
+    assert any("lisp:def_fib" in e.event_id for e in aevs)
+
+
+def test_tier149_ypp_vdm_ocio_mof_ftlh_extractors() -> None:
+    # 1. Bison/Flex C++ & Parser-Gen Specs (.ypp/.lpp/.jison/.sablecc, #727)
+    ypp = "%{\n#include <iostream>\n%}\n%token NUM\n%%\nexpr:\n  NUM;\n%%\nvoid yyerror(const char *s) {\n  (void)s;\n}\n"
+    yevs = extract_skeleton(ypp, "calc.ypp")
+    _assert_disjoint_invariants(yevs, len(ypp.splitlines()))
+    assert any("grammar:expr" in e.event_id for e in yevs)
+
+    # 2. VDM / Event-B / KORE Formal Methods (.vdmpp/.bum/.kore, #728)
+    vdm = "class Account\ninstance variables\n  bal : nat := 0;\noperations\n  public Deposit : nat ==> ()\n  Deposit(x) == bal := bal + x;\nend Account\n"
+    vevs = extract_skeleton(vdm, "bank.vdmpp")
+    _assert_disjoint_invariants(vevs, len(vdm.splitlines()))
+    assert any("vdm:Deposit" in e.event_id for e in vevs)
+
+    # 3. OpenColorIO / ACES CLF / OpenSim (.ocio/.clf/.osim, #729)
+    ocio = "ocio_profile_version: 2\nroles:\n  default: linear\ncolorspaces:\n  - !<ColorSpace>\n    name: ACEScg\n    family: ACES\n"
+    oevs = extract_skeleton(ocio, "config.ocio")
+    _assert_disjoint_invariants(oevs, len(ocio.splitlines()))
+    assert any("ocio:ColorSpace_ACEScg" in e.event_id for e in oevs)
+
+    # 4. CIM/WMI MOF & Windows PS1XML/ResW (.mof/.ps1xml/.resw/.wsc, #730)
+    mof = '#pragma namespace("\\\\\\\\.\\\\root\\\\cimv2")\nclass MSFT_Service {\n  string Name;\n};\n'
+    mevs = extract_skeleton(mof, "dsc.mof")
+    _assert_disjoint_invariants(mevs, len(mof.splitlines()))
+    assert any("mof:class_MSFT_Service" in e.event_id for e in mevs)
+
+    # 5. FreeMarker / JSP-Tag / XHTML / Surface Templates (.ftlh/.tag/.xhtml/.sface, #731)
+    ftlh = '<#ftl output_format="HTML">\n<#macro card title>\n  <section id="card">${title}</section>\n</#macro>\n'
+    fevs = extract_skeleton(ftlh, "card.ftlh")
+    _assert_disjoint_invariants(fevs, len(ftlh.splitlines()))
+    assert any("ftl:macro_card" in e.event_id for e in fevs)
+
+
+def test_elixir_multiline_sigil_module_attributes() -> None:
+    """Real-OSS Elixir heal: multi-line `@attr ~w(...)a` word-list sigils containing `fn`/`do`/`end`."""
+    src = (
+        "defmodule SafeParts do\n"
+        "  @safe_ops ~w(\n"
+        "    Kernel\n"
+        "    fn\n"
+        "    do\n"
+        "    end\n"
+        "  )a\n"
+        "\n"
+        "  def safe_ops, do: @safe_ops\n"
+        "end\n"
+        "\n"
+        "defmodule SecondMod do\n"
+        "  def ping, do: :pong\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "safe_parts.ex")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.event_id.endswith("SafeParts.safe_ops") and e.start_line == 2 and e.end_line == 7 for e in evs)
+    assert any(e.event_id.endswith("SecondMod.ping") for e in evs)
+
+
+def test_tier150_semweb_hpc_rddl_dox_cake_extractors() -> None:
+    # 1. SemWeb ShEx / OBDA / R2RML / DOAP (.shexc/.obda/.r2rml/.doap, #732)
+    obda = "[PrefixDeclaration]\nex: http://example.org/\n[MappingDeclaration]\nmappingId m1\ntarget ex:s/{id} a ex:Student .\nsource SELECT id FROM student\n"
+    oevs = extract_skeleton(obda, "uni.obda")
+    _assert_disjoint_invariants(oevs, len(obda.splitlines()))
+    assert any("obda:map_m1" in e.event_id for e in oevs)
+
+    # 2. Parallel HPC X10 / UPC / SAC / Dex (.x10/.upc/.sac/.dex, #733)
+    x10 = "package hpc;\npublic class MatMul {\n  public static def dot(a:Rail[Double]):Double {\n    return 0.0;\n  }\n}\n"
+    xevs = extract_skeleton(x10, "mat.x10")
+    _assert_disjoint_invariants(xevs, len(x10.splitlines()))
+    assert any("hpc:def_dot" in e.event_id for e in xevs)
+
+    # 3. Probabilistic Model Checking RDDL / SMC / JANI (.rddl/.smc/.jani, #734)
+    rddl = "domain nav_mdp {\n  types { cell : object; };\n  pvariables { at(cell) : { state-fluent, bool, default = false }; };\n  cpfs { at'(?c) = true; };\n}\n"
+    revs = extract_skeleton(rddl, "nav.rddl")
+    _assert_disjoint_invariants(revs, len(rddl.splitlines()))
+    assert any("rddl:domain_nav_mdp" in e.event_id for e in revs)
+
+    # 4. Doxygen & Music Notation (.dox/.doxyfile/.alda/.kern, #735)
+    dox = "/**\n * @page intro Introduction\n * @section arch Architecture\n * Details.\n */\n"
+    devs = extract_skeleton(dox, "guide.dox")
+    _assert_disjoint_invariants(devs, len(dox.splitlines()))
+    assert any("dox:page_intro" in e.event_id for e in devs)
+
+    # 5. Build/Task Automation & LDraw / BeanShell (.cake/.nant/.ldr/.mpd/.bsh, #736)
+    cake = '#tool nuget:?package=xunit\nTask("Build")\n  .Does(() => {\n    DotNetBuild("./app.sln");\n  });\n'
+    cevs = extract_skeleton(cake, "build.cake")
+    _assert_disjoint_invariants(cevs, len(cake.splitlines()))
+    assert any("cake:Task_Build" in e.event_id for e in cevs)
+
+
+def test_haskell_ormolu_multiline_instance_header() -> None:
+    """Real-OSS Haskell heal: ormolu/fourmolu multi-line `instance\\n  (Ctx ...) =>\\n  Class Type\\n  where`."""
+    src = (
+        "module TensorSafe.Layers.Conv2D where\n"
+        "\n"
+        "data Conv2D c f = Conv2D\n"
+        "\n"
+        "instance\n"
+        "  ( KnownNat c,\n"
+        "    KnownNat f\n"
+        "  ) =>\n"
+        "  Layer (Conv2D c f)\n"
+        "  where\n"
+        "  forward x = x\n"
+    )
+    evs = extract_skeleton(src, "Conv2D.hs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.event_id.endswith("instance_Layer") and e.start_line == 5 and e.end_line == 11 for e in evs)
+
+
+def test_tier151_cds_cspm_ecf_gren_bmx_extractors() -> None:
+    # 1. SAP CAP / ABAP CDS & RAP (.cds/.bdef/.ddls, #737)
+    cds = "namespace bookshop;\nentity Books {\n  key ID : Integer;\n}\nservice CatalogService {\n  entity Books as projection on bookshop.Books;\n}\n"
+    cevs = extract_skeleton(cds, "schema.cds")
+    _assert_disjoint_invariants(cevs, len(cds.splitlines()))
+    assert any("cds:entity_Books" in e.event_id for e in cevs)
+
+    # 2. Process Algebra CSPm / FSP / LTS (.cspm/.fsp/.lts, #738)
+    cspm = "channel lock, unlock\nMUTEX = lock -> unlock -> MUTEX\nassert MUTEX :[deadlock free]\n"
+    pevs = extract_skeleton(cspm, "mutex.cspm")
+    _assert_disjoint_invariants(pevs, len(cspm.splitlines()))
+    assert any("csp:proc_MUTEX" in e.event_id for e in pevs)
+
+    # 3. Eiffel / Lazarus / VB6 Project Specs (.ecf/.lpk/.vbp, #739)
+    ecf = '<system name="demo">\n  <target name="demo">\n    <cluster name="src" location=".\\src\\"/>\n  </target>\n</system>\n'
+    eevs = extract_skeleton(ecf, "app.ecf")
+    _assert_disjoint_invariants(eevs, len(ecf.splitlines()))
+    assert any("prj:cluster_src" in e.event_id for e in eevs)
+
+    # 4. Alt-Compile Web & Effect Languages (.litcoffee/.cjsx/.gren/.effekt, #740)
+    gren = "module Main exposing (main)\ntype Msg = Click | Reset\nmain : Program {} Int Msg\nmain = Browser.element {}\n"
+    gevs = extract_skeleton(gren, "Main.gren")
+    _assert_disjoint_invariants(gevs, len(gren.splitlines()))
+    assert any("gren:fn_main" in e.event_id for e in gevs)
+
+    # 5. Indie BASICs & Oz (.bmx/.pbi/.mx2/.cxs/.oz, #741)
+    bmx = "SuperStrict\nType TPlayer\n  Method Update(dt:Float)\n  End Method\nEnd Type\nFunction InitGame()\nEnd Function\n"
+    bevs = extract_skeleton(bmx, "game.bmx")
+    _assert_disjoint_invariants(bevs, len(bmx.splitlines()))
+    assert any("basic:function_InitGame" in e.event_id for e in bevs)
+
+
+def test_swift_ocaml_julia_wave157_triple_heal() -> None:
+    """Real-OSS Wave 157 triple heal: Swift #\"\"\"...\"\"\"#, OCaml multi-line include (...), Julia top-level let/assign."""
+    # 1. Swift extended multi-line raw string property span
+    sw = (
+        "extension Translations {\n"
+        '    static let table = #"""\n'
+        "line1\n"
+        "line2\n"
+        '"""#\n'
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "Translations.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any(e.event_id.endswith("Translations.table") and e.start_line == 2 and e.end_line == 5 for e in sevs)
+
+    # 2. OCaml multi-line `include (...)` functor application
+    ml = (
+        "module M = struct\n"
+        "  include (\n"
+        "    Make\n"
+        "      (struct type t = int end)\n"
+        "      (struct let x = 1 end))\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "selective.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    assert any(e.event_id.endswith("M.imports") and e.start_line == 2 and e.end_line == 5 for e in mevs)
+
+    # 3. Julia top-level `name = let ... end` & `name = Call(...)` in non-empty files
+    jl = (
+        "using LinearAlgebra\n"
+        "\n"
+        "sys1 = let\n"
+        "    a = 1\n"
+        "    a + 2\n"
+        "end\n"
+        "prob1 = ODEProblem(\n"
+        "    sys1,\n"
+        "    0.0\n"
+        ")\n"
+    )
+    jevs = extract_skeleton(jl, "enright_pryce.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any(e.event_id.endswith("sys1") and e.start_line == 3 and e.end_line == 6 for e in jevs)
+    assert any(e.event_id.endswith("prob1") and e.start_line == 7 and e.end_line == 10 for e in jevs)
+
+
+def test_tier152_nrx_cm_cell_sbe_volume_extractors() -> None:
+    # 1. NetRexx / Informix-4GL / JCL Proc (.nrx/.fgl/.proc, #742)
+    nrx = "package com.demo\nclass Hello\n  method main(args=String[]) static\n    say 'Hi'\n"
+    nevs = extract_skeleton(nrx, "hello.nrx")
+    _assert_disjoint_invariants(nevs, len(nrx.splitlines()))
+    assert any("rexx:class_Hello" in e.event_id for e in nevs)
+
+    # 2. Standard ML CM / CakeML / VHDL Sim (.cm/.fun/.vho, #743)
+    cm = "Library\n  structure Core\nis\n  core.sml\n"
+    cevs = extract_skeleton(cm, "sources.cm")
+    _assert_disjoint_invariants(cevs, len(cm.splitlines()))
+    assert any("smlcm:structure_Core" in e.event_id for e in cevs)
+
+    # 3. nuXmv / CASTEP / VCML Formal-Sci (.nuxmv/.cell/.vcml, #744)
+    cell = "%BLOCK LATTICE_CART\n  5.43 0 0\n%ENDBLOCK LATTICE_CART\nKPOINT_MP_GRID : 4 4 4\n"
+    kevs = extract_skeleton(cell, "si.cell")
+    _assert_disjoint_invariants(kevs, len(cell.splitlines()))
+    assert any("castep:block_LATTICE_CART" in e.event_id for e in kevs)
+
+    # 4. OTIO / FIX SBE / ALE / JGF (.otio/.sbe/.ale/.jgf, #745)
+    sbe = '<sbe:messageSchema package="fix" id="1">\n  <types>\n    <composite name="Price"/>\n  </types>\n  <sbe:message name="NewOrder" id="10"/>\n</sbe:messageSchema>\n'
+    sevs = extract_skeleton(sbe, "order.sbe")
+    _assert_disjoint_invariants(sevs, len(sbe.splitlines()))
+    assert any("sch:message_NewOrder" in e.event_id for e in sevs)
+
+    # 5. KiCad Lib-Tables / Podman Quadlets / Metalink (.volume/.meta4/.fp-lib-table, #746)
+    vol = "[Unit]\nDescription=Data Volume\n[Volume]\nDriver=local\n"
+    vevs = extract_skeleton(vol, "app.volume")
+    _assert_disjoint_invariants(vevs, len(vol.splitlines()))
+    assert any("rc:sec_Volume" in e.event_id for e in vevs)
+
+
+def test_tier153_hdl_ur_yyp_ridl_amm_extractors() -> None:
+    # 1. Functional HDL / SPARK (.clash/.spark/.amaranth, #747)
+    clash = "module ALU where\ndata Op = Add | Sub\nlet step x = x\n"
+    cevs = extract_skeleton(clash, "alu.clash")
+    _assert_disjoint_invariants(cevs, len(clash.splitlines()))
+    assert any("hdl:data_Op" in e.event_id for e in cevs)
+
+    # 2. Ur/Web & HPCC ECL (.ur/.urs/.ecl, #748)
+    ecl = "EXPORT Layout := RECORD\n  STRING name;\nEND;\nEXPORT Run := DATASET('f', Layout, FLAT);\n"
+    eevs = extract_skeleton(ecl, "sales.ecl")
+    _assert_disjoint_invariants(eevs, len(ecl.splitlines()))
+    assert any("ecl:record_Layout" in e.event_id for e in eevs)
+
+    # 3. Godot GDNative / GameMaker / HXSL (.gdnlib/.yyp/.hxsl, #749)
+    gdn = '[general]\nsingleton=false\n[entry]\nX11.64="res://lib.so"\n'
+    gevs = extract_skeleton(gdn, "lib.gdnlib")
+    _assert_disjoint_invariants(gevs, len(gdn.splitlines()))
+    assert any("godot:general_general" in e.event_id for e in gevs)
+
+    # 4. WebRPC RIDL / HL7 CDA / SCAP OCIL (.ridl/.widl/.cda, #750)
+    ridl = "webrpc = v1\nname = demo\nstruct User\n  - id: uint64\nservice Api\n  - GetUser(id: uint64) => (user: User)\n"
+    revs = extract_skeleton(ridl, "api.ridl")
+    _assert_disjoint_invariants(revs, len(ridl.splitlines()))
+    assert any("idl:rpc_GetUser" in e.event_id for e in revs)
+
+    # 5. Plan 9 mk / Ammonite / Jake (.mkfile/.amm/.jake, #751 — 751 UNIVERSAL LANGUAGES!)
+    mk = "CC=8c\nall:V: main.8\n\t8l -o main main.8\n"
+    mevs = extract_skeleton(mk, "build.mkfile")
+    _assert_disjoint_invariants(mevs, len(mk.splitlines()))
+    assert any("mk:target_all" in e.event_id for e in mevs)
+
+
+def test_tier154_pyproj_atg_hsp_tbd_nwchem_extractors() -> None:
+    # 1. VS Polyglot MSBuild Projects (.pyproj/.njsproj/.esproj, #752)
+    pyp = '<Project DefaultTargets="Build">\n  <PropertyGroup>\n    <Name>Demo</Name>\n  </PropertyGroup>\n  <Target Name="BeforeBuild"/>\n</Project>\n'
+    pevs = extract_skeleton(pyp, "app.pyproj")
+    _assert_disjoint_invariants(pevs, len(pyp.splitlines()))
+    assert any("vsproj:Target_BeforeBuild" in e.event_id for e in pevs)
+
+    # 2. Coco/R, TableGen & Citrus Grammars (.atg/.tablegen/.citrus, #753)
+    atg = "COMPILER Calc\nCHARACTERS\n  digit = '0'..'9'.\nTOKENS\n  number = digit {digit}.\nPRODUCTIONS\nCalc = number.\nEND Calc.\n"
+    aevs = extract_skeleton(atg, "calc.atg")
+    _assert_disjoint_invariants(aevs, len(atg.splitlines()))
+    assert any("cocor:prod_Calc" in e.event_id for e in aevs)
+
+    # 3. HSPICE/Spectre/Liberty/Silice EDA (.hsp/.silice/.liberty, #754)
+    hsp = "* inverter\n.subckt inv in out vdd gnd\n.tran 1p 10n\n.ends\n"
+    hevs = extract_skeleton(hsp, "inv.hsp")
+    _assert_disjoint_invariants(hevs, len(hsp.splitlines()))
+    assert any("spice:subckt_inv" in e.event_id for e in hevs)
+
+    # 4. Apple TBD Stubs, Metal MSL & Packer/Blaze (.tbd/.msl/.blazerc, #755)
+    tbd = "--- !tapi-tbd\ntbd-version: 4\ninstall-name: '/usr/lib/libSystem.B.dylib'\nexports:\n  - targets: [ arm64-macos ]\n"
+    tevs = extract_skeleton(tbd, "libSystem.tbd")
+    _assert_disjoint_invariants(tevs, len(tbd.splitlines()))
+    assert any("tbd:install-name" in e.event_id for e in tevs)
+
+    # 5. MD Force-Field Potentials & QChem Decks (.tersoff/.reax/.nwchem, #756)
+    nw = "start h2o\ngeometry units angstroms\n  O 0 0 0\nend\nbasis\n  * library 6-31g*\nend\ntask scf\n"
+    nevs = extract_skeleton(nw, "water.nwchem")
+    _assert_disjoint_invariants(nevs, len(nw.splitlines()))
+    assert any("qchem:geometry" in e.event_id for e in nevs)
+
+
+def test_tier155_master_rdf_isa_dtrace_spin_extractors() -> None:
+    # 1. ASP.NET Master / Inkscape INX / Inno ISL (.master/.inx/.isl, #757)
+    mas = '<%@ Master Language="C#" Inherits="App.SiteMaster" %>\n<asp:ContentPlaceHolder ID="MainContent" runat="server"/>\n'
+    mevs = extract_skeleton(mas, "Site.master")
+    _assert_disjoint_invariants(mevs, len(mas.splitlines()))
+    assert any("asp:Master_App.SiteMaster" in e.event_id for e in mevs)
+
+    # 2. W3C Semantic Web RDF/OWL (.rdfxml/.turtle/.owl2, #758)
+    rdf = '<rdf:RDF>\n  <owl:Class rdf:about="#Person"/>\n  <owl:ObjectProperty rdf:about="#knows"/>\n</rdf:RDF>\n'
+    revs = extract_skeleton(rdf, "ont.rdfxml")
+    _assert_disjoint_invariants(revs, len(rdf.splitlines()))
+    assert any("owl:Class_Person" in e.event_id for e in revs)
+
+    # 3. gem5 ISA / AArch64 / Baksmali (.isa/.aarch64/.baksmali, #759)
+    isa = "def template BranchDeclare {{\n  class %(class_name)s;\n}};\ndecode OPCODE {\n  0x0: nop();\n}\n"
+    ievs = extract_skeleton(isa, "arm.isa")
+    _assert_disjoint_invariants(ievs, len(isa.splitlines()))
+    assert any("isa:decode_OPCODE" in e.event_id for e in ievs)
+
+    # 4. DTrace / VTK MultiBlock / LAPW DFT (.dtrace/.vtm/.trc, #760)
+    dt = "BEGIN {\n  @c = count();\n}\nsyscall::read:entry {\n  @r[execname] = count();\n}\n"
+    devs = extract_skeleton(dt, "io.dtrace")
+    _assert_disjoint_invariants(devs, len(dt.splitlines()))
+    assert any("dtrace:syscall_read_entry" in e.event_id for e in devs)
+
+    # 5. Parallax Spin / GDMO / PostScript (.spin/.gdmo/.postscript, #761)
+    sp = "CON\n  _clkmode = xtal1\nPUB Main\n  dira[16]~~\nPRI Toggle(pin)\n  !outa[pin]\n"
+    sevs = extract_skeleton(sp, "blink.spin")
+    _assert_disjoint_invariants(sevs, len(sp.splitlines()))
+    assert any("spin:PUB_Main" in e.event_id for e in sevs)
+
+
+def test_tier156_t4_biblatex_aura_drawio_dmm_extractors() -> None:
+    # 1. .NET T4 / EDMX / Roslyn Ruleset (.tt/.edmx/.ruleset, #762)
+    tt = '<#@ template debug="false" language="C#" #>\n<#@ parameter name="Model" #>\n<#+\npublic string Upper(string s) {\n  return s;\n}\n#>\n'
+    tevs = extract_skeleton(tt, "gen.tt")
+    _assert_disjoint_invariants(tevs, len(tt.splitlines()))
+    assert any("t4:template_template" in e.event_id for e in tevs)
+    assert any("t4:fn_Upper" in e.event_id for e in tevs)
+
+    # 2. BibLaTeX Style/Citation/Localization (.bbx/.cbx/.lbx/.ist, #763)
+    bbx = "\\ProvidesFile{ieee.bbx}\n\\DeclareBibliographyDriver{article}{\n  \\usebibmacro{bibindex}\n}\n"
+    bevs = extract_skeleton(bbx, "ieee.bbx")
+    _assert_disjoint_invariants(bevs, len(bbx.splitlines()))
+    assert any("biblatex:DeclareBibliographyDriver_article" in e.event_id for e in bevs)
+
+    # 3. Salesforce Aura / Visualforce / RelaxNG (.aura/.vf/.relaxng, #764)
+    au = '<aura:component controller="CardCtrl">\n  <aura:attribute name="title" type="String"/>\n  <aura:method name="refresh"/>\n</aura:component>\n'
+    aevs = extract_skeleton(au, "Card.aura")
+    _assert_disjoint_invariants(aevs, len(au.splitlines()))
+    assert any("sfdc:component_CardCtrl" in e.event_id for e in aevs)
+
+    # 4. Draw.io / Excalidraw / V-Ray / Mitsuba (.drawio/.vrscene/.mitsuba, #765)
+    dr = '<mxfile>\n  <diagram name="System">\n    <mxGraphModel/>\n  </diagram>\n</mxfile>\n'
+    devs = extract_skeleton(dr, "arch.drawio")
+    _assert_disjoint_invariants(devs, len(dr.splitlines()))
+    assert any("diag:diagram_System" in e.event_id for e in devs)
+
+    # 5. BYOND DMM / KSP Craft / MenuDef / Uncrustify (.dmm/.craft/.uncrustify, #766)
+    cr = "ship = MunLander\nPART\n{\n  part = mk1pod\n}\n"
+    cevs = extract_skeleton(cr, "ship.craft")
+    _assert_disjoint_invariants(cevs, len(cr.splitlines()))
+    assert any("ksp:PART" in e.event_id for e in cevs)
+
+
+def test_csharp_top_level_statements_and_ts_nextline_template_const() -> None:
+    # Real-OSS heal 1 (Wave 162 faceaisharp_cs): C# 9+ top-level statements Program.cs
+    cs_src = (
+        "using System;\n"
+        "using System.CommandLine;\n\n"
+        "var root = new RootCommand(\"cli\");\n"
+        "root.SetAction(_ => 0);\n"
+        "return await root.Parse(args).InvokeAsync();\n"
+    )
+    cs_evs = extract_skeleton(cs_src, "Program.cs")
+    _assert_disjoint_invariants(cs_evs, len(cs_src.splitlines()))
+    assert any(e.kind == "imports" for e in cs_evs)
+    assert any("top_level" in e.event_id for e in cs_evs)
+
+    # Real-OSS heal 2 (Wave 162 chatgl_ts): TS non-exported const with `=\n` template literal
+    ts_src = (
+        "const fragShader =\n"
+        "`precision mediump float;\n"
+        "void main() {\n"
+        "  gl_FragColor = vec4(1.0);\n"
+        "}`;\n\n"
+        "export function compile(): void {}\n"
+    )
+    ts_evs = extract_skeleton(ts_src, "render.ts")
+    _assert_disjoint_invariants(ts_evs, len(ts_src.splitlines()))
+    assert any(e.event_id.endswith("::fragShader") and e.start_line == 1 and e.end_line == 5 for e in ts_evs)
+    assert any(e.event_id.endswith("::compile") for e in ts_evs)
+
+
+def test_tier157_aadl_lalrpop_tptp_uxntal_deb_extractors() -> None:
+    # 1. Modelica / AADL / SysML SSP / Eiffel (.aadl/.mos/.ssd/.eif, #767)
+    aadl = "package FlightCtrl\npublic\n  system Autopilot\n    features\n      imu: in data port;\n  end Autopilot;\nend FlightCtrl;\n"
+    aevs = extract_skeleton(aadl, "flight.aadl")
+    _assert_disjoint_invariants(aevs, len(aadl.splitlines()))
+    assert any("aadl:package_FlightCtrl" in e.event_id for e in aevs)
+
+    # 2. Rust LALRPOP / Parol / Alex Grammars (.lalrpop/.parol/.x, #768)
+    lp = 'use std::str::FromStr;\ngrammar;\npub Term: i32 = {\n    <n:Num> => n,\n};\nNum: i32 = r"[0-9]+" => i32::from_str(<>).unwrap();\n'
+    levs = extract_skeleton(lp, "expr.lalrpop")
+    _assert_disjoint_invariants(levs, len(lp.splitlines()))
+    assert any("lalrpop:rule_Term" in e.event_id for e in levs)
+
+    # 3. Formal ATP / ZIMPL / Gobra / Twelf (.thf/.gobra/.zimpl/.elf, #769)
+    thf = "include('Axioms/SET007+0.ax').\nthf(ax1, axiom, ![X:$i]: (p @ X)).\nthf(conj, conjecture, ?[X:$i]: (p @ X)).\n"
+    tevs = extract_skeleton(thf, "prop.thf")
+    _assert_disjoint_invariants(tevs, len(thf.splitlines()))
+    assert any("tptp:thf_ax1" in e.event_id for e in tevs)
+
+    # 4. Retro Assembly & Embedded Forth (.uxntal/.kick/.sjasm/.gforth, #770)
+    uxn = "%EMIT { #18 DEO }\n@on-reset ( -> )\n  #41 EMIT\n  BRK\n@helper ( a -- b )\n  INC JMP2r\n"
+    uevs = extract_skeleton(uxn, "kernel.uxntal")
+    _assert_disjoint_invariants(uevs, len(uxn.splitlines()))
+    assert any("uxn:on-reset" in e.event_id for e in uevs)
+
+    # 5. Debian Packaging & GNOME Schemas (.symbols/.shlibs/.gschema/.gtkrc, #771)
+    sym = "libfoo.so.1 libfoo1 #MINVER#\n foo_init@Base 1.0.0\nlibbar.so.2 libbar2 #MINVER#\n bar_exec@Base 2.0.0\n"
+    sevs = extract_skeleton(sym, "libfoo.symbols")
+    _assert_disjoint_invariants(sevs, len(sym.splitlines()))
+    assert any("deb:lib_libfoo.so.1" in e.event_id for e in sevs)
+
+
+def test_rust_crate_inner_doc_comments() -> None:
+    # Real-OSS heal (Milestone Wave 163 avocado_rs & winterfell): crate-level `//!` inner docs
+    rs = (
+        "// Copyright\n\n"
+        "//! # Winterfell STARK prover\n"
+        "//!\n"
+        "//! Efficient STARK prover and verifier.\n\n"
+        "pub mod prover;\n"
+        "pub fn verify() -> bool { true }\n"
+    )
+    evs = extract_skeleton(rs, "src/lib.rs")
+    _assert_disjoint_invariants(evs, len(rs.splitlines()))
+    assert any(e.kind == "doc" and e.event_id.endswith("::__doc__") and e.start_line == 3 and e.end_line == 5 for e in evs)
+    assert any(e.event_id.endswith("::verify") for e in evs)
+
+
+def test_tier158_eblif_stockholm_sal_xinetd_tads_extractors() -> None:
+    # 1. EDA / VLSI EBLIF & CAD Layout Scripts (.eblif/.dru/.cam/.ext, #772)
+    eb = ".model alu\n.inputs a b\n.outputs y\n.names a b y\n11 1\n.end\n"
+    eevs = extract_skeleton(eb, "alu.eblif")
+    _assert_disjoint_invariants(eevs, len(eb.splitlines()))
+    assert any("eblif:model_alu" in e.event_id for e in eevs)
+
+    # 2. Computational Chemistry & Stockholm MSA (.stk/.str/.gam/.pwscf, #773)
+    stk = "# STOCKHOLM 1.0\n#=GF ID Kinase\n#=GF AC PF00069\nSEQ1 ACDEFGH\n//\n"
+    sevs = extract_skeleton(stk, "pfam.stk")
+    _assert_disjoint_invariants(sevs, len(stk.splitlines()))
+    assert any("stk:ID_Kinase" in e.event_id for e in sevs)
+
+    # 3. REAPER Chains, Nyquist SAL & Troff/Info (.rfxchain/.sal/.info, #774)
+    sal = "define function pluck(pitch)\n  return osc(pitch)\nexec play(pluck(60))\n"
+    revs = extract_skeleton(sal, "synth.sal")
+    _assert_disjoint_invariants(revs, len(sal.splitlines()))
+    assert any("sal:define_function_pluck" in e.event_id for e in revs)
+
+    # 4. Classic Unix Daemons & RC Specs (.xinetd/.mbsyncrc/.irbrc/.profile, #775)
+    xi = "service ftp\n{\n  disable = no\n  socket_type = stream\n}\n"
+    xevs = extract_skeleton(xi, "ftp.xinetd")
+    _assert_disjoint_invariants(xevs, len(xi.splitlines()))
+    assert any("xinetd:service_ftp" in e.event_id for e in xevs)
+
+    # 5. IF/TADS, Game Scripting & Formal Aliases (.tads/.angelscript/.why3, #776)
+    td = "startRoom: Room\n  roomName = 'Cellar'\n;\n+ lamp: LightSource\n;\n"
+    tevs = extract_skeleton(td, "dungeon.tads")
+    _assert_disjoint_invariants(tevs, len(td.splitlines()))
+    assert any("tads:obj_startRoom" in e.event_id for e in tevs)
+
+
+def test_tier159_kv3_jasm_bgpd_webmanifest_ros_extractors() -> None:
+    # 1. Valve Source/Source 2 KV3 & GZDoom (.kv3/.kv/.qci, #777)
+    kv = '<!-- kv3 encoding:text:version{e21c7f3c} -->\n{\n  HeroData =\n  {\n    hp = 600\n  }\n}\n'
+    kevs = extract_skeleton(kv, "hero.kv3")
+    _assert_disjoint_invariants(kevs, len(kv.splitlines()))
+    assert any("kv:HeroData" in e.event_id for e in kevs)
+
+    # 2. OpenJDK JASM/JCOD, Krakatau & NXC (.jasm/.jcod/.nxc, #778)
+    ja = 'super public class Main version 65:0 {\n  public Method main:"([Ljava/lang/String;)V" stack 2 {\n    return;\n  }\n}\n'
+    jevs = extract_skeleton(ja, "Main.jasm")
+    _assert_disjoint_invariants(jevs, len(ja.splitlines()))
+    assert any("jasm:class_Main" in e.event_id for e in jevs)
+
+    # 3. FRR Routing, Web & Mail Daemons (.bgpd/.varnish/.rspamd, #779)
+    bg = "hostname edge-rtr\nrouter bgp 65001\n neighbor 10.0.0.1 remote-as 65002\n!\nroute-map ALLOW permit 10\n"
+    bevs = extract_skeleton(bg, "edge.bgpd")
+    _assert_disjoint_invariants(bevs, len(bg.splitlines()))
+    assert any("frr:router_bgp" in e.event_id for e in bevs)
+
+    # 4. RPM Provisioning & Web/Media Manifests (.webmanifest/.rpmmacros, #780)
+    wm = '{\n  "name": "Prism",\n  "short_name": "Prism",\n  "display": "standalone"\n}\n'
+    wevs = extract_skeleton(wm, "app.webmanifest")
+    _assert_disjoint_invariants(wevs, len(wm.splitlines()))
+    assert any("pwa:short_name" in e.event_id for e in wevs)
+
+    # 5. RINEX GNSS, Weather & Roswell/RouterOS (.obs/.nav/.ros, #781)
+    rs = '#!/bin/sh\n(defun main (&rest argv)\n  (format t "~A~%" argv))\n'
+    revs = extract_skeleton(rs, "cli.ros")
+    _assert_disjoint_invariants(revs, len(rs.splitlines()))
+    assert any("ros:defun_main" in e.event_id for e in revs)
+
+
+def test_tier160_pine_kbd_conky_gld_vhdr_extractors() -> None:
+    # 1. Quant & Trading DSLs: Pine Script, MQL4/5, AFL (.pine/.mq5/.afl, #782)
+    pn = '//@version=5\nindicator("RSI Band", overlay=true)\nemaStep(src, len) =>\n    ta.ema(src, len)\n'
+    pevs = extract_skeleton(pn, "rsi.pine")
+    _assert_disjoint_invariants(pevs, len(pn.splitlines()))
+    assert any("pine:fn_emaStep" in e.event_id for e in pevs)
+
+    # 2. Keyboard Layouts, KMonad, Keyman, XKB & Terminfo (.kbd/.kmn/.xkb, #783)
+    kb = "(defcfg process-unmapped-keys yes)\n(defsrc a s d f)\n(deflayer base a s d f)\n"
+    kevs = extract_skeleton(kb, "ergo.kbd")
+    _assert_disjoint_invariants(kevs, len(kb.splitlines()))
+    assert any("kbd:deflayer_base" in e.event_id for e in kevs)
+
+    # 3. Linux Wayland/X11 Window Managers & Desktop Configs (.conkyrc/.fvwm/.jwmrc, #784)
+    ck = "conky.config = {\n  update_interval = 1.0\n}\nconky.text = [[\n  CPU: $cpu%\n]]\n"
+    cevs = extract_skeleton(ck, "hud.conkyrc")
+    _assert_disjoint_invariants(cevs, len(ck.splitlines()))
+    assert any("conky:conky.config" in e.event_id for e in cevs)
+
+    # 4. Dynamics X++, Plain-Text Accounting & Linker Scripts (.xpp/.gld/.lcf, #785)
+    ld = "MEMORY {\n  program (xr) : ORIGIN = 0x200, LENGTH = 0x2A00\n}\nSECTIONS {\n  .text : { *(.text) }\n}\n"
+    levs = extract_skeleton(ld, "pic.gld")
+    _assert_disjoint_invariants(levs, len(ld.splitlines()))
+    assert any("ld:MEMORY" in e.event_id for e in levs)
+
+    # 5. BrainVision EEG, Bioinformatics, Graphite GDL & AstrOmatic (.vhdr/.vmrk/.gdl, #786)
+    bv = "Brain Vision Data Exchange Header File Version 1.0\n[Common Infos]\nDataFile=eeg.eeg\n[Channel Infos]\nCh1=Fp1,,0.1,uV\n"
+    bevs = extract_skeleton(bv, "eeg.vhdr")
+    _assert_disjoint_invariants(bevs, len(bv.splitlines()))
+    assert any("bv:Channel_Infos" in e.event_id for e in bevs)
+
+
+def test_swift_multiline_generic_and_cpp_attributed_namespace() -> None:
+    # Real-OSS heal 1 (Wave 166 stores_swift): Swift multi-line generic class header
+    sw = (
+        "public final class MultiStore<\n"
+        "  Object: Codable & Identifiable\n"
+        ">: BaseStore {\n"
+        "  public func save(_ obj: Object) throws {\n"
+        "    print(obj)\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "MultiStore.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any(e.event_id.endswith("::MultiStore") for e in sevs)
+    assert any(e.event_id.endswith("::MultiStore.save") for e in sevs)
+
+    # Real-OSS heal 2 (Wave 166 coasync_cpp): C++ macro-attributed / [[attr]] namespace
+    cpp = (
+        'namespace COASYNC_ATTR((gnu::visibility("default"))) coasync {\n'
+        "  namespace [[nodiscard]] detail {\n"
+        "    struct frame {\n"
+        "      void resume() {}\n"
+        "    };\n"
+        "  }\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cpp, "generator.hpp")
+    _assert_disjoint_invariants(cevs, len(cpp.splitlines()))
+    assert any("coasync.detail.frame" in e.event_id for e in cevs)
+    assert any("resume" in e.event_id for e in cevs)
+
+
+def test_tier161_vsix_pvtu_tick_sva_vb6_extractors() -> None:
+    # 1. Visual Studio VSIX, Templates, Snippets & DGML (.vsixmanifest/.dgml/.snippet, #787)
+    vx = '<PackageManifest Version="2.0.0">\n  <Metadata>\n    <Identity Id="Prism.Ext" Version="1.0"/>\n  </Metadata>\n</PackageManifest>\n'
+    vevs = extract_skeleton(vx, "ext.vsixmanifest")
+    _assert_disjoint_invariants(vevs, len(vx.splitlines()))
+    assert any("vs:Identity_Prism.Ext" in e.event_id for e in vevs)
+
+    # 2. CalculiX/Nastran/OpenFOAM FEM & Parallel VTK (.pvtu/.fbd/.case, #788)
+    pv = '<VTKFile type="PUnstructuredGrid">\n  <PUnstructuredGrid>\n    <Piece Source="part_0.vtu"/>\n  </PUnstructuredGrid>\n</VTKFile>\n'
+    pevs = extract_skeleton(pv, "mesh.pvtu")
+    _assert_disjoint_invariants(pevs, len(pv.splitlines()))
+    assert any("pvtk:Piece_part_0.vtu" in e.event_id for e in pevs)
+
+    # 3. InfluxDB TICKscript, Painless, Kusto & Rel (.tick/.painless/.kusto/.rel, #789)
+    tk = 'dbrp "telegraf"."autogen"\nvar data = stream\n    |from()\n        .measurement(\'cpu\')\n    |alert()\n        .crit(lambda: "usage" > 90)\n'
+    tevs = extract_skeleton(tk, "cpu.tick")
+    _assert_disjoint_invariants(tevs, len(tk.splitlines()))
+    assert any("tick:node_alert" in e.event_id for e in tevs)
+
+    # 4. SystemVerilog Assertions, FPGA Timing & CAB/DDF (.sva/.twr/.ddf, #790)
+    sv = "checker bus_chk(clk, req, ack);\n  property req_ack;\n    @(posedge clk) req |-> ##[1:4] ack;\n  endproperty\n  assert property (req_ack);\nendchecker\n"
+    sevs = extract_skeleton(sv, "bus.sva")
+    _assert_disjoint_invariants(sevs, len(sv.splitlines()))
+    assert any("sva:property_req_ack" in e.event_id for e in sevs)
+
+    # 5. Music DSL Aliases & VB6 Text Designers (.chuck/.dsr/.dob, #791)
+    vb = 'VERSION 5.00\nBegin VB.UserDocument DocMain\nEnd\nPrivate Sub UserDocument_Show()\n  MsgBox "Hi"\nEnd Sub\n'
+    bevs = extract_skeleton(vb, "form.dob")
+    _assert_disjoint_invariants(bevs, len(vb.splitlines()))
+    assert any("vb:fn_UserDocument_Show" in e.event_id for e in bevs)
+
+
+def test_tier162_maya_maxima_sgml_podfile_natural_extractors() -> None:
+    # 1. Maya ASCII, Photometric IES & 3D ASCII (.ma/.ies/.vta, #792)
+    ma = 'requires maya "2024";\ncreateNode transform -n "root";\ncreateNode mesh -n "bodyShape" -p "root";\n'
+    mevs = extract_skeleton(ma, "rig.ma")
+    _assert_disjoint_invariants(mevs, len(ma.splitlines()))
+    assert any("maya:createNode_bodyShape" in e.event_id for e in mevs)
+
+    # 2. Computer Algebra & Econometrics (.maxima/.maple/.gss, #793)
+    mx = "square(x) := x^2;\ncube(x) := x^3;\n"
+    xevs = extract_skeleton(mx, "poly.maxima")
+    _assert_disjoint_invariants(xevs, len(mx.splitlines()))
+    assert any("cas:cube" in e.event_id for e in xevs)
+
+    # 3. SGML, S1000D, BITS & Avro Protocol (.sgml/.avpr, #794)
+    sg = '<!DOCTYPE book PUBLIC "-//OASIS//DTD DocBook V4.1//EN">\n<book id="manual">\n  <chapter id="intro">\n    <title>Hi</title>\n  </chapter>\n</book>\n'
+    sevs = extract_skeleton(sg, "guide.sgml")
+    _assert_disjoint_invariants(sevs, len(sg.splitlines()))
+    assert any("sgml:chapter_intro" in e.event_id for e in sevs)
+
+    # 4. DevOps IaC Manifests, Xcode Breakpoints & Ignore Specs (.podfile/.xcbkptlist, #795)
+    pf = "target 'MyApp' do\n  pod 'Alamofire', '~> 5.8'\nend\n"
+    pevs = extract_skeleton(pf, "app.podfile")
+    _assert_disjoint_invariants(pevs, len(pf.splitlines()))
+    assert any("iac:pod_Alamofire" in e.event_id for e in pevs)
+
+    # 5. Mainframe Natural/FOCUS/ISPF & Thermal Label DSLs (.natural/.tspl, #796)
+    nt = "DEFINE DATA\nLOCAL\n1 #X (I4)\nEND-DEFINE\nDEFINE SUBROUTINE CALC\n  ADD 1 TO #X\nEND-SUBROUTINE\n"
+    nevs = extract_skeleton(nt, "prog.natural")
+    _assert_disjoint_invariants(nevs, len(nt.splitlines()))
+    assert any("mf:DEFINE_SUBROUTINE_CALC" in e.event_id for e in nevs)
+
+
+def test_tier163_netlogo_seatbelt_jakt_fastlane_xmp_extractors() -> None:
+    # 1. NetLogo, GAMA & EnergyPlus/gbXML (.nlogo/.gaml/.idf, #797)
+    nl = "globals [ max-speed ]\nto setup\n  clear-all\nend\nto-report avg-heading\n  report mean [heading] of turtles\nend\n"
+    nevs = extract_skeleton(nl, "flocking.nlogo")
+    _assert_disjoint_invariants(nevs, len(nl.splitlines()))
+    assert any("nlogo:to-report_avg-heading" in e.event_id for e in nevs)
+
+    # 2. Apple Seatbelt Sandbox, MobileConfig & WAF (.sb/.mobileconfig, #798)
+    sb = "(version 1)\n(deny default)\n(define (allow-read p) (allow file-read* (subpath p)))\n"
+    sevs = extract_skeleton(sb, "app.sb")
+    _assert_disjoint_invariants(sevs, len(sb.splitlines()))
+    assert any("sb:" in e.event_id for e in sevs)
+
+    # 3. SerenityOS Jakt, Ante, Zig ZIR & GLE (.jakt/.ante/.zir, #799)
+    jk = "struct Vec2 {\n    x: f64\n    y: f64\n}\nfunction dot(a: Vec2, b: Vec2) -> f64 {\n    return a.x * b.x + a.y * b.y\n}\n"
+    jevs = extract_skeleton(jk, "vec.jakt")
+    _assert_disjoint_invariants(jevs, len(jk.splitlines()))
+    assert any("jakt:" in e.event_id and "dot" in e.event_id for e in jevs)
+
+    # 4. Fastlane, Rake, Snakemake & MLproject (.fastfile/.snakefile, #800)
+    fl = "platform :ios do\n  lane :beta do\n    build_app\n  end\nend\n"
+    fevs = extract_skeleton(fl, "ios.fastfile")
+    _assert_disjoint_invariants(fevs, len(fl.splitlines()))
+    assert any("lane" in e.event_id or "beta" in e.event_id for e in fevs)
+
+    # 5. Adobe XMP RDF, NASA SPICE & CCSDS KVN (.xmp/.tm, #801 -> 801 UNIVERSAL LANGS!)
+    xm = '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n  <rdf:RDF>\n    <rdf:Description rdf:about="#img1"/>\n  </rdf:RDF>\n</x:xmpmeta>\n'
+    xevs = extract_skeleton(xm, "photo.xmp")
+    _assert_disjoint_invariants(xevs, len(xm.splitlines()))
+    assert any("meta:" in e.event_id for e in xevs)
+
+
+def test_ts_inline_decorator_interleaved_imports_and_cpp_if_zero_unbalanced_braces() -> None:
+    # Wave 169 Heal #1: AssemblyScript/TS inline `@lazy export const` followed by `import` must never leak
+    # `pending_dec_start` across `imports` (eliminates DISJOINT_INVARIANT_ERR in wasi_shim_ts).
+    ts_src = (
+        'import { proc_exit } from "./wasi";\n'
+        '@lazy export const tempbuf = memory.data(32);\n'
+        'import { dtoa } from "util/number";\n'
+        'export function wasi_abort(): void {\n'
+        '  proc_exit(1);\n'
+        '}\n'
+    )
+    tevs = extract_skeleton(ts_src, "wasi_internal.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    assert any(e.event_id.endswith("::tempbuf") and e.start_line == 2 for e in tevs)
+    assert any(e.event_id.endswith("::wasi_abort") and e.start_line == 4 for e in tevs)
+
+    # Wave 169 Heal #2: C/C++ `#if 0` block containing unbalanced `} else {` must not prematurely close
+    # the enclosing function and swallow subsequent methods into a giant `::else` const (vsgcs_cpp).
+    cpp_src = (
+        'void MapManipulator::pan(double dx) {\n'
+        '  if (dx > 0) {\n'
+        '    apply(dx);\n'
+        '#if 0\n'
+        '  } else {\n'
+        '    legacy(dx);\n'
+        '  }\n'
+        '#endif\n'
+        '  }\n'
+        '}\n'
+        '\n'
+        'void MapManipulator::rotate(double dx, double dy) {\n'
+        '  spin(dx, dy);\n'
+        '}\n'
+    )
+    cevs = extract_skeleton(cpp_src, "MapManipulator.cpp")
+    _assert_disjoint_invariants(cevs, len(cpp_src.splitlines()))
+    assert any("MapManipulator.pan" in e.event_id and e.end_line == 10 for e in cevs)
+    assert any("MapManipulator.rotate" in e.event_id and e.start_line == 12 for e in cevs)
+    assert not any(e.event_id.endswith("::else") for e in cevs)
+
+
+def test_tier164_defold_arend_uxml_sgdc_coredns_extractors() -> None:
+    # 1. Defold Engine Protobuf-Text & Scripts (.collection/.gui_script/.fp, #802)
+    df = 'local MAX_HP = 100\nfunction init(self)\n  self.hp = MAX_HP\nend\n'
+    devs = extract_skeleton(df, "hud.gui_script")
+    _assert_disjoint_invariants(devs, len(df.splitlines()))
+    assert any("defold:init" in e.event_id for e in devs)
+
+    # 2. Formal Proof & Hardware Model-Checking DSLs (.ard/.lem/.btor2/.essence, #803)
+    ar = "\\import Logic\n\\data Nat | zero | suc Nat\n\\func add (n m : Nat) : Nat => n\n"
+    aevs = extract_skeleton(ar, "Nat.ard")
+    _assert_disjoint_invariants(aevs, len(ar.splitlines()))
+    assert any("arend:func_add" in e.event_id for e in aevs)
+
+    # 3. Unity UXML / UI Toolkit / Timeline & Shader Includes (.uxml/.gdshaderinc, #804)
+    ux = '<ui:UXML xmlns:ui="UnityEngine.UIElements">\n  <Style src="panel.uss" />\n  <ui:VisualElement name="root-box" />\n</ui:UXML>\n'
+    uevs = extract_skeleton(ux, "panel.uxml")
+    _assert_disjoint_invariants(uevs, len(ux.splitlines()))
+    assert any("uxml:ui:VisualElement_root-box" in e.event_id for e in uevs)
+
+    # 4. idTech4/Quake, Touchstone RF & SpyGlass SGDC (.sgdc/.af/.s6p, #805)
+    sg = "current_design top_soc\nclock -name clk_sys -period 10\nreset -name rst_n -value 0\n"
+    sevs = extract_skeleton(sg, "chip.sgdc")
+    _assert_disjoint_invariants(sevs, len(sg.splitlines()))
+    assert any("sgdc:current_design_top_soc" in e.event_id for e in sevs)
+
+    # 5. Cloud-Native, Procfile, CoreDNS, Snyk & Sys Config (.procfile/.coredns/.snyk, #806)
+    cf = ".:53 {\n  errors\n  forward . 1.1.1.1\n}\n"
+    cevs = extract_skeleton(cf, "Corefile.coredns")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert any("netcfg:.:53" in e.event_id for e in cevs)
+
+
+def test_tier165_asam_sublime_intellij_eda_daw_extractors() -> None:
+    # 1. ASAM OpenDRIVE/OpenSCENARIO, Webots & ARGoS (.xodr/.wbt/.argos, #807)
+    od = '<OpenDRIVE>\n  <header revMajor="1" name="hwy"/>\n  <road name="main_lane" id="1" length="500"/>\n</OpenDRIVE>\n'
+    oevs = extract_skeleton(od, "highway.xodr")
+    _assert_disjoint_invariants(oevs, len(od.splitlines()))
+    assert any("asam:road_main_lane" in e.event_id for e in oevs)
+
+    # 2. Sublime Text / TextMate Grammars & VS Code Workspace (.sublime-syntax/.tmlanguage, #808)
+    sb = 'name: MiniRust\nscope: source.minirust\ncontexts:\n  main:\n    - match: "\\bfn\\b"\n'
+    sevs = extract_skeleton(sb, "rust.sublime-syntax")
+    _assert_disjoint_invariants(sevs, len(sb.splitlines()))
+    assert any("sublime:ctx_main" in e.event_id for e in sevs)
+
+    # 3. JetBrains IntelliJ, Eclipse, Xcode Themes & hOCR (.iml/.project/.hocr, #809)
+    im = '<module type="JAVA_MODULE">\n  <component name="NewModuleRootManager"/>\n</module>\n'
+    ievs = extract_skeleton(im, "app.iml")
+    _assert_disjoint_invariants(ievs, len(im.splitlines()))
+    assert any("ide:component_NewModuleRootManager" in e.event_id for e in ievs)
+
+    # 4. EDA / FPGA / MCU Embedded Projects & PCB Lihata (.xise/.lht/.cprj, #810)
+    lh = "ha:pcb-rnd-board-v8 {\n  ha:data {\n    li:layers {\n    }\n  }\n}\n"
+    levs = extract_skeleton(lh, "board.lht")
+    _assert_disjoint_invariants(levs, len(lh.splitlines()))
+    assert any("lht:ha_pcb-rnd-board-v8" in e.event_id for e in levs)
+
+    # 5. Audio DAW / Max Gen~ DSP / Carla / Hydrogen (.gendsp/.carxp/.h2song, #811)
+    cx = '<CARLA-PROJECT VERSION="2.5">\n  <EngineSettings/>\n  <Plugin/>\n</CARLA-PROJECT>\n'
+    cevs = extract_skeleton(cx, "rack.carxp")
+    _assert_disjoint_invariants(cevs, len(cx.splitlines()))
+    assert any("daw:CARLA-PROJECT" in e.event_id for e in cevs)
+
+
+def test_ts_conditional_return_object_type_and_kotlin_context_receiver_prefix() -> None:
+    # Wave 171 Heal #1: TypeScript conditional return type `? { ... } : { ... }` must not truncate function body (ink_picture_ts).
+    ts_src = (
+        'export function useImage<T extends "pixels" | "png">(mode: T): T extends "png"\n'
+        '  ? { imageData: Uint8Array; error: boolean }\n'
+        '  : { imageData: string; error: boolean } {\n'
+        '  const ok = true;\n'
+        '  return { imageData: "" as any, error: !ok };\n'
+        '}\n'
+    )
+    tevs = extract_skeleton(ts_src, "useImage.ts")
+    _assert_disjoint_invariants(tevs, len(ts_src.splitlines()))
+    assert any(e.event_id.endswith("::useImage") and e.start_line == 1 and e.end_line == 6 for e in tevs)
+
+    # Wave 171 Heal #2: Kotlin `context(KeyNamespace)` receiver prefix preserves attached KDoc above `fun` (anvil_kt).
+    kt_src = (
+        "package org.example\n"
+        "\n"
+        "/**\n"
+        " * Builds a key inside KeyNamespace.\n"
+        " */\n"
+        "context(KeyNamespace)\n"
+        "inline fun <reified T : Any> buildSimple(): T {\n"
+        "  return error(\"todo\")\n"
+        "}\n"
+    )
+    kevs = extract_skeleton(kt_src, "KeyBuilding.kt")
+    _assert_disjoint_invariants(kevs, len(kt_src.splitlines()))
+    assert any(e.event_id.endswith("::buildSimple") and e.start_line == 3 and e.end_line == 9 for e in kevs)
+
+
+def test_tier166_natvis_kettle_qgis_iec61850_xasm_extractors() -> None:
+    # 1. Visual Studio Natvis, IDA Pro IDC & YARA-L (.natvis/.idc/.yaral, #812)
+    nv = '<AutoVisualizer>\n  <Type Name="std::vector&lt;*&gt;">\n    <DisplayString>size</DisplayString>\n  </Type>\n</AutoVisualizer>\n'
+    nevs = extract_skeleton(nv, "stl.natvis")
+    _assert_disjoint_invariants(nevs, len(nv.splitlines()))
+    assert any("re:Type_std::vector" in e.event_id for e in nevs)
+
+    # 2. Pentaho Kettle ETL, SSIS, Tableau & WS-BPEL (.ktr/.twb/.bpel, #813)
+    kt = "<transformation>\n  <info><name>etl_orders</name></info>\n  <step>\n    <name>ReadCSV</name>\n  </step>\n</transformation>\n"
+    kevs = extract_skeleton(kt, "load.ktr")
+    _assert_disjoint_invariants(kevs, len(kt.splitlines()))
+    assert any("etl:step_ReadCSV" in e.event_id for e in kevs)
+
+    # 3. QGIS Layout, tldraw Canvas & TileJSON (.qpt/.tldraw/.tilejson, #814)
+    qp = '<Layout name="AtlasPrint">\n  <LayoutItem id="legend_box" type="65642"/>\n</Layout>\n'
+    qevs = extract_skeleton(qp, "map.qpt")
+    _assert_disjoint_invariants(qevs, len(qp.splitlines()))
+    assert any("qgis:LayoutItem_legend_box" in e.event_id for e in qevs)
+
+    # 4. IEC 61850 Substation ICD, IEEE HLA FOM & PX4 uORB (.icd/.fom/.uorb, #815)
+    ic = '<SCL>\n  <IED name="RELAY_01">\n    <LDevice inst="PROT"/>\n  </IED>\n</SCL>\n'
+    ievs = extract_skeleton(ic, "ied.icd")
+    _assert_disjoint_invariants(ievs, len(ic.splitlines()))
+    assert any("ind:IED_RELAY_01" in e.event_id for e in ievs)
+
+    # 5. ORNL XACC Quantum XASM & MIT Meep/MPB (.xasm/.meep/.mpb, #816)
+    xa = "__qpu__ void bell(qreg q) {\n  H(q[0]);\n  CX(q[0], q[1]);\n}\n"
+    xevs = extract_skeleton(xa, "bell.xasm")
+    _assert_disjoint_invariants(xevs, len(xa.splitlines()))
+    assert any("xasm:bell" in e.event_id for e in xevs)
+
+
+def test_tier167_mjml_xcprivacy_gpml_rproj_cura_extractors() -> None:
+    # 1. Mailjet MJML & Web Toolchain Configs (.mjml/.browserslistrc/.swcrc, #817)
+    mj = '<mjml>\n  <mj-head>\n    <mj-title>Hi</mj-title>\n  </mj-head>\n  <mj-body>\n    <mj-section css-class="hero"/>\n  </mj-body>\n</mjml>\n'
+    mevs = extract_skeleton(mj, "welcome.mjml")
+    _assert_disjoint_invariants(mevs, len(mj.splitlines()))
+    assert any("mjml:mj-section_hero" in e.event_id for e in mevs)
+
+    # 2. Apple PrivacyInfo .xcprivacy & Xcode .xctestplan (.xcprivacy/.xctestplan/.rsh, #818)
+    xp = '<plist version="1.0">\n<dict>\n  <key>NSPrivacyTracking</key>\n  <false/>\n</dict>\n</plist>\n'
+    xevs = extract_skeleton(xp, "PrivacyInfo.xcprivacy")
+    _assert_disjoint_invariants(xevs, len(xp.splitlines()))
+    assert any("apple:NSPrivacyTracking" in e.event_id for e in xevs)
+
+    # 3. Bioinformatics Pathways GPML/KGML & Madagascar RSF (.gpml/.kgml/.rsf, #819)
+    gp = '<Pathway Name="Glycolysis">\n  <DataNode TextLabel="Glucose" GraphId="n1"/>\n</Pathway>\n'
+    gevs = extract_skeleton(gp, "glycolysis.gpml")
+    _assert_disjoint_invariants(gevs, len(gp.splitlines()))
+    assert any("bio:DataNode_Glucose" in e.event_id for e in gevs)
+
+    # 4. Visual Studio Packaging/VSTest & RStudio .rproj (.wapproj/.trx/.rproj, #820)
+    rp = "Version: 1.0\nRestoreWorkspace: Default\nBuildType: Package\n"
+    revs = extract_skeleton(rp, "pkg.rproj")
+    _assert_disjoint_invariants(revs, len(rp.splitlines()))
+    assert any("rproj:BuildType" in e.event_id for e in revs)
+
+    # 5. 3D Printing Slicer Profiles & CAD Scripts (.curaprofile/.fff/.build123d, #821)
+    cp = "[general]\nversion = 4\n[values]\nlayer_height = 0.12\n"
+    cevs = extract_skeleton(cp, "pla.curaprofile")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("slicer:values" in e.event_id for e in cevs)
+
+
+def test_swift_top_level_main_script_statements() -> None:
+    # Wave 173 Heal: Swift top-level executable `main.swift` script emits chunked `top_level` blocks (littleswift_swift).
+    sw = (
+        "import Foundation\n"
+        "let argc = CommandLine.argc\n"
+        "if argc <= 1 {\n"
+        "  print(\"usage\")\n"
+        "} else {\n"
+        "  let a = 1\n"
+        "  let b = 2\n"
+        "  let c = 3\n"
+        "  let d = 4\n"
+        "  let e = 5\n"
+        "  let f = 6\n"
+        "  print(a + b + c + d + e + f)\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "main.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any(e.event_id.endswith("::argc") for e in sevs)
+    assert any(e.event_id.endswith("::top_level") and e.start_line == 3 and e.end_line == 13 for e in sevs)
+
+
+def test_tier168_xtext_kcfg_kte_lyx_quakec_extractors() -> None:
+    # 1. Eclipse Xtext, MWE2, OMG SysML v2 & ReqIF (.xtext/.sysml/.reqif, #822)
+    xt = "grammar org.demo.Arith with org.eclipse.xtext.common.Terminals\nExpr: Term ('+' Term)*;\n"
+    xevs = extract_skeleton(xt, "Arith.xtext")
+    _assert_disjoint_invariants(xevs, len(xt.splitlines()))
+    assert any("xtext:rule_Expr" in e.event_id for e in xevs)
+
+    # 2. KDE KConfigXT & systemd/udev .hwdb (.kcfg/.kcfgc/.hwdb, #823)
+    kc = '<kcfg>\n  <group name="General">\n    <entry name="Theme" type="String"/>\n  </group>\n</kcfg>\n'
+    kevs = extract_skeleton(kc, "prefs.kcfg")
+    _assert_disjoint_invariants(kevs, len(kc.splitlines()))
+    assert any("kcfg:entry_Theme" in e.event_id for e in kevs)
+
+    # 3. JVM Templates (.jspf/.kte/.qute/.pebble/.jad, #824)
+    kt = "@import java.util.List\n@param items: List<String>\n<ul></ul>\n"
+    tevs = extract_skeleton(kt, "home.kte")
+    _assert_disjoint_invariants(tevs, len(kt.splitlines()))
+    assert any("kte:import_java.util.List" in e.event_id for e in tevs)
+
+    # 4. LyX Scientific Docs, Julia Weave .jmd & Sweave .snw (.lyx/.jmd/.snw, #825)
+    lx = "\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Section\nIntroduction\n\\end_layout\n\\end_body\n"
+    levs = extract_skeleton(lx, "paper.lyx")
+    _assert_disjoint_invariants(levs, len(lx.splitlines()))
+    assert any("lyx:begin_layout_Section_Introduction" in e.event_id for e in levs)
+
+    # 5. QuakeC Headers .qh, Build Engine .con & FOMOD (.qh/.con/.fomod, #826)
+    cn = "define MAX_AMMO 200\nstate fire_laser\n  shoot LASER\nends\n"
+    cevs = extract_skeleton(cn, "duke.con")
+    _assert_disjoint_invariants(cevs, len(cn.splitlines()))
+    assert any("con:state_fire_laser" in e.event_id for e in cevs)
+
+
+def test_kotlin_multiline_string_interpolation_braces() -> None:
+    """Wave 174 heal: Kotlin multi-line `${...}` string template must not unbalance enclosing braces."""
+    src = (
+        "package crypto.test\n\n"
+        "val SymmetricTest by suite {\n"
+        '    "CBC" - {\n'
+        '        withClue(\n'
+        '            "KEY: ${\n'
+        '                key.toHexString()\n'
+        '            }, iv: ${iv.toHexString()}"\n'
+        '        ) {\n'
+        '            check(true)\n'
+        '        }\n'
+        '    }\n'
+        '    "GCM" - {\n'
+        '        check(true)\n'
+        '    }\n'
+        "}\n"
+        "fun trailingHelper(): Int = 42\n"
+    )
+    evs = extract_skeleton(src, "SymmetricTest.kt")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    sym = [e for e in evs if e.event_id.endswith("::SymmetricTest")]
+    assert len(sym) == 1
+    assert sym[0].start_line == 3 and sym[0].end_line == 16
+    assert any(e.event_id.endswith("::trailingHelper") for e in evs)
+
+
+def test_tier169_extractors() -> None:
+    """Tier-169 (#827-#831 -> 831 Universal Languages, Prism v21.6)."""
+    # 1. Petri Net PNML/LoLA/TINA (.pnml/.lola/.tpn, #827)
+    pn = '<pnml>\n  <net id="mutex_net">\n    <place id="p0"/>\n    <transition id="t_lock"/>\n  </net>\n</pnml>\n'
+    pevs = extract_skeleton(pn, "mutex.pnml")
+    _assert_disjoint_invariants(pevs, len(pn.splitlines()))
+    assert any("petri:net_mutex_net" in e.event_id for e in pevs)
+
+    # 2. Eclipse BIRT Reports / FOP / JDO (.rptdesign/.rptlibrary/.fop/.jdo, #828)
+    bp = '<report>\n  <data-sources>\n    <oda-data-source name="PostgresDS"/>\n  </data-sources>\n  <body>\n    <table name="OrdersTable"/>\n  </body>\n</report>\n'
+    bevs = extract_skeleton(bp, "sales.rptdesign")
+    _assert_disjoint_invariants(bevs, len(bp.splitlines()))
+    assert any("rpt:oda-data-source_PostgresDS" in e.event_id for e in bevs)
+
+    # 3. AngelCode BMFont .fnt & GIMP Palette .gpl (#829)
+    fn = 'info face="Arial" size=32\ncommon lineHeight=32\npage id=0 file="pixel_0.png"\nchars count=95\n'
+    fevs = extract_skeleton(fn, "pixel.fnt")
+    _assert_disjoint_invariants(fevs, len(fn.splitlines()))
+    assert any("bmfont:info_L1" in e.event_id for e in fevs)
+
+    gp = 'GIMP Palette\nName: Solarized\nColumns: 8\n# Base tones\n  0  43  54 Base03\n'
+    gevs = extract_skeleton(gp, "solarized.gpl")
+    _assert_disjoint_invariants(gevs, len(gp.splitlines()))
+    assert any("gpl:GIMP_Palette" in e.event_id for e in gevs)
+
+    # 4. FPGA BRAM .bmm/.mmi & SEGGER .jlink (#830)
+    jl = 'device STM32F407VG\nsi SWD\nspeed 4000\nerase\nloadfile firmware.hex\nr\ng\nq\n'
+    jevs = extract_skeleton(jl, "flash.jlink")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any("jlink:device_L1" in e.event_id for e in jevs)
+
+    # 5. CI/Linter Configs (.nycrc/.mocharc/.url/.adm, #831)
+    ny = '{\n  "all": true,\n  "reporter": ["text", "lcov"],\n  "include": ["src/**"]\n}\n'
+    nevs = extract_skeleton(ny, "cov.nycrc")
+    _assert_disjoint_invariants(nevs, len(ny.splitlines()))
+    assert any("cfg:reporter" in e.event_id for e in nevs)
+
+
+def test_cpp20_trailing_parenthesized_requires_clause_body() -> None:
+    """Wave 175 heal: `requires(expr) { body }` must not swallow the function body as a requires-expression."""
+    src = (
+        "class BoxTree {\n"
+        "public:\n"
+        "  template<typename Mode>\n"
+        "  static BoxTree Create(Mode m) noexcept\n"
+        "    requires(HasCreate<Mode> && !IsVoid<Mode>)\n"
+        "  {\n"
+        "    return BoxTree{};\n"
+        "  }\n"
+        "  template<typename T>\n"
+        "  int measure(T x)\n"
+        "    requires requires(T a) { a.size(); }\n"
+        "  {\n"
+        "    return x.size();\n"
+        "  }\n"
+        "};\n"
+    )
+    evs = extract_skeleton(src, "ot_managed.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert "BoxTree.Create" in ids, ids
+    assert "BoxTree.measure" in ids, ids
+
+
+def test_tier170_extractors() -> None:
+    """Tier-170 (#832-#836 -> 836 Universal Languages, Prism v21.7)."""
+    # 1. ColdFusion / CFML (.cfc/.cfm/.cfml, #832)
+    cf = 'component accessors="true" {\n  property string name;\n  public array function listUsers() {\n    return [];\n  }\n}\n'
+    cevs = extract_skeleton(cf, "UserService.cfc")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert any("cfc:listUsers" in e.event_id for e in cevs)
+
+    # 2. Maya MEL & 3ds Max MacroScript (.mel/.mcr, #833)
+    ml = 'source "commonUtil.mel";\nglobal proc string buildRig(string $root) {\n  return $root;\n}\n'
+    mevs = extract_skeleton(ml, "rigTools.mel")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    assert any("mel:proc_buildRig" in e.event_id for e in mevs)
+
+    # 3. Gemini Gemtext & Texinfo (.gmi/.gemtext/.txi, #834)
+    gm = "# Capsule Home\n=> /about.gmi About\n```python\nprint(1)\n```\n## Posts\n=> /p1.gmi Post 1\n"
+    gevs = extract_skeleton(gm, "index.gmi")
+    _assert_disjoint_invariants(gevs, len(gm.splitlines()))
+    assert any("gmi:h1_Capsule_Home" in e.event_id for e in gevs)
+
+    # 4. Go HTML Templates & Package Install Hooks (.gohtml/.install, #835)
+    gh = '{{define "header"}}\n<header id="top">Hi</header>\n{{end}}\n{{define "body"}}\n<main id="content">Body</main>\n{{end}}\n'
+    hevs = extract_skeleton(gh, "layout.gohtml")
+    _assert_disjoint_invariants(hevs, len(gh.splitlines()))
+    assert any("gohtml:define_header" in e.event_id for e in hevs)
+
+    # 5. Formal PRISM .pctl, mCRL2 .mcf, GXL & Ipe (.pctl/.mcf/.ipe/.gxl, #836)
+    pc = 'const int N = 4;\nformula deadlock = "deadlock";\nP>=1 [ F "elected" ]\n'
+    pevs = extract_skeleton(pc, "mutex.pctl")
+    _assert_disjoint_invariants(pevs, len(pc.splitlines()))
+    assert any("pctl:formula_deadlock" in e.event_id for e in pevs)
+
+    # Unicode NFKD heading slug preservation (Wave 176 Worker 1 QA heal)
+    ugm = "## Los móviles y ordenadores como habitaciones (segunda parte)\n=> /p2\n"
+    ugevs = extract_skeleton(ugm, "post.gmi")
+    _assert_disjoint_invariants(ugevs, len(ugm.splitlines()))
+    assert any("gmi:h2_Los_moviles_y_ordenadores_como_habitaciones_segunda_parte" in e.event_id for e in ugevs)
+
+
+def test_tier171_extractors() -> None:
+    """Tier-171 (#837-#841 -> 841 Universal Languages, Prism v21.8)."""
+    # 1. Draw.io .dio / Papyrus / SBGN (#837)
+    di = '<mxfile>\n  <diagram id="d1" name="Pipeline">\n    <mxGraphModel>\n    </mxGraphModel>\n  </diagram>\n</mxfile>\n'
+    devs = extract_skeleton(di, "arch.dio")
+    _assert_disjoint_invariants(devs, len(di.splitlines()))
+    assert any("dio:diagram_d1" in e.event_id for e in devs)
+
+    # 2. LaTeX .clo/.fd/.lco & Gnuplot (#838)
+    cl = '\\ProvidesFile{size10.clo}\n\\renewcommand\\normalsize{\\fontsize{10}{12}\\selectfont}\n'
+    cevs = extract_skeleton(cl, "size10.clo")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert any("clo:ProvidesFile_size10.clo" in e.event_id for e in cevs)
+
+    # 3. Godot Dialogue Manager .dialogue & Quest .aslx (#839)
+    dl = '~ start\nGuard: Halt!\n- Bribe => bribe\n~ bribe\nGuard: Fine.\n'
+    gdevs = extract_skeleton(dl, "intro.dialogue")
+    _assert_disjoint_invariants(gdevs, len(dl.splitlines()))
+    assert any("dialogue:node_start" in e.event_id for e in gdevs)
+
+    # 4. VAX MACRO-32 .mar & BLISS (#840)
+    mr = '.TITLE BOOT\n.PSECT CODE,EXE\n.ENTRY START,^M<>\n  RET\n'
+    mevs = extract_skeleton(mr, "boot.mar")
+    _assert_disjoint_invariants(mevs, len(mr.splitlines()))
+    assert any("mar:entry_START" in e.event_id for e in mevs)
+
+    # 5. Apache .vhost & XRDML (#841)
+    vh = '<VirtualHost *:443>\n  ServerName example.org\n  <Location /api>\n    ProxyPass http://127.0.0.1:8080\n  </Location>\n</VirtualHost>\n'
+    vevs = extract_skeleton(vh, "app.vhost")
+    _assert_disjoint_invariants(vevs, len(vh.splitlines()))
+    assert any("vhost:location_api" in e.event_id for e in vevs)
+
+
+def test_tier172_extractors() -> None:
+    """Tier-172 (#842-#846 -> 846 Universal Languages, Prism v21.9)."""
+    # 1. Racket Scribble / Rhombus / SXP (#842)
+    sc = "#lang scribble/manual\n@title{Guide}\n@section{API}\n@defproc[(foo [x number?]) number?]{Docs}\n"
+    sevs = extract_skeleton(sc, "guide.scrbl")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert any("scrbl:defproc_foo" in e.event_id for e in sevs)
+
+    # 2. Spoofax SDF3 / Stratego / Statix / Rascal (#843)
+    sd = "module Expr\nimports Common\ncontext-free syntax\n  Exp.Add = <<Exp> + <Exp>>\n"
+    sdevs = extract_skeleton(sd, "expr.sdf3")
+    _assert_disjoint_invariants(sdevs, len(sd.splitlines()))
+    assert any("sdf3:Exp_Add" in e.event_id for e in sdevs)
+
+    # 3. Azure BicepParam / VSCT / Delphi Projects (#844)
+    bp = "using './main.bicep'\nparam location = 'westus2'\nparam sku = 'Standard'\n"
+    bevs = extract_skeleton(bp, "prod.bicepparam")
+    _assert_disjoint_invariants(bevs, len(bp.splitlines()))
+    assert any("bicepparam:param_location" in e.event_id for e in bevs)
+
+    # 4. WebGPU WESL / Bluespec BH / Modest (#845)
+    wl = "import package::math::dot;\nstruct Vertex { pos: vec3f }\nfn main(v: Vertex) -> vec4f {\n  return vec4f(v.pos, 1.0);\n}\n"
+    wevs = extract_skeleton(wl, "shader.wesl")
+    _assert_disjoint_invariants(wevs, len(wl.splitlines()))
+    assert any("wesl:fn_main" in e.event_id for e in wevs)
+
+    # 5. PMML ML Markup / WKT2 / Toolchain (#846)
+    pm = '<PMML version="4.4">\n  <DataDictionary>\n    <DataField name="age"/>\n  </DataDictionary>\n  <TreeModel name="RiskTree">\n  </TreeModel>\n</PMML>\n'
+    pevs = extract_skeleton(pm, "tree.pmml")
+    _assert_disjoint_invariants(pevs, len(pm.splitlines()))
+    assert any("pmml:TreeModel_RiskTree" in e.event_id for e in pevs)
+
+
+def test_ruby_visibility_def_and_haskell_string_gaps_splices() -> None:
+    """Wave 178 heals: Ruby 2.1+ `private def` / `public def`, Haskell §2.6 string gaps, and TH `$(...)` splices."""
+    rb = (
+        "class Feed\n"
+        "  public def series\n"
+        "    [1, 2]\n"
+        "  end\n"
+        "  private def talk(topic)\n"
+        "    topic.to_s\n"
+        "  end\n"
+        "  private def inline_id(x) = x\n"
+        "end\n"
+    )
+    revs = extract_skeleton(rb, "feed.rb")
+    _assert_disjoint_invariants(revs, len(rb.splitlines()))
+    rids = [e.event_id.split("::")[-1] for e in revs]
+    assert "Feed.series" in rids and "Feed.talk" in rids and "Feed.inline_id" in rids, rids
+
+    hs = (
+        "module Main where\n\n"
+        'defaultShell = "\\\n'
+        '\\{-# LANGUAGE TemplateHaskell #-}\\n\\\n'
+        '\\"\n\n'
+        "main :: IO ()\n"
+        "main = pure ()\n\n"
+        "$(singletonsOnly [d|\n"
+        "  foo :: Int -> Int\n"
+        "  foo x = x + 1\n"
+        "  |])\n"
+    )
+    hevs = extract_skeleton(hs, "Main.hs")
+    _assert_disjoint_invariants(hevs, len(hs.splitlines()))
+    hids = [e.event_id.split("::")[-1] for e in hevs]
+    assert "main" in hids and "splice_singletonsOnly" in hids, hids
+
+
+def test_tier173_extractors() -> None:
+    """Tier-173 (#847-#851 -> HISTORIC 851 Universal Languages!! Prism v22.0)."""
+    # 1. SAP HANA CDS / ABAP RAP (.asddls/.hdbtable/.xsjs, #847)
+    sp = "define root view entity ZI_Order as select from zorders {\n  key order_id\n}\n"
+    spevs = extract_skeleton(sp, "zi_order.asddls")
+    _assert_disjoint_invariants(spevs, len(sp.splitlines()))
+    assert any("asddls:ZI_Order" in e.event_id for e in spevs)
+
+    # 2. LibreOffice XCU / Scribus SLA / ICML (.xcu/.sla/.icml, #848)
+    lo = '<oor:component-data oor:name="Common">\n  <node oor:name="Misc">\n    <prop oor:name="UseSystemFileDialog"/>\n  </node>\n</oor:component-data>\n'
+    loevs = extract_skeleton(lo, "registry.xcu")
+    _assert_disjoint_invariants(loevs, len(lo.splitlines()))
+    assert any("xcu:prop_UseSystemFileDialog" in e.event_id for e in loevs)
+
+    # 3. Quantum XSF / DFTB+ HSD / mzIdentML (.xsf/.hsd/.mzid, #849)
+    xs = "CRYSTAL\nPRIMVEC\n  2.7 2.7 0.0\nPRIMCOORD\n  2 1\n  Si 0.0 0.0 0.0\n"
+    xevs = extract_skeleton(xs, "si.xsf")
+    _assert_disjoint_invariants(xevs, len(xs.splitlines()))
+    assert any("xsf:xsf_PRIMCOORD" in e.event_id for e in xevs)
+
+    # 4. EDA IPC-2581 / SPICE Analysis (.ipc2581/.meas, #850)
+    ip = '<IPC-2581 revision="B">\n  <Ecad name="MainPCB">\n    <Step name="PCB">\n    </Step>\n  </Ecad>\n</IPC-2581>\n'
+    ievs = extract_skeleton(ip, "board.ipc2581")
+    _assert_disjoint_invariants(ievs, len(ip.splitlines()))
+    assert any("ipc2581:Ecad_MainPCB" in e.event_id for e in ievs)
+
+    # 5. Systemd/WireGuard/Workflow XOML/OBO-JSON (.wireguard/.xoml/.obojson, #851)
+    wg = "[Interface]\nAddress = 10.0.0.1/24\n[Peer]\nAllowedIPs = 10.0.0.2/32\n"
+    wevs = extract_skeleton(wg, "wg0.wireguard")
+    _assert_disjoint_invariants(wevs, len(wg.splitlines()))
+    assert any("wireguard:sec_Peer" in e.event_id for e in wevs)
+
+
+def test_elixir_call_attr_and_scala_tuple_val_chisel_when() -> None:
+    """Wave 179 heals: Elixir `@attr Mod.fn(...)` / `%Struct{...}` attrs and Scala `val (a, b) = ...` + Chisel `when(...)`."""
+    ex = (
+        "defmodule StyleMap do\n"
+        "  @samba_style Style.make_style(\n"
+        "    short_name: \"samba\",\n"
+        "    styles: %{keyword: \"#fff\"}\n"
+        "  )\n"
+        "  def samba_style, do: @samba_style\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "style_map.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    eids = [e.event_id.split("::")[-1] for e in eevs]
+    assert "StyleMap.samba_style" in eids, eids
+    assert any(e.start_line == 2 and e.end_line == 5 for e in eevs), eevs
+
+    sc = (
+        "class DMA extends Module {\n"
+        "  val (loadQ, storeQ) = io.pairs.map { p =>\n"
+        "    (p.a, p.b)\n"
+        "  }.unzip\n"
+        "  when(io.in.fire) {\n"
+        "    busy := true.B\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sc, "DMA.scala")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    sids = [e.event_id.split("::")[-1] for e in sevs]
+    assert "DMA.loadQ" in sids and "DMA.when" in sids, sids
+
+
+def test_tier174_extractors() -> None:
+    """Tier-174 (#852-#856 -> 856 Universal Languages, Prism v22.1)."""
+    # 1. Erlang Leex/Yecc/ErlyDTL (.xrl/.yrl/.dtl, #852)
+    yr = "Nonterminals expr.\nTerminals int '+'.\nRootsymbol expr.\nexpr -> int : '$1'.\nErlang code.\n"
+    yevs = extract_skeleton(yr, "expr.yrl")
+    _assert_disjoint_invariants(yevs, len(yr.splitlines()))
+    assert any("yrl:Rootsymbol" in e.event_id for e in yevs)
+
+    # 2. ATS2 / Clean / Oberon / Curry (.ats/.ob/.clean, #853)
+    at = 'staload "prelude/SATS/list.sats"\nfun sum(n: int): int = n\n'
+    aevs = extract_skeleton(at, "vec.ats")
+    _assert_disjoint_invariants(aevs, len(at.splitlines()))
+    assert any("ats:fun_sum" in e.event_id for e in aevs)
+
+    # 3. LuxRender Scene DSL & Interactive Geometry (.lxs/.kig, #854)
+    lx = 'Camera "perspective"\nWorldBegin\nMakeNamedMaterial "matte_red"\nShape "mesh"\nWorldEnd\n'
+    levs = extract_skeleton(lx, "cornell.lxs")
+    _assert_disjoint_invariants(levs, len(lx.splitlines()))
+    assert any("lxs:MakeNamedMaterial_matte_red" in e.event_id for e in levs)
+
+    # 4. Phylogenetics & HMMER (.mrbayes/.hmmer, #855)
+    mb = "begin data;\n  dimensions ntax=4;\nend;\nbegin mrbayes;\n  mcmc ngen=10000;\nend;\n"
+    mevs = extract_skeleton(mb, "phylo.mrbayes")
+    _assert_disjoint_invariants(mevs, len(mb.splitlines()))
+    assert any("mrbayes:begin_mrbayes" in e.event_id for e in mevs)
+
+    # 5. JetBrains .icls / Sublime / jBPM jPDL / WMLScript (#856)
+    ic = '<scheme name="Darcula">\n  <colors>\n    <option name="CARET_COLOR" value="bbbbbb"/>\n  </colors>\n</scheme>\n'
+    ievs = extract_skeleton(ic, "darcula.icls")
+    _assert_disjoint_invariants(ievs, len(ic.splitlines()))
+    assert any("icls:option_CARET_COLOR" in e.event_id for e in ievs)
+
+
+def test_ocaml_ppx_let_and_julia_multiline_export_block_comment_pluto() -> None:
+    """Wave 180 heals: OCaml PPX `let%expect_test`, Julia multi-line `export` + `#=...=#` leading comments + Pluto.jl notebooks."""
+    ml = (
+        "open Core\n\n"
+        'let%expect_test "Basic tensor usage" =\n'
+        "  print_endline \"ok\";\n"
+        "  [%expect {| ok |}]\n"
+        ";;\n\n"
+        "let%expect_test _ =\n"
+        "  print_endline \"anon\"\n"
+        ";;\n"
+    )
+    mevs = extract_skeleton(ml, "torch_refcount_tests.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mids = [e.event_id.split("::")[-1] for e in mevs]
+    assert "expect_test_Basic_tensor_usage" in mids, mids
+    assert "expect_test" in mids, mids
+
+    jl = (
+        "module GitHub\n\n"
+        "export # owners.jl\n"
+        "       Owner,\n"
+        "       whoami\n\n"
+        "#=\n"
+        "Wolfram derivation\n"
+        "=#\n"
+        "function kern(x)\n"
+        "    return x + 1\n"
+        "end\n"
+        "end\n"
+    )
+    jevs = extract_skeleton(jl, "GitHub.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any(e.kind == "imports" and e.start_line == 3 and e.end_line == 5 for e in jevs), jevs
+    assert any(e.event_id.endswith("::GitHub.kern") and e.start_line == 7 and e.end_line == 12 for e in jevs), jevs
+
+    pluto = (
+        "### A Pluto.jl notebook ###\n"
+        "# v0.19.0\n\n"
+        "using Markdown\n\n"
+        "# ╔═╡ 14c4144e-abc0-4802-8b26-f8f6f6a0ddc0\n"
+        'md"# Design\nNotes"\n\n'
+        "# ╔═╡ bc0da6fe-5b09-4d49-9bd8-e0530fac0186\n"
+        "function sample(x)\n  x + 1\nend\n\n"
+        "# ╔═╡ Cell order:\n"
+        "# ╟─14c4144e-abc0-4802-8b26-f8f6f6a0ddc0\n"
+    )
+    pevs = extract_skeleton(pluto, "design.jl")
+    _assert_disjoint_invariants(pevs, len(pluto.splitlines()))
+    pids = [e.event_id.split("::")[-1] for e in pevs]
+    assert "pluto_header" in pids and "md_Design" in pids and "sample" in pids and "pluto_cell_order" in pids, pids
+
+
+def test_tier175_extractors() -> None:
+    """Tier-175 (#857-#861 -> 861 Universal Languages, Prism v22.2)."""
+    # 1. Qt QML Metadata & wxFormBuilder (.qmltypes/.fbp, #857)
+    qm = 'import QtQuick.tooling 1.2\nModule {\n  Component {\n    name: "QQuickItem"\n    Method { name: "update" }\n  }\n}\n'
+    qevs = extract_skeleton(qm, "plugins.qmltypes")
+    _assert_disjoint_invariants(qevs, len(qm.splitlines()))
+    assert qevs
+
+    # 2. Linux Distro Repo & Ignition (.repo/.ign, #858)
+    rp = "[fedora]\nname=Fedora\nbaseurl=https://example.org/fedora\n[updates]\nname=Updates\n"
+    revs = extract_skeleton(rp, "fedora.repo")
+    _assert_disjoint_invariants(revs, len(rp.splitlines()))
+    assert any("updates" in e.event_id.lower() for e in revs)
+
+    # 3. Picat / Bosque / C2 / Tonel (.pi/.bsq/.c2/.tonel, #859)
+    pi = "import cp.\nmain =>\n  X :: 1..9,\n  solve([X]).\n"
+    pevs = extract_skeleton(pi, "sudoku.pi")
+    _assert_disjoint_invariants(pevs, len(pi.splitlines()))
+    assert any("main" in e.event_id.lower() for e in pevs)
+
+    # 4. SCons / Boost.Build / Tup (.sconstruct/.bjam/.tup, #860)
+    sc = "Import('env')\ndef build_lib(e):\n    return e.StaticLibrary('core', ['a.c'])\n"
+    sevs = extract_skeleton(sc, "app.sconstruct")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert any("build_lib" in e.event_id for e in sevs)
+
+    # 5. OPeNDAP / PREMIS Archival XML (.das/.premis, #861)
+    da = "Attributes {\n  NC_GLOBAL {\n    String title \"SST\";\n  }\n}\n"
+    devs = extract_skeleton(da, "sst.das")
+    _assert_disjoint_invariants(devs, len(da.splitlines()))
+    assert any("NC_GLOBAL" in e.event_id for e in devs)
+
+
+def test_ruby_toplevel_dsl_do_block_after_require() -> None:
+    """Wave 181 heal: Ruby top-level `Rails.application.configure do ... end` DSL blocks after `require`."""
+    rb = (
+        'require "active_support/core_ext/integer/time"\n\n'
+        "Rails.application.configure do\n"
+        "  config.eager_load = true\n"
+        "  config.log_level = :info\n"
+        "end\n"
+    )
+    revs = extract_skeleton(rb, "production.rb")
+    _assert_disjoint_invariants(revs, len(rb.splitlines()))
+    assert revs[0].kind == "imports" and revs[0].end_line == 1
+    assert any(e.kind == "block" and "Rails.application.configure" in e.event_id and e.start_line == 3 and e.end_line == 6 for e in revs), revs
+
+
+def test_tier176_extractors() -> None:
+    """Tier-176 (#862-#866 -> 866 Universal Languages, Prism v22.3)."""
+    # 1. Apache Cocoon / Axis WSDD / Jakarta Faces (.xmap/.wsdd/.faces, #862)
+    xm = '<map:sitemap>\n  <map:pipelines>\n    <map:pipeline>\n      <map:match pattern="*.html"/>\n    </map:pipeline>\n  </map:pipelines>\n</map:sitemap>\n'
+    xevs = extract_skeleton(xm, "sitemap.xmap")
+    _assert_disjoint_invariants(xevs, len(xm.splitlines()))
+    assert any("xmap:match_html" in e.event_id for e in xevs)
+
+    # 2. Vector VRL / Logstash / Icinga / ALFA (.vrl/.icinga/.alfa, #863)
+    vr = '.parsed = parse_json!(.message)\nif .parsed.ok {\n  .tag = "ok"\n}\n'
+    vevs = extract_skeleton(vr, "remap.vrl")
+    _assert_disjoint_invariants(vevs, len(vr.splitlines()))
+    assert any("vrl:assign_parsed" in e.event_id for e in vevs)
+
+    # 3. SATySFi / SILE / MyST / Zim (.saty/.satyh/.sile/.zim, #864)
+    st = '@require: stdja\nmodule Math : sig\n  val norm : int -> int\nend = struct\n  let norm x = x\nend\n'
+    sevs = extract_skeleton(st, "paper.saty")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert any("saty:mod_Math" in e.event_id for e in sevs)
+
+    # 4. Unicon / PL/M / ALGOL / Urbi (.unicon/.plm/.algol, #865)
+    un = 'package graph\nclass Node(id)\n  method label()\n    return id\n  end\nend\n'
+    uevs = extract_skeleton(un, "graph.unicon")
+    _assert_disjoint_invariants(uevs, len(un.splitlines()))
+    assert any("unicon:class_Node" in e.event_id for e in uevs)
+
+    # 5. Synth Patch / QGIS WKT CRS (.qpj/.synth/.rack, #866)
+    qp = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]]]\n'
+    qevs = extract_skeleton(qp, "wgs84.qpj")
+    _assert_disjoint_invariants(qevs, len(qp.splitlines()))
+    assert any("qpj:geogcs_WGS_84" in e.event_id for e in qevs)
+
+
+def test_ocaml_comment_char_literal_and_unindented_functor_struct() -> None:
+    """Wave 182 heals: OCaml `(* '\"' *)` char literal inside comments + unindented `module Make = struct` body."""
+    ml = (
+        "module Make (X : S) =\n"
+        "struct\n"
+        "open Printf\n"
+        "let f = function\n"
+        "  | '\"' -> 1 (* '\"' *)\n"
+        "  | _ -> 0\n"
+        "let after_comment x = x + 1\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "package.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mids = [e.event_id.split("::")[-1] for e in mevs]
+    assert "Make.f" in mids and "Make.after_comment" in mids, mids
+
+
+def test_tier177_extractors() -> None:
+    """Tier-177 (#867-#871 -> 871 Universal Languages, Prism v22.4)."""
+    # 1. WeChat / Alipay Mini-Program (.wxml/.wxss, #867)
+    wx = '<wxs module="fmt" src="./fmt.wxs"/>\n<template name="card">\n  <view class="box">{{title}}</view>\n</template>\n'
+    wevs = extract_skeleton(wx, "index.wxml")
+    _assert_disjoint_invariants(wevs, len(wx.splitlines()))
+    assert any("wxml:template_card" in e.event_id for e in wevs)
+
+    # 2. PowerBuilder / SAP ABAP / Easytrieve (.sru/.clas/.ezt, #868)
+    pb = "forward\nglobal type n_calc from nonvisualobject\nend type\npublic function long of_add(long a, long b)\nreturn a + b\nend function\n"
+    pevs = extract_skeleton(pb, "n_calc.sru")
+    _assert_disjoint_invariants(pevs, len(pb.splitlines()))
+    assert any("sru:function_long_of_add" in e.event_id for e in pevs)
+
+    # 3. BioWare NWScript / LSL+ / Adv3 / RGSS (.nss/.lslp/.adv3, #869)
+    nw = '#include "nw_i0_generic"\nvoid main()\n{\n  DetermineCombatRound();\n}\n'
+    nevs = extract_skeleton(nw, "ai_combat.nss")
+    _assert_disjoint_invariants(nevs, len(nw.splitlines()))
+    assert any("nss:main" in e.event_id for e in nevs)
+
+    # 4. Akoma Ntoso Legal XML / RuleML / DOORS DXL (.akn/.dxl, #870)
+    ak = '<akomaNtoso>\n  <act name="statute">\n    <body>\n      <article eId="art_1"><content><p>Text</p></content></article>\n    </body>\n  </act>\n</akomaNtoso>\n'
+    aevs = extract_skeleton(ak, "bill.akn")
+    _assert_disjoint_invariants(aevs, len(ak.splitlines()))
+    assert any("akn:article_art_1" in e.event_id for e in aevs)
+
+    # 5. FANUC KAREL / PLCopen TC6 / Siemens UDT-FB (.kl/.tc6/.udt, #871)
+    kl = "PROGRAM pick_place\nROUTINE move_home\nBEGIN\n  MOVE TO home_pos\nEND move_home\nBEGIN\n  move_home\nEND pick_place\n"
+    kevs = extract_skeleton(kl, "pick.kl")
+    _assert_disjoint_invariants(kevs, len(kl.splitlines()))
+    assert any("kl:routine_move_home" in e.event_id for e in kevs)
+
+
+def test_kotlin_multiline_ctor_annot_and_elixir_multiline_do_map() -> None:
+    """Wave 183 heals: Kotlin multi-line `@Deprecated(...)` on primary constructor + Elixir multi-line `do: %{... fn -> end ...}`."""
+    kt = (
+        "public class Controller\n"
+        "@Deprecated(\n"
+        '    "old",\n'
+        ")\n"
+        "@RestrictTo(Scope.LIB)\n"
+        "internal constructor(val x: Int) {\n"
+        "    public fun activate() {\n"
+        "        println(x)\n"
+        "    }\n"
+        "}\n"
+    )
+    kevs = extract_skeleton(kt, "Controller.kt")
+    _assert_disjoint_invariants(kevs, len(kt.splitlines()))
+    kids = [e.event_id.split("::")[-1] for e in kevs]
+    assert "Controller" in kids and "Controller.activate" in kids, kids
+
+    ex = (
+        "defmodule Fixtures do\n"
+        "  def generic,\n"
+        "    do: %{\n"
+        '      "a" => fn x ->\n'
+        "        %{status: x}\n"
+        "      end,\n"
+        '      "b" => 2\n'
+        "    }\n"
+        "  def ok, do: :ok\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "fixtures.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    assert any(e.event_id.endswith("::Fixtures.generic") and e.start_line == 2 and e.end_line == 8 for e in eevs), eevs
+
+
+def test_tier178_extractors() -> None:
+    """Tier-178 (#872-#876 -> 876 Universal Languages, Prism v22.5)."""
+    # 1. Kaitai Struct & TextProto (.ksy/.txtpb, #872)
+    ks = "meta:\n  id: elf\nseq:\n  - id: magic\ntypes:\n  header:\n    seq:\n      - id: bits\n"
+    kevs = extract_skeleton(ks, "elf.ksy")
+    _assert_disjoint_invariants(kevs, len(ks.splitlines()))
+    assert any("ksy:type_header" in e.event_id for e in kevs)
+
+    # 2. Swift Module Interface & dconf (.swiftinterface/.dconf, #873)
+    sw = "import Swift\npublic struct Span {\n  public func count() -> Int\n}\n"
+    sevs = extract_skeleton(sw, "Core.swiftinterface")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any("swiftinterface:struct_Span" in e.event_id for e in sevs)
+
+    # 3. Soot JVM IR (.jimple/.shimple, #874)
+    jm = "public class Main extends java.lang.Object {\n  public static void main(java.lang.String[]) {\n    return;\n  }\n}\n"
+    jevs = extract_skeleton(jm, "Main.jimple")
+    _assert_disjoint_invariants(jevs, len(jm.splitlines()))
+    assert any("jimple:main" in e.event_id for e in jevs)
+
+    # 4. Kakoune Script (.kak, #875)
+    kk = "provide-module lsp %{\n  define-command lsp-hover %{ nop }\n}\n"
+    kkevs = extract_skeleton(kk, "lsp.kak")
+    _assert_disjoint_invariants(kkevs, len(kk.splitlines()))
+    assert any("kak:define-command_lsp-hover" in e.event_id for e in kkevs)
+
+    # 5. CPLEX OPL / Xpress Mosel / NPL (.opl/.mosel/.npl, #876)
+    op = "tuple Food { string name; float cost; }\nminimize sum(f in Foods) f.cost;\n"
+    oevs = extract_skeleton(op, "diet.opl")
+    _assert_disjoint_invariants(oevs, len(op.splitlines()))
+    assert any("opl:tuple_Food" in e.event_id for e in oevs)
+
+
+def test_julia_standalone_docstring_and_haskell_comma_first_module_export() -> None:
+    """Wave 184 heals: Julia standalone `\"\"\"...\"\"\"\\nSym` docstrings + Haskell comma-first col-0 module export lists."""
+    jl = (
+        '"""\n'
+        "`LatticePresets` submodule docs.\n"
+        '"""\n'
+        "LatticePresets\n\n"
+        '"""\n'
+        "Doc for `add`.\n"
+        '"""\n'
+        "function add(x, y)\n"
+        "    return x + y\n"
+        "end\n"
+    )
+    jevs = extract_skeleton(jl, "docstrings.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any(e.kind == "doc" and e.event_id.endswith("::doc:LatticePresets") and e.start_line == 1 and e.end_line == 4 for e in jevs), jevs
+    assert any(e.kind == "func" and e.event_id.endswith("::add") and e.start_line == 6 and e.end_line == 11 for e in jevs), jevs
+
+    hs = (
+        "module Prometheus (\n"
+        "    registerIO\n"
+        ",   register\n"
+        ",   Counter\n"
+        ") where\n"
+        "import Data.Text\n"
+    )
+    hevs = extract_skeleton(hs, "Prometheus.hs")
+    _assert_disjoint_invariants(hevs, len(hs.splitlines()))
+    assert any(e.event_id.endswith("::Prometheus") and e.start_line == 1 and e.end_line == 5 for e in hevs), hevs
+
+
+def test_tier179_extractors() -> None:
+    """Tier-179 (#877-#881 -> 881 Universal Languages, Prism v22.6)."""
+    # 1. Arduino Sketch (.ino, #877)
+    ino = "#include <Arduino.h>\nvoid setup() {\n  pinMode(13, OUTPUT);\n}\nvoid loop() {\n  digitalWrite(13, HIGH);\n}\n"
+    ievs = extract_skeleton(ino, "blink.ino")
+    _assert_disjoint_invariants(ievs, len(ino.splitlines()))
+    assert any(e.event_id.endswith("::setup") for e in ievs)
+
+    # 2. Houdini VEX & OGRE Material (.vfl/.material, #878)
+    vf = "#include <math.h>\nsurface plastic(float r = 0.2) {\n  Cf = diffuse(N);\n}\n"
+    vevs = extract_skeleton(vf, "noise.vfl")
+    _assert_disjoint_invariants(vevs, len(vf.splitlines()))
+    assert any("vfl:surface_plastic" in e.event_id for e in vevs)
+
+    # 3. FASTBuild / EasyBuild / Skylark (.bff/.easyconfig/.sky, #879)
+    bf = "Settings { .CachePath = '/tmp' }\nLibrary('core') {\n  .CompilerInputPath = 'src/'\n}\n"
+    bevs = extract_skeleton(bf, "fbuild.bff")
+    _assert_disjoint_invariants(bevs, len(bf.splitlines()))
+    assert any("bff:Library_core" in e.event_id for e in bevs)
+
+    # 4. Gauge / Tavern / Venom QA (.cpt/.tavern/.venom, #880)
+    cp = "# Login as <user>\n* Navigate to login\n* Enter <user>\n"
+    cevs = extract_skeleton(cp, "login.cpt")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("cpt:step_Login_as_user" in e.event_id for e in cevs)
+
+    # 5. BibTeX BBL / Pajek / OpenFOAM (.bbl/.paj/.openfoam, #881)
+    pj = "*Vertices 2\n1 \"A\"\n2 \"B\"\n*Edges\n1 2 1.0\n"
+    pevs = extract_skeleton(pj, "net.paj")
+    _assert_disjoint_invariants(pevs, len(pj.splitlines()))
+    assert any("paj:paj_edges" in e.event_id for e in pevs)
+
+
+def test_ocaml_functor_inline_sig_param_body() -> None:
+    """Wave 185 heal: OCaml functor with inline `(AM: sig ... end) = struct` finds body `struct`, not param `sig`."""
+    ml = (
+        "module MakeOps\n"
+        "    (L: LANGUAGE)\n"
+        "    (AM: sig\n"
+        "       val make : int -> int\n"
+        "     end) =\n"
+        "struct\n"
+        "  let new_class x = x + 1\n"
+        "  let add_enode y = y * 2\n"
+        "end\n"
+    )
+    evs = extract_skeleton(ml, "generic.ml")
+    _assert_disjoint_invariants(evs, len(ml.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert "MakeOps.new_class" in ids and "MakeOps.add_enode" in ids, ids
+
+
+def test_tier180_extractors() -> None:
+    """Tier-180 (#882-#886 -> 886 Universal Languages, Prism v22.7)."""
+    # 1. AviSynth / DaVinci DCTL / JSFX Media (.avs/.dctl/.jsfx-inc, #882)
+    av = 'LoadPlugin("mvtools2.dll")\nfunction Denoise(clip c) {\n  return c\n}\n'
+    aevs = extract_skeleton(av, "denoise.avs")
+    _assert_disjoint_invariants(aevs, len(av.splitlines()))
+    assert any("avs:Denoise" in e.event_id for e in aevs)
+
+    # 2. Inko / Fantom / Umka / Cyber (.inko/.fan/.umka, #883)
+    ik = "import std.net.ip\nclass pub Socket {\n  fn pub read -> Int {\n    0\n  }\n}\n"
+    ievs = extract_skeleton(ik, "net.inko")
+    _assert_disjoint_invariants(ievs, len(ik.splitlines()))
+    assert any("inko:Socket" in e.event_id for e in ievs) and any("inko:read" in e.event_id for e in ievs)
+
+    # 3. Wannier90 / PLUMED / CERN MAD-X (.win/.plumed/.madx, #884)
+    wn = "num_wann = 8\nbegin projections\nSi:sp3\nend projections\n"
+    wevs = extract_skeleton(wn, "silicon.win")
+    _assert_disjoint_invariants(wevs, len(wn.splitlines()))
+    assert any("win:block_projections" in e.event_id for e in wevs)
+
+    # 4. Scheme Dialects & Aleo/Sophia Contracts (.aleo/.aes/.gerbil, #885)
+    al = "program token.aleo;\nrecord Token:\n  owner as address.private;\ntransition mint:\n  input r0 as address.private;\n"
+    alevs = extract_skeleton(al, "token.aleo")
+    _assert_disjoint_invariants(alevs, len(al.splitlines()))
+    assert any("aleo:transition_mint" in e.event_id for e in alevs)
+
+    # 5. Cloud Devfile / Kustomization / CFEngine (.devfile/.cfengine, #886)
+    df = "schemaVersion: 2.2.0\ncomponents:\n  - name: tools\n"
+    devs = extract_skeleton(df, "app.devfile")
+    _assert_disjoint_invariants(devs, len(df.splitlines()))
+    assert any("devfile:item_tools" in e.event_id for e in devs)
+
+
+def test_cpp_same_line_namespace_and_struct_disjoint() -> None:
+    """Wave 186 real-OSS heal: `namespace A::B{struct Foo{...` opening on the same line stays strictly disjoint."""
+    src = (
+        "#pragma once\n"
+        "#include <vector>\n"
+        "namespace Tegra::Engines{struct EngineInterface{int calls{};\n"
+        " EngineInterface(){calls=0;}\n"
+        " void CallMethod(int a){calls+=a;}\n"
+        "};}\n"
+    )
+    evs = extract_skeleton(src, "engine_interface.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("Tegra.Engines" in e.event_id for e in evs)
+    assert any("EngineInterface.CallMethod" in e.event_id for e in evs)
+
+    # Also test same-line `extern "C" {` empty block & `namespace X { typedef struct S {`
+    src2 = (
+        "int a = 1; extern \"C\" {\n"
+        "}\n"
+        "namespace X { typedef struct Vtable {\n"
+        "  int (*open)(void*);\n"
+        "  int (*close)(void*);\n"
+        "} Vtable; }\n"
+    )
+    evs2 = extract_skeleton(src2, "vtable.h")
+    _assert_disjoint_invariants(evs2, len(src2.splitlines()))
+
+
+def test_tier181_extractors() -> None:
+    """Tier-181 (#887-#891 -> 891 Universal Languages, Prism v22.8)."""
+    # 1. Apertium MT & VISL CG-3 (.dix/.rlx, #887)
+    dix = '<dictionary>\n  <pardefs>\n    <pardef n="cat__n">\n      <e><p><l/><r><s n="n"/></p></e>\n    </pardef>\n  </pardefs>\n</dictionary>\n'
+    devs = extract_skeleton(dix, "en.dix")
+    _assert_disjoint_invariants(devs, len(dix.splitlines()))
+    assert any("dix:pardef_cat__n" in e.event_id for e in devs)
+
+    cg = 'DELIMITERS = "<.>" ;\nLIST N = n ;\nSECTION\nREMOVE N IF (1C V) ;\n'
+    cevs = extract_skeleton(cg, "rules.rlx")
+    _assert_disjoint_invariants(cevs, len(cg.splitlines()))
+    assert any("rlx:list_N" in e.event_id for e in cevs)
+
+    # 2. DELPH-IN HPSG TDL (.tdl, #888)
+    tdl = "noun-lex := basic-noun-lex &\n  [ SYNSEM.LOCAL.CAT.HEAD noun ].\n"
+    tevs = extract_skeleton(tdl, "lex.tdl")
+    _assert_disjoint_invariants(tevs, len(tdl.splitlines()))
+    assert any("tdl:type_noun-lex" in e.event_id for e in tevs)
+
+    # 3. OpenFL/Lime NMML & QSP (.nmml/.qsrc, #889)
+    nmml = '<project>\n  <meta title="Demo" />\n  <haxelib name="openfl" />\n  <assets path="assets" />\n</project>\n'
+    nevs = extract_skeleton(nmml, "project.nmml")
+    _assert_disjoint_invariants(nevs, len(nmml.splitlines()))
+    assert any("nmml:haxelib_openfl" in e.event_id for e in nevs)
+
+    # 4. Retro 6502/6809 Asm & Graphviz (.asm65/.neato, #890)
+    a65 = "RESET:\n  LDA #$00\n  RTS\n"
+    aevs = extract_skeleton(a65, "boot.asm65")
+    _assert_disjoint_invariants(aevs, len(a65.splitlines()))
+    assert any("asm65:RESET" in e.event_id for e in aevs)
+
+    # 5. GraphQL Schema .gqls & PowerQuery (.gqls/.powerquery, #891)
+    gql = "type Query {\n  user(id: ID!): User\n}\ntype User {\n  id: ID!\n}\n"
+    gevs = extract_skeleton(gql, "schema.gqls")
+    _assert_disjoint_invariants(gevs, len(gql.splitlines()))
+    assert any("gqls:type_Query" in e.event_id for e in gevs)
+
+
+def test_ocaml_mixed_body_indent_and_cppo() -> None:
+    """Wave 187 real-OSS heal: OCaml sig/struct with over-indented first `type` + col-0 cppo `#if`."""
+    src = (
+        "module List :\n"
+        "    sig\n"
+        "    type 'a t = 'a list\n"
+        "#if OCAML >= 408\n"
+        "    = [] | (::) of 'a * 'a list\n"
+        "#endif\n"
+        "\n"
+        "  val init : int -> (int -> 'a) -> 'a list\n"
+        "  (** builds a list *)\n"
+        "\n"
+        "  val make : int -> 'a -> 'a list\n"
+        "val equal : ('a -> 'a -> bool) -> 'a list -> 'a list -> bool\n"
+        "  exception Empty_list\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "extList.mli")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any("List.init" in i for i in ids), ids
+    assert any("List.make" in i for i in ids), ids
+    assert any("List.Empty_list" in i for i in ids), ids
+
+
+def test_tier182_extractors() -> None:
+    """Tier-182 (#892-#896 -> 896 Universal Languages, Prism v22.9)."""
+    # 1. GitHub CodeQL (.ql/.qll, #892)
+    ql = "import python\nclass TaintConfig extends DataFlow::Configuration {\n  override predicate isSource(DataFlow::Node src) { any() }\n}\nfrom TaintConfig c select c\n"
+    qevs = extract_skeleton(ql, "taint.ql")
+    _assert_disjoint_invariants(qevs, len(ql.splitlines()))
+    assert any("ql:TaintConfig" in e.event_id for e in qevs) and any("ql:isSource" in e.event_id for e in qevs)
+
+    # 2. Beckhoff TwinCAT 3 IEC 61131-3 XML (.tcpou, #893)
+    tc = '<TcPlcObject>\n  <POU Name="FB_Motor">\n    <Declaration><![CDATA[FUNCTION_BLOCK FB_Motor\nVAR_INPUT\n  bEnable : BOOL;\nEND_VAR]]></Declaration>\n  </POU>\n</TcPlcObject>\n'
+    tevs = extract_skeleton(tc, "FB_Motor.tcpou")
+    _assert_disjoint_invariants(tevs, len(tc.splitlines()))
+    assert any("tcpou:FB_Motor" in e.event_id for e in tevs)
+
+    # 3. FreeFEM++ PDE/FEM (.edp, #894)
+    edp = 'load "UMFPACK64"\nborder C(t=0, 2*pi){x=cos(t); y=sin(t);}\nfunc f = x^2 + y^2;\nproblem Poisson(u, v) = int2d(Th)(dx(u)*dx(v));\n'
+    eevs = extract_skeleton(edp, "poisson.edp")
+    _assert_disjoint_invariants(eevs, len(edp.splitlines()))
+    assert any("edp:Poisson" in e.event_id for e in eevs)
+
+    # 4. Blizzard WurstScript (.wurst, #895)
+    ws = "package HeroSpells\nimport UnitObjEditing\npublic class Fireball\n  function cast() returns boolean\n    return true\n"
+    wevs = extract_skeleton(ws, "Fireball.wurst")
+    _assert_disjoint_invariants(wevs, len(ws.splitlines()))
+    assert any("wurst:Fireball" in e.event_id for e in wevs) and any("wurst:cast" in e.event_id for e in wevs)
+
+    # 5. GHC C-- (.cmm, #896)
+    cmm = '#include "Cmm.h"\nINFO_TABLE(stg_BLACKHOLE, 0, 1)\n{ return; }\nstg_gc_enter_1 () {\n  jump stg_gc_noregs;\n}\n'
+    cevs = extract_skeleton(cmm, "StgMiscClosures.cmm")
+    _assert_disjoint_invariants(cevs, len(cmm.splitlines()))
+    assert any("cmm:stg_BLACKHOLE" in e.event_id for e in cevs) and any("cmm:stg_gc_enter_1" in e.event_id for e in cevs)
+
+
+def test_wave188_elixir_multiline_do_colon_ocaml_nested_struct_scala3_given_with() -> None:
+    """Wave 188 triple real-OSS heal: Elixir `defp x,\n do:\n expr`, OCaml nested `module` w/ local `let..in`, Scala 3 `given X with`."""
+    ex = (
+        "defmodule Xema.SchemaValidator do\n"
+        "  defp schema,\n"
+        "    do:\n"
+        "      struct(Xema,\n"
+        "        refs: %{a: 1}\n"
+        "      )\n"
+        "  def validate!(data) do\n"
+        "    data\n"
+        "  end\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex, "schema_validator.ex")
+    _assert_disjoint_invariants(xevs, len(ex.splitlines()))
+    sc = [e for e in xevs if e.event_id.endswith(".schema")]
+    assert sc and sc[0].end_line == 6, sc
+
+    ml = (
+        "module Make (M : S) = struct\n"
+        "  module Encoder = struct\n"
+        "    let i8 = 8\n"
+        "    let make_var ctx =\n"
+        "      let a = 1 in\n"
+        "      let b = 2 in\n"
+        "      let c = 3 in\n"
+        "      a + b + c\n"
+        "    module Bool_impl = struct\n"
+        "      let true_ = true\n"
+        "      let false_ = false\n"
+        "    end\n"
+        "  end\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "mappings.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mids = [e.event_id for e in mevs]
+    assert any("Encoder.Bool_impl" in i for i in mids), mids
+    assert any("Encoder.Bool_impl.true_" in i for i in mids), mids
+
+    sc3 = (
+        "package demo\n"
+        "given SVAApi with\n"
+        "  def posedge(c: Int): Int =\n"
+        "    c + 1\n"
+        "  def negedge(c: Int): Int =\n"
+        "    c - 1\n"
+    )
+    sevs = extract_skeleton(sc3, "SVAApi.scala")
+    _assert_disjoint_invariants(sevs, len(sc3.splitlines()))
+    sids = [e.event_id for e in sevs]
+    assert any("SVAApi.posedge" in i for i in sids), sids
+    assert any("SVAApi.negedge" in i for i in sids), sids
+
+
+def test_tier183_extractors() -> None:
+    """Tier-183 (#897-#901 -> HISTORIC 901 UNIVERSAL LANGUAGES!!, Prism v23.0)."""
+    # 1. GUIDO Music Notation & Chiptune MML (.gmn/.famistudio, #897)
+    gmn = '{\n[ \\title<"Prelude"> \\clef<"g"> c/4 d e f ],\n[ \\clef<"f"> c1/2 g0 ]\n}\n'
+    gevs = extract_skeleton(gmn, "bach.gmn")
+    _assert_disjoint_invariants(gevs, len(gmn.splitlines()))
+    assert any("gmn:voice_1" in e.event_id for e in gevs)
+
+    # 2. ASTRON LOFAR Radio Astronomy (.parset/.skymodel, #898)
+    ps = "msin = L12345.MS\nsteps = [preflagger, gaincal]\ngaincal.caltype = diagonal\n"
+    pevs = extract_skeleton(ps, "dp3.parset")
+    _assert_disjoint_invariants(pevs, len(ps.splitlines()))
+    assert any("parset:gaincal" in e.event_id for e in pevs)
+
+    # 3. MODFLOW-6 Groundwater Hydrology (.mfsim/.tdis, #899)
+    mf = "BEGIN OPTIONS\n  MEMORY_PRINT_OPTION ALL\nEND OPTIONS\nBEGIN TIMING\n  TDIS6 sim.tdis\nEND TIMING\n"
+    mevs = extract_skeleton(mf, "sim.mfsim")
+    _assert_disjoint_invariants(mevs, len(mf.splitlines()))
+    assert any("mfsim:TIMING" in e.event_id for e in mevs)
+
+    # 4. FreeRADIUS & Enterprise Telecom (.raddict, #900)
+    rd = "$INCLUDE dictionary.rfc2865\nVENDOR Example 9999\nATTRIBUTE Example-Role 1 string\n"
+    revs = extract_skeleton(rd, "dict.raddict")
+    _assert_disjoint_invariants(revs, len(rd.splitlines()))
+    assert any("raddict:vendor_Example" in e.event_id for e in revs)
+
+    # 5. ArnoldC & KUKA/MELFA Robotics (.arnoldc/.kfd, #901)
+    ar = "LISTEN TO ME VERY CAREFULLY greet\n  TALK TO THE HAND \"hi\"\nHASTA LA VISTA, BABY\nIT'S SHOWTIME\n  DO IT NOW greet\nYOU HAVE BEEN TERMINATED\n"
+    aevs = extract_skeleton(ar, "hello.arnoldc")
+    _assert_disjoint_invariants(aevs, len(ar.splitlines()))
+    assert any("arnoldc:greet" in e.event_id for e in aevs)
+
+
+def test_julia_multiline_paren_macro_block() -> None:
+    """Wave 189 real-OSS heal (decapodes_jl): top-level/module multi-line `@macro(\n ... \n)` calls."""
+    jl = (
+        "module Physics\n"
+        "using DiagrammaticEquations\n"
+        '@docapode("Ficks Law"\n'
+        '  ,"url"\n'
+        "  ,ficks_law\n"
+        "  ,begin\n"
+        "    C::Form0\n"
+        "  end\n"
+        ")\n"
+        "end\n"
+    )
+    evs = extract_skeleton(jl, "Physics.jl")
+    _assert_disjoint_invariants(evs, len(jl.splitlines()))
+    mac = [e for e in evs if "@docapode" in e.event_id]
+    assert mac and mac[0].start_line == 3 and mac[0].end_line == 9, evs
+
+
+def test_tier184_extractors() -> None:
+    """Tier-184 (#902-#906 -> 906 Universal Languages, Prism v23.1)."""
+    # 1. Catala Legal PL & Accord Concerto (.catala_en/.cto, #902)
+    cat = "# Income Tax\ndeclaration scope TaxCalc:\n  input income content money\nscope TaxCalc:\n  definition tax equals income\n"
+    cevs = extract_skeleton(cat, "tax.catala_en")
+    _assert_disjoint_invariants(cevs, len(cat.splitlines()))
+    assert any("catala_en:TaxCalc" in e.event_id for e in cevs)
+
+    cto = "namespace org.accordproject.demo\nimport org.accordproject.time.Duration\nconcept Address {\n  o String city\n}\n"
+    ctevs = extract_skeleton(cto, "model.cto")
+    _assert_disjoint_invariants(ctevs, len(cto.splitlines()))
+    assert any("cto:Address" in e.event_id for e in ctevs)
+
+    # 2. openEHR Archetype ADL (.adl, #903)
+    adl = "archetype (adl_version=1.4)\n  openEHR-EHR-OBSERVATION.blood_pressure.v2\ndefinition\n  OBSERVATION[at0000] matches { * }\nontology\n  term_definitions = <*>\n"
+    aevs = extract_skeleton(adl, "bp.adl")
+    _assert_disjoint_invariants(aevs, len(adl.splitlines()))
+    assert any("adl:definition" in e.event_id for e in aevs)
+
+    # 3. Qlik Sense Load Script (.qvs, #904)
+    qvs = "///$tab Main\nSET ThousandSep=',';\nSUB LoadSales(pYear)\nSales:\nLOAD * FROM sales.qvd;\nEND SUB\n"
+    qevs = extract_skeleton(qvs, "load.qvs")
+    _assert_disjoint_invariants(qevs, len(qvs.splitlines()))
+    assert any("qvs:LoadSales" in e.event_id for e in qevs)
+
+    # 4. TI XDCtools (.xs, #905)
+    xs = 'var BIOS = xdc.useModule("ti.sysbios.BIOS");\nfunction module$use() {\n  BIOS.heapSize = 4096;\n}\n'
+    xevs = extract_skeleton(xs, "cfg.xs")
+    _assert_disjoint_invariants(xevs, len(xs.splitlines()))
+    assert any("xs:module_use" in e.event_id for e in xevs)
+
+    # 5. Interactive Fiction Dialog (.dg, #906)
+    dg = "#hallway\n(name *) dark hallway\n(intro)\n  Welcome to the manor.\n"
+    devs = extract_skeleton(dg, "game.dg")
+    _assert_disjoint_invariants(devs, len(dg.splitlines()))
+    assert any("dg:hallway" in e.event_id for e in devs)
+
+
+def test_tier185_extractors() -> None:
+    """Tier-185 (#907-#911 -> 911 Universal Languages, Prism v23.2)."""
+    # 1. Blackmagic Fusion Macro (.setting, #907)
+    fs = "{\n  Tools = ordered() {\n    GlowMacro = MacroOperator {\n      Inputs = ordered() {}\n    }\n  }\n}\n"
+    fevs = extract_skeleton(fs, "fx.setting")
+    _assert_disjoint_invariants(fevs, len(fs.splitlines()))
+    assert any("setting:GlowMacro" in e.event_id for e in fevs)
+
+    # 2. Bebop RPC & PL/pgSQL (.bop/.plpgsql, #908)
+    bop = 'import "common.bop"\nstruct Vec3 {\n  float32 x;\n}\n'
+    bevs = extract_skeleton(bop, "msg.bop")
+    _assert_disjoint_invariants(bevs, len(bop.splitlines()))
+    assert any("bop:Vec3" in e.event_id for e in bevs)
+
+    # 3. CMake CTest (.ctest, #909)
+    ct = "include(CTest)\nfunction(run_suite name)\n  ctest_test()\nendfunction()\n"
+    cevs = extract_skeleton(ct, "run.ctest")
+    _assert_disjoint_invariants(cevs, len(ct.splitlines()))
+    assert any("ctest:run_suite" in e.event_id for e in cevs)
+
+    # 4. Screenplay Markdown & FIGlet (.spmd/.flf, #910)
+    sp = "# Act I\nINT. LAB - NIGHT\nThe oscilloscope glows.\n"
+    sevs = extract_skeleton(sp, "s.spmd")
+    _assert_disjoint_invariants(sevs, len(sp.splitlines()))
+    assert any("spmd:Act_I" in e.event_id for e in sevs)
+
+    # 5. KUKA Industrial Robot .src (#911)
+    kk = "&ACCESS RVP\nGLOBAL DEF WeldPath()\n  ;FOLD INI\n  PTP HOME\n  ;ENDFOLD\nEND\n"
+    kevs = extract_skeleton(kk, "weld.src")
+    _assert_disjoint_invariants(kevs, len(kk.splitlines()))
+    assert any("src:WeldPath" in e.event_id for e in kevs)
+
+
+def test_tier186_extractors() -> None:
+    """Tier-186 (#912-#916 -> 916 Universal Languages, Prism v23.3)."""
+    # 1. 1C:Enterprise / OneScript BSL (.bsl, #912)
+    bsl = "#Region Public\nProcedure HandleEvent(Args) Export\n  Return;\nEndProcedure\n#EndRegion\n"
+    bevs = extract_skeleton(bsl, "mod.bsl")
+    _assert_disjoint_invariants(bevs, len(bsl.splitlines()))
+    assert any("bsl:HandleEvent" in e.event_id for e in bevs)
+
+    # 2. Wenyan Classical Chinese PL (.wy, #913)
+    wy = "吾有一術。名之曰「斐」。\n  乃得一。\n是謂「斐」之術也。\n"
+    wevs = extract_skeleton(wy, "fib.wy")
+    _assert_disjoint_invariants(wevs, len(wy.splitlines()))
+    assert any("wy:decl_L1" in e.event_id for e in wevs)
+
+    # 3. Cornell Calyx Hardware Accelerator IR (.futil, #914)
+    ft = 'import "primitives/core.futil";\ncomponent main() -> () {\n  cells { r = std_reg(32); }\n  wires {}\n  control {}\n}\n'
+    fevs = extract_skeleton(ft, "alu.futil")
+    _assert_disjoint_invariants(fevs, len(ft.splitlines()))
+    assert any("futil:main" in e.event_id for e in fevs)
+
+    # 4. Hyperscript (._hs, #915)
+    hs = "behavior Draggable\n  on pointerdown\n    add .dragging to me\nend\n"
+    hevs = extract_skeleton(hs, "ui._hs")
+    _assert_disjoint_invariants(hevs, len(hs.splitlines()))
+    assert any("_hs:Draggable" in e.event_id for e in hevs)
+
+    # 5. Quantum ESPRESSO (.pwi, #916)
+    pw = "&CONTROL\n  calculation = 'scf'\n/\n&SYSTEM\n  nat = 2\n/\nATOMIC_SPECIES\n  Si 28.086 Si.UPF\n"
+    pevs = extract_skeleton(pw, "si.pwi")
+    _assert_disjoint_invariants(pevs, len(pw.splitlines()))
+    assert any("pwi:CONTROL" in e.event_id for e in pevs)
+
+
+def test_wave192_elixir_ash_dsl_and_julia_triple_quoted_assign() -> None:
+    """Wave 192 double real-OSS heal: Elixir Ash/Spark 0-arg DSL `do ... end` blocks & Julia `x = \"\"\"...\"\"\"`."""
+    ex = (
+        "defmodule Radiator.Accounts.User do\n"
+        "  use Ash.Resource, domain: Radiator.Accounts\n"
+        "  authentication do\n"
+        "    tokens do\n"
+        "      enabled? true\n"
+        "    end\n"
+        "  end\n"
+        "  attributes do\n"
+        "    uuid_primary_key :id\n"
+        "  end\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex, "user.ex")
+    _assert_disjoint_invariants(xevs, len(ex.splitlines()))
+    xids = [e.event_id for e in xevs]
+    assert any("User.authentication" in i for i in xids), xids
+    assert any("User.attributes" in i for i in xids), xids
+
+    jl = (
+        "function helper(x)\n"
+        "    x + 1\n"
+        "end\n"
+        'byrow_docs_text = """\n'
+        "line 1\n"
+        "line 2\n"
+        '"""\n'
+    )
+    jevs = extract_skeleton(jl, "doc.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    doc_ev = [e for e in jevs if e.event_id.endswith("::byrow_docs_text")]
+    assert doc_ev and doc_ev[0].start_line == 4 and doc_ev[0].end_line == 7, jevs
+
+
+def test_tier187_extractors() -> None:
+    """Tier-187 (#917-#921 -> 921 Universal Languages, Prism v23.4)."""
+    # 1. Nmap NSE / NASL / Aggressor (.nse, #917)
+    nse = 'local http = require "http"\ndescription = [[Gets title]]\nportrule = shortport.http\naction = function(host, port)\n  return "ok"\nend\n'
+    nevs = extract_skeleton(nse, "http-title.nse")
+    _assert_disjoint_invariants(nevs, len(nse.splitlines()))
+    assert any("action" in e.event_id for e in nevs), nevs
+
+    # 2. Miller Data DSL / Oils / Xonsh (.mlr, #918)
+    mlr = "begin {\n  @sum = 0;\n}\nfunc add(a, b) {\n  return a + b;\n}\n"
+    mevs = extract_skeleton(mlr, "stats.mlr")
+    _assert_disjoint_invariants(mevs, len(mlr.splitlines()))
+    assert any("add" in e.event_id for e in mevs), mevs
+
+    # 3. Drools DSLR / MVEL / Flora-2 (.dslr, #919)
+    dslr = 'package com.acme\nexpander order.dsl\nrule "Big Order"\nwhen\n  Total > 100\nthen\n  approve();\nend\n'
+    devs = extract_skeleton(dslr, "order.dslr")
+    _assert_disjoint_invariants(devs, len(dslr.splitlines()))
+    assert any("Big_Order" in e.event_id or "rule" in e.event_id for e in devs), devs
+
+    # 4. SparkSQL / Impala / FQL (.sparksql, #920)
+    sq = "CREATE TABLE events (id INT);\nSELECT id FROM events;\n"
+    sevs = extract_skeleton(sq, "etl.sparksql")
+    _assert_disjoint_invariants(sevs, len(sq.splitlines()))
+    assert len(sevs) >= 1
+
+    # 5. NoteWorthy Composer / Synth Patch (.nwctxt, #921)
+    nw = '!NoteWorthyComposer(2.75)\n|SongInfo|Title:"Aria"\n|AddStaff|Name:"Soprano"\n|Clef|Type:Treble\n'
+    wvs = extract_skeleton(nw, "song.nwctxt")
+    _assert_disjoint_invariants(wvs, len(nw.splitlines()))
+    assert len(wvs) >= 2
+
+
+def test_wave193_swift_computed_property_and_php_define() -> None:
+    """Wave 193 double real-OSS heal: Swift computed `var body: some View { ... }` as method & PHP `define()` constants."""
+    sw = (
+        "struct LaunchpadView: View {\n"
+        "    let title: String = \"Home\"\n"
+        "    var body: some View {\n"
+        "        VStack {\n"
+        "            Text(title)\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "LaunchpadView.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    body_evs = [e for e in sevs if e.event_id.endswith("::LaunchpadView.body")]
+    assert body_evs and body_evs[0].kind == "method", sevs
+    title_evs = [e for e in sevs if e.event_id.endswith("::LaunchpadView.title")]
+    assert title_evs and title_evs[0].kind == "const", sevs
+
+    php = (
+        "<?php\n"
+        "/** Database name */\n"
+        "define( 'DB_NAME', 'wordpress' );\n"
+        "if ( ! defined( 'ABSPATH' ) ) {\n"
+        "    define( 'ABSPATH', __DIR__ . '/' );\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(php, "wp-config.php")
+    _assert_disjoint_invariants(pevs, len(php.splitlines()))
+    pids = [e.event_id for e in pevs]
+    assert any(i.endswith("::DB_NAME") for i in pids), pids
+    assert any(i.endswith("::ABSPATH") for i in pids), pids
+
+
+def test_tier188_extractors() -> None:
+    """Tier-188 (#922-#926 -> 926 Universal Languages, Prism v23.5)."""
+    # 1. Esterel / Rebeca / NASA JPF (.strl / .jpf, #922)
+    st = "module ABRO:\ninput A, B, R;\noutput O;\nloop\n  [ await A || await B ];\n  emit O\neach R\nend module\n"
+    sevs = extract_skeleton(st, "abro.strl")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert any("strl:module_ABRO" in e.event_id for e in sevs), sevs
+
+    # 2. EPICS SNL / IOC Substitutions (.snl, #923)
+    sn = "program motor_ctrl\nss mover {\n  state idle {\n    when (pos > 0) { } state moving\n  }\n}\n"
+    nevs = extract_skeleton(sn, "motor.snl")
+    _assert_disjoint_invariants(nevs, len(sn.splitlines()))
+    assert any("snl:program_motor_ctrl" in e.event_id for e in nevs), nevs
+
+    # 3. AMBER / VMD / ChimeraX MD (.cpptraj, #924)
+    md = "parm system.prmtop\ntrajin md.nc 1 100\nautoimage\nrun\n"
+    mevs = extract_skeleton(md, "traj.cpptraj")
+    _assert_disjoint_invariants(mevs, len(md.splitlines()))
+    assert len(mevs) >= 2
+
+    # 4. QLC+ DMX Stage Lighting (.qxf, #925)
+    qx = '<FixtureDefinition>\n <Channel Name="Dimmer"/>\n <Mode Name="16ch"/>\n</FixtureDefinition>\n'
+    qevs = extract_skeleton(qx, "spot.qxf")
+    _assert_disjoint_invariants(qevs, len(qx.splitlines()))
+    assert any("qxf:mode_16ch" in e.event_id for e in qevs), qevs
+
+    # 5. Langium / Pollen / Lout (.langium, #926)
+    lg = 'grammar Arith\nentry Module:\n  (defs+=Def)*;\ninterface Def {\n  name: string;\n}\n'
+    levs = extract_skeleton(lg, "arith.langium")
+    _assert_disjoint_invariants(levs, len(lg.splitlines()))
+    assert any("langium:grammar_Arith" in e.event_id for e in levs), levs
+
+
+def test_tier189_extractors() -> None:
+    """Tier-189 (#927-#931 -> 931 Universal Languages, Prism v23.6)."""
+    # 1. Asterisk AEL (.ael, #927)
+    ael = "globals {\n  CONSOLE = Console/dsp;\n}\nmacro stdexten(ext, dev) {\n  Dial(${dev},20);\n}\ncontext default {\n  100 => { &stdexten(100,SIP/100); }\n}\n"
+    aevs = extract_skeleton(ael, "extensions.ael")
+    _assert_disjoint_invariants(aevs, len(ael.splitlines()))
+    assert any("ael:macro_stdexten" in e.event_id for e in aevs), aevs
+
+    # 2. Clarion 4GL (.clw, #928)
+    clw = "PROGRAM\nMAP\n  CalcTotal(LONG),REAL\nEND\nInvoiceClass CLASS,TYPE\nInit PROCEDURE()\nEND\nCalcTotal PROCEDURE(LONG id)\nCODE\n  RETURN id * 1.1\n"
+    cevs = extract_skeleton(clw, "invoice.clw")
+    _assert_disjoint_invariants(cevs, len(clw.splitlines()))
+    assert any("clw:procedure_CalcTotal" in e.event_id for e in cevs), cevs
+
+    # 3. TorqueScript / vJass (.tscript, #929)
+    tq = "datablock PlayerData(DefaultPlayerData) {\n  mass = 90;\n};\nfunction Player::onDamage(%this, %delta) {\n  echo(%delta);\n}\n"
+    tevs = extract_skeleton(tq, "player.tscript")
+    _assert_disjoint_invariants(tevs, len(tq.splitlines()))
+    assert any("tscript:function_Player_onDamage" in e.event_id for e in tevs), tevs
+
+    # 4. Murex / RawTherapee (.pp3, #930)
+    pp3 = "[Exposure]\nAuto=false\nCompensation=0.35\n[ColorToning]\nEnabled=true\n"
+    pevs = extract_skeleton(pp3, "film.pp3")
+    _assert_disjoint_invariants(pevs, len(pp3.splitlines()))
+    assert any("pp3:sec_Exposure" in e.event_id for e in pevs), pevs
+
+    # 5. ParaView State / OpenVMS (.pvsm, #931)
+    pv = '<ServerManagerState version="5.11">\n  <ProxyCollection name="sources">\n    <Proxy group="sources" type="SphereSource" id="100"/>\n  </ProxyCollection>\n</ServerManagerState>\n'
+    pvevs = extract_skeleton(pv, "scene.pvsm")
+    _assert_disjoint_invariants(pvevs, len(pv.splitlines()))
+    assert any("pvsm:proxy_sources" in e.event_id for e in pvevs), pvevs
+
+
+def test_wave195_elixir_protobuf_fields_and_ocaml_ppx_include() -> None:
+    """Wave 195 double real-OSS heal: Elixir multi-line `use` + `field` runs & OCaml `include [%js: ...]`."""
+    ex = (
+        "defmodule Extreme.Messages.Op do\n"
+        "  use Protobuf,\n"
+        "    enum: true,\n"
+        "    syntax: :proto2\n"
+        "  field :success, 0\n"
+        "  field :timeout, 1\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex, "op.pb.ex")
+    _assert_disjoint_invariants(xevs, len(ex.splitlines()))
+    imp_ev = [e for e in xevs if e.kind == "imports"]
+    fld_ev = [e for e in xevs if e.event_id.endswith(".fields")]
+    assert imp_ev and imp_ev[0].end_line == 4, xevs
+    assert fld_ev and fld_ev[0].start_line == 5 and fld_ev[0].end_line == 6, xevs
+
+    ml = (
+        "module CommonApi = struct\n"
+        "  include\n"
+        "    [%js:\n"
+        "    type t = Ojs.t\n"
+        "    val bubbles : Ojs.t -> bool [@@js.get \"bubbles\"]]\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "event.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mimp = [e for e in mevs if e.kind == "imports"]
+    assert mimp and mimp[0].start_line == 2 and mimp[0].end_line == 5, mevs
+
+
+def test_tier190_extractors() -> None:
+    """Tier-190 (#932-#936 -> 936 Universal Languages, Prism v23.7)."""
+    # 1. KLayout Silicon PDK DRC/LVS (.lydrc, #932)
+    kl = 'report("DRC", "out.lyrdb")\nmet1 = input(68, 20)\ndef check_width(layer)\n  layer.width(0.14).output("m1.1")\nend\n'
+    kevs = extract_skeleton(kl, "sky130.lydrc")
+    _assert_disjoint_invariants(kevs, len(kl.splitlines()))
+    assert any("lydrc:def_check_width" in e.event_id for e in kevs), kevs
+
+    # 2. Verilator Lint Config (.vlt, #933)
+    vl = '`verilator_config\nlint_off -rule UNUSED -file "*/core.sv"\nlint_off -rule WIDTH -module "alu"\n'
+    vevs = extract_skeleton(vl, "waiver.vlt")
+    _assert_disjoint_invariants(vevs, len(vl.splitlines()))
+    assert any("vlt:lint_off_UNUSED" in e.event_id for e in vevs), vevs
+
+    # 3. Valgrind Suppressions (.supp, #934)
+    sp = "{\n   dl_init_leak\n   Memcheck:Leak\n   fun:_dl_init\n}\n{\n   pthread_alloc\n   Memcheck:Leak\n   fun:allocate_dtv\n}\n"
+    sevs = extract_skeleton(sp, "glibc.supp")
+    _assert_disjoint_invariants(sevs, len(sp.splitlines()))
+    assert any("supp:dl_init_leak" in e.event_id for e in sevs), sevs
+
+    # 4. NeuroMorpho SWC & Prover9 (.swc, #935)
+    sw = "# SWC\n1 1 0.0 0.0 0.0 5.0 -1\n2 2 1.0 0.0 0.0 1.2 1\n"
+    wevs = extract_skeleton(sw, "neuron.swc")
+    _assert_disjoint_invariants(wevs, len(sw.splitlines()))
+    assert any("swc:soma_1" in e.event_id for e in wevs), wevs
+
+    # 5. Tracktion DAW Edit (.tracktionedit, #936)
+    tr = '<EDIT appVersion="11.0">\n  <TRACK id="1001" name="Drums"/>\n  <TRACK id="1002" name="Bass"/>\n</EDIT>\n'
+    tevs = extract_skeleton(tr, "song.tracktionedit")
+    _assert_disjoint_invariants(tevs, len(tr.splitlines()))
+    assert any("tracktionedit:track_1001" in e.event_id for e in tevs), tevs
+
+
+def test_tier191_extractors() -> None:
+    """Tier-191 (#937-#941 -> 941 Universal Languages, Prism v23.8)."""
+    # 1. RetroArch Shader Preset (.slangp, #937)
+    ra = '#reference "base.slangp"\nshaders = 2\nshader0 = shaders/linearize.slang\nshader1 = shaders/blur.slang\n'
+    revs = extract_skeleton(ra, "crt.slangp")
+    _assert_disjoint_invariants(revs, len(ra.splitlines()))
+    assert any("slangp:shader0_linearize.slang" in e.event_id for e in revs), revs
+
+    # 2. GZDoom ZMAPINFO (.zmapinfo, #938)
+    zm = 'gameinfo {\n  titlepage = "TITLEPIC"\n}\nmap MAP01 "Entryway" {\n  next = "MAP02"\n}\n'
+    zevs = extract_skeleton(zm, "maps.zmapinfo")
+    _assert_disjoint_invariants(zevs, len(zm.splitlines()))
+    assert any("zmapinfo:map_MAP01" in e.event_id for e in zevs), zevs
+
+    # 3. NASA GMAT Aerospace (.gmat, #939)
+    gm = "Create Spacecraft Sat;\nBeginMissionSequence;\nPropagate Prop(Sat) {Sat.ElapsedSecs = 12000.0};\n"
+    gevs = extract_skeleton(gm, "orbit.gmat")
+    _assert_disjoint_invariants(gevs, len(gm.splitlines()))
+    assert any("gmat:create_Sat" in e.event_id for e in gevs), gevs
+
+    # 4. WRF WPS & NJOY (.wps, #940)
+    wp = "&share\n wrf_core = 'ARW',\n/\n&geogrid\n parent_id = 1,\n/\n"
+    wevs = extract_skeleton(wp, "namelist.wps")
+    _assert_disjoint_invariants(wevs, len(wp.splitlines()))
+    assert any("wps:namelist_geogrid" in e.event_id for e in wevs), wevs
+
+    # 5. Firejail Linux Sandbox (.firejail, #941)
+    fj = "include globals.local\nblacklist ${HOME}/.ssh\ncaps.drop all\nseccomp\n"
+    fevs = extract_skeleton(fj, "firefox.firejail")
+    _assert_disjoint_invariants(fevs, len(fj.splitlines()))
+    assert any("firejail:include_globals.local" in e.event_id for e in fevs), fevs
+
+
+def test_wave197_php_class_properties() -> None:
+    """Wave 197 real-OSS heal: PHP class properties (`public static $paths = [...]`, typed/nullable props)."""
+    php = (
+        "<?php\n"
+        "class Svg {\n"
+        "    /** Available SVG icons */\n"
+        "    public static $paths = [\n"
+        "        'key' => '<path/>',\n"
+        "    ];\n"
+        "    private readonly ?string $tag = 'svg';\n"
+        "    public function render() { return ''; }\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(php, "Svg.php")
+    _assert_disjoint_invariants(pevs, len(php.splitlines()))
+    pids = [e.event_id for e in pevs]
+    assert any(i.endswith("::Svg.paths") for i in pids), pids
+    assert any(i.endswith("::Svg.tag") for i in pids), pids
+    assert any(i.endswith("::Svg.render") for i in pids), pids
+
+
+def test_tier192_extractors() -> None:
+    """Tier-192 (#942-#946 -> 946 Universal Languages, Prism v23.9)."""
+    # 1. SEGGER Embedded Studio (.emproject, #942)
+    em = '<solution Name="ble_app">\n  <project Name="nrf52840">\n    <configuration Name="Debug"/>\n  </project>\n</solution>\n'
+    eevs = extract_skeleton(em, "ble_app.emproject")
+    _assert_disjoint_invariants(eevs, len(em.splitlines()))
+    assert any("emproject:project_nrf52840" in e.event_id for e in eevs), eevs
+
+    # 2. OPC-UA NodeSet (.uanodeset, #943)
+    op = '<UANodeSet>\n  <UAObject NodeId="ns=1;i=1001" BrowseName="1:Pump"/>\n  <UAMethod NodeId="ns=1;i=1002" BrowseName="1:Start"/>\n</UANodeSet>\n'
+    oevs = extract_skeleton(op, "opc.uanodeset")
+    _assert_disjoint_invariants(oevs, len(op.splitlines()))
+    assert any("uanodeset:uamethod_" in e.event_id for e in oevs), oevs
+
+    # 3. OSF/Motif UIL (.uil, #944)
+    ui = "module hello\ninclude file 'XmAppl.uil';\nprocedure quit_cb();\nobject main_win : XmMainWindow {\n};\nend module;\n"
+    uevs = extract_skeleton(ui, "dialog.uil")
+    _assert_disjoint_invariants(uevs, len(ui.splitlines()))
+    assert any("uil:object_main_win" in e.event_id for e in uevs), uevs
+
+    # 4. InstallShield (.rul) & AIMMS (.ams, #945)
+    rl = '#include "ifx.h"\nprototype BOOL CheckPrereqs();\nfunction BOOL CheckPrereqs()\nbegin\n  return TRUE;\nend;\n'
+    revs = extract_skeleton(rl, "setup.rul")
+    _assert_disjoint_invariants(revs, len(rl.splitlines()))
+    assert any("rul:function_CheckPrereqs" in e.event_id for e in revs), revs
+
+    # 5. Miranda Functional Language (.mira, #946)
+    mr = "%export qsort\nqsort :: [*] -> [*]\nqsort [] = []\n"
+    mevs = extract_skeleton(mr, "qsort.mira")
+    _assert_disjoint_invariants(mevs, len(mr.splitlines()))
+    assert any("mira:sig_qsort" in e.event_id for e in mevs), mevs
+
+
+def test_wave198_elixir_multiline_module_macro_call() -> None:
+    """Wave 198 real-OSS heal: Elixir multi-line module-body macro calls (`matcher(:modules, [...])`)."""
+    ex = (
+        "defmodule Phone.Countries do\n"
+        "  use Helper.Country\n"
+        "  matcher(:modules, [\n"
+        "    Phone.AD,\n"
+        "    Phone.AE,\n"
+        "  ])\n"
+        "end\n"
+    )
+    evs = extract_skeleton(ex, "countries.ex")
+    _assert_disjoint_invariants(evs, len(ex.splitlines()))
+    m_ev = [e for e in evs if e.event_id.endswith("::Phone.Countries.matcher")]
+    assert m_ev and m_ev[0].start_line == 3 and m_ev[0].end_line == 6, evs
+
+
+def test_tier193_extractors() -> None:
+    """Tier-193 (#947-#951 -> HISTORIC 951 Universal Languages, Prism v24.0)."""
+    # 1. FreeBSD UCL & Illumos IPS .mog (#947)
+    uc = '.include "base.ucl"\nrepository {\n  url = "pkg+http://pkg.FreeBSD.org";\n}\n'
+    uevs = extract_skeleton(uc, "pkg.ucl")
+    _assert_disjoint_invariants(uevs, len(uc.splitlines()))
+    assert any("ucl:sec_repository" in e.event_id for e in uevs), uevs
+
+    # 2. BGP/IRR RPSL (.rpsl, #948)
+    rp = "aut-num: AS64500\nimport: from AS64501 accept ANY\nroute: 192.0.2.0/24\norigin: AS64500\n"
+    revs = extract_skeleton(rp, "as64500.rpsl")
+    _assert_disjoint_invariants(revs, len(rp.splitlines()))
+    assert any("rpsl:aut-num_AS64500" in e.event_id for e in revs), revs
+
+    # 3. TASVideos .fm2 (#949)
+    fm = "version 3\nemuVersion 22020\n|0|........|........||\n|0|R.......|........||\n"
+    fevs = extract_skeleton(fm, "run.fm2")
+    _assert_disjoint_invariants(fevs, len(fm.splitlines()))
+    assert any("fm2:frames_L3" in e.event_id for e in fevs), fevs
+
+    # 4. VESTA Crystallography (.vesta, #950)
+    vs = "#VESTA_FORMAT_VERSION 3.5.4\nCRYSTAL\nCELLP\n  5.43 5.43 5.43 90 90 90\nSTRUC\n  1 Si Si1 1.0 0 0 0\n"
+    vevs = extract_skeleton(vs, "si.vesta")
+    _assert_disjoint_invariants(vevs, len(vs.splitlines()))
+    assert any("vesta:sec_STRUC" in e.event_id for e in vevs), vevs
+
+    # 5. PgBouncer / NeoMutt / SSSD (.pgbouncer, #951)
+    pg = "[databases]\napp = host=127.0.0.1 port=5432\n[pgbouncer]\npool_mode = transaction\n"
+    pevs = extract_skeleton(pg, "db.pgbouncer")
+    _assert_disjoint_invariants(pevs, len(pg.splitlines()))
+    assert any("pgbouncer:sec_pgbouncer" in e.event_id for e in pevs), pevs
+
+
+def test_tier194_extractors() -> None:
+    """Tier-194 (#952-#956 -> 956 Universal Languages, Prism v24.1 · HISTORIC WAVE 200)."""
+    # 1. PulseAudio Daemon Script (.pa, #952)
+    pa = ".ifexists module-udev-detect.so\nload-module module-udev-detect\n.endif\nset-default-sink alsa_output\n"
+    pevs = extract_skeleton(pa, "default.pa")
+    _assert_disjoint_invariants(pevs, len(pa.splitlines()))
+    assert any("pa:load-module_module-udev-detect" in e.event_id for e in pevs), pevs
+
+    # 2. Gerris CFD (.gfs, #953)
+    gf = "1 0 GfsSimulation GfsBox GfsGEdge {} {\n  Time { end = 10 }\n  Refine 6\n  OutputPPM { step = 0.1 } out.ppm\n}\n"
+    gevs = extract_skeleton(gf, "vortex.gfs")
+    _assert_disjoint_invariants(gevs, len(gf.splitlines()))
+    assert any("gfs:Time_L2" in e.event_id for e in gevs), gevs
+
+    # 3. MSBuild VS Project Filters (.filters, #954)
+    fl = '<Project ToolsVersion="4.0">\n  <ItemGroup>\n    <Filter Include="Source Files"/>\n  </ItemGroup>\n</Project>\n'
+    fevs = extract_skeleton(fl, "app.filters")
+    _assert_disjoint_invariants(fevs, len(fl.splitlines()))
+    assert any("filters:filter_Source_Files" in e.event_id for e in fevs), fevs
+
+    # 4. ARPA N-Gram Language Model (.arpa, #955)
+    ar = "\\data\\\nngram 1=3\n\\1-grams:\n-1.2 hello\n\\2-grams:\n-0.5 hello world\n\\end\\\n"
+    aevs = extract_skeleton(ar, "lm.arpa")
+    _assert_disjoint_invariants(aevs, len(ar.splitlines()))
+    assert any("arpa:sec_1-grams" in e.event_id for e in aevs), aevs
+
+    # 5. CVRPLIB Vehicle Routing (.vrp, #956)
+    vr = "NAME : A-n32-k5\nDIMENSION : 32\nNODE_COORD_SECTION\n1 82 76\nDEMAND_SECTION\n1 0\nDEPOT_SECTION\n1\nEOF\n"
+    vevs = extract_skeleton(vr, "route.vrp")
+    _assert_disjoint_invariants(vevs, len(vr.splitlines()))
+    assert any("vrp:sec_node_coord_section" in e.event_id for e in vevs), vevs
+
+
+def test_wave200_scala_ctor_blocks_and_php_obj_call_chain() -> None:
+    """Wave 200 core heals: Scala primary-constructor imperative blocks & PHP top-level $obj->method(...) chains."""
+    sc = (
+        "class TileBlock(x: Int, y: Int) extends BlockTrait {\n"
+        "  val io = new IO()\n"
+        "  for (j <- 0 until y) {\n"
+        "    for (i <- 0 until x) {\n"
+        "      connect(i, j)\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sc, "TileBlock.scala")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert any(e.kind == "block" and "TileBlock.init_L3" in e.event_id for e in sevs), sevs
+
+    ph = (
+        "<?php declare(strict_types=1);\n"
+        "$config = new Config;\n"
+        "$config->setFinder($finder)\n"
+        "    ->setRules([\n"
+        "        'array_syntax' => ['syntax' => 'short'],\n"
+        "    ]);\n"
+    )
+    pevs = extract_skeleton(ph, ".php-cs-fixer.dist.php")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert any(e.kind == "block" and "config.setFinder" in e.event_id and e.end_line == 6 for e in pevs), pevs
+
+
+def test_tier195_extractors() -> None:
+    """Tier-195 (#957-#961 -> 961 Universal Languages, Prism v24.2)."""
+    # 1. Altera AHDL (.tdf, #957)
+    td = 'INCLUDE "lpm_add_sub.inc";\nSUBDESIGN adder (a[7..0], b[7..0] : INPUT; q[7..0] : OUTPUT;)\nBEGIN\n  q[] = a[] + b[];\nEND;\n'
+    tevs = extract_skeleton(td, "adder.tdf")
+    _assert_disjoint_invariants(tevs, len(td.splitlines()))
+    assert any("tdf:subdesign_adder" in e.event_id for e in tevs), tevs
+
+    # 2. Xilinx EDK (.mhs, #958)
+    mh = "BEGIN microblaze\n PARAMETER INSTANCE = mb_0\nEND\nBEGIN axi_uartlite\n PARAMETER INSTANCE = uart_0\nEND\n"
+    mevs = extract_skeleton(mh, "system.mhs")
+    _assert_disjoint_invariants(mevs, len(mh.splitlines()))
+    assert any("mhs:ip_microblaze" in e.event_id for e in mevs), mevs
+
+    # 3. Calibre SVRF (.svrf, #959)
+    sv = "LAYER M1 10\nM1.W.1 {\n  @ Min width 0.14\n  INT M1 < 0.14\n}\n"
+    sevs = extract_skeleton(sv, "drc.svrf")
+    _assert_disjoint_invariants(sevs, len(sv.splitlines()))
+    assert any("svrf:rule_M1.W.1" in e.event_id for e in sevs), sevs
+
+    # 4. Unity InputActions + Blockdiag (.inputactions/.diag, #960)
+    ia = '{\n  "name": "PlayerControls",\n  "maps": [\n    {\n      "name": "Gameplay",\n      "actions": []\n    }\n  ],\n  "controlSchemes": []\n}\n'
+    ievs = extract_skeleton(ia, "player.inputactions")
+    _assert_disjoint_invariants(ievs, len(ia.splitlines()))
+    assert any("inputactions:maps_name" in e.event_id for e in ievs), ievs
+    dg = "blockdiag {\n  A -> B;\n  group web {\n    C -> D;\n  }\n}\n"
+    devs = extract_skeleton(dg, "arch.diag")
+    _assert_disjoint_invariants(devs, len(dg.splitlines()))
+    assert any("diag:group_web" in e.event_id for e in devs), devs
+
+    # 5. Monit Process Supervisor (.monitrc, #961)
+    mo = 'set daemon 30\ncheck process nginx with pidfile /run/nginx.pid\n  start program = "/etc/init.d/nginx start"\ninclude /etc/monit.d/*\n'
+    moevs = extract_skeleton(mo, "services.monitrc")
+    _assert_disjoint_invariants(moevs, len(mo.splitlines()))
+    assert any("monitrc:check_process_nginx" in e.event_id for e in moevs), moevs
+
+
+def test_wave201_ts_indented_export_and_elixir_heredoc_attr() -> None:
+    """Wave 201 core heals: TS indented top-level `export` declarations & Elixir plain `@attr \"\"\"...\"\"\"` heredocs."""
+    ts = (
+        "export const A = { x: 1 } as const;\n\n"
+        "  export const B = {\n"
+        "    items: ['one', 'two'],\n"
+        "  };\n"
+    )
+    tevs = extract_skeleton(ts, "defs.ts")
+    _assert_disjoint_invariants(tevs, len(ts.splitlines()))
+    assert any("defs.ts::B" == e.event_id and e.end_line == 5 for e in tevs), tevs
+
+    ex = (
+        "defmodule Demo.New do\n"
+        '  @mix_template """\n'
+        "  defmodule Inner do\n"
+        "  end\n"
+        '  """\n'
+        "  def run, do: @mix_template\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "new.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    assert any("Demo.New.mix_template" in e.event_id and e.end_line == 5 for e in eevs), eevs
+
+
+def test_tier196_extractors() -> None:
+    """Tier-196 (#962-#966 -> 966 Universal Languages, Prism v24.3)."""
+    # 1. PHP Regression Test Spec (.phpt, #962)
+    pt = "--TEST--\nTest array_sum\n--FILE--\n<?php var_dump(array_sum([1, 2])); ?>\n--EXPECT--\nint(3)\n"
+    pevs = extract_skeleton(pt, "array_sum.phpt")
+    _assert_disjoint_invariants(pevs, len(pt.splitlines()))
+    assert any("phpt:sec_file" in e.event_id for e in pevs), pevs
+
+    # 2. Swift GYB Template (.gyb, #963)
+    gy = "% for bits in [8, 16]:\npublic struct Int${bits} {\n  public func add() {}\n}\n% end\n"
+    gevs = extract_skeleton(gy, "Int.swift.gyb")
+    _assert_disjoint_invariants(gevs, len(gy.splitlines()))
+    assert any("gyb:struct_Int_bits" in e.event_id for e in gevs), gevs
+
+    # 3. R Documentation (.rd, #964)
+    rd = "\\name{lm}\n\\title{Linear Models}\n\\usage{\nlm(formula, data)\n}\n\\examples{\nlm(y ~ x)\n}\n"
+    revs = extract_skeleton(rd, "lm.rd")
+    _assert_disjoint_invariants(revs, len(rd.splitlines()))
+    assert any("rd:usage" in e.event_id for e in revs), revs
+
+    # 4. Ruby Jbuilder (.jbuilder, #965)
+    jb = "json.user do\n  json.id @user.id\nend\n"
+    jevs = extract_skeleton(jb, "show.json.jbuilder")
+    _assert_disjoint_invariants(jevs, len(jb.splitlines()))
+    assert any("jbuilder:json.user_do" in e.event_id for e in jevs), jevs
+
+    # 5. Perl PSGI (.psgi, #966)
+    ps = "use Plack::Builder;\nsub app { return [200, [], ['ok']]; }\nbuilder {\n  mount '/' => \\&app;\n};\n"
+    psevs = extract_skeleton(ps, "app.psgi")
+    _assert_disjoint_invariants(psevs, len(ps.splitlines()))
+    assert any("psgi:sub_app" in e.event_id for e in psevs), psevs
+
+
+def test_wave202_haskell_multiline_foreign_import() -> None:
+    """Wave 202 core heal: Haskell multi-line `foreign import` / `foreign export` FFI declarations."""
+    hs = (
+        "module Graphics.X11.Xlib.Context where\n\n"
+        '-- | interface to XSetArcMode\n'
+        'foreign import ccall unsafe "HsXlib.h XSetArcMode"\n'
+        "        setArcMode :: Display -> GC -> ArcMode -> IO ()\n\n"
+        'foreign import ccall unsafe "HsXlib.h XSetLineAttributes"\n'
+        "        setLineAttributes :: Display -> GC -> CInt ->\n"
+        "                             CapStyle -> IO ()\n"
+    )
+    evs = extract_skeleton(hs, "Context.hs")
+    _assert_disjoint_invariants(evs, len(hs.splitlines()))
+    assert any(e.kind == "func" and e.event_id == "Context.hs::setArcMode" and e.start_line == 3 and e.end_line == 5 for e in evs), evs
+    assert any(e.kind == "func" and e.event_id == "Context.hs::setLineAttributes" and e.end_line == 9 for e in evs), evs
+
+
+def test_tier197_extractors() -> None:
+    """Tier-197 (#967-#971 -> 971 Universal Languages, Prism v24.4 · HISTORIC 19,000 REPOS!)."""
+    # 1. MUGEN Fighting Game (.cns, #967)
+    cn = "[Data]\nlife = 1000\n[Statedef 200]\ntype = S\n[State 200, 1]\ntype = HitDef\n"
+    cevs = extract_skeleton(cn, "ryu.cns")
+    _assert_disjoint_invariants(cevs, len(cn.splitlines()))
+    assert any("cns:sec_Statedef_200" in e.event_id for e in cevs), cevs
+
+    # 2. LCOV Coverage Trace (.lcov, #968)
+    lc = "TN:\nSF:src/core.c\nDA:1,5\nend_of_record\nSF:src/net.c\nDA:1,2\nend_of_record\n"
+    levs = extract_skeleton(lc, "cov.lcov")
+    _assert_disjoint_invariants(levs, len(lc.splitlines()))
+    assert any("lcov:sf_core.c" in e.event_id for e in levs), levs
+
+    # 3. ANSYS Fluent Journal (.jou, #969)
+    jo = "/file/read-case airfoil.cas\n/define/models/viscous/kw-sst yes\n/solve/iterate 500\n"
+    jevs = extract_skeleton(jo, "sim.jou")
+    _assert_disjoint_invariants(jevs, len(jo.splitlines()))
+    assert any("jou:cmd_solve_iterate" in e.event_id for e in jevs), jevs
+
+    # 4. OpenBVE 3D Train Model (.b3d, #970)
+    b3 = "[MeshBuilder]\nVertex 0,0,0\n[Texture]\nLoad body.png\n"
+    bevs = extract_skeleton(b3, "car.b3d")
+    _assert_disjoint_invariants(bevs, len(b3.splitlines()))
+    assert any("b3d:meshbuilder_L1" in e.event_id for e in bevs), bevs
+
+    # 5. Vifm RC (.vifmrc, #971)
+    vf = "set vicmd=vim\ncommand! df df -h %m 2> /dev/null\nfiletype *.pdf zathura %c &\n"
+    vevs = extract_skeleton(vf, "config.vifmrc")
+    _assert_disjoint_invariants(vevs, len(vf.splitlines()))
+    assert any("vifmrc:filetype_pdf" in e.event_id for e in vevs), vevs
+
+
+def test_wave203_rust_multiline_cfg_attr_and_elixir_phoenix_attr_slot() -> None:
+    """Wave 203 core heals: Rust multi-line `#[cfg(...)]` attributes & Elixir Phoenix `attr`/`set`/`slot`."""
+    rs = (
+        "#[cfg(any(\n"
+        '    target_os = "linux",\n'
+        '    target_os = "android"\n'
+        "))]\n"
+        "pub use libc::rlimit64 as rlimit;\n"
+    )
+    revs = extract_skeleton(rs, "bindings.rs")
+    _assert_disjoint_invariants(revs, len(rs.splitlines()))
+    assert any(e.kind == "imports" and e.start_line == 1 and e.end_line == 5 for e in revs), revs
+
+    ex = (
+        "defmodule Cinder.Next do\n"
+        "  use Phoenix.Component\n"
+        "  attr :id, :string, required: true\n"
+        "  attr :query, :any\n"
+        "  slot :field,\n"
+        "    required: true do\n"
+        "    attr :name, :string\n"
+        "  end\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "next.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    assert any("Cinder.Next.fields" in e.event_id for e in eevs), eevs
+    assert any("Cinder.Next.slot_field" in e.event_id and e.end_line == 8 for e in eevs), eevs
+
+
+def test_tier198_extractors() -> None:
+    """Tier-198 (#972-#976 -> 976 Universal Languages, Prism v24.5)."""
+    # 1. TPTP Theorem Proving (.p, #972)
+    tp = "include('Axioms/SET001.ax').\nfof(ax1, axiom, ![X]: p(X)).\nfof(goal, conjecture, ?[X]: p(X)).\n"
+    tevs = extract_skeleton(tp, "pelletier.p")
+    _assert_disjoint_invariants(tevs, len(tp.splitlines()))
+    assert any("p:fof_ax1" in e.event_id for e in tevs), tevs
+
+    # 2. textX Grammar (.tx, #973)
+    tx = "Program:\n  'begin' commands*=Command 'end';\nCommand:\n  InitialCommand | MoveCommand;\n"
+    xevs = extract_skeleton(tx, "robot.tx")
+    _assert_disjoint_invariants(xevs, len(tx.splitlines()))
+    assert any("tx:rule_Program" in e.event_id for e in xevs), xevs
+
+    # 3. Ruby Capistrano (.cap, #974)
+    cp = "namespace :deploy do\n  task :restart do\n    on roles(:app) { execute :touch }\n  end\nend\n"
+    cevs = extract_skeleton(cp, "deploy.cap")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("cap:task_restart" in e.event_id for e in cevs), cevs
+
+    # 4. X11 xbindkeysrc (.xbindkeysrc, #975)
+    xb = '"xterm"\n  Control+Shift + q\n"amixer set Master 5%+"\n  XF86AudioRaiseVolume\n'
+    bevs = extract_skeleton(xb, "keys.xbindkeysrc")
+    _assert_disjoint_invariants(bevs, len(xb.splitlines()))
+    assert any("xbindkeysrc:bind_xterm" in e.event_id for e in bevs), bevs
+
+    # 5. SNMP SMIv2 (.smiv2, #976)
+    sm = 'IF-MIB DEFINITIONS ::= BEGIN\nifMIB MODULE-IDENTITY\n  LAST-UPDATED "200006140000Z"\nifNumber OBJECT-TYPE\n  SYNTAX Integer32\nEND\n'
+    sevs = extract_skeleton(sm, "if.smiv2")
+    _assert_disjoint_invariants(sevs, len(sm.splitlines()))
+    assert any("smiv2:definitions_IF-MIB" in e.event_id for e in sevs), sevs
+
+
+def test_tier199_extractors() -> None:
+    """Tier-199 (#977-#981 -> 981 Universal Languages, Prism v24.6)."""
+    # 1. Metamath Zero (.mm0, #977)
+    mm = "sort wff;\nterm imp (ph ps: wff): wff;\naxiom ax1 (a b: wff): $ a -> b -> a $;\ntheorem id (a: wff): $ a -> a $;\n"
+    mevs = extract_skeleton(mm, "peano.mm0")
+    _assert_disjoint_invariants(mevs, len(mm.splitlines()))
+    assert any("mm0:theorem_id" in e.event_id for e in mevs), mevs
+
+    # 2. OCaml Eliom (.eliom, #978)
+    el = "[%%shared\n  open Eliom_content\n]\nmodule App = Eliom_registration.App(struct end)\n"
+    eevs = extract_skeleton(el, "app.eliom")
+    _assert_disjoint_invariants(eevs, len(el.splitlines()))
+    assert any("eliom:sec_shared_L1" in e.event_id for e in eevs), eevs
+
+    # 3. Fortran Fypp (.fypp, #979)
+    fy = "#:def kinds()\n#:enddef\nmodule linalg_mod\ncontains\n  subroutine gemm_kern(a, b)\n  end subroutine\nend module\n"
+    fevs = extract_skeleton(fy, "linalg.fypp")
+    _assert_disjoint_invariants(fevs, len(fy.splitlines()))
+    assert any("fypp:subroutine_gemm_kern" in e.event_id for e in fevs), fevs
+
+    # 4. Ruby Builder XML (.builder, #980)
+    bl = "xml.instruct! :xml\nxml.rss version: '2.0' do\n  xml.channel do\n    xml.title 'Feed'\n  end\nend\n"
+    bevs = extract_skeleton(bl, "feed.xml.builder")
+    _assert_disjoint_invariants(bevs, len(bl.splitlines()))
+    assert any("builder:xml.rss_L2" in e.event_id for e in bevs), bevs
+
+    # 5. Erlang Escript (.escript, #981)
+    es = '#!/usr/bin/env escript\n-mode(compile).\nmain(Args) ->\n    io:format("~p~n", [Args]).\n'
+    sevs = extract_skeleton(es, "cli.escript")
+    _assert_disjoint_invariants(sevs, len(es.splitlines()))
+    assert any("escript:fn_main" in e.event_id for e in sevs), sevs
+
+    # Wave 205 core heals:
+    # (a) Elixir escaped `\"""` inside `@moduledoc """..."""` must not terminate heredoc early
+    ex_doc = (
+        "defmodule SEO.LLMs do\n"
+        '  @moduledoc """\n'
+        "  Example:\n"
+        '      \\"""\n'
+        "      body\n"
+        '      \\"""\n'
+        '  """\n'
+        "  def render(x), do: x\n"
+        "end\n"
+    )
+    ex_evs = extract_skeleton(ex_doc, "llms.ex")
+    _assert_disjoint_invariants(ex_evs, len(ex_doc.splitlines()))
+    doc_ev = next(e for e in ex_evs if e.kind == "doc")
+    assert doc_ev.start_line == 2 and doc_ev.end_line == 7, ex_evs
+    assert any(e.kind == "method" and "render" in e.event_id for e in ex_evs), ex_evs
+
+    # (b) Ruby namespaced multi-line constant hash (`Net::HTTP::STATUS_CODES = { ... }`)
+    rb_src = (
+        "require_relative '../http'\n"
+        "Net::HTTP::STATUS_CODES = {\n"
+        "  200 => 'OK',\n"
+        "  404 => 'Not Found',\n"
+        "}\n"
+    )
+    rb_evs = extract_skeleton(rb_src, "status.rb")
+    _assert_disjoint_invariants(rb_evs, len(rb_src.splitlines()))
+    c_ev = next(e for e in rb_evs if "Net::HTTP::STATUS_CODES" in e.event_id)
+    assert c_ev.start_line == 2 and c_ev.end_line == 5, rb_evs
+
+
+def test_tier200_extractors() -> None:
+    """Tier-200 (#982-#986 -> 986 Universal Languages, Prism v24.7)."""
+    # 1. CVC / CVC4 SMT (.cvc, #982)
+    cvc = "x, y: INT;\nASSERT x + y = 10;\nQUERY x > 0;\n"
+    cevs = extract_skeleton(cvc, "arith.cvc")
+    _assert_disjoint_invariants(cevs, len(cvc.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. Smalltalk STON (.ston, #983)
+    st = "OrderedCollection [\n  Point { #x : 1, #y : 2 },\n  Point { #x : 3, #y : 4 }\n]\n"
+    sevs = extract_skeleton(st, "points.ston")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert len(sevs) >= 1, sevs
+
+    # 3. Groovy .gvy (#984)
+    gv = "package demo\nclass Greeter {\n  def hello(name) { println name }\n}\n"
+    gevs = extract_skeleton(gv, "greeter.gvy")
+    _assert_disjoint_invariants(gevs, len(gv.splitlines()))
+    assert len(gevs) >= 1, gevs
+
+    # 4. YAP Prolog (.yap, #985)
+    yp = ":- module(lists, [append/3]).\nappend([], L, L).\nappend([H|T], L, [H|R]) :- append(T, L, R).\n"
+    yevs = extract_skeleton(yp, "lists.yap")
+    _assert_disjoint_invariants(yevs, len(yp.splitlines()))
+    assert len(yevs) >= 2, yevs
+
+    # 5. MetaImage / NRRD (.mhd, #986)
+    mh = "ObjectType = Image\nNDims = 3\nDimSize = 128 128 64\nElementType = MET_SHORT\nElementDataFile = vol.raw\n"
+    mevs = extract_skeleton(mh, "scan.mhd")
+    _assert_disjoint_invariants(mevs, len(mh.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # Wave 206 core heal: Haskell multi-line QuasiQuote (`[r| ... |]`) containing col-0 lines
+    hs_qq = (
+        "{-# LANGUAGE QuasiQuotes #-}\n"
+        "module Html where\n"
+        "heading :: String\n"
+        "heading =\n"
+        "  [r|\n"
+        "<!doctype html>\n"
+        "<html></html>\n"
+        "|]\n"
+        "footer :: String\n"
+        'footer = "ok"\n'
+    )
+    h_evs = extract_skeleton(hs_qq, "Html.hs")
+    _assert_disjoint_invariants(h_evs, len(hs_qq.splitlines()))
+    hd_ev = next(e for e in h_evs if "heading" in e.event_id)
+    assert hd_ev.start_line == 3 and hd_ev.end_line == 8, h_evs
+    assert any("footer" in e.event_id for e in h_evs), h_evs
+
+
+def test_tier201_extractors() -> None:
+    """Tier-201 (#987-#991 -> 991 Universal Languages, Prism v24.8)."""
+    # 1. Tera / Askama (.tera, #987)
+    tr = "{% extends 'base.html' %}\n{% block content %}\n<h1>{{ title }}</h1>\n{% endblock %}\n"
+    tevs = extract_skeleton(tr, "page.tera")
+    _assert_disjoint_invariants(tevs, len(tr.splitlines()))
+    assert len(tevs) >= 1, tevs
+
+    # 2. Autoconf/Make (.make, #988)
+    mk = "CC = gcc\nall: build\n\t$(CC) main.c -o app\nclean:\n\trm -f app\n"
+    mevs = extract_skeleton(mk, "rules.make")
+    _assert_disjoint_invariants(mevs, len(mk.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 3. gEDA PCB (.pcb, #989)
+    pcb = 'PCB["board" 600000 500000]\nGrid[1000.0 0 0 0]\nLayer(1 "top")\n(\n  Line[0 0 100 100 10 20 "clearline"]\n)\n'
+    pevs = extract_skeleton(pcb, "board.pcb")
+    _assert_disjoint_invariants(pevs, len(pcb.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 4. RScript (.rscript, #990)
+    rs = "#!/usr/bin/env Rscript\nlibrary(stats)\ncompute <- function(x) {\n  mean(x)\n}\n"
+    revs = extract_skeleton(rs, "fit.rscript")
+    _assert_disjoint_invariants(revs, len(rs.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 5. XBEL Bookmarks (.xbel, #991)
+    xb = '<?xml version="1.0"?>\n<xbel version="1.0">\n  <folder id="f1">\n    <title>Docs</title>\n    <bookmark href="https://example.org"><title>Ex</title></bookmark>\n  </folder>\n</xbel>\n'
+    xevs = extract_skeleton(xb, "marks.xbel")
+    _assert_disjoint_invariants(xevs, len(xb.splitlines()))
+    assert len(xevs) >= 1, xevs
+
+    # Wave 207 core heals:
+    # (a) Swift 5.9+ `#Preview(...) { ... }` freestanding macro blocks
+    sw_src = (
+        "import SwiftUI\n"
+        '#Preview("Default") {\n'
+        "    Text(\"Hello\")\n"
+        "}\n"
+        '#Preview("Dark") {\n'
+        "    Text(\"World\")\n"
+        "}\n"
+    )
+    sw_evs = extract_skeleton(sw_src, "View.swift")
+    _assert_disjoint_invariants(sw_evs, len(sw_src.splitlines()))
+    previews = [e for e in sw_evs if e.kind == "block" and "Preview" in e.event_id]
+    assert len(previews) == 2 and previews[0].start_line == 2 and previews[1].end_line == 7, sw_evs
+
+    # (b) Ruby class/module-body `do ... end` DSL blocks (Rails Engine initializer / RSpec)
+    rb_dsl = (
+        "module Spotlight\n"
+        "  class Engine < ::Rails::Engine\n"
+        "    initializer :yamlbuilder do\n"
+        "      ActiveSupport.on_load :action_view do\n"
+        "        register_handler\n"
+        "      end\n"
+        "    end\n"
+        "  end\n"
+        "end\n"
+    )
+    rb_evs = extract_skeleton(rb_dsl, "engine.rb")
+    _assert_disjoint_invariants(rb_evs, len(rb_dsl.splitlines()))
+    init_ev = next(e for e in rb_evs if e.kind == "block" and "initializer" in e.event_id)
+    assert init_ev.start_line == 3 and init_ev.end_line == 7, rb_evs
+
+
+def test_tier202_extractors() -> None:
+    """Tier-202 (#992-#996 -> 996 Universal Languages, Prism v24.9)."""
+    # 1. CSON (.cson, #992)
+    cs = "scopeName: 'source.python'\nname: 'Python'\npatterns:\n  [\n    include: '#strings'\n  ]\n"
+    cevs = extract_skeleton(cs, "python.cson")
+    _assert_disjoint_invariants(cevs, len(cs.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. JST Templates (.jst, #993)
+    jt = "<% if (user) { %>\n  <h1><%= user.name %></h1>\n<% } %>\n"
+    jevs = extract_skeleton(jt, "card.jst")
+    _assert_disjoint_invariants(jevs, len(jt.splitlines()))
+    assert len(jevs) >= 1, jevs
+
+    # 3. Ada GNAT .adc (#994)
+    ad = "pragma Restrictions (No_Tasking);\npragma Profile (Ravenscar);\n"
+    aevs = extract_skeleton(ad, "gnat.adc")
+    _assert_disjoint_invariants(aevs, len(ad.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 4. Procmail (.procmail, #995)
+    pm = "MAILDIR=$HOME/Mail\n:0:\n* ^Subject:.*PATCH\npatches/\n"
+    pevs = extract_skeleton(pm, "rules.procmail")
+    _assert_disjoint_invariants(pevs, len(pm.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 5. Radare2 (.radare2, #996)
+    r2 = "aaa\ns main\npdf @ main\n"
+    revs = extract_skeleton(r2, "analyze.radare2")
+    _assert_disjoint_invariants(revs, len(r2.splitlines()))
+    assert len(revs) >= 1, revs
+
+    # Wave 208 core heals:
+    # (a) Haskell GHC MagicHash (`#`) identifiers (`anyAsciiDecimalWord#`)
+    hs_mh = (
+        "{-# LANGUAGE UnboxedTuples, MagicHash #-}\n"
+        "module Numbers where\n"
+        "anyAsciiDecimalWord# :: Addr# -> Word#\n"
+        "anyAsciiDecimalWord# s = 0##\n"
+    )
+    mh_evs = extract_skeleton(hs_mh, "Numbers.hs")
+    _assert_disjoint_invariants(mh_evs, len(hs_mh.splitlines()))
+    assert any("anyAsciiDecimalWord#" in e.event_id for e in mh_evs), mh_evs
+
+    # (b) OCaml / HOL Light uppercase `let THEOREM = prove ...` bindings
+    ml_hol = (
+        "open Parser\n"
+        "let REAL_OF_NUM_LT = prove\n"
+        " (`!m n. &m < &n <=> m < n`,\n"
+        "  REWRITE_TAC[]);;\n"
+    )
+    ml_evs = extract_skeleton(ml_hol, "real.ml")
+    _assert_disjoint_invariants(ml_evs, len(ml_hol.splitlines()))
+    assert any("REAL_OF_NUM_LT" in e.event_id for e in ml_evs), ml_evs
+
+
+def test_tier203_extractors() -> None:
+    """HISTORIC Tier-203 (#997-#1001 -> 1,001 UNIVERSAL LANGUAGES!! Prism v25.0)."""
+    # 1. Checksum Manifests (.sha256, #997)
+    sh = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  release.tar.gz\n"
+    sevs = extract_skeleton(sh, "SHA256SUMS.sha256")
+    _assert_disjoint_invariants(sevs, len(sh.splitlines()))
+    assert len(sevs) >= 1, sevs
+
+    # 2. Shotcut MLT Project (.shotcut, #998)
+    sc = '<mlt>\n  <producer id="p0"><property name="resource">clip.mp4</property></producer>\n  <playlist id="pl0"><entry producer="p0"/></playlist>\n</mlt>\n'
+    cevs = extract_skeleton(sc, "edit.shotcut")
+    _assert_disjoint_invariants(cevs, len(sc.splitlines()))
+    assert len(cevs) >= 1, cevs
+
+    # 3. CloudFormation (.cfn, #999)
+    cf = "AWSTemplateFormatVersion: '2010-09-09'\nResources:\n  MyBucket:\n    Type: AWS::S3::Bucket\nOutputs:\n  Name:\n    Value: !Ref MyBucket\n"
+    fevs = extract_skeleton(cf, "stack.cfn")
+    _assert_disjoint_invariants(fevs, len(cf.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 4. CNC EIA Toolpath (.eia, #1000)
+    ei = "%\nO0001 (FACING)\nG90 G54 G00 X0.0 Y0.0\nG01 Z-1.0 F200\nM30\n%\n"
+    eevs = extract_skeleton(ei, "part.eia")
+    _assert_disjoint_invariants(eevs, len(ei.splitlines()))
+    assert len(eevs) >= 1, eevs
+
+    # 5. Explicit-Extension Compute Kernel (.opencl, #1001!)
+    cl = "__kernel void vec_add(__global const float* a, __global float* b) {\n  int i = get_global_id(0);\n  b[i] += a[i];\n}\n"
+    kevs = extract_skeleton(cl, "vec_add.opencl")
+    _assert_disjoint_invariants(kevs, len(cl.splitlines()))
+    assert len(kevs) >= 1, kevs
+
+    # Wave 209 core heal: Rust `impl` associated `const` items (`rust_rrule_rs`)
+    rs_impl = (
+        "pub struct Tz;\n"
+        "impl Tz {\n"
+        "    pub fn name(&self) -> &str { \"UTC\" }\n"
+        "    #[allow(non_upper_case_globals)]\n"
+        "    pub const LOCAL: Self = Self;\n"
+        "    pub const UTC: Self = Self;\n"
+        "}\n"
+    )
+    revs = extract_skeleton(rs_impl, "timezone.rs")
+    _assert_disjoint_invariants(revs, len(rs_impl.splitlines()))
+    assert any("LOCAL" in e.event_id for e in revs), revs
+
+
+def test_tier204_extractors() -> None:
+    """Tier-204 (#1002-#1006 -> 1,006 Universal Languages, Prism v25.1)."""
+    # 1. Netpbm ASCII (.ppm, #1002)
+    pm = "P3\n# sample\n2 2\n255\n255 0 0 0 255 0\n"
+    pevs = extract_skeleton(pm, "img.ppm")
+    _assert_disjoint_invariants(pevs, len(pm.splitlines()))
+    assert len(pevs) >= 1, pevs
+
+    # 2. GNU Patch Rejects (.rej, #1003)
+    rj = "--- a/foo.c\n+++ b/foo.c\n@@ -1,3 +1,3 @@\n-old\n+new\n"
+    revs = extract_skeleton(rj, "foo.rej")
+    _assert_disjoint_invariants(revs, len(rj.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 3. Linker Version / libabigail (.ver, #1004)
+    vr = "LIBFOO_1.0 {\n  global:\n    foo_init;\n  local:\n    *;\n};\n"
+    vevs = extract_skeleton(vr, "libfoo.ver")
+    _assert_disjoint_invariants(vevs, len(vr.splitlines()))
+    assert len(vevs) >= 2, vevs
+
+    # 4. ARM Scatter Linker (.scat, #1005)
+    sc = "LR_IROM1 0x08000000 0x00080000 {\n  ER_IROM1 0x08000000 {\n    *.o (RESET)\n  }\n}\n"
+    sevs = extract_skeleton(sc, "mem.scat")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. VASP / QE Electronic Structure (.bands, #1006)
+    bd = "&BANDS\n  prefix = 'si'\n/\nk-point 1 : 0.0 0.0 0.0\n  -5.2 1.1\n"
+    bevs = extract_skeleton(bd, "si.bands")
+    _assert_disjoint_invariants(bevs, len(bd.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+
+def test_tier205_extractors() -> None:
+    """Tier-205 (#1007-#1011 -> 1,011 Universal Languages, Prism v25.2)."""
+    # 1. Cron (.cron, #1007)
+    cr = "MAILTO=ops@example.org\n@daily /usr/local/bin/backup.sh\n0 3 * * 0 root /usr/sbin/prune\n"
+    cevs = extract_skeleton(cr, "backup.cron")
+    _assert_disjoint_invariants(cevs, len(cr.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. GHC Heap Profile (.hp, #1008)
+    hp = 'JOB "prog"\nBEGIN_SAMPLE 0.0\n  Main 1024\nEND_SAMPLE 0.0\n'
+    hevs = extract_skeleton(hp, "prog.hp")
+    _assert_disjoint_invariants(hevs, len(hp.splitlines()))
+    assert len(hevs) >= 2, hevs
+
+    # 3. Bioinformatics GVF/BLAST (.blast, #1009)
+    bl = "##gff-version 3\nQuery= seq1\n>ref_hit1\n  Score = 100\n"
+    bevs = extract_skeleton(bl, "hits.blast")
+    _assert_disjoint_invariants(bevs, len(bl.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. CIL/ILASM & LLVM (.ilasm, #1010)
+    il = ".assembly Demo {}\n.class public Foo {\n  .method static void Main() {\n    ret\n  }\n}\n"
+    ievs = extract_skeleton(il, "mod.ilasm")
+    _assert_disjoint_invariants(ievs, len(il.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. Nix Narinfo (.narinfo, #1011)
+    nr = "StorePath: /nix/store/abc-foo\nURL: nar/abc.nar.xz\nNarSize: 4096\n"
+    nevs = extract_skeleton(nr, "pkg.narinfo")
+    _assert_disjoint_invariants(nevs, len(nr.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+
+def test_tier206_extractors() -> None:
+    """Tier-206 (#1012-#1016 -> 1,016 Universal Languages, Prism v25.3)."""
+    # 1. QBF / AIGER (.aiger, #1012)
+    ag = "aag 3 2 0 1 1\n2\n4\n6\n6 2 4\ni0 x\no0 y\n"
+    aevs = extract_skeleton(ag, "prob.aiger")
+    _assert_disjoint_invariants(aevs, len(ag.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 2. GIS World Files (.jgw, #1013)
+    jg = "0.5\n0.0\n0.0\n-0.5\n100.0\n200.0\n"
+    jevs = extract_skeleton(jg, "map.jgw")
+    _assert_disjoint_invariants(jevs, len(jg.splitlines()))
+    assert len(jevs) == 6, jevs
+
+    # 3. Source Extractor Convolution (.conv, #1014)
+    cv = "CONV NORM\n# 3x3 Gaussian\n1 2 1\n2 4 2\n1 2 1\n"
+    cevs = extract_skeleton(cv, "gauss.conv")
+    _assert_disjoint_invariants(cevs, len(cv.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. Gaussian 98/03 (.g03, #1015)
+    g3 = "%chk=h2o.chk\n#P B3LYP/6-31G* Opt\n\nWater\n\n0 1\nO 0 0 0\n"
+    gevs = extract_skeleton(g3, "h2o.g03")
+    _assert_disjoint_invariants(gevs, len(g3.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 5. Terragrunt / Paket (.terragrunt, #1016)
+    tg = 'include "root" {\n  path = find_in_parent_folders()\n}\ninputs = {\n  region = "us-west-2"\n}\n'
+    tevs = extract_skeleton(tg, "env.terragrunt")
+    _assert_disjoint_invariants(tevs, len(tg.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+
+def test_tier207_extractors() -> None:
+    """Tier-207 (#1017-#1021 -> 1,021 Universal Languages, Prism v25.4)."""
+    # 1. IEC 61131-3 PLC (.iec, #1017)
+    ic = "PROGRAM Main\nVAR_INPUT\n  Start : BOOL;\nEND_VAR\nEND_PROGRAM\n"
+    ievs = extract_skeleton(ic, "ctrl.iec")
+    _assert_disjoint_invariants(ievs, len(ic.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 2. Csound Spec (.csound, #1018)
+    cs = "<CsInstruments>\ninstr 1\n  a1 oscili 0.5, 440\n  out a1\nendin\n</CsInstruments>\n"
+    cevs = extract_skeleton(cs, "pad.csound")
+    _assert_disjoint_invariants(cevs, len(cs.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. NASDAQ ITCH/OUCH (.itch, #1019)
+    it = "message AddOrder {\n  uint64 ref;\n}\nmessage ExecOrder {\n  uint64 ref;\n}\n"
+    it_evs = extract_skeleton(it, "feed.itch")
+    _assert_disjoint_invariants(it_evs, len(it.splitlines()))
+    assert len(it_evs) >= 2, it_evs
+
+    # 4. Elixir Mix / SwiftPM (.mix, #1020)
+    mx = "defmodule MyApp.MixProject do\n  def project do\n    [app: :my_app]\n  end\nend\n"
+    mevs = extract_skeleton(mx, "proj.mix")
+    _assert_disjoint_invariants(mevs, len(mx.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 5. Perl Header (.ph, #1021)
+    ph = "require '_h2ph_pre.ph';\nsub EPERM () { 1; }\nsub ENOENT () { 2; }\n"
+    pevs = extract_skeleton(ph, "errno.ph")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+
+def test_scala_anon_class_val_area_recursion() -> None:
+    """Wave 213 heal: large Scala `val x = ... new Area/Trait { ... }` recurses cleanly without GIANT_CONST."""
+    inner_lines = [f"    val sig_{k} = {k}" for k in range(65)]
+    src = (
+        "package demo\n"
+        "class CpuPlugin {\n"
+        "  val small = new Area {\n"
+        "    val a = 1\n"
+        "  }\n"
+        "  val logic = during setup new Area {\n"
+        + "\n".join(inner_lines)
+        + "\n"
+        "    def step(): Int = sig_0\n"
+        "  }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "CpuPlugin.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert by_id["CpuPlugin.small"].kind == "block"
+    assert by_id["CpuPlugin.logic"].kind == "class"
+    assert "CpuPlugin.logic.step" in by_id
+    max_const = max((e.end_line - e.start_line + 1 for e in evs if e.kind == "const"), default=0)
+    assert max_const <= 5, max_const
+
+
+def test_tier208_extractors() -> None:
+    """Tier-208 (#1022-#1026 -> 1,026 Universal Languages, Prism v25.5)."""
+    # 1. Fortran 2018 / Fixed-form (.f18/.ftn, #1022)
+    ft = "module solver\ncontains\nsubroutine step(x)\n  real :: x\nend subroutine\nend module\n"
+    fevs = extract_skeleton(ft, "solve.f18")
+    _assert_disjoint_invariants(fevs, len(ft.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. C# Script / VB.NET (.csx/.vbnet, #1023)
+    cx = '#r "nuget: Newtonsoft.Json, 13.0.3"\nclass Runner {\n  public int Run() { return 1; }\n}\n'
+    cevs = extract_skeleton(cx, "run.csx")
+    _assert_disjoint_invariants(cevs, len(cx.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 3. Racket Load/Datum & Lisp-Py (.rktl/.rktd/.lpy, #1024)
+    rk = "(require racket/base)\n(define (add a b)\n  (+ a b))\n"
+    revs = extract_skeleton(rk, "cfg.rktl")
+    _assert_disjoint_invariants(revs, len(rk.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. RISC-V / ARM64 / x64 ASM (.rv64/.arm64, #1025)
+    rv = ".section .text\n.globl _start\n_start:\n  addi sp, sp, -16\n  ret\n"
+    aevs = extract_skeleton(rv, "boot.rv64")
+    _assert_disjoint_invariants(aevs, len(rv.splitlines()))
+    assert len(aevs) >= 3, aevs
+
+    # 5. CVC5 / BYacc (.cvc5/.byacc, #1026)
+    cv = "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (> x 0))\n(check-sat)\n"
+    vevs = extract_skeleton(cv, "q.cvc5")
+    _assert_disjoint_invariants(vevs, len(cv.splitlines()))
+    assert len(vevs) >= 4, vevs
+
+
+def test_tier209_extractors() -> None:
+    """Tier-209 (#1027-#1031 -> 1,031 Universal Languages, Prism v25.6)."""
+    # 1. JShell / Groovy DSL (.jsh/.gant, #1027)
+    js = "import java.util.*;\nclass Helper {\n  void run() {}\n}\n"
+    jevs = extract_skeleton(js, "init.jsh")
+    _assert_disjoint_invariants(jevs, len(js.splitlines()))
+    assert len(jevs) >= 3, jevs
+
+    # 2. Pharo / Squeak (.pharo, #1028)
+    ph = "Object subclass: #Point2D!\n!Point2D methodsFor: 'accessing'!\nx: val\n  x := val!\n"
+    pevs = extract_skeleton(ph, "point.pharo")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 3. CNC Firmware Config (.klipper/.grbl, #1029)
+    kl = "[stepper_x]\nstep_pin: PF0\n[extruder]\nnozzle_diameter: 0.4\n"
+    kevs = extract_skeleton(kl, "printer.klipper")
+    _assert_disjoint_invariants(kevs, len(kl.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 4. Thymeleaf / Kid / Rocker (.thymeleaf, #1030)
+    th = '<div th:fragment="header">\n  <h1>Title</h1>\n</div>\n<section>\n  <p>Body</p>\n</section>\n'
+    tevs = extract_skeleton(th, "view.thymeleaf")
+    _assert_disjoint_invariants(tevs, len(th.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 5. OpenCL C++ / SYCL DPC++ (.clc, #1031)
+    cl = "#include <sycl/sycl.hpp>\n__kernel void saxpy(float a, __global float* x) {\n  x[0] *= a;\n}\n"
+    cevs = extract_skeleton(cl, "saxpy.clc")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_ocaml_functor_return_sig_before_struct() -> None:
+    """Wave 215 heal: OCaml `module Make (U: sig ... end) : sig ... end = struct ... end` walks the `struct` body."""
+    src = (
+        "module Make\n"
+        "  (O : Config)\n"
+        "  (U : sig\n"
+        "    val helper : int -> int\n"
+        "  end)\n"
+        "  :\n"
+        "  sig\n"
+        "    val run : int -> int\n"
+        "  end\n"
+        "  =\n"
+        "struct\n"
+        "  let step x = U.helper x + 1\n"
+        "  let run x = step x\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "interpreter.ml")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::", 1)[1] for e in evs}
+    assert "Make" in ids and "Make.step" in ids and "Make.run" in ids, ids
+
+
+def test_tier210_extractors() -> None:
+    """Tier-210 (#1032-#1036 -> 1,036 Universal Languages, Prism v25.7)."""
+    # 1. C-- (.c--, #1032)
+    cm = 'export fib;\nsection "data" {\n}\nfib(bits32 n) {\n  return (n);\n}\n'
+    cevs = extract_skeleton(cm, "fib.c--")
+    _assert_disjoint_invariants(cevs, len(cm.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. Maxima / Octave / Pluto (.pluto/.max, #1033)
+    pl = "# ╔═╡ 11111111-2222-3333-4444-555555555555\nfunction f(x)\n  x + 1\nend\n"
+    pevs = extract_skeleton(pl, "nb.pluto")
+    _assert_disjoint_invariants(pevs, len(pl.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 3. LDAP / OID (.ldap, #1034)
+    ld = "dn: dc=example,dc=org\nobjectclass ( 1.3.6.1.4.1 NAME 'myObj' )\n"
+    levs = extract_skeleton(ld, "dir.ldap")
+    _assert_disjoint_invariants(levs, len(ld.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. Salesforce Visualforce / PLSQL (.vfp, #1035)
+    vf = '<apex:page controller="AcctCtrl">\n<apex:form>\n  <apex:pageBlock title="Details"/>\n</apex:form>\n</apex:page>\n'
+    vevs = extract_skeleton(vf, "acct.vfp")
+    _assert_disjoint_invariants(vevs, len(vf.splitlines()))
+    assert len(vevs) >= 3, vevs
+
+    # 5. Elixir / Wolfram Language Test (.wlt, #1036)
+    wl = 'BeginTestSection["arith"]\nVerificationTest[1 + 1, 2]\nVerificationTest[2 * 3, 6]\n'
+    wevs = extract_skeleton(wl, "math.wlt")
+    _assert_disjoint_invariants(wevs, len(wl.splitlines()))
+    assert len(wevs) >= 3, wevs
+
+
+def test_ruby_const_class_new_do_end() -> None:
+    """Wave 216 heal: Ruby `CONST = Class.new(...) do ... end` spans the full block and recurses cleanly."""
+    src = (
+        "module RDF\n"
+        "  OWL = Class.new(RDF::StrictVocabulary) do\n"
+        "    def self.label\n"
+        "      'OWL'\n"
+        "    end\n"
+        "    term :Class\n"
+        "  end\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "owl.rb")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert by_id["RDF.OWL"].kind == "class"
+    assert by_id["RDF.OWL"].container_end_line == 7
+    assert "RDF.OWL.self.label" in by_id, by_id
+
+
+def test_tier211_extractors() -> None:
+    """Tier-211 (#1037-#1041 -> 1,041 Universal Languages, Prism v25.8)."""
+    # 1. Raku / Perl 6 (.pl6/.rakutest, #1037)
+    rk = "use Test;\nclass Foo {\n  method bar() { 1 }\n}\nsub baz() { 2 }\n"
+    revs = extract_skeleton(rk, "t.rakutest")
+    _assert_disjoint_invariants(revs, len(rk.splitlines()))
+    assert len(revs) >= 4, revs
+
+    # 2. Puppet EPP / Salt / Ansible (.epp, #1038)
+    ep = "<%- | $host | -%>\n<% if $host { %>\nserver <%= $host %>\n<% } %>\n"
+    eevs = extract_skeleton(ep, "cfg.epp")
+    _assert_disjoint_invariants(eevs, len(ep.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 3. Borgo / Myrddin / Chapel / SISAL (.borgo/.myr, #1039)
+    bg = "use fmt\nstruct Node { val: int }\nfn run() { fmt.Println(1) }\n"
+    bevs = extract_skeleton(bg, "main.borgo")
+    _assert_disjoint_invariants(bevs, len(bg.splitlines()))
+    assert len(bevs) >= 3, bevs
+
+    # 4. Nim Config / Foreman / Systemd (.systemd, #1040)
+    sd = "[Unit]\nDescription=Demo\n[Service]\nExecStart=/usr/bin/demo\n"
+    sevs = extract_skeleton(sd, "app.systemd")
+    _assert_disjoint_invariants(sevs, len(sd.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. VASP CONTCAR / Turbomole (.contcar, #1041)
+    cc = "Si diamond\n1.0\n5.43 0 0\n0 5.43 0\n0 0 5.43\nSi\n2\nDirect\n0 0 0\n"
+    cevs = extract_skeleton(cc, "si.contcar")
+    _assert_disjoint_invariants(cevs, len(cc.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_julia_toplevel_macro_decl_coalescing() -> None:
+    """Wave 217 heal: top-level Julia `@macro ...` decl runs coalesce into bounded <=80L blocks."""
+    src = "\n".join(f"@non_differentiable f_{k}(::Any)" for k in range(100)) + "\n"
+    evs = extract_skeleton(src, "nondiff.jl")
+    _assert_disjoint_invariants(evs, 100)
+    assert len(evs) == 2, evs
+    assert all(e.end_line - e.start_line + 1 <= 80 for e in evs)
+    assert sum(e.end_line - e.start_line + 1 for e in evs) == 100
+
+
+def test_tier212_extractors() -> None:
+    """Tier-212 (#1042-#1046 -> 1,046 Universal Languages, Prism v25.9)."""
+    # 1. VHDL Instantiation Templates (.vhi, #1042)
+    vh = "COMPONENT alu\n  PORT(a : IN std_logic);\nEND COMPONENT;\nInst_alu: alu PORT MAP(a => sig);\n"
+    vevs = extract_skeleton(vh, "alu.vhi")
+    _assert_disjoint_invariants(vevs, len(vh.splitlines()))
+    assert len(vevs) >= 2, vevs
+
+    # 2. Pfam Seed Alignments (.pfam, #1043)
+    pf = "# STOCKHOLM 1.0\n#=GF ID Piwi\n#=GF AC PF02171\nSEQ1 ACDEF\n//\n"
+    pevs = extract_skeleton(pf, "fam.pfam")
+    _assert_disjoint_invariants(pevs, len(pf.splitlines()))
+    assert len(pevs) >= 4, pevs
+
+    # 3. GOLD / JFlex Grammars (.gold/.jf, #1044)
+    gd = "Ident = {Letter}+\n<Expr> ::= <Expr> '+' Ident | Ident\n"
+    gevs = extract_skeleton(gd, "expr.gold")
+    _assert_disjoint_invariants(gevs, len(gd.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 4. GNU COBOL / Itk (.cobol, #1045)
+    cb = "IDENTIFICATION DIVISION.\nPROGRAM-ID. PAY.\nPROCEDURE DIVISION.\n  STOP RUN.\n"
+    cevs = extract_skeleton(cb, "pay.cobol")
+    _assert_disjoint_invariants(cevs, len(cb.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 5. AAFigure / MetaPost / Changelog (.changelog, #1046)
+    cl = "2026-01-01 v1.2.0\n  * Fixed bug\n2025-12-01 v1.1.0\n  * Added feature\n"
+    levs = extract_skeleton(cl, "NEWS.changelog")
+    _assert_disjoint_invariants(levs, len(cl.splitlines()))
+    assert len(levs) >= 2, levs
+
+
+def test_swift_leading_comma_and_bracket_extension() -> None:
+    """Wave 218 double heal: Swift leading-comma conformance list & `extension [T]` shorthand."""
+    src = (
+        "class PrefsVC: NSWindowController\n"
+        "    , NSTableViewDataSource, NSTableViewDelegate {\n"
+        "    func reload() {}\n"
+        "}\n"
+        "extension [String] {\n"
+        "    func trimmed() -> [String] { self }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Prefs.swift")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::", 1)[1] for e in evs}
+    assert "PrefsVC.reload" in ids and "[String].trimmed" in ids, ids
+
+
+def test_tier213_extractors() -> None:
+    """Tier-213 (#1047-#1051 -> 1,051 Universal Languages, Prism v26.0)."""
+    # 1. Citation CFF / BibTeX (.cff, #1047)
+    cf = "cff-version: 1.2.0\ntitle: Prism\nauthors:\n  - family-names: Grady\n"
+    cevs = extract_skeleton(cf, "CITATION.cff")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. OpenAPI / Swagger / OSV (.openapi, #1048)
+    oa = "openapi: 3.1.0\npaths:\n  /v1/health:\n    get:\n      summary: ok\n"
+    oevs = extract_skeleton(oa, "api.openapi")
+    _assert_disjoint_invariants(oevs, len(oa.splitlines()))
+    assert len(oevs) >= 3, oevs
+
+    # 3. Xyce / KiCad / PADS (.xyce, #1049)
+    xy = ".SUBCKT inv in out\nM1 out in 0 0 NMOS\n.ENDS\n.TRAN 1n 100n\n"
+    xevs = extract_skeleton(xy, "amp.xyce")
+    _assert_disjoint_invariants(xevs, len(xy.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+    # 4. Trelby / Highland / Shogi SFEN (.highland, #1050)
+    hl = "# ACT I\nINT. LAB - NIGHT\nScreens glow.\nEXT. STREET - DAWN\nRain falls.\n"
+    hevs = extract_skeleton(hl, "film.highland")
+    _assert_disjoint_invariants(hevs, len(hl.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 5. LaTeX Aux / Index (.aux, #1051)
+    ax = "\\newlabel{sec:intro}{{1}{1}}\n\\bibcite{knuth84}{1}\n"
+    aevs = extract_skeleton(ax, "paper.aux")
+    _assert_disjoint_invariants(aevs, len(ax.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+
+def test_tier214_extractors() -> None:
+    """Tier-214 (#1052-#1056 -> 1,056 Universal Languages, Prism v26.1)."""
+    # 1. JAXB Binding / Alt Java (.xjc, #1052)
+    xj = '<jxb:bindings version="3.0">\n  <jxb:globalBindings/>\n</jxb:bindings>\n'
+    xevs = extract_skeleton(xj, "bind.xjc")
+    _assert_disjoint_invariants(xevs, len(xj.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+    # 2. OpenMP / OpenACC / Kokkos / RAJA (.omp, #1053)
+    om = "#pragma omp parallel for\nvoid gemm(float *a) {\n  a[0] = 1.0f;\n}\n"
+    oevs = extract_skeleton(om, "gemm.omp")
+    _assert_disjoint_invariants(oevs, len(om.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 3. Taichi / Triton Accelerator Kernel (.triton, #1054)
+    tt = "@triton.jit\ndef add_kernel(x, y):\n  return x + y\n"
+    tevs = extract_skeleton(tt, "add.triton")
+    _assert_disjoint_invariants(tevs, len(tt.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 4. Kea DHCP / Notmuch Config (.notmuch, #1055)
+    nm = "[database]\npath=/mail\n[user]\nname=Demo\n"
+    nevs = extract_skeleton(nm, "mail.notmuch")
+    _assert_disjoint_invariants(nevs, len(nm.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 5. StyleX / Play / RATS Econometrics (.rats, #1056)
+    rt = "calendar(q) 1990:1\nprocedure run_var\n  linreg y\nend\n"
+    revs = extract_skeleton(rt, "var.rats")
+    _assert_disjoint_invariants(revs, len(rt.splitlines()))
+    assert len(revs) >= 3, revs
+
+
+def test_ts_method_object_literal_heal() -> None:
+    """Wave 220 real-OSS heal (neoread_ts): large `export const api = { ... }` unpacks method props."""
+    body_lines = ["export const api = {"]
+    for idx in range(1, 21):
+        body_lines.extend([
+            f"  fetchItem{idx}: async (id: string): Promise<string> => {{",
+            f"    const url = `/api/items/${{id}}/{idx}`;",
+            f"    return url;",
+            "  },",
+        ])
+    body_lines.append("};")
+    src = "\n".join(body_lines) + "\n"
+    evs = extract_skeleton(src, "api.ts")
+    _assert_disjoint_invariants(evs, len(body_lines))
+    assert evs[0].kind == "class" and evs[0].event_id.endswith("::api"), evs[:3]
+    fn_ids = [e.event_id.split("::")[-1] for e in evs if e.kind in ("func", "async_func")]
+    assert len(fn_ids) == 20 and "api.fetchItem1" in fn_ids and "api.fetchItem20" in fn_ids, fn_ids
+    max_span = max(e.end_line - e.start_line + 1 for e in evs)
+    assert max_span <= 10, max_span
+
+
+def test_tier215_extractors() -> None:
+    """Tier-215 (#1057-#1061 -> 1,061 Universal Languages, Prism v26.2)."""
+    # 1. Unix Manpages Sec 4/6/9 (.9, #1057)
+    mn = ".Dd Jan 1, 2026\n.Dt KMUTEX 9\n.Sh NAME\n.Nm kmutex\n.Sh SYNOPSIS\n.Fn mutex_enter mtx\n"
+    mevs = extract_skeleton(mn, "kmutex.9")
+    _assert_disjoint_invariants(mevs, len(mn.splitlines()))
+    assert len(mevs) >= 4, mevs
+
+    # 2. RakuDoc / Pod6 / Doxy / YARD (.pod6, #1058)
+    pd = "=begin pod\n=head1 SYNOPSIS\nuse Foo;\n=head1 DESCRIPTION\nDetails.\n=end pod\n"
+    pevs = extract_skeleton(pd, "guide.pod6")
+    _assert_disjoint_invariants(pevs, len(pd.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 3. FlameGraph / objdump / readelf / Perf (.objdump, #1059)
+    od = "Disassembly of section .text:\n0000000000001000 <main>:\n  1000: ret\n"
+    oevs = extract_skeleton(od, "kern.objdump")
+    _assert_disjoint_invariants(oevs, len(od.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 4. HTML Help Project/TOC/Index (.hhp, #1060)
+    hh = "[OPTIONS]\nTitle=App\n[FILES]\nindex.html\n"
+    hevs = extract_skeleton(hh, "help.hhp")
+    _assert_disjoint_invariants(hevs, len(hh.splitlines()))
+    assert len(hevs) >= 2, hevs
+
+    # 5. I18n / L10n / BIO / PSV (.i18n, #1061)
+    i1 = "[common]\nhello = Hello\n[errors]\nnot_found = Missing\n"
+    ievs = extract_skeleton(i1, "en.i18n")
+    _assert_disjoint_invariants(ievs, len(i1.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+
+def test_tier216_extractors() -> None:
+    """Tier-216 (#1062-#1066 -> 1,066 Universal Languages, Prism v26.3)."""
+    # 1. Desktop Theme / Cursor Config (.theme, #1062)
+    th = "[Icon Theme]\nName=Adwaita\n[48x48/apps]\nSize=48\n"
+    tevs = extract_skeleton(th, "index.theme")
+    _assert_disjoint_invariants(tevs, len(th.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 2. wxWidgets / Altium / OrCAD / Allegro EDA (.wx, #1063)
+    wx = '<object class="wxFrame" name="MainFrame">\n  <title>App</title>\n</object>\n'
+    wevs = extract_skeleton(wx, "ui.wx")
+    _assert_disjoint_invariants(wevs, len(wx.splitlines()))
+    assert len(wevs) >= 1, wevs
+
+    # 3. OAI-PMH / MARC / TeX Acronym (.marc, #1064)
+    mc = "=LDR  00500nam  2200157Ia 4500\n=245  10$aCompiler Design\n"
+    mevs = extract_skeleton(mc, "cat.marc")
+    _assert_disjoint_invariants(mevs, len(mc.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. Fixed-Width / Interactive Fiction (.adv, #1065)
+    ad = "ROOM Entrance\n  desc: Dark cave.\nITEM Lantern\n  desc: Brass lamp.\n"
+    aevs = extract_skeleton(ad, "cave.adv")
+    _assert_disjoint_invariants(aevs, len(ad.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 5. Prolog Alt / GNU At / Simulink (.at, #1066)
+    at = "AT_SETUP([lexer basics])\nAT_CHECK([run_lex], [0])\nAT_CLEANUP\nAT_SETUP([parser basics])\nAT_CLEANUP\n"
+    atevs = extract_skeleton(at, "suite.at")
+    _assert_disjoint_invariants(atevs, len(at.splitlines()))
+    assert len(atevs) >= 2, atevs
+
+
+def test_haskell_haddock_blank_and_inlinable_pragma_heal() -> None:
+    """Wave 222 real-OSS heal (parsec_hs): attach blank-separated `-- |` Haddock & merge across `{-# INLINABLE #-}`."""
+    src = (
+        "module Demo where\n\n"
+        "-- | Parses any character in @cs@.\n"
+        "--\n"
+        "-- > vowel = oneOf \"aeiou\"\n\n"
+        "oneOf :: [Char] -> Char\n"
+        "{-# INLINABLE oneOf #-}\n"
+        "oneOf cs = head cs\n"
+    )
+    evs = extract_skeleton(src, "Demo.hs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    fn_evs = [e for e in evs if e.kind == "func"]
+    assert len(fn_evs) == 1, fn_evs
+    assert fn_evs[0].event_id.endswith("::oneOf")
+    assert fn_evs[0].start_line == 3 and fn_evs[0].end_line == 9, fn_evs[0]
+
+
+def test_tier217_extractors() -> None:
+    """Tier-217 (#1067-#1071 -> 1,071 Universal Languages, Prism v26.4)."""
+    # 1. Noir ZK / Reach / EVM LLL (.noir, #1067)
+    nr = "struct Proof { x: Field }\nfn main(x: Field) {\n  assert(x != 0);\n}\n"
+    nevs = extract_skeleton(nr, "zk.noir")
+    _assert_disjoint_invariants(nevs, len(nr.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 2. Probabilistic Programming (.webppl, #1068)
+    wp = "var model = function() {\n  var p = beta(1, 1);\n  return flip(p);\n};\n"
+    wevs = extract_skeleton(wp, "coin.webppl")
+    _assert_disjoint_invariants(wevs, len(wp.splitlines()))
+    assert len(wevs) >= 1, wevs
+
+    # 3. CafeOBJ / Mozart (.cafeobj, #1069)
+    co = "mod! NAT {\n  op 0 : -> Nat\n  eq s(0) = 1 .\n}\n"
+    cevs = extract_skeleton(co, "nat.cafeobj")
+    _assert_disjoint_invariants(cevs, len(co.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 4. Linux Kernel Module Symvers / AMPL NL (.symvers, #1070)
+    sv = "0x12345678\tprintk\tvmlinux\tEXPORT_SYMBOL\n0x87654321\tkmalloc\tvmlinux\tEXPORT_SYMBOL\n"
+    sevs = extract_skeleton(sv, "Module.symvers")
+    _assert_disjoint_invariants(sevs, len(sv.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. Full-Name Alt Source (.pascal, #1071)
+    ps = "program Sort;\nprocedure QuickSort(n: Integer);\nbegin\nend;\n"
+    pevs = extract_skeleton(ps, "sort.pascal")
+    _assert_disjoint_invariants(pevs, len(ps.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_cpp20_export_module_class_heal() -> None:
+    """Wave 223 real-OSS heal (peredvizhnikov_engine_cpp): C++20 `export template<...> class` descends into methods."""
+    src = (
+        "export module demo;\n"
+        "export namespace pe {\n"
+        "export\n"
+        "template <typename T>\n"
+        "class TracedAtomic {\n"
+        "public:\n"
+        "  T load() const { return val_; }\n"
+        "  void store(T v) { val_ = v; }\n"
+        "private:\n"
+        "  T val_;\n"
+        "};\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "atomic_trace.cpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert "pe.TracedAtomic" in ids, ids
+    assert "pe.TracedAtomic.load" in ids and "pe.TracedAtomic.store" in ids, ids
+    assert not any(e.kind == "const" and e.event_id.endswith("TracedAtomic") for e in evs), evs
+
+
+def test_tier218_extractors() -> None:
+    """Tier-218 (#1072-#1076 -> 1,076 Universal Languages, Prism v26.5)."""
+    # 1. Econometrics & SEM (.mplus, #1072)
+    mp = "TITLE: CFA;\nDATA: FILE = d.dat;\nMODEL:\n  f1 BY y1-y3;\n"
+    mevs = extract_skeleton(mp, "cfa.mplus")
+    _assert_disjoint_invariants(mevs, len(mp.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 2. Unix ed / Coarray Fortran / Boron (.ed, #1073)
+    ed = "1,3s/foo/bar/g\nw\nq\n"
+    eevs = extract_skeleton(ed, "patch.ed")
+    _assert_disjoint_invariants(eevs, len(ed.splitlines()))
+    assert len(eevs) >= 1, eevs
+
+    # 3. Babashka / TVM / PyMC / Turing (.babashka, #1074)
+    bb = "(ns demo.cli)\n(defn run [args]\n  (println args))\n"
+    bevs = extract_skeleton(bb, "cli.babashka")
+    _assert_disjoint_invariants(bevs, len(bb.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. Dataflow / Functional Array (.id, #1075)
+    id_src = "def dot a b =\n  a + b;\nfunction norm x =\n  x * x;\n"
+    ievs = extract_skeleton(id_src, "vec.id")
+    _assert_disjoint_invariants(ievs, len(id_src.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. ACPI AML / Verilog-VV / EFT (.aml, #1076)
+    am = 'DefinitionBlock ("dsdt.aml", "DSDT", 2, "OEM", "ID", 1) {\n  Method (_INI, 0) { Return (0) }\n}\n'
+    aevs = extract_skeleton(am, "dsdt.aml")
+    _assert_disjoint_invariants(aevs, len(am.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+
+def test_tier219_extractors() -> None:
+    """Tier-219 (#1077-#1081 -> 1,081 Universal Languages, Prism v26.6)."""
+    # 1. Alternative Unix Shells (.elvish, #1077)
+    sh = "fn greet {|name|\n  echo $name\n}\nfn main {\n  greet hi\n}\n"
+    sevs = extract_skeleton(sh, "init.elvish")
+    _assert_disjoint_invariants(sevs, len(sh.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. Meson WrapDB / LaTeXmk (.wrap, #1078)
+    wr = "[wrap-file]\ndirectory = zlib-1.3\n[provide]\nzlib = zlib_dep\n"
+    wevs = extract_skeleton(wr, "zlib.wrap")
+    _assert_disjoint_invariants(wevs, len(wr.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 3. CoCoA-5 / Giac CAS (.cocoa5, #1079)
+    ca = "Package $demo\nDefine Groebner(I)\n  Return GBasis(I);\nEndDefine;\n"
+    cevs = extract_skeleton(ca, "ideal.cocoa5")
+    _assert_disjoint_invariants(cevs, len(ca.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. Veusz / Gnuplot Alt (.vsz, #1080)
+    vz = "Add('page', name='page1')\nTo('page1')\nAdd('graph', name='g1')\n"
+    vevs = extract_skeleton(vz, "fig1.vsz")
+    _assert_disjoint_invariants(vevs, len(vz.splitlines()))
+    assert len(vevs) >= 3, vevs
+
+    # 5. Wannier90 / VASP Electronic (.wannier, #1081)
+    wn = "num_wann = 4\nbegin projections\n  Si:sp3\nend projections\n"
+    wnevs = extract_skeleton(wn, "si.wannier")
+    _assert_disjoint_invariants(wnevs, len(wn.splitlines()))
+    assert len(wnevs) >= 2, wnevs
+
+
+def test_ts_wrapper_factory_method_object_heal() -> None:
+    """Wave 225 real-OSS heal (openclaw_office_ts): `create<S>()(immer((set) => ({ ... })))` unpacks actions."""
+    body_lines = [
+        "export const useOfficeStore = create<OfficeStore>()(",
+        "  immer((set) => ({",
+        "    agents: new Map(),",
+    ]
+    for idx in range(1, 21):
+        body_lines.extend([
+            f"    action{idx}: (id: string) => {{",
+            f"      set((s) => {{ s.agents.set(id, {idx}); }});",
+            "    },",
+            "",
+        ])
+    body_lines.extend(["  }))", ");"])
+    src = "\n".join(body_lines) + "\n"
+    evs = extract_skeleton(src, "office-store.ts")
+    _assert_disjoint_invariants(evs, len(body_lines))
+    assert evs[0].kind == "class" and evs[0].event_id.endswith("::useOfficeStore"), evs[:3]
+    fn_ids = [e.event_id.split("::")[-1] for e in evs if e.kind in ("func", "async_func")]
+    assert len(fn_ids) == 20 and "useOfficeStore.action1" in fn_ids and "useOfficeStore.action20" in fn_ids, fn_ids
+
+
+def test_tier220_extractors() -> None:
+    """Tier-220 (#1082-#1086 -> 1,086 Universal Languages, Prism v26.7)."""
+    # 1. PCB IDF Mechanical & HyperLynx SI (.emn/.hyp, #1082)
+    emn = ".HEADER\nBOARD_FILE 3.0\n.BOARD_OUTLINE\n0 0 10\n.PLACEMENT\nU1 1 2 0 TOP\n"
+    eevs = extract_skeleton(emn, "board.emn")
+    _assert_disjoint_invariants(eevs, len(emn.splitlines()))
+    assert len(eevs) >= 3, eevs
+
+    # 2. x86/AMD64 Arch Assembly & Test Vectors (.amd64/.vec, #1083)
+    asm = ".globl _start\n_start:\n  mov %rax, %rbx\n  ret\n"
+    aevs = extract_skeleton(asm, "entry.amd64")
+    _assert_disjoint_invariants(aevs, len(asm.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 3. Libtool Object Metadata & Autoinstall (.lo/.autoinstall, #1084)
+    lo = "# mod.lo - libtool object\npic_object='.libs/mod.o'\nnon_pic_object='mod.o'\n"
+    levs = extract_skeleton(lo, "mod.lo")
+    _assert_disjoint_invariants(levs, len(lo.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. Quantum Chemistry NBO & VASP Density (.nbo/.elfcar, #1085)
+    nbo = "$GENNBO NATOMS=3 $END\n$COORD\nO 0.0 0.0 0.0\n$END\n"
+    nevs = extract_skeleton(nbo, "h2o.nbo")
+    _assert_disjoint_invariants(nevs, len(nbo.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 5. Formatter & Linter RC Specs (.rustfmt/.ruff, #1086)
+    rc = "[lint]\nselect = [\"E\", \"F\"]\nline-length = 100\n"
+    revs = extract_skeleton(rc, "project.ruff")
+    _assert_disjoint_invariants(revs, len(rc.splitlines()))
+    assert len(revs) >= 2, revs
+
+
+def test_cpp_ctor_preproc_init_list_heal() -> None:
+    """Wave 226 real-OSS heal (sws_cpp/sws_wnd.cpp): `#ifdef`/`#else`/`#endif` inside ctor member initializer list."""
+    src = (
+        "SWS_ListView::SWS_ListView(int a)\n"
+        ": m_a(a),\n"
+        "#ifndef _WIN32\n"
+        "  m_unix(0)\n"
+        "#else\n"
+        "  m_win1(0), m_win2(false)\n"
+        "#endif\n"
+        "{\n"
+        "  init();\n"
+        "}\n"
+        "\n"
+        "void SWS_ListView::Update() {\n"
+        "  redraw();\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "sws_wnd.cpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::")[-1]: e for e in evs}
+    assert "SWS_ListView.SWS_ListView" in by_id and by_id["SWS_ListView.SWS_ListView"].kind == "func", evs
+    assert "SWS_ListView.Update" in by_id and by_id["SWS_ListView.Update"].kind == "func", evs
+
+
+def test_zig_quoted_ident_fn_heal() -> None:
+    """Wave 226 real-OSS heal (ziggy_zig/src/cli/lsp.zig): Zig `@\"...\"` quoted-identifier functions & methods."""
+    src = (
+        'pub fn @"textDocument/didOpen"(\n'
+        "    self: *Handler,\n"
+        ") !void {\n"
+        "    _ = self;\n"
+        "}\n"
+        "\n"
+        'pub const @"lsp-server" = struct {\n'
+        '    pub fn @"textDocument/completion"(self: *@This()) error{OOM}!void {\n'
+        "        _ = self;\n"
+        "    }\n"
+        "};\n"
+    )
+    evs = extract_skeleton(src, "src/cli/lsp.zig")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::")[-1]: e.kind for e in evs}
+    assert ids.get("textDocument_didOpen") == "func", ids
+    assert ids.get("lsp_server") == "class", ids
+    assert ids.get("lsp_server.textDocument_completion") == "method", ids
+
+
+def test_tier221_extractors() -> None:
+    """Tier-221 (#1087-#1091 -> 1,091 Universal Languages, Prism v26.8)."""
+    # 1. Zephyr ASDL (.asdl, #1087)
+    asdl = "module Python\n{\n  mod = Module(stmt* body)\n  stmt = Return(expr? value)\n}\n"
+    aevs = extract_skeleton(asdl, "Python.asdl")
+    _assert_disjoint_invariants(aevs, len(asdl.splitlines()))
+    assert len(aevs) >= 3, aevs
+
+    # 2. AutoHotkey v2 / KiXtart (.ah2/.kix, #1088)
+    ah2 = "class App {\n  Run() {\n    return 1\n  }\n}\nMain() {\n  return 0\n}\n"
+    hevs = extract_skeleton(ah2, "app.ah2")
+    _assert_disjoint_invariants(hevs, len(ah2.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 3. Specialized Unix Manpages (.3ssl/.3pm, #1089)
+    man = ".TH SSL_NEW 3SSL\n.SH NAME\nSSL_new\n.SH SYNOPSIS\nSSL *SSL_new(void);\n"
+    mevs = extract_skeleton(man, "SSL_new.3ssl")
+    _assert_disjoint_invariants(mevs, len(man.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 4. Quantum Chemistry Basis/ORCA/GROMOS96 (.hess/.basis, #1090)
+    hess = "$orca_hessian_file\n$hessian\n9\n$vibrational_frequencies\n9\n"
+    qevs = extract_skeleton(hess, "h2o.hess")
+    _assert_disjoint_invariants(qevs, len(hess.splitlines()))
+    assert len(qevs) >= 3, qevs
+
+    # 5. GSEA Gene-Set & Phylogenetics (.gmt/.gct, #1091)
+    gmt = "HALLMARK_HYPOXIA\thttp://x\tLDHA\tVEGFA\nHALLMARK_MYC\thttp://y\tMYC\n"
+    gevs = extract_skeleton(gmt, "hallmark.gmt")
+    _assert_disjoint_invariants(gevs, len(gmt.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+
+def test_scala_ctor_fluent_stmt_heal() -> None:
+    """Wave 227 real-OSS heal (codepropertygraph_scala): braceless multi-line primary-ctor fluent DSL statements."""
+    src = (
+        "object Dominators {\n"
+        "  class Schema(builder: SchemaBuilder) {\n"
+        "    val dominate = builder.addEdgeType(\"DOMINATE\")\n"
+        "    method\n"
+        "      .addOutEdge(edge = dominate, inNode = callNode)\n"
+        "      .addOutEdge(edge = dominate, inNode = identifier)\n"
+        "      .addOutEdge(edge = dominate, inNode = literal)\n"
+        "      .addOutEdge(edge = dominate, inNode = block)\n"
+        "  }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Dominators.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::")[-1]: e.kind for e in evs}
+    assert "Dominators.Schema.dominate" in ids, ids
+    assert any(k.startswith("Dominators.Schema.init_L") and v == "block" for k, v in ids.items()), ids
+
+
+def test_tier222_extractors() -> None:
+    """Tier-222 (#1092-#1096 -> 1,096 Universal Languages, Prism v26.9)."""
+    # 1. PowerShell CliXML / AIP (.clixml/.aip, #1092)
+    cx = '<Objs Version="1.1.0.1">\n  <Obj RefId="0"><S>ok</S></Obj>\n</Objs>\n'
+    cevs = extract_skeleton(cx, "out.clixml")
+    _assert_disjoint_invariants(cevs, len(cx.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 2. Dreamweaver Template/Library & Entity Developer (.dwt/.lbi/.edml, #1093)
+    dwt = '<!-- TemplateBeginEditable name="head" -->\n<title>x</title>\n<!-- TemplateBeginEditable name="body" -->\n'
+    devs = extract_skeleton(dwt, "page.dwt")
+    _assert_disjoint_invariants(devs, len(dwt.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 3. LaTeX Glossaries/Backref & Libtool Installed (.glg/.brf/.lai, #1094)
+    brf = "\\backcite {knuth84}{{1}{1}{section.1}}\n\\backcite {lamport94}{{2}{2}{section.2}}\n"
+    bevs = extract_skeleton(brf, "paper.brf")
+    _assert_disjoint_invariants(bevs, len(brf.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. Chemical Canonical SMILES & InChIKey (.can/.inchikey, #1095)
+    can = "CCO ethanol\nc1ccccc1 benzene\n"
+    mevs = extract_skeleton(can, "mols.can")
+    _assert_disjoint_invariants(mevs, len(can.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 5. ASP.NET HTTP Handlers & Sea-Bird CNV (.axd/.legend/.cnv, #1096)
+    cnv = "* Sea-Bird SBE 9 Data File:\n* NAME = cast01\n*END*\n1.0 2.0\n"
+    oevs = extract_skeleton(cnv, "cast.cnv")
+    _assert_disjoint_invariants(oevs, len(cnv.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+
+def test_julia_triple_quote_const_and_atdoc_heal() -> None:
+    """Wave 228 real-OSS heal (staticcompiler_jl + quantecon_jl): `const X = \"\"\"...\"\"\"` & `@doc doc\"\"\"...\"\"\"`."""
+    src = (
+        'const LLVM_IR = raw"""\n'
+        "define i32 @foo() {\n"
+        "  ret i32 0\n"
+        "}\n"
+        '"""\n'
+        "\n"
+        '@doc doc"""\n'
+        "    solve(x)\n"
+        "Solve the robust LQ problem.\n"
+        '"""\n'
+        "function solve(x)\n"
+        "    return x + 1\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "robustlq.jl")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::")[-1]: e for e in evs}
+    assert by_id["LLVM_IR"].start_line == 1 and by_id["LLVM_IR"].end_line == 5, evs
+    assert by_id["solve"].start_line == 7 and by_id["solve"].end_line == 13, evs
+    assert not any("@doc_L" in k for k in by_id), by_id
+
+
+def test_tier223_extractors() -> None:
+    """Tier-223 (#1097-#1101 -> 1,101 Universal Languages, Prism v27.0!)."""
+    # 1. Sanitizer Suppression & Valgrind Memcheck (.tsan/.asan, #1097)
+    san = "race:my_cache_lookup\ndeadlock:legacy_lock\n"
+    sevs = extract_skeleton(san, "app.tsan")
+    _assert_disjoint_invariants(sevs, len(san.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. SysV & illumos Manpage Sections (.1m/.3c/.7d, #1098)
+    man = ".TH ZPOOL 1M\n.SH NAME\nzpool\n.SH DESCRIPTION\nManages pools.\n"
+    mevs = extract_skeleton(man, "zpool.1m")
+    _assert_disjoint_invariants(mevs, len(man.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 3. Debian Packaging Aux & RC Filter Specs (.hgrc/.dirs, #1099)
+    rc = "[ui]\nusername = dev\n[extensions]\nrebase =\n"
+    revs = extract_skeleton(rc, "pkg.hgrc")
+    _assert_disjoint_invariants(revs, len(rc.splitlines()))
+    assert len(revs) >= 3, revs
+
+    # 4. Miranda, Hope, INTERCAL & Unlambda (.ick/.hope, #1100)
+    ick = "PLEASE DO ,1 <- #13\nDO (1000) NEXT\n"
+    ievs = extract_skeleton(ick, "hello.ick")
+    _assert_disjoint_invariants(ievs, len(ick.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. Xindy, FireHOL IPSet, Bootloader & GtkSourceView Lang (.lang/.xdy, #1101)
+    gl = '<language id="rust" name="Rust">\n  <context id="comment"/>\n</language>\n'
+    gevs = extract_skeleton(gl, "rust.lang")
+    _assert_disjoint_invariants(gevs, len(gl.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+
+def test_laravel_blade_php_double_suffix_heal() -> None:
+    """Wave 229 real-OSS heal (spatie_be_php): `.blade.php` dispatches to Blade extractor instead of PHP."""
+    src = (
+        "@extends('layouts.app')\n"
+        "<x-page title=\"Packages\">\n"
+        "  @php\n"
+        "    $items = [1, 2, 3];\n"
+        "  @endphp\n"
+        "  @foreach ($items as $item)\n"
+        "    <x-oss-link-card :item=\"$item\" />\n"
+        "  @endforeach\n"
+        "</x-page>\n"
+    )
+    evs = extract_skeleton(src, "resources/views/packages.blade.php")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert any("blade:extends" in x for x in ids) and any("blade:x-page" in x for x in ids), ids
+
+
+def test_tier224_extractors() -> None:
+    """Tier-224 (#1102-#1106 -> 1,106 Universal Languages, Prism v27.1)."""
+    # 1. FLTK Fluid GUI & FORM CAS (.fl/.form/.sp2, #1102)
+    fl = "Function {make_window()} {open}\n  Fl_Window main_win {open}\n  }\n}\n"
+    fevs = extract_skeleton(fl, "ui.fl")
+    _assert_disjoint_invariants(fevs, len(fl.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. Linux TC, BGP/OSPF & Cloud-Init (.tc/.bgp/.ospf, #1103)
+    bgp = "router bgp 65001\n  neighbor 10.0.0.1 remote-as 65002\n"
+    bevs = extract_skeleton(bgp, "core.bgp")
+    _assert_disjoint_invariants(bevs, len(bgp.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 3. Clangd, Ghidra, IDAPython & WMI (.clangd/.wmi, #1104)
+    cd = "CompileFlags:\n  Add: [-Wall]\nDiagnostics:\n  UnusedIncludes: Strict\n"
+    cevs = extract_skeleton(cd, "proj.clangd")
+    _assert_disjoint_invariants(cevs, len(cd.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. Resource Menu, Header & Parslet (.rh/.mnu/.parslet, #1105)
+    rh = "#define ID_OPEN 101\n#define ID_SAVE 102\n"
+    revs = extract_skeleton(rh, "app.rh")
+    _assert_disjoint_invariants(revs, len(rh.splitlines()))
+    assert len(revs) >= 2, revs
+    # Strided tail anchors past cap 45 prevent degenerate multi-part splitting on large .rh headers
+    big_rh = "\n".join(f"#define VK_ITEM_{k} 0x{k:02X}" for k in range(1, 350)) + "\n"
+    brevs = extract_skeleton(big_rh, "winuser.rh")
+    _assert_disjoint_invariants(brevs, len(big_rh.splitlines()))
+    assert all("part" not in e.event_id for e in brevs), [e.event_id for e in brevs if "part" in e.event_id]
+    assert max(e.end_line - e.start_line + 1 for e in brevs) <= 130
+
+    # 5. Python Packaging & Env Specs (.pip/.conda/.uv, #1106)
+    pip = "numpy==1.26.4\nscipy>=1.13.0\n"
+    pevs = extract_skeleton(pip, "reqs.pip")
+    _assert_disjoint_invariants(pevs, len(pip.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_tier225_extractors() -> None:
+    """Tier-225 (#1107-#1111 -> 1,111 Universal Languages, Prism v27.2)."""
+    # 1. Rofi/Dunst/Picom & WM Configs (.rasi/.dunstrc, #1107)
+    rasi = "* {\n  bg: #1e1e2e;\n}\nwindow {\n  width: 50%;\n}\n"
+    revs = extract_skeleton(rasi, "theme.rasi")
+    _assert_disjoint_invariants(revs, len(rasi.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 2. Harwell-Boeing Sparse Matrix & Medit Mesh (.medit/.hb, #1108)
+    med = "MeshVersionFormatted 2\nDimension 3\nVertices\n8\nEnd\n"
+    mevs = extract_skeleton(med, "cube.medit")
+    _assert_disjoint_invariants(mevs, len(med.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 3. Color Grading LUT & SXML/Bencode (.lut/.sxml, #1109)
+    lut = 'TITLE "Kodak"\nLUT_3D_SIZE 17\n0.0 0.0 0.0\n'
+    levs = extract_skeleton(lut, "film.lut")
+    _assert_disjoint_invariants(levs, len(lut.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. Tinker XYZ / HyperChem HIN / QChem Out (.hin/.txyz, #1110)
+    hin = "forcefield amber\nmol 1\natom 1 - O ** - 0.0\nendmol 1\n"
+    hevs = extract_skeleton(hin, "water.hin")
+    _assert_disjoint_invariants(hevs, len(hin.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 5. Web Archive CDXJ/SURT & Unix Mail/IRC/Rsyncd (.rsyncd/.cdxj, #1111)
+    rs = "[backup]\npath = /srv/backup\n[mirror]\npath = /srv/mirror\n"
+    cevs = extract_skeleton(rs, "rsync.rsyncd")
+    _assert_disjoint_invariants(cevs, len(rs.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_cpp_trailing_attr_macro_and_ts_multiline_ns_assign() -> None:
+    """Core Heals #16 & #17: C++ post-param attr macros with args & TS multi-line ns property arrows."""
+    cpp = (
+        "namespace detail {\n"
+        "static void ICCComputeMD5(const int* data, int sum[16])\n"
+        '    JPEGLI_NO_SANITIZE("unsigned-integer-overflow") {\n'
+        "  sum[0] = data[0];\n"
+        "}\n"
+        "static void NextHelper(int x)\n"
+        "    ABSL_EXCLUSIVE_LOCKS_REQUIRED(mu_) const {\n"
+        "  (void)x;\n"
+        "}\n"
+        "}  // namespace detail\n"
+    )
+    cevs = extract_skeleton(cpp, "cms_internal.h")
+    _assert_disjoint_invariants(cevs, len(cpp.splitlines()))
+    funcs = {e.event_id.split("::", 1)[1]: e for e in cevs if e.kind == "func"}
+    assert "detail.ICCComputeMD5" in funcs, funcs
+    assert "detail.NextHelper" in funcs, funcs
+    assert funcs["detail.ICCComputeMD5"].end_line == 5
+
+    ts = (
+        "export function assert(ctx: string) {\n"
+        "  return ctx;\n"
+        "}\n"
+        "assert.arrayLength =\n"
+        "  (array: any[], min: number, max = min) =>\n"
+        "  (context: string) => {\n"
+        "    if (array.length < min || array.length > max) {\n"
+        "      throw new Error(context);\n"
+        "    }\n"
+        "  };\n"
+        "assert.asyncCheck =\n"
+        "  async (val: string) => {\n"
+        "    return val.length;\n"
+        "  };\n"
+    )
+    tevs = extract_skeleton(ts, "assert.ts")
+    _assert_disjoint_invariants(tevs, len(ts.splitlines()))
+    by_name = {e.event_id.split("::", 1)[1]: e for e in tevs}
+    assert "assert.arrayLength" in by_name and by_name["assert.arrayLength"].kind == "func", by_name
+    assert "assert.asyncCheck" in by_name and by_name["assert.asyncCheck"].kind == "async_func", by_name
+    assert by_name["assert.arrayLength"].start_line == 4 and by_name["assert.arrayLength"].end_line == 10
+
+
+def test_tier226_extractors() -> None:
+    """Tier-226 (#1112-#1116 -> 1,116 Universal Languages, Prism v27.3)."""
+    # 1. Bazel/Puppet/Initramfs (.build/.workspace/.puppet, #1112)
+    bzl = 'cc_library(\n    name = "core",\n)\ncc_test(\n    name = "core_test",\n)\n'
+    bevs = extract_skeleton(bzl, "core.build")
+    _assert_disjoint_invariants(bevs, len(bzl.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 2. Unix Services/Protocols & Desktop (.services/.abook, #1113)
+    svc = "http 80/tcp\nhttps 443/tcp\nssh 22/tcp\n"
+    sevs = extract_skeleton(svc, "net.services")
+    _assert_disjoint_invariants(sevs, len(svc.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 3. Bibliography ISI/CIW & VCal (.isi/.vcal/.htgroups, #1114)
+    isi = "PT J\nAU Smith, J.\nTI Fast Prism\nER\nPT J\nAU Doe, A.\nER\n"
+    ievs = extract_skeleton(isi, "refs.isi")
+    _assert_disjoint_invariants(ievs, len(isi.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 4. Hardware ISCAS/AIG/TekHex & RINEX (.iscas/.aig/.rinex3, #1115)
+    isc = "INPUT(a)\nINPUT(b)\nOUTPUT(z)\nz = AND(a, b)\n"
+    aevs = extract_skeleton(isc, "and2.iscas")
+    _assert_disjoint_invariants(aevs, len(isc.splitlines()))
+    assert len(aevs) >= 3, aevs
+    aig = "aag 3 2 0 1 1\n2\n4\n6\n6 2 4\n"
+    aig_evs = extract_skeleton(aig, "and2.aig")
+    _assert_disjoint_invariants(aig_evs, len(aig.splitlines()))
+    assert len(aig_evs) >= 1, aig_evs
+
+    # 5. FontForge PE & Grammar/Esoteric (.pe/.earley, #1116)
+    pe = 'Open($1)\nGenerate("out.ttf")\nClose()\n'
+    pevs = extract_skeleton(pe, "build.pe")
+    _assert_disjoint_invariants(pevs, len(pe.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_php_guarded_define_config_core_heal() -> None:
+    """Core Heal #18: PHP guarded `defined('X') or define('X', ...)` config constants."""
+    php = (
+        "<?php\n"
+        "// Site name\n"
+        "defined('SITE_NAME') or define('SITE_NAME', 'Gazelle');\n"
+        "defined('SITE_HOST') || define('SITE_HOST', 'localhost');\n"
+        "!defined('PG_DSN') && define(\n"
+        "    'PG_DSN',\n"
+        "    'pgsql:host=localhost'\n"
+        ");\n"
+    )
+    evs = extract_skeleton(php, "config.php")
+    _assert_disjoint_invariants(evs, len(php.splitlines()))
+    names = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert "SITE_NAME" in names and names["SITE_NAME"].start_line == 2 and names["SITE_NAME"].end_line == 3, names
+    assert "SITE_HOST" in names and names["SITE_HOST"].start_line == 4 and names["SITE_HOST"].end_line == 4, names
+    assert "PG_DSN" in names and names["PG_DSN"].start_line == 5 and names["PG_DSN"].end_line == 8, names
+
+
+def test_tier227_extractors() -> None:
+    """Tier-227 (#1117-#1121 -> 1,121 Universal Languages, Prism v27.4)."""
+    # 1. Knuth WEB/CWEB (.w/.web/.cweb, #1117)
+    cweb = "@* Introduction.\n@<Global vars@>=\nint x = 0;\n@c\nint main() { return x; }\n"
+    wevs = extract_skeleton(cweb, "prog.w")
+    _assert_disjoint_invariants(wevs, len(cweb.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 2. Cubical/HoTT (.redtt/.cooltt/.arend, #1118)
+    ctt = "def id (A : type) (x : A) : A = x\ndata bool = | tt | ff\n"
+    cevs = extract_skeleton(ctt, "core.redtt")
+    _assert_disjoint_invariants(cevs, len(ctt.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. Kbuild/Pkg-Plist/Quilt (.kbuild/.distinfo/.series, #1119)
+    kb = "obj-y += core.o\nccflags-y := -Wall\n"
+    kevs = extract_skeleton(kb, "drv.kbuild")
+    _assert_disjoint_invariants(kevs, len(kb.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 4. AMBER/NAMD MD (.parm7/.mdout, #1120)
+    prm = "%VERSION VERSION_STAMP = V0001\n%FLAG TITLE\n%FLAG POINTERS\n10 2\n"
+    aevs = extract_skeleton(prm, "mol.parm7")
+    _assert_disjoint_invariants(aevs, len(prm.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 5. Crystallography/XRD/SHELX (.shelx/.pcr, #1121)
+    shx = "TITL quartz\nCELL 0.71073 4.91 4.91 5.40 90 90 120\nSFAC Si O\nEND\n"
+    xevs = extract_skeleton(shx, "quartz.shelx")
+    _assert_disjoint_invariants(xevs, len(shx.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+
+def test_csharp14_extension_blocks_core_heal() -> None:
+    """Core Heal #19: C# 14 `extension(...)` blocks and nested extension methods/properties."""
+    cs = (
+        "static class GeometryUtil\n"
+        "{\n"
+        "    extension(double n)\n"
+        "    {\n"
+        "        public double ToRadians() => n * (3.14 / 180.0);\n"
+        "    }\n"
+        "    extension(ref Transform t)\n"
+        "    {\n"
+        "        public Vector3d GetColumn3d(int col)\n"
+        "        {\n"
+        "            return new(t[0, col], t[1, col], t[2, col]);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(cs, "GeometryUtil.cs")
+    _assert_disjoint_invariants(evs, len(cs.splitlines()))
+    by_name = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert "GeometryUtil.extension_double.ToRadians" in by_name, by_name
+    assert "GeometryUtil.extension_Transform.GetColumn3d" in by_name, by_name
+    assert by_name["GeometryUtil.extension_Transform.GetColumn3d"].kind == "method"
+
+
+def test_tier228_extractors() -> None:
+    """Tier-228 (#1122-#1126 -> 1,126 Universal Languages, Prism v27.5)."""
+    # 1. ASIC STA & Magic VLSI Tech (.tech/.aocv, #1122)
+    tech = "tech\n  format 32\n  sky130A\nend\nplanes\n  well\nend\n"
+    tevs = extract_skeleton(tech, "sky130.tech")
+    _assert_disjoint_invariants(tevs, len(tech.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 2. Seismology IRIS RESP/PZ (.resp/.pz, #1123)
+    resp = "B050F03     Station:     ANMO\nB052F04     Channel:     BHZ\nB053F03     Transfer:    A\n"
+    revs = extract_skeleton(resp, "ANMO.resp")
+    _assert_disjoint_invariants(revs, len(resp.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 3. HSPICE Measurement Tables (.mt0/.lis, #1124)
+    mt0 = "$DATA1 SOURCE='HSPICE'\n.TITLE sar_adc\n delay_rise power_avg alter#\n 1.2e-9 3.4e-4 1\n"
+    mevs = extract_skeleton(mt0, "adc.mt0")
+    _assert_disjoint_invariants(mevs, len(mt0.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. DokuWiki/Trac/Weave (.doku/.trac, #1125)
+    dk = "====== Main Title ======\nIntro text.\n===== Section Two =====\nBody.\n"
+    devs = extract_skeleton(dk, "guide.doku")
+    _assert_disjoint_invariants(devs, len(dk.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. JMeter JTL/F4M/ABIDiff (.jtl/.abidiff, #1126)
+    jtl = '<testResults version="1.2">\n<httpSample t="12" lb="Login"/>\n<httpSample t="8" lb="Checkout"/>\n</testResults>\n'
+    jevs = extract_skeleton(jtl, "load.jtl")
+    _assert_disjoint_invariants(jevs, len(jtl.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+
+def test_ts_multiline_generic_return_arrow_core_heal() -> None:
+    """Core Heal #20: TS arrow consts with multi-line generic return type closing at column-0 `> =>`."""
+    ts = (
+        'import { Effect } from "effect";\n'
+        "const maybePrompt = (\n"
+        "  ok: boolean,\n"
+        "): Effect.Effect<\n"
+        "  { readonly cancelled: boolean },\n"
+        "  never,\n"
+        '  import("./Vscode").Vscode\n'
+        "> =>\n"
+        "  Effect.gen(function* () {\n"
+        "    return { cancelled: !ok } as const;\n"
+        "  });\n"
+    )
+    evs = extract_skeleton(ts, "handlers.ts")
+    _assert_disjoint_invariants(evs, len(ts.splitlines()))
+    by_name = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert "maybePrompt" in by_name, by_name
+    assert by_name["maybePrompt"].kind == "func"
+    assert by_name["maybePrompt"].start_line == 2 and by_name["maybePrompt"].end_line == 11
+
+
+def test_tier229_extractors() -> None:
+    """Tier-229 (#1127-#1131 -> 1,131 Universal Languages, Prism v27.6)."""
+    # 1. Yocto Wic & Groff Macro (.wks/.tmac, #1127)
+    wks = "part /boot --fstype=vfat\npart / --fstype=ext4\nbootloader --ptable gpt\n"
+    wevs = extract_skeleton(wks, "sd.wks")
+    _assert_disjoint_invariants(wevs, len(wks.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 2. Octo CHIP-8 & Retro ASM (.8o/.8080, #1128)
+    octo = ":const W 64\n:macro clr R { R := 0 }\n: main\n  v0 := 1\n"
+    oevs = extract_skeleton(octo, "game.8o")
+    _assert_disjoint_invariants(oevs, len(octo.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 3. Bio FOFN & Pileup (.fofn/.pileup, #1129)
+    fofn = "/data/a.bam\n/data/b.bam\n/data/c.fastq.gz\n"
+    fevs = extract_skeleton(fofn, "reads.fofn")
+    _assert_disjoint_invariants(fevs, len(fofn.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 4. LuaMetaTeX/Glyph/Music (.lmt/.agl, #1130)
+    lmt = "local function a(x)\n  return x\nend\nfunction b(y)\n  return y\nend\n"
+    levs = extract_skeleton(lmt, "font.lmt")
+    _assert_disjoint_invariants(levs, len(lmt.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 5. Emacs Data / Readline / Ghostty (.ghostty/.eld, #1131)
+    gh = "font-family = JetBrains Mono\ntheme = catppuccin\nkeybind = ctrl+c=copy\n"
+    gevs = extract_skeleton(gh, "config.ghostty")
+    _assert_disjoint_invariants(gevs, len(gh.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+
+def test_tier230_extractors() -> None:
+    """Tier-230 (#1132-#1136 -> 1,136 Universal Languages, Prism v27.7)."""
+    # 1. Zope DTML & Thymeleaf (.dtml/.thyme, #1132)
+    dtml = "<dtml-var header>\n<dtml-in items>\n  <dtml-var id>\n</dtml-in>\n"
+    devs = extract_skeleton(dtml, "main.dtml")
+    _assert_disjoint_invariants(devs, len(dtml.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 2. PRISM/Storm & CafeOBJ (.cafe/.lab, #1133)
+    cafe = "mod! NAT {\n  op 0 : -> Nat\n  eq 0 = 0 .\n}\n"
+    cevs = extract_skeleton(cafe, "nat.cafe")
+    _assert_disjoint_invariants(cevs, len(cafe.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. CFX CCL & Nastran F06 (.ccl/.f06, #1134)
+    ccl = "FLOW: Pump\n  DOMAIN: Fluid\n    BOUNDARY: Inlet\n  END\n"
+    fevs = extract_skeleton(ccl, "pump.ccl")
+    _assert_disjoint_invariants(fevs, len(ccl.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 4. Compiler IR Text (.lir/.sir/.vir, #1135)
+    ir = "func @add(a, b) {\nentry:\n  ret a\n}\nfunc @sub(a, b) {\n  ret b\n}\n"
+    ievs = extract_skeleton(ir, "opt.lir")
+    _assert_disjoint_invariants(ievs, len(ir.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 5. Altera AHDL & Netplan/Bake (.ahdl/.bake, #1136)
+    bk = 'group "default" {\n  targets = ["app"]\n}\ntarget "app" {\n  dockerfile = "Dockerfile"\n}\n'
+    bevs = extract_skeleton(bk, "docker.bake")
+    _assert_disjoint_invariants(bevs, len(bk.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+
+def test_tier231_extractors() -> None:
+    """Tier-231 (#1137-#1141 -> 1,141 Universal Languages, Prism v27.8)."""
+    # 1. Debian Init/Substvars/Logcheck (.init/.substvars, #1137)
+    init = "### BEGIN INIT INFO\n# Provides: demo\n### END INIT INFO\nstart() {\n  echo ok\n}\n"
+    ievs = extract_skeleton(init, "svc.init")
+    _assert_disjoint_invariants(ievs, len(init.splitlines()))
+    assert len(ievs) >= 2, ievs
+
+    # 2. Coverage & Test Reports (.cover/.junit, #1138)
+    cov = "mode: set\npkg/a.go:10.1,12.2 1 1\npkg/b.go:20.1,25.2 2 0\n"
+    cevs = extract_skeleton(cov, "profile.cover")
+    _assert_disjoint_invariants(cevs, len(cov.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 3. SQLFluff & ASDF (.sqlfluff/.asdf, #1139)
+    sf = "[sqlfluff]\ndialect = postgres\n[sqlfluff:rules]\nmax_line_length = 120\n"
+    sevs = extract_skeleton(sf, "proj.sqlfluff")
+    _assert_disjoint_invariants(sevs, len(sf.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 4. Component Pascal / Modula-2 / CLU (.cp/.mod2, #1140)
+    cp = "MODULE Math;\nIMPORT Log;\nPROCEDURE Add(a, b: INTEGER): INTEGER;\nBEGIN RETURN a + b END Add;\nEND Math.\n"
+    pevs = extract_skeleton(cp, "Math.cp")
+    _assert_disjoint_invariants(pevs, len(cp.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 5. IBM S/370 HLASM & ISPF (.s370/.pan, #1141)
+    pan = ")ATTR DEFAULT(%+_)\n)BODY\n%=== MENU ===\n)INIT\n  &ZCMD = ''\n)END\n"
+    mevs = extract_skeleton(pan, "main.pan")
+    _assert_disjoint_invariants(mevs, len(pan.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+
+def test_tier232_extractors() -> None:
+    """Tier-232 (#1142-#1146 -> 1,146 Universal Languages, Prism v27.9)."""
+    # 1. Terminal Mux & Shell Config (.foot/.zellij/.screen, #1142)
+    foot = "[main]\nfont=monospace:size=11\n[colors]\nbackground=1e1e2e\n"
+    fevs = extract_skeleton(foot, "term.foot")
+    _assert_disjoint_invariants(fevs, len(foot.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. NBO Archive & PySCF (.47/.pyscf, #1143)
+    nbo = "$GENNBO NATOMS=3 NBAS=7 $END\n$COORD\nO 8 0.0 0.0 0.0\n$END\n$BASIS\n 1 2 3\n$END\n"
+    nevs = extract_skeleton(nbo, "h2o.47")
+    _assert_disjoint_invariants(nevs, len(nbo.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 3. Code-Golf & Esoteric Array/Logic (.rockstar/.vyxal, #1144)
+    rock = "Midnight takes your heart and your soul\nWhile your heart is as high as your soul\nModulus takes x and y\nGive back x\n"
+    revs = extract_skeleton(rock, "fizz.rockstar")
+    _assert_disjoint_invariants(revs, len(rock.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. CI/CD & Frontend Tooling (.jenkins/.tekton/.eslint, #1145)
+    jk = "pipeline {\n  agent any\n  stages {\n    stage('Build') {\n      steps { sh 'make' }\n    }\n    stage('Test') {\n      steps { sh 'pytest' }\n    }\n  }\n}\n"
+    jevs = extract_skeleton(jk, "build.jenkins")
+    _assert_disjoint_invariants(jevs, len(jk.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+    # 5. NZB XML, SyncTeX & Mail/Security Policy (.nzb/.security, #1146)
+    nzb = '<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">\n  <file subject="demo.part01">\n    <segments><segment>abc</segment></segments>\n  </file>\n</nzb>\n'
+    zevs = extract_skeleton(nzb, "arch.nzb")
+    _assert_disjoint_invariants(zevs, len(nzb.splitlines()))
+    assert len(zevs) >= 2, zevs
+
+
+def test_csharp_top_level_control_stmt_not_func() -> None:
+    """Core Heal #21: C# top-level `if (cond) app.Foo();` must not masquerade as a func."""
+    src = (
+        "using Microsoft.AspNetCore.Builder;\n"
+        "var builder = WebApplication.CreateSlimBuilder(args);\n"
+        "var app = builder.Build();\n"
+        "if (Directory.Exists(app.Environment.WebRootPath))\n"
+        "    app.UseStaticFiles();\n"
+        "app.MapGet(\"/\", () => \"ok\");\n"
+        "await app.RunAsync();\n"
+    )
+    evs = extract_skeleton(src, "Program.cs")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    kinds = [(e.event_id.split("::", 1)[1], e.kind) for e in evs]
+    assert not any(k == "func" for _, k in kinds), kinds
+    assert any(name == "top_level" and k == "block" for name, k in kinds), kinds
+
+
+def test_tier233_extractors() -> None:
+    """Tier-233 (#1147-#1151 -> 1,151 Universal Languages, Prism v28.0)."""
+    # 1. Rhythm-Game Chart & Stepfile Specs (.tja/.dwi/.pms, #1147)
+    tja = "TITLE:Sample Track\nBPM:180\nCOURSE:Oni\n#START\n10201020,\n#END\n"
+    tevs = extract_skeleton(tja, "song.tja")
+    _assert_disjoint_invariants(tevs, len(tja.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 2. HomeBank, Peppol & BAI Financial Specs (.xhb/.peppol/.bai, #1148)
+    xhb = '<homebank v="1.4">\n  <account key="1" name="Checking"/>\n  <cat key="1" name="Food"/>\n</homebank>\n'
+    xevs = extract_skeleton(xhb, "budget.xhb")
+    _assert_disjoint_invariants(xevs, len(xhb.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+    # 3. Linux Blacklist, AutoFS & Boot Specs (.blacklist/.autofs/.boot, #1149)
+    bl = "blacklist nouveau\noptions nouveau modeset=0\ninstall firewire-core /bin/true\n"
+    bevs = extract_skeleton(bl, "gpu.blacklist")
+    _assert_disjoint_invariants(bevs, len(bl.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 4. DNS Zone & Routing Daemon Configs (.dns/.bind9/.pdns, #1150)
+    dns = "$TTL 3600\n@ IN SOA ns1.example.com. admin.example.com. (1 3600 600 86400 300)\nwww IN A 93.184.216.34\n"
+    devs = extract_skeleton(dns, "example.dns")
+    _assert_disjoint_invariants(devs, len(dns.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. SOAP Envelope & Physics Input Specs (.soap/.qespresso/.phonopy, #1151)
+    soap = "<soap:Envelope>\n  <soap:Header/>\n  <soap:Body>\n    <GetPriceRequest/>\n  </soap:Body>\n</soap:Envelope>\n"
+    sevs = extract_skeleton(soap, "req.soap")
+    _assert_disjoint_invariants(sevs, len(soap.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+
+def test_tier234_extractors() -> None:
+    """Tier-234 (#1152-#1156 -> 1,156 Universal Languages, Prism v28.1)."""
+    # 1. Line-Delimited JSON & Structured Logs (.ldjson/.log, #1152)
+    ldj = '{"event":"boot","ts":1}\n{"event":"ready","ts":2}\n'
+    levs = extract_skeleton(ldj, "events.ldjson")
+    _assert_disjoint_invariants(levs, len(ldj.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 2. EDA ERC & SPICE3 Netlists (.erc/.spice3, #1153)
+    sp = ".SUBCKT opamp in+ in- out\n.MODEL nmos NMOS\n.TRAN 1n 10u\n.ENDS\n"
+    eevs = extract_skeleton(sp, "amp.spice3")
+    _assert_disjoint_invariants(eevs, len(sp.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 3. JS/TS Bundler & Linter Configs (.webpack/.babel/.vite, #1154)
+    wp = 'module.exports = {\n  entry: "./src/index.ts",\n  plugins: []\n}\n'
+    wevs = extract_skeleton(wp, "app.webpack")
+    _assert_disjoint_invariants(wevs, len(wp.splitlines()))
+    assert len(wevs) >= 2, wevs
+
+    # 4. Molecular & Electronic-Structure Decks (.octopus/.gromacs/.gaussian, #1155)
+    oct_src = "CalculationMode = gs\n%Coordinates\n 'H' | 0 | 0 | 0\n%\nRadius = 5.0\n"
+    oevs = extract_skeleton(oct_src, "inp.octopus")
+    _assert_disjoint_invariants(oevs, len(oct_src.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 5. L-System, Packrat & FamiTracker Specs (.packrat/.famitracker, #1156)
+    pk = "Expr <- Term ('+' Term)*\nTerm <- [0-9]+\n"
+    pevs = extract_skeleton(pk, "expr.packrat")
+    _assert_disjoint_invariants(pevs, len(pk.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_cpp20_template_braced_default_initializer() -> None:
+    """Core Heal #22: C++20 `template<..., Cfg cfg = {}> requires ... class Camera` must parse class & methods."""
+    src = (
+        "namespace omath {\n"
+        "template<class Mat, class Trait, Axes axes = {}, class Num = float>\n"
+        "requires CameraConcept<Trait, Mat>\n"
+        "class Camera final {\n"
+        "public:\n"
+        "    constexpr Camera() noexcept {}\n"
+        "    constexpr float aspect() const noexcept { return 1.0f; }\n"
+        "    void set_fov(float f) noexcept { m_fov = f; }\n"
+        "private:\n"
+        "    float m_fov = 90.0f;\n"
+        "};\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "camera.hpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    names = [(e.event_id.split("::", 1)[1], e.kind) for e in evs]
+    assert ("omath.Camera", "class") in names, names
+    assert ("omath.Camera.aspect", "method") in names, names
+    assert ("omath.Camera.set_fov", "method") in names, names
+
+
+def test_tier235_extractors() -> None:
+    """Tier-235 (#1157-#1161 -> 1,161 Universal Languages, Prism v28.2)."""
+    # 1. KDE Konsole/Kate Config & Keytabs (.colorscheme/.keytab, #1157)
+    kc = "[Background]\nColor=30,30,46\n[Foreground]\nColor=205,214,244\n"
+    kevs = extract_skeleton(kc, "dark.colorscheme")
+    _assert_disjoint_invariants(kevs, len(kc.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 2. .NET App/Web Config & Windows WPR (.config/.wprp, #1158)
+    ac = '<configuration>\n  <appSettings>\n    <add key="env" value="prod"/>\n  </appSettings>\n  <runtime/>\n</configuration>\n'
+    aevs = extract_skeleton(ac, "App.config")
+    _assert_disjoint_invariants(aevs, len(ac.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 3. Sublime SBNF Grammar & B4 (.sbnf/.b4, #1159)
+    sb = "NAME = 'Demo'\nmain : ident | number ;\nident : '[a-z]+' ;\n"
+    sevs = extract_skeleton(sb, "lang.sbnf")
+    _assert_disjoint_invariants(sevs, len(sb.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 4. Cito Transpiler & CoreImage Kernel (.ci, #1160)
+    ci = "public class Math {\n  public static int Add(int a, int b) { return a + b; }\n  public static int Sub(int a, int b) { return a - b; }\n}\n"
+    cevs = extract_skeleton(ci, "Math.ci")
+    _assert_disjoint_invariants(cevs, len(ci.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 5. Modern Linter & TerraformIgnore Specs (.terraformignore/.codespellrc, #1161)
+    ti = ".git/\n*.tfstate\nbuild/\n"
+    tevs = extract_skeleton(ti, ".terraformignore")
+    _assert_disjoint_invariants(tevs, len(ti.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+
+def test_tier236_extractors() -> None:
+    """Tier-236 (#1162-#1166 -> 1,166 Universal Languages, Prism v28.3)."""
+    # 1. Formal Proof Assistant Project & Elpi (.elpi/.agda-lib, #1162)
+    elpi = "pred append i:list A, i:list A, o:list A.\nappend [] L L.\nappend [X|XS] L [X|R] :- append XS L R.\n"
+    eevs = extract_skeleton(elpi, "synth.elpi")
+    _assert_disjoint_invariants(eevs, len(elpi.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 2. FP REPL & Formatter Configs (.ghci/.ocamlformat, #1163)
+    fmt = "version = 0.26.1\nprofile = default\nmargin = 100\n"
+    fevs = extract_skeleton(fmt, ".ocamlformat")
+    _assert_disjoint_invariants(fevs, len(fmt.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 3. Prolog & Relational Logic Dialects (.swipl/.bprolog, #1164)
+    pl = ":- module(graph, [path/2]).\nedge(a, b).\npath(X, Y) :- edge(X, Y).\n"
+    pevs = extract_skeleton(pl, "graph.swipl")
+    _assert_disjoint_invariants(pevs, len(pl.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 4. Ignore, Lint & Dev-Shell Policies (.trivyignore/.golangci, #1165)
+    tr = "# accepted risk\nCVE-2024-12345\nGHSA-abcd-efgh-ijkl\n"
+    tevs = extract_skeleton(tr, ".trivyignore")
+    _assert_disjoint_invariants(tevs, len(tr.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 5. Nek5000 / CFD / DFT Input Decks (.usr/.par, #1166)
+    nek = "[GENERAL]\nstopAt = endTime\nendTime = 1.0\n[PRESSURE]\nresidualTol = 1e-6\n"
+    nevs = extract_skeleton(nek, "eddy.par")
+    _assert_disjoint_invariants(nevs, len(nek.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+
+def test_tier237_extractors() -> None:
+    """Tier-237 (#1167-#1171 -> 1,171 Universal Languages, Prism v28.4)."""
+    # 1. Graph & Semantic DB Query Languages (.surrealql/.tql, #1167)
+    sql = "DEFINE NAMESPACE app;\nDEFINE TABLE user SCHEMAFULL;\nDEFINE FIELD email ON user TYPE string;\n"
+    sevs = extract_skeleton(sql, "schema.surrealql")
+    _assert_disjoint_invariants(sevs, len(sql.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. Privacy Proxy & Edge Server Configs (.torrc/.privoxy, #1168)
+    tor = "Nickname FastRelay\nORPort 9001\nExitPolicy reject *:*\n"
+    tevs = extract_skeleton(tor, "relay.torrc")
+    _assert_disjoint_invariants(tevs, len(tor.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 3. CI Merge-Queue & Static-Quality Policies (.mergify/.bors, #1169)
+    mg = "pull_request_rules:\n  - name: auto-merge\n    conditions: []\nqueue_rules:\n  - name: default\n"
+    mevs = extract_skeleton(mg, "ci.mergify")
+    _assert_disjoint_invariants(mevs, len(mg.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. Astronomy, Photometry & Scientific Plotting (.galfit/.pyxplot, #1170)
+    gf = "A) img.fits\nB) out.fits\n0) sersic\n1) 50.0 50.0\n"
+    gevs = extract_skeleton(gf, "disk.galfit")
+    _assert_disjoint_invariants(gevs, len(gf.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 5. Tiling WM Keybinds & Protobuf/FAST Wire Specs (.sxhkdrc/.protobuf, #1171)
+    pb = 'syntax = "proto3";\nmessage Req { string id = 1; }\nservice Api {\n  rpc Ping(Req) returns (Req);\n}\n'
+    pevs = extract_skeleton(pb, "rpc.protobuf")
+    _assert_disjoint_invariants(pevs, len(pb.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_tier238_extractors() -> None:
+    """Tier-238 (#1172-#1176 -> 1,176 Universal Languages, Prism v28.5)."""
+    # 1. Zephyr RTOS & ARM Scatter Linker (.scatter/.zephyr, #1172)
+    sc = "LR_IROM1 0x08000000 0x00100000 {\n  ER_IROM1 0x08000000 0x00100000 {\n    *.o (RESET)\n  }\n}\n"
+    sevs = extract_skeleton(sc, "link.scatter")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. Shell Login & Editor RC (.emacs/.bash_profile, #1173)
+    em = "(require 'package)\n(use-package eglot :ensure t)\n(defun my-hook () (message \"hi\"))\n"
+    eevs = extract_skeleton(em, ".emacs")
+    _assert_disjoint_invariants(eevs, len(em.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 3. HPC Modulefile & Packaging (.modulefile/.pixi, #1174)
+    mf = '#%Module1.0\nproc ModulesHelp { } { puts stderr "gcc" }\nprepend-path PATH /opt/gcc/bin\nsetenv CC gcc\n'
+    mevs = extract_skeleton(mf, "gcc.modulefile")
+    _assert_disjoint_invariants(mevs, len(mf.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. Please Build & Pure (.plz/.pure, #1175)
+    pu = "using math;\nfib 0 = 0;\nfib 1 = 1;\nfact n = n;\n"
+    uevs = extract_skeleton(pu, "fib.pure")
+    _assert_disjoint_invariants(uevs, len(pu.splitlines()))
+    assert len(uevs) >= 2, uevs
+
+    # 5. Pegasus PDL, Muse & Scroll (.pdl/.muse, #1176)
+    pdl = "namespace com.example\nrecord User {\n  id: long\n}\nenum Role { ADMIN, USER }\n"
+    pevs = extract_skeleton(pdl, "user.pdl")
+    _assert_disjoint_invariants(pevs, len(pdl.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_tier239_extractors() -> None:
+    """Tier-239 (#1177-#1181 -> 1,181 Universal Languages, Prism v28.6)."""
+    # 1. SLAM Pose-Graph Optimization (.g2o/.toro, #1177)
+    g2o = "VERTEX_SE3:QUAT 0 0 0 0 0 0 0 1\nVERTEX_SE3:QUAT 1 1 0 0 0 0 0 1\nEDGE_SE3:QUAT 0 1 1 0 0 0 0 0 1\n"
+    gevs = extract_skeleton(g2o, "sphere.g2o")
+    _assert_disjoint_invariants(gevs, len(g2o.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 2. Kaldi ASR, Thrax FST & Darknet/YOLO (.thrax/.scp/.names, #1178)
+    th = "import 'byte.far' as bytelib;\nfunc Strip[x] { return x; }\nexport MAIN = Strip['a'];\n"
+    tevs = extract_skeleton(th, "num.thrax")
+    _assert_disjoint_invariants(tevs, len(th.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 3. Infra Audit, Policy & OpenWRT/OpenOCD (.openocd/.aide/.goss, #1179)
+    ocd = "source [find interface/stlink.cfg]\ntransport select hla_swd\nproc flash_fw { bin } {\n  program $bin verify\n}\n"
+    oevs = extract_skeleton(ocd, "stm32.openocd")
+    _assert_disjoint_invariants(oevs, len(ocd.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 4. Compiler Lowering IR, Lambda & ESSL (.cranelift/.essl, #1180)
+    cl = "function %add(i32, i32) -> i32 {\nblock0(v0: i32, v1: i32):\n  v2 = iadd v0, v1\n  return v2\n}\n"
+    cevs = extract_skeleton(cl, "add.cranelift")
+    _assert_disjoint_invariants(cevs, len(cl.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 5. ZenScript, Xbase, Fantom, QEF & TMB (.zen/.xbase/.qef, #1181)
+    zn = "import crafttweaker.item.IItemStack;\nval stick = <minecraft:stick>;\nfunction register() {}\n"
+    zevs = extract_skeleton(zn, "craft.zen")
+    _assert_disjoint_invariants(zevs, len(zn.splitlines()))
+    assert len(zevs) >= 2, zevs
+
+
+def test_tier240_extractors() -> None:
+    # 1. Pedagogical & Classic ISA Assemblies (.ys/.lc3/.mmix, #1182)
+    y86 = ".pos 0\nmain:\n  irmovq $10, %rax\nsum:\n  ret\n"
+    yevs = extract_skeleton(y86, "sum.ys")
+    _assert_disjoint_invariants(yevs, len(y86.splitlines()))
+    assert len(yevs) >= 2, yevs
+
+    # 2. Funge-98, SUBLEQ & MUMPS/INT Routines (.int/.funge/.sq, #1183)
+    mumps = 'MAIN ; entry\n WRITE "HI",!\n QUIT\nHELPER(X)\n QUIT X+1\n'
+    mevs = extract_skeleton(mumps, "util.int")
+    _assert_disjoint_invariants(mevs, len(mumps.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 3. C-CDA Clinical XML, MISMO, EAST-ADL & Eclipse MXSD (.ccda/.mxsd, #1184)
+    ccda = '<ClinicalDocument>\n  <component>\n    <section code="11450-4" displayName="Problems"/>\n  </component>\n</ClinicalDocument>\n'
+    cevs = extract_skeleton(ccda, "patient.ccda")
+    _assert_disjoint_invariants(cevs, len(ccda.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. DAGMan, Torque, Buck2 & Python Task-Runner Specs (.dagman/.buck2, #1185)
+    dag = "JOB A prep.sub\nJOB B run.sub\nPARENT A CHILD B\n"
+    devs = extract_skeleton(dag, "pipe.dagman")
+    _assert_disjoint_invariants(devs, len(dag.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. Cartographic YSLD, PROJ.4 & MapInfo Interchange Specs (.ysld/.proj4, #1186)
+    ysld = "title: Roads\nfeature-styles:\n- name: highway\n  rules:\n  - name: primary\n"
+    sevs = extract_skeleton(ysld, "roads.ysld")
+    _assert_disjoint_invariants(sevs, len(ysld.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+
+def test_ts_bdd_cucumber_step_definitions_heal23() -> None:
+    src = (
+        "import { Given, When, Then } from './fixtures';\n\n"
+        "Given('a profile {string}', async ({ world }, title: string) => {\n"
+        "  world.profiles.push(title);\n"
+        "});\n\n"
+        "When('I switch to profile {string}', async ({ world }, title: string) => {\n"
+        "  await world.switchTo(title);\n"
+        "});\n\n"
+        "Then('the header matches {string}', async ({ world }, val: string) => {\n"
+        "  expect(world.header).toBe(val);\n"
+        "});\n"
+    )
+    evs = extract_skeleton(src, "e2e/steps/steps.ts")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any("Given_a_profile_string" in i for i in ids), ids
+    assert any("When_I_switch_to_profile_string" in i for i in ids), ids
+    assert any("Then_the_header_matches_string" in i for i in ids), ids
+    assert len(evs) == 4, evs
+
+
+def test_tier241_extractors() -> None:
+    # 1. Bioinformatics Phred Quality, FASTA-FSA & NCBI Sequin (.fsa/.qual, #1187)
+    fsa = ">seq1 sample A\nACGTACGT\n>seq2 sample B\nTTAACCGG\n"
+    fevs = extract_skeleton(fsa, "reads.fsa")
+    _assert_disjoint_invariants(fevs, len(fsa.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. Software Supply-Chain Sigstore, DSSE, SWID & Minisig (.sigstore/.minisig, #1188)
+    sig = '{\n  "mediaType": "application/vnd.dev.sigstore.bundle+json;version=0.2",\n  "verificationMaterial": {},\n  "messageSignature": {}\n}\n'
+    sevs = extract_skeleton(sig, "release.sigstore")
+    _assert_disjoint_invariants(sevs, len(sig.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 3. systemd Repart/Sysupdate/OOMD & POSIX RPC/Shells (.repart/.shells, #1189)
+    rep = "[Partition]\nType=root\nFormat=ext4\n[Match]\nArchitecture=x86-64\n"
+    revs = extract_skeleton(rep, "10-root.repart")
+    _assert_disjoint_invariants(revs, len(rep.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. Hardware HLS Dahlia, PipelineC, PyMTL, ROHD & KiCad FP (.dahlia/.kicad_fp, #1190)
+    dah = "decl a: bit<32>[16 bank 4];\ndef dot(x: bit<32>) = {\n  return x;\n}\n"
+    devs = extract_skeleton(dah, "kernel.dahlia")
+    _assert_disjoint_invariants(devs, len(dah.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. ASCII/ANSI Scene Art & Text Diagrams (.art/.xb, #1191)
+    art = "TITLE: BANNER\n+--------+\n| PRISM  |\n+--------+\nSAUCE00\n"
+    aevs = extract_skeleton(art, "logo.art")
+    _assert_disjoint_invariants(aevs, len(art.splitlines()))
+    assert len(aevs) >= 1, aevs
+
+
+def test_tier242_extractors() -> None:
+    # 1. Velociraptor VQL & Forensics/Query DSLs (.vql/.cvss, #1192)
+    vql = "name: Windows.System.Pslist\nLET procs = SELECT Pid FROM pslist()\nSELECT * FROM procs\n"
+    vevs = extract_skeleton(vql, "pslist.vql")
+    _assert_disjoint_invariants(vevs, len(vql.splitlines()))
+    assert len(vevs) >= 2, vevs
+
+    # 2. idTech4 / Doom 3 Decl & Classic Adventure Scripts (.decl/.scumm, #1193)
+    decl = 'entityDef monster_imp {\n  "health" "130"\n}\nmaterial textures/metal {\n  diffusemap m.tga\n}\n'
+    devs = extract_skeleton(decl, "imp.decl")
+    _assert_disjoint_invariants(devs, len(decl.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 3. BeamNG JBeam Vehicle Physics & Aviation Flight Plans (.jbeam/.fac, #1194)
+    jb = '{\n"etk800_body": {\n  "slotType": "etk800_body",\n  "nodes": [],\n  "beams": []\n}\n}\n'
+    jevs = extract_skeleton(jb, "etk.jbeam")
+    _assert_disjoint_invariants(jevs, len(jb.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+    # 4. Knitout, FOLD Origami & Seamly2D Craft Pattern DSLs (.knitout/.fold, #1195)
+    kn = ";!knitout-2\n;;Carriers: 1 2\nin 1\nknit + f1 1\nout 1\n"
+    kevs = extract_skeleton(kn, "swatch.knitout")
+    _assert_disjoint_invariants(kevs, len(kn.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 5. Crossword, Sokoban & Board Game Notation DSLs (.xd/.ipuz/.xgid, #1196)
+    xd = "Title: Sunday\nAuthor: Jane\nAcross:\nA1. Hi ~ HELLO\nDown:\nD1. World ~ EARTH\n"
+    xevs = extract_skeleton(xd, "sun.xd")
+    _assert_disjoint_invariants(xevs, len(xd.splitlines()))
+    assert len(xevs) >= 2, xevs
+
+
+def test_tier243_extractors_1200_milestone() -> None:
+    # 1. ALAN v3 Interactive Fiction (.alan/.a3c, #1197)
+    al = "IMPORT 'std.i'.\nTHE hall ISA LOCATION\nEND THE hall.\nVERB examine\nEND VERB.\nSTART AT hall.\n"
+    aevs = extract_skeleton(al, "adv.alan")
+    _assert_disjoint_invariants(aevs, len(al.splitlines()))
+    assert len(aevs) >= 3, aevs
+
+    # 2. MARC21 Mnemonic & USLM Legislative Markup (.mrk/.uslm, #1198)
+    mrk = "=LDR  01234nam a2200301Ia 4500\n=001  ocn123456\n=245  10$aTAOCP\n"
+    mevs = extract_skeleton(mrk, "bib.mrk")
+    _assert_disjoint_invariants(mevs, len(mrk.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 3. MMANA-GAL Antenna & OSLO Optics (.maa/.oslo, #1199)
+    maa = "Yagi 20m\n***Wires***\n3\n***Source***\n1, 1\n"
+    kevs = extract_skeleton(maa, "yagi.maa")
+    _assert_disjoint_invariants(kevs, len(maa.splitlines()))
+    assert len(kevs) >= 2, kevs
+
+    # 4. LinuxPTP / D-Bus & Network Appliance Configs (.ptp/.routeros, #1200)
+    ptp = "[global]\nclockClass 248\n[eth0]\nnetwork_transport L2\n"
+    pevs = extract_skeleton(ptp, "ptp4l.ptp")
+    _assert_disjoint_invariants(pevs, len(ptp.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 5. Polyglot Linter & Workspace RC Manifests (.czrc dotfile + .zigmod, #1201!)
+    cz = '{\n  "path": "cz-conventional-changelog",\n  "config": {}\n}\n'
+    cevs = extract_skeleton(cz, ".czrc")
+    _assert_disjoint_invariants(cevs, len(cz.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_tier244_extractors() -> None:
+    # 1. Obsidian Canvas, Org-Archive & Wiki DSLs (.canvas/.wikitext, #1202)
+    cnv = '{"nodes": [{"id": "n1"}], "edges": []}\n'
+    cevs = extract_skeleton(cnv, "map.canvas")
+    _assert_disjoint_invariants(cevs, len(cnv.splitlines()))
+    assert len(cevs) >= 1, cevs
+
+    # 2. cc65/6502 Linker & Retro Assembly Includes (.ld65/.i65, #1203)
+    ld = "MEMORY {\n  ZP: start = $00, size = $100;\n}\nSEGMENTS {\n  CODE: load = ROM;\n}\n"
+    levs = extract_skeleton(ld, "nes.ld65")
+    _assert_disjoint_invariants(levs, len(ld.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 3. Streaming GeoJSONSeq & GPXX (.geojsonl/.gpxx, #1204)
+    geo = '{"type": "Feature", "geometry": {"type": "Point"}}\n{"type": "Feature", "geometry": {"type": "LineString"}}\n'
+    gevs = extract_skeleton(geo, "pts.geojsonl")
+    _assert_disjoint_invariants(gevs, len(geo.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 4. CDISC ODM & Proto2/Yanger (.odm/.proto2, #1205)
+    odm = '<ODM>\n  <Study OID="S1">\n    <FormDef OID="F1"/>\n  </Study>\n</ODM>\n'
+    oevs = extract_skeleton(odm, "trial.odm")
+    _assert_disjoint_invariants(oevs, len(odm.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 5. EsAC Ethnomusicology & Guitar Chord Sheets (.esac/.chord, #1206)
+    es = "CUT[Folk 1]\nKEY[G 4/4]\nMEL[1 2 3 4]\n[Verse 1]\n"
+    eevs = extract_skeleton(es, "folk.esac")
+    _assert_disjoint_invariants(eevs, len(es.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+
+def test_cpp_cli_ref_class_heal24() -> None:
+    src = (
+        "namespace Science {\n"
+        "  public ref class XrayLib\n"
+        "  {\n"
+        "  public:\n"
+        "    literal int VERSION = 4;\n"
+        "    static double AtomicWeight(int Z);\n"
+        "    static double LineEnergy(int Z, int line) {\n"
+        "      return 1.0;\n"
+        "    }\n"
+        "  };\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "XrayLib.NET.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.kind == "class" and e.event_id.endswith("::Science.XrayLib") for e in evs), evs
+    assert any(e.event_id.endswith("::Science.XrayLib.LineEnergy") for e in evs), evs
+    assert max(((e.end_line - e.start_line + 1) for e in evs if e.kind == "const"), default=0) < 5, evs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

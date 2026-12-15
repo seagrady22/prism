@@ -121,6 +121,11 @@ _PHP_CONST_RX = re.compile(
     r"^\s*(?:(?:public|protected|private|final)\s+)*const\s+([A-Za-z_][A-Za-z0-9_]*)\b"
     r"|^\s*define\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"
 )
+_PHP_PROP_RX = re.compile(
+    r"^\s*(?:(?:public|protected|private|static|readonly|var)\s+)+"
+    r"(?:[?\\A-Za-z_][\\A-Za-z0-9_|&?]*\s+)?"
+    r"\$([A-Za-z_][A-Za-z0-9_]*)\b"
+)
 _PHP_HEREDOC_RX = re.compile(r"<<<\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*$")
 
 
@@ -251,6 +256,11 @@ def _find_php_stmt_end(masked: Sequence[str], start_idx: int, limit_idx: int) ->
 _PHP_RETURN_RX = re.compile(r"^return\s*(?:\[|array\s*\(|new\b)")
 _PHP_TOP_VAR_RX = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _PHP_STATIC_CALL_RX = re.compile(r"^\\?([A-Za-z_][A-Za-z0-9_\\]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_PHP_OBJ_CALL_RX = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)->([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_PHP_DEFINE_RX = re.compile(
+    r"^(?:\\?define\s*\(|!?\s*\\?defined\s*\([^)]*\)\s*(?:or|\|\||and|&&)\s*\\?define\s*\()"
+)
+_PHP_DEFINE_NAME_RX = re.compile(r"(?<!defined)\bdefine\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_\\]*)['\"]")
 
 
 def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -316,6 +326,15 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         m_first = _attach_leading_comments(lines, k, m_floor, ("//", "#"), allow_block_end=True, allow_attr_prefix=("#[",))
                         _, m_end = _find_brace_block(masked, k, close_idx)
                         members.append((m_first, m_end, cname, "assign", _sig_from_line(lines[k])))
+                        m_floor = m_end + 1
+                        k = m_end + 1
+                        continue
+                    mp = _PHP_PROP_RX.match(ms)
+                    if mp:
+                        pname = mp.group(1)
+                        m_first = _attach_leading_comments(lines, k, m_floor, ("//", "#"), allow_block_end=True, allow_attr_prefix=("#[",))
+                        m_end = _find_php_stmt_end(masked, k, close_idx)
+                        members.append((m_first, m_end, pname, "assign", _sig_from_line(lines[k])))
                         m_floor = m_end + 1
                         k = m_end + 1
                         continue
@@ -411,6 +430,25 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i = close_idx + 1
             continue
 
+        m_ocall = _PHP_OBJ_CALL_RX.match(s)
+        if m_ocall and not lines[i][0].isspace():
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            events.append(_ev(path, unique(f"{m_ocall.group(1)}.{m_ocall.group(2)}", first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        if _PHP_DEFINE_RX.match(s):
+            m_dn = _PHP_DEFINE_NAME_RX.search(" ".join(lines[i : min(n, i + 3)]))
+            dname = (m_dn.group(1).rsplit("\\", 1)[-1]) if m_dn else f"define_L{i + 1}"
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            events.append(_ev(path, unique(dname, first + 1), "assign", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
         i += 1
 
     if not events:
@@ -426,10 +464,13 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
 
 _RB_REQ_RX = re.compile(r"^\s*(?:require|require_relative|autoload)\b")
 _RB_CONTAINER_RX = re.compile(r"^\s*(class|module)\s+([A-Za-z_][A-Za-z0-9_:]*)\b")
-_RB_DEF_RX = re.compile(r"^\s*def\s+((?:self\.)?[A-Za-z_][A-Za-z0-9_]*[?!=]?|\[[\]=]?|[+\-*/%&|^~<>!=]+)")
-_RB_CONST_RX = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*=")
+_RB_VIS_PFX = r"(?:(?:public|private|protected|module_function)\s+)?"
+_RB_DEF_RX = re.compile(r"^\s*" + _RB_VIS_PFX + r"def\s+((?:self\.)?[A-Za-z_][A-Za-z0-9_]*[?!=]?|\[[\]=]?|[+\-*/%&|^~<>!=]+)")
+_RB_CONST_RX = re.compile(r"^\s*((?:[A-Z][A-Za-z0-9_]*::)*[A-Z][A-Z0-9_]{1,})\s*=(?!=)")
 _RB_HEREDOC_RX = re.compile(r"<<[-~]?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
-_RB_ENDLESS_DEF_RX = re.compile(r"^\s*def\s+[^\n=]+\)\s*=(?!=)|^\s*def\s+[A-Za-z_][A-Za-z0-9_?!]*\s+=(?!=)")
+_RB_ENDLESS_DEF_RX = re.compile(
+    r"^\s*" + _RB_VIS_PFX + r"def\s+[^\n=]+\)\s*=(?!=)|^\s*" + _RB_VIS_PFX + r"def\s+[A-Za-z_][A-Za-z0-9_?!]*\s+=(?!=)"
+)
 
 
 def _strip_rb_comments_and_strings(line: str) -> str:
@@ -484,9 +525,9 @@ def _rb_depth_delta(cleaned: str) -> int:
     if not s:
         return 0
     opens = 0
-    # Statement-leading openers (excludes postfix `x if y`, `return unless z`, etc.)
-    if re.match(r"^(?:class|module|def|begin|case|if|unless|while|until|for)\b", s):
-        if not (s.startswith("def") and _RB_ENDLESS_DEF_RX.match(s)):
+    # Statement-leading openers (excludes postfix `x if y`, `return unless z`, etc.; supports Ruby 2.1+ `private def`)
+    if re.match(r"^(?:class|module|(?:(?:public|private|protected|module_function)\s+)?def|begin|case|if|unless|while|until|for)\b", s):
+        if not _RB_ENDLESS_DEF_RX.match(s):
             # Skip `class << self`? No, `class << self` DOES need `end`!
             opens += 1
     # Inline assignment-RHS openers (`x = if ...`, `x = case ...`, `x = begin`)
@@ -617,9 +658,73 @@ def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) ->
                 cname = m_const.group(1)
                 full_name = f"{prefix}.{cname}" if prefix else cname
                 first = _attach_leading_comments(lines, i, floor, ("#",))
-                events.append(_ev(path, unique(full_name, first + 1), "assign", first + 1, i + 1, _sig_from_line(lines[i]), lines, b))
-                floor = i + 1
-                i += 1
+                end_i = i
+                depth = (
+                    s.count("{") - s.count("}")
+                    + s.count("[") - s.count("]")
+                    + s.count("(") - s.count(")")
+                )
+                if depth > 0:
+                    j = i + 1
+                    while j < end_lim and depth > 0:
+                        cs = cleaned[j]
+                        depth += (
+                            cs.count("{") - cs.count("}")
+                            + cs.count("[") - cs.count("]")
+                            + cs.count("(") - cs.count(")")
+                        )
+                        end_i = j
+                        j += 1
+                else:
+                    m_chd = _RB_HEREDOC_RX.search(s)
+                    if m_chd:
+                        hd_tag = m_chd.group(1)
+                        j = i + 1
+                        while j < end_lim:
+                            end_i = j
+                            if lines[j].strip() == hd_tag:
+                                break
+                            j += 1
+                if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", cleaned[end_i]):
+                    close_idx = _find_rb_end(cleaned, end_i, end_lim)
+                    if re.search(r"\b(?:Class|Module|Struct|Data)\s*\.\s*(?:new|define)\b", s):
+                        hdr_idx = len(events)
+                        hdr_sym = unique(full_name, first + 1)
+                        events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                        if close_idx > end_i + 1:
+                            _walk(end_i + 1, close_idx, full_name)
+                        if len(events) > hdr_idx + 1:
+                            first_child_line = events[hdr_idx + 1].start_line
+                            hdr_end = max(first + 1, first_child_line - 1)
+                            events[hdr_idx] = _ev(
+                                path,
+                                hdr_sym,
+                                "class",
+                                first + 1,
+                                hdr_end,
+                                _sig_from_line(lines[i]),
+                                lines,
+                                b,
+                                container_end_line=close_idx + 1,
+                            )
+                        floor = close_idx + 1
+                        i = close_idx + 1
+                        continue
+                    end_i = close_idx
+                events.append(_ev(path, unique(full_name, first + 1), "assign", first + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_i + 1
+                i = end_i + 1
+                continue
+
+            if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", s):
+                first = _attach_leading_comments(lines, i, floor, ("#",))
+                close_idx = _find_rb_end(cleaned, i, end_lim)
+                m_nm = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_.:]*)", s)
+                nm = re.sub(r"[^A-Za-z0-9_.]+", "_", m_nm.group(1)).strip("_") if m_nm else f"block_L{i + 1}"
+                full_name = f"{prefix}.{nm}" if prefix else nm
+                events.append(_ev(path, unique(full_name, first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = close_idx + 1
+                i = close_idx + 1
                 continue
 
             i += 1
@@ -852,17 +957,21 @@ def extract_shell_skeleton(source: str, path: str, *, band: str | None = None) -
 # =============================================================================
 
 _FTN_USE_RX = re.compile(r"^\s*USE\b", re.I)
-_FTN_MOD_RX = re.compile(r"^\s*(MODULE|PROGRAM|SUBMODULE)\s+(?!PROCEDURE\b)([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
+_FTN_MOD_RX = re.compile(
+    r"^\s*(?:(MODULE|PROGRAM)\s+(?!PROCEDURE\b)|(SUBMODULE)\s*\([^)]+\)\s*)([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.I,
+)
 _FTN_PROC_RX = re.compile(
-    r"^\s*(?:(?:PURE|IMPURE|ELEMENTAL|RECURSIVE|MODULE|NON_RECURSIVE)\s+)*"
+    r"^\s*(?:(?:(?:PURE|IMPURE|ELEMENTAL|RECURSIVE|MODULE|NON_RECURSIVE)\s+)*"
     r"(?:(?:INTEGER|REAL|DOUBLE\s+(?:PRECISION|COMPLEX)|COMPLEX|LOGICAL|CHARACTER|TYPE|CLASS)\s*(?:\*\d+|\([^)]*\))?\s+)?"
-    r"(SUBROUTINE|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    r"(SUBROUTINE|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"|MODULE\s+(PROCEDURE)\s+([A-Za-z_][A-Za-z0-9_]*)\s*$)",
     re.I,
 )
 _FTN_TYPE_RX = re.compile(r"^\s*TYPE\s*(?:,\s*[^:]+)?::\s*([A-Za-z_][A-Za-z0-9_]*)\b|^\s*TYPE\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", re.I)
 _FTN_IFACE_RX = re.compile(r"^\s*(?:ABSTRACT\s+)?INTERFACE\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
 _FTN_END_RX = re.compile(
-    r"^\s*(?:\d+\s+)?END(?:\s*(MODULE|PROGRAM|SUBMODULE|SUBROUTINE|FUNCTION|TYPE|INTERFACE)\b|\s*$)",
+    r"^\s*(?:\d+\s+)?END(?:\s*(MODULE|PROGRAM|SUBMODULE|SUBROUTINE|FUNCTION|PROCEDURE|TYPE|INTERFACE)\b|\s*$)",
     re.I,
 )
 
@@ -893,9 +1002,9 @@ def _find_fortran_end(cleaned: Sequence[str], start_idx: int, limit_idx: int, ta
         if not s:
             continue
         # Nested procedure or type of same kind
-        if target_u in ("SUBROUTINE", "FUNCTION"):
+        if target_u in ("SUBROUTINE", "FUNCTION", "PROCEDURE"):
             m_nested = _FTN_PROC_RX.match(s)
-            if m_nested and m_nested.group(1).upper() == target_u:
+            if m_nested and (m_nested.group(1) or m_nested.group(3) or "").upper() == target_u:
                 depth += 1
                 continue
         if target_u == "TYPE" and _FTN_TYPE_RX.match(s):
@@ -907,7 +1016,7 @@ def _find_fortran_end(cleaned: Sequence[str], start_idx: int, limit_idx: int, ta
         m_end = _FTN_END_RX.match(s)
         if m_end:
             end_kw = (m_end.group(1) or "").upper()
-            if end_kw == target_u or (not end_kw and depth == 1 and target_u in ("SUBROUTINE", "FUNCTION", "PROGRAM", "MODULE")):
+            if end_kw == target_u or (not end_kw and depth == 1 and target_u in ("SUBROUTINE", "FUNCTION", "PROCEDURE", "PROGRAM", "MODULE", "SUBMODULE")):
                 depth -= 1
                 if depth == 0:
                     return j
@@ -960,7 +1069,7 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
 
             m_mod = _FTN_MOD_RX.match(s)
             if m_mod and not prefix:
-                kw, mname = m_mod.group(1), m_mod.group(2)
+                kw, mname = (m_mod.group(1) or m_mod.group(2)), m_mod.group(3)
                 first = _attach_leading_comments(lines, i, floor, comment_prefixes)
                 close_idx = _find_fortran_end(cleaned, i, end_lim, kw)
                 hdr_idx = len(events)
@@ -1033,7 +1142,8 @@ def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None)
 
             m_proc = _FTN_PROC_RX.match(s)
             if m_proc:
-                kw, pname = m_proc.group(1), m_proc.group(2)
+                kw = m_proc.group(1) or m_proc.group(3)
+                pname = m_proc.group(2) or m_proc.group(4)
                 full_name = f"{prefix}.{pname}" if prefix else pname
                 kind = "method" if prefix else "func"
                 first = _attach_leading_comments(lines, i, floor, comment_prefixes)
