@@ -833,6 +833,11 @@ __all__ = [
     "extract_routing_httpd_mail_infra_skeleton",
     "extract_rpm_provisioning_manifest_skeleton",
     "extract_rinex_geodesy_metar_skeleton",
+    "extract_quant_pine_mql_afl_skeleton",
+    "extract_keyboard_xkb_terminfo_skeleton",
+    "extract_wayland_wm_conky_desktop_skeleton",
+    "extract_xpp_pta_linker_script_skeleton",
+    "extract_bio_neuro_astro_spec_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1302,6 +1307,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".bgpd", ".ospfd", ".knot", ".lighttpd", ".httpd", ".apache", ".varnish", ".rspamd", ".clamd", ".freshclam", ".opendkim", ".amavis", ".sendmail", ".spamassassin",
         ".rpmmacros", ".specfile", ".copr", ".cloud-config", ".autoinst", ".webmanifest", ".appcache", ".asx", ".wpl", ".idx",
         ".obs", ".nav", ".metar", ".taf", ".synop", ".ros",
+        ".pine", ".mq4", ".mq5", ".mqh", ".mql", ".afl", ".easylanguage", ".ela", ".els", ".thinkscript",
+        ".kmn", ".kps", ".kvks", ".keylayout", ".klc", ".kbd", ".xkb", ".xmodmap", ".xcompose", ".kmap", ".terminfo", ".termcap", ".ti", ".dircolors", ".itermcolors",
+        ".conky", ".conkyrc", ".fvwm", ".fvwm2rc", ".jwm", ".jwmrc", ".hyprland", ".sway", ".niri", ".sxhkd", ".polybar", ".rofi", ".wofi", ".waybar", ".dunst", ".kitty", ".alacritty", ".wezterm",
+        ".xpp", ".xpo", ".axpp", ".cal", ".timedot", ".timeclock", ".prices", ".price", ".gld", ".lcf", ".dld", ".gal", ".pal",
+        ".vhdr", ".vmrk", ".agp", ".psl", ".lav", ".domtbl", ".afg", ".srx", ".gdl", ".sex", ".swarp", ".scamp", ".psfex",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3880,10 +3890,22 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
             ):
                 k = idx + (2 if t.text == "inline" else 1)
                 ns_parts: list[str] = []
-                while k < hi and (code_toks[k].kind == "IDENT" or code_toks[k].text == "::"):
-                    if code_toks[k].kind == "IDENT":
-                        ns_parts.append(code_toks[k].text)
-                    k += 1
+                while k < hi:
+                    tk = code_toks[k]
+                    if tk.text == "[" and k + 1 < hi and code_toks[k + 1].text == "[":
+                        k = _cpp_match_balanced(code_toks, k, "[", "]", hi) + 1
+                        continue
+                    if tk.kind == "IDENT" and k + 1 < hi and code_toks[k + 1].text == "(":
+                        k = _cpp_match_balanced(code_toks, k + 1, "(", ")", hi) + 1
+                        continue
+                    if tk.kind == "IDENT":
+                        ns_parts.append(tk.text)
+                        k += 1
+                        continue
+                    if tk.text == "::":
+                        k += 1
+                        continue
+                    break
                 if k < hi and code_toks[k].text == "=":
                     semi = k + 1
                     while semi < hi and code_toks[semi].text != ";":
@@ -9773,6 +9795,36 @@ def extract_rinex_geodesy_metar_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_quant_pine_mql_afl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier160 import extract_quant_pine_mql_afl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_keyboard_xkb_terminfo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier160 import extract_keyboard_xkb_terminfo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wayland_wm_conky_desktop_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier160 import extract_wayland_wm_conky_desktop_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xpp_pta_linker_script_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier160 import extract_xpp_pta_linker_script_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bio_neuro_astro_spec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier160 import extract_bio_neuro_astro_spec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11342,6 +11394,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_rpm_provisioning_manifest_skeleton(source, path, band=band)
     if suf in (".obs", ".nav", ".metar", ".taf", ".synop", ".ros"):
         return extract_rinex_geodesy_metar_skeleton(source, path, band=band)
+    if suf in (".pine", ".mq4", ".mq5", ".mqh", ".mql", ".afl", ".easylanguage", ".ela", ".els", ".thinkscript"):
+        return extract_quant_pine_mql_afl_skeleton(source, path, band=band)
+    if suf in (".kmn", ".kps", ".kvks", ".keylayout", ".klc", ".kbd", ".xkb", ".xmodmap", ".xcompose", ".kmap", ".terminfo", ".termcap", ".ti", ".dircolors", ".itermcolors"):
+        return extract_keyboard_xkb_terminfo_skeleton(source, path, band=band)
+    if suf in (".conky", ".conkyrc", ".fvwm", ".fvwm2rc", ".jwm", ".jwmrc", ".hyprland", ".sway", ".niri", ".sxhkd", ".polybar", ".rofi", ".wofi", ".waybar", ".dunst", ".kitty", ".alacritty", ".wezterm"):
+        return extract_wayland_wm_conky_desktop_skeleton(source, path, band=band)
+    if suf in (".xpp", ".xpo", ".axpp", ".cal", ".timedot", ".timeclock", ".prices", ".price", ".gld", ".lcf", ".dld", ".gal", ".pal"):
+        return extract_xpp_pta_linker_script_skeleton(source, path, band=band)
+    if suf in (".vhdr", ".vmrk", ".agp", ".psl", ".lav", ".domtbl", ".afg", ".srx", ".gdl", ".sex", ".swarp", ".scamp", ".psfex"):
+        return extract_bio_neuro_astro_spec_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -381,6 +381,18 @@ def _scan_item(
             nxt += 1
         if nxt < hi and lead_rx is not None and lead_rx.match(ml[nxt]):
             continue
+        # Swift / Kotlin multi-line generic parameter list: `class Foo<\n  T: Bar\n>: Proto {`
+        if (
+            open_at is None
+            and not semi
+            and lead_rx is not _SCALA_LEAD_RX
+            and nxt < hi
+            and "<" in ml[i]
+            and not _TOP_EQ_RX.search(ml[i])
+        ):
+            ang_clean = re.sub(r"->|<=|>=|<<|>>", "", "\n".join(ml[i : j + 1]))
+            if ang_clean.count("<") > ang_clean.count(">"):
+                continue
         # Scala 3 significant-indentation braceless def/val/given body (e.g. `def read(...) =\n  val ...`)
         if scala_indent_body and nxt < hi:
             nxt_stripped = ml[nxt].lstrip(" \t")

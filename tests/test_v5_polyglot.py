@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v251"
+    assert PARSER_CACHE_VERSION == "prism-skel-v253"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8268,6 +8268,70 @@ def test_tier159_kv3_jasm_bgpd_webmanifest_ros_extractors() -> None:
     revs = extract_skeleton(rs, "cli.ros")
     _assert_disjoint_invariants(revs, len(rs.splitlines()))
     assert any("ros:defun_main" in e.event_id for e in revs)
+
+
+def test_tier160_pine_kbd_conky_gld_vhdr_extractors() -> None:
+    # 1. Quant & Trading DSLs: Pine Script, MQL4/5, AFL (.pine/.mq5/.afl, #782)
+    pn = '//@version=5\nindicator("RSI Band", overlay=true)\nemaStep(src, len) =>\n    ta.ema(src, len)\n'
+    pevs = extract_skeleton(pn, "rsi.pine")
+    _assert_disjoint_invariants(pevs, len(pn.splitlines()))
+    assert any("pine:fn_emaStep" in e.event_id for e in pevs)
+
+    # 2. Keyboard Layouts, KMonad, Keyman, XKB & Terminfo (.kbd/.kmn/.xkb, #783)
+    kb = "(defcfg process-unmapped-keys yes)\n(defsrc a s d f)\n(deflayer base a s d f)\n"
+    kevs = extract_skeleton(kb, "ergo.kbd")
+    _assert_disjoint_invariants(kevs, len(kb.splitlines()))
+    assert any("kbd:deflayer_base" in e.event_id for e in kevs)
+
+    # 3. Linux Wayland/X11 Window Managers & Desktop Configs (.conkyrc/.fvwm/.jwmrc, #784)
+    ck = "conky.config = {\n  update_interval = 1.0\n}\nconky.text = [[\n  CPU: $cpu%\n]]\n"
+    cevs = extract_skeleton(ck, "hud.conkyrc")
+    _assert_disjoint_invariants(cevs, len(ck.splitlines()))
+    assert any("conky:conky.config" in e.event_id for e in cevs)
+
+    # 4. Dynamics X++, Plain-Text Accounting & Linker Scripts (.xpp/.gld/.lcf, #785)
+    ld = "MEMORY {\n  program (xr) : ORIGIN = 0x200, LENGTH = 0x2A00\n}\nSECTIONS {\n  .text : { *(.text) }\n}\n"
+    levs = extract_skeleton(ld, "pic.gld")
+    _assert_disjoint_invariants(levs, len(ld.splitlines()))
+    assert any("ld:MEMORY" in e.event_id for e in levs)
+
+    # 5. BrainVision EEG, Bioinformatics, Graphite GDL & AstrOmatic (.vhdr/.vmrk/.gdl, #786)
+    bv = "Brain Vision Data Exchange Header File Version 1.0\n[Common Infos]\nDataFile=eeg.eeg\n[Channel Infos]\nCh1=Fp1,,0.1,uV\n"
+    bevs = extract_skeleton(bv, "eeg.vhdr")
+    _assert_disjoint_invariants(bevs, len(bv.splitlines()))
+    assert any("bv:Channel_Infos" in e.event_id for e in bevs)
+
+
+def test_swift_multiline_generic_and_cpp_attributed_namespace() -> None:
+    # Real-OSS heal 1 (Wave 166 stores_swift): Swift multi-line generic class header
+    sw = (
+        "public final class MultiStore<\n"
+        "  Object: Codable & Identifiable\n"
+        ">: BaseStore {\n"
+        "  public func save(_ obj: Object) throws {\n"
+        "    print(obj)\n"
+        "  }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "MultiStore.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any(e.event_id.endswith("::MultiStore") for e in sevs)
+    assert any(e.event_id.endswith("::MultiStore.save") for e in sevs)
+
+    # Real-OSS heal 2 (Wave 166 coasync_cpp): C++ macro-attributed / [[attr]] namespace
+    cpp = (
+        'namespace COASYNC_ATTR((gnu::visibility("default"))) coasync {\n'
+        "  namespace [[nodiscard]] detail {\n"
+        "    struct frame {\n"
+        "      void resume() {}\n"
+        "    };\n"
+        "  }\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cpp, "generator.hpp")
+    _assert_disjoint_invariants(cevs, len(cpp.splitlines()))
+    assert any("coasync.detail.frame" in e.event_id for e in cevs)
+    assert any("resume" in e.event_id for e in cevs)
 
 
 
