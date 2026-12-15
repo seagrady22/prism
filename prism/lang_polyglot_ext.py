@@ -1054,12 +1054,21 @@ def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
 
 
 def _attach_julia_leading(lines: Sequence[str], idx: int, floor: int) -> int:
-    """Attach leading `#` comments, `@inline`/`@noinline` macros, and `\"\"\"...\"\"\"` docstrings."""
+    """Attach leading `#` / `#=...=#` comments, `@inline`/`@noinline` macros, and `\"\"\"...\"\"\"` docstrings."""
     cur = idx
     while cur > floor:
         prev = lines[cur - 1].strip()
         if not prev:
             break
+        if prev.endswith("=#"):
+            k = cur - 1
+            depth = lines[k].count("=#") - lines[k].count("#=")
+            while depth > 0 and k > floor:
+                k -= 1
+                depth += lines[k].count("=#") - lines[k].count("#=")
+            if depth <= 0 and k >= floor:
+                cur = k
+                continue
         if prev.startswith("#") or prev.startswith("@") or re.match(r"^(?:[A-Za-z_][\w!]*\.)+@", prev):
             cur -= 1
             continue
@@ -1099,6 +1108,51 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
     events: list[SkeletonEvent] = []
     n = len(lines)
 
+    # Pluto.jl reactive notebooks (`### A Pluto.jl notebook ###` + `# ╔═╡ <uuid>` cell markers)
+    if lines[0].lstrip().startswith("### A Pluto.jl notebook ###"):
+        cell_starts = [idx for idx, ln in enumerate(lines) if ln.lstrip().startswith("# ╔═╡ ")]
+        if cell_starts:
+            if cell_starts[0] > 0:
+                end_h = cell_starts[0] - 1
+                while end_h > 0 and not lines[end_h].strip():
+                    end_h -= 1
+                events.append(_ev(path, unique("pluto_header", 1), "imports", 1, end_h + 1, _sig_from_line(lines[0]), lines, b))
+            for ci, cs in enumerate(cell_starts):
+                ce = (cell_starts[ci + 1] - 1) if (ci + 1 < len(cell_starts)) else (n - 1)
+                while ce > cs and not lines[ce].strip():
+                    ce -= 1
+                label = lines[cs].lstrip()[len("# ╔═╡ "):].strip()
+                if label.lower().startswith("cell order"):
+                    cname, ckind = "pluto_cell_order", "block"
+                    sig = _sig_from_line(lines[cs])
+                else:
+                    first_code_i = next((k for k in range(cs + 1, ce + 1) if lines[k].strip()), cs)
+                    fc = lines[first_code_i].strip()
+                    sig = _sig_from_line(fc)
+                    short_id = re.sub(r"[^A-Za-z0-9_]", "", label)[:8] or f"L{cs + 1}"
+                    if fc.startswith(('md"', 'md"""')):
+                        m_hd = re.search(r"#+\s*([A-Za-z0-9_][^\n\"#]{0,40})", fc)
+                        slug = re.sub(r"[^A-Za-z0-9_]+", "_", m_hd.group(1)).strip("_") if m_hd else short_id
+                        cname, ckind = f"md_{slug or short_id}", "doc"
+                    elif _JL_FUNC_RX.match(fc):
+                        mf = _JL_FUNC_RX.match(fc)
+                        cname = mf.group(1) or mf.group(2) or mf.group(3) or f"cell_{short_id}"
+                        ckind = "func"
+                    elif _JL_TYPE_RX.match(fc):
+                        cname, ckind = _JL_TYPE_RX.match(fc).group(1), "class"
+                    elif _JL_IMP_RX.match(fc):
+                        cname, ckind = f"imports_{short_id}", "imports"
+                    else:
+                        sn = _match_julia_short_fn(masked[first_code_i])
+                        if sn:
+                            cname, ckind = sn, "func"
+                        else:
+                            m_var = re.match(r"^([A-Za-z_\u0370-\u03ff][A-Za-z0-9_!\u0370-\u03ff]*)\s*=", fc)
+                            cname = f"cell_{m_var.group(1)}" if m_var else f"cell_{short_id}"
+                            ckind = "block"
+                events.append(_ev(path, unique(cname, cs + 1), ckind, cs + 1, ce + 1, sig, lines, b))
+            return tuple(events)
+
     def _walk(start_i: int, end_lim: int, prefix: str) -> None:
         floor = start_i
         i = start_i
@@ -1112,19 +1166,27 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
             if _JL_IMP_RX.match(s_unmac):
                 st = _attach_julia_leading(lines, i, floor)
                 j = i
+                last_imp = i
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
                         j += 1
                     elif _JL_IMP_RX.match(_JL_LEAD_MACRO_RX.sub("", mj)):
+                        last_imp = j
                         j += 1
-                        while j < end_lim and masked[j - 1].rstrip().endswith(","):
-                            j += 1
+                        while j < end_lim:
+                            prev_s = masked[j - 1].strip()
+                            if prev_s in {"export", "using", "import"} or prev_s.endswith((",", ":")):
+                                while j < end_lim and not masked[j].strip():
+                                    j += 1
+                                if j < end_lim:
+                                    last_imp = j
+                                    j += 1
+                            else:
+                                break
                     else:
                         break
-                end_inc = j - 1
-                while end_inc > st and not lines[end_inc].strip():
-                    end_inc -= 1
+                end_inc = last_imp
                 ename = f"{prefix}.imports" if prefix else "imports"
                 events.append(_ev(path, unique(ename, st + 1), "imports", st + 1, end_inc + 1, _sig_from_line(lines[i]), lines, b))
                 floor = end_inc + 1
@@ -1950,6 +2012,9 @@ _ML_ANON_STRUCT_RX = re.compile(r"^\s*(open|include)!?\s+(?:struct|sig)\b")
 _ML_MOD_RX = re.compile(r"^\s*module(?:\[@[^\]]*\]\s*|\s+)+(?:type\s+)?(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)")
 _ML_TYPE_RX = re.compile(r"^\s*type(?:\[@[^\]]*\]\s*|\s+)+(?:nonrec\s+)?(?:'[a-z0-9_]+\s+|\([^)]*\)\s+)?([a-z_][A-Za-z0-9_']*)")
 _ML_LET_RX = re.compile(r"^\s*let(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|([a-z_][A-Za-z0-9_']*))")
+_ML_PPX_LET_RX = re.compile(
+    r'^\s*let%([A-Za-z_][A-Za-z0-9_.\']*)(?:\s+(?:rec\s+)?(?:\(\s*([^)\s]*)\s*\)|"([^"\n]{1,80})"|([a-z_][A-Za-z0-9_\']*)))?'
+)
 _ML_AND_RX = re.compile(r"^\s*and(?:\[@[^\]]*\]\s*|\s+)+(?:rec\s+)?(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
 _ML_VAL_RX = re.compile(r"^\s*(?:val|external)(?:\[@[^\]]*\]\s*|\s+)+(?:\(\s*([^)\s]+)\s*\)|([a-z_][A-Za-z0-9_']*))")
 _ML_EXC_RX = re.compile(r"^\s*exception\s+([A-Z][A-Za-z0-9_']*)")
@@ -1957,7 +2022,7 @@ _ML_CLS_RX = re.compile(r"^\s*class\s+(?:virtual\s+)?(?:type\s+)?(?:\[[^\]]+\]\s
 _ML_STRUCT_OPEN_RX = re.compile(r"\b(?:struct|sig|object|begin)\b")
 _ML_STRUCT_CLOSE_RX = re.compile(r"\bend\b")
 _ML_TOP_STARTER_RX = re.compile(
-    r"^(?:open!?|include!?|module|type|let|and|val|external|exception|class)(?:\[@[^\]]*\])?\b|^;;"
+    r"^(?:open!?|include!?|module|type|let|and|val|external|exception|class)(?:%[A-Za-z_][A-Za-z0-9_'.]*\b|\[@[^\]]*\]|\b)|^;;"
 )
 
 
@@ -2290,6 +2355,32 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 i = close_idx + 1
                 prev_was_type = False
                 continue
+
+            if ms.startswith("let%"):
+                m_ppx = _ML_PPX_LET_RX.match(lines[i])
+                if m_ppx:
+                    ext_nm = m_ppx.group(1).replace(".", "_")
+                    paren_nm = (m_ppx.group(2) or "").strip()
+                    desc = (m_ppx.group(3) or "").strip()
+                    ident = (m_ppx.group(4) or "").strip()
+                    if desc:
+                        slug = re.sub(r"[^A-Za-z0-9_]+", "_", desc).strip("_")[:48]
+                        fname = f"{ext_nm}_{slug}" if slug else ext_nm
+                    elif ident and ident != "_":
+                        fname = ident
+                    elif paren_nm:
+                        fname = paren_nm
+                    else:
+                        fname = ext_nm
+                    full_name = f"{prefix}.{fname}" if prefix else fname
+                    kind = "method" if prefix else "func"
+                    first = _attach_ocaml_leading(lines, i, floor)
+                    close_idx = _attach_ocaml_trailing_doc(lines, _find_ocaml_item_end(lines, masked, i, end_lim, indent), end_lim)
+                    events.append(_ev(path, unique(full_name, first + 1), kind, first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                    floor = close_idx + 1
+                    i = close_idx + 1
+                    prev_was_type = False
+                    continue
 
             m_and = _ML_AND_RX.match(ms)
             if m_and:

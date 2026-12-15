@@ -903,6 +903,11 @@ __all__ = [
     "extract_quantum_xsf_dftb_mzid_skeleton",
     "extract_eda_ipc2581_spice_skeleton",
     "extract_systemd_policy_xoml_skeleton",
+    "extract_erlang_leex_yecc_dtl_skeleton",
+    "extract_ats_clean_oberon_curry_skeleton",
+    "extract_luxrender_geometry_dsl_skeleton",
+    "extract_phylo_mrbayes_hmmer_skeleton",
+    "extract_jetbrains_sublime_jpdl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1470,6 +1475,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ipc2581", ".d356", ".meas", ".tran", ".noise", ".stat",
         ".journald", ".logind", ".timesyncd", ".coredump", ".strongswan",
         ".wireguard", ".kyverno", ".trivy", ".checkov", ".xoml", ".obojson",
+        ".xrl", ".yrl", ".dtl",
+        ".ats", ".cats", ".clean", ".ob", ".i2", ".lcurry", ".fcurry", ".alp", ".fss", ".sa",
+        ".lxs", ".lxm", ".lxo", ".lux", ".ocs", ".kig", ".drgeo", ".fgeo", ".cdy",
+        ".mrbayes", ".paml", ".bpp", ".beast", ".iqtree", ".hmmer", ".tblout", ".domtblout", ".nbrf",
+        ".icls", ".sublime-menu", ".sublime-commands", ".sublime-theme",
+        ".sublime-macro", ".sublime-mousemap", ".jpdl", ".jbpm", ".emma", ".imsc", ".wmls",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10412,6 +10423,36 @@ def extract_systemd_policy_xoml_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_erlang_leex_yecc_dtl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier174 import extract_erlang_leex_yecc_dtl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ats_clean_oberon_curry_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier174 import extract_ats_clean_oberon_curry_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_luxrender_geometry_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier174 import extract_luxrender_geometry_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_phylo_mrbayes_hmmer_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier174 import extract_phylo_mrbayes_hmmer_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jetbrains_sublime_jpdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier174 import extract_jetbrains_sublime_jpdl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12137,6 +12178,19 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".wireguard", ".kyverno", ".trivy", ".checkov", ".xoml", ".obojson",
     ):
         return extract_systemd_policy_xoml_skeleton(source, path, band=band)
+    if suf in (".xrl", ".yrl", ".dtl"):
+        return extract_erlang_leex_yecc_dtl_skeleton(source, path, band=band)
+    if suf in (".ats", ".cats", ".clean", ".ob", ".i2", ".lcurry", ".fcurry", ".alp", ".fss", ".sa"):
+        return extract_ats_clean_oberon_curry_skeleton(source, path, band=band)
+    if suf in (".lxs", ".lxm", ".lxo", ".lux", ".ocs", ".kig", ".drgeo", ".fgeo", ".cdy"):
+        return extract_luxrender_geometry_dsl_skeleton(source, path, band=band)
+    if suf in (".mrbayes", ".paml", ".bpp", ".beast", ".iqtree", ".hmmer", ".tblout", ".domtblout", ".nbrf"):
+        return extract_phylo_mrbayes_hmmer_skeleton(source, path, band=band)
+    if suf in (
+        ".icls", ".sublime-menu", ".sublime-commands", ".sublime-theme",
+        ".sublime-macro", ".sublime-mousemap", ".jpdl", ".jbpm", ".emma", ".imsc", ".wmls",
+    ):
+        return extract_jetbrains_sublime_jpdl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v273"
+    assert PARSER_CACHE_VERSION == "prism-skel-v275"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8982,6 +8982,93 @@ def test_elixir_call_attr_and_scala_tuple_val_chisel_when() -> None:
     _assert_disjoint_invariants(sevs, len(sc.splitlines()))
     sids = [e.event_id.split("::")[-1] for e in sevs]
     assert "DMA.loadQ" in sids and "DMA.when" in sids, sids
+
+
+def test_tier174_extractors() -> None:
+    """Tier-174 (#852-#856 -> 856 Universal Languages, Prism v22.1)."""
+    # 1. Erlang Leex/Yecc/ErlyDTL (.xrl/.yrl/.dtl, #852)
+    yr = "Nonterminals expr.\nTerminals int '+'.\nRootsymbol expr.\nexpr -> int : '$1'.\nErlang code.\n"
+    yevs = extract_skeleton(yr, "expr.yrl")
+    _assert_disjoint_invariants(yevs, len(yr.splitlines()))
+    assert any("yrl:Rootsymbol" in e.event_id for e in yevs)
+
+    # 2. ATS2 / Clean / Oberon / Curry (.ats/.ob/.clean, #853)
+    at = 'staload "prelude/SATS/list.sats"\nfun sum(n: int): int = n\n'
+    aevs = extract_skeleton(at, "vec.ats")
+    _assert_disjoint_invariants(aevs, len(at.splitlines()))
+    assert any("ats:fun_sum" in e.event_id for e in aevs)
+
+    # 3. LuxRender Scene DSL & Interactive Geometry (.lxs/.kig, #854)
+    lx = 'Camera "perspective"\nWorldBegin\nMakeNamedMaterial "matte_red"\nShape "mesh"\nWorldEnd\n'
+    levs = extract_skeleton(lx, "cornell.lxs")
+    _assert_disjoint_invariants(levs, len(lx.splitlines()))
+    assert any("lxs:MakeNamedMaterial_matte_red" in e.event_id for e in levs)
+
+    # 4. Phylogenetics & HMMER (.mrbayes/.hmmer, #855)
+    mb = "begin data;\n  dimensions ntax=4;\nend;\nbegin mrbayes;\n  mcmc ngen=10000;\nend;\n"
+    mevs = extract_skeleton(mb, "phylo.mrbayes")
+    _assert_disjoint_invariants(mevs, len(mb.splitlines()))
+    assert any("mrbayes:begin_mrbayes" in e.event_id for e in mevs)
+
+    # 5. JetBrains .icls / Sublime / jBPM jPDL / WMLScript (#856)
+    ic = '<scheme name="Darcula">\n  <colors>\n    <option name="CARET_COLOR" value="bbbbbb"/>\n  </colors>\n</scheme>\n'
+    ievs = extract_skeleton(ic, "darcula.icls")
+    _assert_disjoint_invariants(ievs, len(ic.splitlines()))
+    assert any("icls:option_CARET_COLOR" in e.event_id for e in ievs)
+
+
+def test_ocaml_ppx_let_and_julia_multiline_export_block_comment_pluto() -> None:
+    """Wave 180 heals: OCaml PPX `let%expect_test`, Julia multi-line `export` + `#=...=#` leading comments + Pluto.jl notebooks."""
+    ml = (
+        "open Core\n\n"
+        'let%expect_test "Basic tensor usage" =\n'
+        "  print_endline \"ok\";\n"
+        "  [%expect {| ok |}]\n"
+        ";;\n\n"
+        "let%expect_test _ =\n"
+        "  print_endline \"anon\"\n"
+        ";;\n"
+    )
+    mevs = extract_skeleton(ml, "torch_refcount_tests.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mids = [e.event_id.split("::")[-1] for e in mevs]
+    assert "expect_test_Basic_tensor_usage" in mids, mids
+    assert "expect_test" in mids, mids
+
+    jl = (
+        "module GitHub\n\n"
+        "export # owners.jl\n"
+        "       Owner,\n"
+        "       whoami\n\n"
+        "#=\n"
+        "Wolfram derivation\n"
+        "=#\n"
+        "function kern(x)\n"
+        "    return x + 1\n"
+        "end\n"
+        "end\n"
+    )
+    jevs = extract_skeleton(jl, "GitHub.jl")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any(e.kind == "imports" and e.start_line == 3 and e.end_line == 5 for e in jevs), jevs
+    assert any(e.event_id.endswith("::GitHub.kern") and e.start_line == 7 and e.end_line == 12 for e in jevs), jevs
+
+    pluto = (
+        "### A Pluto.jl notebook ###\n"
+        "# v0.19.0\n\n"
+        "using Markdown\n\n"
+        "# ╔═╡ 14c4144e-abc0-4802-8b26-f8f6f6a0ddc0\n"
+        'md"# Design\nNotes"\n\n'
+        "# ╔═╡ bc0da6fe-5b09-4d49-9bd8-e0530fac0186\n"
+        "function sample(x)\n  x + 1\nend\n\n"
+        "# ╔═╡ Cell order:\n"
+        "# ╟─14c4144e-abc0-4802-8b26-f8f6f6a0ddc0\n"
+    )
+    pevs = extract_skeleton(pluto, "design.jl")
+    _assert_disjoint_invariants(pevs, len(pluto.splitlines()))
+    pids = [e.event_id.split("::")[-1] for e in pevs]
+    assert "pluto_header" in pids and "md_Design" in pids and "sample" in pids and "pluto_cell_order" in pids, pids
+
 
 
 
