@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v220"
+    assert PARSER_CACHE_VERSION == "prism-skel-v221"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7351,6 +7351,38 @@ def test_cpp_lowercase_guard_macro_before_namespace() -> None:
     assert "ddspp" in by_sym and by_sym["ddspp"].kind == "block"
     assert "ddspp.Header" in by_sym and by_sym["ddspp.Header"].kind == "class"
     assert "ddspp.decode" in by_sym and by_sym["ddspp.decode"].kind == "func"
+
+
+def test_tier139_zmx_gldefs_iso20022_ims_seclang_extractors() -> None:
+    # 1. Optical Raytracing Zemax/CODE-V (.zmx/.seq/.len, #677)
+    zmx = "VERS 140124\nMODE SEQ\nSURF 0\n  TYPE STANDARD\nSURF 1\n  CURV 0.045\n"
+    zevs = extract_skeleton(zmx, "lens.zmx")
+    _assert_disjoint_invariants(zevs, len(zmx.splitlines()))
+    assert any("opt:SURF_1" in e.event_id for e in zevs)
+
+    # 2. GZDoom Engine Defs (.gldefs/.sbarinfo/.dehacked, #678)
+    gld = 'pointlight TORCH {\n  color 1.0 0.6 0.2\n}\nobject Torch {\n  frame TRCH { light TORCH }\n}\n'
+    gevs = extract_skeleton(gld, "lights.gldefs")
+    _assert_disjoint_invariants(gevs, len(gld.splitlines()))
+    assert any("gzd:pointlight_TORCH" in e.event_id for e in gevs)
+
+    # 3. Financial ISO-20022 / FIXML (.iso20022/.pacs/.fixml, #679)
+    pacs = "<Document>\n  <FIToFICstmrCdtTrf>\n    <GrpHdr><MsgId>M1</MsgId></GrpHdr>\n  </FIToFICstmrCdtTrf>\n</Document>\n"
+    fevs = extract_skeleton(pacs, "pay.pacs")
+    _assert_disjoint_invariants(fevs, len(pacs.splitlines()))
+    assert any("fin:grphdr" in e.event_id for e in fevs)
+
+    # 4. IBM IMS Mainframe DBD/PSB/MFS (.dbd/.psb/.mfs, #680)
+    dbd = "         DBD NAME=ORDERDB,ACCESS=HDAM\n         SEGM NAME=ORDER,BYTES=120\n         DBDGEN\n"
+    ievs = extract_skeleton(dbd, "order.dbd")
+    _assert_disjoint_invariants(ievs, len(dbd.splitlines()))
+    assert any("ims:segm_ORDER" in e.event_id for e in ievs)
+
+    # 5. WAF ModSecurity SecLang & SELinux (.seclang/.modsec/.selinux, #681)
+    waf = 'SecRuleEngine On\nSecRule ARGS "@detectSQLi" \\\n  "id:942100,phase:2,deny"\n'
+    wevs = extract_skeleton(waf, "crs.seclang")
+    _assert_disjoint_invariants(wevs, len(waf.splitlines()))
+    assert any("waf:secrule_id_942100" in e.event_id for e in wevs)
 
 
 

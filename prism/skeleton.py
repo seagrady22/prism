@@ -728,6 +728,11 @@ __all__ = [
     "extract_aviation_openair_fpl_aixm_skeleton",
     "extract_audio_genexpr_nyquist_xiz_skeleton",
     "extract_mpost_excellon_ipc356_cam_skeleton",
+    "extract_optics_zemax_codev_lens_skeleton",
+    "extract_gzdoom_gldefs_dehacked_skeleton",
+    "extract_finance_iso20022_fixml_skeleton",
+    "extract_ibm_ims_dbd_psb_mfs_skeleton",
+    "extract_waf_modsec_seclang_selinux_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1088,6 +1093,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".openair", ".fpl", ".lnmpln", ".aixm", ".iwxxm", ".nmea0183", ".arinc",
         ".genexpr", ".rnbo", ".nyq", ".xiz", ".alga", ".orc2", ".sco2",
         ".mpost", ".excellon", ".ipc356", ".kicad_jobset", ".gbr2", ".drl2",
+        ".zmx", ".seq", ".len", ".ray", ".cgm",
+        ".gldefs", ".sbarinfo", ".dehacked", ".wadinfo", ".fmf",
+        ".iso20022", ".pacs", ".fixml", ".fpml2",
+        ".dbd", ".psb", ".mfs", ".cob2", ".cbl2",
+        ".modsec", ".seclang", ".selinux", ".cpe", ".cve", ".yara2", ".yar2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8902,6 +8912,36 @@ def extract_mpost_excellon_ipc356_cam_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_optics_zemax_codev_lens_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier139 import extract_optics_zemax_codev_lens_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gzdoom_gldefs_dehacked_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier139 import extract_gzdoom_gldefs_dehacked_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_finance_iso20022_fixml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier139 import extract_finance_iso20022_fixml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ibm_ims_dbd_psb_mfs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier139 import extract_ibm_ims_dbd_psb_mfs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_waf_modsec_seclang_selinux_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier139 import extract_waf_modsec_seclang_selinux_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10261,6 +10301,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_audio_genexpr_nyquist_xiz_skeleton(source, path, band=band)
     if suf in (".mpost", ".excellon", ".ipc356", ".kicad_jobset", ".gbr2", ".drl2"):
         return extract_mpost_excellon_ipc356_cam_skeleton(source, path, band=band)
+    if suf in (".zmx", ".seq", ".len", ".ray", ".cgm"):
+        return extract_optics_zemax_codev_lens_skeleton(source, path, band=band)
+    if suf in (".gldefs", ".sbarinfo", ".dehacked", ".wadinfo", ".fmf"):
+        return extract_gzdoom_gldefs_dehacked_skeleton(source, path, band=band)
+    if suf in (".iso20022", ".pacs", ".fixml", ".fpml2"):
+        return extract_finance_iso20022_fixml_skeleton(source, path, band=band)
+    if suf in (".dbd", ".psb", ".mfs", ".cob2", ".cbl2"):
+        return extract_ibm_ims_dbd_psb_mfs_skeleton(source, path, band=band)
+    if suf in (".modsec", ".seclang", ".selinux", ".cpe", ".cve", ".yara2", ".yar2"):
+        return extract_waf_modsec_seclang_selinux_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
