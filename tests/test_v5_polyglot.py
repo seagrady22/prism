@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v335"
+    assert PARSER_CACHE_VERSION == "prism-skel-v337"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10900,6 +10900,59 @@ def test_ocaml_functor_return_sig_before_struct() -> None:
     _assert_disjoint_invariants(evs, len(src.splitlines()))
     ids = {e.event_id.split("::", 1)[1] for e in evs}
     assert "Make" in ids and "Make.step" in ids and "Make.run" in ids, ids
+
+
+def test_tier210_extractors() -> None:
+    """Tier-210 (#1032-#1036 -> 1,036 Universal Languages, Prism v25.7)."""
+    # 1. C-- (.c--, #1032)
+    cm = 'export fib;\nsection "data" {\n}\nfib(bits32 n) {\n  return (n);\n}\n'
+    cevs = extract_skeleton(cm, "fib.c--")
+    _assert_disjoint_invariants(cevs, len(cm.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. Maxima / Octave / Pluto (.pluto/.max, #1033)
+    pl = "# ╔═╡ 11111111-2222-3333-4444-555555555555\nfunction f(x)\n  x + 1\nend\n"
+    pevs = extract_skeleton(pl, "nb.pluto")
+    _assert_disjoint_invariants(pevs, len(pl.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 3. LDAP / OID (.ldap, #1034)
+    ld = "dn: dc=example,dc=org\nobjectclass ( 1.3.6.1.4.1 NAME 'myObj' )\n"
+    levs = extract_skeleton(ld, "dir.ldap")
+    _assert_disjoint_invariants(levs, len(ld.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. Salesforce Visualforce / PLSQL (.vfp, #1035)
+    vf = '<apex:page controller="AcctCtrl">\n<apex:form>\n  <apex:pageBlock title="Details"/>\n</apex:form>\n</apex:page>\n'
+    vevs = extract_skeleton(vf, "acct.vfp")
+    _assert_disjoint_invariants(vevs, len(vf.splitlines()))
+    assert len(vevs) >= 3, vevs
+
+    # 5. Elixir / Wolfram Language Test (.wlt, #1036)
+    wl = 'BeginTestSection["arith"]\nVerificationTest[1 + 1, 2]\nVerificationTest[2 * 3, 6]\n'
+    wevs = extract_skeleton(wl, "math.wlt")
+    _assert_disjoint_invariants(wevs, len(wl.splitlines()))
+    assert len(wevs) >= 3, wevs
+
+
+def test_ruby_const_class_new_do_end() -> None:
+    """Wave 216 heal: Ruby `CONST = Class.new(...) do ... end` spans the full block and recurses cleanly."""
+    src = (
+        "module RDF\n"
+        "  OWL = Class.new(RDF::StrictVocabulary) do\n"
+        "    def self.label\n"
+        "      'OWL'\n"
+        "    end\n"
+        "    term :Class\n"
+        "  end\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "owl.rb")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::", 1)[1]: e for e in evs}
+    assert by_id["RDF.OWL"].kind == "class"
+    assert by_id["RDF.OWL"].container_end_line == 7
+    assert "RDF.OWL.self.label" in by_id, by_id
 
 
 

@@ -1083,6 +1083,11 @@ __all__ = [
     "extract_cnc_firmware_cfg_skeleton",
     "extract_java_tpl_thymeleaf_skeleton",
     "extract_opencl_dpcpp_kernel_skeleton",
+    "extract_cminusminus_skeleton",
+    "extract_cas_maxima_pluto_skeleton",
+    "extract_ldap_oid_spec_skeleton",
+    "extract_vfp_plsql_pll_skeleton",
+    "extract_elixir_wlt_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1860,6 +1865,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".grbl", ".marlin", ".klipper",
         ".thymeleaf", ".kid", ".rocker",
         ".clc", ".dpcpp",
+        ".c--",
+        ".max", ".oct", ".pluto",
+        ".ldap", ".oid",
+        ".vfp", ".pll",
+        ".elixir", ".wlt",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11955,6 +11965,36 @@ def extract_opencl_dpcpp_kernel_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_cminusminus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier210 import extract_cminusminus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cas_maxima_pluto_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier210 import extract_cas_maxima_pluto_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ldap_oid_spec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier210 import extract_ldap_oid_spec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vfp_plsql_pll_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier210 import extract_vfp_plsql_pll_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_elixir_wlt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier210 import extract_elixir_wlt_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14130,6 +14170,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_java_tpl_thymeleaf_skeleton(source, path, band=band)
     if suf in (".clc", ".dpcpp"):
         return extract_opencl_dpcpp_kernel_skeleton(source, path, band=band)
+    if suf in (".c--",):
+        return extract_cminusminus_skeleton(source, path, band=band)
+    if suf in (".max", ".oct", ".pluto"):
+        return extract_cas_maxima_pluto_skeleton(source, path, band=band)
+    if suf in (".ldap", ".oid"):
+        return extract_ldap_oid_spec_skeleton(source, path, band=band)
+    if suf in (".vfp", ".pll"):
+        return extract_vfp_plsql_pll_skeleton(source, path, band=band)
+    if suf in (".elixir", ".wlt"):
+        return extract_elixir_wlt_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

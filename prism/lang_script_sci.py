@@ -683,6 +683,32 @@ def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) ->
                             if lines[j].strip() == hd_tag:
                                 break
                             j += 1
+                if re.search(r"\bdo\b(?:\s*\|[^|]*\|)?\s*$", cleaned[end_i]):
+                    close_idx = _find_rb_end(cleaned, end_i, end_lim)
+                    if re.search(r"\b(?:Class|Module|Struct|Data)\s*\.\s*(?:new|define)\b", s):
+                        hdr_idx = len(events)
+                        hdr_sym = unique(full_name, first + 1)
+                        events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+                        if close_idx > end_i + 1:
+                            _walk(end_i + 1, close_idx, full_name)
+                        if len(events) > hdr_idx + 1:
+                            first_child_line = events[hdr_idx + 1].start_line
+                            hdr_end = max(first + 1, first_child_line - 1)
+                            events[hdr_idx] = _ev(
+                                path,
+                                hdr_sym,
+                                "class",
+                                first + 1,
+                                hdr_end,
+                                _sig_from_line(lines[i]),
+                                lines,
+                                b,
+                                container_end_line=close_idx + 1,
+                            )
+                        floor = close_idx + 1
+                        i = close_idx + 1
+                        continue
+                    end_i = close_idx
                 events.append(_ev(path, unique(full_name, first + 1), "assign", first + 1, end_i + 1, _sig_from_line(lines[i]), lines, b))
                 floor = end_i + 1
                 i = end_i + 1
