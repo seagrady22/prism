@@ -1073,6 +1073,11 @@ __all__ = [
     "extract_nasdaq_itch_ouch_skeleton",
     "extract_mix_swiftpm_skeleton",
     "extract_perl_header_ph_skeleton",
+    "extract_fortran_f18_ftn_skeleton",
+    "extract_csx_vbnet_skeleton",
+    "extract_racket_dat_lpy_skeleton",
+    "extract_arch_asm_rv_arm64_skeleton",
+    "extract_cvc5_byacc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1840,6 +1845,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".itch", ".ouch",
         ".mix", ".swiftpm",
         ".ph",
+        ".f18", ".ftn",
+        ".csx", ".vbnet",
+        ".rktl", ".rktd", ".lpy",
+        ".rv32", ".rv64", ".arm64", ".x64",
+        ".cvc5", ".byacc",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11875,6 +11885,36 @@ def extract_perl_header_ph_skeleton(source: str, path: str, *, band: str | None 
     return _fn(source, path, band=band)
 
 
+def extract_fortran_f18_ftn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier208 import extract_fortran_f18_ftn_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csx_vbnet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier208 import extract_csx_vbnet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_racket_dat_lpy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier208 import extract_racket_dat_lpy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arch_asm_rv_arm64_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier208 import extract_arch_asm_rv_arm64_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cvc5_byacc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier208 import extract_cvc5_byacc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14030,6 +14070,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_mix_swiftpm_skeleton(source, path, band=band)
     if suf in (".ph",):
         return extract_perl_header_ph_skeleton(source, path, band=band)
+    if suf in (".f18", ".ftn"):
+        return extract_fortran_f18_ftn_skeleton(source, path, band=band)
+    if suf in (".csx", ".vbnet"):
+        return extract_csx_vbnet_skeleton(source, path, band=band)
+    if suf in (".rktl", ".rktd", ".lpy"):
+        return extract_racket_dat_lpy_skeleton(source, path, band=band)
+    if suf in (".rv32", ".rv64", ".arm64", ".x64"):
+        return extract_arch_asm_rv_arm64_skeleton(source, path, band=band)
+    if suf in (".cvc5", ".byacc"):
+        return extract_cvc5_byacc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

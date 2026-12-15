@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v332"
+    assert PARSER_CACHE_VERSION == "prism-skel-v333"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10810,6 +10810,39 @@ def test_scala_anon_class_val_area_recursion() -> None:
     assert "CpuPlugin.logic.step" in by_id
     max_const = max((e.end_line - e.start_line + 1 for e in evs if e.kind == "const"), default=0)
     assert max_const <= 5, max_const
+
+
+def test_tier208_extractors() -> None:
+    """Tier-208 (#1022-#1026 -> 1,026 Universal Languages, Prism v25.5)."""
+    # 1. Fortran 2018 / Fixed-form (.f18/.ftn, #1022)
+    ft = "module solver\ncontains\nsubroutine step(x)\n  real :: x\nend subroutine\nend module\n"
+    fevs = extract_skeleton(ft, "solve.f18")
+    _assert_disjoint_invariants(fevs, len(ft.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 2. C# Script / VB.NET (.csx/.vbnet, #1023)
+    cx = '#r "nuget: Newtonsoft.Json, 13.0.3"\nclass Runner {\n  public int Run() { return 1; }\n}\n'
+    cevs = extract_skeleton(cx, "run.csx")
+    _assert_disjoint_invariants(cevs, len(cx.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 3. Racket Load/Datum & Lisp-Py (.rktl/.rktd/.lpy, #1024)
+    rk = "(require racket/base)\n(define (add a b)\n  (+ a b))\n"
+    revs = extract_skeleton(rk, "cfg.rktl")
+    _assert_disjoint_invariants(revs, len(rk.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. RISC-V / ARM64 / x64 ASM (.rv64/.arm64, #1025)
+    rv = ".section .text\n.globl _start\n_start:\n  addi sp, sp, -16\n  ret\n"
+    aevs = extract_skeleton(rv, "boot.rv64")
+    _assert_disjoint_invariants(aevs, len(rv.splitlines()))
+    assert len(aevs) >= 3, aevs
+
+    # 5. CVC5 / BYacc (.cvc5/.byacc, #1026)
+    cv = "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (> x 0))\n(check-sat)\n"
+    vevs = extract_skeleton(cv, "q.cvc5")
+    _assert_disjoint_invariants(vevs, len(cv.splitlines()))
+    assert len(vevs) >= 4, vevs
 
 
 
