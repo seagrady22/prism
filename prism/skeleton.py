@@ -868,6 +868,11 @@ __all__ = [
     "extract_qgis_tldraw_tilejson_vfx_skeleton",
     "extract_iec61850_hla_uorb_industrial_skeleton",
     "extract_xasm_meep_mpb_quantum_em_skeleton",
+    "extract_mjml_web_toolchain_config_skeleton",
+    "extract_apple_xcprivacy_testplan_rsh_skeleton",
+    "extract_biopath_gpml_kgml_rsf_skeleton",
+    "extract_vs_wapproj_trx_rproj_skeleton",
+    "extract_slicer_cura_fff_cad_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1389,6 +1394,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".qpt", ".tldraw", ".tilejson", ".osp", ".3dtiles", ".bgeo", ".hda",
         ".icd", ".fom", ".omd", ".uorb", ".pdx",
         ".xasm", ".meep", ".mpb",
+        ".mjml", ".browserslistrc", ".browserslist", ".swcrc", ".postcssrc", ".importmap",
+        ".pnpmfile", ".nvmrc", ".node-version", ".ruby-version", ".python-version", ".java-version", ".go-version",
+        ".xcprivacy", ".xctestplan", ".intentdefinition", ".xcdatamodel", ".xcmappingmodel", ".xctemplate", ".r8", ".rsh",
+        ".gpml", ".kgml", ".ucinet", ".vna", ".eda", ".noa", ".rsf",
+        ".wapproj", ".trx", ".testsettings", ".rproj", ".xproj", ".kproj", ".stylecop", ".msbuildproj", ".deployproj", ".smproj", ".ghostdoc",
+        ".curaprofile", ".fff", ".prusa", ".bambu", ".build123d", ".fas",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10116,6 +10127,36 @@ def extract_xasm_meep_mpb_quantum_em_skeleton(source: str, path: str, *, band: s
     return _fn(source, path, band=band)
 
 
+def extract_mjml_web_toolchain_config_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier167 import extract_mjml_web_toolchain_config_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apple_xcprivacy_testplan_rsh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier167 import extract_apple_xcprivacy_testplan_rsh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_biopath_gpml_kgml_rsf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier167 import extract_biopath_gpml_kgml_rsf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vs_wapproj_trx_rproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier167 import extract_vs_wapproj_trx_rproj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_slicer_cura_fff_cad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier167 import extract_slicer_cura_fff_cad_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11755,6 +11796,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_iec61850_hla_uorb_industrial_skeleton(source, path, band=band)
     if suf in (".xasm", ".meep", ".mpb"):
         return extract_xasm_meep_mpb_quantum_em_skeleton(source, path, band=band)
+    if suf in (".mjml", ".browserslistrc", ".browserslist", ".swcrc", ".postcssrc", ".importmap", ".pnpmfile", ".nvmrc", ".node-version", ".ruby-version", ".python-version", ".java-version", ".go-version"):
+        return extract_mjml_web_toolchain_config_skeleton(source, path, band=band)
+    if suf in (".xcprivacy", ".xctestplan", ".intentdefinition", ".xcdatamodel", ".xcmappingmodel", ".xctemplate", ".r8", ".rsh"):
+        return extract_apple_xcprivacy_testplan_rsh_skeleton(source, path, band=band)
+    if suf in (".gpml", ".kgml", ".ucinet", ".vna", ".eda", ".noa", ".rsf"):
+        return extract_biopath_gpml_kgml_rsf_skeleton(source, path, band=band)
+    if suf in (".wapproj", ".trx", ".testsettings", ".rproj", ".xproj", ".kproj", ".stylecop", ".msbuildproj", ".deployproj", ".smproj", ".ghostdoc"):
+        return extract_vs_wapproj_trx_rproj_skeleton(source, path, band=band)
+    if suf in (".curaprofile", ".fff", ".prusa", ".bambu", ".build123d", ".fas"):
+        return extract_slicer_cura_fff_cad_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

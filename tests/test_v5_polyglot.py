@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v261"
+    assert PARSER_CACHE_VERSION == "prism-skel-v263"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8596,6 +8596,61 @@ def test_tier166_natvis_kettle_qgis_iec61850_xasm_extractors() -> None:
     xevs = extract_skeleton(xa, "bell.xasm")
     _assert_disjoint_invariants(xevs, len(xa.splitlines()))
     assert any("xasm:bell" in e.event_id for e in xevs)
+
+
+def test_tier167_mjml_xcprivacy_gpml_rproj_cura_extractors() -> None:
+    # 1. Mailjet MJML & Web Toolchain Configs (.mjml/.browserslistrc/.swcrc, #817)
+    mj = '<mjml>\n  <mj-head>\n    <mj-title>Hi</mj-title>\n  </mj-head>\n  <mj-body>\n    <mj-section css-class="hero"/>\n  </mj-body>\n</mjml>\n'
+    mevs = extract_skeleton(mj, "welcome.mjml")
+    _assert_disjoint_invariants(mevs, len(mj.splitlines()))
+    assert any("mjml:mj-section_hero" in e.event_id for e in mevs)
+
+    # 2. Apple PrivacyInfo .xcprivacy & Xcode .xctestplan (.xcprivacy/.xctestplan/.rsh, #818)
+    xp = '<plist version="1.0">\n<dict>\n  <key>NSPrivacyTracking</key>\n  <false/>\n</dict>\n</plist>\n'
+    xevs = extract_skeleton(xp, "PrivacyInfo.xcprivacy")
+    _assert_disjoint_invariants(xevs, len(xp.splitlines()))
+    assert any("apple:NSPrivacyTracking" in e.event_id for e in xevs)
+
+    # 3. Bioinformatics Pathways GPML/KGML & Madagascar RSF (.gpml/.kgml/.rsf, #819)
+    gp = '<Pathway Name="Glycolysis">\n  <DataNode TextLabel="Glucose" GraphId="n1"/>\n</Pathway>\n'
+    gevs = extract_skeleton(gp, "glycolysis.gpml")
+    _assert_disjoint_invariants(gevs, len(gp.splitlines()))
+    assert any("bio:DataNode_Glucose" in e.event_id for e in gevs)
+
+    # 4. Visual Studio Packaging/VSTest & RStudio .rproj (.wapproj/.trx/.rproj, #820)
+    rp = "Version: 1.0\nRestoreWorkspace: Default\nBuildType: Package\n"
+    revs = extract_skeleton(rp, "pkg.rproj")
+    _assert_disjoint_invariants(revs, len(rp.splitlines()))
+    assert any("rproj:BuildType" in e.event_id for e in revs)
+
+    # 5. 3D Printing Slicer Profiles & CAD Scripts (.curaprofile/.fff/.build123d, #821)
+    cp = "[general]\nversion = 4\n[values]\nlayer_height = 0.12\n"
+    cevs = extract_skeleton(cp, "pla.curaprofile")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("slicer:values" in e.event_id for e in cevs)
+
+
+def test_swift_top_level_main_script_statements() -> None:
+    # Wave 173 Heal: Swift top-level executable `main.swift` script emits chunked `top_level` blocks (littleswift_swift).
+    sw = (
+        "import Foundation\n"
+        "let argc = CommandLine.argc\n"
+        "if argc <= 1 {\n"
+        "  print(\"usage\")\n"
+        "} else {\n"
+        "  let a = 1\n"
+        "  let b = 2\n"
+        "  let c = 3\n"
+        "  let d = 4\n"
+        "  let e = 5\n"
+        "  let f = 6\n"
+        "  print(a + b + c + d + e + f)\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "main.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    assert any(e.event_id.endswith("::argc") for e in sevs)
+    assert any(e.event_id.endswith("::top_level") and e.start_line == 3 and e.end_line == 13 for e in sevs)
 
 
 

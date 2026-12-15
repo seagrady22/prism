@@ -956,10 +956,12 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
 
     walk(0, len(lines), "", "", True)
     out = [ev for ev in events if ev is not None]
-    if cs and not out:
+    if (cs and not out) or (lang == "swift" and not any(ev.kind in ("class", "func", "method") for ev in out)):
         after_imp = import_spans[-1][1] if import_spans else 0
-        code_lines = [idx for idx in range(after_imp, len(lines)) if ml[idx].strip()]
-        if code_lines:
+        after_ev = max((ev.end_line for ev in out), default=0)
+        start_tl = max(after_imp, after_ev)
+        code_lines = [idx for idx in range(start_tl, len(lines)) if ml[idx].strip()]
+        if code_lines and (cs or len(code_lines) >= 10):
             cur = code_lines[0]
             last_code = code_lines[-1]
             chunk_idx = 0
