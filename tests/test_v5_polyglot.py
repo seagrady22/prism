@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v243"
+    assert PARSER_CACHE_VERSION == "prism-skel-v244"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8030,6 +8030,38 @@ def test_tier153_hdl_ur_yyp_ridl_amm_extractors() -> None:
     mevs = extract_skeleton(mk, "build.mkfile")
     _assert_disjoint_invariants(mevs, len(mk.splitlines()))
     assert any("mk:target_all" in e.event_id for e in mevs)
+
+
+def test_tier154_pyproj_atg_hsp_tbd_nwchem_extractors() -> None:
+    # 1. VS Polyglot MSBuild Projects (.pyproj/.njsproj/.esproj, #752)
+    pyp = '<Project DefaultTargets="Build">\n  <PropertyGroup>\n    <Name>Demo</Name>\n  </PropertyGroup>\n  <Target Name="BeforeBuild"/>\n</Project>\n'
+    pevs = extract_skeleton(pyp, "app.pyproj")
+    _assert_disjoint_invariants(pevs, len(pyp.splitlines()))
+    assert any("vsproj:Target_BeforeBuild" in e.event_id for e in pevs)
+
+    # 2. Coco/R, TableGen & Citrus Grammars (.atg/.tablegen/.citrus, #753)
+    atg = "COMPILER Calc\nCHARACTERS\n  digit = '0'..'9'.\nTOKENS\n  number = digit {digit}.\nPRODUCTIONS\nCalc = number.\nEND Calc.\n"
+    aevs = extract_skeleton(atg, "calc.atg")
+    _assert_disjoint_invariants(aevs, len(atg.splitlines()))
+    assert any("cocor:prod_Calc" in e.event_id for e in aevs)
+
+    # 3. HSPICE/Spectre/Liberty/Silice EDA (.hsp/.silice/.liberty, #754)
+    hsp = "* inverter\n.subckt inv in out vdd gnd\n.tran 1p 10n\n.ends\n"
+    hevs = extract_skeleton(hsp, "inv.hsp")
+    _assert_disjoint_invariants(hevs, len(hsp.splitlines()))
+    assert any("spice:subckt_inv" in e.event_id for e in hevs)
+
+    # 4. Apple TBD Stubs, Metal MSL & Packer/Blaze (.tbd/.msl/.blazerc, #755)
+    tbd = "--- !tapi-tbd\ntbd-version: 4\ninstall-name: '/usr/lib/libSystem.B.dylib'\nexports:\n  - targets: [ arm64-macos ]\n"
+    tevs = extract_skeleton(tbd, "libSystem.tbd")
+    _assert_disjoint_invariants(tevs, len(tbd.splitlines()))
+    assert any("tbd:install-name" in e.event_id for e in tevs)
+
+    # 5. MD Force-Field Potentials & QChem Decks (.tersoff/.reax/.nwchem, #756)
+    nw = "start h2o\ngeometry units angstroms\n  O 0 0 0\nend\nbasis\n  * library 6-31g*\nend\ntask scf\n"
+    nevs = extract_skeleton(nw, "water.nwchem")
+    _assert_disjoint_invariants(nevs, len(nw.splitlines()))
+    assert any("qchem:geometry" in e.event_id for e in nevs)
 
 
 

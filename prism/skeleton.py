@@ -803,6 +803,11 @@ __all__ = [
     "extract_godot_gdn_yyp_hxsl_game_skeleton",
     "extract_ridl_widl_cda_ocil_idl_xml_skeleton",
     "extract_mkfile_amm_jake_xstate_build_skeleton",
+    "extract_vs_polyglot_msbuild_proj_skeleton",
+    "extract_cocor_atg_tablegen_grammar_skeleton",
+    "extract_hspice_liberty_silice_eda_skeleton",
+    "extract_apple_tbd_msl_pkrvars_cfg_skeleton",
+    "extract_md_forcefield_qchem_deck_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1238,6 +1243,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gdnlib", ".gdns", ".escn", ".yyp", ".hxsl", ".as3", ".monkey", ".monkey2", ".cerberus",
         ".ridl", ".widl", ".xidl", ".cda", ".fhir", ".ocil", ".oas", ".edql", ".cyjs", ".sioc", ".xpath",
         ".mkfile", ".gnumakefile", ".amm", ".jake", ".fake", ".mage", ".xstate", ".nickel", ".hare", ".ponyc", ".cone", ".c3t",
+        ".pyproj", ".njsproj", ".esproj", ".shproj", ".dcproj", ".dtproj", ".rptproj", ".dbproj", ".ccproj", ".nfproj", ".ilproj",
+        ".atg", ".g2", ".ocamllex", ".ocamlyacc", ".tablegen", ".citrus",
+        ".hsp", ".hspice", ".spectre", ".ltspice", ".liberty", ".silice", ".balsa", ".handelc", ".xsvf",
+        ".tbd", ".msl", ".pkrvars", ".blazerc", ".eslintignore", ".prettierignore", ".helmignore",
+        ".eam", ".meam", ".reax", ".tersoff", ".nwchem", ".psi4", ".molpro", ".gau", ".dalton", ".adf", ".fleur",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9502,6 +9512,36 @@ def extract_mkfile_amm_jake_xstate_build_skeleton(source: str, path: str, *, ban
     return _fn(source, path, band=band)
 
 
+def extract_vs_polyglot_msbuild_proj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier154 import extract_vs_polyglot_msbuild_proj_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cocor_atg_tablegen_grammar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier154 import extract_cocor_atg_tablegen_grammar_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hspice_liberty_silice_eda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier154 import extract_hspice_liberty_silice_eda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apple_tbd_msl_pkrvars_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier154 import extract_apple_tbd_msl_pkrvars_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_md_forcefield_qchem_deck_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier154 import extract_md_forcefield_qchem_deck_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11011,6 +11051,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ridl_widl_cda_ocil_idl_xml_skeleton(source, path, band=band)
     if suf in (".mkfile", ".gnumakefile", ".amm", ".jake", ".fake", ".mage", ".xstate", ".nickel", ".hare", ".ponyc", ".cone", ".c3t"):
         return extract_mkfile_amm_jake_xstate_build_skeleton(source, path, band=band)
+    if suf in (".pyproj", ".njsproj", ".esproj", ".shproj", ".dcproj", ".dtproj", ".rptproj", ".dbproj", ".ccproj", ".nfproj", ".ilproj"):
+        return extract_vs_polyglot_msbuild_proj_skeleton(source, path, band=band)
+    if suf in (".atg", ".g2", ".ocamllex", ".ocamlyacc", ".tablegen", ".citrus"):
+        return extract_cocor_atg_tablegen_grammar_skeleton(source, path, band=band)
+    if suf in (".hsp", ".hspice", ".spectre", ".ltspice", ".liberty", ".silice", ".balsa", ".handelc", ".xsvf"):
+        return extract_hspice_liberty_silice_eda_skeleton(source, path, band=band)
+    if suf in (".tbd", ".msl", ".pkrvars", ".blazerc", ".eslintignore", ".prettierignore", ".helmignore"):
+        return extract_apple_tbd_msl_pkrvars_cfg_skeleton(source, path, band=band)
+    if suf in (".eam", ".meam", ".reax", ".tersoff", ".nwchem", ".psi4", ".molpro", ".gau", ".dalton", ".adf", ".fleur"):
+        return extract_md_forcefield_qchem_deck_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
