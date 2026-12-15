@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v283"
+    assert PARSER_CACHE_VERSION == "prism-skel-v285"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9301,6 +9301,58 @@ def test_julia_standalone_docstring_and_haskell_comma_first_module_export() -> N
     hevs = extract_skeleton(hs, "Prometheus.hs")
     _assert_disjoint_invariants(hevs, len(hs.splitlines()))
     assert any(e.event_id.endswith("::Prometheus") and e.start_line == 1 and e.end_line == 5 for e in hevs), hevs
+
+
+def test_tier179_extractors() -> None:
+    """Tier-179 (#877-#881 -> 881 Universal Languages, Prism v22.6)."""
+    # 1. Arduino Sketch (.ino, #877)
+    ino = "#include <Arduino.h>\nvoid setup() {\n  pinMode(13, OUTPUT);\n}\nvoid loop() {\n  digitalWrite(13, HIGH);\n}\n"
+    ievs = extract_skeleton(ino, "blink.ino")
+    _assert_disjoint_invariants(ievs, len(ino.splitlines()))
+    assert any(e.event_id.endswith("::setup") for e in ievs)
+
+    # 2. Houdini VEX & OGRE Material (.vfl/.material, #878)
+    vf = "#include <math.h>\nsurface plastic(float r = 0.2) {\n  Cf = diffuse(N);\n}\n"
+    vevs = extract_skeleton(vf, "noise.vfl")
+    _assert_disjoint_invariants(vevs, len(vf.splitlines()))
+    assert any("vfl:surface_plastic" in e.event_id for e in vevs)
+
+    # 3. FASTBuild / EasyBuild / Skylark (.bff/.easyconfig/.sky, #879)
+    bf = "Settings { .CachePath = '/tmp' }\nLibrary('core') {\n  .CompilerInputPath = 'src/'\n}\n"
+    bevs = extract_skeleton(bf, "fbuild.bff")
+    _assert_disjoint_invariants(bevs, len(bf.splitlines()))
+    assert any("bff:Library_core" in e.event_id for e in bevs)
+
+    # 4. Gauge / Tavern / Venom QA (.cpt/.tavern/.venom, #880)
+    cp = "# Login as <user>\n* Navigate to login\n* Enter <user>\n"
+    cevs = extract_skeleton(cp, "login.cpt")
+    _assert_disjoint_invariants(cevs, len(cp.splitlines()))
+    assert any("cpt:step_Login_as_user" in e.event_id for e in cevs)
+
+    # 5. BibTeX BBL / Pajek / OpenFOAM (.bbl/.paj/.openfoam, #881)
+    pj = "*Vertices 2\n1 \"A\"\n2 \"B\"\n*Edges\n1 2 1.0\n"
+    pevs = extract_skeleton(pj, "net.paj")
+    _assert_disjoint_invariants(pevs, len(pj.splitlines()))
+    assert any("paj:paj_edges" in e.event_id for e in pevs)
+
+
+def test_ocaml_functor_inline_sig_param_body() -> None:
+    """Wave 185 heal: OCaml functor with inline `(AM: sig ... end) = struct` finds body `struct`, not param `sig`."""
+    ml = (
+        "module MakeOps\n"
+        "    (L: LANGUAGE)\n"
+        "    (AM: sig\n"
+        "       val make : int -> int\n"
+        "     end) =\n"
+        "struct\n"
+        "  let new_class x = x + 1\n"
+        "  let add_enode y = y * 2\n"
+        "end\n"
+    )
+    evs = extract_skeleton(ml, "generic.ml")
+    _assert_disjoint_invariants(evs, len(ml.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert "MakeOps.new_class" in ids and "MakeOps.add_enode" in ids, ids
 
 
 

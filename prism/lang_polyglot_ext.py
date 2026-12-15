@@ -2369,11 +2369,24 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 hdr_idx = len(events)
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
-                # Recurse into multi-line `struct ... end` / `sig ... end` bodies
-                struct_line = next(
-                    (k for k in range(i, min(i + 20, close_idx + 1)) if re.search(r"\b(?:struct|sig)\b", masked[k])),
-                    None,
-                )
+                # Recurse into multi-line `struct ... end` / `sig ... end` bodies (skipping `sig` inside functor params `(AM: sig ... end)`)
+                struct_line: int | None = None
+                pdepth = 0
+                for k in range(i, min(i + 40, close_idx + 1)):
+                    mk = masked[k]
+                    pd_line = pdepth
+                    for tok in re.finditer(r"[()]|\b(?:struct|sig)\b", mk):
+                        t = tok.group(0)
+                        if t == "(":
+                            pd_line += 1
+                        elif t == ")":
+                            pd_line = max(0, pd_line - 1)
+                        elif pd_line == 0:
+                            struct_line = k
+                            break
+                    if struct_line is not None:
+                        break
+                    pdepth = pd_line
                 if close_idx > i + 2 and struct_line is not None:
                     # Detect inner indentation of first non-empty code line inside struct/sig (supports unindented INRIA functors)
                     inner_ind: int | None = None

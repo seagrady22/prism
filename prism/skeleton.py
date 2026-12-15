@@ -928,6 +928,11 @@ __all__ = [
     "extract_soot_jimple_stratego_skeleton",
     "extract_kakoune_rpmspec_shellrc_skeleton",
     "extract_opl_mosel_npl_telecom_skeleton",
+    "extract_arduino_ino_embedded_skeleton",
+    "extract_vex_ogre_material_skeleton",
+    "extract_fastbuild_easybuild_sky_skeleton",
+    "extract_gauge_tavern_venom_qa_skeleton",
+    "extract_latexmk_pajek_openfoam_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1531,6 +1536,14 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".formula", ".cask", ".scoop", ".choco", ".drv",
         ".opl", ".mosel", ".modelica", ".scilab", ".octave", ".npl",
         ".svtest", ".dmarc", ".dkim", ".sip", ".rtsp", ".diameter", ".yang-patch",
+        ".ino", ".lst", ".atstart", ".mplab", ".modules", ".ethers", ".networks", ".gai",
+        ".vfl", ".material", ".particle", ".script", ".scn",
+        ".bff", ".fastbuild", ".premake", ".premake5", ".xmake", ".sharpmake",
+        ".genie", ".easyconfig", ".sky", ".soong", ".kati", ".tilt", ".earth",
+        ".cpt", ".gauge", ".side", ".tavern", ".venom", ".fitnesse",
+        ".concordion", ".k6", ".insomnia", ".postman",
+        ".latexmkrc", ".chktexrc", ".kilepr", ".bbl", ".glo", ".gls",
+        ".ind", ".bcf", ".paj", ".openfoam", ".snappy",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10623,6 +10636,36 @@ def extract_opl_mosel_npl_telecom_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_arduino_ino_embedded_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier179 import extract_arduino_ino_embedded_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vex_ogre_material_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier179 import extract_vex_ogre_material_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fastbuild_easybuild_sky_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier179 import extract_fastbuild_easybuild_sky_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gauge_tavern_venom_qa_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier179 import extract_gauge_tavern_venom_qa_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_latexmk_pajek_openfoam_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier179 import extract_latexmk_pajek_openfoam_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12431,6 +12474,25 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".svtest", ".dmarc", ".dkim", ".sip", ".rtsp", ".diameter", ".yang-patch",
     ):
         return extract_opl_mosel_npl_telecom_skeleton(source, path, band=band)
+    if suf in (".ino", ".lst", ".atstart", ".mplab", ".modules", ".ethers", ".networks", ".gai"):
+        return extract_arduino_ino_embedded_skeleton(source, path, band=band)
+    if suf in (".vfl", ".material", ".particle", ".script", ".scn"):
+        return extract_vex_ogre_material_skeleton(source, path, band=band)
+    if suf in (
+        ".bff", ".fastbuild", ".premake", ".premake5", ".xmake", ".sharpmake",
+        ".genie", ".easyconfig", ".sky", ".soong", ".kati", ".tilt", ".earth",
+    ):
+        return extract_fastbuild_easybuild_sky_skeleton(source, path, band=band)
+    if suf in (
+        ".cpt", ".gauge", ".side", ".tavern", ".venom", ".fitnesse",
+        ".concordion", ".k6", ".insomnia", ".postman",
+    ):
+        return extract_gauge_tavern_venom_qa_skeleton(source, path, band=band)
+    if suf in (
+        ".latexmkrc", ".chktexrc", ".kilepr", ".bbl", ".glo", ".gls",
+        ".ind", ".bcf", ".paj", ".openfoam", ".snappy",
+    ):
+        return extract_latexmk_pajek_openfoam_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
