@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v199"
+    assert PARSER_CACHE_VERSION == "prism-skel-v200"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6670,6 +6670,75 @@ def test_julia_short_fn_multiline_namedtuple_paren_end() -> None:
     assert len(funcs) == 2
     assert funcs[0].start_line == 3 and funcs[0].end_line == 6
     assert funcs[1].start_line == 8 and funcs[1].end_line == 10
+
+
+def test_tier124_proteomics_hoa_archasm_rccfg_schematron_extractors() -> None:
+    # 1. Proteomics & Systems Biology XML (.idxml/.featurexml/.pepxml/.mzxml/.biopax, #602)
+    xml = '<IdXML>\n  <ProteinIdentification id="P1"/>\n  <PeptideIdentification id="Pep1"/>\n</IdXML>\n'
+    xevs = extract_skeleton(xml, "res.idxml")
+    _assert_disjoint_invariants(xevs, len(xml.splitlines()))
+    assert any("prot:Pep1" in e.event_id for e in xevs)
+
+    # 2. Formal Automata & ATPG Logic (.hoa/.ltl/.ba/.fof/.aut/.stil, #603)
+    hoa = "HOA: v1\nStates: 2\nStart: 0\n--BODY--\nState: 0\n[0] 1\n--END--\n"
+    hevs = extract_skeleton(hoa, "aut.hoa")
+    _assert_disjoint_invariants(hevs, len(hoa.splitlines()))
+    assert any("auto:State" in e.event_id for e in hevs)
+
+    # 3. Arch-Specific Assembly (.m68k/.mips/.avr/.ppc/.tasm, #604)
+    asm = "  .section .text\nstart:\n  move.l d0,d1\nloop:\n  bra loop\n"
+    aevs = extract_skeleton(asm, "boot.m68k")
+    _assert_disjoint_invariants(aevs, len(asm.splitlines()))
+    assert any("asm:loop" in e.event_id for e in aevs)
+
+    # 4. Unix Shell / X11 / Editor RC Configs (.nanorc/.muttrc/.screenrc/.inputrc, #605)
+    rc = 'syntax "rust" "\\.rs$"\ncolor green "fn"\ncolor yellow "struct"\n'
+    revs = extract_skeleton(rc, "rust.nanorc")
+    _assert_disjoint_invariants(revs, len(rc.splitlines()))
+    assert any("rc:yellow" in e.event_id for e in revs)
+
+    # 5. Schematron / MathML / Garmin TCX / Gmsh (.schematron/.mathml/.tcx/.gmsh, #606)
+    sch = '<sch:schema id="s1">\n  <sch:pattern id="p1">\n    <sch:rule context="item"/>\n  </sch:pattern>\n</sch:schema>\n'
+    sevs = extract_skeleton(sch, "rules.schematron")
+    _assert_disjoint_invariants(sevs, len(sch.splitlines()))
+    assert any("schm:item" in e.event_id for e in sevs)
+
+
+def test_py_to_cpp_tagger_skips_numba_warp_cython_jit_decorators() -> None:
+    from prism.py_to_cpp_tagger import TAG_ALREADY_NATIVE, TAG_PRIME_FOR_CPP, tag_python_file_for_cpp
+
+    src = (
+        "import numba\n\n"
+        "@numba.jit(nopython=True)\n"
+        "def compiled_dtw(a, b, n, m):\n"
+        "    total = 0.0\n"
+        "    for i in range(n):\n"
+        "        for j in range(m):\n"
+        "            d = a[i] - b[j]\n"
+        "            total += d * d + a[i] * 0.5\n"
+        "            if total > 100.0:\n"
+        "                total -= 0.25 * d\n"
+        "    return total\n\n"
+        "def pure_py_kernel(a, b, n, m):\n"
+        "    total = 0.0\n"
+        "    scale = 0.5\n"
+        "    for i in range(n):\n"
+        "        row_sum = 0.0\n"
+        "        for j in range(m):\n"
+        "            d = a[i] - b[j]\n"
+        "            row_sum += d * d + a[i] * scale\n"
+        "            if row_sum > 100.0:\n"
+        "                row_sum -= 0.25 * d\n"
+        "            if d < 0.0:\n"
+        "                row_sum += (d * d) * 0.1\n"
+        "        total += row_sum\n"
+        "    return total\n"
+    )
+    res = tag_python_file_for_cpp(src, "dtw.py")
+    by_name = {f["name"]: f for f in res}
+    assert by_name["compiled_dtw"]["tag"] == TAG_ALREADY_NATIVE
+    assert "numba.jit" in by_name["compiled_dtw"]["reason"]
+    assert by_name["pure_py_kernel"]["tag"] == TAG_PRIME_FOR_CPP
 
 
 

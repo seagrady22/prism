@@ -44,6 +44,31 @@ _NATIVE_BRIDGE_RX = re.compile(
     r"\b(?:ctypes|cffi|pybind11|nanobind|cython|cdef|cpdef|PyObject|PYBIND11_MODULE|NB_MODULE|"
     r"CDLL|load_library|_C\.|torch\.ops|nb\.|memoryview|Py_buffer|nogil|frombuffer|ctypeslib)\b"
 )
+_NATIVE_JIT_DECORATOR_RX = re.compile(
+    r"^(?:(?:numba|nb|cuda|triton|jax|torch\.jit|cython|wp|warp|ti|taichi)\.)?"
+    r"(?:njit|jit|vectorize|guvectorize|stencil|cfunc|ccall|script|compile|kernel|aot_compile)$"
+    r"|^(?:wp|warp|ti|taichi|triton|cuda|numba|nb)\.(?:func|device|jit|njit|kernel)$"
+)
+
+
+def _decorator_dotted_name(dec: ast.AST) -> str:
+    node = dec.func if isinstance(dec, ast.Call) else dec
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _find_native_jit_decorators(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    hits: list[str] = []
+    for dec in getattr(node, "decorator_list", ()):
+        name = _decorator_dotted_name(dec)
+        if name and _NATIVE_JIT_DECORATOR_RX.match(name):
+            hits.append(name)
+    return hits
 _IO_OR_GLUE_CALLS: frozenset[str] = frozenset(
     {
         "open", "print", "input", "eval", "exec", "getattr", "setattr", "hasattr", "delattr",
@@ -200,6 +225,7 @@ def analyze_python_function_for_cpp(
     compute_poles = pole_shares["TRN"] + pole_shares["MAG"] + pole_shares["ORD"]
 
     native_hits = len(_NATIVE_BRIDGE_RX.findall(body_txt))
+    jit_decorators = _find_native_jit_decorators(node)
 
     # Compute intensity score (0..100): rewards nested loops, arithmetic, indexing, algorithmic heft
     loop_pts = min(40.0, v.max_loop_depth * 14.0 + v.total_loops * 3.0)
@@ -222,7 +248,10 @@ def analyze_python_function_for_cpp(
     net_cpp_score = round(max(0.0, compute_score - 0.85 * glue_penalty), 1)
 
     # Classification rules (zero theater: tiny <12L helpers stay Python!)
-    if native_hits >= 1:
+    if jit_decorators:
+        tag = TAG_ALREADY_NATIVE
+        why = f"already native/JIT-compiled via @{', @'.join(jit_decorators)}"
+    elif native_hits >= 1:
         tag = TAG_ALREADY_NATIVE
         why = f"crosses Python<->native boundary ({native_hits} bridge markers)"
     elif line_span >= 12 and v.max_loop_depth >= 2 and net_cpp_score >= 48.0 and not v.has_async and not v.has_eval_exec:

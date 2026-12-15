@@ -653,6 +653,11 @@ __all__ = [
     "extract_edi_fix_banking_xml_skeleton",
     "extract_gnss_geodesy_nautical_skeleton",
     "extract_freebasic_gawk_xgmml_skeleton",
+    "extract_proteomics_biopax_xml_skeleton",
+    "extract_hoa_ltl_fof_stil_automata_skeleton",
+    "extract_arch_asm_m68k_mips_avr_skeleton",
+    "extract_unix_x11_rc_config_skeleton",
+    "extract_schematron_mathml_tcx_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -938,6 +943,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".edifact", ".fix", ".mt940", ".camt", ".pain", ".qfx", ".qbo", ".iif", ".gnucash", ".kmymoney", ".blueprint",
         ".atx", ".tro", ".clk", ".erp", ".bias", ".orb", ".bsb", ".kap", ".s57", ".exo", ".cgns", ".med",
         ".bi", ".gawk", ".mawk", ".wsn", ".btm", ".arexx", ".gpad", ".gpi", ".xgmml", ".gdf", ".cytoscape",
+        ".idxml", ".featurexml", ".consensusxml", ".trafoxml", ".pepxml", ".protxml", ".mzxml", ".qcml", ".imzml", ".biopax", ".nhx", ".omex",
+        ".hoa", ".ltl", ".ba", ".fof", ".aut", ".stil", ".wgl", ".isc", ".kiss", ".kiss2", ".spf2",
+        ".m68k", ".mips", ".avr", ".pic", ".sparc", ".ppc", ".thumb", ".8051", ".tasm", ".x86", ".mot",
+        ".muttrc", ".screenrc", ".nanorc", ".inputrc", ".gvimrc", ".xinitrc", ".xresources", ".xdefaults", ".mailcap", ".crypttab", ".anacrontab",
+        ".schematron", ".mathml", ".tcx", ".gmsh", ".collada",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8274,6 +8284,36 @@ def extract_freebasic_gawk_xgmml_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_proteomics_biopax_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier124 import extract_proteomics_biopax_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hoa_ltl_fof_stil_automata_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier124 import extract_hoa_ltl_fof_stil_automata_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arch_asm_m68k_mips_avr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier124 import extract_arch_asm_m68k_mips_avr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_unix_x11_rc_config_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier124 import extract_unix_x11_rc_config_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_schematron_mathml_tcx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier124 import extract_schematron_mathml_tcx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9483,6 +9523,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_gnss_geodesy_nautical_skeleton(source, path, band=band)
     if suf in (".bi", ".gawk", ".mawk", ".wsn", ".btm", ".arexx", ".gpad", ".gpi", ".xgmml", ".gdf", ".cytoscape"):
         return extract_freebasic_gawk_xgmml_skeleton(source, path, band=band)
+    if suf in (".idxml", ".featurexml", ".consensusxml", ".trafoxml", ".pepxml", ".protxml", ".mzxml", ".qcml", ".imzml", ".biopax", ".nhx", ".omex"):
+        return extract_proteomics_biopax_xml_skeleton(source, path, band=band)
+    if suf in (".hoa", ".ltl", ".ba", ".fof", ".aut", ".stil", ".wgl", ".isc", ".kiss", ".kiss2", ".spf2"):
+        return extract_hoa_ltl_fof_stil_automata_skeleton(source, path, band=band)
+    if suf in (".m68k", ".mips", ".avr", ".pic", ".sparc", ".ppc", ".thumb", ".8051", ".tasm", ".x86", ".mot"):
+        return extract_arch_asm_m68k_mips_avr_skeleton(source, path, band=band)
+    if suf in (".muttrc", ".screenrc", ".nanorc", ".inputrc", ".gvimrc", ".xinitrc", ".xresources", ".xdefaults", ".mailcap", ".crypttab", ".anacrontab"):
+        return extract_unix_x11_rc_config_skeleton(source, path, band=band)
+    if suf in (".schematron", ".mathml", ".tcx", ".gmsh", ".collada"):
+        return extract_schematron_mathml_tcx_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
