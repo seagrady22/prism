@@ -738,6 +738,11 @@ __all__ = [
     "extract_gis_overpass_carto_style_skeleton",
     "extract_uiua_lolcode_forth_esolang_skeleton",
     "extract_lazarus_oberon_pascal_lpi_skeleton",
+    "extract_arm_cmsis_svd_mcu_desc_skeleton",
+    "extract_industrial_robot_krl_rapid_ur_skeleton",
+    "extract_planning_hddl_xcsp_gringo_skeleton",
+    "extract_daw_qtr_font_cid_metrics_skeleton",
+    "extract_jvm_tagx_facelet_freemarker_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1108,6 +1113,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".overpassql", ".carto", ".style", ".qml2", ".mxs",
         ".uiua", ".lol", ".lci", ".b93", ".b98", ".frt", ".cat", ".chef",
         ".lpi", ".oberon", ".pas2", ".ada2", ".adb2", ".ads2",
+        ".svd", ".atdf", ".pdsc", ".uvprojx", ".ewp", ".cproject", ".syscfg",
+        ".krl", ".rapid", ".urscript", ".urp", ".jbi", ".tp", ".cldata",
+        ".hddl", ".strips", ".xcsp", ".pb", ".gringo", ".lp2", ".cnf2",
+        ".qtr", ".song", ".otd", ".cid", ".metrics", ".mml2",
+        ".tagx", ".facelet", ".freemarker", ".jsp2", ".xhtml2", ".twig2", ".njk2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8982,6 +8992,36 @@ def extract_lazarus_oberon_pascal_lpi_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_arm_cmsis_svd_mcu_desc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier141 import extract_arm_cmsis_svd_mcu_desc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_industrial_robot_krl_rapid_ur_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier141 import extract_industrial_robot_krl_rapid_ur_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_planning_hddl_xcsp_gringo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier141 import extract_planning_hddl_xcsp_gringo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_daw_qtr_font_cid_metrics_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier141 import extract_daw_qtr_font_cid_metrics_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jvm_tagx_facelet_freemarker_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier141 import extract_jvm_tagx_facelet_freemarker_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10361,6 +10401,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_uiua_lolcode_forth_esolang_skeleton(source, path, band=band)
     if suf in (".lpi", ".oberon", ".pas2", ".ada2", ".adb2", ".ads2"):
         return extract_lazarus_oberon_pascal_lpi_skeleton(source, path, band=band)
+    if suf in (".svd", ".atdf", ".pdsc", ".uvprojx", ".ewp", ".cproject", ".syscfg"):
+        return extract_arm_cmsis_svd_mcu_desc_skeleton(source, path, band=band)
+    if suf in (".krl", ".rapid", ".urscript", ".urp", ".jbi", ".tp", ".cldata"):
+        return extract_industrial_robot_krl_rapid_ur_skeleton(source, path, band=band)
+    if suf in (".hddl", ".strips", ".xcsp", ".pb", ".gringo", ".lp2", ".cnf2"):
+        return extract_planning_hddl_xcsp_gringo_skeleton(source, path, band=band)
+    if suf in (".qtr", ".song", ".otd", ".cid", ".metrics", ".mml2"):
+        return extract_daw_qtr_font_cid_metrics_skeleton(source, path, band=band)
+    if suf in (".tagx", ".facelet", ".freemarker", ".jsp2", ".xhtml2", ".twig2", ".njk2"):
+        return extract_jvm_tagx_facelet_freemarker_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

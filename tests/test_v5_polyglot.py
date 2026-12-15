@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v222"
+    assert PARSER_CACHE_VERSION == "prism-skel-v224"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7415,6 +7415,60 @@ def test_tier140_edk2_gap_overpass_uiua_lazarus_extractors() -> None:
     levs = extract_skeleton(lpi, "app.lpi")
     _assert_disjoint_invariants(levs, len(lpi.splitlines()))
     assert any("lpi:item_Release" in e.event_id for e in levs)
+
+
+def test_tier141_svd_krl_hddl_qtr_freemarker_extractors() -> None:
+    # 1. ARM CMSIS-SVD / ATDF / Pack (.svd/.atdf/.pdsc, #687)
+    svd = "<device>\n  <name>STM32F4</name>\n  <peripherals>\n    <peripheral>\n      <name>GPIOA</name>\n    </peripheral>\n  </peripherals>\n</device>\n"
+    sevs = extract_skeleton(svd, "stm32.svd")
+    _assert_disjoint_invariants(sevs, len(svd.splitlines()))
+    assert any("svd:peripheral_GPIOA" in e.event_id for e in sevs)
+
+    # 2. Industrial Robotics KRL / RAPID / URScript (.krl/.rapid/.urscript, #688)
+    krl = "DEF WELD()\n  PTP HOME\nEND\nGLOBAL DEF CAL()\n  WAIT SEC 1\nEND\n"
+    kevs = extract_skeleton(krl, "weld.krl")
+    _assert_disjoint_invariants(kevs, len(krl.splitlines()))
+    assert any("rob:def_WELD" in e.event_id for e in kevs)
+
+    # 3. Hierarchical AI Planning HDDL / XCSP3 / Gringo (.hddl/.xcsp/.gringo, #689)
+    hddl = "(define (domain transport)\n  (:task deliver :parameters (?v))\n  (:action drive :parameters (?v))\n)\n"
+    hevs = extract_skeleton(hddl, "trans.hddl")
+    _assert_disjoint_invariants(hevs, len(hddl.splitlines()))
+    assert any("hddl:task_deliver" in e.event_id for e in hevs)
+
+    # 4. Qtractor DAW & OpenType/CID Font Metrics (.qtr/.cid/.metrics, #690)
+    qtr = '<session name="Master">\n  <tracks>\n    <track name="Drums" type="audio"/>\n  </tracks>\n</session>\n'
+    qevs = extract_skeleton(qtr, "mix.qtr")
+    _assert_disjoint_invariants(qevs, len(qtr.splitlines()))
+    assert any("qtr:track_Drums" in e.event_id for e in qevs)
+
+    # 5. JVM Enterprise Web Templates (.tagx/.facelet/.freemarker, #691)
+    ftl = '<#import "lib.ftl" as lib>\n<#macro card title>\n  <div>${title}</div>\n</#macro>\n'
+    fevs = extract_skeleton(ftl, "page.freemarker")
+    _assert_disjoint_invariants(fevs, len(ftl.splitlines()))
+    assert any("ftl:macro_card" in e.event_id for e in fevs)
+
+
+def test_scala3_hkt_extension_and_check_dsl() -> None:
+    src = (
+        "package demo\n"
+        "object Ops {\n"
+        "  extension[F[_], K, V](using Monad[F])(self: Cache[F, K, V]) {\n"
+        "    def getOrUpdate(k: K): F[V] = {\n"
+        "      self.get(k)\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "abstract class Suite {\n"
+        '  check("appends") { s =>\n'
+        "    s.run()\n"
+        "  }\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "Ops.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("Ops.ext_Cache.getOrUpdate" in e.event_id for e in evs)
+    assert any("Suite.check" in e.event_id for e in evs)
 
 
 

@@ -704,7 +704,12 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
     m = _SCALA_TYPE_RX.match(h)
     if m:
         return ("type", m.group(2).strip("`"), m.group(1))
-    m_ext = re.match(r"^extension\b(?:\s*\[[^\]]*\])?\s*\(\s*(?:[^:)]+:\s*)?([A-Za-z_][\w.]*)", h)
+    m_ext = re.match(
+        r"^extension\b(?:\s*\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\])?"
+        r"(?:\s*\(\s*using\b[^()]*\))*"
+        r"\s*\(\s*(?:[^:)]+:\s*)?([A-Za-z_][\w.]*)",
+        h,
+    )
     if m_ext and has_body:
         return ("type", f"ext_{m_ext.group(1)}", "extension")
     m = _SCALA_DEF_RX.match(h)
@@ -714,7 +719,7 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
     if m:
         return ("member", m.group(1).strip("`"), "const")
     if cls and has_body:
-        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite)\s*\(", h)
+        m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite|check)\s*\(", h)
         if m_dsl:
             return ("member", m_dsl.group(1), "method")
         m_spec = re.search(r"\b(should|must|can|when|which|in)\s*(?:forAll\b.*)?$", h)
