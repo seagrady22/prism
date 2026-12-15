@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v413"
+    assert PARSER_CACHE_VERSION == "prism-skel-v415"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -13184,6 +13184,42 @@ def test_go_indented_top_level_methods_heal32() -> None:
     ids = [e.event_id for e in evs]
     assert any(i.endswith("::Volume.GetName") for i in ids), ids
     assert any(i.endswith("::Volume.FullPath") for i in ids), ids
+
+
+def test_tier260_extractors() -> None:
+    # 1. Neuroimaging FreeSurfer ROI & AFNI HEAD (.label/.head, #1282)
+    fs = "#!ascii label  , from subject fsaverage\n2\n100 -12.3 -88.1 2.4 0.0\n"
+    fevs = extract_skeleton(fs, "v1.label")
+    _assert_disjoint_invariants(fevs, len(fs.splitlines()))
+    assert len(fevs) >= 2, fevs
+    af = "type = string-attribute\nname = HISTORY_NOTE\ncount = 42\n"
+    aevs = extract_skeleton(af, "brain+orig.HEAD")
+    _assert_disjoint_invariants(aevs, len(af.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 2. Astrophysics AAS MRT & XSPEC (.mrt/.xspec, #1283)
+    mr = "Title: Gaia DR3 Exoplanet Hosts\nAuthors: Doe et al.\nByte-by-byte Description of file: cat.mrt\n"
+    mevs = extract_skeleton(mr, "cat.mrt")
+    _assert_disjoint_invariants(mevs, len(mr.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 3. Universal .ignore & Version Pin Dotfiles (.ignore/.pyenv-version, #1284)
+    ig = "build/\n*.min.js\n!dist/keep.js\n"
+    ievs = extract_skeleton(ig, ".ignore")
+    _assert_disjoint_invariants(ievs, len(ig.splitlines()))
+    assert len(ievs) >= 3, ievs
+
+    # 4. Metagenomics SILVA Taxonomy & Formal Spec (.tax/.frama, #1285)
+    tx = "SEQ001\tBacteria;Proteobacteria;\nSEQ002\tArchaea;Euryarchaeota;\n"
+    tevs = extract_skeleton(tx, "silva.tax")
+    _assert_disjoint_invariants(tevs, len(tx.splitlines()))
+    assert len(tevs) >= 1, tevs
+
+    # 5. Cscope/Etags/RuboCop-Todo & Compiler Flags (.compile_flags, #1286)
+    cf = "-std=c++20\n-Iinclude\n-Wall\n"
+    cevs = extract_skeleton(cf, ".compile_flags")
+    _assert_disjoint_invariants(cevs, len(cf.splitlines()))
+    assert len(cevs) >= 2, cevs
 
 
 

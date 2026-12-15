@@ -1333,6 +1333,11 @@ __all__ = [
     "extract_nek5000_pvtm_cfd_skeleton",
     "extract_citifile_bap_rf_ir_skeleton",
     "extract_vowpal_conll_ml_skeleton",
+    "extract_freesurfer_afni_neuro_skeleton",
+    "extract_aas_mrt_xspec_astro_skeleton",
+    "extract_ignore_ver_pin_rc_skeleton",
+    "extract_metagenomics_tax_formal_skeleton",
+    "extract_cscope_rubocop_dev_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2370,6 +2375,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".nek5000", ".box", ".pvtm", ".fluent",
         ".citifile", ".bap", ".qsopt",
         ".vowpal", ".conll2000", ".conll2002", ".daisy",
+        ".label", ".head", ".gii", ".gifti", ".afni",
+        ".mrt", ".xspec", ".lc", ".gti", ".simbad",
+        ".ignore", ".pyenv-version", ".rbenv-version", ".tfenv-version",
+        ".tax", ".frama", ".isasl", ".kompile", ".raise",
+        ".cscope", ".etags", ".simplecov", ".rubocop_todo", ".compile_flags",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2393,6 +2403,9 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".ackrc", ".sqliterc", ".octaverc", ".bcrc", ".tflint", ".mailrc",
         ".quiltrc", ".lintianrc", ".sbuildrc", ".pbuilderrc", ".devscripts", ".dput", ".renviron", ".Renviron",
         ".ccls", ".ctags", ".radare2rc", ".cgdbrc", ".globalrc", ".railsrc", ".aprc", ".verible",
+        ".label",
+        ".ignore", ".pyenv-version", ".rbenv-version", ".tfenv-version",
+        ".cscope", ".etags", ".simplecov", ".rubocop_todo", ".compile_flags",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -14355,6 +14368,36 @@ def extract_vowpal_conll_ml_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_freesurfer_afni_neuro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier260 import extract_freesurfer_afni_neuro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_aas_mrt_xspec_astro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier260 import extract_aas_mrt_xspec_astro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ignore_ver_pin_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier260 import extract_ignore_ver_pin_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_metagenomics_tax_formal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier260 import extract_metagenomics_tax_formal_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cscope_rubocop_dev_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier260 import extract_cscope_rubocop_dev_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -17032,6 +17075,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_citifile_bap_rf_ir_skeleton(source, path, band=band)
     if suf in (".vowpal", ".conll2000", ".conll2002", ".daisy"):
         return extract_vowpal_conll_ml_skeleton(source, path, band=band)
+    if suf in (".label", ".head", ".gii", ".gifti", ".afni") or Path(path).name.lower() == ".label":
+        return extract_freesurfer_afni_neuro_skeleton(source, path, band=band)
+    if suf in (".mrt", ".xspec", ".lc", ".gti", ".simbad"):
+        return extract_aas_mrt_xspec_astro_skeleton(source, path, band=band)
+    if suf in (".ignore", ".pyenv-version", ".rbenv-version", ".tfenv-version") or Path(path).name.lower() in (".ignore", ".pyenv-version", ".rbenv-version", ".tfenv-version"):
+        return extract_ignore_ver_pin_rc_skeleton(source, path, band=band)
+    if suf in (".tax", ".frama", ".isasl", ".kompile", ".raise"):
+        return extract_metagenomics_tax_formal_skeleton(source, path, band=band)
+    if suf in (".cscope", ".etags", ".simplecov", ".rubocop_todo", ".compile_flags") or Path(path).name.lower() in (".cscope", ".etags", ".simplecov", ".rubocop_todo", ".compile_flags"):
+        return extract_cscope_rubocop_dev_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
