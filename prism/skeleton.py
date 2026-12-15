@@ -1223,6 +1223,11 @@ __all__ = [
     "extract_ci_merge_quality_skeleton",
     "extract_astro_sci_plot_skeleton",
     "extract_tiling_wm_proto_skeleton",
+    "extract_zephyr_arm_scatter_skeleton",
+    "extract_shell_editor_login_rc_skeleton",
+    "extract_hpc_modulefile_pkg_skeleton",
+    "extract_please_podman_pure_skeleton",
+    "extract_pdl_muse_scroll_tex_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2147,6 +2152,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sextractor", ".galfit", ".fitsheader", ".casa", ".ephemeris",
         ".pyxplot", ".xmgrace", ".paraview", ".visit", ".ensight6",
         ".sxhkdrc", ".bspwmrc", ".twmrc", ".protobuf", ".fast",
+        ".zephyr", ".board", ".shield", ".scatter",
+        ".emacs", ".nvimrc", ".bash_profile", ".zprofile", ".zlogin", ".zlogout", ".hilbish",
+        ".modulefile", ".lua-mod", ".pixi", ".winget", ".flatpak",
+        ".plz", ".please", ".kompose", ".podman", ".pure",
+        ".pdl", ".muse", ".txt2tags", ".pmwiki", ".moin", ".spartan",
+        ".scroll", ".particles", ".luatex", ".xetex", ".metafont",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2161,6 +2172,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         ".terraformignore", ".codespellrc",
         ".ghci", ".ocamlformat", ".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore",
         ".torrc", ".sxhkdrc", ".bspwmrc", ".twmrc",
+        ".emacs", ".nvimrc", ".bash_profile", ".zprofile", ".zlogin", ".zlogout",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -13380,6 +13392,36 @@ def extract_tiling_wm_proto_skeleton(source: str, path: str, *, band: str | None
     return _fn(source, path, band=band)
 
 
+def extract_zephyr_arm_scatter_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier238 import extract_zephyr_arm_scatter_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shell_editor_login_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier238 import extract_shell_editor_login_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hpc_modulefile_pkg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier238 import extract_hpc_modulefile_pkg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_please_podman_pure_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier238 import extract_please_podman_pure_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_pdl_muse_scroll_tex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier238 import extract_pdl_muse_scroll_tex_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15837,6 +15879,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_astro_sci_plot_skeleton(source, path, band=band)
     if suf in (".sxhkdrc", ".bspwmrc", ".twmrc", ".protobuf", ".fast") or Path(path).name.lower() in (".sxhkdrc", ".bspwmrc", ".twmrc"):
         return extract_tiling_wm_proto_skeleton(source, path, band=band)
+    if suf in (".zephyr", ".board", ".shield", ".scatter"):
+        return extract_zephyr_arm_scatter_skeleton(source, path, band=band)
+    if suf in (".emacs", ".nvimrc", ".bash_profile", ".zprofile", ".zlogin", ".zlogout", ".hilbish") or Path(path).name.lower() in (".emacs", ".nvimrc", ".bash_profile", ".zprofile", ".zlogin", ".zlogout"):
+        return extract_shell_editor_login_rc_skeleton(source, path, band=band)
+    if suf in (".modulefile", ".lua-mod", ".pixi", ".winget", ".flatpak"):
+        return extract_hpc_modulefile_pkg_skeleton(source, path, band=band)
+    if suf in (".plz", ".please", ".kompose", ".podman", ".pure"):
+        return extract_please_podman_pure_skeleton(source, path, band=band)
+    if suf in (".pdl", ".muse", ".txt2tags", ".pmwiki", ".moin", ".spartan", ".scroll", ".particles", ".luatex", ".xetex", ".metafont"):
+        return extract_pdl_muse_scroll_tex_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

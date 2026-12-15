@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v380"
+    assert PARSER_CACHE_VERSION == "prism-skel-v381"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12236,6 +12236,39 @@ def test_tier237_extractors() -> None:
     pb = 'syntax = "proto3";\nmessage Req { string id = 1; }\nservice Api {\n  rpc Ping(Req) returns (Req);\n}\n'
     pevs = extract_skeleton(pb, "rpc.protobuf")
     _assert_disjoint_invariants(pevs, len(pb.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+
+def test_tier238_extractors() -> None:
+    """Tier-238 (#1172-#1176 -> 1,176 Universal Languages, Prism v28.5)."""
+    # 1. Zephyr RTOS & ARM Scatter Linker (.scatter/.zephyr, #1172)
+    sc = "LR_IROM1 0x08000000 0x00100000 {\n  ER_IROM1 0x08000000 0x00100000 {\n    *.o (RESET)\n  }\n}\n"
+    sevs = extract_skeleton(sc, "link.scatter")
+    _assert_disjoint_invariants(sevs, len(sc.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 2. Shell Login & Editor RC (.emacs/.bash_profile, #1173)
+    em = "(require 'package)\n(use-package eglot :ensure t)\n(defun my-hook () (message \"hi\"))\n"
+    eevs = extract_skeleton(em, ".emacs")
+    _assert_disjoint_invariants(eevs, len(em.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 3. HPC Modulefile & Packaging (.modulefile/.pixi, #1174)
+    mf = '#%Module1.0\nproc ModulesHelp { } { puts stderr "gcc" }\nprepend-path PATH /opt/gcc/bin\nsetenv CC gcc\n'
+    mevs = extract_skeleton(mf, "gcc.modulefile")
+    _assert_disjoint_invariants(mevs, len(mf.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 4. Please Build & Pure (.plz/.pure, #1175)
+    pu = "using math;\nfib 0 = 0;\nfib 1 = 1;\nfact n = n;\n"
+    uevs = extract_skeleton(pu, "fib.pure")
+    _assert_disjoint_invariants(uevs, len(pu.splitlines()))
+    assert len(uevs) >= 2, uevs
+
+    # 5. Pegasus PDL, Muse & Scroll (.pdl/.muse, #1176)
+    pdl = "namespace com.example\nrecord User {\n  id: long\n}\nenum Role { ADMIN, USER }\n"
+    pevs = extract_skeleton(pdl, "user.pdl")
+    _assert_disjoint_invariants(pevs, len(pdl.splitlines()))
     assert len(pevs) >= 2, pevs
 
 
