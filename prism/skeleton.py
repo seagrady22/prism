@@ -953,6 +953,11 @@ __all__ = [
     "extract_modflow_swan_hydro_skeleton",
     "extract_telecom_radius_enterprise_skeleton",
     "extract_esoteric_robotics_skeleton",
+    "extract_catala_concerto_ergo_skeleton",
+    "extract_openehr_kerml_ocl_skeleton",
+    "extract_qlik_lookml_econ_skeleton",
+    "extract_ti_xdc_mcuxpresso_skeleton",
+    "extract_dialog_naninovel_if_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1600,6 +1605,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".raddict", ".asddlsx", ".asfc", ".auradoc", ".bnddir", ".pnlgrp", ".mnucmd", ".cim", ".lwc",
         ".ws", ".snusp", ".arnoldc", ".cow", ".ski", ".iota", ".jot",
         ".kfd", ".melfa", ".mb4", ".mb5", ".pg",
+        ".catala_en", ".catala_fr", ".catala_pl", ".cto", ".ergo", ".tem", ".quickfix",
+        ".adl", ".adls", ".adlt", ".oet", ".opt", ".kerml", ".ocl", ".emof", ".mig",
+        ".qvs", ".view", ".model", ".explore", ".dashboard", ".rpf", ".oxh",
+        ".xs", ".bld", ".rov", ".mex", ".pinmux", ".pincfg", ".cgen", ".mc3",
+        ".dg", ".nani", ".hug", ".dendry", ".squiffy", ".ags", ".choicescript", ".dialog", ".lpmud",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10851,6 +10861,36 @@ def extract_esoteric_robotics_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_catala_concerto_ergo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier184 import extract_catala_concerto_ergo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_openehr_kerml_ocl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier184 import extract_openehr_kerml_ocl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qlik_lookml_econ_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier184 import extract_qlik_lookml_econ_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ti_xdc_mcuxpresso_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier184 import extract_ti_xdc_mcuxpresso_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dialog_naninovel_if_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier184 import extract_dialog_naninovel_if_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12766,6 +12806,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".kfd", ".melfa", ".mb4", ".mb5", ".pg",
     ):
         return extract_esoteric_robotics_skeleton(source, path, band=band)
+    if suf in (".catala_en", ".catala_fr", ".catala_pl", ".cto", ".ergo", ".tem", ".quickfix"):
+        return extract_catala_concerto_ergo_skeleton(source, path, band=band)
+    if suf in (".adl", ".adls", ".adlt", ".oet", ".opt", ".kerml", ".ocl", ".emof", ".mig"):
+        return extract_openehr_kerml_ocl_skeleton(source, path, band=band)
+    if suf in (".qvs", ".view", ".model", ".explore", ".dashboard", ".rpf", ".oxh"):
+        return extract_qlik_lookml_econ_skeleton(source, path, band=band)
+    if suf in (".xs", ".bld", ".rov", ".mex", ".pinmux", ".pincfg", ".cgen", ".mc3"):
+        return extract_ti_xdc_mcuxpresso_skeleton(source, path, band=band)
+    if suf in (".dg", ".nani", ".hug", ".dendry", ".squiffy", ".ags", ".choicescript", ".dialog", ".lpmud"):
+        return extract_dialog_naninovel_if_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

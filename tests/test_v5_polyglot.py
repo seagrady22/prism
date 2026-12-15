@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v293"
+    assert PARSER_CACHE_VERSION == "prism-skel-v294"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9620,6 +9620,45 @@ def test_julia_multiline_paren_macro_block() -> None:
     _assert_disjoint_invariants(evs, len(jl.splitlines()))
     mac = [e for e in evs if "@docapode" in e.event_id]
     assert mac and mac[0].start_line == 3 and mac[0].end_line == 9, evs
+
+
+def test_tier184_extractors() -> None:
+    """Tier-184 (#902-#906 -> 906 Universal Languages, Prism v23.1)."""
+    # 1. Catala Legal PL & Accord Concerto (.catala_en/.cto, #902)
+    cat = "# Income Tax\ndeclaration scope TaxCalc:\n  input income content money\nscope TaxCalc:\n  definition tax equals income\n"
+    cevs = extract_skeleton(cat, "tax.catala_en")
+    _assert_disjoint_invariants(cevs, len(cat.splitlines()))
+    assert any("catala_en:TaxCalc" in e.event_id for e in cevs)
+
+    cto = "namespace org.accordproject.demo\nimport org.accordproject.time.Duration\nconcept Address {\n  o String city\n}\n"
+    ctevs = extract_skeleton(cto, "model.cto")
+    _assert_disjoint_invariants(ctevs, len(cto.splitlines()))
+    assert any("cto:Address" in e.event_id for e in ctevs)
+
+    # 2. openEHR Archetype ADL (.adl, #903)
+    adl = "archetype (adl_version=1.4)\n  openEHR-EHR-OBSERVATION.blood_pressure.v2\ndefinition\n  OBSERVATION[at0000] matches { * }\nontology\n  term_definitions = <*>\n"
+    aevs = extract_skeleton(adl, "bp.adl")
+    _assert_disjoint_invariants(aevs, len(adl.splitlines()))
+    assert any("adl:definition" in e.event_id for e in aevs)
+
+    # 3. Qlik Sense Load Script (.qvs, #904)
+    qvs = "///$tab Main\nSET ThousandSep=',';\nSUB LoadSales(pYear)\nSales:\nLOAD * FROM sales.qvd;\nEND SUB\n"
+    qevs = extract_skeleton(qvs, "load.qvs")
+    _assert_disjoint_invariants(qevs, len(qvs.splitlines()))
+    assert any("qvs:LoadSales" in e.event_id for e in qevs)
+
+    # 4. TI XDCtools (.xs, #905)
+    xs = 'var BIOS = xdc.useModule("ti.sysbios.BIOS");\nfunction module$use() {\n  BIOS.heapSize = 4096;\n}\n'
+    xevs = extract_skeleton(xs, "cfg.xs")
+    _assert_disjoint_invariants(xevs, len(xs.splitlines()))
+    assert any("xs:module_use" in e.event_id for e in xevs)
+
+    # 5. Interactive Fiction Dialog (.dg, #906)
+    dg = "#hallway\n(name *) dark hallway\n(intro)\n  Welcome to the manor.\n"
+    devs = extract_skeleton(dg, "game.dg")
+    _assert_disjoint_invariants(devs, len(dg.splitlines()))
+    assert any("dg:hallway" in e.event_id for e in devs)
+
 
 
 
