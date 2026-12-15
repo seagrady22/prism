@@ -678,6 +678,11 @@ __all__ = [
     "extract_pac_usercss_warc_web_skeleton",
     "extract_tetgen_mesh_eps_geo_skeleton",
     "extract_gift_mediawiki_groff_edu_skeleton",
+    "extract_sigma_osquery_clamav_intel_skeleton",
+    "extract_cfd_chemkin_nml_deck_skeleton",
+    "extract_eagle_ulp_kicad_dru_eda_skeleton",
+    "extract_vegalite_mscgen_blockdiag_viz_skeleton",
+    "extract_scxml_btproj_mde_statechart_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -988,6 +993,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".pac", ".wpad", ".usercss", ".abp", ".ublock", ".adblock", ".har", ".warc", ".mhtml", ".mht", ".vcs",
         ".node", ".ele", ".face", ".edge", ".neigh", ".smf", ".ply2", ".tri", ".tet", ".eps",
         ".gift", ".aiken", ".qti", ".tiddly", ".mw", ".groff", ".nroff",
+        ".sigma", ".osquery", ".ndb", ".ldb", ".hdb", ".ioc", ".stix", ".misp", ".openioc", ".ftm", ".attck",
+        ".su2", ".rea", ".nek", ".foam", ".cti", ".chem", ".mech", ".therm", ".trans", ".pqi", ".phrq", ".phreeqc", ".mfix", ".nml", ".namelist",
+        ".gbrjob", ".ulp", ".sym", ".footprint", ".netlist", ".bxl", ".ipc", ".odb", ".pnp", ".kicad_wks", ".kicad_dru",
+        ".vl", ".vg", ".vegalite", ".graphviz", ".nomnoml", ".ditaa", ".mscgen", ".seqdiag", ".blockdiag", ".nwdiag", ".actdiag",
+        ".scxml", ".btproj", ".archimate", ".xpdl", ".atl", ".qvto", ".eol", ".etl", ".evl",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8474,6 +8484,36 @@ def extract_gift_mediawiki_groff_edu_skeleton(source: str, path: str, *, band: s
     return _fn(source, path, band=band)
 
 
+def extract_sigma_osquery_clamav_intel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier129 import extract_sigma_osquery_clamav_intel_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cfd_chemkin_nml_deck_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier129 import extract_cfd_chemkin_nml_deck_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_eagle_ulp_kicad_dru_eda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier129 import extract_eagle_ulp_kicad_dru_eda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vegalite_mscgen_blockdiag_viz_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier129 import extract_vegalite_mscgen_blockdiag_viz_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scxml_btproj_mde_statechart_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier129 import extract_scxml_btproj_mde_statechart_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9733,6 +9773,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_tetgen_mesh_eps_geo_skeleton(source, path, band=band)
     if suf in (".gift", ".aiken", ".qti", ".tiddly", ".mw", ".groff", ".nroff"):
         return extract_gift_mediawiki_groff_edu_skeleton(source, path, band=band)
+    if suf in (".sigma", ".osquery", ".ndb", ".ldb", ".hdb", ".ioc", ".stix", ".misp", ".openioc", ".ftm", ".attck"):
+        return extract_sigma_osquery_clamav_intel_skeleton(source, path, band=band)
+    if suf in (".su2", ".rea", ".nek", ".foam", ".cti", ".chem", ".mech", ".therm", ".trans", ".pqi", ".phrq", ".phreeqc", ".mfix", ".nml", ".namelist"):
+        return extract_cfd_chemkin_nml_deck_skeleton(source, path, band=band)
+    if suf in (".gbrjob", ".ulp", ".sym", ".footprint", ".netlist", ".bxl", ".ipc", ".odb", ".pnp", ".kicad_wks", ".kicad_dru"):
+        return extract_eagle_ulp_kicad_dru_eda_skeleton(source, path, band=band)
+    if suf in (".vl", ".vg", ".vegalite", ".graphviz", ".nomnoml", ".ditaa", ".mscgen", ".seqdiag", ".blockdiag", ".nwdiag", ".actdiag"):
+        return extract_vegalite_mscgen_blockdiag_viz_skeleton(source, path, band=band)
+    if suf in (".scxml", ".btproj", ".archimate", ".xpdl", ".atl", ".qvto", ".eol", ".etl", ".evl"):
+        return extract_scxml_btproj_mde_statechart_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

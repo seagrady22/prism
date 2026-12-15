@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v206"
+    assert PARSER_CACHE_VERSION == "prism-skel-v207"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6934,6 +6934,38 @@ def test_tier128_spdx_bsdl_pac_eps_mw_extractors() -> None:
     mevs = extract_skeleton(mw, "doc.mw")
     _assert_disjoint_invariants(mevs, len(mw.splitlines()))
     assert any("Architecture" in e.event_id for e in mevs)
+
+
+def test_tier129_sigma_nml_ulp_viz_scxml_extractors() -> None:
+    # 1. Threat-Intel / ClamAV / Osquery (.sigma/.osquery/.ndb/.ioc, #627)
+    sig = "title: Suspicious PowerShell\nid: 1234-abcd\ndetection:\n  selection:\n    Image: powershell.exe\n  condition: selection\n"
+    sevs = extract_skeleton(sig, "rule.sigma")
+    _assert_disjoint_invariants(sevs, len(sig.splitlines()))
+    assert any("sec:Suspicious_PowerShell" in e.event_id for e in sevs)
+
+    # 2. CFD / Chemkin / Fortran Namelist (.nml/.su2/.cti/.pqi, #628)
+    nml = "&grid_nml\n  nx = 128\n/\n\n&solver_nml\n  cfl = 0.5\n/\n"
+    nevs = extract_skeleton(nml, "input.nml")
+    _assert_disjoint_invariants(nevs, len(nml.splitlines()))
+    assert any("nml:solver_nml" in e.event_id for e in nevs)
+
+    # 3. EAGLE ULP / KiCad DRU / Gerber Job (.ulp/.kicad_dru/.gbrjob, #629)
+    dru = '(version 1)\n\n(rule "DiffPair90"\n  (constraint diff_pair_gap (min 0.15mm))\n)\n'
+    devs = extract_skeleton(dru, "board.kicad_dru")
+    _assert_disjoint_invariants(devs, len(dru.splitlines()))
+    assert any("dru:DiffPair90" in e.event_id for e in devs)
+
+    # 4. Declarative Diagrams Vega-Lite / BlockDiag / Nomnoml (.vl/.blockdiag/.nomnoml, #630)
+    bd = "blockdiag {\n  A -> B -> C;\n  group {\n    B; C;\n  }\n}\n"
+    bevs = extract_skeleton(bd, "arch.blockdiag")
+    _assert_disjoint_invariants(bevs, len(bd.splitlines()))
+    assert any("diag:blockdiag" in e.event_id for e in bevs)
+
+    # 5. Statecharts & MDE W3C-SCXML / BehaviorTree / ATL (.scxml/.btproj/.atl, #631)
+    sc = '<scxml initial="idle">\n  <state id="idle">\n    <transition event="go" target="run"/>\n  </state>\n  <state id="run"/>\n</scxml>\n'
+    xevs = extract_skeleton(sc, "fsm.scxml")
+    _assert_disjoint_invariants(xevs, len(sc.splitlines()))
+    assert any("st:run" in e.event_id for e in xevs)
 
 
 
