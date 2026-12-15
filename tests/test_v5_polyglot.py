@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v314"
+    assert PARSER_CACHE_VERSION == "prism-skel-v316"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10270,6 +10270,69 @@ def test_wave202_haskell_multiline_foreign_import() -> None:
     _assert_disjoint_invariants(evs, len(hs.splitlines()))
     assert any(e.kind == "func" and e.event_id == "Context.hs::setArcMode" and e.start_line == 3 and e.end_line == 5 for e in evs), evs
     assert any(e.kind == "func" and e.event_id == "Context.hs::setLineAttributes" and e.end_line == 9 for e in evs), evs
+
+
+def test_tier197_extractors() -> None:
+    """Tier-197 (#967-#971 -> 971 Universal Languages, Prism v24.4 · HISTORIC 19,000 REPOS!)."""
+    # 1. MUGEN Fighting Game (.cns, #967)
+    cn = "[Data]\nlife = 1000\n[Statedef 200]\ntype = S\n[State 200, 1]\ntype = HitDef\n"
+    cevs = extract_skeleton(cn, "ryu.cns")
+    _assert_disjoint_invariants(cevs, len(cn.splitlines()))
+    assert any("cns:sec_Statedef_200" in e.event_id for e in cevs), cevs
+
+    # 2. LCOV Coverage Trace (.lcov, #968)
+    lc = "TN:\nSF:src/core.c\nDA:1,5\nend_of_record\nSF:src/net.c\nDA:1,2\nend_of_record\n"
+    levs = extract_skeleton(lc, "cov.lcov")
+    _assert_disjoint_invariants(levs, len(lc.splitlines()))
+    assert any("lcov:sf_core.c" in e.event_id for e in levs), levs
+
+    # 3. ANSYS Fluent Journal (.jou, #969)
+    jo = "/file/read-case airfoil.cas\n/define/models/viscous/kw-sst yes\n/solve/iterate 500\n"
+    jevs = extract_skeleton(jo, "sim.jou")
+    _assert_disjoint_invariants(jevs, len(jo.splitlines()))
+    assert any("jou:cmd_solve_iterate" in e.event_id for e in jevs), jevs
+
+    # 4. OpenBVE 3D Train Model (.b3d, #970)
+    b3 = "[MeshBuilder]\nVertex 0,0,0\n[Texture]\nLoad body.png\n"
+    bevs = extract_skeleton(b3, "car.b3d")
+    _assert_disjoint_invariants(bevs, len(b3.splitlines()))
+    assert any("b3d:meshbuilder_L1" in e.event_id for e in bevs), bevs
+
+    # 5. Vifm RC (.vifmrc, #971)
+    vf = "set vicmd=vim\ncommand! df df -h %m 2> /dev/null\nfiletype *.pdf zathura %c &\n"
+    vevs = extract_skeleton(vf, "config.vifmrc")
+    _assert_disjoint_invariants(vevs, len(vf.splitlines()))
+    assert any("vifmrc:filetype_pdf" in e.event_id for e in vevs), vevs
+
+
+def test_wave203_rust_multiline_cfg_attr_and_elixir_phoenix_attr_slot() -> None:
+    """Wave 203 core heals: Rust multi-line `#[cfg(...)]` attributes & Elixir Phoenix `attr`/`set`/`slot`."""
+    rs = (
+        "#[cfg(any(\n"
+        '    target_os = "linux",\n'
+        '    target_os = "android"\n'
+        "))]\n"
+        "pub use libc::rlimit64 as rlimit;\n"
+    )
+    revs = extract_skeleton(rs, "bindings.rs")
+    _assert_disjoint_invariants(revs, len(rs.splitlines()))
+    assert any(e.kind == "imports" and e.start_line == 1 and e.end_line == 5 for e in revs), revs
+
+    ex = (
+        "defmodule Cinder.Next do\n"
+        "  use Phoenix.Component\n"
+        "  attr :id, :string, required: true\n"
+        "  attr :query, :any\n"
+        "  slot :field,\n"
+        "    required: true do\n"
+        "    attr :name, :string\n"
+        "  end\n"
+        "end\n"
+    )
+    eevs = extract_skeleton(ex, "next.ex")
+    _assert_disjoint_invariants(eevs, len(ex.splitlines()))
+    assert any("Cinder.Next.fields" in e.event_id for e in eevs), eevs
+    assert any("Cinder.Next.slot_field" in e.event_id and e.end_line == 8 for e in eevs), eevs
 
 
 

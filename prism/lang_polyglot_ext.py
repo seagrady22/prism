@@ -678,8 +678,9 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = end_idx + 1
                 continue
 
-            # Protobuf / Ecto / TypedStruct declarative `field`/`oneof` runs inside modules
-            if prefix and re.match(r"^(?:field|oneof|belongs_to|has_many|has_one|many_to_many|embeds_one|embeds_many)\s+:", s):
+            # Protobuf / Ecto / TypedStruct / Phoenix LiveView declarative `field`/`oneof`/`attr`/`set` runs inside modules
+            _ex_decl_run_rx = r"^(?:field|oneof|attr|set|belongs_to|has_many|has_one|many_to_many|embeds_one|embeds_many)\s+:"
+            if prefix and re.match(_ex_decl_run_rx, s):
                 first = _attach_elixir_leading(lines, masked, i, floor)
                 base_ind = len(lines[i]) - len(lines[i].lstrip())
                 j = i
@@ -689,7 +690,7 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                     if not mj:
                         j += 1
                         continue
-                    if re.match(r"^(?:field|oneof|belongs_to|has_many|has_one|many_to_many|embeds_one|embeds_many)\s+:", mj) or (len(lines[j]) - len(lines[j].lstrip())) > base_ind:
+                    if re.match(_ex_decl_run_rx, mj) or (len(lines[j]) - len(lines[j].lstrip())) > base_ind:
                         end_idx = j
                         j += 1
                     else:
@@ -699,11 +700,24 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 i = end_idx + 1
                 continue
 
-            # Phoenix/Ecto/Absinthe/Ash/Spark/ExUnit DSL `do ... end` blocks inside modules
+            # Phoenix/Ecto/Absinthe/Ash/Spark/ExUnit DSL `do ... end` blocks inside modules (single-line or multi-line `slot :name,\n  ... do`)
             m_dsl = re.match(
                 r"^\s*([a-z_][a-z0-9_?!]*)(?:\s+.*)?\bdo\s*$",
                 s,
             )
+            dsl_do_line = i
+            if not m_dsl and prefix and re.match(r"^(?:slot|schema|embedded_schema|scope|pipeline|live_session|describe|attributes|actions|relationships|validations|changes|preparations|calculations|aggregates|policies|resource)\b", s):
+                base_ind = len(lines[i]) - len(lines[i].lstrip())
+                for k in range(i + 1, min(end_lim, i + 8)):
+                    mk = masked[k].strip()
+                    if not mk:
+                        continue
+                    if (len(lines[k]) - len(lines[k].lstrip())) <= base_ind:
+                        break
+                    if re.search(r"\bdo\s*$", mk):
+                        m_dsl = re.match(r"^\s*([a-z_][a-z0-9_?!]*)\b", s)
+                        dsl_do_line = k
+                        break
             if m_dsl and m_dsl.group(1) not in {"end", "else", "rescue", "catch", "after", "fn"}:
                 kw = m_dsl.group(1)
                 m_arg = re.match(r"^\s*" + re.escape(kw) + r"\s+(:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_.]*)", lines[i])
@@ -711,7 +725,7 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                 dname = f"{kw}_{arg}" if arg else kw
                 full_name = f"{prefix}.{dname}" if prefix else dname
                 first = _attach_elixir_leading(lines, masked, i, floor)
-                close_idx = _find_elixir_end(masked, i, end_lim)
+                close_idx = _find_elixir_end(masked, dsl_do_line, end_lim)
                 events.append(_ev(path, unique(full_name, first + 1), "method" if prefix else "func", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = close_idx + 1
                 i = close_idx + 1

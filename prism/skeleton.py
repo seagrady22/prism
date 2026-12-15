@@ -1018,6 +1018,11 @@ __all__ = [
     "extract_r_rd_rprofile_namespace_skeleton",
     "extract_ruby_jbuilder_rabl_thor_skeleton",
     "extract_perl_psgi_ep_mason_skeleton",
+    "extract_mugen_cns_air_skeleton",
+    "extract_gcov_lcov_valgrind_trace_skeleton",
+    "extract_fluent_jou_qucs_skeleton",
+    "extract_openbve_b3d_msts_skeleton",
+    "extract_vifm_getmail_ocamlinit_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1730,6 +1735,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".rd", ".rprofile", ".namespace",
         ".jbuilder", ".rabl", ".thor",
         ".psgi", ".ep", ".mason",
+        ".cns", ".air",
+        ".gcov", ".lcov", ".callgrind", ".cachegrind", ".massif", ".helgrind",
+        ".jou", ".qucs",
+        ".b3d", ".eng", ".wag",
+        ".vifmrc", ".exrc", ".getmailrc", ".ocamlinit",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3043,8 +3053,31 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
         return eid
 
     def attr_start_of(idx: int, lo: int) -> int:
-        while idx > lo and lines[idx - 1].lstrip().startswith(("#[", "///")):
-            idx -= 1
+        while idx > lo:
+            prev = lines[idx - 1].strip()
+            if prev.startswith(("#[", "///")):
+                idx -= 1
+                continue
+            if prev.endswith("]"):
+                # Multi-line Rust attribute `#[cfg(\n ... \n)]` / `#[derive(\n ... \n)]`
+                k = idx - 1
+                depth = 0
+                found = -1
+                while k >= lo:
+                    for ch in reversed(lines[k]):
+                        if ch == "]":
+                            depth += 1
+                        elif ch == "[":
+                            depth -= 1
+                    if depth <= 0:
+                        if lines[k].lstrip().startswith("#["):
+                            found = k
+                        break
+                    k -= 1
+                if found >= lo:
+                    idx = found
+                    continue
+            break
         return idx
 
     def sig_of(head: str, first: int, decl: int) -> str:
@@ -3090,7 +3123,7 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
             if re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", raw_ln):
                 end = _rust_item_end(lines, i, need_semi=True)
                 j = end
-                while j < hi:
+                while j < hi and (j - start) < 160:
                     if not lines[j].strip():
                         j += 1
                         continue
@@ -3098,9 +3131,18 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                         nxt = lines[j][indent:]
                         if nxt.startswith("#[") or re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", nxt):
                             if nxt.startswith("#["):
-                                k = j + 1
+                                k = j
                                 while k < hi and lines[k].lstrip().startswith("#["):
-                                    k += 1
+                                    b_d = 0
+                                    while k < hi:
+                                        for ch in lines[k]:
+                                            if ch == "[":
+                                                b_d += 1
+                                            elif ch == "]" and b_d > 0:
+                                                b_d -= 1
+                                        k += 1
+                                        if b_d == 0:
+                                            break
                                 if k < hi and len(lines[k]) - len(lines[k].lstrip()) == indent and re.match(r"^(?:pub(?:\([^)]*\))?\s+)?use\s+", lines[k][indent:]):
                                     end = _rust_item_end(lines, k, need_semi=True)
                                     j = end
@@ -11373,6 +11415,36 @@ def extract_perl_psgi_ep_mason_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_mugen_cns_air_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier197 import extract_mugen_cns_air_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gcov_lcov_valgrind_trace_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier197 import extract_gcov_lcov_valgrind_trace_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fluent_jou_qucs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier197 import extract_fluent_jou_qucs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_openbve_b3d_msts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier197 import extract_openbve_b3d_msts_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vifm_getmail_ocamlinit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier197 import extract_vifm_getmail_ocamlinit_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13418,6 +13490,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ruby_jbuilder_rabl_thor_skeleton(source, path, band=band)
     if suf in (".psgi", ".ep", ".mason"):
         return extract_perl_psgi_ep_mason_skeleton(source, path, band=band)
+    if suf in (".cns", ".air"):
+        return extract_mugen_cns_air_skeleton(source, path, band=band)
+    if suf in (".gcov", ".lcov", ".callgrind", ".cachegrind", ".massif", ".helgrind"):
+        return extract_gcov_lcov_valgrind_trace_skeleton(source, path, band=band)
+    if suf in (".jou", ".qucs"):
+        return extract_fluent_jou_qucs_skeleton(source, path, band=band)
+    if suf in (".b3d", ".eng", ".wag"):
+        return extract_openbve_b3d_msts_skeleton(source, path, band=band)
+    if suf in (".vifmrc", ".exrc", ".getmailrc", ".ocamlinit"):
+        return extract_vifm_getmail_ocamlinit_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
