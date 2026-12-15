@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v260"
+    assert PARSER_CACHE_VERSION == "prism-skel-v261"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8564,6 +8564,38 @@ def test_ts_conditional_return_object_type_and_kotlin_context_receiver_prefix() 
     kevs = extract_skeleton(kt_src, "KeyBuilding.kt")
     _assert_disjoint_invariants(kevs, len(kt_src.splitlines()))
     assert any(e.event_id.endswith("::buildSimple") and e.start_line == 3 and e.end_line == 9 for e in kevs)
+
+
+def test_tier166_natvis_kettle_qgis_iec61850_xasm_extractors() -> None:
+    # 1. Visual Studio Natvis, IDA Pro IDC & YARA-L (.natvis/.idc/.yaral, #812)
+    nv = '<AutoVisualizer>\n  <Type Name="std::vector&lt;*&gt;">\n    <DisplayString>size</DisplayString>\n  </Type>\n</AutoVisualizer>\n'
+    nevs = extract_skeleton(nv, "stl.natvis")
+    _assert_disjoint_invariants(nevs, len(nv.splitlines()))
+    assert any("re:Type_std::vector" in e.event_id for e in nevs)
+
+    # 2. Pentaho Kettle ETL, SSIS, Tableau & WS-BPEL (.ktr/.twb/.bpel, #813)
+    kt = "<transformation>\n  <info><name>etl_orders</name></info>\n  <step>\n    <name>ReadCSV</name>\n  </step>\n</transformation>\n"
+    kevs = extract_skeleton(kt, "load.ktr")
+    _assert_disjoint_invariants(kevs, len(kt.splitlines()))
+    assert any("etl:step_ReadCSV" in e.event_id for e in kevs)
+
+    # 3. QGIS Layout, tldraw Canvas & TileJSON (.qpt/.tldraw/.tilejson, #814)
+    qp = '<Layout name="AtlasPrint">\n  <LayoutItem id="legend_box" type="65642"/>\n</Layout>\n'
+    qevs = extract_skeleton(qp, "map.qpt")
+    _assert_disjoint_invariants(qevs, len(qp.splitlines()))
+    assert any("qgis:LayoutItem_legend_box" in e.event_id for e in qevs)
+
+    # 4. IEC 61850 Substation ICD, IEEE HLA FOM & PX4 uORB (.icd/.fom/.uorb, #815)
+    ic = '<SCL>\n  <IED name="RELAY_01">\n    <LDevice inst="PROT"/>\n  </IED>\n</SCL>\n'
+    ievs = extract_skeleton(ic, "ied.icd")
+    _assert_disjoint_invariants(ievs, len(ic.splitlines()))
+    assert any("ind:IED_RELAY_01" in e.event_id for e in ievs)
+
+    # 5. ORNL XACC Quantum XASM & MIT Meep/MPB (.xasm/.meep/.mpb, #816)
+    xa = "__qpu__ void bell(qreg q) {\n  H(q[0]);\n  CX(q[0], q[1]);\n}\n"
+    xevs = extract_skeleton(xa, "bell.xasm")
+    _assert_disjoint_invariants(xevs, len(xa.splitlines()))
+    assert any("xasm:bell" in e.event_id for e in xevs)
 
 
 

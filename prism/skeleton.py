@@ -863,6 +863,11 @@ __all__ = [
     "extract_intellij_eclipse_xcode_hocr_skeleton",
     "extract_eda_xilinx_cmsis_lihata_skeleton",
     "extract_daw_gendsp_carla_hydrogen_skeleton",
+    "extract_natvis_idc_yaral_re_dbg_skeleton",
+    "extract_kettle_tableau_bpel_traceql_skeleton",
+    "extract_qgis_tldraw_tilejson_vfx_skeleton",
+    "extract_iec61850_hla_uorb_industrial_skeleton",
+    "extract_xasm_meep_mpb_quantum_em_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1379,6 +1384,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".webloc", ".hocr", ".bookmap",
         ".xise", ".cprj", ".csolution", ".uvoptx", ".eww", ".lht", ".qsch", ".kicad_prl", ".titxt",
         ".gendsp", ".maxhelp", ".carxp", ".aup", ".h2song", ".h2drumkit", ".h2pattern", ".xmz", ".kx",
+        ".natvis", ".natstepfilter", ".idc", ".rz", ".wds", ".yaral", ".tm7", ".wazuh",
+        ".ktr", ".kjb", ".dtsx", ".twb", ".tds", ".bpel", ".wsbpel", ".traceql",
+        ".qpt", ".tldraw", ".tilejson", ".osp", ".3dtiles", ".bgeo", ".hda",
+        ".icd", ".fom", ".omd", ".uorb", ".pdx",
+        ".xasm", ".meep", ".mpb",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10076,6 +10086,36 @@ def extract_daw_gendsp_carla_hydrogen_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_natvis_idc_yaral_re_dbg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier166 import extract_natvis_idc_yaral_re_dbg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kettle_tableau_bpel_traceql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier166 import extract_kettle_tableau_bpel_traceql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qgis_tldraw_tilejson_vfx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier166 import extract_qgis_tldraw_tilejson_vfx_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_iec61850_hla_uorb_industrial_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier166 import extract_iec61850_hla_uorb_industrial_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xasm_meep_mpb_quantum_em_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier166 import extract_xasm_meep_mpb_quantum_em_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11705,6 +11745,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_eda_xilinx_cmsis_lihata_skeleton(source, path, band=band)
     if suf in (".gendsp", ".maxhelp", ".carxp", ".aup", ".h2song", ".h2drumkit", ".h2pattern", ".xmz", ".kx"):
         return extract_daw_gendsp_carla_hydrogen_skeleton(source, path, band=band)
+    if suf in (".natvis", ".natstepfilter", ".idc", ".rz", ".wds", ".yaral", ".tm7", ".wazuh"):
+        return extract_natvis_idc_yaral_re_dbg_skeleton(source, path, band=band)
+    if suf in (".ktr", ".kjb", ".dtsx", ".twb", ".tds", ".bpel", ".wsbpel", ".traceql"):
+        return extract_kettle_tableau_bpel_traceql_skeleton(source, path, band=band)
+    if suf in (".qpt", ".tldraw", ".tilejson", ".osp", ".3dtiles", ".bgeo", ".hda"):
+        return extract_qgis_tldraw_tilejson_vfx_skeleton(source, path, band=band)
+    if suf in (".icd", ".fom", ".omd", ".uorb", ".pdx"):
+        return extract_iec61850_hla_uorb_industrial_skeleton(source, path, band=band)
+    if suf in (".xasm", ".meep", ".mpb"):
+        return extract_xasm_meep_mpb_quantum_em_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
