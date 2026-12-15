@@ -943,6 +943,11 @@ __all__ = [
     "extract_openfl_lime_qsp_quickbms_skeleton",
     "extract_retro_asm_graphviz_texmacs_skeleton",
     "extract_gqls_powerquery_bio_xds_skeleton",
+    "extract_codeql_osquery_skeleton",
+    "extract_twincat_plcopen_skeleton",
+    "extract_freefem_cas_skeleton",
+    "extract_jass_wurst_game_skeleton",
+    "extract_cmm_kind_frege_logica_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1573,6 +1578,15 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".fdp", ".sfdp", ".twopi", ".texmacs", ".freemind", ".swiftmt",
         ".gqls", ".cqlsh", ".liquibase", ".flyway", ".alembic", ".knex",
         ".dbt", ".powerquery", ".bdg", ".tped", ".tfam", ".vcf4", ".xds",
+        ".ql", ".qll", ".qls", ".qlref", ".qhelp", ".qlpack", ".osq",
+        ".tcpou", ".tcgvl", ".tcdut", ".tcitf", ".tcio", ".tcapp", ".tcproj", ".tsproj",
+        ".plcxml", ".tcvis", ".tcmethod", ".tcprop", ".tcact", ".tcglobal", ".tcget", ".tcset", ".tctto",
+        ".edp", ".idp", ".comm", ".cpkg5", ".cpkg", ".mgm", ".cgx", ".ccx",
+        ".ufl", ".macaulay2", ".tst", ".input", ".freefem", ".calculix", ".aster", ".cocoa",
+        ".jass", ".vjass", ".zinc", ".wurst", ".galaxy", ".bolt", ".tdn",
+        ".nbtdoc", ".sqs", ".sc2bank", ".trident", ".byond",
+        ".cmm", ".kind", ".kind2", ".fr", ".logica", ".malloysql", ".core",
+        ".hcr", ".flambda", ".minizinc", ".ballerina", ".kics2",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10764,6 +10778,36 @@ def extract_gqls_powerquery_bio_xds_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_codeql_osquery_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier182 import extract_codeql_osquery_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_twincat_plcopen_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier182 import extract_twincat_plcopen_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_freefem_cas_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier182 import extract_freefem_cas_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_jass_wurst_game_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier182 import extract_jass_wurst_game_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cmm_kind_frege_logica_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier182 import extract_cmm_kind_frege_logica_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12638,6 +12682,28 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".dbt", ".powerquery", ".bdg", ".tped", ".tfam", ".vcf4", ".xds",
     ):
         return extract_gqls_powerquery_bio_xds_skeleton(source, path, band=band)
+    if suf in (".ql", ".qll", ".qls", ".qlref", ".qhelp", ".qlpack", ".osq"):
+        return extract_codeql_osquery_skeleton(source, path, band=band)
+    if suf in (
+        ".tcpou", ".tcgvl", ".tcdut", ".tcitf", ".tcio", ".tcapp", ".tcproj", ".tsproj",
+        ".plcxml", ".tcvis", ".tcmethod", ".tcprop", ".tcact", ".tcglobal", ".tcget", ".tcset", ".tctto",
+    ):
+        return extract_twincat_plcopen_skeleton(source, path, band=band)
+    if suf in (
+        ".edp", ".idp", ".comm", ".cpkg5", ".cpkg", ".mgm", ".cgx", ".ccx",
+        ".ufl", ".macaulay2", ".tst", ".input", ".freefem", ".calculix", ".aster", ".cocoa",
+    ):
+        return extract_freefem_cas_skeleton(source, path, band=band)
+    if suf in (
+        ".jass", ".vjass", ".zinc", ".wurst", ".galaxy", ".bolt", ".tdn",
+        ".nbtdoc", ".sqs", ".sc2bank", ".trident", ".byond",
+    ):
+        return extract_jass_wurst_game_skeleton(source, path, band=band)
+    if suf in (
+        ".cmm", ".kind", ".kind2", ".fr", ".logica", ".malloysql", ".core",
+        ".hcr", ".flambda", ".minizinc", ".ballerina", ".kics2",
+    ):
+        return extract_cmm_kind_frege_logica_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

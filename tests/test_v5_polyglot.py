@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v289"
+    assert PARSER_CACHE_VERSION == "prism-skel-v291"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9478,6 +9478,97 @@ def test_ocaml_mixed_body_indent_and_cppo() -> None:
     assert any("List.init" in i for i in ids), ids
     assert any("List.make" in i for i in ids), ids
     assert any("List.Empty_list" in i for i in ids), ids
+
+
+def test_tier182_extractors() -> None:
+    """Tier-182 (#892-#896 -> 896 Universal Languages, Prism v22.9)."""
+    # 1. GitHub CodeQL (.ql/.qll, #892)
+    ql = "import python\nclass TaintConfig extends DataFlow::Configuration {\n  override predicate isSource(DataFlow::Node src) { any() }\n}\nfrom TaintConfig c select c\n"
+    qevs = extract_skeleton(ql, "taint.ql")
+    _assert_disjoint_invariants(qevs, len(ql.splitlines()))
+    assert any("ql:TaintConfig" in e.event_id for e in qevs) and any("ql:isSource" in e.event_id for e in qevs)
+
+    # 2. Beckhoff TwinCAT 3 IEC 61131-3 XML (.tcpou, #893)
+    tc = '<TcPlcObject>\n  <POU Name="FB_Motor">\n    <Declaration><![CDATA[FUNCTION_BLOCK FB_Motor\nVAR_INPUT\n  bEnable : BOOL;\nEND_VAR]]></Declaration>\n  </POU>\n</TcPlcObject>\n'
+    tevs = extract_skeleton(tc, "FB_Motor.tcpou")
+    _assert_disjoint_invariants(tevs, len(tc.splitlines()))
+    assert any("tcpou:FB_Motor" in e.event_id for e in tevs)
+
+    # 3. FreeFEM++ PDE/FEM (.edp, #894)
+    edp = 'load "UMFPACK64"\nborder C(t=0, 2*pi){x=cos(t); y=sin(t);}\nfunc f = x^2 + y^2;\nproblem Poisson(u, v) = int2d(Th)(dx(u)*dx(v));\n'
+    eevs = extract_skeleton(edp, "poisson.edp")
+    _assert_disjoint_invariants(eevs, len(edp.splitlines()))
+    assert any("edp:Poisson" in e.event_id for e in eevs)
+
+    # 4. Blizzard WurstScript (.wurst, #895)
+    ws = "package HeroSpells\nimport UnitObjEditing\npublic class Fireball\n  function cast() returns boolean\n    return true\n"
+    wevs = extract_skeleton(ws, "Fireball.wurst")
+    _assert_disjoint_invariants(wevs, len(ws.splitlines()))
+    assert any("wurst:Fireball" in e.event_id for e in wevs) and any("wurst:cast" in e.event_id for e in wevs)
+
+    # 5. GHC C-- (.cmm, #896)
+    cmm = '#include "Cmm.h"\nINFO_TABLE(stg_BLACKHOLE, 0, 1)\n{ return; }\nstg_gc_enter_1 () {\n  jump stg_gc_noregs;\n}\n'
+    cevs = extract_skeleton(cmm, "StgMiscClosures.cmm")
+    _assert_disjoint_invariants(cevs, len(cmm.splitlines()))
+    assert any("cmm:stg_BLACKHOLE" in e.event_id for e in cevs) and any("cmm:stg_gc_enter_1" in e.event_id for e in cevs)
+
+
+def test_wave188_elixir_multiline_do_colon_ocaml_nested_struct_scala3_given_with() -> None:
+    """Wave 188 triple real-OSS heal: Elixir `defp x,\n do:\n expr`, OCaml nested `module` w/ local `let..in`, Scala 3 `given X with`."""
+    ex = (
+        "defmodule Xema.SchemaValidator do\n"
+        "  defp schema,\n"
+        "    do:\n"
+        "      struct(Xema,\n"
+        "        refs: %{a: 1}\n"
+        "      )\n"
+        "  def validate!(data) do\n"
+        "    data\n"
+        "  end\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex, "schema_validator.ex")
+    _assert_disjoint_invariants(xevs, len(ex.splitlines()))
+    sc = [e for e in xevs if e.event_id.endswith(".schema")]
+    assert sc and sc[0].end_line == 6, sc
+
+    ml = (
+        "module Make (M : S) = struct\n"
+        "  module Encoder = struct\n"
+        "    let i8 = 8\n"
+        "    let make_var ctx =\n"
+        "      let a = 1 in\n"
+        "      let b = 2 in\n"
+        "      let c = 3 in\n"
+        "      a + b + c\n"
+        "    module Bool_impl = struct\n"
+        "      let true_ = true\n"
+        "      let false_ = false\n"
+        "    end\n"
+        "  end\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "mappings.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mids = [e.event_id for e in mevs]
+    assert any("Encoder.Bool_impl" in i for i in mids), mids
+    assert any("Encoder.Bool_impl.true_" in i for i in mids), mids
+
+    sc3 = (
+        "package demo\n"
+        "given SVAApi with\n"
+        "  def posedge(c: Int): Int =\n"
+        "    c + 1\n"
+        "  def negedge(c: Int): Int =\n"
+        "    c - 1\n"
+    )
+    sevs = extract_skeleton(sc3, "SVAApi.scala")
+    _assert_disjoint_invariants(sevs, len(sc3.splitlines()))
+    sids = [e.event_id for e in sevs]
+    assert any("SVAApi.posedge" in i for i in sids), sids
+    assert any("SVAApi.negedge" in i for i in sids), sids
+
+
 
 
 

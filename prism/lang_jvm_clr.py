@@ -416,6 +416,7 @@ def _scan_item(
             continue
         if is_scala_member_start and not scala_indent_body and (
             line.rstrip().endswith("=")
+            or bool(re.search(r"\bwith\s*$", line.rstrip()))
             or bool(re.search(r"(?<![=!<>])=(?![=>]).*\b(?:match|try|then|do|yield)\s*$", line))
         ):
             scala_indent_body = True
@@ -791,6 +792,8 @@ def _classify_scala(h: str, cls: str, ckind: str, has_body: bool):
     m = _SCALA_VAL_RX.match(h)
     if m:
         vname = (m.group(1) or m.group(2)).strip("`")
+        if re.match(r"^" + _SCALA_MODS + r"given\b", h) and (has_body or re.search(r"\bwith\b", h)):
+            return ("type", vname, "given")
         return ("member", vname, "const")
     if cls and has_body:
         m_dsl = re.match(r"^(test|it|ignore|scenario|feature|describe|property|suite|check|when)\s*\(", h)
@@ -997,13 +1000,28 @@ def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[Skele
                 walk(open_at[0] + 1, end, prefix, "", False)  # type: ignore[index]
                 i = end + 1
                 continue
-            sig = _signature(lines, first, i, end, open_at)
+            scala_braceless_type = (
+                lang == "scala"
+                and what == "type"
+                and kind == "given"
+                and open_at is None
+                and end > i
+            )
+            hdr_end_i = i
+            if scala_braceless_type:
+                for k in range(i, min(end, i + 12) + 1):
+                    if re.search(r"(?:\bwith|:\s*)$", ml[k].rstrip()):
+                        hdr_end_i = k
+                        break
+            sig = _signature(lines, first, i, hdr_end_i if scala_braceless_type else end, open_at)
             eid = unique(prefix + name, first + 1)
             if what == "type":
                 slot = len(events)
                 events.append(None)
                 if open_at is not None and end > open_at[0]:
                     walk(open_at[0] + 1, end, f"{prefix}{name}.", kind, False)
+                elif scala_braceless_type and end > hdr_end_i:
+                    walk(hdr_end_i + 1, end + 1, f"{prefix}{name}.", kind, False)
                 child = events[slot + 1] if len(events) > slot + 1 else None
                 head_end = child.start_line - 1 if child is not None else end + 1
                 events[slot] = make(eid, "class", first + 1, max(first + 1, head_end), sig, end + 1)

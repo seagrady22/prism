@@ -321,7 +321,7 @@ _EX_STRUCT_RX = re.compile(r"^\s*(defstruct|defexception)\b")
 _EX_ATTR_RX = re.compile(r"^\s*@(?:doc|moduledoc|typedoc|spec|type|typep|opaque|callback|macrocallback|impl|behaviour|behavior|deprecated|compile|enforce_keys|derive|before_compile)\b")
 _EX_DO_OPEN_RX = re.compile(r"(?<!:)\b(?:do|fn)\b(?!:)")
 _EX_END_RX = re.compile(r"(?<!:)\bend\b(?!:)")
-_EX_INLINE_DO_RX = re.compile(r",\s*do:")
+_EX_INLINE_DO_RX = re.compile(r"(?:,\s*|\A\s*)do:")
 
 
 def _mask_elixir_lines(lines: Sequence[str]) -> list[str]:
@@ -511,8 +511,8 @@ def _find_elixir_def_end(masked: Sequence[str], start_idx: int, limit_idx: int) 
         if not seen_inline_do and pd == 0 and _EX_DO_OPEN_RX.search(s):
             return _find_elixir_end(masked, start_idx, limit_idx)
         if seen_inline_do:
-            # Inline `, do: expr` (possibly multi-line map/list containing nested `fn -> ... end`)
-            if pd == 0 and not s.rstrip().endswith((",", "\\", "|>", "+", "-", "and", "or", "when")):
+            # Inline `, do: expr` (possibly multi-line map/list or `defp foo,\n  do:\n    expr`)
+            if pd == 0 and not s.rstrip().endswith((",", "\\", "|>", "+", "-", "and", "or", "when", "do:", "else:", "rescue:", "catch:", "after:")):
                 return j
         elif pd == 0:
             st = s.rstrip()
@@ -2272,10 +2272,12 @@ def _ocaml_body_indent(
 ) -> int | None:
     """Detect the primary declaration indentation inside an OCaml `struct`/`sig` body.
 
-    Picks the dominant (most frequent) indent across depth-0 declaration starters
-    (`_ML_TOP_STARTER_RX`), breaking ties toward smaller indent and ignoring col-0
-    `cppo` (`#if`/`#endif`) directives so neither an over-indented first `type` nor a
-    few unindented copy-pasted `val`s hide the main body declarations.
+    Separates strictly-indented (`ci > parent_indent`) declarations from flush-with-parent
+    (`ci == parent_indent`, e.g. INRIA unindented functors) while ignoring col-0 `cppo`
+    directives and local `let ... in` bindings. Picks the minimum strictly-indented
+    declaration level (preventing deeper local `let`s inside functions from hijacking the
+    module body indent), falling back to `parent_indent` only when flush declarations
+    strictly outnumber the minimum strictly-indented level.
     """
     counts: dict[int, int] = {}
     depth = 0
@@ -2284,11 +2286,22 @@ def _ocaml_body_indent(
         ms = m.strip()
         if ms and not ms.startswith("#"):
             ci = len(lines[k]) - len(lines[k].lstrip())
-            if depth == 0 and ci >= parent_indent and _ML_TOP_STARTER_RX.match(ms):
+            if (
+                depth == 0
+                and ci >= parent_indent
+                and _ML_TOP_STARTER_RX.match(ms)
+                and not (ms.startswith("let") and (ms.endswith(" in") or ms.startswith("let open ")))
+            ):
                 counts[ci] = counts.get(ci, 0) + 1
         depth = max(0, depth + len(_ML_STRUCT_OPEN_RX.findall(m)) - len(_ML_STRUCT_CLOSE_RX.findall(m)))
-    if counts:
-        return min(counts, key=lambda c: (-counts[c], c))
+    strict = [ci for ci in counts if ci > parent_indent]
+    if strict:
+        min_strict = min(strict)
+        if counts.get(parent_indent, 0) > counts[min_strict]:
+            return parent_indent
+        return min_strict
+    if parent_indent in counts:
+        return parent_indent
     for k in range(start_i, end_i):
         ms = masked[k].strip()
         if ms and not ms.startswith("#"):
