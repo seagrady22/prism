@@ -9,7 +9,7 @@ import re
 from typing import List, Tuple
 
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_rnc_skeleton",
@@ -20,10 +20,10 @@ __all__ = [
 ]
 
 
-def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str) -> SkeletonEvent:
+def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None = None) -> SkeletonEvent:
     sig_clean = " ".join(sig.strip().split())[:110]
-    band = infer_se_band(sig_clean)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, band, sig_clean)
+    eff_band = band or infer_se_band(path)
+    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, eff_band, sig_clean)
 
 
 def _dedup_id(base: str, seen: dict[str, int]) -> str:
@@ -32,7 +32,7 @@ def _dedup_id(base: str, seen: dict[str, int]) -> str:
     return base if n == 1 else f"{base}#{n}"
 
 
-def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix: str, seen: dict[str, int], max_chunk: int = 120) -> List[SkeletonEvent]:
+def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix: str, seen: dict[str, int], max_chunk: int = 120, band: str | None = None) -> List[SkeletonEvent]:
     out: List[SkeletonEvent] = []
     cur = s
     while cur <= e:
@@ -43,7 +43,7 @@ def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix:
     return out
 
 
-def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent], fallback: str) -> List[SkeletonEvent]:
+def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent], fallback: str, band: str | None = None) -> List[SkeletonEvent]:
     n = len(lines)
     if n == 0:
         return []
@@ -64,21 +64,21 @@ def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent],
         k = ev.event_id.split("::", 1)[-1]
         seen[k] = seen.get(k, 0) + 1
     if not clean:
-        return _emit_chunks(lines, path, 1, n, "doc", fallback, seen)
+        return _emit_chunks(lines, path, 1, n, "doc", fallback, seen, band=band)
     filled: List[SkeletonEvent] = []
     cursor = 1
     for ev in clean:
         if ev.start_line - cursor >= 6:
             if sum(1 for k in range(cursor, ev.start_line) if lines[k - 1].strip()) >= 2:
-                filled.extend(_emit_chunks(lines, path, cursor, ev.start_line - 1, "doc", fallback, seen))
+                filled.extend(_emit_chunks(lines, path, cursor, ev.start_line - 1, "doc", fallback, seen, band=band))
         filled.append(ev)
         cursor = ev.end_line + 1
     if n - cursor + 1 >= 4 and sum(1 for k in range(cursor, n + 1) if lines[k - 1].strip()) >= 1:
-        filled.extend(_emit_chunks(lines, path, cursor, n, "doc", fallback, seen))
+        filled.extend(_emit_chunks(lines, path, cursor, n, "doc", fallback, seen, band=band))
     return filled
 
 
-def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str, str, str]], fallback: str) -> List[SkeletonEvent]:
+def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str, str, str]], fallback: str, band: str | None = None) -> List[SkeletonEvent]:
     n = len(lines)
     events: List[SkeletonEvent] = []
     seen: dict[str, int] = {}
@@ -87,10 +87,10 @@ def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str
         while e > s and not lines[e - 1].strip():
             e -= 1
         if e - s + 1 > 140:
-            events.extend(_emit_chunks(lines, path, s, e, kind, base, seen, 120))
+            events.extend(_emit_chunks(lines, path, s, e, kind, base, seen, 120, band=band))
         else:
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
-    return _finalize_disjoint(path, lines, events, fallback)
+            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
+    return _finalize_disjoint(path, lines, events, fallback, band=band)
 
 
 # 1. RELAX NG Compact (.rnc)
@@ -99,7 +99,7 @@ _RNC_DEF_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*(?:[|&]?=)\s*")
 
 
 def extract_rnc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     anchors: List[Tuple[int, str, str, str]] = []
     for idx, ln in enumerate(lines):
         st = ln.strip()
@@ -114,7 +114,7 @@ def extract_rnc_skeleton(source: str, path: str, *, band: str | None = None) -> 
         md = _RNC_DEF_RE.match(ln)
         if md:
             anchors.append((idx + 1, "const", f"rnc:{md.group(1)[:26]}", st))
-    return tuple(_anchors_to_events(path, lines, anchors, "rnc_schema"))
+    return tuple(_anchors_to_events(path, lines, anchors, "rnc_schema", band=band))
 
 
 # 2. HashiCorp Sentinel / Packer HCL2 (.sentinel, .hcl2, .pkr)
@@ -123,7 +123,7 @@ _SENT_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(func|rule)\b"
 
 
 def extract_sentinel_hcl2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     anchors: List[Tuple[int, str, str, str]] = []
     for idx, ln in enumerate(lines):
         st = ln.strip()
@@ -140,7 +140,7 @@ def extract_sentinel_hcl2_skeleton(source: str, path: str, *, band: str | None =
                 kw, nm = m.group(1), m.group(2)[:24] or f"L{idx+1}"
                 kind = "imports" if kw == "import" else ("class" if kw in ("source", "build", "packer") else ("const" if kw in ("param", "variable", "locals") else "func"))
                 anchors.append((idx + 1, kind, f"{kw}:{nm}", st))
-    return tuple(_anchors_to_events(path, lines, anchors, "policy_hcl"))
+    return tuple(_anchors_to_events(path, lines, anchors, "policy_hcl", band=band))
 
 
 # 3. HPC Batch Scripts Slurm / PBS / HTCondor (.slurm, .sbatch, .pbs, .condor)
@@ -150,7 +150,7 @@ _CONDOR_RE = re.compile(r"^\s*(executable|universe|arguments|input|output|error|
 
 
 def extract_hpc_batch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
     anchors: List[Tuple[int, str, str, str]] = []
     if ext == ".condor":
@@ -172,7 +172,7 @@ def extract_hpc_batch_skeleton(source: str, path: str, *, band: str | None = Non
                 anchors.append((idx + 1, "func", f"fn:{mf.group(1)[:26]}", st))
             elif st.startswith(("module load", "srun ", "mpirun ", "mpiexec ", "aprun ")):
                 anchors.append((idx + 1, "func", f"hpc:{st.split()[0]}_L{idx+1}", st))
-    return tuple(_anchors_to_events(path, lines, anchors, "hpc_job"))
+    return tuple(_anchors_to_events(path, lines, anchors, "hpc_job", band=band))
 
 
 # 4. SPICE / Cadence Spectre Analog Netlists (.spi, .scs, .ngspice)
@@ -184,7 +184,7 @@ _SPICE_RE = re.compile(
 
 
 def extract_spice_spectre_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     anchors: List[Tuple[int, str, str, str]] = []
     for idx, ln in enumerate(lines):
         st = ln.strip()
@@ -196,7 +196,7 @@ def extract_spice_spectre_skeleton(source: str, path: str, *, band: str | None =
             nm = re.sub(r"[^A-Za-z0-9_.-]", "_", (m.group(2) or m.group(4) or f"L{idx+1}"))[:24]
             kind = "imports" if kw in ("include", "lib", "ahdl_include", "simulator") else ("class" if kw in ("subckt", "model", "section") else "func")
             anchors.append((idx + 1, kind, f"spice:{kw}_{nm}", st))
-    return tuple(_anchors_to_events(path, lines, anchors, "spice_net"))
+    return tuple(_anchors_to_events(path, lines, anchors, "spice_net", band=band))
 
 
 # 5. Motion Capture BVH & VRML97 (.bvh, .vrml)
@@ -205,7 +205,7 @@ _VRML_RE = re.compile(r"^\s*(?:#VRML|PROTO|EXTERNPROTO|DEF\s+([A-Za-z_]\w*)|ROUT
 
 
 def extract_bvh_vrml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
     anchors: List[Tuple[int, str, str, str]] = []
     if ext == ".bvh":
@@ -223,4 +223,4 @@ def extract_bvh_vrml_skeleton(source: str, path: str, *, band: str | None = None
                 if m:
                     tok = m.group(1) or ln.strip().split()[0].lstrip("#")
                     anchors.append((idx + 1, "class", f"vrml:{tok[:26]}", ln.strip()))
-    return tuple(_anchors_to_events(path, lines, anchors, "mocap_3d"))
+    return tuple(_anchors_to_events(path, lines, anchors, "mocap_3d", band=band))

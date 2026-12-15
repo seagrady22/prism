@@ -1074,22 +1074,27 @@ def apply_lookahead_soft_knee(
 # ---------------------------------------------------------------------------
 
 
-def _norm_body_hash(text: str) -> str | None:
-    """Hash normalized substantive code lines; return None for empty/comment/license blocks."""
-    if _LICENSE_BANNER_RX.search(text[:800]) and len(text.splitlines()) <= 45:
+def _norm_body_hash(text: str, path: str = "") -> str | None:
+    """Hash indentation- and semantics-preserving code lines; return None for empty/comment/license blocks."""
+    from prism.skeleton_types import is_comment_line as _is_line_comment, split_source_lines
+
+    cleaned = _strip_block_comments(text)
+    raw_lines = split_source_lines(cleaned)
+    if _LICENSE_BANNER_RX.search(text[:800]) and len(raw_lines) <= 45:
         stripped_non_cmt = [
             ln.strip()
-            for ln in _strip_block_comments(text).splitlines()
-            if ln.strip() and not ln.strip().startswith(("#", "//", "*", "--"))
+            for ln in raw_lines
+            if ln.strip() and not _is_line_comment(ln.strip(), path) and not ln.strip().startswith(("*", "#"))
         ]
         if len(stripped_non_cmt) <= 2:
             return None
-    cleaned = _strip_block_comments(text)
-    norm_lines = [
-        re.sub(r"\s+", " ", ln.strip())
-        for ln in cleaned.splitlines()
-        if ln.strip() and not ln.strip().startswith(("#", "//", "*", "--"))
-    ]
+    norm_lines: list[str] = []
+    for ln in raw_lines:
+        stripped = ln.strip()
+        if not stripped or _is_line_comment(stripped, path):
+            continue
+        indent_len = len(ln) - len(ln.lstrip(" \t"))
+        norm_lines.append(ln[:indent_len] + re.sub(r"\s+", " ", stripped))
     joined = "\n".join(norm_lines)
     # Require substantive non-comment code so empty/comment/preprocessor stubs never collide on sha256("")
     if not norm_lines or len(re.sub(r"[\s{}\[\]();,]", "", joined)) < 24:
@@ -1156,7 +1161,7 @@ def mid_side_encode(
             if ev.kind == "imports":
                 continue
             body = _slice_event_body(ev, src)
-            h = _norm_body_hash(body)
+            h = _norm_body_hash(body, path=p)
             if h is not None:
                 by_hash[h].append((p, ev, body))
             leaf_nm = _leaf_name(ev)
@@ -1997,8 +2002,8 @@ def build_repo_ir(
     total_ev_count = sum(len(events_by_path.get(p, ())) for p in sources_by_path) or 1
     coupling = min(0.85, 0.55 * shared_sym_ratio + 0.35 * min(1.0, total_hot / max(4.0, total_ev_count * 0.25)))
     absorption_alpha = round(max(0.15, min(0.95, 1.0 - coupling)), 3)
-    # Norris-Eyring: (1 - alpha)^n = 10^-6 => n_60 = -6 / log10(1 - alpha) (in abstract reflection hops)
-    rt60_hops = round(min(12.0, -6.0 / math.log10(max(1e-4, 1.0 - absorption_alpha))) / 3.0, 2)
+    # Norris-Eyring: (1 - alpha)^n = 10^-6 => n_60 = -6 / log10(1 - alpha) (in abstract reflection hops, capped at 12.0)
+    rt60_hops = round(min(12.0, -6.0 / math.log10(max(1e-4, 1.0 - absorption_alpha))), 2)
 
     if len(sources_by_path) >= 8:
         rec_fx = "granular"
@@ -2315,7 +2320,7 @@ def ambisonic_bformat_encode(
             if ev.kind == "imports":
                 continue
             body = _slice_event_body(ev, src)
-            h = _norm_body_hash(body)
+            h = _norm_body_hash(body, path=p)
             by_hash[h].append((p, ev, body))
             by_leaf[_leaf_name(ev)].append((p, ev, body))
             all_recs.append((f_idx, p, ev, body, h))
@@ -2332,7 +2337,7 @@ def ambisonic_bformat_encode(
         if leaf != "__doc__"
         and any(ev.kind in _CODE_KINDS for _, ev, _ in grp)
         and len({p for p, _, _ in grp}) >= 2
-        and len({_norm_body_hash(b) for _, _, b in grp}) >= 2
+        and len({_norm_body_hash(b, path=p_i) for p_i, _, b in grp}) >= 2
     }
 
     # 2. Project every event onto the 3D B-Format Sphere (Eq. 9.14-9.16) & accumulate (W, X, Y, Z)

@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_xsd_dtd_skeleton",
@@ -90,7 +90,7 @@ _DTD_DECL_RX = re.compile(r"^\s*<!(ELEMENT|ATTLIST|ENTITY|NOTATION)\s+(?:%\s+)?(
 
 def extract_xsd_dtd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """W3C XSD / DTD / RelaxNG (`.xsd`, `.dtd`, `.rng`): schema header, top-level types/elements or `<!ELEMENT>`/`<!ATTLIST>` decls."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -159,7 +159,7 @@ _MIB_DEF_RX = re.compile(
 
 def extract_snmp_mib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SNMP MIB / SMIv2 (`.mib`): `DEFINITIONS ::= BEGIN`, `IMPORTS`, `MODULE-IDENTITY`, `OBJECT-TYPE`, `NOTIFICATION-TYPE`, `TEXTUAL-CONVENTION`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -218,7 +218,7 @@ _CEDAR_POL_RX = re.compile(r"^\s*(permit|forbid)\s*\(")
 
 def extract_cedar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """AWS Cedar Policy (`.cedar`): `@id(...)` annotations and `permit(...)` / `forbid(...)` authorization rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -285,7 +285,7 @@ _WIX_SEC_RX = re.compile(
 
 def extract_wix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """WiX Installer XML (`.wxs`, `.wxi`): `<?define?>`/`<Wix>` headers and `<Product>`/`<Package>`/`<Fragment>`/`<Feature>`/`<ComponentGroup>` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -330,7 +330,7 @@ _NOMAD_BLK_RX = re.compile(
 
 def extract_nomad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """HashiCorp Nomad (`.nomad`): `variable`/`locals`, `job`, `group`, `task`, `service`, `template` HCL2 blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

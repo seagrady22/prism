@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_aspx_skeleton",
@@ -87,7 +87,7 @@ _ASPX_ID_RX = re.compile(r'\bID\s*=\s*"([^"]+)"', re.I)
 
 def extract_aspx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ASP.NET WebForms / ASP (`.aspx`, `.asp`): `<%@ Page/Register %>` directives, `<script runat=server>`, and server controls."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -165,7 +165,7 @@ _GSP_TAG_RX = re.compile(r"^\s*<(g:[A-Za-z0-9_]+|asset:[A-Za-z0-9_]+|html|head|b
 
 def extract_gsp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Groovy Server Pages (`.gsp`): `<%@ page/taglib %>` directives, `<g:*>` Grails tags, and chunked markup."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -205,7 +205,7 @@ _SLIM_TOP_RX = re.compile(r"^([a-zA-Z#.=-][^\s]*|doctype\b)")
 
 def extract_slim_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ruby Slim Templates (`.slim`): indentation-scoped root elements, Ruby control lines (`-`), and partials."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -247,7 +247,7 @@ _INF_SEC_RX = re.compile(r"^\s*\[([^\]]+)\]\s*(?:;.*)?$")
 
 def extract_win_inf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Windows INF Driver Setup (`.inf`): `[Version]`, `[Manufacturer]`, `[DDInstall]`, `[Strings]` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -283,7 +283,7 @@ _FONT_CHAR_RX = re.compile(r"^(StartChar|STARTCHAR)\s+(.+)")
 
 def extract_sfd_bdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """FontForge SFD / BDF (`.sfd`, `.bdf`): font metadata header and chunked `StartChar`/`STARTCHAR` glyph blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -17,7 +17,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
 from prism.lang_tier9 import _attach_c_doc, _find_brace_or_semi, _mask_c_like_lines
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_vhdl_skeleton",
@@ -94,7 +94,7 @@ def _find_vhdl_semi(masked: Sequence[str], start_idx: int, limit_idx: int) -> in
 
 def extract_vhdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """VHDL (.vhd/.vhdl): library/use imports, entity/architecture/package containers, processes, functions, generates, types."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -373,7 +373,7 @@ def _find_crystal_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> 
 
 def extract_crystal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Crystal (.cr): require imports, class/struct/module/enum containers, def/macro methods, constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -474,7 +474,7 @@ _ADA_TYPE_RX = re.compile(r"^\s*(?:sub)?type\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I
 
 def extract_ada_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ada (.adb/.ads): with/use/pragma imports, package/package body containers, procedures, functions, types."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -655,7 +655,7 @@ def _attach_gleam_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_gleam_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Gleam (.gleam): import headers, pub/private types, functions, and constants with `@external` / `///` attached."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

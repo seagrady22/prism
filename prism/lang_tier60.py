@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_podspec_skeleton",
@@ -70,7 +70,7 @@ _POD_IF_RX = re.compile(r"^\s*(?:if|unless|case|begin|def)\b")
 
 def extract_podspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CocoaPods Podspec (`.podspec`): `Pod::Spec.new` container with nested `subspec`/`test_spec`/`app_spec` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -134,7 +134,7 @@ _CUE_TIME_RX = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*")
 
 def extract_subtitles_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """WebVTT / SubRip (`.vtt`, `.srt`): `WEBVTT`/`STYLE`/`REGION`/`NOTE` headers and chunked timed cue blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -193,7 +193,7 @@ _POD_HEAD_RX = re.compile(r"^=(head[1-4]|pod|encoding|over)\b\s*(.*)$")
 
 def extract_perl_pod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Perl POD (`.pod`): `=head1`..`=head4` documentation sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -242,7 +242,7 @@ _STY_VAR_RX = re.compile(
 
 def extract_latex_pkg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """LaTeX2e / LaTeX3 `expl3` Package & Class (`.sty`, `.cls`): headers, macro/`\\cs_new` defs, variable declarations, and top-level blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -379,7 +379,7 @@ _TPTP_FORM_RX = re.compile(r"^\s*(fof|cnf|tff|thf|tcf|tpi)\s*\(\s*([A-Za-z0-9_']
 
 def extract_tptp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """TPTP Theorem Prover (`.tptp`, `.ax`): `include(...)` directives and `fof`/`cnf`/`tff`/`thf` annotated formulas."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

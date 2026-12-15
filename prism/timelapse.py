@@ -356,10 +356,15 @@ def trace_security_timelapse(
         raise ValueError(f"No git history found for {file_path} in {repo_dir}")
 
     fix_full_set: set[str] = set()
+    unresolved_shas: list[str] = []
     for short in fix_shas:
         full = _git_run(repo_dir, ["rev-parse", short]).strip()
         if full:
             fix_full_set.add(full)
+        else:
+            unresolved_shas.append(short)
+    if fix_shas and not fix_full_set:
+        raise ValueError(f"None of the provided fix SHA(s) resolved in git: {unresolved_shas!r}")
 
     blame_counts: dict[str, int] = {}
     blame_by_fix: dict[str, list[str]] = {}
@@ -452,30 +457,40 @@ def trace_security_timelapse(
 
     t_birth = concrete_frames[0]
     fix_frames = [f for f in concrete_frames if f["is_fix"]]
-    t_first_fix = fix_frames[0] if fix_frames else concrete_frames[-1]
-    t_last_fix = fix_frames[-1] if fix_frames else concrete_frames[-1]
-    first_fix_fidx = concrete_frames.index(t_first_fix)
-    t_pre_fix = concrete_frames[first_fix_fidx - 1] if first_fix_fidx > 0 else t_birth
-
-    dwell_days = _days_between(t_birth["date"], t_first_fix["date"])
-    tail_days = _days_between(t_first_fix["date"], t_last_fix["date"])
     total_file_since_birth = len(history) - (birth_idx or 0)
-    pre_fix_concrete = [f for f in concrete_frames if f["file_commit_idx"] < t_first_fix["file_commit_idx"]]
 
-    if len(fix_frames) >= 3:
-        archetype = "MULTI_PATCH_BYPASS_CHAIN"
-    elif len(pre_fix_concrete) <= 2 and dwell_days >= 365:
-        archetype = "BORN_VULNERABLE_DORMANT"
-    elif len(pre_fix_concrete) >= 3:
-        archetype = "ACCRETION_EROSION_DRIFT"
+    if fix_frames:
+        t_first_fix = fix_frames[0]
+        t_last_fix = fix_frames[-1]
+        first_fix_fidx = concrete_frames.index(t_first_fix)
+        t_pre_fix = concrete_frames[first_fix_fidx - 1] if first_fix_fidx > 0 else t_birth
+        dwell_days = _days_between(t_birth["date"], t_first_fix["date"])
+        tail_days = _days_between(t_first_fix["date"], t_last_fix["date"])
+        pre_fix_concrete = [f for f in concrete_frames if f["file_commit_idx"] < t_first_fix["file_commit_idx"]]
+        if len(fix_frames) >= 3:
+            archetype = "MULTI_PATCH_BYPASS_CHAIN"
+        elif len(pre_fix_concrete) <= 2 and dwell_days >= 365:
+            archetype = "BORN_VULNERABLE_DORMANT"
+        elif len(pre_fix_concrete) >= 3:
+            archetype = "ACCRETION_EROSION_DRIFT"
+        else:
+            archetype = "BORN_VULNERABLE_ACUTE"
+        overall_patch_quality = assess_patch_quality(t_pre_fix["fn_metrics"], t_last_fix["fn_metrics"])
+        first_fix_date: str | None = t_first_fix["date"]
+        first_fix_sha: str | None = t_first_fix["sha"]
+        last_fix_date: str | None = t_last_fix["date"]
+        last_fix_sha: str | None = t_last_fix["sha"]
     else:
-        archetype = "BORN_VULNERABLE_ACUTE"
-
-    overall_patch_quality = (
-        assess_patch_quality(t_pre_fix["fn_metrics"], t_last_fix["fn_metrics"])
-        if fix_frames
-        else assess_patch_quality(t_birth["fn_metrics"], concrete_frames[-1]["fn_metrics"])
-    )
+        t_pre_fix = t_birth
+        dwell_days = 0
+        tail_days = 0
+        pre_fix_concrete = []
+        archetype = "NO_FIX_SPECIFIED"
+        overall_patch_quality = assess_patch_quality(t_birth["fn_metrics"], concrete_frames[-1]["fn_metrics"])
+        first_fix_date = None
+        first_fix_sha = None
+        last_fix_date = None
+        last_fix_sha = None
 
     return {
         "repo": repo_dir.name,
@@ -484,10 +499,10 @@ def trace_security_timelapse(
         "archetype": archetype,
         "birth_date": t_birth["date"],
         "birth_sha": t_birth["sha"],
-        "first_fix_date": t_first_fix["date"],
-        "first_fix_sha": t_first_fix["sha"],
-        "last_fix_date": t_last_fix["date"],
-        "last_fix_sha": t_last_fix["sha"],
+        "first_fix_date": first_fix_date,
+        "first_fix_sha": first_fix_sha,
+        "last_fix_date": last_fix_date,
+        "last_fix_sha": last_fix_sha,
         "dwell_days": dwell_days,
         "patch_tail_days": tail_days,
         "total_file_commits_since_birth": total_file_since_birth,

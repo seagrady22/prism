@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_sas_skeleton",
@@ -84,7 +84,7 @@ _SAS_LET_RX = re.compile(r"^\s*%let\s+([A-Za-z_][A-Za-z0-9_]*)", re.I)
 
 def extract_sas_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SAS (`.sas`): `%include`/`libname`/`options`, `%macro ... %mend;`, `data`/`proc ... run;/quit;`, `%let`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -185,7 +185,7 @@ _ADO_MATA_FN_RX = re.compile(r"^\s*(?:(?:real|complex|string|pointer|transmorphi
 
 def extract_stata_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Stata (`.ado`): `program define ... end` commands and embedded `mata ... end` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -258,7 +258,7 @@ _PS_DSC_RX = re.compile(r"^%%(BeginProlog|BeginSetup|BeginResource|BeginDocument
 
 def extract_postscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PostScript (`.ps`): DSC section markers (`%%BeginProlog`, `%%Page`, `%%Trailer`) and `/name { ... } def` procedures."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -360,7 +360,7 @@ _NINJA_VAR_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
 
 def extract_ninja_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ninja Build (`.ninja`): `include`/`subninja`, `rule`, `build`, `pool`, `default`, and top-level variable groups."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -455,7 +455,7 @@ _POV_OBJ_RX = re.compile(
 
 def extract_povray_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """POV-Ray (`.pov`): `#version`/`#include`, `#macro ... #end`, `#declare`/`#local`, and top-level scene/CSG blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

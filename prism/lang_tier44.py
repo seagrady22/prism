@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_m4_skeleton",
@@ -73,7 +73,7 @@ _M4_CMT_RX = re.compile(r"^\s*(?:dnl\b|#)")
 
 def extract_m4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU M4 / Autoconf (`.m4`/`.ac`): `m4_include`/`AC_INIT`, `AC_DEFUN`/`m4_define`/`define`, macro invocations."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -186,7 +186,7 @@ _PEG_NEXT_EQ_RX = re.compile(r"^\s*(?:=|<-)")
 
 def extract_peg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PEG/Peggy (`.peg`/`.pegjs`/`.peggy`): `{{ ... }}` / `{ ... }` initializer blocks and column-0 grammar rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -260,7 +260,7 @@ _AVDL_FIX_RX = re.compile(r"^\s*fixed\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 def extract_avdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apache Avro IDL (`.avdl`): `protocol` container, `import`, `record`/`error`/`enum`/`fixed`, RPC methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -356,7 +356,7 @@ _CDDL_RULE_RX = re.compile(r"^([A-Za-z@$][A-Za-z0-9_.@-]*)\s*(?:<[^>]+>)?\s*(?:/
 
 def extract_cddl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """IETF CDDL (`.cddl`): column-0 type/group rules `name = ...`, `name /= ...`, `name //= ...`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -405,7 +405,7 @@ _ISS_PAS_RX = re.compile(r"^\s*(?:function|procedure)\s+([A-Za-z_][A-Za-z0-9_]*)
 
 def extract_inno_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Inno Setup (`.iss`): `#define`/`#include`, `[Setup]`/`[Files]`/`[Registry]` sections, `[Code]` Pascal functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -359,15 +359,25 @@ def evaluate_gut_feeling(
 # ---------------------------------------------------------------------------
 
 
-def _normalize_body(text: str) -> str:
-    """Whitespace & comment-insensitive canonical body representation."""
+from prism.skeleton_types import is_comment_line as _is_line_comment
+
+
+def _normalize_body(text: str, path: str = "") -> str:
+    """Indentation- and semantics-preserving canonical body representation (comments ignored per language)."""
+    from prism.skeleton_types import split_source_lines
+
     kept: list[str] = []
-    for ln in text.splitlines():
-        if _COMMENT_LINE_RX.match(ln):
+    for ln in split_source_lines(text):
+        stripped = ln.strip()
+        if not stripped:
             continue
-        norm = _WS_RUN_RX.sub(" ", ln).strip()
-        if norm:
-            kept.append(norm)
+        if _is_line_comment(stripped, path):
+            continue
+        # Preserve leading indentation (critical for Python/YAML/Makefile control flow!)
+        indent_len = len(ln) - len(ln.lstrip(" \t"))
+        indent = ln[:indent_len]
+        body_norm = _WS_RUN_RX.sub(" ", stripped)
+        kept.append(f"{indent}{body_norm}")
     return "\n".join(kept)
 
 
@@ -383,16 +393,18 @@ def compute_node_ids(
         `SummingNode.h:87-88`), so editing one symbol updates only its own
         `nodeID` and parent file `subgraph_id` while leaving siblings untouched.
     """
+    from prism.skeleton_types import split_source_lines
+
     event_node_ids: dict[str, str] = {}
     per_file: dict[str, list[tuple[str, str]]] = defaultdict(list)
     lines_cache: dict[str, list[str]] = {}
 
     for ev in events:
         if ev.path not in lines_cache:
-            lines_cache[ev.path] = sources_by_path.get(ev.path, "").splitlines()
+            lines_cache[ev.path] = split_source_lines(sources_by_path.get(ev.path, ""))
         lines = lines_cache[ev.path]
         snippet = "\n".join(lines[max(0, ev.start_line - 1) : min(len(lines), ev.end_line)])
-        norm = _normalize_body(snippet)
+        norm = _normalize_body(snippet, path=ev.path)
         digest = hashlib.sha256(f"{ev.kind}\0{norm}".encode("utf-8", errors="replace")).hexdigest()[:12]
         event_node_ids[ev.event_id] = digest
         per_file[ev.path].append((ev.event_id, digest))
@@ -589,17 +601,25 @@ def _deserialize_event(d: Mapping[str, Any], *, target_path: str | None = None) 
     eid = str(d["event_id"])
     if new_path != old_path and eid.startswith(old_path + "::"):
         eid = new_path + "::" + eid.split("::", 1)[1]
+    ev_band = str(d["band"])
+    s_ln = int(d["start_line"])
+    e_ln = int(d["end_line"])
+    addr_tok = (
+        estimate_tokens(f"[{ev_band}:{eid} L{s_ln}-{e_ln}]")
+        if new_path != old_path
+        else int(d["addr_tokens"])
+    )
     return SkeletonEvent(
         event_id=eid,
         path=new_path,
-        start_line=int(d["start_line"]),
-        end_line=int(d["end_line"]),
+        start_line=s_ln,
+        end_line=e_ln,
         kind=str(d["kind"]),
-        band=str(d["band"]),
+        band=ev_band,
         signature=str(d["signature"]),
         raw_tokens=int(d["raw_tokens"]),
         stub_tokens=int(d["stub_tokens"]),
-        addr_tokens=int(d["addr_tokens"]),
+        addr_tokens=addr_tok,
         novelty_crest=float(d["novelty_crest"]),
         section_progress=float(d["section_progress"]),
         full_tokens=int(d["full_tokens"]),
@@ -669,10 +689,13 @@ class SummaryBlockCache:
         parser_version: str = PARSER_CACHE_VERSION,
     ) -> tuple[tuple[SkeletonEvent, ...], SummaryBlockEnvelope]:
         """Return cached ``(events, envelope)`` on SHA hit, or extract & persist on miss."""
+        from prism.skeleton import infer_se_band
+
         raw_bytes = source.encode("utf-8", errors="replace")
         sha = self.hash_bytes(raw_bytes)
         suf = Path(path).suffix.lower()
-        key_ver = f"{parser_version}:{band or ''}"
+        eff_band = band or infer_se_band(path)
+        key_ver = f"{parser_version}:{eff_band}"
 
         with self._connect() as conn:
             row = conn.execute(
@@ -800,9 +823,12 @@ class SummaryBlockCache:
         parser_version: str = PARSER_CACHE_VERSION,
     ) -> SummaryBlockEnvelope | None:
         """O(1) Audacity-style MinMaxRMS envelope lookup without deserializing events."""
+        from prism.skeleton import infer_se_band
+
         sha = self.hash_bytes(source_bytes)
         suf = Path(path).suffix.lower()
-        key_ver = f"{parser_version}:{band or ''}"
+        eff_band = band or infer_se_band(path)
+        key_ver = f"{parser_version}:{eff_band}"
         with self._connect() as conn:
             row = conn.execute(
                 """

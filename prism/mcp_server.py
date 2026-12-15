@@ -2329,10 +2329,21 @@ class PrismMCPServer:
                 focus_cue_ids=cue_ids,
                 note=filtered_note,
             )
-            delta_text = turn.prompt_text[prior_len:]
             delay_tap = format_delay_tap(turn.turn_index, turn.prefix_sha256, rec.tap_digest)
             if delay_tap:
-                delta_text = f"{delta_text.rstrip()}\n{delay_tap}\n"
+                # Append the delay tap into the session transcript itself so accumulated deltas and
+                # `include_full_prompt` remain byte-identical with accurate token totals.
+                tap_chunk = f"\n{delay_tap}\n"
+                rec.session._deltas.append(tap_chunk)
+                full_prompt_now = rec.session.frozen_prefix + "".join(rec.session._deltas)
+                delta_text = full_prompt_now[prior_len:]
+                delta_tok_total = estimate_tokens(delta_text) if delta_text else 0
+                total_prompt_tok = estimate_tokens(full_prompt_now)
+            else:
+                full_prompt_now = turn.prompt_text
+                delta_text = full_prompt_now[prior_len:]
+                delta_tok_total = turn.appended_delta_tokens
+                total_prompt_tok = turn.total_prompt_tokens
             active_turn_ids = list(dict.fromkeys([*hyd_ids, *cue_ids]))
             ev_bands = {ev.event_id: ev.band for ev in rec.session.events}
             doppler_info = doppler_trajectory_shift(
@@ -2344,7 +2355,6 @@ class PrismMCPServer:
                 stale_paths=stale_files,
             )
 
-            delta_tok_total = turn.appended_delta_tokens + (estimate_tokens(delay_tap) if delay_tap else 0)
             envelope_info = update_session_envelope(rec.envelope_state, delta_tok_total)
 
         delta_out: dict[str, Any] = {
@@ -2353,10 +2363,10 @@ class PrismMCPServer:
             "session_id": raw_sid,
             "turn_index": turn.turn_index,
             "prefix_sha256": turn.prefix_sha256,
-            "prefix_intact": turn.prefix_intact,
+            "prefix_intact": full_prompt_now.startswith(rec.session.frozen_prefix),
             "cached_prefix_tokens": turn.cached_prefix_tokens,
             "appended_delta_tokens": delta_tok_total,
-            "total_prompt_tokens": turn.total_prompt_tokens,
+            "total_prompt_tokens": total_prompt_tok,
             "stale": bool(stale_files),
             "stale_files": stale_files,
             "missing_ids": missing_hyd + missing_cues,
@@ -2375,7 +2385,7 @@ class PrismMCPServer:
                 "re-start session or prism_hydrate before editing."
             )
         if include_full_prompt:
-            delta_out["prompt_text"] = turn.prompt_text
+            delta_out["prompt_text"] = full_prompt_now
         return delta_out
 
     # -----------------------------------------------------------------------
@@ -2769,6 +2779,7 @@ class PrismMCPServer:
             _prefer_raw, _cost_meta = should_passthrough_cost_based(raw_total, _single_skel_est)
             cost_passthrough_info = {"prefer_raw": _prefer_raw, **_cost_meta}
         req_preset = str(arguments.get("preset", "") or "").strip().upper()
+        compact_response = bool(arguments.get("compact", False))
         pkt_cache_key = (
             tuple((fp.label, fp.sha256) for fp in fingerprints),
             task,
@@ -2779,17 +2790,29 @@ class PrismMCPServer:
             req_preset,
             bool(arguments.get("gut_feeling", True)),
             arguments.get("collapse_gaps"),
+            compact_response,
         )
         # OpenCV ocl.cpp bounded-slack best-fit packet reuse (<=12.5% oversize slack or exact hit)
         cache_hit, cached_res, cache_meta = self._packet_cache.get(pkt_cache_key, budget_tokens)
         if cache_hit and isinstance(cached_res, dict):
             out_cached = {**cached_res, "packet_cache": cache_meta}
-            if skel_events and "node_delta" not in out_cached:
+            if skel_events:
                 curr_nids, _ = compute_node_ids(skel_events, skel_sources)
+                skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
                 with self._lock:
-                    prev_sub = {k: v for k, v in self._last_node_ids.items() if k in curr_nids}
+                    prev_sub = {
+                        k: v
+                        for k, v in self._last_node_ids.items()
+                        if k.startswith(skel_path_prefixes) or k in curr_nids
+                    }
                     if prev_sub:
                         out_cached["node_delta"] = diff_node_states(prev_sub, curr_nids).to_dict()
+                    else:
+                        out_cached.pop("node_delta", None)
+                    for k in list(prev_sub):
+                        if k not in curr_nids:
+                            self._last_node_ids.pop(k, None)
+                    self._last_node_ids.update(curr_nids)
             return out_cached
 
         if req_preset in KNOB_PRESETS:
@@ -2992,11 +3015,19 @@ class PrismMCPServer:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
 
-            # Tracktion `nodeID` delta against previous packet reads in this server
+            # Tracktion `nodeID` delta against previous packet reads in this server (file-scoped so removals appear!)
             curr_nids, _ = compute_node_ids(skel_events, skel_sources)
+            skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
             with self._lock:
-                prev_sub = {k: v for k, v in self._last_node_ids.items() if k in curr_nids}
+                prev_sub = {
+                    k: v
+                    for k, v in self._last_node_ids.items()
+                    if k.startswith(skel_path_prefixes) or k in curr_nids
+                }
                 node_delta_info = diff_node_states(prev_sub, curr_nids).to_dict() if prev_sub else None
+                for k in list(prev_sub):
+                    if k not in curr_nids:
+                        self._last_node_ids.pop(k, None)
                 self._last_node_ids.update(curr_nids)
 
             # Audacity `FrameStats` (excludes unparsed 0-event files from effective ratio!)
@@ -3137,6 +3168,19 @@ class PrismMCPServer:
             "omitted_event_ids": omitted_ids[:50],
             "packet": packet,
         }
+        if compact_response:
+            return {
+                "ok": True,
+                "mode": mode,
+                "raw_tokens": raw_total,
+                "packet_tokens": pkt_tokens,
+                "budget_tokens": budget_tokens,
+                "compression_ratio": ratio,
+                "savings_pct": savings_pct,
+                "truncated": truncated,
+                "omitted_events": omitted_count,
+                "packet": packet,
+            }
         if frame_stats is not None:
             result["frame_stats"] = frame_stats
         if token_ledger is not None:
@@ -3568,6 +3612,34 @@ def serve_stdio(
 
         line = raw_line.strip()
         if not line:
+            continue
+
+        # Guard deeply nested JSON frames before json.loads() so iterative decoders (Python 3.15+)
+        # cannot allocate tens of thousands of nested containers on a single frame.
+        _depth = 0
+        _in_str = False
+        _esc = False
+        _too_deep = False
+        for _ch in line:
+            if _in_str:
+                if _esc:
+                    _esc = False
+                elif _ch == "\\":
+                    _esc = True
+                elif _ch == '"':
+                    _in_str = False
+            elif _ch == '"':
+                _in_str = True
+            elif _ch == "{" or _ch == "[":
+                _depth += 1
+                if _depth > 256:
+                    _too_deep = True
+                    break
+            elif _ch == "}" or _ch == "]":
+                _depth -= 1
+        if _too_deep:
+            if not _emit(_jsonrpc_error(None, -32700, "Parse error: JSON nesting depth exceeded")):
+                break
             continue
 
         try:

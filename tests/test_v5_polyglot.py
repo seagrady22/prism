@@ -1927,11 +1927,18 @@ def test_tier20_dafny_koka_bicep_dockerfile_meson_extractors() -> None:
     assert any(e.event_id.endswith("::libpw") and e.kind == "class" for e in mevs)
 
     # 6. Wave 26 real-OSS regressions:
-    # (a) GNU C form-feed `^L` (`\f`) must stay aligned with `splitlines()` (`emacs_c`/`grub_c`)
+    # (a) GNU C form-feed `^L` (`\f`) must stay aligned with `split_source_lines()` AND hydrate losslessly
+    from prism.skeleton import hydrate_spans
+    from prism.skeleton_types import split_source_lines
+
     gnu_c = "#include <stdio.h>\n\f\nint Vcoding_system;\nvoid init_coding(void) {\n  Vcoding_system = 1;\n}\n"
     gce = extract_skeleton(gnu_c, "coding.c")
-    _assert_disjoint_invariants(gce, len(gnu_c.splitlines()))
-    assert any(e.event_id.endswith("::Vcoding_system") and "Vcoding_system" in e.signature for e in gce)
+    _assert_disjoint_invariants(gce, len(split_source_lines(gnu_c)))
+    v_ev = next(e for e in gce if e.event_id.endswith("::Vcoding_system"))
+    f_ev = next(e for e in gce if e.event_id.endswith("::init_coding"))
+    assert "Vcoding_system" in v_ev.signature
+    assert "int Vcoding_system;" in hydrate_spans(gce, {"coding.c": gnu_c}, [v_ev.event_id])[0].source
+    assert "void init_coding(void)" in hydrate_spans(gce, {"coding.c": gnu_c}, [f_ev.event_id])[0].source
 
     # (b) Elixir Nx/Axon `defn`/`defnp` functions (`axon_ex` layers.ex)
     ex_nx = "defmodule Axon.Layers do\n  defnp dense_impl(x, w) do\n    x\n  end\n  defn dense(x, w) do\n    dense_impl(x, w)\n  end\nend\n"

@@ -44,6 +44,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import signal
 import subprocess
@@ -269,13 +270,14 @@ class SystemGovernorClock:
 
 @dataclass(frozen=True)
 class GovernorDecision:
-    """Outcome of `RateGovernor.acquire`; pass `probe` back into `record(...)`."""
+    """Outcome of `RateGovernor.acquire`; pass `probe` (and `probe_token`) back into `record(...)`."""
 
     allowed: bool
     reason: str
     wait_s: float = 0.0
     probe: bool = False
     bucket: str = ""
+    probe_token: int = 0
 
 
 @dataclass
@@ -285,6 +287,7 @@ class _GovernorGate:
     consecutive_opens: int = 0
     probe_in_flight: bool = False
     probe_started: float = 0.0
+    probe_token: int = 0
     remaining: int | None = None
     reset_at: float = 0.0
 
@@ -446,12 +449,15 @@ class RateGovernor:
                     gate.remaining = None
                 elif gate.remaining <= self.essential_reserve:
                     return GovernorDecision(False, "non_essential_shed", gate.reset_at - now, False, key)
+            probe_tok = 0
             for g, takes in ((self._global, g_probe), (gate, b_probe)):
                 if takes:
                     g.probe_in_flight = True
                     g.probe_started = now
+                    g.probe_token += 1
+                    probe_tok = max(probe_tok, g.probe_token)
             probe = g_probe or b_probe
-            return GovernorDecision(True, "probe" if probe else "ok", 0.0, probe, key)
+            return GovernorDecision(True, "probe" if probe else "ok", 0.0, probe, key, probe_tok)
 
     def acquire_blocking(
         self,
@@ -483,6 +489,7 @@ class RateGovernor:
         retry_after_s: float | None = None,
         bucket_hash: str | None = None,
         probe: bool = False,
+        probe_token: int | None = None,
         global_scope: bool = False,
         remaining: int | None = None,
         reset_after_s: float | None = None,
@@ -499,15 +506,18 @@ class RateGovernor:
             if status in _PERMANENT_FAILURE_STATUSES and subject_key:
                 self._forbidden[subject_key] = (now + self.forbidden_ttl_s, status)
             if status == 429:
-                self._open_gate_locked(self._global if global_scope else gate, now, retry_after_s)
+                target_g = self._global if global_scope else gate
+                if not (probe and probe_token is not None and probe_token != target_g.probe_token):
+                    self._open_gate_locked(target_g, now, retry_after_s)
                 if probe:
-                    # A probe that held the *other* gate's slot proved nothing about it: release.
                     other = gate if global_scope else self._global
-                    if other.state == "half_open":
+                    if other.state == "half_open" and (probe_token is None or probe_token == other.probe_token):
                         other.probe_in_flight = False
             elif probe:
                 for g in (self._global, gate):
                     if g.state == "half_open" and g.probe_in_flight:
+                        if probe_token is not None and probe_token != g.probe_token:
+                            continue  # stale probe superseded by a replacement probe
                         if status >= 500:
                             self._open_gate_locked(g, now, None)  # inconclusive: stay protected
                         else:
@@ -786,6 +796,15 @@ _CODEX_MODEL_PRICING_PER_1M: dict[str, tuple[float, float, float]] = {
 _ALLOWED_CODEX_SANDBOX_MODES: frozenset[str] = frozenset({"read-only", "workspace-write"})
 _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _CODEX_MCP_TABLE_RE = re.compile(r"^\s*\[mcp_servers\.([A-Za-z0-9_-]+)\]\s*$")
+_WORKER_FAULT_RE = re.compile(r"(?im)^\s*(?:[-*]\s*)?verdict\s*[:=]\s*\*{0,2}FAULT\b")
+
+
+def _norm_rel_path(path: str) -> str:
+    """Normalize a repo-relative path without stripping leading dots from dotfiles (e.g. `.config/x`)."""
+    s = str(path).replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
 
 _ROLE_SPECS: tuple[tuple[str, str, float, float], ...] = (
     ("core-domain", "+X(front-focus)+0Z(domain)", 0.0, 0.0),
@@ -874,14 +893,16 @@ def build_prism_mcp_config(
     """Generate a hardened `--mcp-config` JSON object confining `prism-mcp` strictly to `allowed_roots`."""
     py = python_exe or sys.executable
     pkg_dir = os.path.realpath(str(prism_repo_dir or _PRISM_PACKAGE_ROOT))
-    args = ["-m", "prism.mcp_server"]
+    # Python 3.11+ `-P` prevents placing untrusted target repo `cwd` ahead of PYTHONPATH on sys.path.
+    args = (["-P"] if sys.version_info >= (3, 11) else []) + ["-m", "prism.mcp_server"]
+    base_len = len(args)
     seen: set[str] = set()
     for r in allowed_roots:
         real_r = os.path.realpath(os.path.expanduser(str(r)))
         if real_r not in seen:
             seen.add(real_r)
             args.extend(["--root", real_r])
-    if len(args) == 2:
+    if len(args) == base_len:
         raise ValueError("build_prism_mcp_config requires at least one allowed root.")
     return {
         "mcpServers": {
@@ -1271,9 +1292,13 @@ def parse_codex_jsonl_output(
         cost_usd = 0.0
         cost_estimated = False
 
-    incomplete_stream = (turns_started > 0 or bool(thread_id)) and turns_completed == 0
+    incomplete_stream = (turns_started > turns_completed) or (
+        (turns_started > 0 or bool(thread_id)) and turns_completed == 0
+    )
     is_error = saw_failure or incomplete_stream
-    err_msg = "; ".join(error_messages) if error_messages else ("Codex stream ended before turn.completed" if incomplete_stream else "")
+    err_msg = "; ".join(error_messages) if error_messages else (
+        "Codex stream ended before turn.completed" if incomplete_stream else ""
+    )
     chosen_msgs = final_messages if final_messages else agent_messages
     result_text = "\n\n".join(chosen_msgs) if chosen_msgs else err_msg
 
@@ -1727,7 +1752,8 @@ def plan_tag_team(
 
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     digest = hashlib.sha256(f"{real_root}|{task}|{','.join(files)}".encode("utf-8")).hexdigest()[:6]
-    run_id = f"tagteam-{ts}-{digest}"
+    nonce = secrets.token_hex(2)
+    run_id = f"tagteam-{ts}-{digest}-{nonce}"
 
     return TagTeamPlan(
         run_id=run_id,
@@ -1831,7 +1857,7 @@ def _git_worktree_changed_files(cwd: str, *, base_ref: str = "") -> list[str]:
     seen: set[str] = set()
 
     def _add(p: str) -> None:
-        norm = p.replace("\\", "/").lstrip("./")
+        norm = _norm_rel_path(p)
         if norm and norm not in seen:
             seen.add(norm)
             changed.append(norm)
@@ -1882,6 +1908,17 @@ def _extract_worker_telemetry(ev: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _slice_latest_run_events(events: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return events belonging to the latest `plan` run in `board.jsonl` (preserving legacy boards)."""
+    last_plan_idx = -1
+    for idx, ev in enumerate(events):
+        if ev.get("event") == "plan":
+            last_plan_idx = idx
+    if last_plan_idx <= 0:
+        return list(events)
+    return list(events[last_plan_idx:])
+
+
 def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     """Aggregate a Tag-Team run's `board.jsonl` into a compact `<600`-tok handoff baton.
 
@@ -1895,7 +1932,8 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     if not board_path.is_file():
         raise FileNotFoundError(f"Tag-Team board not found: {board_path}")
 
-    events = [json.loads(ln) for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    all_events = [json.loads(ln) for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    events = _slice_latest_run_events(all_events)
     plan_ev = next((e for e in events if e.get("event") == "plan"), {})
     raw_done_evs = [e for e in events if e.get("event") == "worker_done"]
 
@@ -1939,17 +1977,23 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
 
     file_writers: dict[str, list[str]] = {}
     out_of_scope: dict[str, list[str]] = {}
+    unverified_writable: list[str] = []
     worker_rows: list[dict[str, Any]] = []
+    plan_writable = plan_ev.get("readonly") is False
 
     for ev in done_evs:
         wid = str(ev.get("worker_id", ""))
         wt = ev.get("worktree")
         base_sha = str(ev.get("base_sha", ""))
-        owned = {str(p).replace("\\", "/").lstrip("./") for p in (ev.get("owned_paths") or ())}
+        owned = {_norm_rel_path(p) for p in (ev.get("owned_paths") or ())}
         if "changed_files" in ev and isinstance(ev["changed_files"], list):
-            dirty = [str(p).replace("\\", "/").lstrip("./") for p in ev["changed_files"]]
+            dirty = [_norm_rel_path(p) for p in ev["changed_files"]]
+        elif wt and os.path.isdir(wt):
+            dirty = _git_worktree_changed_files(wt, base_ref=base_sha)
         else:
-            dirty = _git_worktree_changed_files(wt, base_ref=base_sha) if (wt and os.path.isdir(wt)) else []
+            dirty = []
+            if plan_writable and ev.get("ok"):
+                unverified_writable.append(wid)
         for f in dirty:
             file_writers.setdefault(f, []).append(wid)
             if owned and f not in owned:
@@ -1990,11 +2034,18 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     else:
         tel_label = "RUNNER TELEMETRY"
 
+    if overlaps:
+        disjoint_status = f"COLLISION on {sorted(overlaps)}"
+    elif unverified_writable:
+        disjoint_status = f"UNVERIFIED (writable without isolated worktree: {unverified_writable})"
+    else:
+        disjoint_status = "CLEAN (0 overlaps)"
+
     lines = [
         f"# PRISM TAG-TEAM RELAY BATON | run={plan_ev.get('run_id', sdir.name)} | workers={len(worker_rows)}",
         f"# BRIEF COMPRESSION: {plan_ev.get('raw_tokens', 0):,} raw -> {plan_ev.get('brief_tokens', 0):,} brief",
         f"# {tel_label}: in={tot_in:,} cache_create={tot_cache_create:,} cache_read={tot_cache_read:,} ({agg_cache_pct:.1f}% hit) out={tot_out:,} cost=${tot_cost:.4f}",
-        f"# CH.10 DISJOINT CHECK: {'CLEAN (0 overlaps)' if not overlaps else f'COLLISION on {sorted(overlaps)}'}",
+        f"# CH.10 DISJOINT CHECK: {disjoint_status}",
     ]
     if out_of_scope:
         lines.append(f"# OWNERSHIP SCOPE VIOLATION: {out_of_scope}")
@@ -2010,7 +2061,13 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
         )
     baton_md = "\n".join(lines) + "\n"
     baton_obj: dict[str, Any] = {
-        "ok": all(r["ok"] for r in worker_rows) and not overlaps and not out_of_scope and not missing_worker_count,
+        "ok": (
+            all(r["ok"] for r in worker_rows)
+            and not overlaps
+            and not out_of_scope
+            and not missing_worker_count
+            and not unverified_writable
+        ),
         "run_id": plan_ev.get("run_id", sdir.name),
         "workers": worker_rows,
         "expected_workers": expected_workers,
@@ -2018,6 +2075,7 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
         "consolidated_retries": consolidated_retries,
         "overlapping_writes": overlaps,
         "out_of_scope_writes": out_of_scope,
+        "unverified_writable_workers": unverified_writable,
         "telemetry": {
             "input_tokens": tot_in,
             "cache_creation_tokens": tot_cache_create,
@@ -2040,7 +2098,8 @@ def inspect_tag_team_status(state_dir: str | Path) -> dict[str, Any]:
     board_path = sdir / "board.jsonl"
     if not board_path.is_file():
         raise FileNotFoundError(f"Tag-Team board not found: {board_path}")
-    events = [json.loads(ln) for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    all_events = [json.loads(ln) for ln in board_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    events = _slice_latest_run_events(all_events)
     plan_ev = next((e for e in events if e.get("event") == "plan"), {})
     started = {e["worker_id"]: e for e in events if e.get("event") == "worker_start"}
     done = {e["worker_id"]: e for e in events if e.get("event") == "worker_done"}
@@ -2105,7 +2164,8 @@ def run_tag_team(
     wt_root: Path | None = validate_worktree_base(worktree_base, repo_root=plan.root) if worktree_base is not None else None
     eff_readonly = bool(readonly) if readonly is not None else (wt_root is None and permission_mode in (None, "plan", "dontAsk"))
     eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "dontAsk")
-    codex_disable_mcps: tuple[str, ...] = _discover_codex_other_mcp_servers() if (runner == "codex" and strict_mcp) else ()
+    # Under strict_mcp=True, Codex uses --ignore-user-config directly (no redundant user-config disables needed).
+    codex_disable_mcps: tuple[str, ...] = ()
     codex_model = resolve_codex_model(model) if runner == "codex" else None
 
     sample_mcp_cfg = build_prism_mcp_config([plan.root])
@@ -2170,6 +2230,7 @@ def run_tag_team(
             "event": "plan",
             "run_id": plan.run_id,
             "runner": runner,
+            "readonly": eff_readonly,
             "workers": len(plan.workers),
             "delay_lines": plan.delay_lines_required,
             "raw_tokens": plan.raw_tokens_total,
@@ -2181,17 +2242,19 @@ def run_tag_team(
         t0 = time.perf_counter()
         cwd = plan.root
         wt_path: Path | None = None
+        wt_created = False
         base_sha = ""
         worker_tel: dict[str, Any] | None = None
         summary_excerpt = ""
 
         def _finish(res_dict: dict[str, Any]) -> dict[str, Any]:
-            if rollback_on_fail and not res_dict.get("ok") and wt_path is not None and wt_path.is_dir():
+            if rollback_on_fail and not res_dict.get("ok") and wt_created and wt_path is not None and wt_path.is_dir():
                 tx = WorktreeTransactionScope(wt_path, base_sha=base_sha, enabled=True)
                 res_dict["rolled_back"] = tx.rollback()
             board_rec: dict[str, Any] = {
                 "ts": time.time(),
                 "event": "worker_done",
+                "run_id": plan.run_id,
                 "worker_id": w.worker_id,
                 "stage": w.stage,
                 "owned_paths": w.owned_paths,
@@ -2217,13 +2280,13 @@ def run_tag_team(
             try:
                 with _GIT_WORKTREE_LOCK:
                     wt_root.mkdir(parents=True, exist_ok=True)
-                    wt_path = wt_root / f"{plan.run_id}-{w.worker_id}"
+                    cand_wt = wt_root / f"{plan.run_id}-{w.worker_id}"
                     branch = f"tag-team/{plan.run_id}/{w.worker_id}"
                     sha_p = subprocess.run(["git", "-C", plan.root, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
                     if sha_p.returncode == 0:
                         base_sha = sha_p.stdout.strip()
                     wt_proc = subprocess.run(
-                        ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(wt_path), "HEAD"],
+                        ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(cand_wt), "HEAD"],
                         capture_output=True,
                         text=True,
                         timeout=30,
@@ -2254,6 +2317,8 @@ def run_tag_team(
                     "error": summary_excerpt,
                     "duration_s": round(time.perf_counter() - t0, 2),
                 })
+            wt_path = cand_wt
+            wt_created = True
             cwd = str(wt_path)
 
         mcp_cfg_path: Path | None = None
@@ -2312,8 +2377,13 @@ def run_tag_team(
                     (part_out or "") + ("\n--- STDERR ---\n" + part_err if part_err else ""),
                     encoding="utf-8",
                 )
+                # Preserve completed-turn telemetry from partial stdout on timeout so spend is never undercounted
+                if runner == "claude" and part_out:
+                    worker_tel = parse_claude_json_output(part_out)
+                elif runner == "codex" and part_out:
+                    worker_tel = parse_codex_jsonl_output(part_out, model=codex_model)
                 summary_excerpt = f"Timed out after {timeout_seconds}s"
-                return _finish({
+                timeout_res: dict[str, Any] = {
                     "worker_id": w.worker_id,
                     "stage": w.stage,
                     "role": w.role,
@@ -2323,7 +2393,15 @@ def run_tag_team(
                     "exit_code": 124,
                     "error": summary_excerpt,
                     "duration_s": round(time.perf_counter() - t0, 2),
-                })
+                }
+                if worker_tel is not None:
+                    tel_clean = {k: v for k, v in worker_tel.items() if k != "result_text"}
+                    timeout_res["runner_telemetry"] = tel_clean
+                    if runner == "claude":
+                        timeout_res["claude_telemetry"] = tel_clean
+                    elif runner == "codex":
+                        timeout_res["codex_telemetry"] = tel_clean
+                return _finish(timeout_res)
 
             if runner == "claude":
                 worker_tel = parse_claude_json_output(stdout_txt or "")
@@ -2340,6 +2418,14 @@ def run_tag_team(
             )
             comp_log = compress_log(raw_out, kind="auto", max_tokens=600)
             summary_excerpt = " ".join(comp_log["output"].splitlines()[:3])[:260]
+            missing_structured = runner in ("claude", "codex") and worker_tel is None
+            declared_fault = bool(_WORKER_FAULT_RE.search(raw_out or ""))
+            worker_ok = (
+                proc.returncode == 0
+                and not missing_structured
+                and not (worker_tel and worker_tel.get("is_error"))
+                and not declared_fault
+            )
             res: dict[str, Any] = {
                 "worker_id": w.worker_id,
                 "stage": w.stage,
@@ -2347,7 +2433,8 @@ def run_tag_team(
                 "owned_paths": w.owned_paths,
                 "worktree": str(wt_path) if wt_path else None,
                 "mcp_config": str(mcp_cfg_path) if mcp_cfg_path else None,
-                "ok": proc.returncode == 0 and not (worker_tel and worker_tel.get("is_error")),
+                "ok": worker_ok,
+                "verdict": "FAULT" if declared_fault else None,
                 "exit_code": proc.returncode,
                 "duration_s": round(time.perf_counter() - t0, 2),
                 "raw_log_tokens": comp_log["raw_tokens"],
@@ -2426,14 +2513,22 @@ def run_tag_team(
             break
 
     results.sort(key=lambda r: (r["stage"], r["worker_id"]))
-    all_ok = (len(results) == len(plan.workers)) and all(r["ok"] for r in results)
+    baton = build_relay_baton(base_state)
+    all_ok = (len(results) == len(plan.workers)) and all(r["ok"] for r in results) and baton["ok"]
     _append_board(
         board_path,
-        {"ts": time.time(), "event": "summary", "ok": all_ok, "completed": len(results), "halted_stage": halted_stage, "cancelled": cancelled},
+        {
+            "ts": time.time(),
+            "event": "summary",
+            "run_id": plan.run_id,
+            "ok": all_ok,
+            "completed": len(results),
+            "halted_stage": halted_stage,
+            "cancelled": cancelled,
+        },
     )
-    baton = build_relay_baton(base_state)
     return {
-        "ok": all_ok and baton["ok"],
+        "ok": all_ok,
         "mode": "exec",
         "run_id": plan.run_id,
         "board_path": str(board_path),

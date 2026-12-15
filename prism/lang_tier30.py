@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_fennel_skeleton",
@@ -83,7 +83,7 @@ _FNL_VAR_KW = frozenset({"local", "var", "global", "let"})
 
 def extract_fennel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Fennel (`.fnl`): `(import-macros/local require)`, `(fn/macro/lambda)`, `(local/var/global)`, top-level forms."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -171,7 +171,7 @@ _BSV_END_MAP = {
 
 def extract_bluespec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Bluespec SystemVerilog (`.bsv`): `package`/`import`, `typedef`, `interface`/`module` with nested `rule`/`method`, `function`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -304,7 +304,7 @@ _BAL_CONST_RX = re.compile(r"^\s*(?:public\s+)?(?:const|final|configurable|liste
 
 def extract_ballerina_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ballerina (`.bal`): `import`, `type`/`enum`, `class`/`service` containers with `function`/`resource`/`remote` methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -421,7 +421,7 @@ _QS_TYPE_RX = re.compile(r"^\s*(?:(?:internal|public)\s+)?(newtype|struct)\s+([A
 
 def extract_qsharp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Q# (`.qs`): `namespace`, `open`/`import`, `newtype`/`struct`, `operation`/`function` with `@Attr` & `///` docs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -525,7 +525,7 @@ _HY_VAR_KW = frozenset({"setv", "def"})
 
 def extract_hy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Hy Lisp (`.hy`): `(import/require)`, `(defclass)`, `(defn/defmacro/defreader)`, `(setv)`, top-level forms."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

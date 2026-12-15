@@ -20,7 +20,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_velocity_skeleton",
@@ -104,7 +104,7 @@ _VTL_SET_RX = re.compile(r"^\s*#(?:\{)?set(?:\})?\s*\(\s*\$([A-Za-z_][A-Za-z0-9_
 
 def extract_velocity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apache Velocity (`.vm`, `.vtl`): `#parse`/`#include`, `#macro` blocks, `#set` groups, and chunked body."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -200,7 +200,7 @@ def _lib_brace_end(lines: Sequence[str], start: int) -> int:
 
 def extract_liberty_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Synopsys Liberty Timing (`.lib`): `library`, `cell`, `lu_table_template`, `operating_conditions`, chunked."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -249,7 +249,7 @@ _UPF_CMD_RX = re.compile(
 
 def extract_upf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """IEEE 1801 UPF (`.upf`): power domains, supply nets/sets, PST, isolation/retention rules, multiline `{...}`, `proc`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -321,7 +321,7 @@ _DTX_DEF_RX = re.compile(r"^\s*\\(?:(?:re)?newcommand|DeclareRobustCommand|NewDo
 
 def extract_docstrip_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """TeX DocStrip (`.dtx`, `.ins`): `\\begin{macro}`, `\\section`, `\\generate`, and macro definitions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -387,7 +387,7 @@ def _jsp_close_end(lines: Sequence[str], start: int) -> int:
 
 def extract_jsp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Java Server Pages (`.jsp`): `<%@ ... %>` directives, `<%! ... %>` declarations, `<% ... %>` scriptlets, and markup."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

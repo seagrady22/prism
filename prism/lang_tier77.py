@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_ipc_idl_skeleton",
@@ -89,7 +89,7 @@ _IDL_DECL_RX = re.compile(
 
 def extract_ipc_idl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Mojo / FIDL / AIDL (`.mojom`, `.fidl`, `.aidl`): `module`/`library`/`package`/`import` + `interface`/`protocol`/`struct`/`enum`/`parcelable`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -148,7 +148,7 @@ _APIN_KEY_RX = re.compile(r"^(Name|Classes|Protocols|Functions|Globals|Tags|Type
 
 def extract_modulemap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Clang Module Maps & Swift API Notes (`.modulemap`, `.apinotes`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -212,7 +212,7 @@ _CUP_PROD_RX = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*::=")
 
 def extract_javacc_jflex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """JavaCC / JFlex / CUP (`.jj`, `.jjt`, `.jflex`, `.cup`): `options`/`PARSER_BEGIN`/`TOKEN`/`SKIP`/`%%` and grammar productions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -278,7 +278,7 @@ _GYP_TGT_RX = re.compile(r"""^\s*['"]target_name['"]\s*:\s*['"]([^'"]+)['"]""")
 
 def extract_gyp_qbs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Chromium GYP / Qt QBS (`.gyp`, `.gypi`, `.qbs`): top-level `targets`/`variables`/`conditions` or QBS `Project`/`Product`/`Rule` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -344,7 +344,7 @@ _HOC_KEY_RX = re.compile(r'^(include\b|[A-Za-z_][A-Za-z0-9_.-]*|"[^"]+")\s*(?:[:
 
 def extract_edn_hocon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Clojure EDN / HOCON / NEON (`.edn`, `.hocon`, `.neon`): top-level map keys (`:deps`, `:aliases`, `parameters:`, `services:`, `include`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

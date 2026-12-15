@@ -479,7 +479,7 @@ _EVAL_FILE_HINT_RX = re.compile(
 # 1) Brittle regex / exact-string graders without symbolic or execution fallback
 _BRITTLE_GRADER_RX = re.compile(
     r"(?:re\.(?:search|match|findall|sub)\s*\([^)]*(?:answer|boxed|####|final|\\([A-D]\\)|yes|no)|"
-    r"metric\s*:\s*exact_match\b|regexes_to_ignore\s*:|filter_list\s*:|"
+    r"metric\s*:\s*exact_match\b|(?:regexes_to_ignore|filter_list)\s*:(?![ \t]*\[\s*\](?:[ \t]*(?:#[^\n]*)?(?:\n|$)))|"
     r"\.strip\(\)\.lower\(\)\s*==|exact_match\s*\(|string_match\s*\(|"
     r"ANSWER_PATTERN|EXTRACTED_ANSWER|extract_answer\s*\()",
     re.IGNORECASE,
@@ -504,7 +504,7 @@ _INPROC_MONKEYPATCH_RX = _id_rx(r"reliability_guard|setrlimit|RLIMIT_|restricted
 
 # 3) Non-deterministic sampling config without explicit seed or pass@k multi-sampling
 _NONDET_TEMP_RX = re.compile(
-    r"(?:['\"]?temperature['\"]?\s*[:=]\s*0?\.[1-9]\d*|['\"]?temperature['\"]?\s*[:=]\s*[1-9](?:\.\d+)?|"
+    r"(?:['\"]?temperature['\"]?\s*[:=]\s*0?\.[0-9]*[1-9]\d*|['\"]?temperature['\"]?\s*[:=]\s*[1-9](?:\.\d+)?|"
     r"\bdo_sample\s*[:=]\s*True\b)",
     re.IGNORECASE,
 )
@@ -631,7 +631,13 @@ def scan_eval_grader_scars(
         if is_self_test:
             continue
 
-        has_robust = bool(_ROBUST_GRADER_RX.search(src))
+        guard_src = src
+        if suf == ".py":
+            from prism.skeleton_types import strip_py_comments as _strip_py_comments
+
+            guard_src = _strip_py_comments(src)
+
+        has_robust = bool(_ROBUST_GRADER_RX.search(guard_src))
 
         # 1. Brittle regex / exact-string grader
         m_brittle = _BRITTLE_GRADER_RX.search(src)
@@ -653,9 +659,9 @@ def scan_eval_grader_scars(
         # 2. AST-verified unsandboxed / monkeypatch-only execution of generated code
         if suf == ".py":
             exec_hit = _scan_py_unsafe_exec(src)
-            if exec_hit and _GENERATED_CODE_CTX_RX.search(src) and not _OS_SANDBOX_GUARD_RX.search(src):
+            if exec_hit and _GENERATED_CODE_CTX_RX.search(src) and not _OS_SANDBOX_GUARD_RX.search(guard_src):
                 kind, lineno, ev_txt = exec_hit
-                if kind == "inproc_exec" and _INPROC_MONKEYPATCH_RX.search(src):
+                if kind == "inproc_exec" and _INPROC_MONKEYPATCH_RX.search(guard_src):
                     findings.append(
                         {
                             "scar_type": "inprocess_monkeypatch_sandbox",
@@ -773,7 +779,12 @@ _CORE_DECONTAM_BENCHMARKS: tuple[str, ...] = (
 
 _DATA_PIPELINE_PATH_RX = re.compile(
     r"(?:^|/)(?:dolma|datatrove|redpajama|fineweb|the[-_]?pile|starcoder|data_?pipeline|"
-    r"dataset_?pipeline|pretrain_?data|corpus|curator|dedup\w*|decontam\w*|taggers?|pipeline)(?:[/_.-]|$)",
+    r"dataset_?pipeline|pretrain_?data|corpus|curator|dedup\w*|decontam\w*|taggers?)(?:[/_.-]|$)",
+    re.IGNORECASE,
+)
+_GENERIC_PIPELINE_PATH_RX = re.compile(r"(?:^|/)pipeline(?:[/_.-]|$)", re.IGNORECASE)
+_GENERIC_PIPELINE_CORPUS_CTX_RX = re.compile(
+    r"\b(?:dataset|corpus|jsonl|parquet|arrow|pretrain|tokenize|tokenizer|shard|ingest|documents|dedup|decontam|filter_docs|dataloader|huggingface)\b",
     re.IGNORECASE,
 )
 _DATA_PIPELINE_HINT_RX = re.compile(
@@ -853,7 +864,11 @@ def scan_dataset_pipeline_scars(
         if is_test or Path(p_norm).suffix.lower() in (".md", ".markdown", ".rst", ".txt"):
             continue
 
-        is_pipe = bool(_DATA_PIPELINE_PATH_RX.search(p_norm)) or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
+        is_pipe = (
+            bool(_DATA_PIPELINE_PATH_RX.search(p_norm))
+            or bool(_DATA_PIPELINE_HINT_RX.search(src[:1500]))
+            or (bool(_GENERIC_PIPELINE_PATH_RX.search(p_norm)) and bool(_GENERIC_PIPELINE_CORPUS_CTX_RX.search(src[:2500])))
+        )
         if is_pipe:
             pipeline_files.append(p_norm)
 
@@ -1582,6 +1597,8 @@ def measure_compression_density(
     verified = 0
     exact_matches = 0
     if all_events and hydrate_sample_n > 0:
+        from prism.skeleton_types import split_source_lines
+
         step = max(1, len(all_events) // hydrate_sample_n)
         sample_evs = all_events[::step][:hydrate_sample_n]
         hydrated = hydrate_spans(all_events, sources_by_path, [e.event_id for e in sample_evs])
@@ -1590,7 +1607,7 @@ def measure_compression_density(
             ev = ev_by_id.get(hs.event_id)
             if ev is None:
                 continue
-            orig_lines = sources_by_path[ev.path].splitlines()
+            orig_lines = split_source_lines(sources_by_path[ev.path])
             expected = "\n".join(orig_lines[hs.start_line - 1 : hs.end_line])
             verified += 1
             if hs.start_line == ev.start_line and hs.end_line >= ev.end_line and hs.source == expected:
@@ -1649,7 +1666,7 @@ def measure_compression_density(
         ),
         "hydration_checked": verified,
         "hydration_exact_matches": exact_matches,
-        "hydration_lossless_pct": round(100.0 * exact_matches / max(1, verified), 1) if verified else 100.0,
+        "hydration_lossless_pct": round(100.0 * exact_matches / verified, 1) if verified > 0 else 0.0,
         "per_language": per_language,
         "per_band": per_band,
     }
@@ -1704,6 +1721,8 @@ def audit_triad_repo_spectral(
 
     freqs = eido.get("resonant_frequencies", [])
     fiedler = freqs[0] if freqs else 0.0
+    fiedler_residual = eido.get("fiedler_residual", 0.0)
+    fiedler_converged = eido.get("fiedler_converged", True)
     cycles = eido.get("rootless_cycles", {})
     spine = eido.get("global_nodal_spine", [])
 
@@ -1716,6 +1735,8 @@ def audit_triad_repo_spectral(
         "lcc_size": eido.get("lcc_size", 0),
         "isolated_islands_count": eido.get("isolated_islands_count", 0),
         "fiedler_value": fiedler,
+        "fiedler_residual": fiedler_residual,
+        "fiedler_converged": fiedler_converged,
         "resonant_frequencies": freqs[:6],
         "eigengap_k": eido.get("eigengap_k", 1),
         "eigengap_delta": eido.get("eigengap_delta", 0.0),

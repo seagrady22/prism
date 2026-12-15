@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_noir_skeleton",
@@ -72,7 +72,7 @@ _NR_TYPE_RX = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(type|global|comptime)\s
 
 def extract_noir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Noir (`.nr`): `use`/`mod`, `struct`/`trait`/`impl`/`contract` containers, `fn`/`unconstrained fn`, `global`/`type`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -180,7 +180,7 @@ _SCD_VAR_RX = re.compile(r"^\s*(~[A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 def extract_supercollider_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SuperCollider (`.scd`): `SynthDef`/`Pdef`/`Tdef`/`Ndef`/`OSCdef`, `~envvar = { ... }`, top-level `(...)` eval blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -270,7 +270,7 @@ _GDS_FN_RX = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_
 
 def extract_gdshader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Godot Shader (`.gdshader`): `shader_type`/`render_mode`, `uniform`/`varying`, `struct`, `vertex`/`fragment`/`light` funcs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -374,7 +374,7 @@ _NSI_END_MAP = {
 
 def extract_nsis_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """NSIS (`.nsi`/`.nsh`): `!include`/`!define`, `Function`, `Section`, `SectionGroup`, `!macro`, `PageEx`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -492,7 +492,7 @@ def _mask_jq_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_jq_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """jq (`.jq`): `module`/`import`/`include`, `def name(...): ...;`, top-level filter pipelines."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

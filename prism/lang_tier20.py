@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_dafny_skeleton",
@@ -77,7 +77,7 @@ def _find_dafny_decl_end(masked: Sequence[str], start_i: int, end_lim: int) -> t
 
 def extract_dafny_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Dafny (`.dfy`): include/import, module/class/trait/datatype containers, method/function/predicate/lemma."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -228,7 +228,7 @@ _KK_FN_RX = re.compile(
 
 def extract_koka_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Koka (`.kk`): module/import, type/struct/effect/alias, col-0 fun/ctl/val/extern declarations."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -310,7 +310,7 @@ def _attach_bicep_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_bicep_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Bicep (`.bicep`): targetScope/import, param/var/resource/module/output/type/func with `@decorators`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -384,7 +384,7 @@ _DF_FROM_AS_RX = re.compile(r"\bAS\s+([A-Za-z0-9_.-]+)", re.I)
 
 def extract_dockerfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Dockerfile (`Dockerfile`, `.dockerfile`): multi-stage `FROM` headers + grouped `RUN`/`COPY`/`ENV` steps."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -519,7 +519,7 @@ def _mask_meson_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_meson_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Meson (`meson.build`, `.meson`): `project()`, build targets, `subdir()`, `if..endif`, top-level assignments."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

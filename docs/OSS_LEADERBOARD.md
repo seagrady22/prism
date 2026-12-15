@@ -1,6 +1,6 @@
 # Prism Open-Source Leaderboards (Live Baseline)
 
-Updated after every open-source scan & PR sprint. Every number below is measured directly by `prism xray` / `prism/llm_anatomy.py` / `gh pr view` (zero estimates).
+Updated after every open-source scan & PR sprint. Every number below is measured directly by `prism xray` / `prism/llm_anatomy.py` / `gh pr view` (token counts use Prism's deterministic `UTF-8 bytes / 4` estimator).
 
 ---
 

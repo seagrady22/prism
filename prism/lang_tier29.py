@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_uiua_skeleton",
@@ -43,7 +43,7 @@ _UA_DEF_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_!]*)\s*(←|↚)")
 
 def extract_uiua_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Uiua (`.ua`): `~ "..."` imports, `┌─╴Mod ... └─╴` modules, and `Name ← ...` tacit bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -162,7 +162,7 @@ def _strip_j_comment(line: str) -> str:
 
 def extract_j_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """J Array Language (`.ijs`): `load`/`require`/`coclass`, explicit `3 : 0 ... )`, `{{ ... }}`, and tacit `=:` defs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -290,7 +290,7 @@ _PIKE_SKIP_FN = frozenset({"if", "for", "foreach", "while", "switch", "catch", "
 
 def extract_pike_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Pike (`.pike`, `.pmod`): `#include`/`import`/`inherit`, `class`/`enum` containers, typed functions & methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -416,7 +416,7 @@ _EIF_KW_SKIP = frozenset({
 
 def extract_eiffel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Eiffel (`.e`): `class NAME`, `inherit`/`create`/`invariant`, and `feature` routines with Design-by-Contract spans."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -584,7 +584,7 @@ def _find_io_paren_end(masked: Sequence[str], start_i: int, end_lim: int) -> tup
 
 def extract_io_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Io (`.io`): `Proto := Base clone do(...)` containers with nested `method(...)` slots and top-level bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

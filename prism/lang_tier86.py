@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_lfe_unison_skeleton",
@@ -88,7 +88,7 @@ _UNI_DECL_RX = re.compile(
 
 def extract_lfe_unison_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """LFE & Unison (`.lfe`, `.u`): `defmodule`/`defun`/`defmacro`/`defrecord` or `use`/`structural type`/`ability`/type-sig definitions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -162,7 +162,7 @@ _MINT_DECL_RX = re.compile(r"^\s*(?:(?:global|async)\s+)*(component|store|module
 
 def extract_roc_mint_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Roc & Mint (`.roc`, `.mint`): `app`/`module`/`interface`/`import` + definitions or `component`/`store`/`record`/`fun`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -236,7 +236,7 @@ _LHS_DECL_RX = re.compile(
 
 def extract_lhs_hsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Literate Haskell `.lhs` & FFI `.hsc`/`.chs`: `module`/`import`/`#include`, `data`/`newtype`/`class`/`instance`, `{#fun ...#}`, and top-level type sigs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -311,7 +311,7 @@ _DI_DECL_RX = re.compile(
 
 def extract_di_nimble_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """D Interface `.di` & Nimble `.nimble`: `module`/`import`/`struct`/`class`/`interface` or `requires`/`task` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -383,7 +383,7 @@ _VAPI_DECL_RX = re.compile(
 
 def extract_mxml_vapi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apache Flex `.mxml` & Vala `.vapi`: `<fx:Script>`/`<s:Application>` UI tags or `[CCode]` `namespace`/`class`/`struct`/`delegate` bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

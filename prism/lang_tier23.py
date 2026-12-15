@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_wit_skeleton",
@@ -57,7 +57,7 @@ def _attach_wit_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_wit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """WIT (`.wit`): package/use/import/export, world/interface/resource/record/variant/enum/flags + func decls."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -185,7 +185,7 @@ def _attach_hlsl_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_hlsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """HLSL (`.hlsl`, `.hlsli`): `#include`/`#define`, `cbuffer`/`struct`, shader resources, `[numthreads]` kernels."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -281,7 +281,7 @@ _WIDL_INC_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+includes\s+([A-Za-z_]
 
 def extract_webidl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """WebIDL (`.webidl`, `.idl`): interface/mixin/dictionary/namespace/enum/typedef/callback with `[ExtendedAttrs]`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -342,7 +342,7 @@ _PONY_FIELD_RX = re.compile(r"^\s+(?:let|var|embed)\s+([A-Za-z_][A-Za-z0-9_']*)"
 
 def extract_pony_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Pony (`.pony`): `use`, `actor`/`class`/`primitive`/`struct`/`trait`/`interface` + `fun`/`be`/`new` methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -443,7 +443,7 @@ def _attach_prolog_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_prolog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Prolog (`.pro`, `.prolog`): `:- module`/`use_module` directives, merged predicate clauses & DCG rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -518,7 +518,7 @@ _ISA_DEF_RX = re.compile(
 
 def extract_isabelle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Isabelle/HOL (`.thy`): theory/imports, datatype/locale/class, definition/fun/primrec/lemma/theorem."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

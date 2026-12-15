@@ -18,7 +18,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
 from prism.lang_tier9 import _attach_c_doc, _mask_c_like_lines
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_d_skeleton",
@@ -277,7 +277,7 @@ def _attach_d_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_d_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """D (`.d`): module/imports, class/struct/interface/union/template containers, functions, methods, unittest, enums/aliases."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -586,7 +586,7 @@ def _find_odin_decl_end(masked: Sequence[str], start_idx: int, limit_idx: int) -
 
 def extract_odin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Odin (`.odin`): package/imports, procs, struct/union/enum/bit_set types, foreign/when blocks, constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -694,7 +694,7 @@ _WGSL_DECL_RX = re.compile(
 
 def extract_wgsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """WGSL (`.wgsl`): enable/imports, `@vertex/@fragment/@compute fn`, `struct`, `var`/`const`/`override`/`alias`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -789,7 +789,7 @@ _GLSL_CTRL_KW = frozenset({"if", "else", "for", "while", "do", "switch", "return
 
 def extract_glsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GLSL (`.glsl`, `.comp`, `.vert`, `.frag`): #version/#extension/#include, structs, layout blocks, functions, #define/uniforms."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1066,7 +1066,7 @@ def _find_nix_let_in(masked: Sequence[str], let_idx: int, limit_idx: int) -> int
 
 def extract_nix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Nix (`.nix`): module lambda header, `let ... in` bindings, top-level & nested attrset bindings, `inherit`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1356,7 +1356,7 @@ def _find_hcl_expr_end(masked: Sequence[str], start_idx: int, limit_idx: int) ->
 
 def extract_hcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """HCL / Terraform (`.tf`, `.hcl`): resource/data/module/variable/output/locals/provider/terraform blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from typing import Callable
 
-from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band
+from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band, split_source_lines
 
 __all__ = ["extract_yaml_skeleton"]
 
@@ -26,7 +26,7 @@ def extract_yaml_skeleton(
     band_fn: Callable[[str, str, str], str] | None = None,
 ) -> tuple[SkeletonEvent, ...]:
     """Zero-dep YAML skeleton extractor producing strictly ordered, disjoint 1-based spans."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
 

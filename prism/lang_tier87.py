@@ -9,7 +9,7 @@ import re
 from typing import List, Tuple
 
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_cpp20_module_skeleton",
@@ -28,10 +28,11 @@ def _make_ev(
     s: int,
     e: int,
     sig: str,
+    band: str | None = None,
 ) -> SkeletonEvent:
     sig_clean = " ".join(sig.strip().split())[:110]
-    band = infer_se_band(sig_clean)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, band, sig_clean)
+    eff_band = band or infer_se_band(path)
+    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, eff_band, sig_clean)
 
 
 def _dedup_id(base: str, seen: dict[str, int]) -> str:
@@ -171,7 +172,7 @@ _CPP20_FN_RE = re.compile(
 
 def extract_cpp20_module_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract C++20 module interface units (.ixx, .cppm)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     n = len(lines)
     if n == 0:
         return ()
@@ -243,7 +244,7 @@ _HACK_FN_RE = re.compile(
 
 def extract_hack_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract Meta Hack / HHVM source and .hhi stub skeletons."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     n = len(lines)
     if n == 0:
         return ()
@@ -314,7 +315,7 @@ _TEAL_PRAGMA_RE = re.compile(r"^\s*#pragma\b")
 
 def extract_ligo_teal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract Tezos CameLIGO/JsLIGO, Michelson (.tz), and Algorand TEAL (.teal) skeletons."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     n = len(lines)
     if n == 0:
         return ()
@@ -338,7 +339,7 @@ def extract_ligo_teal_skeleton(source: str, path: str, *, band: str | None = Non
             while e > s and not lines[e - 1].strip():
                 e -= 1
             e = min(e, s + 139)
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
+            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
         return tuple(_finalize_disjoint(path, lines, events, "teal_code"))
 
     if ext == ".tz":
@@ -354,7 +355,7 @@ def extract_ligo_teal_skeleton(source: str, path: str, *, band: str | None = Non
             if e - s + 1 > 140:
                 events.extend(_emit_chunks(path, lines, s, e, kind, base, seen, max_chunk=120))
             else:
-                events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
+                events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
         return tuple(_finalize_disjoint(path, lines, events, "tz_code"))
 
     # .mligo / .jsligo
@@ -379,7 +380,7 @@ def extract_ligo_teal_skeleton(source: str, path: str, *, band: str | None = Non
         if e - s + 1 > 140:
             events.extend(_emit_chunks(path, lines, s, e, kind, base, seen, max_chunk=120))
         else:
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
+            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
     return tuple(_finalize_disjoint(path, lines, events, "ligo_code"))
 
 
@@ -400,7 +401,7 @@ _CARP_DEF_RE = re.compile(
 
 def extract_nelua_terra_carp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract Nelua (.nelua), Terra (.terra), and Carp (.carp) skeletons."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     n = len(lines)
     if n == 0:
         return ()
@@ -423,7 +424,7 @@ def extract_nelua_terra_carp_skeleton(source: str, path: str, *, band: str | Non
             if e - s + 1 > 140:
                 events.extend(_emit_chunks(path, lines, s, e, kind, base, seen, max_chunk=120))
             else:
-                events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
+                events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
         return tuple(_finalize_disjoint(path, lines, events, "carp_form"))
 
     # Nelua / Terra
@@ -452,7 +453,7 @@ def extract_nelua_terra_carp_skeleton(source: str, path: str, *, band: str | Non
         if e - s + 1 > 140:
             events.extend(_emit_chunks(path, lines, s, e, kind, base, seen, max_chunk=120))
         else:
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
+            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
     return tuple(_finalize_disjoint(path, lines, events, "nelua_body"))
 
 
@@ -470,7 +471,7 @@ _SQL_DDL_RE = re.compile(
 
 def extract_malloy_hql_plsql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract Malloy (.malloy), HiveQL (.hql), and Oracle PL/SQL (.plsql) skeletons."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     n = len(lines)
     if n == 0:
         return ()
@@ -496,7 +497,7 @@ def extract_malloy_hql_plsql_skeleton(source: str, path: str, *, band: str | Non
             if e - s + 1 > 140:
                 events.extend(_emit_chunks(path, lines, s, e, kind, base, seen, max_chunk=120))
             else:
-                events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
+                events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
         return tuple(_finalize_disjoint(path, lines, events, "malloy_spec"))
 
     # .hql / .plsql
@@ -521,5 +522,5 @@ def extract_malloy_hql_plsql_skeleton(source: str, path: str, *, band: str | Non
         if e - s + 1 > 140:
             events.extend(_emit_chunks(path, lines, s, e, kind, base, seen, max_chunk=120))
         else:
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
+            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
     return tuple(_finalize_disjoint(path, lines, events, "sql_stmt"))

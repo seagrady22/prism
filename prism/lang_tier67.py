@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_server_conf_skeleton",
@@ -88,7 +88,7 @@ _CONF_IMP_RX = re.compile(r"^\s*(?:include|Include|IncludeOptional|LoadModule|Re
 
 def extract_server_conf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apache / Unix Server Config (`.conf`, `.htaccess`): `[section]`, `<VirtualHost>`/`<IfModule>`, `{ ... }` blocks, and directives."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -150,7 +150,7 @@ _EC_SEC_RX = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 
 def extract_editorconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """EditorConfig (`.editorconfig`): `root = true` preamble and `[glob]` pattern sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -193,7 +193,7 @@ _RESX_NAME_RX = re.compile(r'\bname\s*=\s*"([^"]+)"')
 
 def extract_resx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """.NET ResX XML (`.resx`): `<xsd:schema>`, `<resheader>`, `<assembly>`, and chunked `<data name=...>` entries."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -244,7 +244,7 @@ _IB_ATTR_RX = re.compile(r'\b(?:customClass|sceneID|storyboardIdentifier|id|titl
 
 def extract_apple_ib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apple Interface Builder XML (`.xib`, `.storyboard`): `<dependencies>`, `<scene>`, controllers, views, and `<resources>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -292,7 +292,7 @@ _FPGA_CMD_RX = re.compile(
 
 def extract_fpga_constraints_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """FPGA Constraints (`.ucf`, `.qsf`, `.lpf`): Xilinx UCF, Intel Quartus QSF, and Lattice LPF pin/clock/timing rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

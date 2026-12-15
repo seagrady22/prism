@@ -553,14 +553,25 @@ def lift_wasm_dag(code_sec: bytes, *, top_n: int = 5) -> tuple[dict[str, Any], d
 
         bpos = 0
         local_decls, bpos = _read_uleb128(body, bpos)
-        for _ in range(local_decls):
-            _, bpos = _read_uleb128(body, bpos)
-            bpos += 1
+        clean = True
+        # Guard against attacker-controlled LEB128 counts (each local decl requires >= 2 bytes)
+        if local_decls > (len(body) - bpos) // 2:
+            clean = False
+            bpos = len(body)
+        else:
+            for _ in range(local_decls):
+                if bpos >= len(body):
+                    clean = False
+                    break
+                _, bpos = _read_uleb128(body, bpos)
+                if bpos >= len(body):
+                    clean = False
+                    break
+                bpos += 1
 
         dag = _BlockDAG()
         stack: list[int] = []
         step = 0
-        clean = True
 
         def _flush_block() -> None:
             nonlocal dag, stack, step, total_blocks
@@ -596,7 +607,14 @@ def lift_wasm_dag(code_sec: bytes, *, top_n: int = 5) -> tuple[dict[str, Any], d
                 _flush_block()
             elif op == 0x0E:
                 cnt, bpos = _read_uleb128(body, bpos)
+                if cnt + 1 > (len(body) - bpos):
+                    clean = False
+                    _flush_block()
+                    break
                 for _ in range(cnt + 1):
+                    if bpos >= len(body):
+                        clean = False
+                        break
                     _, bpos = _read_uleb128(body, bpos)
                 _flush_block()
             elif op == 0x10:

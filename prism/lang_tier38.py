@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 
 def _attach_c_doc_ml(lines: Sequence[str], idx: int, floor: int) -> int:
@@ -76,7 +76,7 @@ _QASM_DECL_RX = re.compile(
 
 def extract_openqasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OpenQASM 2.0/3.0 (`.qasm`): headers/includes, `gate`/`def`/`defcal`, `cal {}`, register decls, circuit blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -208,7 +208,7 @@ def _dl_find_rule_end(masked: Sequence[str], start: int, limit: int) -> int:
 
 def extract_datalog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Souffle Datalog (`.dl`): `#include`/`.pragma`, `.comp` containers, `.decl`/`.type`/`.input`/`.output`, rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -406,7 +406,7 @@ def _mzn_find_semi(masked: Sequence[str], start: int, n: int) -> int:
 
 def extract_minizinc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """MiniZinc (`.mzn`/`.dzn`): `include`, `predicate`/`test`/`function`, `enum`/`type`, `var`/data decls, `constraint`, `solve`/`output`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -510,7 +510,7 @@ _OSL_FUNC_RX = re.compile(
 
 def extract_osl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Open Shading Language (`.osl`): preprocessor, `shader`/`surface`/`displacement`/`volume`, `struct`, helper functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -600,7 +600,7 @@ _LD_ASSIGN_RX = re.compile(r"^\s*(?:PROVIDE(?:_HIDDEN)?\s*\(\s*)?([A-Za-z_.][A-Z
 
 def extract_ldscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU Linker Script (`.ld`/`.lds`): `ENTRY`/`OUTPUT_FORMAT`/`INCLUDE`, `MEMORY`/`SECTIONS`/`PHDRS`/`VERSION` containers, output sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

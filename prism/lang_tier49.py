@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_ispc_skeleton",
@@ -146,7 +146,7 @@ _ISPC_GLOBAL_RX = re.compile(
 
 def extract_ispc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Intel ISPC (`.ispc`): preprocessor `#include`/`#define`, `struct`/`enum`, `export`/`task`/`uniform` functions & globals."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -292,7 +292,7 @@ _FUT_MEMBER_RX = re.compile(
 
 def extract_futhark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Futhark (`.fut`): `import`/`open`, `module`/`module type` containers, `entry`/`def`/`let`/`val`/`type`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -554,7 +554,7 @@ _VCL_BLK_RX = re.compile(
 
 def extract_vcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Varnish VCL (`.vcl`): `vcl`/`import`/`include`, `sub`, `backend`, `probe`, `acl`, `director`, `table`, inline `C{...}C`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -675,7 +675,7 @@ def _gn_find_close_delim(masked: Sequence[str], start: int, end_lim: int, open_c
 
 def extract_gn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GN Build (`.gn`, `.gni`): `import()`, `declare_args()`, `template()`, named target blocks, top-level assignments."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -837,7 +837,7 @@ def _bpl_find_decl_end(masked: Sequence[str], start: int, n: int, allow_brace_bo
 
 def extract_boogie_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Boogie Verification IR (`.bpl`): `type`/`datatype`, `const`, `var`, `axiom`, `function`, `procedure`/`action`/`invariant`, `implementation`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

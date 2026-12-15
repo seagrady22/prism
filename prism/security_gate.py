@@ -25,6 +25,7 @@ _DENY_EXACT_NAMES: frozenset[str] = frozenset(
         ".envrc",
         ".secrets",
         ".claude.json",
+        ".credentials.json",
         ".netrc",
         ".npmrc",
         ".pypirc",
@@ -39,7 +40,9 @@ _DENY_EXACT_NAMES: frozenset[str] = frozenset(
 )
 _ALLOW_ENV_EXCEPTIONS: frozenset[str] = frozenset({".env.example"})
 _DENY_SUFFIXES: tuple[str, ...] = (
-    # Private keys / certificates / keystores / infrastructure state
+    # Private keys / certificates / keystores / tokens / env files / infrastructure state
+    ".env",
+    ".token",
     ".pem",
     ".key",
     ".p12",
@@ -73,6 +76,7 @@ _DENY_SUFFIXES: tuple[str, ...] = (
     ".doc",
 )
 _STACKED_SUFFIXES: tuple[str, ...] = (
+    "~",
     ".bak",
     ".backup",
     ".old",
@@ -94,11 +98,16 @@ _DENY_KEY_PREFIXES: tuple[str, ...] = (
     "id_ecdsa",
     "id_dsa",
 )
+_DENY_CREDENTIAL_DIRS: frozenset[str] = frozenset({".aws", ".ssh"})
 _DENY_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
     {
         (".claude", "projects"),
         (".claude", "settings.local.json"),
+        (".claude", ".credentials.json"),
+        (".claude", "credentials.json"),
+        (".codex", "auth.json"),
         (".aws", "credentials"),
+        (".aws", "config"),
         (".ssh", "config"),
         (".git", "config"),
         (".kube", "config"),
@@ -187,8 +196,10 @@ def _matches_deny_list(raw_path: str) -> bool:
             if not peeled:
                 break
 
-    # Block any directory or file segment matching .secrets*, .claude.json, or .env* (except .env.example)
-    for part in parts:
+    # Block any directory or file segment matching credential dirs (.aws/, .ssh/), .secrets*, .claude.json, or .env*
+    for idx, part in enumerate(parts):
+        if idx < len(parts) - 1 and part in _DENY_CREDENTIAL_DIRS:
+            return True
         if part == ".secrets" or part.startswith(".secrets."):
             return True
         if part == ".claude.json":

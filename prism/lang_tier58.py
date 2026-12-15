@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_desktop_entry_skeleton",
@@ -66,7 +66,7 @@ _DESK_SEC_RX = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 
 def extract_desktop_entry_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Freedesktop Entry (`.desktop`): `[Desktop Entry]`, `[Desktop Action ...]` group blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -109,7 +109,7 @@ _REG_KEY_RX = re.compile(r"^\s*\[(-?HKEY_[^\]]+)\]\s*$")
 
 def extract_winreg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Windows Registry (`.reg`): header banner and `[HKEY_...]` registry hive key blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -186,7 +186,7 @@ def _bzl_call_end(lines: Sequence[str], start: int, n: int) -> int:
 
 def extract_bazel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Bazel Build (`.bazel`): `load(...)` blocks, `def` macros, top-level rule targets (`cc_library`, `py_binary`, ...), and assignments."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -273,7 +273,7 @@ _HXML_SPLIT_RX = re.compile(r"^\s*--(next|each)\b")
 
 def extract_hxml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Haxe Build (`.hxml`): `--each` / `--next` target stanzas and compiler flag blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -311,7 +311,7 @@ _MSB_NAME_RX = re.compile(r'\b(?:Name|Project|TaskName)\s*=\s*"([^"]+)"')
 
 def extract_msbuild_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """MSBuild XML (`.csproj`, `.props`, `.targets`): `<PropertyGroup>`, `<ItemGroup>`, `<Target>`, `<Import>`, `<UsingTask>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

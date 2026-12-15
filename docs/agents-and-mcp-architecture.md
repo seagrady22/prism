@@ -129,10 +129,10 @@ In real multi-agent work (such as our GEX C++20/WASM native refactor), single-mo
 
 ---
 
-## 4. Planned MCP Architecture (`ROADMAP.md` — Not Shipped Yet)
+## 4. MCP Architecture (`prism/mcp_server.py` — Shipped; Proxy Planned)
 
-> [!IMPORTANT]
-> Everything in this section is **Planned in [`ROADMAP.md`](ROADMAP.md)** (`LEARN-03`, `LEARN-05`, `LEARN-12`, and `PRISM-003`). It is **not shipped in `prism/` today**. We document the design contract here so contributors and integrators understand how CLI, Hub, and MCP will compose without duplicating logic.
+> [!NOTE]
+> The 7-tool stdio MCP server (`prism/mcp_server.py`, `prism mcp`, `prism mcp-config`, `<1k` est. token schema) is **shipped in `prism/`**. Optional downstream 3rd-party MCP proxy wrapping (`LEARN-12`) and bidirectional visual cueing (`PRISM-003`) remain planned in [`ROADMAP.md`](ROADMAP.md).
 
 ### Why Add MCP When CLI + Hub Already Exist?
 

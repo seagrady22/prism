@@ -33,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import selectors
 import shlex
 import shutil
 import signal
@@ -102,8 +103,10 @@ def start_broker_process(
     prism_root = str(Path(__file__).resolve().parents[1])
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{prism_root}:{existing_pp}" if existing_pp else prism_root
+    safe_flag = ["-P"] if sys.version_info >= (3, 11) else []
     cmd = [
         sys.executable,
+        *safe_flag,
         "-u",
         "-m",
         "prism.hub",
@@ -130,19 +133,28 @@ def start_broker_process(
     deadline = time.monotonic() + startup_timeout
     bound_port: int | None = None
     assert proc.stdout is not None
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if line:
-            stripped = line.strip()
-            if stripped.startswith("LISTENING "):
-                addr = stripped.split(" ", 1)[1]
-                bound_port = int(addr.rsplit(":", 1)[1])
-                break
-        elif proc.poll() is not None:
-            err = proc.stderr.read() if proc.stderr else ""
-            raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
-        else:
-            time.sleep(0.02)
+    sel = selectors.DefaultSelector()
+    try:
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        while time.monotonic() < deadline:
+            rem = max(0.01, min(0.1, deadline - time.monotonic()))
+            ready = sel.select(timeout=rem)
+            if ready:
+                line = proc.stdout.readline()
+                if line:
+                    stripped = line.strip()
+                    if stripped.startswith("LISTENING "):
+                        addr = stripped.split(" ", 1)[1]
+                        bound_port = int(addr.rsplit(":", 1)[1])
+                        break
+                elif proc.poll() is not None:
+                    err = proc.stderr.read() if proc.stderr else ""
+                    raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
+            elif proc.poll() is not None:
+                err = proc.stderr.read() if proc.stderr else ""
+                raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
+    finally:
+        sel.close()
 
     if bound_port is None:
         proc.terminate()
@@ -181,6 +193,9 @@ DEFAULT_ADAPTERS: dict[str, AgentAdapter] = {
         headless_argv=(
             "codex",
             "exec",
+            "--color",
+            "never",
+            "--ignore-user-config",
             "--sandbox",
             "workspace-write",
             "-c",
@@ -189,7 +204,7 @@ DEFAULT_ADAPTERS: dict[str, AgentAdapter] = {
             "gpt-6.3-astra",
             "-",
         ),
-        interactive_cmd="codex exec --sandbox workspace-write -c 'approval_policy=\"never\"' -m gpt-6.3-astra - < {prompt_file}",
+        interactive_cmd="codex exec --color never --ignore-user-config --sandbox workspace-write -c 'approval_policy=\"never\"' -m gpt-6.3-astra - < {prompt_file}",
         install_hint="Install OpenAI Codex CLI (`npm i -g @openai/codex`)",
     ),
     "ag": AgentAdapter(
@@ -583,39 +598,62 @@ class NodeBroker:
             node.status = "running"
 
         try:
-            proc = subprocess.run(
+            proc_p = subprocess.Popen(
                 argv,
-                input=packet,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                capture_output=True,
                 cwd=self.repo_root,
-                timeout=timeout,
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired:
+            try:
+                out_raw, err_raw = proc_p.communicate(input=packet, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc_p.pid, signal.SIGKILL)
+                except OSError:
+                    proc_p.kill()
+                try:
+                    proc_p.communicate(timeout=5)
+                except Exception:
+                    pass
+                with self._lock:
+                    node.status = "error"
+                    node.found = f"worker timed out after {timeout:.0f}s"
+                return {
+                    "node_id": node_id,
+                    "status": "error",
+                    "returncode": -1,
+                    "found": node.found,
+                    "output_tail": "",
+                }
+        except FileNotFoundError:
             with self._lock:
                 node.status = "error"
-                node.found = f"worker timed out after {timeout:.0f}s"
+                node.found = f"adapter executable not found: {argv[0]!r}"
             return {
                 "node_id": node_id,
                 "status": "error",
-                "returncode": -1,
+                "returncode": 127,
                 "found": node.found,
                 "output_tail": "",
             }
-        out_text = (proc.stdout or "").strip()
+        out_text = (out_raw or "").strip()
+        err_text = (err_raw or "").strip()
         ask_lines = [ln[4:].strip() for ln in out_text.splitlines() if ln.strip().startswith("ASK:")]
         with self._lock:
             node.output_tail = out_text[-1200:]
-            if proc.returncode != 0:
+            if proc_p.returncode != 0:
                 node.status = "error"
-                node.found = (proc.stderr or out_text or f"exit {proc.returncode}")[:240]
+                node.found = (err_text or out_text or f"exit {proc_p.returncode}")[:240]
             elif ask_lines:
                 ask_item = self.post_ask(node_id, ask_lines[-1])
                 return {
                     "node_id": node_id,
                     "status": "waiting_input",
                     "ask": asdict(ask_item),
-                    "returncode": proc.returncode,
+                    "returncode": proc_p.returncode,
                 }
             else:
                 node.status = "done"
@@ -623,7 +661,7 @@ class NodeBroker:
         return {
             "node_id": node_id,
             "status": node.status,
-            "returncode": proc.returncode,
+            "returncode": proc_p.returncode,
             "found": node.found,
             "output_tail": node.output_tail,
         }

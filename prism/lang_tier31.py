@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_coffeescript_skeleton",
@@ -62,7 +62,7 @@ _CF_ASSIGN_RX = re.compile(r"^(?:export\s+(?:default\s+)?)?([A-Za-z_$][A-Za-z0-9
 
 def extract_coffeescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CoffeeScript (`.coffee`): `import`/`require`, `class` containers with methods, `->`/`=>` functions, top-level assigns."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -195,7 +195,7 @@ _MN_ASSIGN_RX = re.compile(r"^(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s
 
 def extract_moonscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """MoonScript (`.moon`): `import`/`require`, `class` containers with `:` methods, `->`/`=>` functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -368,7 +368,7 @@ def _attach_xq_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_xquery_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """XQuery (`.xq`, `.xqy`, `.xquery`, `.xqm`, `.xql`): prolog imports, `declare function`, `declare variable`, main query."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -463,7 +463,7 @@ _ATS_VAL_RX = re.compile(r"^(?:(?:extern|static)\s+)?(val|prval|var)\s+([A-Za-z_
 
 def extract_ats_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ATS2 (`.dats`, `.sats`): `staload`/`#include`, `datatype`/`vtypedef`, `fun`/`implement`/`praxi`, `%{ ... %}` C blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -658,7 +658,7 @@ def _mask_ceylon_lines(lines: Sequence[str]) -> tuple[list[str], list[bool]]:
 
 def extract_ceylon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ceylon (`.ceylon`): `import`, `module`/`package`/`class`/`interface`/`object`/`alias` containers with docstrings & methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

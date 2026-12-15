@@ -19,7 +19,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_ahk_skeleton",
@@ -76,7 +76,7 @@ def _mask_ahk_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_ahk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """AutoHotkey (`.ahk`): `#Include`/`#Requires` directives, `class` containers with methods, functions, hotkeys/labels."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -219,7 +219,7 @@ def _mask_clarity_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_clarity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Clarity (`.clar`): `use-trait`/`impl-trait`, `define-public`/`define-read-only`/`define-private`, `define-map`/`define-data-var`/`define-trait`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -295,7 +295,7 @@ _AB_DECL_RX = re.compile(r"^\s*(?:TYPES|DATA|CONSTANTS|CLASS-DATA|STATICS|FIELD-
 
 def extract_abap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ABAP (`.abap`): `REPORT`/`INCLUDE`, `CLASS`/`INTERFACE ... ENDCLASS`, `METHOD`/`FORM`/`FUNCTION ... END*`, `TYPES`/`DATA`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -407,7 +407,7 @@ _PTX_SEC_RX = re.compile(r"^\s*\.section\s+([A-Za-z0-9_.$]+)")
 
 def extract_ptx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """NVIDIA PTX (`.ptx`): `.version`/`.target`/`.address_size`, `.visible .entry`/`.func` GPU kernels, `.global`/`.const` tables."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -497,7 +497,7 @@ _XSL_TAG_RX = re.compile(r"^\s*<xsl:(import|include|output|strip-space|preserve-
 
 def extract_xslt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """XSLT (`.xsl`, `.xslt`): `<xsl:import>`/`<xsl:include>`, `<xsl:template>`, `<xsl:function>`, `<xsl:variable>`/`<xsl:key>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

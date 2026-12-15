@@ -21,7 +21,7 @@ from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
 from prism.lang_tier16 import _attach_elm_doc, _mask_elm_lines
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_idris_skeleton",
@@ -76,7 +76,7 @@ def _attach_idris_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_idris_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Idris 2 (`.idr`): module/import/pragmas, data/record/interface/namespace, col-0 typed functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -166,7 +166,7 @@ _AGDA_DEF_RX = re.compile(r"^([^\s:(){};.@\"=]+)\b")
 
 def extract_agda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Agda (`.agda`): module/open import, data/record/postulate, col-0 typed defs & pattern-match clauses."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -257,7 +257,7 @@ _DHALL_FIELD_RX = re.compile(r"^\s*(?:,\s*)?([A-Za-z_][A-Za-z0-9_/-]*|`[^`]+`)\s
 
 def extract_dhall_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Dhall (`.dhall`): `let` bindings/imports, top-level record fields, and lambda/type expressions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -405,7 +405,7 @@ def _attach_hx_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_haxe_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Haxe (`.hx`): package/import/using, class/interface/enum/abstract/typedef + methods & fields."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -536,7 +536,7 @@ def _attach_asm_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_asm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Assembly (`.s`, `.S`, `.asm`): headers/includes/sections, `%macro`/`.macro`, `cglobal`/`function`/`ENTRY` & global labels."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

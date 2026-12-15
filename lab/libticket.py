@@ -215,6 +215,8 @@ def record_read(graph: TicketGraph, ticket_id: str, verdict: ReadVerdict, faults
     if not isinstance(t.wait, Ready): return Refusal(f"WAIT_BLOCKED: {ticket_id!r} waits on {t.wait!r}")
     if not isinstance(verdict, ReadVerdict) or any(not isinstance(f, Fault) for f in faults): return Refusal("INVALID_READ: invalid verdict/faults")
     if t.reads >= MAX_ROUNDS: return Refusal(f"RHD_TRIPWIRE: {ticket_id!r} reached 3rd read; re-charter required")
+    if verdict is ReadVerdict.FAULT and not faults:
+        return Refusal("EMPTY_FAULTS: FAULT verdict requires at least one concrete Fault")
     p0 = tuple(f for f in faults if f.tier is FaultTier.P0_BLOCKER)
     non_p0 = tuple(f for f in faults if f.tier is not FaultTier.P0_BLOCKER)
     if p0 and verdict in _APPROVED: return Refusal("INVALID_VERDICT: P0_BLOCKER cannot carry HOLDS/MAY_LAND")
@@ -262,6 +264,10 @@ def park_on_gate(graph: TicketGraph, ticket_id: str, run_id: str, branch: str, s
 def set_execution(graph: TicketGraph, ticket_id: str, ref: ExecutionRef) -> Result:
     if isinstance(t := _fetch(graph, ticket_id, _ACTIVE, "set_execution"), Refusal): return t
     if not isinstance(ref, ExecutionRef): return Refusal("INVALID_EXECUTION: expected ExecutionRef")
+    sha_changed = t.execution is not None and t.execution.head_sha != ref.head_sha
+    if sha_changed:
+        # Changing HEAD invalidates prior review verdicts and owner approval so unreviewed code cannot land
+        return _put(graph, replace(t, execution=ref, verdict=None, owner_approved=False, blockers=()))
     return _put(graph, replace(t, execution=ref))
 
 def park_on_owner(graph: TicketGraph, ticket_id: str, call_id: str) -> Result:

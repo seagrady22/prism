@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_typespec_skeleton",
@@ -88,7 +88,7 @@ _TSP_DECL_RX = re.compile(
 
 def extract_typespec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """TypeSpec / Cadl (`.tsp`, `.cadl`): `import`/`using`, `namespace`, `model`, `interface`, `enum`, `union`, `scalar`, `alias`, `op`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -143,7 +143,7 @@ _GD_NAME_RX = re.compile(r'\b(?:name|type|id)\s*=\s*"([^"]+)"')
 
 def extract_godot_scene_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Godot Text Scene & Resource (`.tscn`, `.tres`): `[gd_scene]`/`[ext_resource]`/`[sub_resource]`/`[node]`/`[connection]`/`[resource]` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -203,7 +203,7 @@ _BENCH_GATE_RX = re.compile(r"^\s*([A-Za-z0-9_.\[\]-]+)\s*=\s*([A-Z0-9_]+)\s*\("
 
 def extract_rtlil_blif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Yosys RTLIL / BLIF / BENCH (`.rtlil`, `.blif`, `.bench`): `module`/`cell`/`process`, `.model`/`.inputs`/`.names`/`.subckt`, or `INPUT`/`OUTPUT`/gate clusters."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -287,7 +287,7 @@ _MAN_TAG_RX = re.compile(r"^\s*<(?:[A-Za-z0-9_-]+:)?(assembly|assemblyIdentity|d
 
 def extract_win_rc_manifest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Windows Resource Scripts & Manifests (`.rc`, `.manifest`): `#include`/`LANGUAGE`, `DIALOGEX`/`MENU`/`STRINGTABLE`/`VERSIONINFO`, or `<assembly>`/`<dependency>`/`<trustInfo>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -359,7 +359,7 @@ _MLL_RULE_RX = re.compile(r"^\s*(?:(rule|and|let)\s+([a-z_][A-Za-z0-9_']*)\b|(%p
 
 def extract_ocamllex_menhir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OCamllex / Menhir / Flex / Bison (`.mll`, `.mly`, `.flex`, `.bison`): `%token`/`%start`/`%%`, `rule`/`and`/`let` lexers, and `prod:` grammar rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_udev_rules_skeleton",
@@ -86,7 +86,7 @@ _UDEV_RULE_RX = re.compile(r'^\s*(ACTION|SUBSYSTEM|SUBSYSTEMS|KERNEL|KERNELS|ATT
 
 def extract_udev_rules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Linux udev & Polkit rules (`.rules`): `LABEL="..."` targets, `ACTION`/`SUBSYSTEM`/`ATTRS` rule groups, or `polkit.addRule`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -145,7 +145,7 @@ _SHRC_DECL_RX = re.compile(r"^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_-]*)|([A-Za-
 
 def extract_shell_vim_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Init RC files (`.vimrc`, `.bashrc`, `.zshrc`, `.gitconfig`): git `[section]` blocks, vim `function`/`augroup`/`Plug`, or shell functions & `export`/`alias` groups."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -223,7 +223,7 @@ _CIF_BLK_RX = re.compile(r"^(data_\S+|loop_|_[A-Za-z0-9_]+\.[A-Za-z0-9_.-]+)")
 
 def extract_pdb_cif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PDB & mmCIF structures (`.pdb`, `.cif`): `HEADER`/`REMARK`/`SEQRES`/`MODEL`/`ATOM`/`HETATM` runs or `data_`/`loop_` crystallographic blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -299,7 +299,7 @@ _VH_DECL_RX = re.compile(
 
 def extract_veryl_spade_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Veryl & Spade HDLs (`.veryl`, `.spade`): `import`/`use`, `module`/`interface`/`package`/`entity`/`pipeline`/`fn`/`struct`/`enum`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -357,7 +357,7 @@ _KCL_DECL_RX = re.compile(
 
 def extract_kcl_surql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """KCL / SurrealQL / EdgeQL (`.kcl`, `.surql`, `.esdl`, `.edgeql`): `import`/`USE`, `schema`/`mixin`/`rule`, `DEFINE TABLE/FIELD/FUNCTION`, `module`/`type`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -20,11 +20,13 @@ import json
 import math
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -906,6 +908,57 @@ def _run_backend_stage(
             deferred_logged = True
         return False, ""
 
+    def _drain_pipe_bg(stream: Any) -> None:
+        if stream is None:
+            return
+
+        def _eat() -> None:
+            try:
+                while stream.read(4096):
+                    pass
+            except Exception:
+                pass
+
+        threading.Thread(target=_eat, daemon=True).start()
+
+    def _iter_lines_deadline(proc_obj: subprocess.Popen[bytes], dl: float) -> Any:
+        assert proc_obj.stdout is not None
+        fd = proc_obj.stdout.fileno()
+        sel = selectors.DefaultSelector()
+        buf = b""
+        try:
+            sel.register(fd, selectors.EVENT_READ)
+            while True:
+                while b"\n" in buf:
+                    raw_ln, buf = buf.split(b"\n", 1)
+                    yield (raw_ln + b"\n").decode("utf-8", errors="replace")
+                rem = dl - time.monotonic()
+                if rem <= 0:
+                    yield None
+                    return
+                ready = sel.select(timeout=min(0.25, rem))
+                if ready:
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        if buf:
+                            yield buf.decode("utf-8", errors="replace")
+                        return
+                    buf += chunk
+                elif proc_obj.poll() is not None:
+                    while sel.select(timeout=0):
+                        chunk = os.read(fd, 4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    while b"\n" in buf:
+                        raw_ln, buf = buf.split(b"\n", 1)
+                        yield (raw_ln + b"\n").decode("utf-8", errors="replace")
+                    if buf:
+                        yield buf.decode("utf-8", errors="replace")
+                    return
+        finally:
+            sel.close()
+
     if custom_agent_cmd:
         cmd = list(custom_agent_cmd)
         proc = subprocess.Popen(
@@ -914,11 +967,16 @@ def _run_backend_stage(
             env={**env, "PRISM_REPLAY_PROMPT": prompt},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
+            text=False,
         )
         assert proc.stdout is not None
         deadline = time.monotonic() + timeout_seconds
-        for ln in proc.stdout:
+        for ln in _iter_lines_deadline(proc, deadline):
+            if ln is None:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
             tripped, reason = _parse_claude_stream_line(
                 ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose
             )
@@ -970,11 +1028,17 @@ def _run_backend_stage(
             env=dict(env),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=False,
         )
         assert proc.stdout is not None
+        _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
-        for ln in proc.stdout:
+        for ln in _iter_lines_deadline(proc, deadline):
+            if ln is None:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
             tripped, reason = _parse_claude_stream_line(
                 ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose
             )
@@ -1021,11 +1085,17 @@ def _run_backend_stage(
             env=dict(env),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=False,
         )
         assert proc.stdout is not None
+        _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
-        for ln in proc.stdout:
+        for ln in _iter_lines_deadline(proc, deadline):
+            if ln is None:
+                aborted = True
+                trip_reason = f"timeout:{timeout_seconds}s"
+                proc.terminate()
+                break
             tripped, reason = _parse_agy_stream_line(
                 ln, wd, arm_label, usage_out, agy_state, per_msg_usage, verbose=verbose
             )
@@ -1105,6 +1175,7 @@ def run_replay_arm(
         wd.observe("user", effective_prompt)
         usage_out: dict[str, Any] = dict(prism_meta)
         aborted = False
+        abort_reason = ""
         effective_backend = arm.agent_backend or agent_backend
         stage1_packet = ""
         stage2_wd: TrajectoryWatchdog | None = None
@@ -1136,6 +1207,7 @@ def run_replay_arm(
             )
             usage_out.update(s1_usage)
             aborted = s1_aborted
+            abort_reason = s1_reason
             # Build concrete verified summary from diff stat so Line 2 is never hollow
             _, s1_diff_files, s1_ins, s1_dels = _git_diff_stats(wt_dir)
             s1_verified_override = (
@@ -1214,6 +1286,7 @@ def run_replay_arm(
                 usage_out["stage1_usage"] = s1_usage
                 usage_out["stage2_usage"] = s2_usage
                 aborted = s2_aborted
+                abort_reason = s2_reason
 
         # Inspect diff produced by the arm (before injecting held-out gold test files!)
         diff_txt, diff_files, ins, dels = _git_diff_stats(wt_dir)
@@ -1303,6 +1376,8 @@ def run_replay_arm(
             if stage2_wd
             else v.reasons
         )
+        if aborted and abort_reason and abort_reason not in final_reasons:
+            final_reasons = tuple(final_reasons) + (abort_reason,)
         elapsed = round(time.monotonic() - t0, 2)
         return ReplayResult(
             arm_name=arm.name,

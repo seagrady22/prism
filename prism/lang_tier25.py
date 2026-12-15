@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_mojo_skeleton",
@@ -60,7 +60,7 @@ def _attach_mojo_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_mojo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Mojo (`.mojo`): imports, `struct`/`trait`/`class` containers, `fn`/`def` methods, `alias`/`comptime` constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -194,7 +194,7 @@ _CHPL_CONST_RX = re.compile(r"^\s*(?:(?:public|private|config|extern)\s+)*(?:par
 
 def extract_chapel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Chapel (`.chpl`): `use`/`import`, `module`/`class`/`record`, `proc`/`iter`/`operator`, `config param`/`const`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -292,7 +292,7 @@ _MO_DECL_RX = re.compile(
 
 def extract_modelica_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Modelica (`.mo`): `within`/`import`, nested `package`/`model`/`block`/`function`/`record` ... `end Name;`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -379,7 +379,7 @@ _NU_CONST_RX = re.compile(r"^\s*(?:export\s+)?(?:const|let|mut)\s+([A-Za-z_][A-Z
 
 def extract_nushell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Nushell (`.nu`): `use`/`source`/`module`, `def`/`export def`/`extern`/`alias`, `const`/`let`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -463,7 +463,7 @@ _SML_FN_RX = re.compile(r"^\s*(?:fun|val)\s+(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)
 
 def extract_sml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Standard ML (`.sml`, `.sig`): `structure`/`signature`/`functor`, `datatype`/`type`/`exception`, `fun`/`val`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

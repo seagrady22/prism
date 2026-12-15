@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_xlf_tmx_skeleton",
@@ -89,7 +89,7 @@ _XLF_UNIT_RX = re.compile(
 
 def extract_xlf_tmx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """XLIFF 1.2 / TMX (`.xlf`, `.tmx`): `<xliff>`/`<tmx>` header, `<file>`/`<group>` and `<trans-unit>`/`<tu>` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -155,7 +155,7 @@ _RHTML_SEC_RX = re.compile(r"^\s*(?:<%\s*(?:def\s+([A-Za-z_][A-Za-z0-9_]*)|conte
 
 def extract_latte_rhtml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Nette Latte / RHTML (`.latte`, `.rhtml`): `{layout}`/`{varType}`, `{block}`/`{define}`/`{snippet}` & ERB/HTML sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -211,7 +211,7 @@ _PLY_ENDHDR_RX = re.compile(r"^\s*end_header\s*$", re.I)
 
 def extract_ply_stl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """3D Mesh PLY / STL (`.ply`, `.stl`): PLY header/elements + chunked vertex/face data, or STL `solid` blocks (<=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -263,7 +263,7 @@ _M3U_ITEM_RX = re.compile(r"^\s*(#EXT-X-STREAM-INF|#EXT-X-MEDIA|#EXTINF|#EXT-X-K
 
 def extract_m3u_pls_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """HLS / M3U / PLS Playlists (`.m3u`, `.m3u8`, `.pls`): `#EXTM3U`/`[playlist]` header + stream/segment groups (<=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -319,7 +319,7 @@ _CNF_SEC_RX = re.compile(r"^\s*\[\s*([^\]]+?)\s*\]\s*(?:[#;].*)?$")
 
 def extract_cnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """DIMACS CNF SAT / OpenSSL / MySQL (`.cnf`): `p cnf` problem header + chunked clauses OR `[section]` config blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

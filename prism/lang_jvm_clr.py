@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Sequence
 
-from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band
+from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_java_skeleton",
@@ -750,7 +750,7 @@ _LEAD_RX = {"kotlin": _KOTLIN_LEAD_RX, "swift": _SWIFT_LEAD_RX, "scala": _SCALA_
 
 
 def _extract(source: str, path: str, band: str | None, lang: str) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     ml = _mask(lines, lang)

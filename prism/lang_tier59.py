@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_svg_skeleton",
@@ -67,7 +67,7 @@ _SVG_ID_RX = re.compile(r'\bid\s*=\s*["\']([^"\']+)["\']')
 
 def extract_svg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SVG Vector Graphics (`.svg`): `<defs>`, `<style>`, `<script>`, `<symbol>`, `<g id=...>` blocks or chunked paths."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -85,7 +85,7 @@ def extract_svg_skeleton(source: str, path: str, *, band: str | None = None) -> 
             continue
         tag, attrs = m.group(1), m.group(2)
         st = _attach_prefix_doc(lines, i, floor, ("<!--",))
-        if "/>" in ln[m.start():] or f"</{tag}>" in ln:
+        if m.group(0).rstrip().endswith("/>") or f"</{tag}>" in ln:
             en = i
         else:
             depth = 1
@@ -145,7 +145,7 @@ _DIFF_HDR_RX = re.compile(r"^(?:diff\s+--git\s+a/(\S+)\s+b/(\S+)|Index:\s+(\S+)|
 
 def extract_diff_patch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Unified Diff / Patch (`.patch`, `.diff`): commit header plus per-file diff sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -208,7 +208,7 @@ _SLN_ENDGSEC_RX = re.compile(r"^\s*EndGlobalSection\b")
 
 def extract_vs_sln_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Visual Studio Solution (`.sln`): header, `Project(...) ... EndProject`, and `GlobalSection(...) ... EndGlobalSection`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -284,7 +284,7 @@ _CKSH_SRC_RX = re.compile(r"^\s*(?:source|\.)\s+")
 
 def extract_csh_ksh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """C-Shell / KornShell (`.csh`, `.tcsh`, `.ksh`): `source`, `function`, `alias`, `set`/`setenv`, and imperative blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -398,7 +398,7 @@ _QM_SCOPE_RX = re.compile(r"^\s*([!A-Za-z0-9_.:|()*-][^{#]*)\{")
 
 def extract_qmake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Qt QMake (`.pri`, `.qmake`): `include`/`load`, `defineTest`/`defineReplace`, variable lists, and scope blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

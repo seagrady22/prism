@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_rst_skeleton",
@@ -78,7 +78,7 @@ def _is_rst_adorn(line: str) -> str | None:
 
 def extract_rst_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """reStructuredText (`.rst`): adorned section headings (with optional overline), directives, targets."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -219,7 +219,7 @@ _ADOC_DELIM_RX = re.compile(r"^(----|====|\*\*\*\*|////|\+\+\+\+|\.\.\.\.|____)\
 
 def extract_asciidoc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """AsciiDoc (`.adoc`/`.asciidoc`): ATX `=`..`======` sections (ignoring delimited code/comment blocks), header attrs, includes."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -350,7 +350,7 @@ def _attach_bat_comments(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_batch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Windows Batch (`.bat`/`.cmd`): main entry block + `:label` subroutines with `REM`/`::` doc attachment."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -422,7 +422,7 @@ _YUL_STMT_RX = re.compile(r"^\s*(?:let\s+([A-Za-z_$][A-Za-z0-9_$.]*)|switch\b|if
 
 def extract_yul_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Yul / EVM IR (`.yul`): `object "..."` containers, `code {}` containers, `data "..."`, and `function` defs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -631,7 +631,7 @@ def _attach_semi_doc_blank(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_smt2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SMT-LIB 2 (`.smt2`): top-level S-expression commands (`set-logic`, `declare-*`, `define-*`, `assert`, `check-sat`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

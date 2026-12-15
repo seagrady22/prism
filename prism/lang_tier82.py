@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_asdf_skeleton",
@@ -89,7 +89,7 @@ _ASD_KEY_RX = re.compile(r"^\s*:(depends-on|defsystem-depends-on|components|in-o
 
 def extract_asdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Common Lisp ASDF (`.asd`): `defpackage`/`in-package`, `defsystem`, `:depends-on`, `:components`, `defmethod`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -156,7 +156,7 @@ _GPR_DECL_RX = re.compile(
 
 def extract_gnat_gpr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ada GNAT Project (`.gpr`): `with` imports, `project`, `package Compiler/Binder/Linker`, and `type` declarations."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -211,7 +211,7 @@ _GFF_FEAT_RX = re.compile(r"^([^\t#]+)\t[^\t]+\t(gene|region|chromosome|contig|m
 
 def extract_gff_gtf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Genomic Annotations (`.gff`, `.gff3`, `.gtf`): `##gff-version`/`##sequence-region` metadata + `gene`/`transcript`/`region` feature blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -270,7 +270,7 @@ _SGF_GAME_RX = re.compile(r"^\s*\(;[^\n]*(?:GM\[|PB\[|PW\[|EV\[|GN\[)")
 
 def extract_pgn_sgf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Chess PGN & Go SGF (`.pgn`, `.sgf`): `[Event "..."]` games or SGF `(;GM[...]...)` game trees."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -322,7 +322,7 @@ _QMD_CHUNK_RX = re.compile(r"^```\{([A-Za-z0-9_+-]+)(?:[,\s]+([A-Za-z0-9_.-]+))?
 
 def extract_quarto_rmd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Quarto & R Markdown (`.qmd`, `.rmd`): YAML `---` frontmatter, Markdown headings, and executable ```{r/python/julia} chunks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

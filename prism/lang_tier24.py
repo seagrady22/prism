@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_gdscript_skeleton",
@@ -62,7 +62,7 @@ def _attach_gd_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_gdscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GDScript (`.gd`): `extends`/`class_name`, `signal`/`enum`/`const`/`var`, `class` containers & `func` methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -217,7 +217,7 @@ _QML_HANDLER_RX = re.compile(r"^\s*(on[A-Z][A-Za-z0-9_]*)\s*:")
 
 def extract_qml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """QML (`.qml`): `import`/`pragma`, nested QML object tree, `property`/`signal`, `function` & `on*:` handlers."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -348,7 +348,7 @@ def _attach_res_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_rescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ReScript (`.res`, `.resi`): `open`/`include`, `module` containers, `type`/`exception`, `let`/`external` bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -501,7 +501,7 @@ def _attach_fst_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_fstar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """F* (`.fst`, `.fsti`): `module`/`open`/`friend`, `type`/`effect`/`class`, `val`/`let` proofs & HACL* kernels."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -578,7 +578,7 @@ _P4_TYPEDEF_RX = re.compile(r"^\s*" + _P4_ANN_PREFIX + r"(?:typedef|type|const)\
 
 def extract_p4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """P4-16 (`.p4`): `#include`/`#define`, `header`/`struct`/`parser`/`control`/`package` + `state`/`action`/`table`/`apply`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

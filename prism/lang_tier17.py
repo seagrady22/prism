@@ -21,7 +21,7 @@ from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
 from prism.lang_tier16 import _attach_elm_doc, _mask_elm_lines
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_rego_skeleton",
@@ -114,7 +114,7 @@ def _find_rego_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> int
 
 def extract_rego_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Rego (`.rego`): package/import, default values, policy rules & functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -272,7 +272,7 @@ def _find_cue_field_end(masked: Sequence[str], start_idx: int, limit_idx: int) -
 
 def extract_cue_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CUE (`.cue`): package/import, `#Definition` schemas, top-level & nested fields."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -351,7 +351,7 @@ _FBS_CONT_RX = re.compile(r"^\s*(table|struct|enum|union|rpc_service)\s+([A-Za-z
 
 def extract_fbs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """FlatBuffers (`.fbs`): include/namespace/root_type, table/struct/enum/union/rpc_service."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -490,7 +490,7 @@ def _attach_thrift_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_thrift_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Thrift IDL (`.thrift`): include/namespace, service+RPC methods, struct/union/exception/enum, typedef/const."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -622,7 +622,7 @@ _PURS_DEF_RX = re.compile(r"^([a-z_][A-Za-z0-9_']*)\b")
 
 def extract_purescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PureScript (`.purs`): module/import, data/newtype/type/class/instance, foreign import, col-0 typed funcs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

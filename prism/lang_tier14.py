@@ -19,7 +19,7 @@ from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_graphql_skeleton",
@@ -150,7 +150,7 @@ def _attach_graphql_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_graphql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GraphQL (`.graphql`, `.gql`): type/interface/input/enum/union/scalar/schema/directive/operations/fragments."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -236,7 +236,7 @@ def _find_typst_expr_end(masked: Sequence[str], start_idx: int, limit_idx: int) 
 
 def extract_typst_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Typst (`.typ`): `#import`/`#include`, `#let fn(...)`, `#let val`, `#show`/`#set`, `=` headings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -387,7 +387,7 @@ def _find_indent_block_end(lines: Sequence[str], start_idx: int, base_indent: in
 
 def extract_vyper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Vyper (`.vy`): pragma/imports/uses/exports, struct/enum/flag/event/interface, `@external/@internal def`, storage vars."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -509,7 +509,7 @@ _MOVE_SPEC_RX = re.compile(r"^\s*spec\b(?:\s+(?:fun\s+|struct\s+|schema\s+)?([A-
 
 def extract_move_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Move (`.move`): module containers/headers, use/friend imports, fun, struct/enum, const, spec."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -635,7 +635,7 @@ _CAIRO_CONST_RX = re.compile(
 
 def extract_cairo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Cairo (`.cairo`): use imports, mod/trait/impl containers, struct/enum, fn/extern fn, const/type."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

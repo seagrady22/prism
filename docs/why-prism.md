@@ -37,7 +37,7 @@ These numbers measure **Prism itself** running locally on CPU with zero external
 
 | Benchmark / Corpus | Scope | Raw Volume | Prism Output | Measured Win | Honesty / Verification Gate |
 | :--- | :--- | ---: | ---: | ---: | :--- |
-| **Live Refactoring Sessions** (`lab.knobs`) | `6` logged pilot sessions | `126,119` tok | `29,190` tok | **`8.03×` avg** (up to **`23.79×`**) | `66.7%` cache hits · **`1` `OVER_COMP_TAX!` caught** on `PILOT3-HOURS` |
+| **Live Refactoring Sessions** (`lab.knobs`) | `6` logged pilot sessions | `126,119` tok | `29,190` tok | **`4.32×` aggregate** (`8.03×` unweighted mean, up to **`23.79×`**) | `66.7%` cache hits · **`1` `OVER_COMP_TAX!` caught** on `PILOT3-HOURS` |
 | **7-Day Production Git Replay** (`knobs_gex_replay`) | `207` merged tickets (`718` files) | `8,936,319` tok | `1,815,903` skel / `3,068,165` adaptive | **`4.92×`** skel / **`2.91×`** adaptive | Saved `5.87M–7.12M` tok · high-$R_{\text{rework}}$ bounced **`+8.1 pt`** more |
 | **Wide Multi-Language Benchmark** (`GEX-5078`) | `150` shipped tickets + boot docs | `16,555,505` tok | `1.45M` sidechain / `4.42M` full-diff | **`11.40×`** sc / **`4.58×`** med full-diff | **`150/150` lossless** · **`150/150` KV prefix intact** (`4.54×` vs raw-cached) |
 | **Full-Repo Parser Stress Sweep** | `8,570` multi-language files | Entire repo | `38.69 s` total (`p50 = 1.93 ms/file`) | `p95 = 16.10 ms/file` | **`0` parse errors** · `977/977` lossless spans checked across `300` files |
@@ -80,7 +80,7 @@ Prism treats context like a studio multiband rack (`prism/bands.py`) paired with
 | 3 | `AGENT5-COARCH` (native swarm recipe) | `21,748 → 1,761` | **`12.35×`** | `19,987` | `1,761.0` | `VERIFIED` · caught `job_time` P0 + `native/common/` ABI layout |
 | 4 | `PILOT3-HOURS` (`libgex_hours`) | `18,301 → 8,576` | **`2.13×`** | `9,725` | **`17,485.2`** | **`OVER_COMP_TAX!`** · `4` `MODEL` hydrations triggered `MODEL → loosen_default` |
 | 5 | `PILOT1-BILLING` (`libgex_billing`) | `15,902 → 8,734` | **`1.82×`** | `7,168` | `8,734.0` | `VERIFIED` · `135/135` oracle + `19,663` diff pairs, `0` drift |
-| 6 | `PILOT4-GPS` (`libgex_gps`) | `6,271 → 4,776` | **`1.17×`** | `1,495` | `2,089.5` | `0` rework hydrations · `344/344` oracle + `31.7 KB` WASM |
+| 6 | `PILOT4-GPS` (`libgex_gps`) | `6,271 → 4,776` | **`1.31×`** | `1,495` | `2,089.5` | `0` rework hydrations · `344/344` oracle + `31.7 KB` WASM |
 
 `PILOT3-HOURS` is the proof of honesty: squeezing `MODEL` too hard looked like a `2.13×` input win on Turn 1, yet drove `4` rework hydrations and `17,485` compute units (`~11×` more compute than `PILOT5-AP-MATCH`). Prism flagged it automatically instead of burying it, and the 207-ticket historical replay confirmed the underlying signal: tickets scored **high** $R_{\text{rework}}$ bounced **`+8.1` percentage points more often** (`85.7%`) than **low**-risk slices (`77.6%`).
 

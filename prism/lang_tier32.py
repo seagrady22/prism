@@ -19,7 +19,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band
+from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_slang_skeleton",
@@ -132,7 +132,7 @@ _SL_VAR_RX = re.compile(
 
 def extract_slang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Slang (`.slang`): `module`/`import`/`#include`, `namespace`, `struct`/`interface`/`extension`/`cbuffer`, functions & shader entrypoints."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -320,7 +320,7 @@ def _mask_nickel_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_nickel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Nickel (`.ncl`): top-level `let` bindings/imports and top-level record fields & contracts."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -474,7 +474,7 @@ _SM_META_RX = re.compile(r"^\s*metadata\s+([A-Za-z0-9_.\"'$-]+)\s*=")
 
 def extract_smithy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Smithy (`.smithy`): `$version`/`namespace`/`use`, `metadata`, and `@trait`-annotated shapes (`service`, `operation`, `structure`, `enum`, `apply`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -636,7 +636,7 @@ _FX_ATTR_RX = re.compile(r"^\s*@[A-Za-z_][A-Za-z0-9_]*")
 
 def extract_flix_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Flix (`.flix`): `mod`, `use`, `trait`/`instance`/`enum`/`struct`/`eff`, `def`/`law`, `type alias`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -800,7 +800,7 @@ def extract_astro_skeleton(source: str, path: str, *, band: str | None = None) -
     """Astro (`.astro`): `--- ... ---` TypeScript frontmatter, HTML template, `<script>` & `<style>` blocks."""
     extract_ts_skeleton = get_core_extractor("ts")
 
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

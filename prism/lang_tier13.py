@@ -18,7 +18,7 @@ from typing import Sequence
 from prism.lang_script_sci import _ev, _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_proto_skeleton",
@@ -66,7 +66,7 @@ _PROTO_RPC_RX = re.compile(r"^\s*rpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
 def extract_proto_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Protobuf (`.proto`): syntax/package/import/option, message/service/extend containers, enum, rpc, oneof."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -329,7 +329,7 @@ def _find_ps_balanced(masked: Sequence[str], start_idx: int, limit_idx: int) -> 
 
 def extract_powershell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PowerShell (`.ps1`, `.psm1`): using/imports, class/enum containers, functions/filters, param blocks, globals."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -552,7 +552,7 @@ def _attach_lean_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_lean_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lean 4 (`.lean`): imports/open, namespace/section, structure/inductive/class, def/theorem/lemma/instance/macro."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -778,7 +778,7 @@ def _find_cmake_block_end(
 
 def extract_cmake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CMake (`.cmake`): include/find_package imports, function/macro defs, guarded blocks, set/option/target commands."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

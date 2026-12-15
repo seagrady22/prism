@@ -18,7 +18,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_handlebars_skeleton",
@@ -67,7 +67,7 @@ def _attach_tpl_cmt(lines: Sequence[str], idx: int, floor: int, rx: re.Pattern[s
 
 def extract_handlebars_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Handlebars/Mustache (`.hbs`/`.mustache`): `{{> partial}}` imports, `{{#block}}...{{/block}}`, template sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -152,7 +152,7 @@ _HAML_TAG_RX = re.compile(r"^\s*([%.#][A-Za-z0-9_:-]+)")
 
 def extract_haml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Haml (`.haml`): indentation-scoped top-level tags, filters (`:javascript`, `:css`), and Ruby control blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -226,7 +226,7 @@ _LIQ_ASSIGN_RX = re.compile(r"^\s*\{%-?\s*(?:assign|increment|decrement)\s+([A-Z
 
 def extract_liquid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Liquid (`.liquid`): `render`/`include`/`section`, `assign`, `schema`/`for`/`if`/`capture`/`form` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -328,7 +328,7 @@ _EJS_SCRIPT_OPEN_RX = re.compile(r"^\s*<%[-_]?([^%]*)$")
 
 def extract_ejs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """EJS (`.ejs`): `include(...)` imports, embedded JS `function` / `{ ... }` scriptlet blocks, HTML chunks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -423,7 +423,7 @@ _J2_CMT_RX = re.compile(r"^\s*(?:\{#|#)")
 
 def extract_jinja_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Jinja2 (`.j2`/`.jinja`/`.jinja2`): `extends`/`include`/`import`, `macro`, `block`, `set`, `for`/`if` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

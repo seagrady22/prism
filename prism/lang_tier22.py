@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_yacc_skeleton",
@@ -42,7 +42,7 @@ _YACC_RULE_HEAD_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*)\s*$")
 
 def extract_yacc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Bison/Yacc & Flex (`.y`, `.yy`, `.l`): prologue `%{ ... %}`, `%token`/`%type` decls, grammar rules, C epilogue."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -220,7 +220,7 @@ def _mask_raku_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_raku_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Raku (`.raku`, `.rakumod`): use/unit, class/role/grammar/module containers, sub/method/token/rule/regex."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -332,7 +332,7 @@ def _cobol_code(line: str) -> str:
 
 def extract_cobol_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """COBOL (`.cob`, `.cbl`, `.cpy`): DIVISION headers, SECTIONs, 01-level records & PROCEDURE paragraphs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -396,7 +396,7 @@ _ST_CAT_RX = re.compile(r"^!([A-Za-z_][A-Za-z0-9_]*)(?:\s+class)?\s+methodsFor:"
 
 def extract_smalltalk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Smalltalk (`.st`): Tonel `Class { ... }` & `Cls >> selector [ ... ]`, GNU Smalltalk `subclass:` & `!methodsFor:`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -524,7 +524,7 @@ _FORTH_DATA_RX = re.compile(
 
 def extract_forth_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Forth (`.fth`, `.4th`): `require`/`include`, `: word ... ;` colon definitions, `variable`/`constant`/`create`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -20,7 +20,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_salt_sls_skeleton",
@@ -81,7 +81,7 @@ _SLS_KEY_RX = re.compile(r"^([A-Za-z0-9_./:@${}-][^\n:]{0,64}):(?:\s|$)")
 
 def extract_salt_sls_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SaltStack SLS (`.sls`): Jinja `{% import/from/macro %}` headers, `include:` lists, and col-0 state ID blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -172,7 +172,7 @@ _KICAD_CLASS_KW = frozenset({
 
 def extract_kicad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """KiCad EDA (`.kicad_sch`, `.kicad_pcb`): top-level `kicad_sch`/`kicad_pcb` container with all depth-1 S-expr children."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -280,7 +280,7 @@ _XC_VAR_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])*\s*=")
 
 def extract_xcconfig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Xcode `.xcconfig`: `#include` directives and grouped build setting key sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -346,7 +346,7 @@ _ZON_FIELD_RX = re.compile(r"^([ \t]+)\.([A-Za-z_@\"][A-Za-z0-9_.\"@-]*)\s*=")
 
 def extract_zon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Zig `.zon`: root `.{ ... }` container with top-level `.field = ...` entries (`.name`, `.dependencies`, `.paths`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -427,7 +427,7 @@ _BM_SEC_RX = re.compile(
 
 def extract_bmethod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """B-Method (`.mch`, `.ref`, `.imp`): `MACHINE`/`REFINEMENT`/`IMPLEMENTATION` container with clause sections (`SETS`, `VARIABLES`, `INVARIANT`, `OPERATIONS`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

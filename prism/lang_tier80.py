@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_cabal_skeleton",
@@ -89,7 +89,7 @@ _CABAL_STANZA_RX = re.compile(
 
 def extract_cabal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Haskell Cabal (`.cabal`): package metadata header + `library`/`executable`/`test-suite`/`benchmark`/`common`/`flag`/`source-repository` stanzas."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -149,7 +149,7 @@ _LY_VAR_RX = re.compile(r'^([A-Za-z][A-Za-z0-9_-]*|"[^"]+")\s*=')
 
 def extract_lilypond_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU LilyPond (`.ly`, `.ily`): `\\version`/`\\include`, `\\score`/`\\header`/`\\paper`/`\\layout`/`\\book`, and top-level voice/function definitions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -213,7 +213,7 @@ _RBS_MEM_RX = re.compile(r"^\s*(?:(?:public|private)\s+)?(def|type|alias|attr_re
 
 def extract_rbs_rbi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ruby RBS & Sorbet RBI (`.rbs`, `.rbi`): `module`/`class`/`interface`, `def`/`type`/`alias` signatures."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -278,7 +278,7 @@ _PF_RULE_RX = re.compile(r"^(pass|block|match|nat|rdr|binat|scrub|antispoof|anch
 
 def extract_nft_pf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Linux nftables & BSD PF (`.nft`, `.pf`): `include`/`define`/`flush ruleset`, `table`/`chain`/`set`/`map`/`anchor` blocks, and PF rule groups."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -347,7 +347,7 @@ _HEEX_EEX_RX = re.compile(r"^\s*<%=?\s*(if|case|cond|for|with|unless|def|import|
 
 def extract_heex_eex_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Elixir HEEx / EEx / LEEx (`.heex`, `.eex`, `.leex`): `<.component>`/`<:slot>`/semantic landmarks and `<%= for/if/case %>` template blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

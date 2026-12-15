@@ -9,7 +9,7 @@ import re
 from typing import List, Tuple
 
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band
+from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_pyi_mts_cts_skeleton",
@@ -20,10 +20,10 @@ __all__ = [
 ]
 
 
-def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str) -> SkeletonEvent:
+def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None = None) -> SkeletonEvent:
     sig_clean = " ".join(sig.strip().split())[:110]
-    band = infer_se_band(sig_clean)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, band, sig_clean)
+    eff_band = band or infer_se_band(path)
+    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, eff_band, sig_clean)
 
 
 def _dedup_id(base: str, seen: dict[str, int]) -> str:
@@ -32,7 +32,7 @@ def _dedup_id(base: str, seen: dict[str, int]) -> str:
     return base if n == 1 else f"{base}#{n}"
 
 
-def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix: str, seen: dict[str, int], max_chunk: int = 120) -> List[SkeletonEvent]:
+def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix: str, seen: dict[str, int], max_chunk: int = 120, band: str | None = None) -> List[SkeletonEvent]:
     out: List[SkeletonEvent] = []
     cur = s
     while cur <= e:
@@ -43,7 +43,7 @@ def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix:
     return out
 
 
-def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent], fallback: str) -> List[SkeletonEvent]:
+def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent], fallback: str, band: str | None = None) -> List[SkeletonEvent]:
     n = len(lines)
     if n == 0:
         return []
@@ -64,21 +64,21 @@ def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent],
         k = ev.event_id.split("::", 1)[-1]
         seen[k] = seen.get(k, 0) + 1
     if not clean:
-        return _emit_chunks(lines, path, 1, n, "doc", fallback, seen)
+        return _emit_chunks(lines, path, 1, n, "doc", fallback, seen, band=band)
     filled: List[SkeletonEvent] = []
     cursor = 1
     for ev in clean:
         if ev.start_line - cursor >= 6:
             if sum(1 for k in range(cursor, ev.start_line) if lines[k - 1].strip()) >= 2:
-                filled.extend(_emit_chunks(lines, path, cursor, ev.start_line - 1, "doc", fallback, seen))
+                filled.extend(_emit_chunks(lines, path, cursor, ev.start_line - 1, "doc", fallback, seen, band=band))
         filled.append(ev)
         cursor = ev.end_line + 1
     if n - cursor + 1 >= 4 and sum(1 for k in range(cursor, n + 1) if lines[k - 1].strip()) >= 1:
-        filled.extend(_emit_chunks(lines, path, cursor, n, "doc", fallback, seen))
+        filled.extend(_emit_chunks(lines, path, cursor, n, "doc", fallback, seen, band=band))
     return filled
 
 
-def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str, str, str]], fallback: str) -> List[SkeletonEvent]:
+def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str, str, str]], fallback: str, band: str | None = None) -> List[SkeletonEvent]:
     n = len(lines)
     events: List[SkeletonEvent] = []
     seen: dict[str, int] = {}
@@ -87,10 +87,10 @@ def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str
         while e > s and not lines[e - 1].strip():
             e -= 1
         if e - s + 1 > 140:
-            events.extend(_emit_chunks(lines, path, s, e, kind, base, seen, 120))
+            events.extend(_emit_chunks(lines, path, s, e, kind, base, seen, 120, band=band))
         else:
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig))
-    return _finalize_disjoint(path, lines, events, fallback)
+            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
+    return _finalize_disjoint(path, lines, events, fallback, band=band)
 
 
 # 1. Python Stubs (.pyi) & ESM/CJS TypeScript (.mts, .cts)
@@ -106,7 +106,7 @@ def extract_pyi_mts_cts_skeleton(source: str, path: str, *, band: str | None = N
         evs = extract_ts_skeleton(source, path, band=band) if extract_ts_skeleton is not None else ()
         if evs:
             return evs
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     return tuple(_finalize_disjoint(path, lines, [], "stub_mod"))
 
 
@@ -116,7 +116,7 @@ def extract_hip_sycl_skeleton(source: str, path: str, *, band: str | None = None
     evs = extract_cpp_skeleton(source, path, band=band) if extract_cpp_skeleton is not None else ()
     if evs:
         return evs
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     return tuple(_finalize_disjoint(path, lines, [], "gpu_kernel"))
 
 
@@ -130,7 +130,7 @@ _SMT_TOP_RE = re.compile(
 
 
 def extract_why_boogie_smt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     anchors: List[Tuple[int, str, str, str]] = []
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
     for idx, ln in enumerate(lines):
@@ -150,7 +150,7 @@ def extract_why_boogie_smt_skeleton(source: str, path: str, *, band: str | None 
                     kw, nm = m.group(1), m.group(2)
                     kind = "imports" if kw in ("use", "clone") else ("class" if kw in ("theory", "module") else ("const" if kw in ("type", "constant", "const") else "func"))
                     anchors.append((idx + 1, kind, f"{kw}:{nm[:28]}", st))
-    return tuple(_anchors_to_events(path, lines, anchors, "verif_spec"))
+    return tuple(_anchors_to_events(path, lines, anchors, "verif_spec", band=band))
 
 
 # 4. GAMS / AMPL / ZIMPL (.gms, .ampl, .zpl)
@@ -161,7 +161,7 @@ _OR_TOP_RE = re.compile(
 
 
 def extract_gams_ampl_zpl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     anchors: List[Tuple[int, str, str, str]] = []
     for idx, ln in enumerate(lines):
         st = ln.strip()
@@ -174,7 +174,7 @@ def extract_gams_ampl_zpl_skeleton(source: str, path: str, *, band: str | None =
                 nm = m.group(2) or f"L{idx+1}"
                 kind = "const" if kw in ("set", "sets", "param", "parameter", "parameters", "scalar", "scalars", "table", "tables") else "func"
                 anchors.append((idx + 1, kind, f"or:{kw}_{nm[:24]}", st))
-    return tuple(_anchors_to_events(path, lines, anchors, "or_model"))
+    return tuple(_anchors_to_events(path, lines, anchors, "or_model", band=band))
 
 
 # 5. FIRRTL / EDIF / AIGER (.firrtl, .edif, .aag)
@@ -184,7 +184,7 @@ _AAG_RE = re.compile(r"^\s*(aag\s+\d+|i\d+|o\d+|l\d+|c)\b")
 
 
 def extract_firrtl_edif_aag_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     anchors: List[Tuple[int, str, str, str]] = []
     ext = "." + path.lower().rsplit(".", 1)[-1] if "." in path else ""
     for idx, ln in enumerate(lines):
@@ -206,4 +206,4 @@ def extract_firrtl_edif_aag_skeleton(source: str, path: str, *, band: str | None
             if m and (len(ln) - len(ln.lstrip())) <= 4:
                 kw, nm = m.group(1), m.group(2)
                 anchors.append((idx + 1, "class", f"{kw}:{nm[:28]}", st))
-    return tuple(_anchors_to_events(path, lines, anchors, "hdl_ir"))
+    return tuple(_anchors_to_events(path, lines, anchors, "hdl_ir", band=band))

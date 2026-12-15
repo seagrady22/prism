@@ -105,8 +105,8 @@ Reproduce anytime via `python3 -m lab.cpp_study --opt both` ([Note 13](../notes/
 
 | Measurement | Old C-Style | Modern C++20 (`std::`) | Meaning |
 |---|---:|---:|---|
-| **Mean Binary Size at `-O0`** | `444 B` | `1,826 B` (`P4 = 46.96×`, `H = 4.90`) | Unoptimized templates form a large periodic abstraction crystal |
-| **Mean Binary Size at `-O2`** | `342 B` | **`288 B` (`16%` smaller!)** (`P4 = 3.74×`, `H = 5.57`) | `-O2` melts `std::` abstractions into tighter, denser machine code than C |
+| **Mean Binary Size at `-O0`** | `582 B` | `1,826 B` (`P4 = 46.96×`, `H = 4.90`) | Unoptimized templates form a large periodic abstraction crystal |
+| **Mean Binary Size at `-O2`** | `342 B` | **`288 B`** (`-16%` overall mean; `+3.45%` excluding `07_dispatch`) | `-O2` melts `std::` abstractions; dispatch pair drives the overall mean reduction |
 | **Space 1 → 2 → 3 `BND` Density** | — | **`12.9% → 0.1% → 0.0%`** | Semantic boundaries evaporate completely before Space 3 |
 | **`08_overflow_ub` Signed Overflow Guard** | — | **`14 → 0` branches (`16 B`)** at `-O2` | Compiler legally deletes UB-guarded branches, proving UB visibility in Space 3 |
 

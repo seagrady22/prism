@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_eda_sch_brd_skeleton",
@@ -90,7 +90,7 @@ _KICAD_OLD_RX = re.compile(r"^\$(Descr|Comp|Sheet|Bitmap|EndSCHEMATC)\b")
 
 def extract_eda_sch_brd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Eagle XML / Legacy KiCad (`.sch`, `.brd`): `<eagle>` libraries/parts/sheets/signals or `$Descr`/`$Comp`/`$Sheet`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -148,7 +148,7 @@ _PCF_SEC_RX = re.compile(r"^\s*(set_io|set_frequency|set_io_ff|set_location)\b")
 
 def extract_pcf_wcfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """FPGA PCF & Vivado WCFG (`.pcf`, `.wcfg`): `set_io`/`set_frequency` pin groups or `<wave_config>`/`<wvobject>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -222,7 +222,7 @@ _SPEF_SEC_RX = re.compile(r"^\s*\*(NAME_MAP|PORTS|DEFINE|D_NET|R_NET)\b(?:\s+(\S
 
 def extract_spef_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """IEEE 1481 SPEF (`.spef`): `*SPEF`/`*DESIGN` header, `*NAME_MAP`, `*PORTS`, and `*D_NET`/`*R_NET` blocks (<=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -272,7 +272,7 @@ _GLYPH_NAME_RX = re.compile(r'^\s*glyphname\s*=\s*"?([^";]+)"?\s*;')
 
 def extract_glyphs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Glyphs Font Source (`.glyphs`): top-level font metadata (`familyName`, `axes`, `fontMaster`, `classes`, `features`, `glyphs`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -317,7 +317,7 @@ _R2_CMD_RX = re.compile(r"^\s*(e\s+[a-z0-9_.]+|f\s+\S+|af\+?\s+\S+|s\s+\S+|cc\s+
 
 def extract_radare2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Radare2 Scripts (`.r2`): `(macro ...)` definitions, `#` section headers, and grouped `e`/`f`/`af`/`s` command blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_tfvars_skeleton",
@@ -66,7 +66,7 @@ _TFV_ASSIGN_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
 
 def extract_tfvars_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Terraform Variable Definitions (`.tfvars`): top-level HCL `name = value` / map / list assignments."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -132,7 +132,7 @@ _STR_PAIR_RX = re.compile(r'^\s*"((?:[^"\\]|\\.)+)"\s*=')
 
 def extract_apple_strings_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apple Localizable Strings (`.strings`): chunked `\"key\" = \"val\";` localization blocks with `/* ... */` docs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -214,7 +214,7 @@ _VSP_LBL_RX = re.compile(r'\b(?:Label|Name|Project|Condition)\s*=\s*"([^"]+)"')
 
 def extract_vs_proj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Visual Studio Native/F#/VB Project (`.vcxproj`, `.fsproj`, `.vbproj`): labeled `<ItemGroup>`, `<PropertyGroup>`, `<ItemDefinitionGroup>`, `<Target>`, `<Import>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -291,7 +291,7 @@ _IUML_BLK_RX = re.compile(
 
 def extract_plantuml_iuml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PlantUML Include (`.iuml` — #300!): `!include`, `!procedure`/`!function`, Allman/K&R `class`/`enum`/`skinparam` blocks, and diagram bodies."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -425,7 +425,7 @@ _BNF_RULE_RX = re.compile(
 
 def extract_yacc_bnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Yacc / Lex / BNF (`.yacc`, `.lex`, `.bnf` — #301!): `%{ ... %}` prologue, `%%` sections, and grammar productions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

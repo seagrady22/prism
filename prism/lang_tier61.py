@@ -20,7 +20,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_lef_def_sdf_skeleton",
@@ -73,7 +73,7 @@ _SDF_CELL_RX = re.compile(r"^\s*\(\s*(DELAYFILE|CELL|TIMINGCHECK|DELAY|IOPATH)\b
 
 def extract_lef_def_sdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Silicon ASIC LEF/DEF/SDF (`.lef`, `.def`, `.sdf`): `MACRO`/`LAYER`/`SITE`, `COMPONENTS`/`NETS`, and SDF `(CELL ...)` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -187,7 +187,7 @@ _CADDY_MATCHER_RX = re.compile(r"^(@[A-Za-z0-9_.-]+)\b")
 
 def extract_haproxy_caddy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """HAProxy / Caddy (`.haproxy`, `.caddy`): `global`/`frontend`/`backend`/`listen` sections or Caddy site/matcher blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -302,7 +302,7 @@ def _razor_brace_end(lines: Sequence[str], start: int) -> int:
 
 def extract_razor_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ASP.NET Blazor/Razor (`.razor`, `.cshtml`): directives, `@code`/`@functions`/`@section`, and chunked markup."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -399,7 +399,7 @@ _XLF_ID_RX = re.compile(r'\b(?:original|id)\s*=\s*"([^"]+)"')
 
 def extract_xliff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """XLIFF XML (`.xliff`): `<file>`/`<group>` blocks chunked cleanly."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -453,7 +453,7 @@ _AVSC_KEY_RX = re.compile(r'^\s*"(namespace|type|name|doc|fields|symbols|aliases
 
 def extract_avsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apache Avro Schema (`.avsc`): top-level schema metadata and `"fields"` / `"symbols"` blocks (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

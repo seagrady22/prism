@@ -20,7 +20,7 @@ from typing import Sequence
 from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_from_line
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_llvm_ir_skeleton",
@@ -84,7 +84,7 @@ def _clean_ll_sym(raw: str) -> str:
 
 def extract_llvm_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """LLVM IR (`.ll`): target/source headers, `%Type = type`, `@global`, `define`/`declare`, attributes/metadata."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -264,7 +264,7 @@ def _mask_capnp_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_capnp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Cap'n Proto (`.capnp`): file ID / `using` / `$annotations`, `struct`/`interface`/`enum` + RPC methods, `const`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -454,7 +454,7 @@ def _attach_tla_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_tla_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """TLA+ (`.tla`): MODULE/EXTENDS/INSTANCE, CONSTANTS/VARIABLES, col-0 operators (`Name ==`) & THEOREM/LEMMA."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -553,7 +553,7 @@ def _star_call_name(node: ast.AST) -> str | None:
 
 def extract_starlark_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Starlark (`.bzl`, `.star`): coalesced `load()` imports, `def` functions, `rule`/`provider` & top-level constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -768,7 +768,7 @@ def _find_jsonnet_stmt_end(masked: Sequence[str], start_i: int, end_lim: int, te
 
 def extract_jsonnet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Jsonnet (`.jsonnet`, `.libsonnet`): `local ... = import`, `local fn()`, and top-level object fields/methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

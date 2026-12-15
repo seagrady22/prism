@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_vbscript_skeleton",
@@ -74,7 +74,7 @@ _VBS_CONST_RX = re.compile(r"^\s*(?:(?:Public|Private)\s+)?(Const|Dim|Option)\s+
 
 def extract_vbscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """VBScript (`.vbs`): `Option`/`Const`/`Dim`, `Class ... End Class` containers, `Sub`/`Function`/`Property`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -181,7 +181,7 @@ _AU3_GLB_RX = re.compile(r"^\s*(?:Global|Local|Dim)\s+(?:Const\s+|Enum\s+)?(\$[A
 
 def extract_autoit_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """AutoIt (`.au3`): `#include`/`#pragma`, `Global`/`Const`, and `Func ... EndFunc` definitions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -299,7 +299,7 @@ _LEO_FN_RX = re.compile(r"^\s*(?:async\s+)?(transition|function|inline|finalize)
 
 def extract_leo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Leo / Aleo ZK (`.leo`): `import`, `program foo.aleo { ... }`, `record`/`struct`/`mapping`/`const`, `transition`/`function`/`inline`/`finalize`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -396,7 +396,7 @@ _HUFF_DEF_RX = re.compile(
 
 def extract_huff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Huff EVM Assembly (`.huff`): `#include`, `#define macro/fn/test/function/event/error/constant/table`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -458,7 +458,7 @@ _EBNF_RULE_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*(?:::=|::=|=/|=)\s*")
 
 def extract_ebnf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """EBNF / ABNF Grammars (`.ebnf`/`.abnf`): column-0 production rules (`lhs ::= rhs` / `lhs = rhs`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

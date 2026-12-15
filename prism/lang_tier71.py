@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_git_rules_skeleton",
@@ -85,7 +85,7 @@ _GIT_SEC_RX = re.compile(r"^\s*#+\s*(.+?)\s*#*$")
 
 def extract_git_rules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Git/Docker rules (`.gitignore`, `.gitattributes`, `.dockerignore`): `#` section blocks and pattern rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -144,7 +144,7 @@ _VBA_PROC_RX = re.compile(
 
 def extract_vba_form_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """VBA / VB6 (`.vba`, `.frm`, `.ctl`): `VERSION`/`Option`/`Attribute`/`Declare`, `Begin` controls, `Type`/`Enum`, `Sub`/`Function`/`Property`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -219,7 +219,7 @@ _VRML_DEF_RX = re.compile(r"^\s*(?:DEF\s+([A-Za-z0-9_.-]+)\s+([A-Za-z_][A-Za-z0-
 
 def extract_scene3d_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """3D Scene Graphs (`.dae`, `.x3d`, `.wrl`): COLLADA/X3D libraries & geometry nodes, or VRML `DEF`/`PROTO` blocks (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -285,7 +285,7 @@ _LDIF_HDR_RX = re.compile(r"^\s*version:\s*\d+", re.I)
 
 def extract_rfc_pim_ldif_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """RFC iCalendar / vCard / LDIF (`.ics`, `.vcf`, `.ldif`): `BEGIN:VEVENT`/`VCARD` or LDAP `dn:` records (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -346,7 +346,7 @@ _PSD_KV_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*|'[^']+'|\"[^\"]+\")\s*=\s*
 
 def extract_psd1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PowerShell Data Manifest (`.psd1`): leading header comments + top-level hashtable keys and nested `@{...}` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

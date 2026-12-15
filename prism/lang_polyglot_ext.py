@@ -18,7 +18,7 @@ import re
 from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_lua_skeleton",
@@ -165,7 +165,7 @@ def _find_paren_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> in
 
 def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lua: require imports, functions (named & table-assigned), and module tables/constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -493,7 +493,7 @@ def _find_elixir_def_end(masked: Sequence[str], start_idx: int, limit_idx: int) 
 
 def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Elixir: defmodule/defprotocol/defimpl containers, def/defp/defmacro/defguard, use/import/alias."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -913,7 +913,7 @@ def _find_julia_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> in
 
 def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Julia: module containers, struct/abstract/primitive types, functions (long & short), macros, consts."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1206,7 +1206,7 @@ def _find_r_func_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> i
 
 def extract_r_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """R: library/require/source imports, `name <- function(...)` definitions, S4 classes/methods, constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1451,7 +1451,7 @@ def _hs_block_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, n
 
 def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Haskell: module header, imports, data/newtype/type/class/instance, and grouped top-level functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1813,7 +1813,7 @@ def _attach_ocaml_trailing_doc(lines: Sequence[str], close_idx: int, end_lim: in
 
 def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OCaml (.ml/.mli): open/include imports, module/module type containers, type/let/and/val/external/exception."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -2115,7 +2115,7 @@ def _find_erlang_form_end(masked: Sequence[str], start_idx: int, n: int) -> int:
 
 def extract_erlang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Erlang (.erl/.hrl): module/export/include headers, records, macros, types, and multi-clause functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -2292,7 +2292,7 @@ def _find_sexp_end(masked: Sequence[str], start_idx: int, n: int) -> int:
 
 def extract_clojure_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Clojure (.clj/.cljc/.cljs): ns imports, defn/defmacro/defmethod, defprotocol/defrecord/deftype, and def/defonce."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

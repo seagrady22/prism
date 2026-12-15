@@ -983,6 +983,16 @@ def _span_start(node: ast.stmt, lines: Sequence[str], floor: int = 0) -> int:
     It never reaches line `floor` (the end of the statement before), so spans never overlap.
     """
     start = min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", ())])
+    # Multiline parenthesized decorators (`@(\n...\n)`): Python sets decorator.lineno to line 2; include opening `@` line.
+    if getattr(node, "decorator_list", ()):
+        while start - 1 > floor and not lines[start - 1].lstrip().startswith("@"):
+            prev = lines[start - 2].lstrip()
+            if prev.startswith("@") or prev.endswith(("(", "\\")):
+                start -= 1
+                if prev.startswith("@"):
+                    break
+            else:
+                break
     while start - 1 > floor and lines[start - 2].strip().startswith("#"):
         start -= 1
     return start
@@ -1124,7 +1134,7 @@ def _fence_free(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
 
 def extract_markdown_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """One entry per Markdown section (`#` to `###`, ignoring fenced code), plus any text before the first."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     sections = [(i + 1, ln.strip()) for i, ln in _fence_free(lines) if _HEADING_RX.match(ln)]
@@ -1197,7 +1207,7 @@ _TS_CONTINUATION_LEAD = (".", "?", ":", "|", "&", "=>", ")", "}", "]")
 
 def _ts_clean_comment_line(text: str) -> str:
     """First meaningful prose line inside a TS/JS comment block."""
-    for raw in text.splitlines():
+    for raw in split_source_lines(text):
         s = raw.strip()
         for pfx in ("/**", "/*", "*/", "//", "*"):
             if s.startswith(pfx):
@@ -1622,7 +1632,7 @@ def _ts_import_end(lines: Sequence[str], start_idx: int) -> int:
 
 def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract top-level imports, module doc, functions, components, classes, interfaces & types from TS/TSX/JS/JSX."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     events: list[SkeletonEvent] = []
@@ -1968,7 +1978,7 @@ def _rust_impl_header(lines: Sequence[str], start_idx: int) -> tuple[int, str, s
 
 def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract top-level Rust functions, structs, enums, traits, impls (with their methods) & constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     events: list[SkeletonEvent] = []
@@ -2297,7 +2307,7 @@ _SQL_DOLLAR_TAG_RX = re.compile(r"\$[A-Za-z_0-9]*\$")
 
 def extract_sql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract SQL DDL statements (CREATE TABLE/VIEW/INDEX/FUNCTION/AGGREGATE/TYPE, ALTER ...) with exact line spans."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     events: list[SkeletonEvent] = []
@@ -2317,31 +2327,59 @@ def extract_sql_skeleton(source: str, path: str, *, band: str | None = None) -> 
         start = first + 1
         end = i + 1
         dollar_tag: str | None = None
+        in_single_quote = False
+        in_block_comment = False
         for k in range(i, len(lines)):
             end = k + 1
             ln = lines[k]
-            # Strip `--` line comment outside dollar-quoted bodies
-            scan_ln = ln if dollar_tag is not None else ln.split("--", 1)[0]
             pos = 0
+            n_ln = len(ln)
             done_stmt = False
-            while pos < len(scan_ln):
+            while pos < n_ln:
                 if dollar_tag is not None:
-                    q = scan_ln.find(dollar_tag, pos)
+                    q = ln.find(dollar_tag, pos)
                     if q < 0:
                         break
                     pos = q + len(dollar_tag)
                     dollar_tag = None
                     continue
-                md = _SQL_DOLLAR_TAG_RX.search(scan_ln, pos)
-                semi_idx = scan_ln.find(";", pos)
-                if semi_idx >= 0 and (md is None or semi_idx < md.start()):
+                if in_block_comment:
+                    q = ln.find("*/", pos)
+                    if q < 0:
+                        break
+                    pos = q + 2
+                    in_block_comment = False
+                    continue
+                if in_single_quote:
+                    ch = ln[pos]
+                    if ch == "'":
+                        if pos + 1 < n_ln and ln[pos + 1] == "'":
+                            pos += 2
+                            continue
+                        in_single_quote = False
+                    pos += 1
+                    continue
+                ch = ln[pos]
+                if ch == "'":
+                    in_single_quote = True
+                    pos += 1
+                    continue
+                if ch == "-" and pos + 1 < n_ln and ln[pos + 1] == "-":
+                    break  # SQL line comment outside quotes/dollar-quotes
+                if ch == "/" and pos + 1 < n_ln and ln[pos + 1] == "*":
+                    in_block_comment = True
+                    pos += 2
+                    continue
+                if ch == "$":
+                    md = _SQL_DOLLAR_TAG_RX.match(ln, pos)
+                    if md is not None:
+                        dollar_tag = md.group(0)
+                        pos = md.end()
+                        continue
+                if ch == ";":
                     done_stmt = True
                     break
-                if md is not None:
-                    dollar_tag = md.group(0)
-                    pos = md.end()
-                    continue
-                break
+                pos += 1
             if done_stmt:
                 break
         eid = f"{path}::{obj_name}"
@@ -2579,7 +2617,7 @@ def _cpp_tokenize(source: str) -> tuple[list[_CppTok], list[_CppTok]]:
 
 def _cpp_clean_comment_line(text: str) -> str:
     """First meaningful prose line inside a C/C++ comment block."""
-    for raw in text.splitlines():
+    for raw in split_source_lines(text):
         s = raw.strip()
         for pfx in ("///", "//!", "//", "/**", "/*", "*/", "*"):
             if s.startswith(pfx):
@@ -2942,7 +2980,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
     definitions & declarations (including templates, `inline`, `noexcept`, multi-line signatures,
     and string/comment-safe brace matching).
     """
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
 
@@ -3042,7 +3080,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
             m_if = _CPP_IFNDEF_RX.match(t.text)
             nxt = code_toks[first_non_preamble + 1]
             if m_if and nxt.kind == "PREPROC" and _cpp_preproc_kind(nxt) == "define":
-                m_def = _CPP_DEFINE_RX.match(nxt.text.splitlines()[0])
+                m_def = _CPP_DEFINE_RX.match(split_source_lines(nxt.text)[0])
                 if m_def and m_def.group(1) == m_if.group(1) and not m_def.group(2).strip():
                     guard_name = m_if.group(1)
                     first_non_preamble += 2
@@ -3128,7 +3166,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     continue
 
                 if d == "define":
-                    first_ln = t.text.splitlines()[0]
+                    first_ln = split_source_lines(t.text)[0]
                     m_def = _CPP_DEFINE_RX.match(first_ln)
                     if m_def:
                         macro_name = m_def.group(1)
@@ -4162,7 +4200,7 @@ def _go_item_end(mlines: Sequence[str], start_idx: int) -> int:
 
 def extract_go_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract Go package/imports, functions, receiver methods, types (single and grouped), consts and vars."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     mlines = _mask_code(lines, _GO_MASK_RX)
@@ -4343,7 +4381,7 @@ def _zig_item_end(mlines: Sequence[str], start_idx: int, *, block_ends: bool) ->
 
 def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Extract Zig functions, `test` blocks, container types (with their methods), constants and variables."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     mlines = _mask_code(lines, _ZIG_MASK_RX)
@@ -9037,7 +9075,7 @@ def extract_call_edges(
         own_raw = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0] if "::" in ev.event_id else ""
         own_short = own_raw.rsplit(".", 1)[-1]
         own_syms = {s for s in (own_raw, own_short) if s}
-        ev_lines = src.splitlines()[ev.start_line - 1 : ev.end_line]
+        ev_lines = split_source_lines(src)[ev.start_line - 1 : ev.end_line]
         # Strip own declared symbol from its declaration line(s) so two unrelated `def main()`
         # functions across different files never fabricate a phantom call edge to each other.
         decl_rx = re.compile(rf"^\s*(?:(?:export\s+|pub\s+|async\s+|static\s+|inline\s+)*)(?:def|class|function|fn|struct)\s+{re.escape(own_short)}\b") if own_short else None
@@ -9231,7 +9269,7 @@ def compress_skeleton(
 def _render_entry(ce: CompressedEvent, sources_by_path: Mapping[str, str], position_independent: bool = False) -> str:
     ev = ce.event
     if ce.mode == "full" and ev.path in sources_by_path:
-        body = "\n".join(sources_by_path[ev.path].splitlines()[ev.start_line - 1 : ev.end_line])
+        body = "\n".join(split_source_lines(sources_by_path[ev.path])[ev.start_line - 1 : ev.end_line])
         return f"\n{_render_head(ev, 'full')}\n{body}"
     return _render_head(ev, ce.mode, position_independent)
 
@@ -9527,7 +9565,23 @@ class FrozenPrefixSession:
         self.prefix_sha256 = hashlib.sha256(self.frozen_prefix.encode("utf-8")).hexdigest()[:16]
         self.frozen_prefix_tokens = estimate_tokens(self.frozen_prefix)
         self._deltas = []
-        self._hydrated_seen = {ce.event.event_id for ce in comp.events if ce.mode == "full"}
+        full_ids = {ce.event.event_id for ce in comp.events if ce.mode == "full"}
+        # A container (`class`, `struct`, `namespace`, `impl`) rendered `[full]` only emits its
+        # header span when its methods/members were split into child events; do not mark it seen
+        # unless every child member is also `[full]`, so whole-container hydration still works.
+        self._hydrated_seen = {
+            ce.event.event_id
+            for ce in comp.events
+            if ce.mode == "full"
+            and not (
+                ce.event.kind in ("class", "struct", "namespace", "impl", "module")
+                and any(
+                    other.event.event_id.startswith(ce.event.event_id + ".")
+                    and other.event.event_id not in full_ids
+                    for other in comp.events
+                )
+            )
+        }
 
     def turn_one(self) -> PrefixTurnResult:
         """Emit Turn 1 (initial cache write of the frozen base skeleton)."""
@@ -9642,23 +9696,34 @@ def _is_sensitive_file(path: Path) -> bool:
 
 
 def _walk(path: Path) -> Iterator[Path]:
-    """Yield supported non-sensitive files strictly inside `path` (refusing escaping symlinks and >2 MB files)."""
+    """Yield supported non-sensitive files strictly inside `path` (refusing escaping/sensitive symlinks and >2 MB files)."""
+    from prism.security_gate import _matches_deny_list
+
+    def _is_blocked(p: Path) -> bool:
+        return _is_sensitive_file(p) or _matches_deny_list(str(p))
+
     if path.is_file():
-        if not _is_sensitive_file(path) and path.stat().st_size <= MAX_SOURCE_BYTES:
-            yield path
+        try:
+            resolved = path.resolve()
+            if not _is_blocked(path) and not _is_blocked(resolved) and resolved.stat().st_size <= MAX_SOURCE_BYTES:
+                yield path
+        except OSError:
+            pass
         return
     root_res = path.resolve()
     for p in sorted(path.rglob("*")):
         rel_parts = p.relative_to(path).parts
         if any(part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]):
             continue
-        if not p.is_file() or _is_sensitive_file(p):
+        if not p.is_file() or _is_blocked(p):
             continue
         if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES and p.name not in SUPPORTED_SKELETON_FILENAMES:
             continue
         try:
             resolved = p.resolve()
             if not resolved.is_relative_to(root_res):
+                continue
+            if _is_blocked(resolved):
                 continue
             if resolved.stat().st_size > MAX_SOURCE_BYTES:
                 continue

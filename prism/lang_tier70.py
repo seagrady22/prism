@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_properties_skeleton",
@@ -85,7 +85,7 @@ _PROP_KV_RX = re.compile(r"^\s*([A-Za-z0-9_.\-/]+)\s*[=:]")
 
 def extract_properties_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Java `.properties`: leading comment banner + prefix-grouped key=value configuration sections (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -156,7 +156,7 @@ _BP_NAME_RX = re.compile(r'^\s*name\s*:\s*"([^"]+)"')
 
 def extract_soong_bp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Android Soong Blueprint (`.bp`): `package`/`cc_library`/`java_library` module blocks and top-level bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -227,7 +227,7 @@ _EB_VAR_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\+?=")
 
 def extract_ebuild_pkgbuild_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Gentoo `.ebuild` / Arch `PKGBUILD`: metadata header (`EAPI`/`inherit`/`pkgname`), array vars, and phase functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -287,7 +287,7 @@ _OBJ_SEC_RX = re.compile(r"^\s*(newmtl|o|g|usemtl)\s+(.+)$")
 
 def extract_wavefront_obj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Wavefront 3D (`.obj`, `.mtl`): `mtllib`, `o`/`g` mesh groups, `newmtl`/`usemtl` material sections (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -337,7 +337,7 @@ _NASM_LBL_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*(?:\([^)]+\))?)\s*:")
 
 def extract_nasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """NASM / YASM Assembly (`.nasm`): `%include`/`global`/`extern`, `section`, `%macro`, and top-level procedure labels."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

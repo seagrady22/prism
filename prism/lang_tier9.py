@@ -145,7 +145,7 @@ _SOL_STATE_NAME_RX = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;)")
 
 def extract_solidity_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Solidity (.sol): pragma/import headers, contract/interface/library containers, functions, modifiers, structs, events, errors."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -327,7 +327,7 @@ def _find_sv_stmt_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> 
 
 def extract_systemverilog_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SystemVerilog/Verilog (.sv/.svh/.v): modules/packages/interfaces/classes, functions/tasks, always_ff/always_comb, typedefs, params."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -638,7 +638,7 @@ def _nim_indented_end(lines: Sequence[str], masked: Sequence[str], start_idx: in
 
 def extract_nim_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Nim (.nim/.nims): imports, proc/func/method/iterator/macro/template/converter, type sections, const/let/var sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -972,7 +972,7 @@ def _attach_groovy_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_groovy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Groovy (.groovy/.gradle): package/imports, class/interface/trait/enum containers, and typed/def methods."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1183,7 +1183,7 @@ def _fs_item_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, en
 
 def extract_fsharp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """F# (.fs/.fsi): namespace/open imports, module containers, type definitions, and let/member/override bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

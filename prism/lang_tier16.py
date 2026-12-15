@@ -20,7 +20,7 @@ from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_css_skeleton",
@@ -44,7 +44,7 @@ _CSS_VAR_RX = re.compile(r"^\s*(\$[A-Za-z_][A-Za-z0-9_-]*|--[A-Za-z0-9_-]+)\s*:"
 
 def extract_css_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CSS / SCSS (`.css`, `.scss`): @use/@import, @mixin/@function, @media/@layer containers, selectors, $vars."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -245,7 +245,7 @@ def _attach_elm_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_elm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Elm (`.elm`): module/import, type/type alias, port, and col-0 typed functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -372,7 +372,7 @@ def _attach_vala_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_vala_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Vala (`.vala`): using imports, namespace/class/interface/struct/enum containers, methods/signals/consts."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -528,7 +528,7 @@ def _find_wat_sexp_end(masked: Sequence[str], start_idx: int, limit_idx: int) ->
 
 def extract_wat_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """WebAssembly Text Format (`.wat`): (module), (import), (func), (type), (memory)/(table)/(global)/(export)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -615,7 +615,7 @@ _OBJC_CTRL_KW = frozenset({"if", "else", "for", "while", "do", "switch", "return
 
 def extract_objcpp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Objective-C++ (`.mm`): #import/#include, @interface/@implementation/@protocol containers, ObjC methods, C++ funcs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

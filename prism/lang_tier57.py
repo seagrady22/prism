@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_gettext_po_skeleton",
@@ -67,7 +67,7 @@ _PO_CONT_RX = re.compile(r'^\s*(?:msgid|msgid_plural|msgstr(?:\[\d+\])?|"|#\|)')
 
 def extract_gettext_po_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU Gettext (`.po`, `.pot`): header block plus chunked translation entries (capped <=120 lines)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -164,7 +164,7 @@ _FTL_MSG_RX = re.compile(r"^(-?[A-Za-z][A-Za-z0-9_-]*)\s*=")
 
 def extract_fluent_ftl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Mozilla Project Fluent (`.ftl`): `##`/`###` group headers and col-0 `message =` / `-term =` definitions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -249,7 +249,7 @@ _INI_SEC_RX = re.compile(r"^\s*\[([^\]]+)\]\s*(?:[#;].*)?$")
 
 def extract_ini_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """INI / CFG (`.ini`, `.cfg`): `[section]` blocks plus any pre-section global key-value preamble."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -334,7 +334,7 @@ _PLIST_KEY_RX = re.compile(r"^\s*<key>([^<]+)</key>")
 
 def extract_plist_pbxproj_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apple Property List (`.plist`) XML top-level `<key>` entries and Xcode `.pbxproj` `/* Begin PBX... section */` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -489,7 +489,7 @@ def _ngx_brace_end(masked: Sequence[str], start: int, limit: int) -> int:
 
 def extract_nginx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Nginx Configuration (`.nginx`): `events`/`http`/`stream`/`server`/`upstream`/`location`/`map` blocks and directives."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

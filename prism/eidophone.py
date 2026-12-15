@@ -979,6 +979,8 @@ def sweep_eidophone(
         "isolated_islands_count": len(graph.isolated_indices),
         "isolated_islands_sample": [graph.nodes[i] for i in graph.isolated_indices[:10]],
         "resonant_frequencies": [round(x, 5) for x in evals],
+        "fiedler_residual": round(resids[0], 6) if resids else 0.0,
+        "fiedler_converged": (resids[0] <= 1e-3) if resids else True,
         "eigengap_k": best_gap[1],
         "eigengap_delta": best_gap[0],
         "modes": modes_out,

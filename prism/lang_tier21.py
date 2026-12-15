@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_antlr_skeleton",
@@ -134,7 +134,7 @@ def _mask_antlr_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_antlr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ANTLR4 (`.g4`): grammar/import/options/tokens headers, `@header`/`@members` actions, lexer & parser rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -220,7 +220,7 @@ def _attach_scad_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_scad_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OpenSCAD (`.scad`): include/use, `module` geometry blocks, `function` expressions, top-level constants."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -312,7 +312,7 @@ def _attach_just_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_justfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Justfile (`justfile`, `.just`): `set`/`import`/`mod`/`alias` directives, `:=` variables, recipes."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -424,7 +424,7 @@ def _find_mlir_region_brace(masked: Sequence[str], start_i: int, end_lim: int) -
 
 def extract_mlir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """MLIR (`.mlir`): `#attr`/`!type` aliases, `module` containers, `func.func`/`gpu.func`/`hw.module` ops."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -522,7 +522,7 @@ _TD_DECL_RX = re.compile(r"^\s*(class|def|defm|multiclass|defset|defvar|let|fore
 
 def extract_tablegen_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """LLVM TableGen (`.td`): `include`, `class`/`multiclass`/`def`/`defm`/`let` ISA & dialect definitions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

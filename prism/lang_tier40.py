@@ -19,7 +19,7 @@ from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_erb_skeleton",
@@ -42,7 +42,7 @@ _ERB_CMT_RX = re.compile(r"^\s*(?:<%#|<!--)")
 
 def extract_erb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ERB (`.erb`): `render`/`content_for` partials, `<% if/do ... end %>` Ruby blocks, markup chunks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -132,7 +132,7 @@ def _attach_hash_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_rpmspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """RPM Spec (`.spec`): `%global`/`%define` macros, metadata/Requires headers, `%prep`/`%build`/`%install`/`%files`/`%changelog` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -218,7 +218,7 @@ _KDL_NODE_RX = re.compile(r'^\s*(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_.:/-]*|"[^
 
 def extract_kdl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """KDL (`.kdl`): top-level nodes & `{ ... }` child blocks with nested key/section extraction."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -389,7 +389,7 @@ def _attach_mlw_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_why3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Why3 (`.mlw`): `module`/`theory` containers, `use`/`clone`, `let`/`val`/`function`/`predicate`/`lemma`/`axiom`/`goal`/`type`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -502,7 +502,7 @@ _MMD_CMT_RX = re.compile(r"^\s*%%")
 
 def extract_mermaid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Mermaid (`.mmd`): diagram header, `subgraph`/`class`/`state`/`section`/`loop` blocks, node/edge groups."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

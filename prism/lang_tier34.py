@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_plantuml_skeleton",
@@ -47,7 +47,7 @@ _PU_BLK_RX = re.compile(
 
 def extract_plantuml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PlantUML (`.puml`, `.plantuml`): `!include`/`@startuml`, `!procedure`/`!function`, `class`/`package`/`state` blocks, relations."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -158,7 +158,7 @@ def extract_shaderlab_skeleton(source: str, path: str, *, band: str | None = Non
     if suf in (".cginc", ".compute"):
         return extract_hlsl_skeleton(source, path, band=band)
 
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -242,7 +242,7 @@ _LGT_CLAUSE_RX = re.compile(r"^\s*([a-z][A-Za-z0-9_]*)\s*(?:\(|:-|-->|\.)")
 
 def extract_logtalk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Logtalk (`.lgt`, `.logtalk`): `:- object/protocol/category` containers, directives (`:- public/uses/info`), predicate clauses."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -337,7 +337,7 @@ _CLN_DEF_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_']*)\b.*(?:=|->)")
 
 def extract_clean_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Clean (`.icl`, `.dcl`): `definition`/`implementation module`, `import`, `:: Type`, `class`/`instance`, typed functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -444,7 +444,7 @@ _IMB_VAR_RX = re.compile(r"^(?:export\s+)?(?:const|let|var|prop|attr)\s+([A-Za-z
 
 def extract_imba_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Imba (`.imba`): `import`, `tag`/`class` containers with `def`/`get`/`set` methods, `css`, top-level `def` & `const`/`prop`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

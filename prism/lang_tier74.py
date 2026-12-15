@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_fx_shader_skeleton",
@@ -87,7 +87,7 @@ _FX_FN_RX = re.compile(r"^\s*(?:static\s+|inline\s+)?(?:void|bool|int|uint|half|
 
 def extract_fx_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """DirectX/Cg Effect Shader (`.fx`, `.cg`): `#include`/`#define`, `cbuffer`/`struct`/`technique`, and shader functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -151,7 +151,7 @@ _WSDL_SEC_RX = re.compile(
 
 def extract_wsdl_wadl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """WSDL / WADL (`.wsdl`, `.wadl`): `<definitions>`/`<application>` header and `<types>`, `<message>`, `<portType>`, `<binding>`, `<service>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -195,7 +195,7 @@ _GDB_IMP_RX = re.compile(r"^\s*(source|command\s+script\s+import|add-auto-load-s
 
 def extract_gdb_lldb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GDB / LLDB Scripts (`.gdb`, `.lldb`): `source`/`set` setup, `define`/`document` user commands, and embedded `python` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -256,7 +256,7 @@ _OHM_RULE_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]+>)?\s*(?:\([^)]
 
 def extract_ohm_grammar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ohm PEG Grammar (`.ohm`): grammar blocks (`Name <: Super {`) and production rules (`rule =`, `:=`, `+=`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -310,7 +310,7 @@ _APIB_HDG_RX = re.compile(r"^(#{1,3})\s+(.+)$")
 
 def extract_raml_apib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """RAML / API Blueprint (`.raml`, `.apib`): `#%RAML`/`FORMAT:` header, top-level `/routes` & `types:` or `# Group`/`## Endpoint`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

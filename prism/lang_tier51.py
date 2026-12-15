@@ -20,7 +20,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_applescript_skeleton",
@@ -84,7 +84,7 @@ _AS_TELL_RX = re.compile(r"^\s*tell\s+(.+)", re.I)
 
 def extract_applescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """AppleScript (`.applescript`): `use`/`property`/`global`, `script ... end script`, `on`/`to` handlers, top-level `tell` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -228,7 +228,7 @@ _FIR_MEM_RX = re.compile(r"^([ \t]+)(input|output|inst|reg|regreset|wire|mem|cme
 
 def extract_firrtl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """FIRRTL (`.fir`): `circuit`, `module`/`extmodule`/`intmodule` containers, and grouped port/instance/body sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -295,7 +295,7 @@ _SMV_SEC_RX = re.compile(
 
 def extract_nusmv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """NuSMV (`.smv`): `MODULE` containers with `VAR`/`DEFINE`/`ASSIGN`/`TRANS`/`INIT`/`CTLSPEC`/`LTLSPEC` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -371,7 +371,7 @@ _STAP_GLOB_RX = re.compile(r"^\s*(?:private\s+)?global\s+([A-Za-z_$][A-Za-z0-9_$
 
 def extract_systemtap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SystemTap (`.stap`, `.stp`): `global` declarations, `function` helpers, `probe ... { ... }` and embedded `%{ ... %}` C."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -448,7 +448,7 @@ _ASP_RULE_RX = re.compile(r"^\s*(?::-|(?:\d*\s*\{)?\s*-?([a-z_][A-Za-z0-9_]*))")
 
 def extract_clingo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Clingo / ASP (`.lp`): `#include`/`#const`/`#program`/`#show`/`#minimize` directives and predicate/constraint rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

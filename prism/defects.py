@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS, SE_TWELVE_BINS
 from prism.skeleton import infer_se_band
+from prism.skeleton_types import split_source_lines, strip_py_comments as _strip_py_comments
 
 __all__ = [
     "DEFENSIVE_RECIPES",
@@ -370,12 +371,12 @@ def _has_nested_quantifier_redos(pattern: str) -> bool:
     return False
 
 
-def _file_has_safe_ruamel_yaml(src: str) -> bool:
-    if re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"]unsafe['\"]", src):
+def _file_has_safe_ruamel_yaml(code_no_comments: str) -> bool:
+    if re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"]unsafe['\"]", code_no_comments):
         return False
     return bool(
-        re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"](?:safe|rt)['\"]", src)
-        or ("ruamel.yaml" in src and re.search(r"\bYAML\s*\(\s*\)", src))
+        re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"](?:safe|rt)['\"]", code_no_comments)
+        or ("ruamel.yaml" in code_no_comments and re.search(r"\bYAML\s*\(\s*\)", code_no_comments))
     )
 
 
@@ -385,10 +386,12 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
     except SyntaxError:
         return []
 
-    lines = src.splitlines()
+    lines = split_source_lines(src)
+    code_no_comments = _strip_py_comments(src)
+    code_lines = split_source_lines(code_no_comments)
     findings: list[dict[str, Any]] = []
-    has_data_filter_guard = "data_filter" in src
-    has_safe_ruamel = _file_has_safe_ruamel_yaml(src)
+    has_data_filter_guard = "data_filter" in code_no_comments
+    has_safe_ruamel = _file_has_safe_ruamel_yaml(code_no_comments)
 
     def line_text(lineno: int) -> str:
         return lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
@@ -776,8 +779,8 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                 and not has_data_filter_guard
             ):
                 is_exact_tar = fn.value.id in tarfile_vars
-                # Check preceding 25 lines for an explicit member path + link/type validation loop
-                pre_window = "\n".join(lines[max(0, node.lineno - 26) : max(0, node.lineno - 1)])
+                # Check preceding 25 lines (comments stripped) for an explicit member path + link/type validation loop
+                pre_window = "\n".join(code_lines[max(0, node.lineno - 26) : max(0, node.lineno - 1)])
                 has_hand_guard = (
                     "TarSafe" in pre_window
                     or (
@@ -796,13 +799,13 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                         "safe_archive_and_paths",
                     )
 
-            # 8f. `yaml.load(text)` without SafeLoader (ignoring `ruamel.yaml.YAML(typ='safe')`)
+            # 8f. `yaml.load(text)` / `yaml.unsafe_load(text)` without SafeLoader (ignoring `ruamel.yaml.YAML(typ='safe')`)
             if (
                 isinstance(fn, ast.Attribute)
                 and isinstance(fn.value, ast.Name)
                 and fn.value.id == "yaml"
-                and fn.attr == "load"
-                and not has_safe_ruamel
+                and fn.attr in ("load", "unsafe_load")
+                and (fn.attr == "unsafe_load" or not has_safe_ruamel)
             ):
                 def _is_safe_loader_expr(expr: ast.AST) -> bool:
                     if isinstance(expr, ast.Name) and expr.id in safe_yaml_loaders:
@@ -812,18 +815,19 @@ def _scan_one_python_file(path: str, src: str) -> list[dict[str, Any]]:
                     dumped = ast.dump(expr)
                     return "Safe" in dumped or "Base" in dumped
 
-                has_safe_loader = "# noqa: S506" in line_text(node.lineno)
-                for kw in node.keywords:
-                    if kw.arg == "Loader" and _is_safe_loader_expr(kw.value):
+                has_safe_loader = fn.attr != "unsafe_load" and ("# noqa: S506" in line_text(node.lineno))
+                if fn.attr != "unsafe_load":
+                    for kw in node.keywords:
+                        if kw.arg == "Loader" and _is_safe_loader_expr(kw.value):
+                            has_safe_loader = True
+                    if len(node.args) >= 2 and _is_safe_loader_expr(node.args[1]):
                         has_safe_loader = True
-                if len(node.args) >= 2 and _is_safe_loader_expr(node.args[1]):
-                    has_safe_loader = True
                 if not has_safe_loader:
                     add(
                         "unsafe_yaml_load",
                         "critical",
                         node.lineno,
-                        "`yaml.load()` called without SafeLoader/BaseLoader (arbitrary object deserialization CWE-502)",
+                        f"`yaml.{fn.attr}()` called without SafeLoader/BaseLoader (arbitrary object deserialization CWE-502)",
                         "safe_eval_and_parsers",
                     )
 
@@ -849,8 +853,6 @@ def scan_python_defects(
         if not path.endswith(".py") or _is_test_band(path):
             continue
         out.extend(_scan_one_python_file(path, src))
-        if len(out) >= max_findings:
-            break
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
     return out[:max_findings]

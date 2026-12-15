@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_cadence_skeleton",
@@ -172,7 +172,7 @@ def _extract_cdc_members(
 
 def extract_cadence_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Cadence / Flow (`.cdc`): `import`, `contract`/`resource`/`struct`/`transaction` containers, `fun`/`init`/`prepare`/`execute`/`event`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -259,7 +259,7 @@ _RPY_PY_DEF_RX = re.compile(r"^([ \t]+)(?:async\s+)?(def|class)\s+([A-Za-z_][A-Z
 
 def extract_renpy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ren'Py (`.rpy`): `label`, `screen`, `transform`, `style`, `image`, `define`/`default`, `init python` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -385,7 +385,7 @@ def _pddl_paren_end(lines: Sequence[str], start: int, n: int) -> int:
 
 def extract_pddl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PDDL (`.pddl`): `(define (domain|problem ...))`, `(:requirements)`, `(:types)`, `(:predicates)`, `(:action ...)`, `(:init)`, `(:goal)`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -457,7 +457,7 @@ _BT_PROBE_RX = re.compile(
 
 def extract_bpftrace_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """bpftrace (`.bt`): `#include`/`#define`, `config { ... }`, `BEGIN`/`END`, and `kprobe`/`tracepoint`/`profile` probe blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -519,7 +519,7 @@ _SAIL_DECL_RX = re.compile(
 
 def extract_sail_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Sail ISA Spec (`.sail`): `$include`/`default Order`, `type`/`enum`/`struct`/`union`/`bitfield`/`register`, `val`/`function`/`mapping`/`overload`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

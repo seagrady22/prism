@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_alloy_skeleton",
@@ -77,7 +77,7 @@ def _attach_als_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_alloy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Alloy (`.als`): `module`/`open`, `sig`/`enum`, `pred`/`fun`/`fact`/`assert`/`check`/`run`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -170,7 +170,7 @@ _PML_VAR_RX = re.compile(r"^\s*(?:mtype|chan|bit|bool|byte|short|int|unsigned)\b
 
 def extract_promela_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Promela (`.pml`): `#include`/`#define`, `mtype`/`chan`, `proctype`/`init`/`inline`/`ltl`/`typedef`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -236,7 +236,7 @@ _FISH_SET_RX = re.compile(r"^\s*(?:set|alias|complete|source)\b")
 
 def extract_fish_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Fish Shell (`.fish`): `function ... end`, `set`/`alias`/`complete`/`source` declarations."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -349,7 +349,7 @@ _NUT_SLOT_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*<-")
 
 def extract_squirrel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Squirrel (`.nut`): `class`/`enum` containers, `function` methods, `const`/`local` tables."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -467,7 +467,7 @@ _OCL_MACRO_TBL_RX = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)\s*\(([^)]*)\)\s*=")
 
 def extract_opencl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OpenCL C (`.cl`): `#include`/`#pragma`/`#define`, `struct`/`typedef`, `__kernel`/`kernel` & device helper functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

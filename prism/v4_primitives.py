@@ -477,7 +477,11 @@ class BoundedSlackPacketCache:
                     return True, ent.payload, {"hit": True, "kind": "exact", "slack_tokens": 0}
                 if ent.budget_tokens > req:
                     diff = ent.budget_tokens - req
-                    if diff <= max_slack and (best_diff is None or diff < best_diff):
+                    if (
+                        diff <= max_slack
+                        and ent.packet_tokens <= req + max_slack
+                        and (best_diff is None or diff < best_diff)
+                    ):
                         best = ent
                         best_diff = diff
 

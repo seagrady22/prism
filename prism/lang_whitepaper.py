@@ -27,6 +27,7 @@ from typing import Any, Mapping, Sequence
 
 from prism.bands import SE_BIN_KEYS
 from prism.skeleton_types import (
+    split_source_lines,
     SkeletonEvent,
     _clip,
     _make_event,
@@ -240,7 +241,7 @@ def extract_bibtex_skeleton(
     band: str | None = None,
 ) -> tuple[SkeletonEvent, ...]:
     """Extract BibTeX citation entries (`@article{key, ...}`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     unique = _unique_maker()
@@ -315,7 +316,7 @@ def extract_latex_skeleton(
 ) -> tuple[SkeletonEvent, ...]:
     """Extract LaTeX whitepapers (`.tex`/`.latex`): title, sections, theorems, lemmas,
     definitions, algorithms, equations, proofs, figures, tables, and bibliography."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
 
@@ -494,7 +495,7 @@ def extract_whitepaper_skeleton(
     if suf == ".bib":
         return extract_bibtex_skeleton(source, path, band=band)
 
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
 

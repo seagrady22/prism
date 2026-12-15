@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_bitbake_skeleton",
@@ -54,7 +54,7 @@ _BB_VAR_RX = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.:/\[\]${}-]*)\
 
 def extract_bitbake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """BitBake (`.bb`, `.bbclass`): `inherit`/`require`/`include`, `python do_*()` / `def` / shell `do_*()`, recipe variables."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -170,7 +170,7 @@ def _mask_asn1_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_asn1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ASN.1 (`.asn`, `.asn1`): `DEFINITIONS ::= BEGIN`, `IMPORTS`/`EXPORTS`, `Type ::= SEQUENCE/CHOICE/ENUMERATED`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -261,7 +261,7 @@ _STYL_VAR_RX = re.compile(r"^([A-Za-z_$-][A-Za-z0-9_-]*)\s*(?:\?=|=)")
 
 def extract_stylus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Stylus (`.styl`): `@import`/`@require`, mixins/functions, `$var = ...`, top-level selector blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -339,7 +339,7 @@ _PUG_BLK_RX = re.compile(r"^(?:block(?:\s+(?:append|prepend))?|append|prepend)\s
 
 def extract_pug_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Pug/Jade (`.pug`, `.jade`): `extends`/`include`, `mixin`, `block`/`append`/`prepend`, top-level template trees."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -402,7 +402,7 @@ _TW_SET_RX = re.compile(r"^\s*\{%-?\s*set\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 def extract_twig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Twig/Nunjucks (`.twig`, `.njk`): `{% extends/import/include %}`, `{% block %}`, `{% macro %}`, `{% set %}`, markup."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

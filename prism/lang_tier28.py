@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_wolfram_skeleton",
@@ -127,7 +127,7 @@ def _find_wl_expr_end(masked: Sequence[str], start_i: int, n: int) -> int:
 
 def extract_wolfram_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Wolfram Language (`.wl`, `.wls`): `BeginPackage`/`Needs`, `::usage`, `f[x_] := ...`, and top-level symbols."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -218,7 +218,7 @@ _GHK_I18N_HDR_RX = re.compile(r"^(\s{0,4})([^\W\d_][^\W\d_ \t'-]{1,28})\s*:\s*(.
 
 def extract_gherkin_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Gherkin (`.feature`): `Feature:`/`Rule:` sections and `Background:`/`Scenario:`/`Examples:` specs with `@tag` & i18n support."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -341,7 +341,7 @@ def _find_bqn_end(masked: Sequence[str], start_i: int, n: int) -> int:
 
 def extract_bqn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """BQN (`.bqn`): `•Import` bindings, `Name ← { ... }` functions/modifiers, and `⇐` module exports."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -458,7 +458,7 @@ def _find_red_bracket_end(masked: Sequence[str], start_i: int, n: int, blocks_ne
 
 def extract_red_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Red & Red/System (`.red`, `.reds`): `Red [...]`/`#include`, `context`/`object`, `func`/`function`/`does`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -552,7 +552,7 @@ _DOT_SUB_RX = re.compile(r"^\s*subgraph\b(?:\s+([A-Za-z0-9_\"-]+))?", re.I)
 
 def extract_dot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Graphviz DOT (`.dot`, `.gv`): `digraph`/`graph` containers with nested `subgraph` clusters."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_cython_skeleton",
@@ -81,7 +81,7 @@ _CY_DECOR_RX = re.compile(r"^\s*@")
 
 def extract_cython_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Cython (`.pyx`, `.pxd`, `.pxi`): `cimport`/`import`, `cdef extern from`, `cdef class`/`cppclass`/`struct`, `cdef`/`cpdef`/`def`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -283,7 +283,7 @@ _CIR_MAIN_RX = re.compile(r"^\s*component\s+main\b")
 
 def extract_circom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Circom (`.circom`): `pragma`/`include`, `template`/`bus`, `function`, `component main`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -367,7 +367,7 @@ _STAN_INC_RX = re.compile(r"^\s*#include\b")
 
 def extract_stan_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Stan (`.stan`): `functions` container (with inner functions), `data`, `parameters`, `model`, `generated quantities`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -450,7 +450,7 @@ _FAUST_DEF_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*=")
 
 def extract_faust_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """FAUST DSP (`.dsp`): `declare`/`import(...)`, DSP signal definitions `name(args) = expr;`, `process = ...;`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -531,7 +531,7 @@ _YANG_DECL_RX = re.compile(
 
 def extract_yang_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """YANG (`.yang`): `module`/`submodule` container, `import`/`revision` headers, `typedef`/`grouping`/`container`/`list`/`rpc`/`augment`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

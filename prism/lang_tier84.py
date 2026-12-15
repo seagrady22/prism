@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_aiken_skeleton",
@@ -88,7 +88,7 @@ _AK_DECL_RX = re.compile(
 
 def extract_aiken_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Aiken (`.ak`): `use` imports, `validator`, `type`, `fn`, `test`, `const`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -145,7 +145,7 @@ _HC3_DECL_RX = re.compile(
 
 def extract_hare_c3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Hare & C3 (`.ha`, `.c3`, `.c3i`): `use`/`import`/`module`, `fn`/`macro`, `struct`/`enum`/`interface`/`type`/`def`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -207,7 +207,7 @@ _DPR_DECL_RX = re.compile(
 
 def extract_delphi_form_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Delphi / Lazarus (`.dpr`, `.lpr`, `.dfm`, `.lfm`): `program`/`uses`/`procedure`/`function` or `object Name: TClass` form hierarchy."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -271,7 +271,7 @@ _MLB_BLK_RX = re.compile(r"^\s*(local|in|bas|ann|structure|signature|functor)\b(
 
 def extract_r7rs_mlb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Scheme R7RS `.sld` & SML Basis `.mlb`: `define-library`/`export`/`import`/`define` or `local`/`bas`/`ann`/`structure`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -340,7 +340,7 @@ _XCS_KEY_RX = re.compile(r'^\s{2,4}"([^"]{1,40})"\s*:\s*\{')
 
 def extract_xonsh_elvish_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Xonsh `.xsh`, Elvish `.elv`, and Apple `.xcstrings` String Catalogs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

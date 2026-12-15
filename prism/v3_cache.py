@@ -77,6 +77,7 @@ class SnapshotRegistry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._gen: int = 1
+        self._snap_seq: int = 0
         self._current: dict[str, Any] = {}
         self._snapshots: dict[str, tuple[int, dict[str, Any]]] = {}
         self._active_cookies: dict[str, int] = {}
@@ -120,7 +121,8 @@ class SnapshotRegistry:
     def export_snapshot(self, session_id: str | None = None) -> str:
         with self._lock:
             gen = self._gen
-            snap_id = f"snap-{gen}-{len(self._snapshots) + 1}"
+            self._snap_seq += 1
+            snap_id = f"snap-{gen}-{self._snap_seq}"
             self._snapshots[snap_id] = (gen, dict(self._current))
             if session_id:
                 self._active_cookies[session_id] = gen

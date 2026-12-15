@@ -155,11 +155,11 @@ Five musical pumping patterns (`bar_breathing`, `ghost_key`, `fast_triage`, `slo
 
 Let $T_0$ be Turn-1 skeleton tokens, $\Delta_t$ be new hydrated tokens appended on Turn $t$, $c_w = 1.25$ be the prompt cache-write multiplier, and $c_r = 0.10$ be the cached-read multiplier:
 
-$$\text{Cost}_{\text{frozen}}(\text{Turn } t \ge 2) = c_r \cdot \left(T_0 + \sum_{j=2}^{t-1} \Delta_j\right) + c_w \cdot \Delta_t$$
+$$\text{Cost}_{\text{frozen}}(\text{Turn } t \ge 2) = c_r \cdot \left(T_0 + \sum_{j=2}^{t-1} \Delta_j\right) + 1.0 \cdot \Delta_t$$
 
 $$\text{Cost}_{\text{naive}}(\text{Turn } t \ge 2) = c_w \cdot \left(T_0 + \sum_{j=2}^{t} \Delta_j\right)$$
 
-Re-sorting or re-compressing Turn 1 breaks byte identity (`prefix_sha256`), flipping the entire prefix from $0.10\times$ back to $1.25\times$ — a **$12.5\times$ per-token penalty**. On Prism's own 44-file repo, Turn 2 (`+617` hydrated tokens) costs **`2,457` cached-equivalent tokens** frozen vs. **`23,770`** naive — a **`9.67×` cache win**.
+Re-sorting or re-compressing Turn 1 breaks byte identity (`prefix_sha256`), flipping the entire prefix from $0.10\times$ back to $1.25\times$ — a **$12.5\times$ per-token penalty**. On Prism's own 44-file repo, Turn 2 (`+617` hydrated tokens) costs **`2,457` cached-equivalent tokens** at `1.0×` uncached delta weight (`9.67×` win vs. `23,770` naive; `9.10×` if the new delta also pays `1.25×` cache-write weight).
 
 ---
 

@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_xaml_skeleton",
@@ -93,7 +93,7 @@ _XAML_MAJOR = frozenset({
 
 def extract_xaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """XAML / Avalonia UI (`.xaml`, `.axaml`): root header + named `Style`/`Template`/`Resource` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -142,7 +142,7 @@ _TP_NAME_RX = re.compile(r'^\s*(?:name|id|type|key)\s*:\s*"([^"]+)"')
 
 def extract_textproto_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """TextProto / Prototxt (`.textproto`, `.prototxt`): top-level message blocks & scalar header keys."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -214,7 +214,7 @@ _RL_DEF_RX = re.compile(r"^\s*(action\s+[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0
 
 def extract_ragel_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ragel (`.rl`): `%%{ machine ... }%%` specs, `action` hooks, state-machine productions, and host code."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -276,7 +276,7 @@ _FEA_CLS_RX = re.compile(r"^\s*(@[A-Za-z0-9_.-]+)\s*=")
 
 def extract_opentype_fea_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OpenType Feature File (`.fea`): `languagesystem`/`include`, `@glyphClass`, `feature`/`lookup`/`table` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -359,7 +359,7 @@ _VB_FUNC_RX = re.compile(
 
 def extract_vbnet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Visual Basic / VB.NET (`.vb`, `.bas`): `Imports`/`Option`, `Namespace`/`Module`/`Class`/`Enum`, `Sub`/`Function`/`Property`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

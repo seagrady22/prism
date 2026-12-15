@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_kicad_lib_skeleton",
@@ -86,7 +86,7 @@ _KLIB_FORM_RX = re.compile(r"^\s*\(([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s+\"?([^\s\")]+)
 
 def extract_kicad_lib_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """KiCad Footprint / Symbol Library (`.kicad_mod`, `.kicad_sym`): root header + chunked depth-1 S-expression items."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -142,7 +142,7 @@ _GBR_TOOL_RX = re.compile(r"^(D[1-9][0-9]+\*|T[0-9]+|G04\b|%ADD[0-9]+)")
 
 def extract_gerber_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Gerber / Excellon (`.gbr`, `.drl`): `%FS`/`%MO`/`%ADD` aperture headers and tool-selected plot runs (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -188,7 +188,7 @@ _VCD_DUMP_RX = re.compile(r"^\s*(#0|\$dumpvars|\$dumpall)\b")
 
 def extract_vcd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Verilog VCD Waveform (`.vcd`): `$date`/`$timescale`, `$scope` signal hierarchies, and chunked value-change dumps."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -234,7 +234,7 @@ _ARB_KEY_RX = re.compile(r'^\s*"(@@[A-Za-z0-9_.-]+|@[A-Za-z0-9_.-]+|[A-Za-z_][A-
 
 def extract_arb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Flutter ARB (`.arb`): `@@locale` metadata header and chunked message/placeholder entries (<=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -279,7 +279,7 @@ _XB_FN_RX = re.compile(
 
 def extract_xbase_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """xBase / Harbour / Clipper / FoxPro (`.prg`, `.ch`): `#include`/`#define`, `CLASS`, `FUNCTION`/`PROCEDURE`/`METHOD`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

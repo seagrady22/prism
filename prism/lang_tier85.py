@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_bond_bebop_skeleton",
@@ -88,7 +88,7 @@ _BOND_DECL_RX = re.compile(
 
 def extract_bond_bebop_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Bond & Bebop (`.bond`, `.bebop`): `import`/`namespace`/`using`, `struct`/`message`/`union`/`enum`/`service`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -146,7 +146,7 @@ _IL_DECL_RX = re.compile(r"^\s*\.(namespace|class|method|field|property|event|da
 
 def extract_msil_cil_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """.NET CIL / MSIL (`.il`): `.assembly`/`.module`, `.namespace`/`.class`, `.method`/`.field`/`.property`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -210,7 +210,7 @@ _AJ_ADV_RX = re.compile(
 
 def extract_aspectj_xtend_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """AspectJ & Xtend (`.aj`, `.xtend`): `package`/`import`, `aspect`/`class`/`interface`, `pointcut`/`before`/`after`/`around`/`def`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -271,7 +271,7 @@ _POL_DECL_RX = re.compile(
 
 def extract_cel_polar_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CEL & Oso Polar (`.cel`, `.polar`): `actor`/`resource`/`global`/`test` blocks, Horn-clause policy rules, or CEL expressions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -324,7 +324,7 @@ _MC_SEC_RX = re.compile(r"^#\s*([^#\s].{2,60})")
 
 def extract_mcfunc_yarn_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Minecraft `.mcfunction`, Yarn Spinner `.yarn`, and Twine `.twee` narrative/command scripts."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

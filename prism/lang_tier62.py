@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_owl_rdf_skeleton",
@@ -69,7 +69,7 @@ _OWL_ABOUT_RX = re.compile(r'\brdf:(?:about|ID|resource)\s*=\s*"([^"]+)"')
 
 def extract_owl_rdf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """OWL/RDF XML (`.owl`, `.rdf`): prefixed or default-xmlns `<Ontology>`, `<Class>`, `<*Property>`, `<Axiom>`, `<rdf:Description>` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -188,7 +188,7 @@ def _strip_n3_comment_and_strings(line: str) -> str:
 
 def extract_n3_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Notation3 (`.n3`): `@prefix`/`@base`/`@forAll` directives, logic rules `{...} => {...}`, blank-node proofs `[...]`, and RDF subject blocks (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -270,7 +270,7 @@ _ASS_SEC_RX = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 
 def extract_ass_subtitle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SubStation Alpha (`.ass`): `[Script Info]`, `[V4+ Styles]`, `[Events]` sections (chunked <=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -314,7 +314,7 @@ _TMUX_SET_RX = re.compile(r"^\s*(?:set|set-option|setw|set-window-option|set-hoo
 
 def extract_tmux_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Tmux Config (`.tmux`): `source-file`, `set`/`setw` option groups, and `bind-key` keybinding groups."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -378,7 +378,7 @@ _NUSPEC_TAG_RX = re.compile(r"^\s*<(metadata|dependencies|frameworkReferences|co
 
 def extract_nuspec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """NuGet Spec (`.nuspec`): `<metadata>`, `<dependencies>`, `<files>` XML blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

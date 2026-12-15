@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_q_kdb_skeleton",
@@ -87,7 +87,7 @@ _Q_VAR_RX = re.compile(r"^([A-Za-z_.][A-Za-z0-9_.]*)\s*:(?!:)")
 
 def extract_q_kdb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Q / kdb+ (`.q`, `.k`): `\\l` loads, `\\d` namespaces, `name:{...}` lambdas, and top-level bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -139,7 +139,7 @@ _APL_ASSIGN_RX = re.compile(r"^\s*([A-Za-z_\u0394][A-Za-z0-9_\u0394]*)\s*←")
 
 def extract_apl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """APL / Dyalog (`.apl`, `.dyalog`): `:Namespace`/`:Class`, tradfns `∇...∇`, dfns `f←{...}`, and assignments."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -192,7 +192,7 @@ _JCL_CARD_RX = re.compile(r"^//([A-Za-z0-9@#$_.]+)\s+(JOB|EXEC|PROC|PEND|JCLLIB|
 
 def extract_jcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """IBM Mainframe JCL (`.jcl`): `//NAME JOB`, `//STEP EXEC`, `//NAME PROC`, `// JCLLIB`/`INCLUDE`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -234,7 +234,7 @@ _RPG_PROC_RX = re.compile(r"^\s*(dcl-proc|dcl-pr|dcl-pi|dcl-ds|begsr)\s+([A-Za-z
 
 def extract_rpgle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """IBM ILE RPG / RPGLE (`.rpgle`, `.rpg`): `ctl-opt`/`/copy`/`dcl-f`, `dcl-proc`/`dcl-pr`/`dcl-ds`/`begsr`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -279,7 +279,7 @@ _QSS_RULE_RX = re.compile(r"^([^\s/*#][^{/*]*)\{")
 
 def extract_qss_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Qt Style Sheets (`.qss`): widget selector rules `QWidget#id:hover { ... }` chunked cleanly."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

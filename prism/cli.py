@@ -16,6 +16,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import shlex
 import shutil
 import sys
 import time
@@ -120,20 +121,24 @@ def _collect_xray_sources(
 
     cands.sort(key=lambda p: p.relative_to(base).as_posix())
     if len(cands) > max_files:
-        # Prioritize code files over large YAML/MD fan-outs
+        # Prioritize code files over large YAML/MD fan-outs; redistribute unused doc slots back to code.
         code_first = [p for p in cands if p.suffix.lower() not in (".yaml", ".yml", ".md", ".markdown")]
         cfg_docs = [p for p in cands if p.suffix.lower() in (".yaml", ".yml", ".md", ".markdown")]
         chosen: list[Path] = []
-        cap_code = int(max_files * 0.75)
+        doc_reserve = min(len(cfg_docs), max_files - max(1, int(max_files * 0.75))) if code_first else min(len(cfg_docs), max_files)
+        cap_code = max(0, max_files - doc_reserve)
         if len(code_first) <= cap_code:
             chosen.extend(code_first)
-        else:
+        elif cap_code > 0:
             step = max(1, len(code_first) // cap_code)
             chosen.extend(code_first[::step][:cap_code])
         rem = max_files - len(chosen)
         if cfg_docs and rem > 0:
-            step_d = max(1, len(cfg_docs) // rem)
-            chosen.extend(cfg_docs[::step_d][:rem])
+            if len(cfg_docs) <= rem:
+                chosen.extend(cfg_docs)
+            else:
+                step_d = max(1, len(cfg_docs) // rem)
+                chosen.extend(cfg_docs[::step_d][:rem])
         cands = sorted(chosen, key=lambda p: p.relative_to(base).as_posix())
 
     out: dict[str, str] = {}
@@ -221,7 +226,7 @@ def run_repo_xray(
     all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic, *ast_defects]
     security_posture = assess_security_posture(
         sources,
-        defects=[*policy_scars, *ast_defects],
+        defects=all_scars,
         dependency_cycles=(spectral["rootless_cycles"]["cycle_count"] if spectral is not None else 0),
         top_hotspots=5,
     )
@@ -409,13 +414,17 @@ def render_mcp_config(root: str | Path = ".", *, client: str = "all") -> str:
     if prism_mcp_bin:
         cmd = prism_mcp_bin
         args = ["--root", root_str]
-        claude_cmd = f"claude mcp add prism -- {prism_mcp_bin} --root {root_str}"
-        codex_cmd = f"codex mcp add prism -- {prism_mcp_bin} --root {root_str}"
+        q_bin = shlex.quote(prism_mcp_bin)
+        q_root = shlex.quote(root_str)
+        claude_cmd = f"claude mcp add prism -- {q_bin} --root {q_root}"
+        codex_cmd = f"codex mcp add prism -- {q_bin} --root {q_root}"
     else:
         cmd = sys.executable
         args = ["-m", "prism.mcp_server", "--root", root_str]
-        claude_cmd = f"claude mcp add prism -- {sys.executable} -m prism.mcp_server --root {root_str}"
-        codex_cmd = f"codex mcp add prism -- {sys.executable} -m prism.mcp_server --root {root_str}"
+        q_py = shlex.quote(sys.executable)
+        q_root = shlex.quote(root_str)
+        claude_cmd = f"claude mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}"
+        codex_cmd = f"codex mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}"
 
     mcp_json = json.dumps(
         {"mcpServers": {"prism": {"command": cmd, "args": args}}},

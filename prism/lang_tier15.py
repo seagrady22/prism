@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_from_line
 from prism.lang_tier12 import _find_matching_brace, _mk
-from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band
+from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_awk_skeleton",
@@ -99,7 +99,7 @@ def _mask_awk_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_awk_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """AWK (`.awk`): @include/@load, function defs, BEGIN/END/BEGINFILE/ENDFILE, pattern-action rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -243,7 +243,7 @@ def _find_tcl_cmd_end(lines: Sequence[str], masked: Sequence[str], start_idx: in
 
 def extract_tcl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Tcl (`.tcl`): package/source imports, namespace/oo::class containers, proc/method, set/variable."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -346,7 +346,7 @@ _MK_TARGET_RX = re.compile(r"^([^\t#:=][^:=]*):(?!=)")
 
 def extract_makefile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Makefile (`.mk`, `Makefile`): include, define..endef macros, variable assignments, target rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -462,7 +462,7 @@ _SFC_OPEN_RX = re.compile(r"^\s*<(script|template|style)\b([^>]*)>", re.I)
 
 def extract_sfc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Svelte / Vue SFC (`.svelte`, `.vue`): delegates `<script>` to TS/JS extractor + captures `<template>`/`<style>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -690,7 +690,7 @@ def _attach_pas_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_pascal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Object Pascal / Free Pascal (`.pas`, `.pp`): unit/uses, interface/implementation, class/record types, procedures/functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_spvasm_skeleton",
@@ -43,7 +43,7 @@ _SPV_FN_END_RX = re.compile(r"^\s*OpFunctionEnd\b")
 
 def extract_spvasm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SPIR-V Assembly (`.spvasm`): capabilities/decorations/entry points, types/constants, `OpFunction...OpFunctionEnd`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -145,7 +145,7 @@ _VPR_FLD_RX = re.compile(r"^\s*field\s+([A-Za-z_][A-Za-z0-9_$]*)")
 
 def extract_viper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Viper (`.vpr`): `import`, `domain`/`adt` containers, `field`, `method`/`function`/`predicate`/`axiom`/`define`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -270,7 +270,7 @@ _OB_SEC_RX = re.compile(r"^\s*(CONST|TYPE|VAR|BEGIN)\b")
 
 def extract_oberon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Oberon (`.ob2`/`.obn`): `MODULE`, `IMPORT`, `CONST`/`TYPE`/`VAR` sections, `PROCEDURE ... END name;`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -411,7 +411,7 @@ _DYL_END_RX = re.compile(r"^\s*end(?:\s+[A-Za-z][A-Za-z0-9_-]*)?(?:\s*;|\s*$)")
 
 def extract_dylan_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Dylan (`.dylan`): file header (`Module:`), `define library/module/class/method/function/generic/macro/constant`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -492,7 +492,7 @@ _LOB_VAR_RX = re.compile(r"^\s*(?:private\s+)?(let|var)\s+([A-Za-z_][A-Za-z0-9_]
 
 def extract_lobster_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lobster (`.lobster`): `import`, `class`/`struct`/`enum`/`namespace` containers, `def` methods/functions, `let`/`var`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

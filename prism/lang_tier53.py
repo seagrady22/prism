@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_spice_skeleton",
@@ -82,7 +82,7 @@ _SPICE_MODEL_RX = re.compile(r"^\s*\.(model|param|func|control|tran|ac|dc|op|mea
 
 def extract_spice_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SPICE (`.sp`, `.cir`): `.include`/`.lib`/`.options`, `.subckt ... .ends`, `.model`, `.param`, `.control ... .endc`, simulation cards."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -208,7 +208,7 @@ _TE_MACRO_RX = re.compile(r"^\s*([a-z][a-z0-9_]*)\s*\(")
 
 def extract_selinux_te_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SELinux Policy (`.te`): `policy_module`/`require`, `type`/`attribute`/`role`, `allow`/`neverallow` rule groups, macro blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -345,7 +345,7 @@ _ASL_ARM_FN_RX = re.compile(
 
 def extract_asl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ACPI & ARM ASL (`.asl`): `DefinitionBlock`/`Scope`/`Device` containers, `Method`/`Name`/`OperationRegion`/`Field`, and ARM ASL functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -480,7 +480,7 @@ _CF_TOP_RX = re.compile(r"^\s*(bundle|body|promise)\s+([A-Za-z_][A-Za-z0-9_]*)\s
 
 def extract_cfengine_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CFEngine Policy (`.cf`): `bundle <type> <name> { ... }` and `body <type> <name> { ... }`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -552,7 +552,7 @@ _ROFF_HDR_RX = re.compile(r"^\.(TH|SH|SS|Dd|Dt|Sh|Ss|NH|de|de1|am)\b\s*(.*)")
 
 def extract_roff_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Groff / Troff (`.man`, `.roff`): `.TH`/`.SH`/`.SS` (`man`), `.Dt`/`.Sh`/`.Ss` (`mdoc`), and `.de ... ..` macros."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

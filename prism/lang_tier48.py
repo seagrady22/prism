@@ -19,7 +19,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_reasonml_skeleton",
@@ -71,7 +71,7 @@ _RE_LET_RX = re.compile(r"^\s*(?:let(?:\s+rec)?|external)\s+([a-z_][A-Za-z0-9_']
 
 def extract_reasonml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ReasonML (`.re`): `open`/`include`, `module` containers, `type`/`exception`, `let`/`external` bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -167,7 +167,7 @@ _GC_LAYER_RX = re.compile(r"^\s*;\s*(?:LAYER:\s*\d+|TYPE:\s*\S+|MESH:\S+|BEGIN\b
 
 def extract_gcode_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """G-code / LinuxCNC (`.gcode`/`.ngc`): `o<name> sub ... endsub` / `O####` subroutines and slicer `;LAYER:`/`:TYPE:` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -225,7 +225,7 @@ _SED_LBL_RX = re.compile(r"^\s*:([A-Za-z0-9_.-]+)")
 
 def extract_sed_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU sed (`.sed`): `:label` branch targets and top-level address/command blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -279,7 +279,7 @@ _TEXI_NODE_RX = re.compile(r"^@(node|chapter|section|subsection|subsubsection|un
 
 def extract_texinfo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU Texinfo (`.texi`): `@node`/`@chapter`/`@section`/`@macro`/`@defun` structural divisions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -330,7 +330,7 @@ _BC_DEF_RX = re.compile(r"^\s*define\s+(?:void\s+)?([a-z_][a-z0-9_]*)\s*\(")
 
 def extract_bc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU bc (`.bc`): `define name(...) { ... }` arbitrary-precision math functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

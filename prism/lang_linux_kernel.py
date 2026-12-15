@@ -14,7 +14,7 @@ import re
 from typing import List, Tuple
 
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_kconfig_skeleton",
@@ -116,7 +116,7 @@ def _finalize_disjoint(
 
 def extract_kconfig_skeleton(source: str, path: str, *, band: str | None = None) -> Tuple[SkeletonEvent, ...]:
     """Extract Linux Kconfig symbols (`mainmenu`, `menu`, `menuconfig`, `config`, `choice`, `source`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     anchors: List[Tuple[int, str, str, str]] = []
@@ -166,7 +166,7 @@ def extract_kconfig_skeleton(source: str, path: str, *, band: str | None = None)
 
 def extract_kernel_config_skeleton(source: str, path: str, *, band: str | None = None) -> Tuple[SkeletonEvent, ...]:
     """Extract Linux `.config` / `defconfig` subsystem sections & CONFIG_* symbol counts."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     n = len(lines)
@@ -254,7 +254,7 @@ def extract_kernel_config_skeleton(source: str, path: str, *, band: str | None =
 
 def extract_devicetree_skeleton(source: str, path: str, *, band: str | None = None) -> Tuple[SkeletonEvent, ...]:
     """Extract DeviceTree (`.dts`, `.dtsi`, `.dtso`) headers, root/overlay nodes, and hardware subnodes."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     n = len(lines)

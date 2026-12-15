@@ -18,7 +18,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_vimscript_skeleton",
@@ -190,7 +190,7 @@ def _vim_cont_end(lines: Sequence[str], idx: int, n: int) -> int:
 
 def extract_vimscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Vimscript / Vim9script (`.vim`): functions, `def`, `class`/`interface`/`enum`, `augroup`, `command`, config blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -396,7 +396,7 @@ _PRISMA_DECL_RX = re.compile(
 
 def extract_prisma_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Prisma Schema (`.prisma`): `datasource`, `generator`, `model`, `enum`, `type`, `view` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -573,7 +573,7 @@ def _pkl_block_end(lines: Sequence[str], masked: Sequence[str], start_idx: int, 
 
 def extract_pkl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Apple Pkl (`.pkl`): `module`/`amends`/`extends`, `import`, `class`, `typealias`, `function`, and top-level properties/objects."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -726,7 +726,7 @@ def _am_cont_end(lines: Sequence[str], idx: int, n: int) -> int:
 
 def extract_automake_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GNU Automake (`.am`): `include`, `if ... endif` conditional blocks, macro assignments, and make rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -915,7 +915,7 @@ def _find_balanced_delim(masked: Sequence[str], start_idx: int, limit: int, open
 
 def extract_usda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Pixar OpenUSD ASCII (`.usda`): layer metadata header `( ... )` and `def`/`over`/`class` prim hierarchies."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

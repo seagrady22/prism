@@ -20,7 +20,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_metal_skeleton",
@@ -54,7 +54,7 @@ _MTL_SKIP_FN = frozenset({"if", "for", "while", "switch", "return", "sizeof", "a
 
 def extract_metal_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Metal Shading Language (`.metal`): `#include`/`using namespace`, `struct`/`class`, `kernel`/`vertex`/`fragment` shaders."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -253,7 +253,7 @@ def _find_matching_paren(masked: Sequence[str], start_i: int, n: int) -> int:
 
 def extract_janet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Janet (`.janet`): `(import/use)`, `(defn/defmacro/varfn)`, `(def/var/defdyn)`, and top-level forms."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -360,7 +360,7 @@ def _mask_wren_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_wren_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Wren (`.wren`): `import`, `class`/`foreign class` containers with nested methods, and `var` bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -485,7 +485,7 @@ _AS_VAR_RX = re.compile(
 
 def extract_actionscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ActionScript 3 (`.as`): `package`, `import`, `class`/`interface` containers with methods/getters/setters."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -662,7 +662,7 @@ def _find_factor_balanced(masked: Sequence[str], start_i: int, n: int) -> int:
 
 def extract_factor_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Factor (`.factor`): `USING:`/`IN:`, `TUPLE:`/`STRUCT:`/`UNION:`, `:`/`M:`/`MACRO:`/`GENERIC:` word defs."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

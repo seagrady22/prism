@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band
+from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_php_skeleton",
@@ -254,7 +254,7 @@ _PHP_STATIC_CALL_RX = re.compile(r"^\\?([A-Za-z_][A-Za-z0-9_\\]*)::([A-Za-z_][A-
 
 
 def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -513,7 +513,7 @@ def _find_rb_end(cleaned_lines: Sequence[str], start_idx: int, limit_idx: int) -
 
 
 def extract_ruby_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -740,7 +740,7 @@ def _mask_shell_lines(lines: Sequence[str]) -> list[str]:
 
 
 def extract_shell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -915,7 +915,7 @@ def _find_fortran_end(cleaned: Sequence[str], start_idx: int, limit_idx: int, ta
 
 
 def extract_fortran_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1219,7 +1219,7 @@ def _find_matlab_end(masked: Sequence[str], start_idx: int, limit_idx: int, is_f
 
 
 def extract_matlab_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -1373,7 +1373,7 @@ def _mask_perl_lines(lines: Sequence[str]) -> list[str]:
 
 
 def extract_perl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

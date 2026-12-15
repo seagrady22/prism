@@ -809,9 +809,13 @@ def run_language_probe() -> dict:
             "zlib_bytes": len(zlib.compress(raw_b, level=9)),
         }
 
+    all_compiled = bool(code_rows) and all(
+        r["compile_ok"] and r["space3_text_bytes"] > 0 and r["space3_sha256_16"] != "COMPILE_ERR"
+        for r in code_rows
+    )
     return {
         "domain": "6_Cross_Cutting_EN_Latin_Kanji_Probe_PRISM_H13",
-        "code_space3_invariant": len(set(text_hashes.values())) == 1,
+        "code_space3_invariant": all_compiled and len(set(text_hashes.values())) == 1,
         "code_hashes": text_hashes,
         "code_comparison": code_rows,
         "science_30_concepts": sci_summary,

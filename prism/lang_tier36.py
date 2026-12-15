@@ -19,7 +19,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_less_skeleton",
@@ -72,7 +72,7 @@ def _attach_less_doc(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_less_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Less (`.less`): `@import`, `@var:` declarations, `.mixin(...)` functions, `@media`/selector rule blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -151,7 +151,7 @@ _PDE_SKIP = frozenset({"if", "for", "while", "switch", "catch", "return", "new",
 
 def extract_processing_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Processing (`.pde`): `import`, `class`/`interface`/`enum` containers with methods, `setup()`/`draw()`/functions, globals."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -236,7 +236,7 @@ _GML_FN_RX = re.compile(r"^\s*(?:static\s+)?(?:function\s+([A-Za-z_][A-Za-z0-9_]
 
 def extract_gml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """GameMaker Language (`.gml`): `#macro`, `enum`, `function` / `constructor` structs, and legacy script bodies."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -304,7 +304,7 @@ _INK_STITCH_RX = re.compile(r"^\s*=\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 def extract_ink_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ink (`.ink`): `INCLUDE`/`EXTERNAL`, `VAR`/`CONST`/`LIST`, `=== knot ===` / `=== function fn ===`, `= stitch`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -387,7 +387,7 @@ _TA_CONST_RX = re.compile(r"^\s*(?:(?:virtual|override|abstract)\s+)*const\s+([A
 
 def extract_tact_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Tact (`.tact`): `import`, `contract`/`trait`/`struct`/`message` containers with `init`/`receive`/`get fun`/`fun`, top-level `fun`/`const`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

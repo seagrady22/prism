@@ -10,13 +10,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import importlib
+import io
+from pathlib import Path
 import re
+import tokenize
 from typing import Any, Callable, Sequence
 
 __all__ = [
     "SkeletonEvent",
     "estimate_tokens",
     "split_source_lines",
+    "strip_py_comments",
+    "is_comment_line",
     "infer_se_band",
     "register_core_extractor",
     "get_core_extractor",
@@ -80,22 +85,28 @@ def estimate_tokens(text: str) -> int:
     return max(1, round(len(text.encode("utf-8")) / 4.0))
 
 
-def split_source_lines(text: str, *, keepends: bool = False) -> list[str]:
-    """Split source lines strictly on LF/CRLF/CR (never on ASCII form-feed ``\\x0c`` or ``\\x0b``).
+_LINE_BREAK_RX = re.compile(r"\r\n|\n|\r")
 
-    Matches ``wc -l``, ``grep -n``, and ``ast.parse()`` line numbers on files containing
-    ``^L`` page breaks or Unicode U+2028/U+2029 inside string literals.
+
+def split_source_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Split source lines strictly on CRLF/LF/CR (never on ASCII form-feed ``\\x0c``, ``\\x0b``, or U+2028/U+2029).
+
+    Matches ``wc -l``, ``grep -n``, and ``ast.parse()`` line numbers identically for both
+    ``keepends=False`` and ``keepends=True`` on files containing ``^L`` page breaks, lone CR,
+    or Unicode U+2028/U+2029 inside string literals.
     """
     if not text:
         return []
     if keepends:
-        parts = text.split("\n")
-        if parts and parts[-1] == "":
-            parts.pop()
-            return [p + "\n" for p in parts]
-        return [p + "\n" for p in parts[:-1]] + [parts[-1]]
-    norm = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = norm.split("\n")
+        out: list[str] = []
+        pos = 0
+        for m in _LINE_BREAK_RX.finditer(text):
+            out.append(text[pos : m.end()])
+            pos = m.end()
+        if pos < len(text):
+            out.append(text[pos:])
+        return out
+    lines = _LINE_BREAK_RX.split(text)
     if lines and lines[-1] == "":
         lines.pop()
     return lines
@@ -271,3 +282,58 @@ def get_core_extractor(name: str) -> Callable[..., Any] | None:
         importlib.import_module("prism.skeleton")
         fn = _CORE_EXTRACTORS.get(name)
     return fn
+
+
+_HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".py", ".pyi", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".yaml", ".yml",
+        ".toml", ".mk", ".cmake", ".dockerfile", ".cfg", ".ini", ".tf", ".hcl",
+    }
+)
+_SLASH_COMMENT_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".js", ".jsx",
+        ".ts", ".tsx", ".mjs", ".rs", ".go", ".java", ".kt", ".swift", ".cs",
+        ".scala", ".zig", ".dart", ".php", ".cu", ".cuh",
+    }
+)
+_DASH_COMMENT_SUFFIXES: frozenset[str] = frozenset(
+    {".sql", ".lua", ".hs", ".elm", ".ada", ".adb", ".ads", ".vhd", ".vhdl"}
+)
+
+
+def is_comment_line(stripped_line: str, path: str = "") -> bool:
+    """Return True only when `stripped_line` is a genuine whole-line comment for `path`'s language.
+
+    Never discards `*` (C/C++ pointer dereference `*out = 0;`) or `#` on C/C++ (`#if`/`#define`)
+    or `--` on C/C++/JS (`--refs;`).
+    """
+    suf = Path(path).suffix.lower() if path else ""
+    if suf in _HASH_COMMENT_SUFFIXES:
+        return stripped_line.startswith("#")
+    if suf in _SLASH_COMMENT_SUFFIXES:
+        return stripped_line.startswith("//")
+    if suf in _DASH_COMMENT_SUFFIXES:
+        return stripped_line.startswith("--")
+    return stripped_line.startswith("//")
+
+
+def strip_py_comments(src: str) -> str:
+    """Return Python source with `#` comment tokens blanked out (preserving exact line numbers)."""
+    raw_lines = split_source_lines(src, keepends=True)
+    if not raw_lines:
+        return src
+    try:
+        spans: list[tuple[int, int, int]] = []
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.COMMENT:
+                spans.append((tok.start[0], tok.start[1], tok.end[1]))
+        if not spans:
+            return src
+        for line_no, scol, ecol in spans:
+            if 1 <= line_no <= len(raw_lines):
+                ln = raw_lines[line_no - 1]
+                raw_lines[line_no - 1] = ln[:scol] + (" " * (ecol - scol)) + ln[ecol:]
+        return "".join(raw_lines)
+    except (tokenize.TokenError, IndentationError):
+        return re.sub(r"#[^\n]*", "", src)

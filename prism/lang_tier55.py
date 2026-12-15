@@ -19,7 +19,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_sparql_skeleton",
@@ -67,7 +67,7 @@ _SPQ_QUERY_RX = re.compile(r"^\s*(SELECT|CONSTRUCT|ASK|DESCRIBE|INSERT|DELETE|WI
 
 def extract_sparql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """SPARQL (`.rq`, `.sparql`): `PREFIX`/`BASE` headers and `SELECT`/`CONSTRUCT`/`ASK`/`DESCRIBE`/`INSERT`/`DELETE` queries."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -141,7 +141,7 @@ _TTL_SUBJ_RX = re.compile(r"^(<[^>]+>|[A-Za-z_][A-Za-z0-9_.-]*:[A-Za-z0-9_./#-]*
 
 def extract_turtle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """RDF Turtle (`.ttl`): `@prefix`/`@base` blocks and col-0 RDF resource triple stanzas ending with `.`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -235,7 +235,7 @@ _CYP_STMT_RX = re.compile(
 
 def extract_cypher_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Cypher / CQL (`.cypher`, `.cql`): semicolon-delimited graph/CQL statements (`MATCH`, `CREATE`, `MERGE`, `CALL`, `CREATE TABLE`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -306,7 +306,7 @@ _PRQL_FROM_RX = re.compile(r"^\s*from\s+([A-Za-z_][A-Za-z0-9_.-]*)")
 
 def extract_prql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """PRQL (`.prql`): `prql` target headers, `module ... { ... }`, `let`/`func` pipeline definitions, and `from` queries."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -370,7 +370,7 @@ _SYS_SEC_RX = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 
 def extract_systemd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Systemd Units (`.service`, `.timer`, `.socket`): `[Unit]`, `[Service]`, `[Timer]`, `[Socket]`, `[Install]` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

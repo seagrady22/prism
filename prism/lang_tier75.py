@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_maven_pom_skeleton",
@@ -89,7 +89,7 @@ _POM_SEC_RX = re.compile(
 
 def extract_maven_pom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Maven POM / Ivy / Ant (`.pom`, `.ivy`, `.ant`): `<project>` header + `<properties>`, `<dependencies>`, `<build>`, `<profiles>`, `<target>`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -133,7 +133,7 @@ _ANTLR_RULE_RX = re.compile(r"^(?:(?:fragment|protected|public|private)\s+)?([A-
 
 def extract_antlr_lemon_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """ANTLR2/3 & Lemon Grammars (`.g`, `.g3`, `.lemon`): `grammar`/`options`/`tokens`/`%include` headers and parser/lexer rules."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -192,7 +192,7 @@ _WIKI_HDG_RX = re.compile(r"^(={1,4})\s*(.+?)\s*=*$|^h([1-4])\.\s+(.+)$")
 
 def extract_wiki_markup_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """MediaWiki / Textile (`.mediawiki`, `.wiki`, `.textile`): `== Heading ==` and `h1. Heading` sections."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -244,7 +244,7 @@ _RC_YAML_KEY_RX = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:")
 
 def extract_linter_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Linter/Formatter RC (`.clang-format`, `.clang-tidy`, `.flake8`, `.pylintrc`): YAML doc/sections or INI `[section]` blocks."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -306,7 +306,7 @@ _DO_CMD_RX = re.compile(r"^\s*(proc\s+([A-Za-z_][A-Za-z0-9_:]*)|vlib|vmap|vlog|v
 
 def extract_verilog_hdr_do_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Verilog Header & ModelSim DO (`.vh`, `.do`): `` `define ``/`parameter`/`function`/`task` or `proc`/`vlog`/`vsim` stages."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

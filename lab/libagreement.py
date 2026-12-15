@@ -158,8 +158,11 @@ def supersede_rule(graph: GovernanceGraph, rule_id: str, retired_on: str, supers
     if isinstance(rule.lifecycle, Superseded): return Refusal(f"ILLEGAL_TRANSITION: {rule_id!r} is already Superseded")
     if not all(isinstance(x, str) and x.strip() for x in (retired_on, superseded_by, reason)):
         return Refusal("INVALID_SUPERSEDED: retired_on, superseded_by, and reason must be non-empty")
-    nxt = {**graph.rules, rule_id: replace(rule, lifecycle=Superseded(retired_on.strip(), superseded_by.strip(), reason.strip()))}
-    return Refusal(f"SUPERSESSION_CYCLE: {rule_id!r} -> {superseded_by.strip()!r} introduces a cycle") if _creates_supersession_cycle(nxt, rule_id) else GovernanceGraph(nxt)
+    target_id = superseded_by.strip()
+    if target_id != rule_id and target_id not in graph.rules:
+        return Refusal(f"UNKNOWN_SUPERSEDING_RULE: {target_id!r} does not exist in governance graph")
+    nxt = {**graph.rules, rule_id: replace(rule, lifecycle=Superseded(retired_on.strip(), target_id, reason.strip()))}
+    return Refusal(f"SUPERSESSION_CYCLE: {rule_id!r} -> {target_id!r} introduces a cycle") if _creates_supersession_cycle(nxt, rule_id) else GovernanceGraph(nxt)
 
 def record_telemetry(graph: GovernanceGraph, rule_id: str, *, triggered: int = 0, violated: int = 0) -> Result:
     if (rule := graph.rules.get(rule_id)) is None: return Refusal(f"UNKNOWN_RULE: {rule_id!r}")

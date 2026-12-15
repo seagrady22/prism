@@ -19,7 +19,7 @@ from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_f
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi, _mk
 from prism.lang_tier13 import _attach_c_doc_ml
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_livescript_skeleton",
@@ -60,7 +60,7 @@ _LS_ASSIGN_RX = re.compile(r"^(?:export\s+)?([A-Za-z_$][A-Za-z0-9_$.-]*)\s*=")
 
 def extract_livescript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """LiveScript (`.ls`): `require!`/`import`, `class` containers with methods, arrow/named functions, top-level bindings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -174,7 +174,7 @@ _GR_ATTR_RX = re.compile(r"^\s*@[A-Za-z_][A-Za-z0-9_.]*")
 
 def extract_grain_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Grain (`.gr`): `module`/`from..include`/`import`, `enum`/`record`/`type`/`exception`, `let`/`let rec` functions & values."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -283,7 +283,7 @@ _GP_CMD_RX = re.compile(r"^\s*(set|unset|reset|load|call|plot|splot|replot|fit|s
 
 def extract_gnuplot_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Gnuplot (`.gp`, `.gnuplot`): `load`/`set` setup blocks, `$DATA << EOD`, `f(x)=...` functions, `plot`/`splot`/`fit` commands."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -415,7 +415,7 @@ def _mask_rexx_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_rexx_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """REXX / ooRexx (`.rex`, `.rexx`): `::requires`, `::class`, `::method`/`::routine`, and classic `label:` subroutines."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -564,7 +564,7 @@ def _mask_d2_lines(lines: Sequence[str]) -> list[str]:
 
 def extract_d2_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """D2 (`.d2`): `vars`/`classes` containers, nested `{ ... }` diagram shapes, and grouped connections/edges."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

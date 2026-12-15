@@ -14,7 +14,7 @@ from typing import Sequence
 
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier12 import _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_debian_dsc_skeleton",
@@ -86,7 +86,7 @@ _DSC_SEC_RX = re.compile(r"^(Build-Depends[^:]*|Package-List|Checksums-[A-Za-z0-
 
 def extract_debian_dsc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Debian Source Control (`.dsc`): PGP header, RFC-822 metadata fields, `Build-Depends`, `Package-List`, `Checksums-*`, `Files`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -133,7 +133,7 @@ _PROC_RX = re.compile(r"^([A-Za-z0-9_.-]+)\s*:\s*\S")
 
 def extract_ruby_devops_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Ruby/DevOps DSLs (`Gemfile`, `Rakefile`, `Vagrantfile`, `Brewfile`, `Fastfile`, `Procfile`)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -197,7 +197,7 @@ _SBT_KEY_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::=|\+=|\+\+=)")
 
 def extract_sbt_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Scala sbt Build (`.sbt`): `import`/`addSbtPlugin`/`ThisBuild`, `lazy val` subprojects, `def` tasks, and settings."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -260,7 +260,7 @@ _NC_TOOL_RX = re.compile(r"^\s*(?:N\d+\s+)?(T\d+\s*M0?6|M0?6\s*T\d+|T\d+\b)", re
 
 def extract_cnc_nc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """CNC G-Code (`.nc`, `.tap`): `O<num>` subprograms, `T<n> M06` toolchanges, and chunked toolpath blocks (<=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -316,7 +316,7 @@ _NPM_SEC_RX = re.compile(r"^\s*#\s*(.+)$")
 
 def extract_npmrc_mailmap_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """NPM/Yarn/Mailmap (`.npmrc`, `.yarnrc`, `.mailmap`): `#` section blocks or chunked entries (<=140L)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)

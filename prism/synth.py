@@ -257,29 +257,46 @@ def granular_cloud(
             file_peak[g["path"]] = g["score"]
     selected.sort(key=lambda g: (-file_peak[g["path"]], g["path"], g["start_line"]))
 
-    blocks: list[str] = []
-    for g in selected:
-        dup_tag = f" | +{len(g['dupes'])} dupes: {', '.join(g['dupes'][:3])}" if g["dupes"] else ""
-        hdr = f"## GRAIN {g['path']}:L{g['start_line']}-L{g['end_line']} (score={g['score']:.2f}{dup_tag})"
-        blocks.append(f"{hdr}\n{g['body']}")
+    def _render_cloud(sel_grains: list[dict[str, Any]], omit_cnt: int) -> tuple[str, int, list[str]]:
+        blks: list[str] = []
+        for g in sel_grains:
+            dup_tag = f" | +{len(g['dupes'])} dupes: {', '.join(g['dupes'][:3])}" if g["dupes"] else ""
+            hdr = f"## GRAIN {g['path']}:L{g['start_line']}-L{g['end_line']} (score={g['score']:.2f}{dup_tag})"
+            blks.append(f"{hdr}\n{g['body']}")
+        b_txt = "\n\n".join(blks) if blks else "(No matching granular micro-spans found.)"
+        f_hit = sorted({g["path"] for g in sel_grains})
+        c_tok = estimate_tokens(header + "\n" + b_txt) + 36
+        c_out = ""
+        for _ in range(5):
+            r_val = round(raw_total_tokens / max(1, c_tok), 2) if raw_total_tokens else 1.0
+            s_val = round(100.0 * (1.0 - c_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0
+            ftr = (
+                f"\n# PRISM GRANULAR FOOTER | raw={raw_total_tokens:,} tok -> cloud={c_tok:,} tok "
+                f"({r_val:.2f}x, {s_val:.1f}% saved) | grains={len(sel_grains)}/{len(raw_grains)} "
+                f"(deduped={deduped_count}, omitted={omit_cnt}) | files_hit={len(f_hit)}/{len(all_lines_by_path)}"
+            )
+            c_out = f"{header}\n{b_txt}\n{ftr}\n"
+            counted = estimate_tokens(c_out)
+            if counted == c_tok:
+                break
+            c_tok = counted
+        return c_out, c_tok, f_hit
 
-    body_txt = "\n\n".join(blocks) if blocks else "(No matching granular micro-spans found.)"
-    files_hit = sorted({g["path"] for g in selected})
-    cloud_tok = estimate_tokens(header + "\n" + body_txt) + 36
-    cloud = ""
-    for _ in range(5):
-        ratio = round(raw_total_tokens / max(1, cloud_tok), 2) if raw_total_tokens else 1.0
-        saved = round(100.0 * (1.0 - cloud_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0
-        footer = (
-            f"\n# PRISM GRANULAR FOOTER | raw={raw_total_tokens:,} tok -> cloud={cloud_tok:,} tok "
-            f"({ratio:.2f}x, {saved:.1f}% saved) | grains={len(selected)}/{len(raw_grains)} "
-            f"(deduped={deduped_count}, omitted={omitted}) | files_hit={len(files_hit)}/{len(all_lines_by_path)}"
-        )
-        cloud = f"{header}\n{body_txt}\n{footer}\n"
-        counted = estimate_tokens(cloud)
-        if counted == cloud_tok:
-            break
-        cloud_tok = counted
+    cloud, cloud_tok, files_hit = _render_cloud(selected, omitted)
+    # Enforce hard final budget_tokens ceiling (drop lowest-scoring grains or trim final grain body)
+    while cloud_tok > budget_tokens and len(selected) > 1:
+        drop_idx = min(range(len(selected)), key=lambda idx: (selected[idx]["score"], -selected[idx]["tokens"]))
+        selected.pop(drop_idx)
+        omitted += 1
+        cloud, cloud_tok, files_hit = _render_cloud(selected, omitted)
+    if cloud_tok > budget_tokens and len(selected) == 1:
+        over_chars = max(32, (cloud_tok - budget_tokens + 16) * 4)
+        g0 = dict(selected[0])
+        if len(g0["body"]) > over_chars + 32:
+            g0["body"] = g0["body"][: len(g0["body"]) - over_chars].rstrip() + "\n... [clipped to budget]"
+            selected = [g0]
+            clipped_first = True
+            cloud, cloud_tok, files_hit = _render_cloud(selected, omitted)
 
     ratio = round(raw_total_tokens / max(1, cloud_tok), 2) if raw_total_tokens else 1.0
     saved = round(100.0 * (1.0 - cloud_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0

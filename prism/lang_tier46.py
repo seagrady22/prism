@@ -20,7 +20,7 @@ from typing import Sequence
 from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_open_brace_or_semi, _mk
-from prism.skeleton_types import SkeletonEvent, infer_se_band
+from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
 __all__ = [
     "extract_org_skeleton",
@@ -72,7 +72,7 @@ _ORG_KW_RX = re.compile(r"^\s*#\+([A-Za-z0-9_]+):", re.I)
 
 def extract_org_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Emacs Org-mode (`.org`): `#+TITLE`/`#+OPTIONS` preamble + `*`..`******` outline sections (ignoring `#+BEGIN_*` blocks)."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -131,7 +131,7 @@ _SWAY_CONST_RX = re.compile(r"^\s*(?:pub\s+)?(?:const|configurable|type)\s+([A-Z
 
 def extract_sway_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Sway (`.sw`): `contract`/`library`/`use`/`mod`, `abi`/`trait`/`impl`/`storage`/`struct`/`enum`, `fn`, `const`/`configurable`."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -252,7 +252,7 @@ _USF_SKIP_FN = frozenset({"if", "for", "while", "switch", "return", "elif", "def
 
 def extract_usf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Unreal Engine Shader (`.usf`/`.ush`): `#include`/`#define` headers, `struct`/`cbuffer`, and HLSL/USF shader functions."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -364,7 +364,7 @@ def _attach_hash_doc_blank(lines: Sequence[str], idx: int, floor: int) -> int:
 
 def extract_sdc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Synopsys/Xilinx SDC/XDC (`.sdc`/`.xdc`): clock defs, timing exceptions, `set_property` groups, Tcl `proc`s."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
@@ -444,7 +444,7 @@ _RON_STRUCT_RX = re.compile(r"^\s*(?:#!\[[^\]]*\]\s*)*([A-Za-z_][A-Za-z0-9_:]*)\
 
 def extract_ron_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """RON — Rusty Object Notation (`.ron`): root struct/map container + top-level named field entries."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     if not lines:
         return ()
     b = band or infer_se_band(path)
