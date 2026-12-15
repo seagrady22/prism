@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v297"
+    assert PARSER_CACHE_VERSION == "prism-skel-v299"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9760,6 +9760,75 @@ def test_wave192_elixir_ash_dsl_and_julia_triple_quoted_assign() -> None:
     _assert_disjoint_invariants(jevs, len(jl.splitlines()))
     doc_ev = [e for e in jevs if e.event_id.endswith("::byrow_docs_text")]
     assert doc_ev and doc_ev[0].start_line == 4 and doc_ev[0].end_line == 7, jevs
+
+
+def test_tier187_extractors() -> None:
+    """Tier-187 (#917-#921 -> 921 Universal Languages, Prism v23.4)."""
+    # 1. Nmap NSE / NASL / Aggressor (.nse, #917)
+    nse = 'local http = require "http"\ndescription = [[Gets title]]\nportrule = shortport.http\naction = function(host, port)\n  return "ok"\nend\n'
+    nevs = extract_skeleton(nse, "http-title.nse")
+    _assert_disjoint_invariants(nevs, len(nse.splitlines()))
+    assert any("action" in e.event_id for e in nevs), nevs
+
+    # 2. Miller Data DSL / Oils / Xonsh (.mlr, #918)
+    mlr = "begin {\n  @sum = 0;\n}\nfunc add(a, b) {\n  return a + b;\n}\n"
+    mevs = extract_skeleton(mlr, "stats.mlr")
+    _assert_disjoint_invariants(mevs, len(mlr.splitlines()))
+    assert any("add" in e.event_id for e in mevs), mevs
+
+    # 3. Drools DSLR / MVEL / Flora-2 (.dslr, #919)
+    dslr = 'package com.acme\nexpander order.dsl\nrule "Big Order"\nwhen\n  Total > 100\nthen\n  approve();\nend\n'
+    devs = extract_skeleton(dslr, "order.dslr")
+    _assert_disjoint_invariants(devs, len(dslr.splitlines()))
+    assert any("Big_Order" in e.event_id or "rule" in e.event_id for e in devs), devs
+
+    # 4. SparkSQL / Impala / FQL (.sparksql, #920)
+    sq = "CREATE TABLE events (id INT);\nSELECT id FROM events;\n"
+    sevs = extract_skeleton(sq, "etl.sparksql")
+    _assert_disjoint_invariants(sevs, len(sq.splitlines()))
+    assert len(sevs) >= 1
+
+    # 5. NoteWorthy Composer / Synth Patch (.nwctxt, #921)
+    nw = '!NoteWorthyComposer(2.75)\n|SongInfo|Title:"Aria"\n|AddStaff|Name:"Soprano"\n|Clef|Type:Treble\n'
+    wvs = extract_skeleton(nw, "song.nwctxt")
+    _assert_disjoint_invariants(wvs, len(nw.splitlines()))
+    assert len(wvs) >= 2
+
+
+def test_wave193_swift_computed_property_and_php_define() -> None:
+    """Wave 193 double real-OSS heal: Swift computed `var body: some View { ... }` as method & PHP `define()` constants."""
+    sw = (
+        "struct LaunchpadView: View {\n"
+        "    let title: String = \"Home\"\n"
+        "    var body: some View {\n"
+        "        VStack {\n"
+        "            Text(title)\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(sw, "LaunchpadView.swift")
+    _assert_disjoint_invariants(sevs, len(sw.splitlines()))
+    body_evs = [e for e in sevs if e.event_id.endswith("::LaunchpadView.body")]
+    assert body_evs and body_evs[0].kind == "method", sevs
+    title_evs = [e for e in sevs if e.event_id.endswith("::LaunchpadView.title")]
+    assert title_evs and title_evs[0].kind == "const", sevs
+
+    php = (
+        "<?php\n"
+        "/** Database name */\n"
+        "define( 'DB_NAME', 'wordpress' );\n"
+        "if ( ! defined( 'ABSPATH' ) ) {\n"
+        "    define( 'ABSPATH', __DIR__ . '/' );\n"
+        "}\n"
+    )
+    pevs = extract_skeleton(php, "wp-config.php")
+    _assert_disjoint_invariants(pevs, len(php.splitlines()))
+    pids = [e.event_id for e in pevs]
+    assert any(i.endswith("::DB_NAME") for i in pids), pids
+    assert any(i.endswith("::ABSPATH") for i in pids), pids
+
+
 
 
 

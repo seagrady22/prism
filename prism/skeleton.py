@@ -968,6 +968,11 @@ __all__ = [
     "extract_calyx_llhd_bluespec_skeleton",
     "extract_hyperscript_lasso_netlogo_skeleton",
     "extract_qe_abinit_gromacs_db_skeleton",
+    "extract_nmap_nse_nasl_cna_skeleton",
+    "extract_miller_oils_xonsh_skeleton",
+    "extract_drools_mvel_flora_rules_skeleton",
+    "extract_sparksql_fql_sdlpr_skeleton",
+    "extract_music_synth_patch_dsl_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1630,6 +1635,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".futil", ".calyx", ".llhd", ".bs", ".bvi", ".qdf",
         "._hs", ".hyperscript", ".lasso", ".kitten", ".nls", ".portfile",
         ".pwi", ".pwo", ".abi", ".tdb", ".atp", ".n2t", ".gen", ".klist", ".nnkp",
+        ".nse", ".nasl", ".cna", ".malleable",
+        ".mlr", ".miller", ".osh", ".xonsh", ".nawk", ".vifm", ".vd", ".vdj",
+        ".dsl", ".dslr", ".rf", ".mvel", ".spel", ".ognl", ".jexl", ".flr", ".flora", ".clips",
+        ".sparksql", ".impala", ".fql", ".sumo", ".trix", ".pr", ".sua", ".notam", ".a653", ".a429", ".afdx",
+        ".nwctxt", ".onsong", ".opensong", ".jcrd", ".bmw", ".helm", ".surge", ".drumkit", ".hydrogen",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10971,6 +10981,36 @@ def extract_qe_abinit_gromacs_db_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_nmap_nse_nasl_cna_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier187 import extract_nmap_nse_nasl_cna_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_miller_oils_xonsh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier187 import extract_miller_oils_xonsh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_drools_mvel_flora_rules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier187 import extract_drools_mvel_flora_rules_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sparksql_fql_sdlpr_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier187 import extract_sparksql_fql_sdlpr_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_music_synth_patch_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier187 import extract_music_synth_patch_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12916,6 +12956,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_hyperscript_lasso_netlogo_skeleton(source, path, band=band)
     if suf in (".pwi", ".pwo", ".abi", ".tdb", ".atp", ".n2t", ".gen", ".klist", ".nnkp"):
         return extract_qe_abinit_gromacs_db_skeleton(source, path, band=band)
+    if suf in (".nse", ".nasl", ".cna", ".malleable"):
+        return extract_nmap_nse_nasl_cna_skeleton(source, path, band=band)
+    if suf in (".mlr", ".miller", ".osh", ".xonsh", ".nawk", ".vifm", ".vd", ".vdj"):
+        return extract_miller_oils_xonsh_skeleton(source, path, band=band)
+    if suf in (".dsl", ".dslr", ".rf", ".mvel", ".spel", ".ognl", ".jexl", ".flr", ".flora", ".clips"):
+        return extract_drools_mvel_flora_rules_skeleton(source, path, band=band)
+    if suf in (".sparksql", ".impala", ".fql", ".sumo", ".trix", ".pr", ".sua", ".notam", ".a653", ".a429", ".afdx"):
+        return extract_sparksql_fql_sdlpr_skeleton(source, path, band=band)
+    if suf in (".nwctxt", ".onsong", ".opensong", ".jcrd", ".bmw", ".helm", ".surge", ".drumkit", ".hydrogen"):
+        return extract_music_synth_patch_dsl_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

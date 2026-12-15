@@ -251,6 +251,8 @@ def _find_php_stmt_end(masked: Sequence[str], start_idx: int, limit_idx: int) ->
 _PHP_RETURN_RX = re.compile(r"^return\s*(?:\[|array\s*\(|new\b)")
 _PHP_TOP_VAR_RX = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _PHP_STATIC_CALL_RX = re.compile(r"^\\?([A-Za-z_][A-Za-z0-9_\\]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_PHP_DEFINE_RX = re.compile(r"^\\?define\s*\(")
+_PHP_DEFINE_NAME_RX = re.compile(r"define\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_\\]*)['\"]")
 
 
 def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -407,6 +409,16 @@ def extract_php_skeleton(source: str, path: str, *, band: str | None = None) -> 
             close_idx = _find_php_stmt_end(masked, i, n)
             cls_leaf = m_scall.group(1).rsplit("\\", 1)[-1]
             events.append(_ev(path, unique(f"{cls_leaf}.{m_scall.group(2)}", first + 1), "block", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
+            floor = close_idx + 1
+            i = close_idx + 1
+            continue
+
+        if _PHP_DEFINE_RX.match(s):
+            m_dn = _PHP_DEFINE_NAME_RX.search(lines[i])
+            dname = (m_dn.group(1).rsplit("\\", 1)[-1]) if m_dn else f"define_L{i + 1}"
+            first = _attach_leading_comments(lines, i, floor, ("//", "#"), allow_block_end=True)
+            close_idx = _find_php_stmt_end(masked, i, n)
+            events.append(_ev(path, unique(dname, first + 1), "assign", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
             floor = close_idx + 1
             i = close_idx + 1
             continue

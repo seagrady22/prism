@@ -748,7 +748,12 @@ def _classify_swift(h: str, cls: str, ckind: str, has_body: bool):
         return ("member", m.group(1), func_kind)
     if cls and _SW_DEINIT_RX.match(h):
         return ("member", "deinit", "method")
-    m = _SW_PROP_RX.match(h) or _SW_ALIAS_RX.match(h)
+    m = _SW_PROP_RX.match(h)
+    if m:
+        if has_body and "=" not in h:
+            return ("member", m.group(1).strip("`"), func_kind)
+        return ("member", m.group(1).strip("`"), "const")
+    m = _SW_ALIAS_RX.match(h)
     if m:
         return ("member", m.group(1).strip("`"), "const")
     m = _SW_TYPE_RX.match(h)
