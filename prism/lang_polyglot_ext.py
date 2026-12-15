@@ -2229,7 +2229,7 @@ def _find_ocaml_item_end(
     for j in range(start_idx, end_lim):
         m = masked[j]
         ms = m.strip()
-        if j > start_idx and depth == 0 and ms:
+        if j > start_idx and depth == 0 and ms and not ms.startswith("#"):
             cur_ind = len(lines[j]) - len(lines[j].lstrip())
             if cur_ind < indent:
                 return last_code
@@ -2261,6 +2261,41 @@ def _attach_ocaml_trailing_doc(lines: Sequence[str], close_idx: int, end_lim: in
                 return k
         return end_lim - 1
     return close_idx
+
+
+def _ocaml_body_indent(
+    lines: Sequence[str],
+    masked: Sequence[str],
+    start_i: int,
+    end_i: int,
+    parent_indent: int,
+) -> int | None:
+    """Detect the primary declaration indentation inside an OCaml `struct`/`sig` body.
+
+    Picks the dominant (most frequent) indent across depth-0 declaration starters
+    (`_ML_TOP_STARTER_RX`), breaking ties toward smaller indent and ignoring col-0
+    `cppo` (`#if`/`#endif`) directives so neither an over-indented first `type` nor a
+    few unindented copy-pasted `val`s hide the main body declarations.
+    """
+    counts: dict[int, int] = {}
+    depth = 0
+    for k in range(start_i, end_i):
+        m = masked[k]
+        ms = m.strip()
+        if ms and not ms.startswith("#"):
+            ci = len(lines[k]) - len(lines[k].lstrip())
+            if depth == 0 and ci >= parent_indent and _ML_TOP_STARTER_RX.match(ms):
+                counts[ci] = counts.get(ci, 0) + 1
+        depth = max(0, depth + len(_ML_STRUCT_OPEN_RX.findall(m)) - len(_ML_STRUCT_CLOSE_RX.findall(m)))
+    if counts:
+        return min(counts, key=lambda c: (-counts[c], c))
+    for k in range(start_i, end_i):
+        ms = masked[k].strip()
+        if ms and not ms.startswith("#"):
+            ci = len(lines[k]) - len(lines[k].lstrip())
+            if ci >= parent_indent:
+                return ci
+    return None
 
 
 def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -2299,13 +2334,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 hdr_sym = unique(full_name, first + 1)
                 events.append(_ev(path, hdr_sym, "class", first + 1, close_idx + 1, _sig_from_line(lines[i]), lines, b))
                 if close_idx > i + 1:
-                    inner_ind: int | None = None
-                    for k in range(i + 1, close_idx):
-                        if masked[k].strip():
-                            ci = len(lines[k]) - len(lines[k].lstrip())
-                            if ci >= indent:
-                                inner_ind = ci
-                                break
+                    inner_ind = _ocaml_body_indent(lines, masked, i + 1, close_idx, indent)
                     if inner_ind is not None:
                         _walk(i + 1, close_idx, prefix, inner_ind)
                 if len(events) > hdr_idx + 1:
@@ -2388,14 +2417,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                         break
                     pdepth = pd_line
                 if close_idx > i + 2 and struct_line is not None:
-                    # Detect inner indentation of first non-empty code line inside struct/sig (supports unindented INRIA functors)
-                    inner_ind: int | None = None
-                    for k in range(struct_line + 1, close_idx):
-                        if masked[k].strip():
-                            ci = len(lines[k]) - len(lines[k].lstrip())
-                            if ci >= indent:
-                                inner_ind = ci
-                                break
+                    inner_ind = _ocaml_body_indent(lines, masked, struct_line + 1, close_idx, indent)
                     if inner_ind is not None:
                         _walk(struct_line + 1, close_idx, full_name, inner_ind)
                 if len(events) > hdr_idx + 1:

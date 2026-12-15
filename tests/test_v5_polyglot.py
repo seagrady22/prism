@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v287"
+    assert PARSER_CACHE_VERSION == "prism-skel-v289"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9414,6 +9414,72 @@ def test_cpp_same_line_namespace_and_struct_disjoint() -> None:
     )
     evs2 = extract_skeleton(src2, "vtable.h")
     _assert_disjoint_invariants(evs2, len(src2.splitlines()))
+
+
+def test_tier181_extractors() -> None:
+    """Tier-181 (#887-#891 -> 891 Universal Languages, Prism v22.8)."""
+    # 1. Apertium MT & VISL CG-3 (.dix/.rlx, #887)
+    dix = '<dictionary>\n  <pardefs>\n    <pardef n="cat__n">\n      <e><p><l/><r><s n="n"/></p></e>\n    </pardef>\n  </pardefs>\n</dictionary>\n'
+    devs = extract_skeleton(dix, "en.dix")
+    _assert_disjoint_invariants(devs, len(dix.splitlines()))
+    assert any("dix:pardef_cat__n" in e.event_id for e in devs)
+
+    cg = 'DELIMITERS = "<.>" ;\nLIST N = n ;\nSECTION\nREMOVE N IF (1C V) ;\n'
+    cevs = extract_skeleton(cg, "rules.rlx")
+    _assert_disjoint_invariants(cevs, len(cg.splitlines()))
+    assert any("rlx:list_N" in e.event_id for e in cevs)
+
+    # 2. DELPH-IN HPSG TDL (.tdl, #888)
+    tdl = "noun-lex := basic-noun-lex &\n  [ SYNSEM.LOCAL.CAT.HEAD noun ].\n"
+    tevs = extract_skeleton(tdl, "lex.tdl")
+    _assert_disjoint_invariants(tevs, len(tdl.splitlines()))
+    assert any("tdl:type_noun-lex" in e.event_id for e in tevs)
+
+    # 3. OpenFL/Lime NMML & QSP (.nmml/.qsrc, #889)
+    nmml = '<project>\n  <meta title="Demo" />\n  <haxelib name="openfl" />\n  <assets path="assets" />\n</project>\n'
+    nevs = extract_skeleton(nmml, "project.nmml")
+    _assert_disjoint_invariants(nevs, len(nmml.splitlines()))
+    assert any("nmml:haxelib_openfl" in e.event_id for e in nevs)
+
+    # 4. Retro 6502/6809 Asm & Graphviz (.asm65/.neato, #890)
+    a65 = "RESET:\n  LDA #$00\n  RTS\n"
+    aevs = extract_skeleton(a65, "boot.asm65")
+    _assert_disjoint_invariants(aevs, len(a65.splitlines()))
+    assert any("asm65:RESET" in e.event_id for e in aevs)
+
+    # 5. GraphQL Schema .gqls & PowerQuery (.gqls/.powerquery, #891)
+    gql = "type Query {\n  user(id: ID!): User\n}\ntype User {\n  id: ID!\n}\n"
+    gevs = extract_skeleton(gql, "schema.gqls")
+    _assert_disjoint_invariants(gevs, len(gql.splitlines()))
+    assert any("gqls:type_Query" in e.event_id for e in gevs)
+
+
+def test_ocaml_mixed_body_indent_and_cppo() -> None:
+    """Wave 187 real-OSS heal: OCaml sig/struct with over-indented first `type` + col-0 cppo `#if`."""
+    src = (
+        "module List :\n"
+        "    sig\n"
+        "    type 'a t = 'a list\n"
+        "#if OCAML >= 408\n"
+        "    = [] | (::) of 'a * 'a list\n"
+        "#endif\n"
+        "\n"
+        "  val init : int -> (int -> 'a) -> 'a list\n"
+        "  (** builds a list *)\n"
+        "\n"
+        "  val make : int -> 'a -> 'a list\n"
+        "val equal : ('a -> 'a -> bool) -> 'a list -> 'a list -> bool\n"
+        "  exception Empty_list\n"
+        "end\n"
+    )
+    evs = extract_skeleton(src, "extList.mli")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any("List.init" in i for i in ids), ids
+    assert any("List.make" in i for i in ids), ids
+    assert any("List.Empty_list" in i for i in ids), ids
+
+
 
 
 

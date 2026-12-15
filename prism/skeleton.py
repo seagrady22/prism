@@ -938,6 +938,11 @@ __all__ = [
     "extract_wannier_plumed_madx_physics_skeleton",
     "extract_scheme_aleo_sophia_contract_skeleton",
     "extract_cloud_devfile_ci_spec_skeleton",
+    "extract_apertium_cg3_nlp_skeleton",
+    "extract_hpsg_tdl_amr_treebank_skeleton",
+    "extract_openfl_lime_qsp_quickbms_skeleton",
+    "extract_retro_asm_graphviz_texmacs_skeleton",
+    "extract_gqls_powerquery_bio_xds_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1559,6 +1564,15 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".aes", ".sophia", ".aleo", ".clarity", ".cadence", ".ligo", ".religo", ".michelson", ".tealish", ".marlowe", ".plutus",
         ".devfile", ".kustomization", ".buildspec", ".appspec", ".cloudbuild", ".compose",
         ".wrangler", ".serverless", ".kong", ".apisix", ".krakend", ".boundary", ".cfengine",
+        ".dix", ".metadix", ".t1x", ".t2x", ".t3x", ".rtx", ".lsx", ".acx", ".cg3", ".rlx",
+        ".tdl", ".hpsg", ".lfg", ".amr", ".mrg", ".psd", ".ccg",
+        ".conll09", ".conll2003", ".elan", ".chat", ".hfst", ".att",
+        ".lime", ".nmml", ".qsrc", ".kag", ".nscripter", ".onscripter",
+        ".quickbms", ".uhtmanifest", ".tw3", ".twine", ".ink2", ".yarn2",
+        ".a09", ".asm65", ".s51", ".z80a", ".neato", ".circo",
+        ".fdp", ".sfdp", ".twopi", ".texmacs", ".freemind", ".swiftmt",
+        ".gqls", ".cqlsh", ".liquibase", ".flyway", ".alembic", ".knex",
+        ".dbt", ".powerquery", ".bdg", ".tped", ".tfam", ".vcf4", ".xds",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10720,6 +10734,36 @@ def extract_cloud_devfile_ci_spec_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_apertium_cg3_nlp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier181 import extract_apertium_cg3_nlp_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_hpsg_tdl_amr_treebank_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier181 import extract_hpsg_tdl_amr_treebank_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_openfl_lime_qsp_quickbms_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier181 import extract_openfl_lime_qsp_quickbms_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_retro_asm_graphviz_texmacs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier181 import extract_retro_asm_graphviz_texmacs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gqls_powerquery_bio_xds_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier181 import extract_gqls_powerquery_bio_xds_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12572,6 +12616,28 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".wrangler", ".serverless", ".kong", ".apisix", ".krakend", ".boundary", ".cfengine",
     ):
         return extract_cloud_devfile_ci_spec_skeleton(source, path, band=band)
+    if suf in (".dix", ".metadix", ".t1x", ".t2x", ".t3x", ".rtx", ".lsx", ".acx", ".cg3", ".rlx"):
+        return extract_apertium_cg3_nlp_skeleton(source, path, band=band)
+    if suf in (
+        ".tdl", ".hpsg", ".lfg", ".amr", ".mrg", ".psd", ".ccg",
+        ".conll09", ".conll2003", ".elan", ".chat", ".hfst", ".att",
+    ):
+        return extract_hpsg_tdl_amr_treebank_skeleton(source, path, band=band)
+    if suf in (
+        ".lime", ".nmml", ".qsrc", ".kag", ".nscripter", ".onscripter",
+        ".quickbms", ".uhtmanifest", ".tw3", ".twine", ".ink2", ".yarn2",
+    ):
+        return extract_openfl_lime_qsp_quickbms_skeleton(source, path, band=band)
+    if suf in (
+        ".a09", ".asm65", ".s51", ".z80a", ".neato", ".circo",
+        ".fdp", ".sfdp", ".twopi", ".texmacs", ".freemind", ".swiftmt",
+    ):
+        return extract_retro_asm_graphviz_texmacs_skeleton(source, path, band=band)
+    if suf in (
+        ".gqls", ".cqlsh", ".liquibase", ".flyway", ".alembic", ".knex",
+        ".dbt", ".powerquery", ".bdg", ".tped", ".tfam", ".vcf4", ".xds",
+    ):
+        return extract_gqls_powerquery_bio_xds_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
