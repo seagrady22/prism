@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v265"
+    assert PARSER_CACHE_VERSION == "prism-skel-v267"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -8711,6 +8711,72 @@ def test_kotlin_multiline_string_interpolation_braces() -> None:
     assert len(sym) == 1
     assert sym[0].start_line == 3 and sym[0].end_line == 16
     assert any(e.event_id.endswith("::trailingHelper") for e in evs)
+
+
+def test_tier169_extractors() -> None:
+    """Tier-169 (#827-#831 -> 831 Universal Languages, Prism v21.6)."""
+    # 1. Petri Net PNML/LoLA/TINA (.pnml/.lola/.tpn, #827)
+    pn = '<pnml>\n  <net id="mutex_net">\n    <place id="p0"/>\n    <transition id="t_lock"/>\n  </net>\n</pnml>\n'
+    pevs = extract_skeleton(pn, "mutex.pnml")
+    _assert_disjoint_invariants(pevs, len(pn.splitlines()))
+    assert any("petri:net_mutex_net" in e.event_id for e in pevs)
+
+    # 2. Eclipse BIRT Reports / FOP / JDO (.rptdesign/.rptlibrary/.fop/.jdo, #828)
+    bp = '<report>\n  <data-sources>\n    <oda-data-source name="PostgresDS"/>\n  </data-sources>\n  <body>\n    <table name="OrdersTable"/>\n  </body>\n</report>\n'
+    bevs = extract_skeleton(bp, "sales.rptdesign")
+    _assert_disjoint_invariants(bevs, len(bp.splitlines()))
+    assert any("rpt:oda-data-source_PostgresDS" in e.event_id for e in bevs)
+
+    # 3. AngelCode BMFont .fnt & GIMP Palette .gpl (#829)
+    fn = 'info face="Arial" size=32\ncommon lineHeight=32\npage id=0 file="pixel_0.png"\nchars count=95\n'
+    fevs = extract_skeleton(fn, "pixel.fnt")
+    _assert_disjoint_invariants(fevs, len(fn.splitlines()))
+    assert any("bmfont:info_L1" in e.event_id for e in fevs)
+
+    gp = 'GIMP Palette\nName: Solarized\nColumns: 8\n# Base tones\n  0  43  54 Base03\n'
+    gevs = extract_skeleton(gp, "solarized.gpl")
+    _assert_disjoint_invariants(gevs, len(gp.splitlines()))
+    assert any("gpl:GIMP_Palette" in e.event_id for e in gevs)
+
+    # 4. FPGA BRAM .bmm/.mmi & SEGGER .jlink (#830)
+    jl = 'device STM32F407VG\nsi SWD\nspeed 4000\nerase\nloadfile firmware.hex\nr\ng\nq\n'
+    jevs = extract_skeleton(jl, "flash.jlink")
+    _assert_disjoint_invariants(jevs, len(jl.splitlines()))
+    assert any("jlink:device_L1" in e.event_id for e in jevs)
+
+    # 5. CI/Linter Configs (.nycrc/.mocharc/.url/.adm, #831)
+    ny = '{\n  "all": true,\n  "reporter": ["text", "lcov"],\n  "include": ["src/**"]\n}\n'
+    nevs = extract_skeleton(ny, "cov.nycrc")
+    _assert_disjoint_invariants(nevs, len(ny.splitlines()))
+    assert any("cfg:reporter" in e.event_id for e in nevs)
+
+
+def test_cpp20_trailing_parenthesized_requires_clause_body() -> None:
+    """Wave 175 heal: `requires(expr) { body }` must not swallow the function body as a requires-expression."""
+    src = (
+        "class BoxTree {\n"
+        "public:\n"
+        "  template<typename Mode>\n"
+        "  static BoxTree Create(Mode m) noexcept\n"
+        "    requires(HasCreate<Mode> && !IsVoid<Mode>)\n"
+        "  {\n"
+        "    return BoxTree{};\n"
+        "  }\n"
+        "  template<typename T>\n"
+        "  int measure(T x)\n"
+        "    requires requires(T a) { a.size(); }\n"
+        "  {\n"
+        "    return x.size();\n"
+        "  }\n"
+        "};\n"
+    )
+    evs = extract_skeleton(src, "ot_managed.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id.split("::")[-1] for e in evs]
+    assert "BoxTree.Create" in ids, ids
+    assert "BoxTree.measure" in ids, ids
+
+
 
 
 

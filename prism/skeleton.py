@@ -878,6 +878,11 @@ __all__ = [
     "extract_jvm_jspf_kte_qute_jad_skeleton",
     "extract_lyx_jmd_sweave_wiki_skeleton",
     "extract_quakec_con_fomod_decaldef_skeleton",
+    "extract_petri_pnml_lola_tina_epml_skeleton",
+    "extract_birt_fop_jdo_talend_xml_skeleton",
+    "extract_bmfont_gimp_palette_ctf_skeleton",
+    "extract_fpga_bmm_mmi_jlink_mxproject_skeleton",
+    "extract_ci_linter_nycrc_url_adm_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1410,6 +1415,13 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".jspf", ".kte", ".qute", ".pebble", ".facelets", ".jpql", ".jad",
         ".lyx", ".jmd", ".snw", ".pweave", ".dokuwiki", ".twiki", ".tiki", ".csljson", ".biblatex", ".xmcd",
         ".qh", ".con", ".fomod", ".modinfo", ".decaldef", ".vscript", ".lscripts",
+        ".pnml", ".lola", ".tpn", ".ndr", ".tina", ".epml",
+        ".rptdesign", ".rptlibrary", ".fop", ".jdo", ".item",
+        ".fnt", ".bmfont", ".gpl", ".soc", ".ctf", ".kpl",
+        ".bmm", ".mmi", ".jlink", ".jflash", ".mxproject", ".fragment", ".ti-txt",
+        ".nycrc", ".mocharc", ".jestrc", ".phpcs", ".checkstyle", ".pmd", ".spotbugs", ".findbugs",
+        ".sonar-project", ".cirrus", ".bitrise", ".codemagic", ".renovate", ".dependabot", ".codecov",
+        ".url", ".mfl", ".adm",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3511,11 +3523,16 @@ def _cpp_skip_requires_clause(toks: Sequence[_CppTok], idx: int, limit: int) -> 
         if t.kind == "PREPROC":
             k += 1
             continue
-        if t.text == "(":
-            k = _cpp_match_balanced(toks, k, "(", ")", limit) + 1
-            # Optional requires-expression body `{ ... }`
+        if t.kind == "IDENT" and t.text == "requires":
+            # Nested C++20 requires-expression: `requires requires(T a) { a + a; }` or `requires requires { ... }`
+            k += 1
+            if k < limit and toks[k].text == "(":
+                k = _cpp_match_balanced(toks, k, "(", ")", limit) + 1
             if k < limit and toks[k].text == "{":
                 k = _cpp_match_balanced(toks, k, "{", "}", limit) + 1
+        elif t.text == "(":
+            # Parenthesized constraint `requires(A && B)` — never consume a following function body `{ ... }`
+            k = _cpp_match_balanced(toks, k, "(", ")", limit) + 1
         elif t.text == "!":
             k += 1
             continue
@@ -10197,6 +10214,36 @@ def extract_quakec_con_fomod_decaldef_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_petri_pnml_lola_tina_epml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier169 import extract_petri_pnml_lola_tina_epml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_birt_fop_jdo_talend_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier169 import extract_birt_fop_jdo_talend_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bmfont_gimp_palette_ctf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier169 import extract_bmfont_gimp_palette_ctf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fpga_bmm_mmi_jlink_mxproject_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier169 import extract_fpga_bmm_mmi_jlink_mxproject_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ci_linter_nycrc_url_adm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier169 import extract_ci_linter_nycrc_url_adm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -11856,6 +11903,20 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_lyx_jmd_sweave_wiki_skeleton(source, path, band=band)
     if suf in (".qh", ".con", ".fomod", ".modinfo", ".decaldef", ".vscript", ".lscripts"):
         return extract_quakec_con_fomod_decaldef_skeleton(source, path, band=band)
+    if suf in (".pnml", ".lola", ".tpn", ".ndr", ".tina", ".epml"):
+        return extract_petri_pnml_lola_tina_epml_skeleton(source, path, band=band)
+    if suf in (".rptdesign", ".rptlibrary", ".fop", ".jdo", ".item"):
+        return extract_birt_fop_jdo_talend_xml_skeleton(source, path, band=band)
+    if suf in (".fnt", ".bmfont", ".gpl", ".soc", ".ctf", ".kpl"):
+        return extract_bmfont_gimp_palette_ctf_skeleton(source, path, band=band)
+    if suf in (".bmm", ".mmi", ".jlink", ".jflash", ".mxproject", ".fragment", ".ti-txt"):
+        return extract_fpga_bmm_mmi_jlink_mxproject_skeleton(source, path, band=band)
+    if suf in (
+        ".nycrc", ".mocharc", ".jestrc", ".phpcs", ".checkstyle", ".pmd", ".spotbugs", ".findbugs",
+        ".sonar-project", ".cirrus", ".bitrise", ".codemagic", ".renovate", ".dependabot", ".codecov",
+        ".url", ".mfl", ".adm",
+    ):
+        return extract_ci_linter_nycrc_url_adm_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
