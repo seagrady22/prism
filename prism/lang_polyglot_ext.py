@@ -2012,11 +2012,16 @@ def extract_haskell_skeleton(source: str, path: str, *, band: str | None = None)
             i = end_idx + 1
             continue
 
-        m_for = _HS_FOREIGN_RX.match(m)
-        if m_for:
+        if re.match(r"^foreign\s+(?:import|export)\b", m):
             first = _attach_haskell_leading(lines, i, floor)
             end_idx = _hs_block_end(lines, masked, i, n)
-            events.append(_ev(path, unique(m_for.group(1), first + 1), "func", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+            hdr_joined = " ".join(masked[k].strip() for k in range(i, min(end_idx + 1, i + 6)))
+            m_for = _HS_FOREIGN_RX.match(hdr_joined)
+            fname = m_for.group(1) if m_for else f"foreign_L{i + 1}"
+            sig_src = lines[i]
+            if end_idx > i and "::" not in lines[i]:
+                sig_src = f"{lines[i].strip()} {lines[i + 1].strip()}"
+            events.append(_ev(path, unique(fname, first + 1), "func", first + 1, end_idx + 1, _sig_from_line(sig_src), lines, b))
             floor = end_idx + 1
             i = end_idx + 1
             continue

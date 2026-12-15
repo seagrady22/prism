@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v312"
+    assert PARSER_CACHE_VERSION == "prism-skel-v314"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10220,6 +10220,56 @@ def test_wave201_ts_indented_export_and_elixir_heredoc_attr() -> None:
     eevs = extract_skeleton(ex, "new.ex")
     _assert_disjoint_invariants(eevs, len(ex.splitlines()))
     assert any("Demo.New.mix_template" in e.event_id and e.end_line == 5 for e in eevs), eevs
+
+
+def test_tier196_extractors() -> None:
+    """Tier-196 (#962-#966 -> 966 Universal Languages, Prism v24.3)."""
+    # 1. PHP Regression Test Spec (.phpt, #962)
+    pt = "--TEST--\nTest array_sum\n--FILE--\n<?php var_dump(array_sum([1, 2])); ?>\n--EXPECT--\nint(3)\n"
+    pevs = extract_skeleton(pt, "array_sum.phpt")
+    _assert_disjoint_invariants(pevs, len(pt.splitlines()))
+    assert any("phpt:sec_file" in e.event_id for e in pevs), pevs
+
+    # 2. Swift GYB Template (.gyb, #963)
+    gy = "% for bits in [8, 16]:\npublic struct Int${bits} {\n  public func add() {}\n}\n% end\n"
+    gevs = extract_skeleton(gy, "Int.swift.gyb")
+    _assert_disjoint_invariants(gevs, len(gy.splitlines()))
+    assert any("gyb:struct_Int_bits" in e.event_id for e in gevs), gevs
+
+    # 3. R Documentation (.rd, #964)
+    rd = "\\name{lm}\n\\title{Linear Models}\n\\usage{\nlm(formula, data)\n}\n\\examples{\nlm(y ~ x)\n}\n"
+    revs = extract_skeleton(rd, "lm.rd")
+    _assert_disjoint_invariants(revs, len(rd.splitlines()))
+    assert any("rd:usage" in e.event_id for e in revs), revs
+
+    # 4. Ruby Jbuilder (.jbuilder, #965)
+    jb = "json.user do\n  json.id @user.id\nend\n"
+    jevs = extract_skeleton(jb, "show.json.jbuilder")
+    _assert_disjoint_invariants(jevs, len(jb.splitlines()))
+    assert any("jbuilder:json.user_do" in e.event_id for e in jevs), jevs
+
+    # 5. Perl PSGI (.psgi, #966)
+    ps = "use Plack::Builder;\nsub app { return [200, [], ['ok']]; }\nbuilder {\n  mount '/' => \\&app;\n};\n"
+    psevs = extract_skeleton(ps, "app.psgi")
+    _assert_disjoint_invariants(psevs, len(ps.splitlines()))
+    assert any("psgi:sub_app" in e.event_id for e in psevs), psevs
+
+
+def test_wave202_haskell_multiline_foreign_import() -> None:
+    """Wave 202 core heal: Haskell multi-line `foreign import` / `foreign export` FFI declarations."""
+    hs = (
+        "module Graphics.X11.Xlib.Context where\n\n"
+        '-- | interface to XSetArcMode\n'
+        'foreign import ccall unsafe "HsXlib.h XSetArcMode"\n'
+        "        setArcMode :: Display -> GC -> ArcMode -> IO ()\n\n"
+        'foreign import ccall unsafe "HsXlib.h XSetLineAttributes"\n'
+        "        setLineAttributes :: Display -> GC -> CInt ->\n"
+        "                             CapStyle -> IO ()\n"
+    )
+    evs = extract_skeleton(hs, "Context.hs")
+    _assert_disjoint_invariants(evs, len(hs.splitlines()))
+    assert any(e.kind == "func" and e.event_id == "Context.hs::setArcMode" and e.start_line == 3 and e.end_line == 5 for e in evs), evs
+    assert any(e.kind == "func" and e.event_id == "Context.hs::setLineAttributes" and e.end_line == 9 for e in evs), evs
 
 
 

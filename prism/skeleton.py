@@ -1013,6 +1013,11 @@ __all__ = [
     "extract_calibre_svrf_cadence_drf_skeleton",
     "extract_unity_inputactions_blockdiag_skeleton",
     "extract_monit_vsprops_gimp_skeleton",
+    "extract_php_phpt_test_skeleton",
+    "extract_swift_gyb_mintfile_skeleton",
+    "extract_r_rd_rprofile_namespace_skeleton",
+    "extract_ruby_jbuilder_rabl_thor_skeleton",
+    "extract_perl_psgi_ep_mason_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1720,6 +1725,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".svrf", ".drf",
         ".inputactions", ".diag",
         ".monitrc", ".vsprops", ".ggr", ".vbr",
+        ".phpt",
+        ".gyb", ".mintfile",
+        ".rd", ".rprofile", ".namespace",
+        ".jbuilder", ".rabl", ".thor",
+        ".psgi", ".ep", ".mason",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11333,6 +11343,36 @@ def extract_monit_vsprops_gimp_skeleton(source: str, path: str, *, band: str | N
     return _fn(source, path, band=band)
 
 
+def extract_php_phpt_test_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier196 import extract_php_phpt_test_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_swift_gyb_mintfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier196 import extract_swift_gyb_mintfile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_r_rd_rprofile_namespace_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier196 import extract_r_rd_rprofile_namespace_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ruby_jbuilder_rabl_thor_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier196 import extract_ruby_jbuilder_rabl_thor_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_perl_psgi_ep_mason_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier196 import extract_perl_psgi_ep_mason_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13368,6 +13408,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_unity_inputactions_blockdiag_skeleton(source, path, band=band)
     if suf in (".monitrc", ".vsprops", ".ggr", ".vbr"):
         return extract_monit_vsprops_gimp_skeleton(source, path, band=band)
+    if suf in (".phpt",):
+        return extract_php_phpt_test_skeleton(source, path, band=band)
+    if suf in (".gyb", ".mintfile"):
+        return extract_swift_gyb_mintfile_skeleton(source, path, band=band)
+    if suf in (".rd", ".rprofile", ".namespace"):
+        return extract_r_rd_rprofile_namespace_skeleton(source, path, band=band)
+    if suf in (".jbuilder", ".rabl", ".thor"):
+        return extract_ruby_jbuilder_rabl_thor_skeleton(source, path, band=band)
+    if suf in (".psgi", ".ep", ".mason"):
+        return extract_perl_psgi_ep_mason_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
