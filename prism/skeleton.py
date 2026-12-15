@@ -1063,6 +1063,11 @@ __all__ = [
     "extract_bio_gvf_blast_skeleton",
     "extract_ilasm_kasm_llvm_skeleton",
     "extract_toolchain_version_narinfo_skeleton",
+    "extract_qbf_maxsat_aiger_skeleton",
+    "extract_gis_worldfile_skeleton",
+    "extract_sextractor_conv_skeleton",
+    "extract_gaussian_g98_g03_skeleton",
+    "extract_infra_terragrunt_paket_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1820,6 +1825,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gvf", ".m8", ".blast",
         ".ilasm", ".kasm", ".llvm",
         ".bazelversion", ".rust-version", ".version", ".narinfo",
+        ".dqdimacs", ".maxsat", ".aiger",
+        ".jgw", ".pgw",
+        ".conv",
+        ".g98", ".g03",
+        ".terragrunt", ".paket", ".spago", ".vagrant",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11795,6 +11805,36 @@ def extract_toolchain_version_narinfo_skeleton(source: str, path: str, *, band: 
     return _fn(source, path, band=band)
 
 
+def extract_qbf_maxsat_aiger_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier206 import extract_qbf_maxsat_aiger_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gis_worldfile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier206 import extract_gis_worldfile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_sextractor_conv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier206 import extract_sextractor_conv_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gaussian_g98_g03_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier206 import extract_gaussian_g98_g03_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_infra_terragrunt_paket_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier206 import extract_infra_terragrunt_paket_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13930,6 +13970,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ilasm_kasm_llvm_skeleton(source, path, band=band)
     if suf in (".bazelversion", ".rust-version", ".version", ".narinfo"):
         return extract_toolchain_version_narinfo_skeleton(source, path, band=band)
+    if suf in (".dqdimacs", ".maxsat", ".aiger"):
+        return extract_qbf_maxsat_aiger_skeleton(source, path, band=band)
+    if suf in (".jgw", ".pgw"):
+        return extract_gis_worldfile_skeleton(source, path, band=band)
+    if suf in (".conv",):
+        return extract_sextractor_conv_skeleton(source, path, band=band)
+    if suf in (".g98", ".g03"):
+        return extract_gaussian_g98_g03_skeleton(source, path, band=band)
+    if suf in (".terragrunt", ".paket", ".spago", ".vagrant"):
+        return extract_infra_terragrunt_paket_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

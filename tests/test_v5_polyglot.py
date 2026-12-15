@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v329"
+    assert PARSER_CACHE_VERSION == "prism-skel-v330"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10718,6 +10718,39 @@ def test_tier205_extractors() -> None:
     nevs = extract_skeleton(nr, "pkg.narinfo")
     _assert_disjoint_invariants(nevs, len(nr.splitlines()))
     assert len(nevs) >= 2, nevs
+
+
+def test_tier206_extractors() -> None:
+    """Tier-206 (#1012-#1016 -> 1,016 Universal Languages, Prism v25.3)."""
+    # 1. QBF / AIGER (.aiger, #1012)
+    ag = "aag 3 2 0 1 1\n2\n4\n6\n6 2 4\ni0 x\no0 y\n"
+    aevs = extract_skeleton(ag, "prob.aiger")
+    _assert_disjoint_invariants(aevs, len(ag.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 2. GIS World Files (.jgw, #1013)
+    jg = "0.5\n0.0\n0.0\n-0.5\n100.0\n200.0\n"
+    jevs = extract_skeleton(jg, "map.jgw")
+    _assert_disjoint_invariants(jevs, len(jg.splitlines()))
+    assert len(jevs) == 6, jevs
+
+    # 3. Source Extractor Convolution (.conv, #1014)
+    cv = "CONV NORM\n# 3x3 Gaussian\n1 2 1\n2 4 2\n1 2 1\n"
+    cevs = extract_skeleton(cv, "gauss.conv")
+    _assert_disjoint_invariants(cevs, len(cv.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. Gaussian 98/03 (.g03, #1015)
+    g3 = "%chk=h2o.chk\n#P B3LYP/6-31G* Opt\n\nWater\n\n0 1\nO 0 0 0\n"
+    gevs = extract_skeleton(g3, "h2o.g03")
+    _assert_disjoint_invariants(gevs, len(g3.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+    # 5. Terragrunt / Paket (.terragrunt, #1016)
+    tg = 'include "root" {\n  path = find_in_parent_folders()\n}\ninputs = {\n  region = "us-west-2"\n}\n'
+    tevs = extract_skeleton(tg, "env.terragrunt")
+    _assert_disjoint_invariants(tevs, len(tg.splitlines()))
+    assert len(tevs) >= 2, tevs
 
 
 
