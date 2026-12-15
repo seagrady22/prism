@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v352"
+    assert PARSER_CACHE_VERSION == "prism-skel-v354"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11364,6 +11364,87 @@ def test_ts_wrapper_factory_method_object_heal() -> None:
     assert evs[0].kind == "class" and evs[0].event_id.endswith("::useOfficeStore"), evs[:3]
     fn_ids = [e.event_id.split("::")[-1] for e in evs if e.kind in ("func", "async_func")]
     assert len(fn_ids) == 20 and "useOfficeStore.action1" in fn_ids and "useOfficeStore.action20" in fn_ids, fn_ids
+
+
+def test_tier220_extractors() -> None:
+    """Tier-220 (#1082-#1086 -> 1,086 Universal Languages, Prism v26.7)."""
+    # 1. PCB IDF Mechanical & HyperLynx SI (.emn/.hyp, #1082)
+    emn = ".HEADER\nBOARD_FILE 3.0\n.BOARD_OUTLINE\n0 0 10\n.PLACEMENT\nU1 1 2 0 TOP\n"
+    eevs = extract_skeleton(emn, "board.emn")
+    _assert_disjoint_invariants(eevs, len(emn.splitlines()))
+    assert len(eevs) >= 3, eevs
+
+    # 2. x86/AMD64 Arch Assembly & Test Vectors (.amd64/.vec, #1083)
+    asm = ".globl _start\n_start:\n  mov %rax, %rbx\n  ret\n"
+    aevs = extract_skeleton(asm, "entry.amd64")
+    _assert_disjoint_invariants(aevs, len(asm.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 3. Libtool Object Metadata & Autoinstall (.lo/.autoinstall, #1084)
+    lo = "# mod.lo - libtool object\npic_object='.libs/mod.o'\nnon_pic_object='mod.o'\n"
+    levs = extract_skeleton(lo, "mod.lo")
+    _assert_disjoint_invariants(levs, len(lo.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. Quantum Chemistry NBO & VASP Density (.nbo/.elfcar, #1085)
+    nbo = "$GENNBO NATOMS=3 $END\n$COORD\nO 0.0 0.0 0.0\n$END\n"
+    nevs = extract_skeleton(nbo, "h2o.nbo")
+    _assert_disjoint_invariants(nevs, len(nbo.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 5. Formatter & Linter RC Specs (.rustfmt/.ruff, #1086)
+    rc = "[lint]\nselect = [\"E\", \"F\"]\nline-length = 100\n"
+    revs = extract_skeleton(rc, "project.ruff")
+    _assert_disjoint_invariants(revs, len(rc.splitlines()))
+    assert len(revs) >= 2, revs
+
+
+def test_cpp_ctor_preproc_init_list_heal() -> None:
+    """Wave 226 real-OSS heal (sws_cpp/sws_wnd.cpp): `#ifdef`/`#else`/`#endif` inside ctor member initializer list."""
+    src = (
+        "SWS_ListView::SWS_ListView(int a)\n"
+        ": m_a(a),\n"
+        "#ifndef _WIN32\n"
+        "  m_unix(0)\n"
+        "#else\n"
+        "  m_win1(0), m_win2(false)\n"
+        "#endif\n"
+        "{\n"
+        "  init();\n"
+        "}\n"
+        "\n"
+        "void SWS_ListView::Update() {\n"
+        "  redraw();\n"
+        "}\n"
+    )
+    evs = extract_skeleton(src, "sws_wnd.cpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    by_id = {e.event_id.split("::")[-1]: e for e in evs}
+    assert "SWS_ListView.SWS_ListView" in by_id and by_id["SWS_ListView.SWS_ListView"].kind == "func", evs
+    assert "SWS_ListView.Update" in by_id and by_id["SWS_ListView.Update"].kind == "func", evs
+
+
+def test_zig_quoted_ident_fn_heal() -> None:
+    """Wave 226 real-OSS heal (ziggy_zig/src/cli/lsp.zig): Zig `@\"...\"` quoted-identifier functions & methods."""
+    src = (
+        'pub fn @"textDocument/didOpen"(\n'
+        "    self: *Handler,\n"
+        ") !void {\n"
+        "    _ = self;\n"
+        "}\n"
+        "\n"
+        'pub const @"lsp-server" = struct {\n'
+        '    pub fn @"textDocument/completion"(self: *@This()) error{OOM}!void {\n'
+        "        _ = self;\n"
+        "    }\n"
+        "};\n"
+    )
+    evs = extract_skeleton(src, "src/cli/lsp.zig")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = {e.event_id.split("::")[-1]: e.kind for e in evs}
+    assert ids.get("textDocument_didOpen") == "func", ids
+    assert ids.get("lsp_server") == "class", ids
+    assert ids.get("lsp_server.textDocument_completion") == "method", ids
 
 
 

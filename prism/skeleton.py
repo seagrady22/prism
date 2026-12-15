@@ -1133,6 +1133,11 @@ __all__ = [
     "extract_cocoa5_giac_cas_skeleton",
     "extract_veusz_gnuplot_skeleton",
     "extract_wannier_vasp_electronic_skeleton",
+    "extract_idf_hyperlynx_pcb_skeleton",
+    "extract_arch_asm_vec_skeleton",
+    "extract_libtool_autoinstall_skeleton",
+    "extract_nbo_vasp_density_skeleton",
+    "extract_formatter_linter_rc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1961,6 +1966,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vsz", ".veusz", ".gnu",
         ".wannier", ".wout", ".amn", ".mmn", ".eig",
         ".doscar", ".procar", ".eigenval", ".xdatcar", ".oszicar",
+        ".emn", ".emp", ".hyp",
+        ".i386", ".amd64", ".vec",
+        ".lo", ".autoinstall",
+        ".nbo", ".elfcar", ".locpot",
+        ".rustfmt", ".scalafmt", ".isort", ".mypy", ".ruff", ".condarc",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5477,11 +5487,14 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                                 after += 1
                                 continue
                             # Member/base identifier with optional :: and <...>
+                            init_start = after
                             while after < hi and (code_toks[after].kind == "IDENT" or code_toks[after].text in ("::", "<")):
                                 if code_toks[after].text == "<":
                                     after = _cpp_skip_angles(code_toks, after, hi) + 1
                                 else:
                                     after += 1
+                            if after == init_start:
+                                break
                             if after < hi and code_toks[after].text == "(":
                                 after = _cpp_match_balanced(code_toks, after, "(", ")", hi) + 1
                             elif after < hi and code_toks[after].text == "{":
@@ -5489,6 +5502,19 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                             if after < hi and code_toks[after].text == "...":
                                 after += 1
                             while after < hi and code_toks[after].kind == "PREPROC":
+                                # Skip `#else`/`#elif` alternative initializer branch straight to matching `#endif`
+                                if _cpp_preproc_kind(code_toks[after]) in ("else", "elif"):
+                                    pdepth = 1
+                                    after += 1
+                                    while after < hi and pdepth > 0:
+                                        if code_toks[after].kind == "PREPROC":
+                                            pk = _cpp_preproc_kind(code_toks[after])
+                                            if pk in ("if", "ifdef", "ifndef"):
+                                                pdepth += 1
+                                            elif pk == "endif":
+                                                pdepth -= 1
+                                        after += 1
+                                    continue
                                 after += 1
                             if after < hi and code_toks[after].text == ",":
                                 after += 1
@@ -5744,11 +5770,12 @@ _GO_SPEC_NAME_RX = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)")
 _GO_TYPE_CLASS_RX = re.compile(r"\s*(?:\[.*\]\s*)?(?:=\s*)?(?:struct|interface)\b")
 _GO_IMPORT_PATH_RX = re.compile(r'["`]([^"`\n]+)["`]')
 _ZIG_FN_RX = re.compile(
-    r"^\s*(?:pub\s+)?(?:(?:export|extern|inline|noinline)\s+)*fn\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"^\s*(?:pub\s+)?(?:(?:export|extern|inline|noinline)\s+)*fn\s+([A-Za-z_][A-Za-z0-9_]*|@(?=\s|$))"
 )
 _ZIG_DECL_RX = re.compile(
-    r"^(?:pub\s+)?(?:(?:export|extern|threadlocal|comptime)\s+)*(const|var)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"^(?:pub\s+)?(?:(?:export|extern|threadlocal|comptime)\s+)*(const|var)\s+([A-Za-z_][A-Za-z0-9_]*|@(?=\s))"
 )
+_ZIG_QUOTED_NAME_RX = re.compile(r'@"((?:\\.|[^"\\])*)"')
 _ZIG_CONTAINER_RX = re.compile(r"=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\s*\(\s*)?(?:(?:packed|extern)\s+)?(?:struct|enum|union|opaque)\b")
 _ZIG_TEST_RX = re.compile(r"^test\b")
 _ZIG_TEST_NAME_RX = re.compile(r'^test\s+(?:"((?:[^"\\]|\\.)*)"|([A-Za-z_][A-Za-z0-9_.]*))')
@@ -6032,6 +6059,16 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
         seen.add(eid)
         return eid
 
+    def zig_name(raw_name: str, line_idx: int, fallback: str) -> str:
+        if raw_name != "@":
+            return raw_name
+        mq = _ZIG_QUOTED_NAME_RX.search(lines[line_idx])
+        if mq:
+            cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", mq.group(1)).strip("_")
+            if cleaned:
+                return cleaned
+        return fallback
+
     floor = 0
     i = 0
     while i < len(lines):
@@ -6045,8 +6082,9 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
         m_fn = _ZIG_FN_RX.match(ml)
         if m_fn:
             end = _zig_item_end(mlines, i, block_ends=True)
+            fn_name = zig_name(m_fn.group(1), i, f"fn_L{i + 1}")
             events.append(
-                _make_event(path, unique(m_fn.group(1), start), "func", start, end, _slash_sig(lines, first, i), lines, band)
+                _make_event(path, unique(fn_name, start), "func", start, end, _slash_sig(lines, first, i), lines, band)
             )
             floor = end
             i = end
@@ -6077,7 +6115,7 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
             i += 1
             continue
         end = _zig_item_end(mlines, i, block_ends=False)
-        name = m_decl.group(2)
+        name = zig_name(m_decl.group(2), i, f"decl_L{i + 1}")
         if not _ZIG_CONTAINER_RX.search(ml, m_decl.end()):
             head = lines[i].strip() + (" ..." if end > i + 1 else "")
             events.append(
@@ -6103,7 +6141,7 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     if m_meth:
                         m_end = min(_zig_item_end(mlines, j, block_ends=True), c_end - 1)
                         m_first = _slash_doc_start(lines, j, prev_end)
-                        children.append(("method", m_first, j, m_end, m_meth.group(1)))
+                        children.append(("method", m_first, j, m_end, zig_name(m_meth.group(1), j, f"fn_L{j + 1}")))
                         prev_end = m_end
                         j = max(j + 1, m_end)
                         continue
@@ -6113,7 +6151,7 @@ def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> 
                         if m_sub and _ZIG_CONTAINER_RX.search(ml_sub, m_sub.end()):
                             m_end = min(_zig_item_end(mlines, j, block_ends=False), c_end - 1)
                             m_first = _slash_doc_start(lines, j, prev_end)
-                            children.append(("container", m_first, j, m_end, m_sub.group(2)))
+                            children.append(("container", m_first, j, m_end, zig_name(m_sub.group(2), j, f"type_L{j + 1}")))
                             prev_end = m_end
                             j = max(j + 1, m_end)
                             continue
@@ -12586,6 +12624,36 @@ def extract_wannier_vasp_electronic_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_idf_hyperlynx_pcb_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier220 import extract_idf_hyperlynx_pcb_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_arch_asm_vec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier220 import extract_arch_asm_vec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_libtool_autoinstall_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier220 import extract_libtool_autoinstall_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nbo_vasp_density_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier220 import extract_nbo_vasp_density_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_formatter_linter_rc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier220 import extract_formatter_linter_rc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14861,6 +14929,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_veusz_gnuplot_skeleton(source, path, band=band)
     if suf in (".wannier", ".wout", ".amn", ".mmn", ".eig", ".doscar", ".procar", ".eigenval", ".xdatcar", ".oszicar"):
         return extract_wannier_vasp_electronic_skeleton(source, path, band=band)
+    if suf in (".emn", ".emp", ".hyp"):
+        return extract_idf_hyperlynx_pcb_skeleton(source, path, band=band)
+    if suf in (".i386", ".amd64", ".vec"):
+        return extract_arch_asm_vec_skeleton(source, path, band=band)
+    if suf in (".lo", ".autoinstall"):
+        return extract_libtool_autoinstall_skeleton(source, path, band=band)
+    if suf in (".nbo", ".elfcar", ".locpot"):
+        return extract_nbo_vasp_density_skeleton(source, path, band=band)
+    if suf in (".rustfmt", ".scalafmt", ".isort", ".mypy", ".ruff", ".condarc"):
+        return extract_formatter_linter_rc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
