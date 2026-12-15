@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v299"
+    assert PARSER_CACHE_VERSION == "prism-skel-v300"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9827,6 +9827,40 @@ def test_wave193_swift_computed_property_and_php_define() -> None:
     pids = [e.event_id for e in pevs]
     assert any(i.endswith("::DB_NAME") for i in pids), pids
     assert any(i.endswith("::ABSPATH") for i in pids), pids
+
+
+def test_tier188_extractors() -> None:
+    """Tier-188 (#922-#926 -> 926 Universal Languages, Prism v23.5)."""
+    # 1. Esterel / Rebeca / NASA JPF (.strl / .jpf, #922)
+    st = "module ABRO:\ninput A, B, R;\noutput O;\nloop\n  [ await A || await B ];\n  emit O\neach R\nend module\n"
+    sevs = extract_skeleton(st, "abro.strl")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert any("strl:module_ABRO" in e.event_id for e in sevs), sevs
+
+    # 2. EPICS SNL / IOC Substitutions (.snl, #923)
+    sn = "program motor_ctrl\nss mover {\n  state idle {\n    when (pos > 0) { } state moving\n  }\n}\n"
+    nevs = extract_skeleton(sn, "motor.snl")
+    _assert_disjoint_invariants(nevs, len(sn.splitlines()))
+    assert any("snl:program_motor_ctrl" in e.event_id for e in nevs), nevs
+
+    # 3. AMBER / VMD / ChimeraX MD (.cpptraj, #924)
+    md = "parm system.prmtop\ntrajin md.nc 1 100\nautoimage\nrun\n"
+    mevs = extract_skeleton(md, "traj.cpptraj")
+    _assert_disjoint_invariants(mevs, len(md.splitlines()))
+    assert len(mevs) >= 2
+
+    # 4. QLC+ DMX Stage Lighting (.qxf, #925)
+    qx = '<FixtureDefinition>\n <Channel Name="Dimmer"/>\n <Mode Name="16ch"/>\n</FixtureDefinition>\n'
+    qevs = extract_skeleton(qx, "spot.qxf")
+    _assert_disjoint_invariants(qevs, len(qx.splitlines()))
+    assert any("qxf:mode_16ch" in e.event_id for e in qevs), qevs
+
+    # 5. Langium / Pollen / Lout (.langium, #926)
+    lg = 'grammar Arith\nentry Module:\n  (defs+=Def)*;\ninterface Def {\n  name: string;\n}\n'
+    levs = extract_skeleton(lg, "arith.langium")
+    _assert_disjoint_invariants(levs, len(lg.splitlines()))
+    assert any("langium:grammar_Arith" in e.event_id for e in levs), levs
+
 
 
 
