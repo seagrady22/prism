@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v378"
+    assert PARSER_CACHE_VERSION == "prism-skel-v379"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12171,6 +12171,39 @@ def test_tier235_extractors() -> None:
     tevs = extract_skeleton(ti, ".terraformignore")
     _assert_disjoint_invariants(tevs, len(ti.splitlines()))
     assert len(tevs) >= 2, tevs
+
+
+def test_tier236_extractors() -> None:
+    """Tier-236 (#1162-#1166 -> 1,166 Universal Languages, Prism v28.3)."""
+    # 1. Formal Proof Assistant Project & Elpi (.elpi/.agda-lib, #1162)
+    elpi = "pred append i:list A, i:list A, o:list A.\nappend [] L L.\nappend [X|XS] L [X|R] :- append XS L R.\n"
+    eevs = extract_skeleton(elpi, "synth.elpi")
+    _assert_disjoint_invariants(eevs, len(elpi.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+    # 2. FP REPL & Formatter Configs (.ghci/.ocamlformat, #1163)
+    fmt = "version = 0.26.1\nprofile = default\nmargin = 100\n"
+    fevs = extract_skeleton(fmt, ".ocamlformat")
+    _assert_disjoint_invariants(fevs, len(fmt.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 3. Prolog & Relational Logic Dialects (.swipl/.bprolog, #1164)
+    pl = ":- module(graph, [path/2]).\nedge(a, b).\npath(X, Y) :- edge(X, Y).\n"
+    pevs = extract_skeleton(pl, "graph.swipl")
+    _assert_disjoint_invariants(pevs, len(pl.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 4. Ignore, Lint & Dev-Shell Policies (.trivyignore/.golangci, #1165)
+    tr = "# accepted risk\nCVE-2024-12345\nGHSA-abcd-efgh-ijkl\n"
+    tevs = extract_skeleton(tr, ".trivyignore")
+    _assert_disjoint_invariants(tevs, len(tr.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 5. Nek5000 / CFD / DFT Input Decks (.usr/.par, #1166)
+    nek = "[GENERAL]\nstopAt = endTime\nendTime = 1.0\n[PRESSURE]\nresidualTol = 1e-6\n"
+    nevs = extract_skeleton(nek, "eddy.par")
+    _assert_disjoint_invariants(nevs, len(nek.splitlines()))
+    assert len(nevs) >= 2, nevs
 
 
 

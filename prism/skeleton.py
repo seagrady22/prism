@@ -1213,6 +1213,11 @@ __all__ = [
     "extract_sublime_sbnf_b4_skeleton",
     "extract_cito_coreimage_skeleton",
     "extract_linter_ignore_policy_skeleton",
+    "extract_proof_proj_elpi_skeleton",
+    "extract_fp_repl_fmt_cfg_skeleton",
+    "extract_prolog_dialect_skeleton",
+    "extract_tool_ignore_shell_policy_skeleton",
+    "extract_nek_cfd_dft_deck_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2121,6 +2126,15 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sbnf", ".b4",
         ".ci",
         ".terraformignore", ".cspell", ".codespellrc", ".taplo", ".biome", ".oxlint", ".pytest", ".black", ".pre-commit",
+        ".coqrc", ".agda-lib", ".leanpkg", ".lakefile", ".elpi", ".frama-c", ".hol4",
+        ".ghci", ".hlint", ".stylish-haskell", ".fourmolu", ".ormolu",
+        ".scalafix", ".metals", ".ocamlformat", ".opam-locked", ".utop",
+        ".bprolog", ".swipl", ".ciao", ".xsb", ".sicstus",
+        ".gprolog", ".scryer", ".trealla", ".minikanren", ".kanren",
+        ".golangci", ".shellcheck", ".commitmsg", ".rvmrc", ".direnv", ".nix-shell",
+        ".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore",
+        ".usr", ".par", ".tecplot", ".ansys", ".fenics", ".dealii",
+        ".openmolcas", ".gpaw", ".sprkkr", ".kkr", ".boltztrap", ".shengbte", ".alamode", ".phono3py",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2133,6 +2147,7 @@ SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
         "PKGBUILD",
         ".gitignore", ".gitattributes", ".dockerignore",
         ".terraformignore", ".codespellrc",
+        ".ghci", ".ocamlformat", ".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore",
         ".clang-format", ".clang-tidy", ".flake8", ".pylintrc",
         "Gemfile", "Rakefile", "Vagrantfile", "Brewfile", "Fastfile", "Procfile",
         ".npmrc", ".yarnrc", ".mailmap",
@@ -13292,6 +13307,36 @@ def extract_linter_ignore_policy_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_proof_proj_elpi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier236 import extract_proof_proj_elpi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_fp_repl_fmt_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier236 import extract_fp_repl_fmt_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_prolog_dialect_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier236 import extract_prolog_dialect_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tool_ignore_shell_policy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier236 import extract_tool_ignore_shell_policy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_nek_cfd_dft_deck_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier236 import extract_nek_cfd_dft_deck_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15729,6 +15774,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cito_coreimage_skeleton(source, path, band=band)
     if suf in (".terraformignore", ".cspell", ".codespellrc", ".taplo", ".biome", ".oxlint", ".pytest", ".black", ".pre-commit") or Path(path).name.lower() in (".terraformignore", ".codespellrc"):
         return extract_linter_ignore_policy_skeleton(source, path, band=band)
+    if suf in (".coqrc", ".agda-lib", ".leanpkg", ".lakefile", ".elpi", ".frama-c", ".hol4"):
+        return extract_proof_proj_elpi_skeleton(source, path, band=band)
+    if suf in (".ghci", ".hlint", ".stylish-haskell", ".fourmolu", ".ormolu", ".scalafix", ".metals", ".ocamlformat", ".opam-locked", ".utop") or Path(path).name.lower() in (".ghci", ".ocamlformat"):
+        return extract_fp_repl_fmt_cfg_skeleton(source, path, band=band)
+    if suf in (".bprolog", ".swipl", ".ciao", ".xsb", ".sicstus", ".gprolog", ".scryer", ".trealla", ".minikanren", ".kanren"):
+        return extract_prolog_dialect_skeleton(source, path, band=band)
+    if suf in (".golangci", ".shellcheck", ".commitmsg", ".rvmrc", ".direnv", ".nix-shell", ".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore") or Path(path).name.lower() in (".trivyignore", ".hadolintignore", ".yarnignore", ".netlifyignore", ".darcsignore", ".jjignore"):
+        return extract_tool_ignore_shell_policy_skeleton(source, path, band=band)
+    if suf in (".usr", ".par", ".tecplot", ".ansys", ".fenics", ".dealii", ".openmolcas", ".gpaw", ".sprkkr", ".kkr", ".boltztrap", ".shengbte", ".alamode", ".phono3py"):
+        return extract_nek_cfd_dft_deck_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
