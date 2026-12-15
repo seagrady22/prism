@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v344"
+    assert PARSER_CACHE_VERSION == "prism-skel-v345"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -11133,6 +11133,39 @@ def test_ts_method_object_literal_heal() -> None:
     assert len(fn_ids) == 20 and "api.fetchItem1" in fn_ids and "api.fetchItem20" in fn_ids, fn_ids
     max_span = max(e.end_line - e.start_line + 1 for e in evs)
     assert max_span <= 10, max_span
+
+
+def test_tier215_extractors() -> None:
+    """Tier-215 (#1057-#1061 -> 1,061 Universal Languages, Prism v26.2)."""
+    # 1. Unix Manpages Sec 4/6/9 (.9, #1057)
+    mn = ".Dd Jan 1, 2026\n.Dt KMUTEX 9\n.Sh NAME\n.Nm kmutex\n.Sh SYNOPSIS\n.Fn mutex_enter mtx\n"
+    mevs = extract_skeleton(mn, "kmutex.9")
+    _assert_disjoint_invariants(mevs, len(mn.splitlines()))
+    assert len(mevs) >= 4, mevs
+
+    # 2. RakuDoc / Pod6 / Doxy / YARD (.pod6, #1058)
+    pd = "=begin pod\n=head1 SYNOPSIS\nuse Foo;\n=head1 DESCRIPTION\nDetails.\n=end pod\n"
+    pevs = extract_skeleton(pd, "guide.pod6")
+    _assert_disjoint_invariants(pevs, len(pd.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 3. FlameGraph / objdump / readelf / Perf (.objdump, #1059)
+    od = "Disassembly of section .text:\n0000000000001000 <main>:\n  1000: ret\n"
+    oevs = extract_skeleton(od, "kern.objdump")
+    _assert_disjoint_invariants(oevs, len(od.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 4. HTML Help Project/TOC/Index (.hhp, #1060)
+    hh = "[OPTIONS]\nTitle=App\n[FILES]\nindex.html\n"
+    hevs = extract_skeleton(hh, "help.hhp")
+    _assert_disjoint_invariants(hevs, len(hh.splitlines()))
+    assert len(hevs) >= 2, hevs
+
+    # 5. I18n / L10n / BIO / PSV (.i18n, #1061)
+    i1 = "[common]\nhello = Hello\n[errors]\nnot_found = Missing\n"
+    ievs = extract_skeleton(i1, "en.i18n")
+    _assert_disjoint_invariants(ievs, len(i1.splitlines()))
+    assert len(ievs) >= 2, ievs
 
 
 

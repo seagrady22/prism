@@ -1108,6 +1108,11 @@ __all__ = [
     "extract_taichi_triton_kernel_skeleton",
     "extract_kea_notmuch_cfg_skeleton",
     "extract_stylex_play_rats_skeleton",
+    "extract_man_sec469_skeleton",
+    "extract_rakudoc_doxy_yard_skeleton",
+    "extract_flamegraph_objdump_perf_skeleton",
+    "extract_htmlhelp_hhp_hhc_skeleton",
+    "extract_i18n_bio_psv_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1910,6 +1915,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".taichi", ".triton",
         ".kea", ".notmuch",
         ".stylex", ".play", ".rats",
+        ".4", ".6", ".9",
+        ".pod6", ".rakudoc", ".doxy", ".yard", ".jsdoc",
+        ".folded", ".flamegraph", ".objdump", ".readelf", ".perf",
+        ".hhp", ".hhc", ".hhk",
+        ".i18n", ".l10n", ".bio", ".psv",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -12323,6 +12333,36 @@ def extract_stylex_play_rats_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_man_sec469_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier215 import extract_man_sec469_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rakudoc_doxy_yard_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier215 import extract_rakudoc_doxy_yard_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_flamegraph_objdump_perf_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier215 import extract_flamegraph_objdump_perf_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_htmlhelp_hhp_hhc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier215 import extract_htmlhelp_hhp_hhc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_i18n_bio_psv_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier215 import extract_i18n_bio_psv_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -14548,6 +14588,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_kea_notmuch_cfg_skeleton(source, path, band=band)
     if suf in (".stylex", ".play", ".rats"):
         return extract_stylex_play_rats_skeleton(source, path, band=band)
+    if suf in (".4", ".6", ".9"):
+        return extract_man_sec469_skeleton(source, path, band=band)
+    if suf in (".pod6", ".rakudoc", ".doxy", ".yard", ".jsdoc"):
+        return extract_rakudoc_doxy_yard_skeleton(source, path, band=band)
+    if suf in (".folded", ".flamegraph", ".objdump", ".readelf", ".perf"):
+        return extract_flamegraph_objdump_perf_skeleton(source, path, band=band)
+    if suf in (".hhp", ".hhc", ".hhk"):
+        return extract_htmlhelp_hhp_hhc_skeleton(source, path, band=band)
+    if suf in (".i18n", ".l10n", ".bio", ".psv"):
+        return extract_i18n_bio_psv_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
