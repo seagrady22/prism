@@ -758,6 +758,11 @@ __all__ = [
     "extract_w3c_vxml_grxml_ssml_skeleton",
     "extract_eclipse_exsd_product_rcp_skeleton",
     "extract_xml_xslfo_nvdl_ditaval_skeleton",
+    "extract_powerbi_tmdl_dax_pq_skeleton",
+    "extract_authz_openfga_cedarschema_xacml_skeleton",
+    "extract_dotnet_pubxml_settings_xml_skeleton",
+    "extract_android_proguard_renderscript_skeleton",
+    "extract_dft_abinit_siesta_papyrus_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1148,6 +1153,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".vxml", ".ccxml", ".grxml", ".srgs", ".ssml",
         ".exsd", ".product", ".classpath", ".epf", ".p2f",
         ".xslfo", ".nvdl", ".ditaval", ".pdp11", ".hc11", ".tms",
+        ".tmdl", ".dax", ".pq", ".rdlc", ".bim2",
+        ".fga", ".openfga", ".cedarschema", ".xacml", ".zanzibar",
+        ".pubxml", ".settings", ".xaml2",
+        ".proguard", ".renderscript",
+        ".abinit", ".siesta", ".fdf2", ".psf2", ".papyrus", ".skript",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -9142,6 +9152,36 @@ def extract_xml_xslfo_nvdl_ditaval_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_powerbi_tmdl_dax_pq_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier145 import extract_powerbi_tmdl_dax_pq_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_authz_openfga_cedarschema_xacml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier145 import extract_authz_openfga_cedarschema_xacml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dotnet_pubxml_settings_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier145 import extract_dotnet_pubxml_settings_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_android_proguard_renderscript_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier145 import extract_android_proguard_renderscript_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dft_abinit_siesta_papyrus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier145 import extract_dft_abinit_siesta_papyrus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10561,6 +10601,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_eclipse_exsd_product_rcp_skeleton(source, path, band=band)
     if suf in (".xslfo", ".nvdl", ".ditaval", ".pdp11", ".hc11", ".tms"):
         return extract_xml_xslfo_nvdl_ditaval_skeleton(source, path, band=band)
+    if suf in (".tmdl", ".dax", ".pq", ".rdlc", ".bim2"):
+        return extract_powerbi_tmdl_dax_pq_skeleton(source, path, band=band)
+    if suf in (".fga", ".openfga", ".cedarschema", ".xacml", ".zanzibar"):
+        return extract_authz_openfga_cedarschema_xacml_skeleton(source, path, band=band)
+    if suf in (".pubxml", ".settings", ".xaml2"):
+        return extract_dotnet_pubxml_settings_xml_skeleton(source, path, band=band)
+    if suf in (".proguard", ".renderscript"):
+        return extract_android_proguard_renderscript_skeleton(source, path, band=band)
+    if suf in (".abinit", ".siesta", ".fdf2", ".psf2", ".papyrus", ".skript"):
+        return extract_dft_abinit_siesta_papyrus_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

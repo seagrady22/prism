@@ -365,7 +365,10 @@ def _scan_item(
                 return j, open_at
         if semi or pd > 0 or bd > 0 or not line.strip():
             continue
-        if is_scala_member_start and not scala_indent_body and line.rstrip().endswith("="):
+        if is_scala_member_start and not scala_indent_body and (
+            line.rstrip().endswith("=")
+            or bool(re.search(r"(?<![=!<>])=(?![=>]).*\b(?:match|try|then|do|yield)\s*$", line))
+        ):
             scala_indent_body = True
         if is_scala_enum_start and not scala_indent_body and line.rstrip().endswith(":"):
             scala_indent_body = True

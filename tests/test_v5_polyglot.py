@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v229"
+    assert PARSER_CACHE_VERSION == "prism-skel-v231"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7613,6 +7613,55 @@ def test_julia_at_doc_and_tuple_const() -> None:
     assert any("EMU2019" in e.event_id for e in evs)
     assert any("doc:turn" in e.event_id for e in evs)
     assert any("doc:spat" in e.event_id for e in evs)
+
+
+def test_tier145_tmdl_fga_pubxml_proguard_dft_extractors() -> None:
+    # 1. Power BI TMDL / DAX / PowerQuery (.tmdl/.dax/.pq, #707)
+    tmdl = "table Sales\n  measure 'Total Revenue' = SUM(Sales[Amount])\n  column Amount\n    dataType: double\n"
+    tevs = extract_skeleton(tmdl, "Sales.tmdl")
+    _assert_disjoint_invariants(tevs, len(tmdl.splitlines()))
+    assert any("tmdl:measure_Total_Revenue" in e.event_id for e in tevs)
+
+    # 2. Authorization DSLs OpenFGA / CedarSchema / XACML (.fga/.cedarschema/.xacml, #708)
+    fga = "model\n  schema 1.1\ntype user\ntype document\n  relations\n    define owner: [user]\n"
+    fevs = extract_skeleton(fga, "model.fga")
+    _assert_disjoint_invariants(fevs, len(fga.splitlines()))
+    assert any("authz:define_owner" in e.event_id for e in fevs)
+
+    # 3. .NET MSBuild Publish & Settings XML (.pubxml/.settings, #709)
+    pub = '<Project ToolsVersion="4.0">\n  <PropertyGroup>\n    <PublishProtocol>FileSystem</PublishProtocol>\n  </PropertyGroup>\n  <Target Name="AfterPublish"/>\n</Project>\n'
+    pevs = extract_skeleton(pub, "Release.pubxml")
+    _assert_disjoint_invariants(pevs, len(pub.splitlines()))
+    assert any("msxml:Target_AfterPublish" in e.event_id for e in pevs)
+
+    # 4. Android ProGuard / RenderScript (.proguard/.renderscript, #710)
+    pg = "-dontwarn okhttp3.**\n-keep class com.app.Model { *; }\n"
+    gevs = extract_skeleton(pg, "rules.proguard")
+    _assert_disjoint_invariants(gevs, len(pg.splitlines()))
+    assert any("pg:keep_class_com.app.Model" in e.event_id for e in gevs)
+
+    # 5. Quantum DFT & Game Scripting (.abinit/.siesta/.papyrus, #711)
+    si = "SystemName Silicon\n%block LatticeVectors\n  0.0 0.5 0.5\n%endblock LatticeVectors\n"
+    devs = extract_skeleton(si, "si.siesta")
+    _assert_disjoint_invariants(devs, len(si.splitlines()))
+    assert any("dft:block_LatticeVectors" in e.event_id for e in devs)
+
+
+def test_scala3_braceless_match_body() -> None:
+    src = (
+        "def pEval(env: Env, term: Term): IRPack = term match\n"
+        "  case Term.Brk => IRPack(1)\n"
+        "  case Term.Num(v) =>\n"
+        "    val x = v + 1\n"
+        "    IRPack(x)\n"
+        "\n"
+        "def helper(x: Int): Int = x + 1\n"
+    )
+    evs = extract_skeleton(src, "Eval.scala")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    pe = [e for e in evs if e.event_id.endswith("::pEval")][0]
+    assert pe.start_line == 1 and pe.end_line == 5
+    assert any(e.event_id.endswith("::helper") for e in evs)
 
 
 
