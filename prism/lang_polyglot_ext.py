@@ -161,6 +161,21 @@ def _find_paren_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> in
     return start_idx
 
 
+def _find_bracket_end(masked: Sequence[str], start_idx: int, limit_idx: int) -> int:
+    depth = 0
+    opened = False
+    for j in range(start_idx, limit_idx):
+        for ch in masked[j]:
+            if ch == "[":
+                opened = True
+                depth += 1
+            elif ch == "]" and opened:
+                depth = max(0, depth - 1)
+        if opened and depth == 0:
+            return j
+    return start_idx
+
+
 def extract_lua_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Lua: require imports, functions (named & table-assigned), and module tables/constants."""
     lines = source.splitlines()
@@ -772,12 +787,25 @@ _JL_OPEN_RX = re.compile(
 _JL_CLOSE_RX = re.compile(r"(?<![.@:])\bend\b")
 
 
+_JL_PAREN_BLOCK_KWS = frozenset(
+    {"baremodule", "module", "struct", "function", "macro", "if", "for", "while", "try", "let", "begin", "quote", "do"}
+)
+
+
 def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
-    """Blank `#` / nested `#=...=#` comments, triple/double/backtick/char strings, and `[...]` contents."""
+    """Blank `#` / nested `#=...=#` comments, triple/double/backtick/char strings, `[...]` interiors, and parenthesized generator `for`/`if`."""
     out: list[str] = []
     block_depth = 0
     in_triple = False
     bracket_depth = 0
+    # Unified context stack for tracking parenthesized generator comprehensions `(expr for x in xs [if cond])`
+    # Elements: ["(", has_expr_token: bool, in_generator: bool] or ["block"]
+    ctx_stack: list[list] = []
+
+    def _mark_expr() -> None:
+        if ctx_stack and ctx_stack[-1][0] == "(":
+            ctx_stack[-1][1] = True
+
     for line in lines:
         buf: list[str] = []
         i = 0
@@ -805,6 +833,8 @@ def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
                     in_triple = False
                     buf.append("   ")
                     i += 3
+                    if bracket_depth == 0:
+                        _mark_expr()
                     continue
                 buf.append(" ")
                 i += 1
@@ -838,6 +868,8 @@ def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
                         break
                     buf.append(" ")
                     i += 1
+                if bracket_depth == 0:
+                    _mark_expr()
                 continue
             if ch == "'":
                 prev_ch = line[i - 1] if i > 0 else " "
@@ -854,21 +886,100 @@ def _mask_julia_lines(lines: Sequence[str]) -> list[str]:
                 if j < n and line[j] == "'":
                     buf.append(" " * (j + 1 - i))
                     i = j + 1
+                    if bracket_depth == 0:
+                        _mark_expr()
                 else:
                     buf.append(" ")
                     i += 1
                 continue
             if ch == "[":
+                if bracket_depth == 0:
+                    buf.append("[")
+                else:
+                    buf.append(" ")
                 bracket_depth += 1
-                buf.append(" ")
                 i += 1
                 continue
             if ch == "]":
-                bracket_depth = max(0, bracket_depth - 1)
+                if bracket_depth == 1:
+                    buf.append("]")
+                    bracket_depth = 0
+                    _mark_expr()
+                else:
+                    bracket_depth = max(0, bracket_depth - 1)
+                    buf.append(" ")
+                i += 1
+                continue
+            if bracket_depth > 0:
                 buf.append(" ")
                 i += 1
                 continue
-            buf.append(" " if bracket_depth > 0 else ch)
+            if ch == "(":
+                ctx_stack.append(["(", False, False])
+                buf.append("(")
+                i += 1
+                continue
+            if ch == ")":
+                # Pop back to matching "(" (defensively unwinding any unclosed block frames)
+                for k in range(len(ctx_stack) - 1, -1, -1):
+                    if ctx_stack[k][0] == "(":
+                        del ctx_stack[k:]
+                        break
+                _mark_expr()
+                buf.append(")")
+                i += 1
+                continue
+            if ch == ";":
+                if ctx_stack and ctx_stack[-1][0] == "(":
+                    ctx_stack[-1][1] = False
+                    ctx_stack[-1][2] = False
+                buf.append(";")
+                i += 1
+                continue
+            if ch == ",":
+                if ctx_stack and ctx_stack[-1][0] == "(":
+                    ctx_stack[-1][1] = False
+                buf.append(",")
+                i += 1
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (line[j].isalnum() or line[j] == "_"):
+                    j += 1
+                word = line[i:j]
+                prev_ch = line[i - 1] if i > 0 else " "
+                is_kw_pos = prev_ch not in ".@:"
+                if is_kw_pos and ctx_stack:
+                    top = ctx_stack[-1]
+                    if word == "for" and top[0] == "(" and top[1]:
+                        # Parenthesized generator comprehension `(expr for x in iter)`: no matching `end`
+                        top[2] = True
+                        buf.append(" " * len(word))
+                        i = j
+                        continue
+                    if word == "if" and top[0] == "(" and top[2]:
+                        # Generator filter clause `(... for x in iter if cond)`: no matching `end`
+                        buf.append(" " * len(word))
+                        i = j
+                        continue
+                    if word == "end" and top[0] == "block":
+                        ctx_stack.pop()
+                        _mark_expr()
+                        buf.append(word)
+                        i = j
+                        continue
+                    if word in _JL_PAREN_BLOCK_KWS:
+                        ctx_stack.append(["block"])
+                        buf.append(word)
+                        i = j
+                        continue
+                _mark_expr()
+                buf.append(word)
+                i = j
+                continue
+            if ch.isdigit() or ch == "}":
+                _mark_expr()
+            buf.append(ch)
             i += 1
         out.append("".join(buf))
     return out
@@ -1024,12 +1135,16 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                     close_idx = _find_julia_end(masked, i, end_lim)
                 elif s.count("(") > s.count(")"):
                     close_idx = _find_paren_end(masked, i, end_lim)
+                elif s.count("[") > s.count("]"):
+                    close_idx = _find_bracket_end(masked, i, end_lim)
                 elif s.rstrip().endswith("=") and i + 1 < end_lim:
                     nxt = masked[i + 1].strip()
                     if _JL_OPEN_RX.search(nxt):
                         close_idx = _find_julia_end(masked, i + 1, end_lim)
                     elif nxt.count("(") > nxt.count(")"):
                         close_idx = _find_paren_end(masked, i + 1, end_lim)
+                    elif nxt.count("[") > nxt.count("]"):
+                        close_idx = _find_bracket_end(masked, i + 1, end_lim)
                     else:
                         close_idx = i + 1 if nxt else i
                 else:
@@ -1044,9 +1159,14 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 cname = m_c.group(1)
                 full_name = f"{prefix}.{cname}" if prefix else cname
                 first = _attach_julia_leading(lines, i, floor)
-                end_idx = _find_julia_end(masked, i, end_lim) if _JL_OPEN_RX.search(s) else (
-                    _find_paren_end(masked, i, end_lim) if s.count("(") > s.count(")") else i
-                )
+                if _JL_OPEN_RX.search(s):
+                    end_idx = _find_julia_end(masked, i, end_lim)
+                elif s.count("(") > s.count(")"):
+                    end_idx = _find_paren_end(masked, i, end_lim)
+                elif s.count("[") > s.count("]"):
+                    end_idx = _find_bracket_end(masked, i, end_lim)
+                else:
+                    end_idx = i
                 events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = end_idx + 1
                 i = end_idx + 1
@@ -1082,7 +1202,11 @@ def extract_julia_skeleton(source: str, path: str, *, band: str | None = None) -
                 end_idx = (
                     _find_julia_end(masked, i, n)
                     if _JL_OPEN_RX.search(s)
-                    else (_find_paren_end(masked, i, n) if s.count("(") > s.count(")") else i)
+                    else (
+                        _find_paren_end(masked, i, n)
+                        if s.count("(") > s.count(")")
+                        else (_find_bracket_end(masked, i, n) if s.count("[") > s.count("]") else i)
+                    )
                 )
                 kind = "block" if (end_idx - first >= 25) else "const"
                 events.append(_ev(path, unique(m_as.group(1), first + 1), kind, first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))

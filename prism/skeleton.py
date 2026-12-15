@@ -708,6 +708,11 @@ __all__ = [
     "extract_gabc_pmx_humdrum_music_skeleton",
     "extract_ncml_citygml_landxml_geo_skeleton",
     "extract_gimple_ghc_stg_compiler_ir_skeleton",
+    "extract_warehouse_psql_duckdb_sql_skeleton",
+    "extract_openinventor_x3dv_oogl_scene_skeleton",
+    "extract_csp_openssl_websec_policy_skeleton",
+    "extract_iob_conll03_brat_ml_corpus_skeleton",
+    "extract_gff2_gtf2_menhir_bio_gram_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1048,6 +1053,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gabc", ".pmx", ".mup", ".humdrum", ".lytex",
         ".ncml", ".citygml", ".landxml", ".ifcxml", ".fgdc", ".grads",
         ".gim", ".core_hs", ".stg", ".s_expr", ".wat2", ".bc_ll",
+        ".psql", ".duckdb", ".clickhouse", ".trino", ".presto", ".snowflake", ".bigquery", ".redshift", ".vw_sql",
+        ".iv", ".x3dv", ".vrml2", ".ac3d", ".oogl", ".inc_pov",
+        ".csp", ".openssl", ".acme", ".extfile", ".ca_cnf", ".hsts", ".robots", ".humans",
+        ".iob", ".iob2", ".conll03", ".brat", ".standoff", ".fasttext", ".svmlight", ".bio_ner",
+        ".gff2", ".gtf2", ".bed12", ".gcg", ".frn", ".menhir", ".bnfc",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8724,6 +8734,36 @@ def extract_gimple_ghc_stg_compiler_ir_skeleton(source: str, path: str, *, band:
     return _fn(source, path, band=band)
 
 
+def extract_warehouse_psql_duckdb_sql_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier135 import extract_warehouse_psql_duckdb_sql_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_openinventor_x3dv_oogl_scene_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier135 import extract_openinventor_x3dv_oogl_scene_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_csp_openssl_websec_policy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier135 import extract_csp_openssl_websec_policy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_iob_conll03_brat_ml_corpus_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier135 import extract_iob_conll03_brat_ml_corpus_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_gff2_gtf2_menhir_bio_gram_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier135 import extract_gff2_gtf2_menhir_bio_gram_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -10043,6 +10083,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ncml_citygml_landxml_geo_skeleton(source, path, band=band)
     if suf in (".gim", ".core_hs", ".stg", ".s_expr", ".wat2", ".bc_ll"):
         return extract_gimple_ghc_stg_compiler_ir_skeleton(source, path, band=band)
+    if suf in (".psql", ".duckdb", ".clickhouse", ".trino", ".presto", ".snowflake", ".bigquery", ".redshift", ".vw_sql"):
+        return extract_warehouse_psql_duckdb_sql_skeleton(source, path, band=band)
+    if suf in (".iv", ".x3dv", ".vrml2", ".ac3d", ".oogl", ".inc_pov"):
+        return extract_openinventor_x3dv_oogl_scene_skeleton(source, path, band=band)
+    if suf in (".csp", ".openssl", ".acme", ".extfile", ".ca_cnf", ".hsts", ".robots", ".humans"):
+        return extract_csp_openssl_websec_policy_skeleton(source, path, band=band)
+    if suf in (".iob", ".iob2", ".conll03", ".brat", ".standoff", ".fasttext", ".svmlight", ".bio_ner"):
+        return extract_iob_conll03_brat_ml_corpus_skeleton(source, path, band=band)
+    if suf in (".gff2", ".gtf2", ".bed12", ".gcg", ".frn", ".menhir", ".bnfc"):
+        return extract_gff2_gtf2_menhir_bio_gram_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

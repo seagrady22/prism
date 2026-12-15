@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v214"
+    assert PARSER_CACHE_VERSION == "prism-skel-v216"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7172,6 +7172,70 @@ def test_tier134_quadlet_jte_gabc_ncml_gimple_extractors() -> None:
     ievs = extract_skeleton(gim, "dump.gim")
     _assert_disjoint_invariants(ievs, len(gim.splitlines()))
     assert any("ir:main" in e.event_id for e in ievs)
+
+
+def test_tier135_psql_openinventor_csp_iob_bnfc_extractors() -> None:
+    # 1. Analytical/Warehouse SQL (.psql/.duckdb/.trino, #657)
+    psql = "\\set ON_ERROR_STOP on\nCREATE TABLE events (id INT, ts TIMESTAMP);\nWITH recent AS (\n  SELECT * FROM events\n)\nSELECT * FROM recent;\n"
+    pevs = extract_skeleton(psql, "schema.psql")
+    _assert_disjoint_invariants(pevs, len(psql.splitlines()))
+    assert any("sql:events" in e.event_id for e in pevs)
+
+    # 2. 3D Scene Graphs OpenInventor/X3DV/OOGL (.iv/.x3dv/.oogl, #658)
+    iv = "#Inventor V2.1 ascii\nDEF MainScene Separator {\n  Material { diffuseColor 0.8 0.2 0.2 }\n  Coordinate3 { point [ 0 0 0, 1 0 0 ] }\n}\n"
+    ivevs = extract_skeleton(iv, "scene.iv")
+    _assert_disjoint_invariants(ivevs, len(iv.splitlines()))
+    assert any("sg:MainScene" in e.event_id for e in ivevs)
+
+    # 3. Formal CSP & Web/PKI Security Policies (.csp/.openssl/.acme, #659)
+    csp = "channel a, b\nP = a -> b -> P\nassert P :[deadlock free [F]]\n"
+    cevs = extract_skeleton(csp, "proto.csp")
+    _assert_disjoint_invariants(cevs, len(csp.splitlines()))
+    assert any("proc:P" in e.event_id for e in cevs)
+
+    # 4. NLP Sequence Tagging & ML Corpora (.iob/.iob2/.conll03/.brat, #660)
+    iob = "-DOCSTART- -X- O\n# sent_id = s1\nJohn\tB-PER\nworks\tO\n"
+    nevs = extract_skeleton(iob, "ner.iob2")
+    _assert_disjoint_invariants(nevs, len(iob.splitlines()))
+    assert any("ml:" in e.event_id for e in nevs)
+
+    # 5. Bioinformatics GFF2/GTF2 & Parser-Gen Menhir/BNFC (.gff2/.gtf2/.bnfc, #661)
+    bnfc = "entrypoints Exp ;\nEAdd. Exp ::= Exp \"+\" Exp ;\nEInt. Exp ::= Integer ;\n"
+    bevs = extract_skeleton(bnfc, "calc.bnfc")
+    _assert_disjoint_invariants(bevs, len(bnfc.splitlines()))
+    assert any("bg:EAdd" in e.event_id for e in bevs)
+
+
+def test_julia_generator_comprehension_and_multiline_const_array() -> None:
+    # Real-OSS regression: moleculargraph_jl/src/querycontainment.jl (`for`/`if` inside parenthesized
+    # generator expression must NOT increment `end`-block depth) + periodictable_jl/src/elements.jl
+    # (multiline `const X = [ ... ]` must span through closing `]`).
+    jl = (
+        "const DEFAULT_QUERIES = let\n"
+        "    terms = Int[]\n"
+        "    for rcd in items\n"
+        "        t = NamedTuple((Symbol(k), v) for (k, v) in rcd if v > 0)\n"
+        "        push!(terms, t)\n"
+        "    end\n"
+        "    terms\n"
+        "end\n\n"
+        "function resolve_disjoint(x)\n"
+        "    return sum(v for v in x if v != 0)\n"
+        "end\n\n"
+        "const TABLE = [\n"
+        "    (1, \"H\"),\n"
+        "    (2, \"He\"),\n"
+        "]\n"
+    )
+    evs = extract_skeleton(jl, "query.jl")
+    _assert_disjoint_invariants(evs, len(jl.splitlines()))
+    by_sym = {e.event_id.split("::")[-1]: e for e in evs}
+    assert "DEFAULT_QUERIES" in by_sym
+    assert by_sym["DEFAULT_QUERIES"].start_line == 1 and by_sym["DEFAULT_QUERIES"].end_line == 8
+    assert "resolve_disjoint" in by_sym
+    assert by_sym["resolve_disjoint"].start_line == 10 and by_sym["resolve_disjoint"].end_line == 12
+    assert "TABLE" in by_sym
+    assert by_sym["TABLE"].start_line == 14 and by_sym["TABLE"].end_line == 17
 
 
 
