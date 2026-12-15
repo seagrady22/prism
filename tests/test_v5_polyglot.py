@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v302"
+    assert PARSER_CACHE_VERSION == "prism-skel-v303"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9925,6 +9925,40 @@ def test_wave195_elixir_protobuf_fields_and_ocaml_ppx_include() -> None:
     _assert_disjoint_invariants(mevs, len(ml.splitlines()))
     mimp = [e for e in mevs if e.kind == "imports"]
     assert mimp and mimp[0].start_line == 2 and mimp[0].end_line == 5, mevs
+
+
+def test_tier190_extractors() -> None:
+    """Tier-190 (#932-#936 -> 936 Universal Languages, Prism v23.7)."""
+    # 1. KLayout Silicon PDK DRC/LVS (.lydrc, #932)
+    kl = 'report("DRC", "out.lyrdb")\nmet1 = input(68, 20)\ndef check_width(layer)\n  layer.width(0.14).output("m1.1")\nend\n'
+    kevs = extract_skeleton(kl, "sky130.lydrc")
+    _assert_disjoint_invariants(kevs, len(kl.splitlines()))
+    assert any("lydrc:def_check_width" in e.event_id for e in kevs), kevs
+
+    # 2. Verilator Lint Config (.vlt, #933)
+    vl = '`verilator_config\nlint_off -rule UNUSED -file "*/core.sv"\nlint_off -rule WIDTH -module "alu"\n'
+    vevs = extract_skeleton(vl, "waiver.vlt")
+    _assert_disjoint_invariants(vevs, len(vl.splitlines()))
+    assert any("vlt:lint_off_UNUSED" in e.event_id for e in vevs), vevs
+
+    # 3. Valgrind Suppressions (.supp, #934)
+    sp = "{\n   dl_init_leak\n   Memcheck:Leak\n   fun:_dl_init\n}\n{\n   pthread_alloc\n   Memcheck:Leak\n   fun:allocate_dtv\n}\n"
+    sevs = extract_skeleton(sp, "glibc.supp")
+    _assert_disjoint_invariants(sevs, len(sp.splitlines()))
+    assert any("supp:dl_init_leak" in e.event_id for e in sevs), sevs
+
+    # 4. NeuroMorpho SWC & Prover9 (.swc, #935)
+    sw = "# SWC\n1 1 0.0 0.0 0.0 5.0 -1\n2 2 1.0 0.0 0.0 1.2 1\n"
+    wevs = extract_skeleton(sw, "neuron.swc")
+    _assert_disjoint_invariants(wevs, len(sw.splitlines()))
+    assert any("swc:soma_1" in e.event_id for e in wevs), wevs
+
+    # 5. Tracktion DAW Edit (.tracktionedit, #936)
+    tr = '<EDIT appVersion="11.0">\n  <TRACK id="1001" name="Drums"/>\n  <TRACK id="1002" name="Bass"/>\n</EDIT>\n'
+    tevs = extract_skeleton(tr, "song.tracktionedit")
+    _assert_disjoint_invariants(tevs, len(tr.splitlines()))
+    assert any("tracktionedit:track_1001" in e.event_id for e in tevs), tevs
+
 
 
 

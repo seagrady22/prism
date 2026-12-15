@@ -983,6 +983,11 @@ __all__ = [
     "extract_torque_vjass_geant4_skeleton",
     "extract_murex_rawtherapee_skeleton",
     "extract_paraview_vms_cbmc_skeleton",
+    "extract_klayout_drc_lvs_skeleton",
+    "extract_verilator_vlt_eda_skeleton",
+    "extract_valgrind_supp_secrules_skeleton",
+    "extract_neuromorpho_swc_prover9_skeleton",
+    "extract_tracktion_daw_patch_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1660,6 +1665,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".tscript", ".vj", ".dmf", ".g4mac",
         ".mx", ".murex", ".pp3", ".rtprofile", ".dtpreset",
         ".pvsm", ".vms", ".scptd", ".cbmc", ".ozn",
+        ".lydrc", ".lylvs", ".lym", ".lyp",
+        ".vlt", ".fzp", ".dpl", ".prjpcb", ".schdoc", ".pcbdoc",
+        ".supp", ".secrules", ".ftrace",
+        ".swc", ".p9", ".mace4",
+        ".tracktionedit", ".bsk", ".xrni",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11091,6 +11101,36 @@ def extract_paraview_vms_cbmc_skeleton(source: str, path: str, *, band: str | No
     return _fn(source, path, band=band)
 
 
+def extract_klayout_drc_lvs_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier190 import extract_klayout_drc_lvs_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_verilator_vlt_eda_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier190 import extract_verilator_vlt_eda_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_valgrind_supp_secrules_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier190 import extract_valgrind_supp_secrules_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_neuromorpho_swc_prover9_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier190 import extract_neuromorpho_swc_prover9_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_tracktion_daw_patch_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier190 import extract_tracktion_daw_patch_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13066,6 +13106,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_murex_rawtherapee_skeleton(source, path, band=band)
     if suf in (".pvsm", ".vms", ".scptd", ".cbmc", ".ozn"):
         return extract_paraview_vms_cbmc_skeleton(source, path, band=band)
+    if suf in (".lydrc", ".lylvs", ".lym", ".lyp"):
+        return extract_klayout_drc_lvs_skeleton(source, path, band=band)
+    if suf in (".vlt", ".fzp", ".dpl", ".prjpcb", ".schdoc", ".pcbdoc"):
+        return extract_verilator_vlt_eda_skeleton(source, path, band=band)
+    if suf in (".supp", ".secrules", ".ftrace"):
+        return extract_valgrind_supp_secrules_skeleton(source, path, band=band)
+    if suf in (".swc", ".p9", ".mace4"):
+        return extract_neuromorpho_swc_prover9_skeleton(source, path, band=band)
+    if suf in (".tracktionedit", ".bsk", ".xrni"):
+        return extract_tracktion_daw_patch_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
