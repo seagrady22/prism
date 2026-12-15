@@ -565,12 +565,29 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
 
             if _EX_USE_RX.match(s):
                 st = _attach_elixir_leading(lines, masked, i, floor)
+                base_ind = len(lines[i]) - len(lines[i].lstrip())
                 j = i
+                prev_cont = False
+                b_depth = 0
                 while j < end_lim:
                     mj = masked[j].strip()
                     if not mj:
                         j += 1
-                    elif _EX_USE_RX.match(mj):
+                    elif _EX_USE_RX.match(mj) and b_depth <= 0 and not prev_cont:
+                        b_depth = (
+                            mj.count("(") - mj.count(")")
+                            + mj.count("[") - mj.count("]")
+                            + mj.count("{") - mj.count("}")
+                        )
+                        prev_cont = mj.endswith(",")
+                        j += 1
+                    elif b_depth > 0 or prev_cont or (len(lines[j]) - len(lines[j].lstrip())) > base_ind:
+                        b_depth += (
+                            mj.count("(") - mj.count(")")
+                            + mj.count("[") - mj.count("]")
+                            + mj.count("{") - mj.count("}")
+                        )
+                        prev_cont = mj.endswith(",")
                         j += 1
                     else:
                         break
@@ -657,6 +674,27 @@ def extract_elixir_skeleton(source: str, path: str, *, band: str | None = None) 
                         if depth_b <= 0:
                             break
                 events.append(_ev(path, unique(full_name, first + 1), "const", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
+                floor = end_idx + 1
+                i = end_idx + 1
+                continue
+
+            # Protobuf / Ecto / TypedStruct declarative `field`/`oneof` runs inside modules
+            if prefix and re.match(r"^(?:field|oneof|belongs_to|has_many|has_one|many_to_many|embeds_one|embeds_many)\s+:", s):
+                first = _attach_elixir_leading(lines, masked, i, floor)
+                base_ind = len(lines[i]) - len(lines[i].lstrip())
+                j = i
+                end_idx = i
+                while j < end_lim and (j - first) < 160:
+                    mj = masked[j].strip()
+                    if not mj:
+                        j += 1
+                        continue
+                    if re.match(r"^(?:field|oneof|belongs_to|has_many|has_one|many_to_many|embeds_one|embeds_many)\s+:", mj) or (len(lines[j]) - len(lines[j].lstrip())) > base_ind:
+                        end_idx = j
+                        j += 1
+                    else:
+                        break
+                events.append(_ev(path, unique(f"{prefix}.fields", first + 1), "const", first + 1, end_idx + 1, _sig_from_line(lines[i]), lines, b))
                 floor = end_idx + 1
                 i = end_idx + 1
                 continue
@@ -2391,10 +2429,21 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                 st = _attach_ocaml_leading(lines, i, floor)
                 end_idx = i
                 pd = ms.count("(") - ms.count(")")
+                bd = ms.count("[") - ms.count("]")
                 j = i + 1
-                while j < end_lim and pd > 0:
+                if pd == 0 and bd == 0 and ms in ("include", "include!", "open", "open!"):
+                    while j < end_lim and not masked[j].strip():
+                        j += 1
+                    if j < end_lim and (len(lines[j]) - len(lines[j].lstrip())) > indent and masked[j].strip().startswith(("[%", "(")):
+                        mj_raw = masked[j]
+                        pd += mj_raw.count("(") - mj_raw.count(")")
+                        bd += mj_raw.count("[") - mj_raw.count("]")
+                        end_idx = j
+                        j += 1
+                while j < end_lim and (pd > 0 or bd > 0):
                     mj_raw = masked[j]
                     pd += mj_raw.count("(") - mj_raw.count(")")
+                    bd += mj_raw.count("[") - mj_raw.count("]")
                     end_idx = j
                     j += 1
                 while j < end_lim:
@@ -2405,10 +2454,21 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                     if (len(lines[j]) - len(lines[j].lstrip())) == indent and _ML_IMP_RX.match(mj) and not _ML_ANON_STRUCT_RX.match(mj):
                         end_idx = j
                         pd = mj.count("(") - mj.count(")")
+                        bd = mj.count("[") - mj.count("]")
                         j += 1
-                        while j < end_lim and pd > 0:
+                        if pd == 0 and bd == 0 and mj in ("include", "include!", "open", "open!"):
+                            while j < end_lim and not masked[j].strip():
+                                j += 1
+                            if j < end_lim and (len(lines[j]) - len(lines[j].lstrip())) > indent and masked[j].strip().startswith(("[%", "(")):
+                                mj_raw = masked[j]
+                                pd += mj_raw.count("(") - mj_raw.count(")")
+                                bd += mj_raw.count("[") - mj_raw.count("]")
+                                end_idx = j
+                                j += 1
+                        while j < end_lim and (pd > 0 or bd > 0):
                             mj_raw = masked[j]
                             pd += mj_raw.count("(") - mj_raw.count(")")
+                            bd += mj_raw.count("[") - mj_raw.count("]")
                             end_idx = j
                             j += 1
                         continue

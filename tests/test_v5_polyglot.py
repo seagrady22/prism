@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v300"
+    assert PARSER_CACHE_VERSION == "prism-skel-v302"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9860,6 +9860,73 @@ def test_tier188_extractors() -> None:
     levs = extract_skeleton(lg, "arith.langium")
     _assert_disjoint_invariants(levs, len(lg.splitlines()))
     assert any("langium:grammar_Arith" in e.event_id for e in levs), levs
+
+
+def test_tier189_extractors() -> None:
+    """Tier-189 (#927-#931 -> 931 Universal Languages, Prism v23.6)."""
+    # 1. Asterisk AEL (.ael, #927)
+    ael = "globals {\n  CONSOLE = Console/dsp;\n}\nmacro stdexten(ext, dev) {\n  Dial(${dev},20);\n}\ncontext default {\n  100 => { &stdexten(100,SIP/100); }\n}\n"
+    aevs = extract_skeleton(ael, "extensions.ael")
+    _assert_disjoint_invariants(aevs, len(ael.splitlines()))
+    assert any("ael:macro_stdexten" in e.event_id for e in aevs), aevs
+
+    # 2. Clarion 4GL (.clw, #928)
+    clw = "PROGRAM\nMAP\n  CalcTotal(LONG),REAL\nEND\nInvoiceClass CLASS,TYPE\nInit PROCEDURE()\nEND\nCalcTotal PROCEDURE(LONG id)\nCODE\n  RETURN id * 1.1\n"
+    cevs = extract_skeleton(clw, "invoice.clw")
+    _assert_disjoint_invariants(cevs, len(clw.splitlines()))
+    assert any("clw:procedure_CalcTotal" in e.event_id for e in cevs), cevs
+
+    # 3. TorqueScript / vJass (.tscript, #929)
+    tq = "datablock PlayerData(DefaultPlayerData) {\n  mass = 90;\n};\nfunction Player::onDamage(%this, %delta) {\n  echo(%delta);\n}\n"
+    tevs = extract_skeleton(tq, "player.tscript")
+    _assert_disjoint_invariants(tevs, len(tq.splitlines()))
+    assert any("tscript:function_Player_onDamage" in e.event_id for e in tevs), tevs
+
+    # 4. Murex / RawTherapee (.pp3, #930)
+    pp3 = "[Exposure]\nAuto=false\nCompensation=0.35\n[ColorToning]\nEnabled=true\n"
+    pevs = extract_skeleton(pp3, "film.pp3")
+    _assert_disjoint_invariants(pevs, len(pp3.splitlines()))
+    assert any("pp3:sec_Exposure" in e.event_id for e in pevs), pevs
+
+    # 5. ParaView State / OpenVMS (.pvsm, #931)
+    pv = '<ServerManagerState version="5.11">\n  <ProxyCollection name="sources">\n    <Proxy group="sources" type="SphereSource" id="100"/>\n  </ProxyCollection>\n</ServerManagerState>\n'
+    pvevs = extract_skeleton(pv, "scene.pvsm")
+    _assert_disjoint_invariants(pvevs, len(pv.splitlines()))
+    assert any("pvsm:proxy_sources" in e.event_id for e in pvevs), pvevs
+
+
+def test_wave195_elixir_protobuf_fields_and_ocaml_ppx_include() -> None:
+    """Wave 195 double real-OSS heal: Elixir multi-line `use` + `field` runs & OCaml `include [%js: ...]`."""
+    ex = (
+        "defmodule Extreme.Messages.Op do\n"
+        "  use Protobuf,\n"
+        "    enum: true,\n"
+        "    syntax: :proto2\n"
+        "  field :success, 0\n"
+        "  field :timeout, 1\n"
+        "end\n"
+    )
+    xevs = extract_skeleton(ex, "op.pb.ex")
+    _assert_disjoint_invariants(xevs, len(ex.splitlines()))
+    imp_ev = [e for e in xevs if e.kind == "imports"]
+    fld_ev = [e for e in xevs if e.event_id.endswith(".fields")]
+    assert imp_ev and imp_ev[0].end_line == 4, xevs
+    assert fld_ev and fld_ev[0].start_line == 5 and fld_ev[0].end_line == 6, xevs
+
+    ml = (
+        "module CommonApi = struct\n"
+        "  include\n"
+        "    [%js:\n"
+        "    type t = Ojs.t\n"
+        "    val bubbles : Ojs.t -> bool [@@js.get \"bubbles\"]]\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "event.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mimp = [e for e in mevs if e.kind == "imports"]
+    assert mimp and mimp[0].start_line == 2 and mimp[0].end_line == 5, mevs
+
+
 
 
 

@@ -978,6 +978,11 @@ __all__ = [
     "extract_amber_vmd_chimerax_skeleton",
     "extract_qlcplus_dmx_lighting_skeleton",
     "extract_langium_pollen_lout_skeleton",
+    "extract_asterisk_ael_telecom_skeleton",
+    "extract_clarion_4gl_template_skeleton",
+    "extract_torque_vjass_geant4_skeleton",
+    "extract_murex_rawtherapee_skeleton",
+    "extract_paraview_vms_cbmc_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1650,6 +1655,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".leaprc", ".tleap", ".cpptraj", ".ptraj", ".mdin", ".vmd", ".cxc", ".xplor", ".topol",
         ".qxf", ".qxw", ".qxm", ".gdtf", ".d4",
         ".langium", ".pollen", ".lout",
+        ".ael", ".ael2", ".dialplan", ".kamailio", ".opensips",
+        ".clw", ".tpw", ".txa", ".txd", ".tpl4gl",
+        ".tscript", ".vj", ".dmf", ".g4mac",
+        ".mx", ".murex", ".pp3", ".rtprofile", ".dtpreset",
+        ".pvsm", ".vms", ".scptd", ".cbmc", ".ozn",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11051,6 +11061,36 @@ def extract_langium_pollen_lout_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_asterisk_ael_telecom_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier189 import extract_asterisk_ael_telecom_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_clarion_4gl_template_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier189 import extract_clarion_4gl_template_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_torque_vjass_geant4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier189 import extract_torque_vjass_geant4_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_murex_rawtherapee_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier189 import extract_murex_rawtherapee_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_paraview_vms_cbmc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier189 import extract_paraview_vms_cbmc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13016,6 +13056,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_qlcplus_dmx_lighting_skeleton(source, path, band=band)
     if suf in (".langium", ".pollen", ".lout"):
         return extract_langium_pollen_lout_skeleton(source, path, band=band)
+    if suf in (".ael", ".ael2", ".dialplan", ".kamailio", ".opensips"):
+        return extract_asterisk_ael_telecom_skeleton(source, path, band=band)
+    if suf in (".clw", ".tpw", ".txa", ".txd", ".tpl4gl"):
+        return extract_clarion_4gl_template_skeleton(source, path, band=band)
+    if suf in (".tscript", ".vj", ".dmf", ".g4mac"):
+        return extract_torque_vjass_geant4_skeleton(source, path, band=band)
+    if suf in (".mx", ".murex", ".pp3", ".rtprofile", ".dtpreset"):
+        return extract_murex_rawtherapee_skeleton(source, path, band=band)
+    if suf in (".pvsm", ".vms", ".scptd", ".cbmc", ".ozn"):
+        return extract_paraview_vms_cbmc_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
