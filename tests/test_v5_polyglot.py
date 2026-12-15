@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v389"
+    assert PARSER_CACHE_VERSION == "prism-skel-v403"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12513,6 +12513,421 @@ def test_cpp_cli_ref_class_heal24() -> None:
     assert any(e.kind == "class" and e.event_id.endswith("::Science.XrayLib") for e in evs), evs
     assert any(e.event_id.endswith("::Science.XrayLib.LineEnergy") for e in evs), evs
     assert max(((e.end_line - e.start_line + 1) for e in evs if e.kind == "const"), default=0) < 5, evs
+
+
+def test_tier245_extractors() -> None:
+    # 1. CUBIT/Aprepro FEM, QE Projwfc & SMARTS (.aprepro/.smarts, #1207)
+    cub = "#{L = 10}\ncreate brick x {L}\nmesh volume 1\n&PROJWFC\n"
+    cevs = extract_skeleton(cub, "mesh.aprepro")
+    _assert_disjoint_invariants(cevs, len(cub.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. OpenSim Biomechanics & CHARMM (.osimx/.cor, #1208)
+    osim = '<OpenSimDocument Version="40000">\n  <Model name="arm">\n    <BodySet/>\n  </Model>\n</OpenSimDocument>\n'
+    oevs = extract_skeleton(osim, "arm.osimx")
+    _assert_disjoint_invariants(oevs, len(osim.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 3. Monorepo Workspace Configs (.turbo/.lerna/.dub, #1209)
+    tb = '{\n  "version": "2",\n  "tasks": {"build": {}}\n}\n'
+    tevs = extract_skeleton(tb, "ws.turbo")
+    _assert_disjoint_invariants(tevs, len(tb.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 4. LAMMPS Dump, EMBL-Extended & Dosage (.dump/.dosage, #1210)
+    dmp = "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n10\nITEM: ATOMS id x y z\n"
+    devs = extract_skeleton(dmp, "traj.dump")
+    _assert_disjoint_invariants(devs, len(dmp.splitlines()))
+    assert len(devs) >= 3, devs
+
+    # 5. Legacy JS Task Runners & Homebrew/Mamba (.brew/.mamba, #1211)
+    brw = 'tap "homebrew/core"\nbrew "ripgrep"\ncask "firefox"\n'
+    bevs = extract_skeleton(brw, "deps.brew")
+    _assert_disjoint_invariants(bevs, len(brw.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+
+def test_tier246_extractors() -> None:
+    # 1. Minecraft Denizen dScript, MythicMobs & WoW WTF (.dscript/.wtf, #1212)
+    ds = 'quest_world:\n  type: world\n  events:\n    on player joins:\nSET gxWindow "1"\n'
+    devs = extract_skeleton(ds, "quest.dscript")
+    _assert_disjoint_invariants(devs, len(ds.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 2. ISO 10303 STEP Part-21 AP203/AP214/AP242 (.ap214/.step21, #1213)
+    st = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nDATA;\n#10=CARTESIAN_POINT('',(0.,0.,0.));\n"
+    sevs = extract_skeleton(st, "part.ap214")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert len(sevs) >= 3, sevs
+
+    # 3. NASA SPICE Leapseconds Kernel & IGS Bias-SINEX (.lsk/.bsx, #1214)
+    lsk = "\\begindata\nDELTET/DELTA_T_A = 32.184\n\\begintext\n+BIAS/SOLUTION\n"
+    levs = extract_skeleton(lsk, "naif0012.lsk")
+    _assert_disjoint_invariants(levs, len(lsk.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 4. EU XRechnung/Factur-X, HL7v2 & SWIFT MT942 (.hl7v2/.mt942, #1215)
+    hl7 = "MSH|^~\\&|LAB|HOSP|REC|HOSP|20261215||ORU^R01|1|P|2.5\nPID|1||12345\nOBX|1|NM|GLU||95|mg/dL\n"
+    hevs = extract_skeleton(hl7, "msg.hl7v2")
+    _assert_disjoint_invariants(hevs, len(hl7.splitlines()))
+    assert len(hevs) >= 2, hevs
+
+    # 5. MITRE CAPEC/CWE/CybOX & TUF/Notary Metadata (.tuf/.capec, #1216)
+    tuf = '{\n  "signed": {\n    "_type": "root",\n    "roles": {}\n  },\n  "signatures": []\n}\n'
+    tevs = extract_skeleton(tuf, "root.tuf")
+    _assert_disjoint_invariants(tevs, len(tuf.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+
+def test_ts_inline_comment_multiline_generic_fluent_const_heal25() -> None:
+    src = (
+        "/*% export %*/ enum Color { RED, BLUE }\n\n"
+        "/*% export %*/ class Widget {\n"
+        "  render() { return 1; }\n"
+        "}\n\n"
+        "const listItems: AsyncHandler<\n"
+        "  '/v1/items',\n"
+        "  'get'\n"
+        "> = async (req, res) => {\n"
+        "  return res.json([]);\n"
+        "};\n\n"
+        "const app = base\n"
+        "  .openapi(listRoute, async (c) => {\n"
+        "    return c.json([]);\n"
+        "  })\n"
+    )
+    evs = extract_skeleton(src, "routes.ts")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any(i.endswith("::Color") for i in ids), ids
+    assert any(i.endswith("::Widget") for i in ids), ids
+    assert any(i.endswith("::listItems") for i in ids), ids
+    assert any(i.endswith("::app") for i in ids), ids
+
+
+def test_tier247_extractors() -> None:
+    # 1. Foundry Nuke VFX Node-Graph & Premiere/DaVinci XML (.nuke/.prproj/.drp, #1217)
+    nk = 'set cut_paste_input [stack 0]\nRead {\n file plate.exr\n}\nGrade {\n gain 1.2\n}\n'
+    nevs = extract_skeleton(nk, "comp.nuke")
+    _assert_disjoint_invariants(nevs, len(nk.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 2. EnSight Case, Parallel VTK ImageData & VTK.js (.encas/.pvti/.vtkjs, #1218)
+    pv = '<VTKFile type="PImageData">\n  <PImageData WholeExtent="0 10 0 10 0 10">\n    <Piece Source="part0.vti"/>\n  </PImageData>\n</VTKFile>\n'
+    pevs = extract_skeleton(pv, "grid.pvti")
+    _assert_disjoint_invariants(pevs, len(pv.splitlines()))
+    assert len(pevs) >= 2, pevs
+
+    # 3. Polyglot Grammar & Parser-Combinator Specs (.textx/.javacc/.chumsky, #1219)
+    tx = "Model:\n  entities+=Entity;\nEntity:\n  'entity' name=ID;\n"
+    tevs = extract_skeleton(tx, "dsl.textx")
+    _assert_disjoint_invariants(tevs, len(tx.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 4. Xilinx Vivado XCIX, Apple XCAssets & Snapcraft (.xcix/.xcassets/.snap, #1220)
+    sn = 'exports[`Button renders 1`] = `\n<button>OK</button>\n`;\nexports[`Button disabled 1`] = `\n<button disabled />\n`;\n'
+    sevs = extract_skeleton(sn, "Button.test.snap")
+    _assert_disjoint_invariants(sevs, len(sn.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+    # 5. NEURON Computational Neuroscience HOC, NeuroML2 & KEGG/TraML (.hoc/.nml2, #1221)
+    hc = 'load_file("nrngui.hoc")\nbegintemplate PyramidalCell\npublic soma\ncreate soma\nproc init() {\n  soma L = 20\n}\nendtemplate PyramidalCell\n'
+    hevs = extract_skeleton(hc, "cell.hoc")
+    _assert_disjoint_invariants(hevs, len(hc.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+
+def test_java_cs_static_brace_init_field_heal26() -> None:
+    j_src = (
+        "public class ExcelFormula {\n"
+        "    public static String [] $Formulas = {\n"
+        '        "ABS(",\n'
+        '        "SUM("\n'
+        "    };\n"
+        "    public static void run() {}\n"
+        "}\n"
+    )
+    jevs = extract_skeleton(j_src, "ExcelFormula.java")
+    _assert_disjoint_invariants(jevs, len(j_src.splitlines()))
+    jids = [e.event_id for e in jevs]
+    assert any(i.endswith("::ExcelFormula.$Formulas") for i in jids), jids
+
+    cs_src = (
+        "public class Registry {\n"
+        "    public static string[] Items = new[] {\n"
+        '        "alpha",\n'
+        '        "beta"\n'
+        "    };\n"
+        "    public static void Run() {}\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cs_src, "Registry.cs")
+    _assert_disjoint_invariants(cevs, len(cs_src.splitlines()))
+    cids = [e.event_id for e in cevs]
+    assert any(i.endswith("::Registry.Items") for i in cids), cids
+
+
+def test_tier248_extractors() -> None:
+    # 1. NEURON NMODL & PhysioNet WFDB (.nmodl/.hea/.wfdb, #1222)
+    hea = "100 2 360 650000\n100.dat 212 200 11 1024 995 -22131 0 MLII\n100.dat 212 200 11 1024 1011 20052 0 V5\n"
+    hevs = extract_skeleton(hea, "100.hea")
+    _assert_disjoint_invariants(hevs, len(hea.splitlines()))
+    assert len(hevs) >= 3, hevs
+
+    # 2. SIL FieldWorks, LIFT Lexicon & SFM (.flextext/.lift/.sfm, #1223)
+    sfm = "\\id DICT\n\\lx kasa\n\\ps n\n\\ge house\n"
+    sevs = extract_skeleton(sfm, "dict.sfm")
+    _assert_disjoint_invariants(sevs, len(sfm.splitlines()))
+    assert len(sevs) >= 3, sevs
+
+    # 3. Flight-Dynamics & Aerodynamics (.jsbsim/.yasim/.airfoil/.xfl, #1224)
+    jsb = '<fdm_config name="c172">\n  <metrics><wingarea>174</wingarea></metrics>\n  <aerodynamics><axis name="LIFT"/></aerodynamics>\n</fdm_config>\n'
+    jevs = extract_skeleton(jsb, "c172.jsbsim")
+    _assert_disjoint_invariants(jevs, len(jsb.splitlines()))
+    assert len(jevs) >= 2, jevs
+
+    # 4. Seismology Global-CMT & Climate/Ocean Models (.ndk/.wrf/.roms, #1225)
+    ndk = "PDEW 2020/01/01 00:00:00.0 -15.5 167.2 33.0 5.5 5.4 VANUATU\nC202001010000A B: 10 20 30 S: 12 24 36\n"
+    nevs = extract_skeleton(ndk, "cmt.ndk")
+    _assert_disjoint_invariants(nevs, len(ndk.splitlines()))
+    assert len(nevs) >= 2, nevs
+
+    # 5. Optical/EM, OpenRPC & Higher-Order Logic (.zemax/.openrpc/.nuprl, #1226)
+    zmx = "VERS 140124\nMODE SEQ\nSURF 1\n  TYPE STANDARD\n  CURV 0.012\n"
+    zevs = extract_skeleton(zmx, "lens.zemax")
+    _assert_disjoint_invariants(zevs, len(zmx.splitlines()))
+    assert len(zevs) >= 3, zevs
+
+
+def test_tier249_extractors() -> None:
+    # 1. SyGuS-IF Synthesis, SMT-LIB, XCSP3 & ASP-Core-2 (.sy/.smtlib/.xcsp3/.lp4, #1227)
+    sy = "(set-logic LIA)\n(synth-fun max2 ((x Int) (y Int)) Int)\n(constraint (>= (max2 x y) x))\n(check-synth)\n"
+    sevs = extract_skeleton(sy, "max2.sy")
+    _assert_disjoint_invariants(sevs, len(sy.splitlines()))
+    assert len(sevs) >= 3, sevs
+
+    # 2. SystemRDL, CERN Cheby & Xilinx XNF (.systemrdl/.cheby/.xnf, #1228)
+    rdl = "addrmap uart {\n  reg ctrl {\n    field en[0:0] = 0;\n  };\n};\n"
+    revs = extract_skeleton(rdl, "uart.systemrdl")
+    _assert_disjoint_invariants(revs, len(rdl.splitlines()))
+    assert len(revs) >= 3, revs
+
+    # 3. Nuclear PHITS/ENDF & APBS/Tinker (.phits/.apbs/.tinker, #1229)
+    ph = "[ Title ]\nShield\n[ Parameters ]\n  maxcas = 100\n[ Material ]\n  mat[1] Fe 1.0\n"
+    pevs = extract_skeleton(ph, "shield.phits")
+    _assert_disjoint_invariants(pevs, len(ph.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 4. BioC Biomedical XML & PubTator (.bioc/.pubtator/.pdbx, #1230)
+    bc = "<collection>\n  <document>\n    <passage><text>TP53</text></passage>\n  </document>\n</collection>\n"
+    bevs = extract_skeleton(bc, "corpus.bioc")
+    _assert_disjoint_invariants(bevs, len(bc.splitlines()))
+    assert len(bevs) >= 2, bevs
+
+    # 5. IGS GNSS Bias, IRR & MITRE MAEC (.bia/.irr/.maec, #1231)
+    bia = "+FILE/REFERENCE\n DESCRIPTION IGS\n+BIAS/SOLUTION\n OSB G01 C1C 2026:001:00000 0.12\n"
+    gevs = extract_skeleton(bia, "igs.bia")
+    _assert_disjoint_invariants(gevs, len(bia.splitlines()))
+    assert len(gevs) >= 2, gevs
+
+
+def test_tier250_extractors() -> None:
+    # 1. Quadratic Programming QPS, OSoL/OSrL & Gretl (.qps/.osol/.osrl/.gdt, #1232)
+    qps = "NAME PORTFOLIO\nROWS\n N OBJ\nCOLUMNS\n X1 OBJ 1.0\nQUADOBJ\n X1 X1 2.0\nENDATA\n"
+    qevs = extract_skeleton(qps, "portfolio.qps")
+    _assert_disjoint_invariants(qevs, len(qps.splitlines()))
+    assert len(qevs) >= 4, qevs
+
+    # 2. Proteomics MS2 Tandem Spectra & QTAIM/VASP (.ms2/.aim/.sum/.chg, #1233)
+    ms2 = "H\tCreationDate\t2026\nS\t101\t101\t524.28\nZ\t2\t1047.55\n120.1 500\nS\t102\t102\t612.40\n"
+    mevs = extract_skeleton(ms2, "spec.ms2")
+    _assert_disjoint_invariants(mevs, len(ms2.splitlines()))
+    assert len(mevs) >= 3, mevs
+
+    # 3. Baduk/Go GIB/NGF, Sudoku SDK/SDM & CrossFire (.gib/.sdk/.cfp, #1234)
+    gib = "\\[HEADER]\n\\[GAMEBLACKNAME=Lee]\n\\[GAMEWHITENAME=Alpha]\nSTO 0 1 1 15 3\n"
+    gevs2 = extract_skeleton(gib, "game.gib")
+    _assert_disjoint_invariants(gevs2, len(gib.splitlines()))
+    assert len(gevs2) >= 3, gevs2
+
+    # 4. ASN.1 XER/OER, DWARF/Stabs & DIN 66025 CNC (.xer/.dwarf/.din, #1235)
+    dw = "0x0000000b: DW_TAG_compile_unit\n0x0000002a: DW_TAG_subprogram\n0x00000048: DW_TAG_formal_parameter\n"
+    devs = extract_skeleton(dw, "a.dwarf")
+    _assert_disjoint_invariants(devs, len(dw.splitlines()))
+    assert len(devs) >= 3, devs
+
+    # 5. Stage/Lighting Cue Sheets, KNX ETS ESF & FamilyX (.show/.esf/.familyx, #1236)
+    esf = "Lights.Ground.0/0/1\tLivingRoom\tEIS 1\tLow\nLights.Ground.0/0/2\tKitchen\tEIS 1\tLow\n"
+    eevs = extract_skeleton(esf, "house.esf")
+    _assert_disjoint_invariants(eevs, len(esf.splitlines()))
+    assert len(eevs) >= 2, eevs
+
+
+def test_cpp_bare_macro_before_const_fn_and_cs_readonly_brace_heal27() -> None:
+    cpp_src = (
+        'Q_LOGGING_CATEGORY(AppLog, "app.log", QtWarningMsg)\n\n'
+        "const Foo &operator>>(const Foo &a, Bar &b)\n"
+        "{\n"
+        "    return a;\n"
+        "}\n\n"
+        "void Widget::init()\n"
+        "{\n"
+        "    setup();\n"
+        "}\n"
+    )
+    cevs = extract_skeleton(cpp_src, "widget.cpp")
+    _assert_disjoint_invariants(cevs, len(cpp_src.splitlines()))
+    cids = [e.event_id for e in cevs]
+    assert any("Q_LOGGING_CATEGORY" in i for i in cids), cids
+    assert any("operator>>" in i for i in cids), cids
+    assert any("Widget.init" in i for i in cids), cids
+
+    cs_src = (
+        "public class PluginTests {\n"
+        "    private readonly IList<int> _cases = new List<int>\n"
+        "    {\n"
+        "        1,\n"
+        "        2\n"
+        "    };\n"
+        "    public void Run() {}\n"
+        "}\n"
+    )
+    sevs = extract_skeleton(cs_src, "PluginTests.cs")
+    _assert_disjoint_invariants(sevs, len(cs_src.splitlines()))
+    sids = [e.event_id for e in sevs]
+    assert any(i.endswith("::PluginTests._cases") for i in sids), sids
+
+
+def test_tier251_extractors() -> None:
+    # 1. Radio Astronomy Pulsar Timing TEMPO2/PINT (.tim/.toa/.eph, #1237)
+    tm = "FORMAT 1\nMODE 1\nobs01.ar 1408.000 55000.123456789 0.500 ao\nobs02.ar 1408.000 55001.223456789 0.450 ao\n"
+    tevs = extract_skeleton(tm, "B1937+21.tim")
+    _assert_disjoint_invariants(tevs, len(tm.splitlines()))
+    assert len(tevs) >= 3, tevs
+
+    # 2. Subsurface Reservoir GRDECL & Hydrology (.grdecl/.modflow/.hms, #1238)
+    gr = "SPECGRID\n 24 25 15 1 F /\nPORO\n 9000*0.2 /\nPERMX\n 9000*100.0 /\n"
+    gevs = extract_skeleton(gr, "spe9.grdecl")
+    _assert_disjoint_invariants(gevs, len(gr.splitlines()))
+    assert len(gevs) >= 3, gevs
+
+    # 3. PCSX2 PS2 Patch DSL & BizHawk RAM Watch (.pnach/.wch, #1239)
+    pn = "gametitle=Demo Game\n[Widescreen 16:9]\nauthor=dev\npatch=1,EE,00123450,extended,3C013F40\n"
+    pevs = extract_skeleton(pn, "SLUS-20001.pnach")
+    _assert_disjoint_invariants(pevs, len(pn.splitlines()))
+    assert len(pevs) >= 3, pevs
+
+    # 4. VisualSFM/COLMAP Photogrammetry (.nvm/.colmap/.bpw, #1240)
+    nv = "NVM_V3\n\n2\nimg01.jpg 1200.0 1 0 0 0 0 0 0 0 0\nimg02.jpg 1200.0 1 0 0 0 1 0 0 0 0\n"
+    nevs = extract_skeleton(nv, "scene.nvm")
+    _assert_disjoint_invariants(nevs, len(nv.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 5. StarDict Metadata, SIMATIC AWP & Meteorology (.ifo/.awp/.met, #1241)
+    ifo = "StarDict's dict ifo file\nversion=2.4.2\nwordcount=50000\nbookname=English-German\n"
+    ievs = extract_skeleton(ifo, "en_de.ifo")
+    _assert_disjoint_invariants(ievs, len(ifo.splitlines()))
+    assert len(ievs) >= 3, ievs
+
+
+def test_tier252_extractors() -> None:
+    # 1. Raku/MoarVM NQP Compiler IR & Raku Tests (.nqp/.t6, #1242)
+    nqp = "use QAST;\ngrammar Actions {\n  method TOP($/) { make 1; }\n  token ident { <[a..z]>+ }\n}\n"
+    nevs = extract_skeleton(nqp, "Grammar.nqp")
+    _assert_disjoint_invariants(nevs, len(nqp.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 2. EnergyPlus Macro/Report & Honeybee (.imf/.hbjson/.wea, #1243)
+    imf = "##def ZONE_TEMP 21\n##include schedules.idf\nBuilding,\n  Office;\nZone,\n  WestZone;\n"
+    eevs = extract_skeleton(imf, "zone.imf")
+    _assert_disjoint_invariants(eevs, len(imf.splitlines()))
+    assert len(eevs) >= 3, eevs
+
+    # 3. Seismology ISC ISF, CTBTO GSE2 & FDSNXML (.isf/.gse2/.fdsnxml, #1244)
+    gse = "BEGIN GSE2.0\nDATA_TYPE WAVEFORM GSE2.0\nWID2 2026/01/01 00:00:00.000 ANMO BHZ CM6 100 20.0\nDAT2\nSTOP\n"
+    gevs = extract_skeleton(gse, "wave.gse2")
+    _assert_disjoint_invariants(gevs, len(gse.splitlines()))
+    assert len(gevs) >= 3, gevs
+
+    # 4. NASTRAN Bulk Data, Verilog Legacy & NVVM IR (.bulk/.vlg/.nvvm, #1245)
+    blk = "SOL 101\nCEND\nSUBCASE 1\nBEGIN BULK\nGRID 1 0 0.0 0.0 0.0\nMAT1 1 70000. 0.33\nENDDATA\n"
+    bevs = extract_skeleton(blk, "wing.bulk")
+    _assert_disjoint_invariants(bevs, len(blk.splitlines()))
+    assert len(bevs) >= 3, bevs
+
+    # 5. CartoCSS, PICA+/UNIMARC & AccurateRip (.cartocss/.picaplus/.accurip, #1246)
+    cc = "@road-color: #ffffff;\n#roads[zoom>=10] {\n  line-color: @road-color;\n}\n"
+    cevs = extract_skeleton(cc, "roads.cartocss")
+    _assert_disjoint_invariants(cevs, len(cc.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+
+def test_cpp20_const_requires_paren_method_heal28() -> None:
+    src = (
+        "template <typename T, int n>\n"
+        "class Hand {\n"
+        "public:\n"
+        "    Circle<T> getFingerCircle(const Vec<T> &pos) const\n"
+        "        requires(n == 3)\n"
+        "    {\n"
+        "        return Circle<T>();\n"
+        "    }\n\n"
+        "    Sphere<T> getFingerSphere(const Vec<T> &pos) const\n"
+        "        requires(n == 4)\n"
+        "    {\n"
+        "        return Sphere<T>();\n"
+        "    }\n"
+        "};\n"
+    )
+    evs = extract_skeleton(src, "Hand.hpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any(i.endswith("::Hand.getFingerCircle") for i in ids), ids
+    assert any(i.endswith("::Hand.getFingerSphere") for i in ids), ids
+
+
+def test_tier253_extractors() -> None:
+    # 1. WebAssembly Interface WAI & WASI (.wai/.wasi, #1247)
+    wai = "use * from types\nrecord entry { key: string }\nresource store {\n  get: func(k: string) -> option<string>\n}\n"
+    wevs = extract_skeleton(wai, "kv.wai")
+    _assert_disjoint_invariants(wevs, len(wai.splitlines()))
+    assert len(wevs) >= 3, wevs
+
+    # 2. Perl XS / Mojo Typemaps & Darcs Patches (.typemap/.darcspatch, #1248)
+    tm = "TYPEMAP\nMyObj * T_PTROBJ\nINPUT\nT_PTROBJ\n  $var = ($type)SvIV($arg);\n"
+    tevs = extract_skeleton(tm, "perl.typemap")
+    _assert_disjoint_invariants(tevs, len(tm.splitlines()))
+    assert len(tevs) >= 3, tevs
+
+    # 3. Genomics Picard Interval Lists & FASTA Index (.interval_list/.fai, #1249)
+    iv = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:248956422\nchr1\t10000\t20000\t+\ttarget_1\n"
+    ievs = extract_skeleton(iv, "exome.interval_list")
+    _assert_disjoint_invariants(ievs, len(iv.splitlines()))
+    assert len(ievs) >= 3, ievs
+
+    # 4. Medical Imaging NRRD Detached Headers & HEC-RAS (.nhdr/.p01/.g01, #1250)
+    nh = "NRRD0004\ntype: short\ndimension: 3\nsizes: 256 256 128\ndata file: brain.raw.gz\n"
+    nevs = extract_skeleton(nh, "brain.nhdr")
+    _assert_disjoint_invariants(nevs, len(nh.splitlines()))
+    assert len(nevs) >= 3, nevs
+
+    # 5. SWIFT MT103/MT950, Citeproc & Eleventy/Now Ignore (.mt103/.eleventyignore, #1251)
+    mt = "{1:F01BANKBEBBAXXX0000000000}\n{4:\n:20:REF123456\n:32A:261215USD10000,00\n-}\n"
+    mevs = extract_skeleton(mt, "wire.mt103")
+    _assert_disjoint_invariants(mevs, len(mt.splitlines()))
+    assert len(mevs) >= 3, mevs
+    ig = "node_modules/\ndist/\n"
+    igevs = extract_skeleton(ig, ".eleventyignore")
+    _assert_disjoint_invariants(igevs, len(ig.splitlines()))
+    assert len(igevs) >= 2, igevs
+
+
+def test_cpp_include_fragment_switch_block_heal29() -> None:
+    cases = "\n".join(f"  case {i}: x += {i}; break;" for i in range(18))
+    src = f"// included opcode dispatch\nswitch (opcode) {{\n{cases}\n}}\n"
+    evs = extract_skeleton(src, "cpucore.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any(e.kind == "block" and "switch" in e.event_id for e in evs), evs
 
 
 
