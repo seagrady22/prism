@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v325"
+    assert PARSER_CACHE_VERSION == "prism-skel-v327"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10605,6 +10605,53 @@ def test_tier202_extractors() -> None:
     ml_evs = extract_skeleton(ml_hol, "real.ml")
     _assert_disjoint_invariants(ml_evs, len(ml_hol.splitlines()))
     assert any("REAL_OF_NUM_LT" in e.event_id for e in ml_evs), ml_evs
+
+
+def test_tier203_extractors() -> None:
+    """HISTORIC Tier-203 (#997-#1001 -> 1,001 UNIVERSAL LANGUAGES!! Prism v25.0)."""
+    # 1. Checksum Manifests (.sha256, #997)
+    sh = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  release.tar.gz\n"
+    sevs = extract_skeleton(sh, "SHA256SUMS.sha256")
+    _assert_disjoint_invariants(sevs, len(sh.splitlines()))
+    assert len(sevs) >= 1, sevs
+
+    # 2. Shotcut MLT Project (.shotcut, #998)
+    sc = '<mlt>\n  <producer id="p0"><property name="resource">clip.mp4</property></producer>\n  <playlist id="pl0"><entry producer="p0"/></playlist>\n</mlt>\n'
+    cevs = extract_skeleton(sc, "edit.shotcut")
+    _assert_disjoint_invariants(cevs, len(sc.splitlines()))
+    assert len(cevs) >= 1, cevs
+
+    # 3. CloudFormation (.cfn, #999)
+    cf = "AWSTemplateFormatVersion: '2010-09-09'\nResources:\n  MyBucket:\n    Type: AWS::S3::Bucket\nOutputs:\n  Name:\n    Value: !Ref MyBucket\n"
+    fevs = extract_skeleton(cf, "stack.cfn")
+    _assert_disjoint_invariants(fevs, len(cf.splitlines()))
+    assert len(fevs) >= 2, fevs
+
+    # 4. CNC EIA Toolpath (.eia, #1000)
+    ei = "%\nO0001 (FACING)\nG90 G54 G00 X0.0 Y0.0\nG01 Z-1.0 F200\nM30\n%\n"
+    eevs = extract_skeleton(ei, "part.eia")
+    _assert_disjoint_invariants(eevs, len(ei.splitlines()))
+    assert len(eevs) >= 1, eevs
+
+    # 5. Explicit-Extension Compute Kernel (.opencl, #1001!)
+    cl = "__kernel void vec_add(__global const float* a, __global float* b) {\n  int i = get_global_id(0);\n  b[i] += a[i];\n}\n"
+    kevs = extract_skeleton(cl, "vec_add.opencl")
+    _assert_disjoint_invariants(kevs, len(cl.splitlines()))
+    assert len(kevs) >= 1, kevs
+
+    # Wave 209 core heal: Rust `impl` associated `const` items (`rust_rrule_rs`)
+    rs_impl = (
+        "pub struct Tz;\n"
+        "impl Tz {\n"
+        "    pub fn name(&self) -> &str { \"UTC\" }\n"
+        "    #[allow(non_upper_case_globals)]\n"
+        "    pub const LOCAL: Self = Self;\n"
+        "    pub const UTC: Self = Self;\n"
+        "}\n"
+    )
+    revs = extract_skeleton(rs_impl, "timezone.rs")
+    _assert_disjoint_invariants(revs, len(rs_impl.splitlines()))
+    assert any("LOCAL" in e.event_id for e in revs), revs
 
 
 

@@ -1048,6 +1048,11 @@ __all__ = [
     "extract_ada_gnat_ali_adc_skeleton",
     "extract_procmail_exim4_skeleton",
     "extract_radare2_valgrind_prof_skeleton",
+    "extract_checksum_manifest_skeleton",
+    "extract_shotcut_mlt_project_skeleton",
+    "extract_cloud_infra_cfn_drizzle_skeleton",
+    "extract_cnc_eia_mpt_ncc_skeleton",
+    "extract_explicit_kernel_compute_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1790,6 +1795,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".ali", ".adc",
         ".procmail", ".exim4",
         ".radare2", ".valgrind", ".pprof", ".prof",
+        ".sha256", ".sha512", ".sha1", ".md5", ".b2sum",
+        ".shotcut", ".openshot", ".zpj",
+        ".cfn", ".cdk", ".pulumi", ".drizzle",
+        ".eia", ".mpt", ".ncc",
+        ".opencl", ".cuda", ".ebpf", ".wolfram", ".purescript",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -3311,6 +3321,36 @@ def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) ->
                             m_end = min(_rust_item_end(lines, k, need_semi=need_semi), end - 1)
                             m_first = attr_start_of(k, m_floor)
                             methods.append((m_first, k, m_end, f"{m_mac.group(1)}!", "block"))
+                            m_floor = max(m_floor, m_end)
+                            k = max(k + 1, m_end)
+                            continue
+                        m_const = _RUST_CONST_RX.match(k_lstrip)
+                        if m_const:
+                            m_first = attr_start_of(k, m_floor)
+                            m_end = min(_rust_item_end(lines, k, need_semi=True), end - 1)
+                            c_name = m_const.group(2)
+                            # Coalesce consecutive associated constants into bounded chunks (<=160L)
+                            c_scan = m_end
+                            while c_scan < end - 1:
+                                p = c_scan
+                                while p < end - 1:
+                                    ps = lines[p].strip()
+                                    if not ps or ps.startswith(("//", "/*", "*", "#[")):
+                                        p += 1
+                                        continue
+                                    break
+                                if p >= end - 1:
+                                    break
+                                p_ls = lines[p].lstrip()
+                                if (len(lines[p]) - len(p_ls)) == impl_item_indent and _RUST_CONST_RX.match(p_ls):
+                                    n_end = min(_rust_item_end(lines, p, need_semi=True), end - 1)
+                                    if n_end - m_first <= 160:
+                                        m_end = n_end
+                                        c_scan = n_end
+                                        continue
+                                break
+                            c_kind = "const" if (m_end - m_first <= 40) else "block"
+                            methods.append((m_first, k, m_end, c_name, c_kind))
                             m_floor = max(m_floor, m_end)
                             k = max(k + 1, m_end)
                             continue
@@ -11645,6 +11685,36 @@ def extract_radare2_valgrind_prof_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_checksum_manifest_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier203 import extract_checksum_manifest_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_shotcut_mlt_project_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier203 import extract_shotcut_mlt_project_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cloud_infra_cfn_drizzle_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier203 import extract_cloud_infra_cfn_drizzle_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cnc_eia_mpt_ncc_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier203 import extract_cnc_eia_mpt_ncc_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_explicit_kernel_compute_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier203 import extract_explicit_kernel_compute_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13750,6 +13820,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_procmail_exim4_skeleton(source, path, band=band)
     if suf in (".radare2", ".valgrind", ".pprof", ".prof"):
         return extract_radare2_valgrind_prof_skeleton(source, path, band=band)
+    if suf in (".sha256", ".sha512", ".sha1", ".md5", ".b2sum"):
+        return extract_checksum_manifest_skeleton(source, path, band=band)
+    if suf in (".shotcut", ".openshot", ".zpj"):
+        return extract_shotcut_mlt_project_skeleton(source, path, band=band)
+    if suf in (".cfn", ".cdk", ".pulumi", ".drizzle"):
+        return extract_cloud_infra_cfn_drizzle_skeleton(source, path, band=band)
+    if suf in (".eia", ".mpt", ".ncc"):
+        return extract_cnc_eia_mpt_ncc_skeleton(source, path, band=band)
+    if suf in (".opencl", ".cuda", ".ebpf", ".wolfram", ".purescript"):
+        return extract_explicit_kernel_compute_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
