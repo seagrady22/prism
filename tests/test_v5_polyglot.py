@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v382"
+    assert PARSER_CACHE_VERSION == "prism-skel-v384"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12303,6 +12303,60 @@ def test_tier239_extractors() -> None:
     zevs = extract_skeleton(zn, "craft.zen")
     _assert_disjoint_invariants(zevs, len(zn.splitlines()))
     assert len(zevs) >= 2, zevs
+
+
+def test_tier240_extractors() -> None:
+    # 1. Pedagogical & Classic ISA Assemblies (.ys/.lc3/.mmix, #1182)
+    y86 = ".pos 0\nmain:\n  irmovq $10, %rax\nsum:\n  ret\n"
+    yevs = extract_skeleton(y86, "sum.ys")
+    _assert_disjoint_invariants(yevs, len(y86.splitlines()))
+    assert len(yevs) >= 2, yevs
+
+    # 2. Funge-98, SUBLEQ & MUMPS/INT Routines (.int/.funge/.sq, #1183)
+    mumps = 'MAIN ; entry\n WRITE "HI",!\n QUIT\nHELPER(X)\n QUIT X+1\n'
+    mevs = extract_skeleton(mumps, "util.int")
+    _assert_disjoint_invariants(mevs, len(mumps.splitlines()))
+    assert len(mevs) >= 2, mevs
+
+    # 3. C-CDA Clinical XML, MISMO, EAST-ADL & Eclipse MXSD (.ccda/.mxsd, #1184)
+    ccda = '<ClinicalDocument>\n  <component>\n    <section code="11450-4" displayName="Problems"/>\n  </component>\n</ClinicalDocument>\n'
+    cevs = extract_skeleton(ccda, "patient.ccda")
+    _assert_disjoint_invariants(cevs, len(ccda.splitlines()))
+    assert len(cevs) >= 2, cevs
+
+    # 4. DAGMan, Torque, Buck2 & Python Task-Runner Specs (.dagman/.buck2, #1185)
+    dag = "JOB A prep.sub\nJOB B run.sub\nPARENT A CHILD B\n"
+    devs = extract_skeleton(dag, "pipe.dagman")
+    _assert_disjoint_invariants(devs, len(dag.splitlines()))
+    assert len(devs) >= 2, devs
+
+    # 5. Cartographic YSLD, PROJ.4 & MapInfo Interchange Specs (.ysld/.proj4, #1186)
+    ysld = "title: Roads\nfeature-styles:\n- name: highway\n  rules:\n  - name: primary\n"
+    sevs = extract_skeleton(ysld, "roads.ysld")
+    _assert_disjoint_invariants(sevs, len(ysld.splitlines()))
+    assert len(sevs) >= 2, sevs
+
+
+def test_ts_bdd_cucumber_step_definitions_heal23() -> None:
+    src = (
+        "import { Given, When, Then } from './fixtures';\n\n"
+        "Given('a profile {string}', async ({ world }, title: string) => {\n"
+        "  world.profiles.push(title);\n"
+        "});\n\n"
+        "When('I switch to profile {string}', async ({ world }, title: string) => {\n"
+        "  await world.switchTo(title);\n"
+        "});\n\n"
+        "Then('the header matches {string}', async ({ world }, val: string) => {\n"
+        "  expect(world.header).toBe(val);\n"
+        "});\n"
+    )
+    evs = extract_skeleton(src, "e2e/steps/steps.ts")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any("Given_a_profile_string" in i for i in ids), ids
+    assert any("When_I_switch_to_profile_string" in i for i in ids), ids
+    assert any("Then_the_header_matches_string" in i for i in ids), ids
+    assert len(evs) == 4, evs
 
 
 

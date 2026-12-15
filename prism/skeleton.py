@@ -1233,6 +1233,11 @@ __all__ = [
     "extract_infra_audit_openocd_skeleton",
     "extract_compiler_ir_lambda_essl_skeleton",
     "extract_zenscript_xbase_qef_skeleton",
+    "extract_pedagogical_isa_asm_skeleton",
+    "extract_funge_subleq_int_skeleton",
+    "extract_ccda_eastadl_mxsd_skeleton",
+    "extract_dagman_task_runner_skeleton",
+    "extract_carto_ysld_proj4_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2168,6 +2173,12 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".openwrt", ".openocd", ".aide", ".ossec", ".opa", ".gatekeeper", ".goss", ".serverspec",
         ".cranelift", ".vcode", ".jbc", ".kir", ".lambda", ".anf", ".tac", ".essl",
         ".zen", ".xbase", ".fant", ".qef", ".tiled", ".tmb",
+        ".mmix", ".mixal", ".lc3", ".spim", ".dlx", ".y86", ".ys",
+        ".funge", ".sq", ".int",
+        ".ccda", ".mismo", ".east-adl", ".mxsd",
+        ".dagman", ".torque", ".tox", ".nox", ".invoke", ".doit",
+        ".buck2", ".mlflow", ".kedro", ".prefect", ".dagster", ".flyte",
+        ".ysld", ".css-sld", ".proj4", ".esri", ".avl", ".mid",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -2621,7 +2632,11 @@ _TS_IMPORT_RX = re.compile(r"^(?:import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"
 _TS_IMPORT_FROM_RX = re.compile(r"""(?:from\s*|import\s*|goog\.(?:provide|require|module)\s*\(\s*)["']([^"']+)["']""")
 _TS_ANON_DEFAULT_RX = re.compile(r"^export\s+default\s*(?:[\{\[\(]|new\b|[A-Za-z_$])")
 _TS_AMBIENT_RX = re.compile(r"^declare\s+(?:(global)|module\s+[\"']([^\"']+)[\"']|module\s+([A-Za-z_$][A-Za-z0-9_$.]*))\s*\{")
-_TS_SUITE_RX = re.compile(r"^(describe|suite|context|test|it)(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\(")
+_TS_SUITE_RX = re.compile(
+    r"^(describe|suite|context|test|it|beforeEach|afterEach|beforeAll|afterAll|"
+    r"Given|When|Then|And|But|Before|After|BeforeAll|AfterAll|BeforeStep|AfterStep|defineStep)"
+    r"(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\("
+)
 _TS_NS_ASSIGN_RX = re.compile(
     r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(?:(class|function)\b|(?:<[^>]*>\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>)"
 )
@@ -13462,6 +13477,36 @@ def extract_zenscript_xbase_qef_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_pedagogical_isa_asm_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier240 import extract_pedagogical_isa_asm_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_funge_subleq_int_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier240 import extract_funge_subleq_int_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ccda_eastadl_mxsd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier240 import extract_ccda_eastadl_mxsd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_dagman_task_runner_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier240 import extract_dagman_task_runner_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_carto_ysld_proj4_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier240 import extract_carto_ysld_proj4_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -15939,6 +15984,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_compiler_ir_lambda_essl_skeleton(source, path, band=band)
     if suf in (".zen", ".xbase", ".fant", ".qef", ".tiled", ".tmb"):
         return extract_zenscript_xbase_qef_skeleton(source, path, band=band)
+    if suf in (".mmix", ".mixal", ".lc3", ".spim", ".dlx", ".y86", ".ys"):
+        return extract_pedagogical_isa_asm_skeleton(source, path, band=band)
+    if suf in (".funge", ".sq", ".int"):
+        return extract_funge_subleq_int_skeleton(source, path, band=band)
+    if suf in (".ccda", ".mismo", ".east-adl", ".mxsd"):
+        return extract_ccda_eastadl_mxsd_skeleton(source, path, band=band)
+    if suf in (".dagman", ".torque", ".tox", ".nox", ".invoke", ".doit", ".buck2", ".mlflow", ".kedro", ".prefect", ".dagster", ".flyte"):
+        return extract_dagman_task_runner_skeleton(source, path, band=band)
+    if suf in (".ysld", ".css-sld", ".proj4", ".esri", ".avl", ".mid"):
+        return extract_carto_ysld_proj4_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
