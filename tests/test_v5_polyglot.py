@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v305"
+    assert PARSER_CACHE_VERSION == "prism-skel-v307"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -10012,6 +10012,58 @@ def test_wave197_php_class_properties() -> None:
     assert any(i.endswith("::Svg.paths") for i in pids), pids
     assert any(i.endswith("::Svg.tag") for i in pids), pids
     assert any(i.endswith("::Svg.render") for i in pids), pids
+
+
+def test_tier192_extractors() -> None:
+    """Tier-192 (#942-#946 -> 946 Universal Languages, Prism v23.9)."""
+    # 1. SEGGER Embedded Studio (.emproject, #942)
+    em = '<solution Name="ble_app">\n  <project Name="nrf52840">\n    <configuration Name="Debug"/>\n  </project>\n</solution>\n'
+    eevs = extract_skeleton(em, "ble_app.emproject")
+    _assert_disjoint_invariants(eevs, len(em.splitlines()))
+    assert any("emproject:project_nrf52840" in e.event_id for e in eevs), eevs
+
+    # 2. OPC-UA NodeSet (.uanodeset, #943)
+    op = '<UANodeSet>\n  <UAObject NodeId="ns=1;i=1001" BrowseName="1:Pump"/>\n  <UAMethod NodeId="ns=1;i=1002" BrowseName="1:Start"/>\n</UANodeSet>\n'
+    oevs = extract_skeleton(op, "opc.uanodeset")
+    _assert_disjoint_invariants(oevs, len(op.splitlines()))
+    assert any("uanodeset:uamethod_" in e.event_id for e in oevs), oevs
+
+    # 3. OSF/Motif UIL (.uil, #944)
+    ui = "module hello\ninclude file 'XmAppl.uil';\nprocedure quit_cb();\nobject main_win : XmMainWindow {\n};\nend module;\n"
+    uevs = extract_skeleton(ui, "dialog.uil")
+    _assert_disjoint_invariants(uevs, len(ui.splitlines()))
+    assert any("uil:object_main_win" in e.event_id for e in uevs), uevs
+
+    # 4. InstallShield (.rul) & AIMMS (.ams, #945)
+    rl = '#include "ifx.h"\nprototype BOOL CheckPrereqs();\nfunction BOOL CheckPrereqs()\nbegin\n  return TRUE;\nend;\n'
+    revs = extract_skeleton(rl, "setup.rul")
+    _assert_disjoint_invariants(revs, len(rl.splitlines()))
+    assert any("rul:function_CheckPrereqs" in e.event_id for e in revs), revs
+
+    # 5. Miranda Functional Language (.mira, #946)
+    mr = "%export qsort\nqsort :: [*] -> [*]\nqsort [] = []\n"
+    mevs = extract_skeleton(mr, "qsort.mira")
+    _assert_disjoint_invariants(mevs, len(mr.splitlines()))
+    assert any("mira:sig_qsort" in e.event_id for e in mevs), mevs
+
+
+def test_wave198_elixir_multiline_module_macro_call() -> None:
+    """Wave 198 real-OSS heal: Elixir multi-line module-body macro calls (`matcher(:modules, [...])`)."""
+    ex = (
+        "defmodule Phone.Countries do\n"
+        "  use Helper.Country\n"
+        "  matcher(:modules, [\n"
+        "    Phone.AD,\n"
+        "    Phone.AE,\n"
+        "  ])\n"
+        "end\n"
+    )
+    evs = extract_skeleton(ex, "countries.ex")
+    _assert_disjoint_invariants(evs, len(ex.splitlines()))
+    m_ev = [e for e in evs if e.event_id.endswith("::Phone.Countries.matcher")]
+    assert m_ev and m_ev[0].start_line == 3 and m_ev[0].end_line == 6, evs
+
+
 
 
 

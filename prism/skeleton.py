@@ -993,6 +993,11 @@ __all__ = [
     "extract_drake_gmat_aerospace_skeleton",
     "extract_wrf_wps_njoy_skeleton",
     "extract_lintian_firejail_skeleton",
+    "extract_segger_emproject_dofile_skeleton",
+    "extract_opcua_nodeset_bacnet_skeleton",
+    "extract_motif_uil_skeleton",
+    "extract_installshield_aimms_skeleton",
+    "extract_miranda_mesh_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1680,6 +1685,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".dmd", ".gmat", ".ork", ".fgfs",
         ".wps", ".njoy",
         ".lintian", ".firejail",
+        ".emproject", ".dofile", ".rdo",
+        ".uanodeset", ".ede",
+        ".uil",
+        ".rul", ".ams",
+        ".mira", ".stl_ascii", ".fur",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -11171,6 +11181,36 @@ def extract_lintian_firejail_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_segger_emproject_dofile_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier192 import extract_segger_emproject_dofile_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opcua_nodeset_bacnet_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier192 import extract_opcua_nodeset_bacnet_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_motif_uil_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier192 import extract_motif_uil_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_installshield_aimms_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier192 import extract_installshield_aimms_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_miranda_mesh_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier192 import extract_miranda_mesh_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -13166,6 +13206,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_wrf_wps_njoy_skeleton(source, path, band=band)
     if suf in (".lintian", ".firejail"):
         return extract_lintian_firejail_skeleton(source, path, band=band)
+    if suf in (".emproject", ".dofile", ".rdo"):
+        return extract_segger_emproject_dofile_skeleton(source, path, band=band)
+    if suf in (".uanodeset", ".ede"):
+        return extract_opcua_nodeset_bacnet_skeleton(source, path, band=band)
+    if suf in (".uil",):
+        return extract_motif_uil_skeleton(source, path, band=band)
+    if suf in (".rul", ".ams"):
+        return extract_installshield_aimms_skeleton(source, path, band=band)
+    if suf in (".mira", ".stl_ascii", ".fur"):
+        return extract_miranda_mesh_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
