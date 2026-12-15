@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v294"
+    assert PARSER_CACHE_VERSION == "prism-skel-v295"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9658,6 +9658,40 @@ def test_tier184_extractors() -> None:
     devs = extract_skeleton(dg, "game.dg")
     _assert_disjoint_invariants(devs, len(dg.splitlines()))
     assert any("dg:hallway" in e.event_id for e in devs)
+
+
+def test_tier185_extractors() -> None:
+    """Tier-185 (#907-#911 -> 911 Universal Languages, Prism v23.2)."""
+    # 1. Blackmagic Fusion Macro (.setting, #907)
+    fs = "{\n  Tools = ordered() {\n    GlowMacro = MacroOperator {\n      Inputs = ordered() {}\n    }\n  }\n}\n"
+    fevs = extract_skeleton(fs, "fx.setting")
+    _assert_disjoint_invariants(fevs, len(fs.splitlines()))
+    assert any("setting:GlowMacro" in e.event_id for e in fevs)
+
+    # 2. Bebop RPC & PL/pgSQL (.bop/.plpgsql, #908)
+    bop = 'import "common.bop"\nstruct Vec3 {\n  float32 x;\n}\n'
+    bevs = extract_skeleton(bop, "msg.bop")
+    _assert_disjoint_invariants(bevs, len(bop.splitlines()))
+    assert any("bop:Vec3" in e.event_id for e in bevs)
+
+    # 3. CMake CTest (.ctest, #909)
+    ct = "include(CTest)\nfunction(run_suite name)\n  ctest_test()\nendfunction()\n"
+    cevs = extract_skeleton(ct, "run.ctest")
+    _assert_disjoint_invariants(cevs, len(ct.splitlines()))
+    assert any("ctest:run_suite" in e.event_id for e in cevs)
+
+    # 4. Screenplay Markdown & FIGlet (.spmd/.flf, #910)
+    sp = "# Act I\nINT. LAB - NIGHT\nThe oscilloscope glows.\n"
+    sevs = extract_skeleton(sp, "s.spmd")
+    _assert_disjoint_invariants(sevs, len(sp.splitlines()))
+    assert any("spmd:Act_I" in e.event_id for e in sevs)
+
+    # 5. KUKA Industrial Robot .src (#911)
+    kk = "&ACCESS RVP\nGLOBAL DEF WeldPath()\n  ;FOLD INI\n  PTP HOME\n  ;ENDFOLD\nEND\n"
+    kevs = extract_skeleton(kk, "weld.src")
+    _assert_disjoint_invariants(kevs, len(kk.splitlines()))
+    assert any("src:WeldPath" in e.event_id for e in kevs)
+
 
 
 

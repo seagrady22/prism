@@ -958,6 +958,11 @@ __all__ = [
     "extract_qlik_lookml_econ_skeleton",
     "extract_ti_xdc_mcuxpresso_skeleton",
     "extract_dialog_naninovel_if_skeleton",
+    "extract_fusion_vfx_macro_skeleton",
+    "extract_plpgsql_mson_bebop_skeleton",
+    "extract_ctest_vloga_ibis_skeleton",
+    "extract_figlet_svgbob_spmd_skeleton",
+    "extract_kuka_src_flowgraph_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1610,6 +1615,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".qvs", ".view", ".model", ".explore", ".dashboard", ".rpf", ".oxh",
         ".xs", ".bld", ".rov", ".mex", ".pinmux", ".pincfg", ".cgen", ".mc3",
         ".dg", ".nani", ".hug", ".dendry", ".squiffy", ".ags", ".choicescript", ".dialog", ".lpmud",
+        ".setting", ".vcc", ".oso", ".slo",
+        ".plpgsql", ".pck", ".mson", ".bop", ".asam",
+        ".ctest", ".cpack", ".vloga", ".crg", ".pkg", ".ebd",
+        ".flf", ".tlf", ".svgbob", ".spmd",
+        ".src", ".flowgraph",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10891,6 +10901,36 @@ def extract_dialog_naninovel_if_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_fusion_vfx_macro_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier185 import extract_fusion_vfx_macro_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_plpgsql_mson_bebop_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier185 import extract_plpgsql_mson_bebop_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_ctest_vloga_ibis_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier185 import extract_ctest_vloga_ibis_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_figlet_svgbob_spmd_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier185 import extract_figlet_svgbob_spmd_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_kuka_src_flowgraph_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier185 import extract_kuka_src_flowgraph_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12816,6 +12856,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_ti_xdc_mcuxpresso_skeleton(source, path, band=band)
     if suf in (".dg", ".nani", ".hug", ".dendry", ".squiffy", ".ags", ".choicescript", ".dialog", ".lpmud"):
         return extract_dialog_naninovel_if_skeleton(source, path, band=band)
+    if suf in (".setting", ".vcc", ".oso", ".slo"):
+        return extract_fusion_vfx_macro_skeleton(source, path, band=band)
+    if suf in (".plpgsql", ".pck", ".mson", ".bop", ".asam"):
+        return extract_plpgsql_mson_bebop_skeleton(source, path, band=band)
+    if suf in (".ctest", ".cpack", ".vloga", ".crg", ".pkg", ".ebd"):
+        return extract_ctest_vloga_ibis_skeleton(source, path, band=band)
+    if suf in (".flf", ".tlf", ".svgbob", ".spmd"):
+        return extract_figlet_svgbob_spmd_skeleton(source, path, band=band)
+    if suf in (".src", ".flowgraph"):
+        return extract_kuka_src_flowgraph_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
