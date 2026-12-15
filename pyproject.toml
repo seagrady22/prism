@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prism-tokens"
-version = "0.3.0"
+version = "0.3.1"
 description = "Zero-dependency pre-LLM code skeletonizer (560+ languages), lossless span hydrator, <1k-token MCP server, White-Light security refraction, prompt-DSP/watchdog/replay, and structural codebase auditor."
 readme = "README.md"
 license = { file = "LICENSE" }

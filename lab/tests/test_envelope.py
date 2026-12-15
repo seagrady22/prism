@@ -9,14 +9,18 @@ from prism.bands import (
     multiband_compress_bands,
 )
 from lab.envelope import (
+    FORM_MINOR_BANDS,
     PRESET_ENVELOPES,
+    RHYTHMIC_PUMP_PATTERNS,
     EQProfile,
     compose_enveloped_handoff,
     cross_envelop_signal,
     evaluate_lifetime_envelope,
+    evaluate_rhythmic_pump,
     measure_lshape_efficiency,
     sidechain_compress_signal,
     sidechain_duck_bands,
+    soft_saturate_bands,
 )
 
 
@@ -133,3 +137,55 @@ def test_multiband_compression_hard_limits_bloated_low_bands_while_preserving_co
     assert mb.per_band_compressed["TYPES"] == 2_500
     assert mb.per_band_compressed["DEVOPS"] <= 3_500
     assert mb.overall_ratio >= 6.0
+
+
+def test_soft_saturate_bands_is_smooth_monotone_and_bounded():
+    raw = {
+        "CONTRACT": 2_200,
+        "MODEL": 14_000,
+        "DEVOPS": 80_000,
+    }
+    # At warmth=0.0, matches dry multiband_compress_bands
+    dry_sat = soft_saturate_bands(raw, rack=DEFAULT_MULTIBAND_RACK, warmth=0.0)
+    mb = multiband_compress_bands(raw, rack=DEFAULT_MULTIBAND_RACK)
+    assert dry_sat.per_band_saturated == dict(mb.per_band_compressed)
+    assert all(g == 0.0 for g in dry_sat.per_band_harmonic_glow.values())
+
+    # At warmth=0.6, never exceeds raw or band ceiling, and emits positive harmonic glow on compressed bands
+    warm_sat = soft_saturate_bands(raw, rack=DEFAULT_MULTIBAND_RACK, drive=1.4, warmth=0.6)
+    for band, r_tok in raw.items():
+        ceil_tok = DEFAULT_MULTIBAND_RACK[band].ceiling_tokens
+        assert 1 <= warm_sat.per_band_saturated[band] <= min(r_tok, ceil_tok)
+    assert warm_sat.per_band_harmonic_glow["DEVOPS"] > warm_sat.per_band_harmonic_glow["CONTRACT"] > 0.0
+
+    # Strictly non-decreasing across increasing raw load (smooth tanh transfer curve)
+    loads = [500, 2_000, 6_000, 12_000, 24_000, 60_000]
+    outs = [soft_saturate_bands({"MODEL": x}, drive=1.3, warmth=0.6).per_band_saturated["MODEL"] for x in loads]
+    assert outs == sorted(outs) and outs[-1] <= DEFAULT_MULTIBAND_RACK["MODEL"].ceiling_tokens
+
+
+def test_rhythmic_pump_patterns_exempt_form_bands_and_support_ghost_and_polyrhythm():
+    assert set(RHYTHMIC_PUMP_PATTERNS.keys()) == {
+        "bar_breathing", "ghost_key", "fast_triage", "slow_refactor", "polyrhythmic",
+    }
+
+    # Slow refactor keeps FORM_MINOR_BANDS pinned warm even while Major/background pads duck deep
+    slow = evaluate_rhythmic_pump("slow_refactor", steps=16, key_band="MODEL", exempt_form=True)
+    assert len(slow) == 16
+    assert any(st.gain_reduction_db < -4.0 for st in slow)
+    for st in slow:
+        for fb in FORM_MINOR_BANDS:
+            assert st.gains[fb] >= RHYTHMIC_PUMP_PATTERNS["slow_refactor"].form_floor
+
+    # When exempt_form=False, Form bands DO duck along with pads
+    slow_unpinned = evaluate_rhythmic_pump("slow_refactor", steps=16, key_band="MODEL", exempt_form=False)
+    assert min(st.gains["CONTRACT"] for st in slow_unpinned) < 0.7
+
+    # Ghost key ducks competing bands including key_band without forcing key_band up to 1.0
+    ghost = evaluate_rhythmic_pump("ghost_key", steps=16, key_band="MODEL", base_gains={k: 0.7 for k in SE_BIN_KEYS})
+    assert min(st.gains["MODEL"] for st in ghost) < 0.55
+
+    # Polyrhythmic splits cross-pulsed ARCH/DEVOPS from 4-grid VIEW/CONTROLLER
+    poly = evaluate_rhythmic_pump("polyrhythmic", steps=16, key_band="MODEL")
+    assert any(abs(st.gains["ARCH"] - st.gains["VIEW"]) > 0.05 for st in poly)
+

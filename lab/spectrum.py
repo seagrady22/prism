@@ -25,6 +25,8 @@ __all__ = [
     "PROMPT_CHANNELS",
     "PhaseDeltaReport",
     "ReworkRiskReport",
+    "DiffDistortionReport",
+    "CarrierPayloadRingingReport",
     "tokenize",
     "filter_semantic_tokens",
     "classify_bands",
@@ -33,6 +35,8 @@ __all__ = [
     "compute_phase_delta",
     "assess_rework_risk",
     "assess_slice_rework_risk",
+    "compute_asymmetric_diff_distortion",
+    "measure_carrier_payload_ringing",
 ]
 
 #: Supported optical & semantic spectral resolutions for `classify_bands` and `octave_spectrum`.
@@ -44,6 +48,7 @@ BAND_SCHEMES: dict[int, tuple[str, ...]] = {
 
 TOK_RX = re.compile(
     r"\n[ \t]*"
+    r"|\\[A-Za-z]{2,}\*?"
     r"|==|!=|<=|>=|->|:=|\*\*|//"
     r"|[A-Za-z_][A-Za-z0-9_]*"
     r"|\d+(?:\.\d+)?"
@@ -51,7 +56,64 @@ TOK_RX = re.compile(
 )
 
 _WORD_RX = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,}")
-_SEMANTIC_TOK_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$|^\d+(?:\.\d+)?$")
+_SEMANTIC_TOK_RX = re.compile(r"^(?:\\[A-Za-z]{2,}\*?|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?)$")
+
+#: Pure LaTeX layout/formatting commands treated as structural carrier (not semantic payload).
+_LATEX_LAYOUT_CMDS = frozenset({
+    "\\begin", "\\end", "\\documentclass", "\\usepackage", "\\section", "\\section*",
+    "\\subsection", "\\subsection*", "\\subsubsection", "\\subsubsection*", "\\part",
+    "\\chapter", "\\title", "\\author", "\\date", "\\maketitle", "\\textbf", "\\textit",
+    "\\texttt", "\\emph", "\\text", "\\mathrm", "\\mathbf", "\\mathit", "\\mathsf",
+    "\\left", "\\right", "\\big", "\\Big", "\\bigg", "\\Bigg", "\\quad", "\\qquad",
+    "\\item", "\\label", "\\ref", "\\eqref", "\\cite", "\\newline", "\\hline",
+    "\\centering", "\\caption", "\\noindent", "\\vspace", "\\hspace", "\\par",
+})
+
+#: Semantic LaTeX math, logic, set-theory & lambda-calculus commands mapped onto Prism's 12 poles.
+_LATEX_POLE_MAP: dict[str, str] = {
+    # BND — quantifiers, bounds, membership, types, domain declarations
+    "\\forall": "BND", "\\exists": "BND", "\\in": "BND", "\\subseteq": "BND",
+    "\\subset": "BND", "\\supseteq": "BND", "\\supset": "BND", "\\le": "BND",
+    "\\leq": "BND", "\\ge": "BND", "\\geq": "BND", "\\max": "BND", "\\min": "BND",
+    "\\sup": "BND", "\\inf": "BND", "\\lim": "BND", "\\domain": "BND", "\\quant": "BND",
+    "\\spec": "BND", "\\bound": "BND", "\\type": "BND", "\\Pi": "BND", "\\Sigma": "BND",
+    # SET — sets, spaces, unions/intersections, matrices
+    "\\emptyset": "SET", "\\varnothing": "SET", "\\cup": "SET", "\\cap": "SET",
+    "\\bigcup": "SET", "\\bigcap": "SET", "\\times": "SET", "\\mathbb": "SET",
+    "\\mathcal": "SET", "\\vec": "SET", "\\matrix": "SET", "\\pmatrix": "SET",
+    # SEP — negation, exclusion, inequality, disjointness, disjunction
+    "\\neg": "SEP", "\\lnot": "SEP", "\\neq": "SEP", "\\ne": "SEP", "\\notin": "SEP",
+    "\\notsubseteq": "SEP", "\\setminus": "SEP", "\\lor": "SEP", "\\vee": "SEP",
+    "\\oplus": "SEP", "\\mid": "SEP",
+    # LNK — conjunction, composition, equivalence links
+    "\\land": "LNK", "\\wedge": "LNK", "\\circ": "LNK", "\\cdot": "LNK",
+    "\\otimes": "LNK", "\\iff": "LNK", "\\leftrightarrow": "LNK", "\\Leftrightarrow": "LNK",
+    "\\sim": "LNK", "\\target": "LNK",
+    # TRN — lambda abstraction, functions, morphisms, implication, operators
+    "\\lambda": "TRN", "\\to": "TRN", "\\rightarrow": "TRN", "\\longrightarrow": "TRN",
+    "\\mapsto": "TRN", "\\longmapsto": "TRN", "\\implies": "TRN", "\\Rightarrow": "TRN",
+    "\\frac": "TRN", "\\partial": "TRN", "\\nabla": "TRN", "\\int": "TRN",
+    # TRU — truth, equivalence, proof entailment, assertions
+    "\\top": "TRU", "\\equiv": "TRU", "\\vdash": "TRU", "\\models": "TRU",
+    "\\qed": "TRU", "\\therefore": "TRU", "\\because": "TRU", "\\cong": "TRU",
+    "\\approx": "TRU", "\\propto": "TRU", "\\verdict": "TRU", "\\probe": "TRU",
+    # ERR — contradiction, bottom, divergence/infinity, faults
+    "\\bot": "ERR", "\\infty": "ERR", "\\nvdash": "ERR", "\\fault": "ERR",
+    "\\contradiction": "ERR",
+    # MAG — numeric reductions & magnitudes
+    "\\sum": "MAG", "\\prod": "MAG", "\\norm": "MAG", "\\abs": "MAG",
+    "\\log": "MAG", "\\ln": "MAG", "\\exp": "MAG", "\\sqrt": "MAG",
+    "\\pm": "MAG", "\\mp": "MAG",
+    # ORD — sequences, rounds, orderings
+    "\\round": "ORD", "\\seq": "ORD", "\\prec": "ORD", "\\succ": "ORD",
+    "\\preceq": "ORD", "\\succeq": "ORD", "\\cdots": "ORD", "\\ldots": "ORD", "\\dots": "ORD",
+    # END — halting, cancellation, zero
+    "\\halt": "END", "\\stop": "END", "\\cancel": "END", "\\zero": "END",
+    # GEN — creation/introduction
+    "\\def": "GEN", "\\newcommand": "GEN", "\\DeclareMathOperator": "GEN",
+}
+
+_LATEX_MATH_OPS = frozenset(_LATEX_POLE_MAP.keys()) - {"\\mathbb", "\\mathcal", "\\domain", "\\quant", "\\spec", "\\bound", "\\type", "\\target", "\\verdict", "\\probe", "\\fault", "\\round"}
 
 _KEYWORDS = frozenset({
     "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not",
@@ -147,6 +209,17 @@ _POLE_LEXICONS: tuple[tuple[str, frozenset[str]], ...] = (
 
 def _classify_semantic_pole(tok: str) -> str:
     """Project a single token onto one of Prism-12's 12 fundamental semantic poles (`ENT`..`ERR`)."""
+    if tok.startswith("\\"):
+        mapped = _LATEX_POLE_MAP.get(tok) or _LATEX_POLE_MAP.get(tok.rstrip("*").lower())
+        if mapped:
+            return mapped
+        if tok in _LATEX_LAYOUT_CMDS or tok.rstrip("*") in _LATEX_LAYOUT_CMDS:
+            return "BND"
+        # Unknown LaTeX command (e.g. custom macro): treat as structural command/boundary unless anomaly-named
+        stem = tok.lstrip("\\").rstrip("*").lower()
+        if stem in _ANOMALY_WORDS:
+            return "ERR"
+        return "BND"
     if tok.startswith("\n"):
         return "BND"
     if tok[0].isdigit():
@@ -275,12 +348,17 @@ def tokenize(text: str) -> list[str]:
 
 
 def filter_semantic_tokens(tokens: Sequence[str]) -> list[str]:
-    """Strip pure layout/punctuation glue, keeping content-bearing words and numeric literals.
+    """Strip pure layout/punctuation glue and LaTeX formatting macros, keeping content words,
+    numeric literals, and semantic LaTeX math/logic operators.
 
-    Removing layout glue (`\\n`, parens, colons, quotes) prevents syntax punctuation from
-    swamping `BND` in the 12-pole universal alphabet, exposing true boundary/schema density.
+    Removing layout glue (`\\n`, parens, colons, quotes, `\\begin`, `\\end`, `\\textbf`)
+    prevents syntax boilerplate from swamping `BND`/`END` in the 12-pole universal alphabet,
+    exposing true boundary/schema density and mathematical invariants.
     """
-    return [t for t in tokens if _SEMANTIC_TOK_RX.match(t)]
+    return [
+        t for t in tokens
+        if _SEMANTIC_TOK_RX.match(t) and t not in _LATEX_LAYOUT_CMDS and t.rstrip("*") not in _LATEX_LAYOUT_CMDS
+    ]
 
 
 def classify_bands(
@@ -329,6 +407,17 @@ def classify_bands(
 
         bands7: list[str] = []
         for tok in active_tokens:
+            if tok.startswith("\\"):
+                base_cmd = tok.rstrip("*")
+                if base_cmd in ("\\bot", "\\infty", "\\fault", "\\contradiction", "\\nvdash"):
+                    bands7.append("violet")
+                elif base_cmd in _LATEX_MATH_OPS:
+                    bands7.append("orange")
+                elif base_cmd in ("\\mathbb", "\\mathcal"):
+                    bands7.append("cyan")
+                else:
+                    bands7.append("amber")
+                continue
             low = tok.lower()
             parts = [p for p in re.split(r"[_-]+", low) if p]
             if tok.startswith("\n") or tok in _LAYOUT_DELIMS:
@@ -352,7 +441,14 @@ def classify_bands(
     # Default resolution == 4 (original Note 00 optical prism)
     bands: list[str] = []
     for tok in active_tokens:
-        if tok.startswith("\n") or tok in _DELIMS:
+        if tok.startswith("\\"):
+            # Structural LaTeX commands & math operators form the grammar/carrier band (`amber`),
+            # keeping domain variables/identifiers cleanly isolated in `violet`!
+            if tok.rstrip("*") in ("\\bot", "\\infty", "\\fault", "\\contradiction"):
+                bands.append("violet")
+            else:
+                bands.append("amber")
+        elif tok.startswith("\n") or tok in _DELIMS:
             bands.append("red")
         elif tok[0].isdigit():
             bands.append("cyan")
@@ -866,4 +962,248 @@ def assess_slice_rework_risk(
         recommended_preset=preset,
         reasons=tuple(reasons),
         per_file_ratios={p: r.rework_ratio for p, r in sorted(per_file.items(), key=lambda kv: -kv[1].rework_ratio)},
+    )
+
+
+# ------------------------------------------- Asymmetric Release Diff-Distortion
+
+
+_GUARD_POLE_WEIGHTS: Mapping[str, float] = {
+    "BND": 3.0,
+    "TRU": 2.8,
+    "ERR": 2.5,
+    "MAG": 2.4,
+}
+
+
+@dataclass(frozen=True)
+class DiffDistortionReport:
+    """Asymmetric release diff-distortion check: amplifies dropped BND/MAG/TRU/ERR guards while keeping benign additions quiet."""
+
+    removed_semantic_tokens: int
+    added_semantic_tokens: int
+    removed_pole_counts: Mapping[str, int]
+    added_pole_counts: Mapping[str, int]
+    net_pole_deltas: Mapping[str, int]          # added - removed per 12-pole
+    dropped_guard_tokens: tuple[str, ...]       # unreplaced BND/MAG/TRU/ERR tokens removed in the diff
+    guard_drop_score: float                     # asymmetrically weighted negative-half drop energy
+    benign_add_score: float                     # gentle positive-half addition energy
+    thd_ratio: float                            # guard_drop_score / (benign_add_score + 1.0)
+    alarm: bool                                 # True when unreplaced guard drops exceed alarm_threshold
+    reasons: tuple[str, ...]
+
+
+def compute_asymmetric_diff_distortion(
+    removed_text: str,
+    added_text: str,
+    *,
+    alarm_threshold: float = 4.0,
+) -> DiffDistortionReport:
+    """Measure asymmetric release distortion between removed (`-`) and added (`+`) diff lines.
+
+    Like an asymmetric diode clipper, negative half-cycle guard deletions (`-BND`, `-TRU`,
+    `-ERR`, `-MAG`) are amplified sharply into `guard_drop_score` and `alarm=True`, whereas
+    benign positive additions or guard-preserving refactors stay quiet (`alarm=False`).
+    """
+    poles = BAND_SCHEMES[12]
+    rem_toks = filter_semantic_tokens(tokenize(removed_text))
+    add_toks = filter_semantic_tokens(tokenize(added_text))
+
+    rem_bands, _ = classify_bands(rem_toks, resolution=12, strip_layout=False) if rem_toks else ([], [])
+    add_bands, _ = classify_bands(add_toks, resolution=12, strip_layout=False) if add_toks else ([], [])
+
+    rem_pole = Counter(rem_bands)
+    add_pole = Counter(add_bands)
+    rem_counts = {p: int(rem_pole.get(p, 0)) for p in poles}
+    add_counts = {p: int(add_pole.get(p, 0)) for p in poles}
+    net_deltas = {p: add_counts[p] - rem_counts[p] for p in poles}
+
+    # Track unreplaced guard tokens (by pole + lowercase token) when that pole did not grow
+    rem_guard_toks: Counter[tuple[str, str]] = Counter()
+    add_guard_toks: Counter[tuple[str, str]] = Counter()
+    for tok, p in zip(rem_toks, rem_bands):
+        if p in _GUARD_POLE_WEIGHTS:
+            rem_guard_toks[(p, tok.lower())] += 1
+    for tok, p in zip(add_toks, add_bands):
+        if p in _GUARD_POLE_WEIGHTS:
+            add_guard_toks[(p, tok.lower())] += 1
+
+    guard_drop_score = 0.0
+    dropped_list: list[tuple[float, str]] = []
+    reasons: list[str] = []
+
+    for pole, weight in _GUARD_POLE_WEIGHTS.items():
+        deficit = max(0, rem_counts[pole] - add_counts[pole])
+        if deficit > 0:
+            guard_drop_score += deficit * weight
+            reasons.append(f"net -{deficit} {pole} guard token(s) deleted without replacement (weight {weight:.1f}x)")
+        # Record exact unreplaced tokens when pole count stayed flat or shrank
+        if rem_counts[pole] >= add_counts[pole]:
+            for (p, tok), r_cnt in rem_guard_toks.items():
+                if p != pole:
+                    continue
+                unreplaced = r_cnt - add_guard_toks.get((p, tok), 0)
+                if unreplaced > 0:
+                    dropped_list.append((weight * unreplaced, f"{pole}:{tok}"))
+
+    # Benign positive additions contribute gently (0.35x) so adding tests/code never trips the alarm
+    net_added_positive = sum(max(0, add_counts[p] - rem_counts[p]) for p in poles)
+    benign_add_score = round(0.35 * net_added_positive, 3)
+    guard_drop_score = round(guard_drop_score, 3)
+    thd_ratio = round(guard_drop_score / (benign_add_score + 1.0), 3)
+    alarm = guard_drop_score >= float(alarm_threshold)
+
+    dropped_list.sort(key=lambda item: (-item[0], item[1]))
+    dropped_tokens = tuple(label for _, label in dropped_list[:16])
+
+    if not reasons:
+        reasons.append("no net BND/MAG/TRU/ERR guard deletions detected (clean release pass)")
+
+    return DiffDistortionReport(
+        removed_semantic_tokens=len(rem_toks),
+        added_semantic_tokens=len(add_toks),
+        removed_pole_counts=rem_counts,
+        added_pole_counts=add_counts,
+        net_pole_deltas=net_deltas,
+        dropped_guard_tokens=dropped_tokens,
+        guard_drop_score=guard_drop_score,
+        benign_add_score=benign_add_score,
+        thd_ratio=thd_ratio,
+        alarm=alarm,
+        reasons=tuple(reasons),
+    )
+
+
+# ------------------------------------------- Carrier vs Payload Ringing (RHD)
+
+
+@dataclass(frozen=True)
+class CarrierPayloadRingingReport:
+    """Zero-LLM Fourier separation of structural carrier periodicity vs. repeating semantic payload.
+
+    Distinguishes:
+      - Cyclic rabbit-hole ringing: structural carrier (`\\commands` / structural tags) AND the
+        same domain payload tokens (`ENT`/`ERR`) phase-lock onto the round-stride harmonic.
+      - Convergent multi-step work: structural carrier ticks each step, while domain payload tokens
+        shift to new entities each step (low repeating-payload ratio, low payload-locked mass).
+      - Clean 1-shot arc: high low-frequency (`512+`) macro-coherence on `ENT` / `TRU`.
+    """
+
+    total_tokens: int
+    carrier_peak_ratio: float           # max normalized Wiener-Khinchin harmonic power on structural carrier
+    payload_peak_ratio: float           # max normalized harmonic power on repeating semantic payload
+    repeating_payload_ratio: float      # fraction of non-structural payload occurrences that repeat (k >= 2)
+    unique_payload_tokens: int
+    repeating_payload_tokens: tuple[str, ...]
+    macro_coherence_ent_512: float | None
+    macro_coherence_tru_512: float | None
+    ringing_detected: bool
+
+
+def measure_carrier_payload_ringing(
+    text: str,
+    *,
+    min_peak_ratio: float = 2.5,
+    min_repeating_payload_ratio: float = 0.50,
+) -> CarrierPayloadRingingReport:
+    """Measure structural carrier vs. semantic payload harmonic locking (LaTeX, Markdown, or code)."""
+    toks = tokenize(text)
+    n = len(toks)
+    if n < 16:
+        return CarrierPayloadRingingReport(
+            total_tokens=n,
+            carrier_peak_ratio=0.0,
+            payload_peak_ratio=0.0,
+            repeating_payload_ratio=0.0,
+            unique_payload_tokens=0,
+            repeating_payload_tokens=(),
+            macro_coherence_ent_512=None,
+            macro_coherence_tru_512=None,
+            ringing_detected=False,
+        )
+
+    freqs = np.fft.rfftfreq(n, d=1.0)
+    n_freq = len(freqs)
+    carrier_obs = np.zeros(n_freq, dtype=np.float64)
+    carrier_exp = np.zeros(n_freq, dtype=np.float64)
+    pay_obs = np.zeros(n_freq, dtype=np.float64)
+    pay_exp = np.zeros(n_freq, dtype=np.float64)
+
+    pos_map: dict[str, list[int]] = {}
+    for idx, t in enumerate(toks):
+        pos_map.setdefault(t, []).append(idx)
+
+    # Identify structural carrier tokens vs. semantic domain payload tokens
+    payload_total_occ = 0
+    payload_rep_occ = 0
+    payload_unique = 0
+    rep_payload_list: list[tuple[int, str]] = []
+
+    for tok, idxs in pos_map.items():
+        k = len(idxs)
+        is_carrier = (
+            tok.startswith("\\")
+            or tok.startswith("\n")
+            or tok in _DELIMS
+            or tok.lower() in _KEYWORDS
+        )
+        is_payload = (not is_carrier) and tok[0].isalpha()
+
+        if is_payload:
+            payload_unique += 1
+            payload_total_occ += k
+            if k >= 2:
+                payload_rep_occ += k
+                rep_payload_list.append((k, tok))
+
+        if k < 2 or k >= n:
+            continue
+        x = np.zeros(n, dtype=np.float64)
+        x[idxs] = 1.0
+        x -= k / n
+        X = np.fft.rfft(x)
+        pwr = X.real ** 2 + X.imag ** 2
+        e_null = (k * (n - k)) / (n - 1)
+        if is_carrier:
+            carrier_obs += pwr
+            carrier_exp += e_null
+        elif is_payload:
+            pay_obs += pwr
+            pay_exp += e_null
+
+    # Exclude DC bin (index 0) and ultra-high 2-token alternation noise when checking harmonic peaks
+    valid = (freqs > 0) & (freqs <= 0.25)
+    c_peak = (
+        round(float(np.max(carrier_obs[valid] / np.maximum(carrier_exp[valid], 1e-12))), 2)
+        if np.any(valid) and float(np.sum(carrier_exp[valid])) > 0
+        else 0.0
+    )
+    p_peak = (
+        round(float(np.max(pay_obs[valid] / np.maximum(pay_exp[valid], 1e-12))), 2)
+        if np.any(valid) and float(np.sum(pay_exp[valid])) > 0
+        else 0.0
+    )
+    rep_ratio = round(payload_rep_occ / max(payload_total_occ, 1), 3)
+
+    oct12 = octave_spectrum(toks, resolution=12, strip_layout=True)
+    ent_512 = oct12.get("ENT", {}).get("512+")
+    tru_512 = oct12.get("TRU", {}).get("512+")
+
+    rep_payload_list.sort(key=lambda item: (-item[0], item[1]))
+    ringing = bool(
+        p_peak >= min_peak_ratio
+        and rep_ratio >= min_repeating_payload_ratio
+        and len(rep_payload_list) >= 2
+    )
+
+    return CarrierPayloadRingingReport(
+        total_tokens=n,
+        carrier_peak_ratio=c_peak,
+        payload_peak_ratio=p_peak,
+        repeating_payload_ratio=rep_ratio,
+        unique_payload_tokens=payload_unique,
+        repeating_payload_tokens=tuple(t for _, t in rep_payload_list[:15]),
+        macro_coherence_ent_512=float(ent_512) if isinstance(ent_512, (int, float)) else None,
+        macro_coherence_tru_512=float(tru_512) if isinstance(tru_512, (int, float)) else None,
+        ringing_detected=ringing,
     )

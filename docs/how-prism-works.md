@@ -1,5 +1,7 @@
 # How Prism Works (High-Level Guide)
 
+> **Navigation:** [Docs Hub](README.md) · [Operator Runbook](running-and-working-with-prism.md) · [Agents & MCP](agents-and-mcp-architecture.md) · [Math & Binning](binning-and-mathematics.md) · [ASCII Fluid Lab](ascii-fluid-generator.md) · [Why C++ & Benchmarks](cpp-and-benchmarks.md) · [Glossary](glossary.md) · [Hypotheses](hypotheses-ledger.md) · [Roadmap](ROADMAP.md)
+
 This guide explains what Prism does in plain English, using simple diagrams and everyday analogies. Wherever Prism builds on deeper mathematics or signal processing, we keep the main text light and link straight to authoritative references and our [working notes](../notes/README.md).
 
 > **Product Core vs. Research Lab:** Prism's core compression engine and local agent hub (`prism/`) use **pure Python standard library only (zero external dependencies)**. Experimental signal-processing, rework-risk, visualization, and linguistics tools live separately in [`lab/`](../lab/README.md).

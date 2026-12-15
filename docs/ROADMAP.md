@@ -53,3 +53,38 @@ Community-ready engineering tickets for Prism Hub and the core token-spectroscop
 - **Done when:**
   - `lab/knobs.py` computes a deterministic 3-state tempo readout (`pocket`, `rushing`, `dragging`) from `knobs.jsonl` streaks and surfaces it in `analyze` / `review`.
   - Replay benchmark over recorded sessions tests whether early anti-rush intervention reduces total compute units without reducing final mechanical gate pass rate.
+
+---
+
+## Research Track — Hypotheses `H-11`–`H-15` (Revisit With Sean)
+
+Self-contained research tickets promoted from [**Sean's Hypotheses Ledger (`docs/hypotheses-ledger.md`)**](hypotheses-ledger.md). **Do not start autonomously — hold for a collaborative session with Sean.**
+
+### `PRISM-H11` — Semantic-Buddy Inclusion & Unpaired Major/Minor Scaffolding (`H-11`)
+
+- **Status:** Held — revisit with Sean
+- **Priority:** Research / Golden Image bridge
+- **Area:** `prism/bands.py`, `lab/knobs.py`, [`docs/hypotheses-ledger.md`](hypotheses-ledger.md#h-11--semantic-buddy-inclusion-replaces-dead-end-skip-rules)
+- **Why it matters:** Treating small (`< 200`-line) or untested files as dead-end "skip" cases ignores overlapping semantic set membership. Surfacing unpaired Major/Minor buddies across `SE_MAJOR_MINOR_PAIRS` turns *"this doesn't work here"* into a concrete link-or-scaffold action.
+- **Done when:** `lab.knobs risk` emits deterministic `missing_buddies` recommendations across `SE_MAJOR_MINOR_PAIRS` with unit tests in `lab/tests/test_knobs.py`, verified in a controlled Golden Image bootstrap A/B with Sean.
+
+### `PRISM-H12` — `< 200`-Word Self-Building Object Graph & Programming-vs-Problem Boundary Study (`H-12`)
+
+- **Status:** Held — revisit with Sean (depends on `PRISM-H11`)
+- **Priority:** Research
+- **Area:** New `lab/` prototype, [`docs/hypotheses-ledger.md`](hypotheses-ledger.md#h-12--self-building--200-word-object-system-covers-the-programming-domain-not-the-problem-itself)
+- **Why it matters:** Tests whether `< 200`-word typed semantic-buddy objects close autonomously over **computational semantics** while cleanly handing off grounded real-world problem questions to the human owner.
+- **Done when:** Prototype reaches deterministic fixed-point closure on a bounded software module, passes mechanical verification, and separates autonomous computational closure from human-grounded questions.
+
+### `PRISM-H13` — Latin & Japanese/Kanji Cross-Study Translation Probe (`EN ↔ Latin ↔ Kanji`, `H-13`)
+
+- **Status:** First empirical pass completed ([Note 14](../notes/14-cross-domain-n-to-p-and-language-probe.md), `lab/cross_domain_study.py`); round-trip `JA/LA → EN → JA/LA` loss and Social-phase Dialogue Key (`H-15`) held for revisit with Sean.
+- **Priority:** Research (cross-cutting probe across Assembly/C++ and all `H-14` science/social studies)
+- **Area:** `lab/cross_domain_study.py`, `lab/spectrum.py`, [`docs/hypotheses-ledger.md`](hypotheses-ledger.md#h-13--latin--japanesekanji-assembly-and-c-expose-semantic-deltas-english-truncates)
+- **Done when:** Reusable probe script compares character/morpheme-level spectra vs. BPE token spectra and measures round-trip translation loss across code and `H-14` domain records.
+
+---
+
+## Companion Track — GEX Native C++20 & Standalone WASM Refactor
+
+Validated end-to-end across 5 production kernels (`libgex_billing`, `libgex_hours`, `libgex_gps`, `libgex_ap_match`, `libgex_gps_route` — `gemini/native-unwired` @ `9407867e74fc`, `PRE-GATE GREEN` `6,092 passed`, ASan/UBSan/TSan + 0-import standalone `.wasm` green) plus the standalone algebraic ticket & governance libraries (`lab/libticket.py`, `lab/libagreement.py`). See [**Why C++20 & Complete Benchmarks**](cpp-and-benchmarks.md) for full methodology, profiling gates, and numbers.
