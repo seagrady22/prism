@@ -658,6 +658,11 @@ __all__ = [
     "extract_arch_asm_m68k_mips_avr_skeleton",
     "extract_unix_x11_rc_config_skeleton",
     "extract_schematron_mathml_tcx_skeleton",
+    "extract_templ_mako_webtpl_skeleton",
+    "extract_souffle_jsonata_feel_dsl_skeleton",
+    "extract_xcode_scheme_workspace_skeleton",
+    "extract_rviz_gazebo_vsh_shader_skeleton",
+    "extract_qchem_cp2k_qe_dft_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -948,6 +953,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".m68k", ".mips", ".avr", ".pic", ".sparc", ".ppc", ".thumb", ".8051", ".tasm", ".x86", ".mot",
         ".muttrc", ".screenrc", ".nanorc", ".inputrc", ".gvimrc", ".xinitrc", ".xresources", ".xdefaults", ".mailcap", ".crypttab", ".anacrontab",
         ".schematron", ".mathml", ".tcx", ".gmsh", ".collada",
+        ".templ", ".mako", ".cheetah", ".chameleon", ".pt", ".tal", ".nunjucks", ".handlebars", ".ascx", ".ashx", ".asmx", ".etlua", ".slime", ".imba2", ".htmx",
+        ".souffle", ".datalog", ".jsonata", ".jmespath", ".feel", ".chr",
+        ".xcscheme", ".xcworkspacedata",
+        ".rviz", ".gazebo", ".vsh", ".fsh", ".gsh",
+        ".qcin", ".dal", ".molcas", ".qe", ".cp2k", ".potcar",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -8314,6 +8324,36 @@ def extract_schematron_mathml_tcx_skeleton(source: str, path: str, *, band: str 
     return _fn(source, path, band=band)
 
 
+def extract_templ_mako_webtpl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier125 import extract_templ_mako_webtpl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_souffle_jsonata_feel_dsl_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier125 import extract_souffle_jsonata_feel_dsl_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_xcode_scheme_workspace_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier125 import extract_xcode_scheme_workspace_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_rviz_gazebo_vsh_shader_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier125 import extract_rviz_gazebo_vsh_shader_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_qchem_cp2k_qe_dft_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier125 import extract_qchem_cp2k_qe_dft_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9533,12 +9573,27 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_unix_x11_rc_config_skeleton(source, path, band=band)
     if suf in (".schematron", ".mathml", ".tcx", ".gmsh", ".collada"):
         return extract_schematron_mathml_tcx_skeleton(source, path, band=band)
+    if suf in (".templ", ".mako", ".cheetah", ".chameleon", ".pt", ".tal", ".nunjucks", ".handlebars", ".ascx", ".ashx", ".asmx", ".etlua", ".slime", ".imba2", ".htmx"):
+        return extract_templ_mako_webtpl_skeleton(source, path, band=band)
+    if suf in (".souffle", ".datalog", ".jsonata", ".jmespath", ".feel", ".chr"):
+        return extract_souffle_jsonata_feel_dsl_skeleton(source, path, band=band)
+    if suf in (".xcscheme", ".xcworkspacedata"):
+        return extract_xcode_scheme_workspace_skeleton(source, path, band=band)
+    if suf in (".rviz", ".gazebo", ".vsh", ".fsh", ".gsh"):
+        return extract_rviz_gazebo_vsh_shader_skeleton(source, path, band=band)
+    if suf in (".qcin", ".dal", ".molcas", ".qe", ".cp2k", ".potcar"):
+        return extract_qchem_cp2k_qe_dft_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
 
 
 extract_file_skeleton = extract_skeleton
+
+
+_CALL_EDGE_DECL_RX = re.compile(
+    r"^\s*(?:(?:export|pub|async|static|inline)\s+)*(?:def|class|function|fn|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
 
 
 def extract_call_edges(
@@ -9559,23 +9614,30 @@ def extract_call_edges(
             ):
                 sym_to_ids.setdefault(sym, []).append(ev.event_id)
 
+    if not sym_to_ids:
+        return {}
+
+    lines_by_path: dict[str, list[str]] = {
+        path: src.splitlines() for path, src in sources_by_path.items() if src
+    }
     adj: dict[str, set[str]] = {ev.event_id: set() for ev in events}
     for ev in events:
-        src = sources_by_path.get(ev.path)
-        if not src:
+        file_lines = lines_by_path.get(ev.path)
+        if not file_lines:
             continue
         own_raw = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0] if "::" in ev.event_id else ""
         own_short = own_raw.rsplit(".", 1)[-1]
         own_syms = {s for s in (own_raw, own_short) if s}
-        ev_lines = src.splitlines()[ev.start_line - 1 : ev.end_line]
+        ev_lines = file_lines[ev.start_line - 1 : ev.end_line]
         # Strip own declared symbol from its declaration line(s) so two unrelated `def main()`
         # functions across different files never fabricate a phantom call edge to each other.
-        decl_rx = re.compile(rf"^\s*(?:(?:export\s+|pub\s+|async\s+|static\s+|inline\s+)*)(?:def|class|function|fn|struct)\s+{re.escape(own_short)}\b") if own_short else None
         tokens: set[str] = set()
         for ln in ev_lines:
             ln_toks = set(_WORD_RX.findall(ln))
-            if decl_rx is not None and decl_rx.match(ln):
-                ln_toks -= own_syms
+            if own_short and own_short in ln_toks:
+                m_decl = _CALL_EDGE_DECL_RX.match(ln)
+                if m_decl is not None and m_decl.group(1) == own_short:
+                    ln_toks -= own_syms
             tokens |= ln_toks
         for tok in tokens:
             targets = sym_to_ids.get(tok)

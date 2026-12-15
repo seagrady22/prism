@@ -850,6 +850,7 @@ def _compress_with_shared_bus(
     explicit_keys: Sequence[str] = (),
     task: str = "",
     enable_bus_task_ducking: bool = False,
+    call_edges: Mapping[str, Sequence[str]] | None = None,
 ) -> CompressedSkeleton:
     """Compress skeleton events with explicit sidechain or multi-file shared-bus ducking.
 
@@ -861,14 +862,15 @@ def _compress_with_shared_bus(
     auto_bus_keys: list[str] = []
     auto_bus_reason = "task"
     active_keys: Sequence[str] = explicit_keys
-    edges: dict[str, set[str]] | None = None
+    edges: Mapping[str, Sequence[str]] | None = call_edges
 
     if not explicit_keys and enable_bus_task_ducking:
         if task.strip():
             auto_bus_keys = _select_task_bus_keys(skel_events, task)
             active_keys = auto_bus_keys
         else:
-            edges = extract_call_edges(skel_events, skel_sources)
+            if edges is None:
+                edges = extract_call_edges(skel_events, skel_sources)
             auto_bus_keys = _select_crossfile_bus_keys(skel_events, edges)
             auto_bus_reason = "bus_hub"
             active_keys = auto_bus_keys
@@ -2892,12 +2894,16 @@ class PrismMCPServer:
             skel_body_budget = max(64, body_budget - pt_tok)
             multi_file_bus_duck = (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
 
+            # Precompute intra-slice call graph ONCE and share across demand, bus, gut, and reverb halo
+            shared_call_edges = extract_call_edges(skel_events, skel_sources)
+
             # [0] Mesa NIR + GEGL + Blender Backward Demand Pass (eliminates dead A<->B mutual cycles)
             demand_res = backward_demand_pass(
                 skel_events,
                 skel_sources,
                 anchor_ids=effective_keys,
                 task=task,
+                call_edges=shared_call_edges,
             )
             demand_info = demand_res.to_dict()
 
@@ -2908,6 +2914,7 @@ class PrismMCPServer:
                 explicit_keys=effective_keys,
                 task=task,
                 enable_bus_task_ducking=multi_file_bus_duck,
+                call_edges=shared_call_edges,
             )
             if multi_file_bus_duck:
                 comp, synergy_summary_pkt = _apply_synergy_bus(
@@ -2982,6 +2989,7 @@ class PrismMCPServer:
                 skel_sources,
                 full_ids=full_ids_now,
                 elided_ids=omitted_ids,
+                call_edges=shared_call_edges,
                 enabled=gut_enabled,
             )
             gut_info = gut_res.to_dict()
@@ -3001,6 +3009,7 @@ class PrismMCPServer:
                     seed_ids=seed_ids,
                     max_added_tokens=reverb_cap,
                     duck_gain=duck_gain,
+                    call_edges=shared_call_edges,
                 )
 
             # [8] Anti-starvation floor (Blender conservative fallback / NIR assert_not_starved):

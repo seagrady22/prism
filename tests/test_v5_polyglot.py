@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v200"
+    assert PARSER_CACHE_VERSION == "prism-skel-v201"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6739,6 +6739,57 @@ def test_py_to_cpp_tagger_skips_numba_warp_cython_jit_decorators() -> None:
     assert by_name["compiled_dtw"]["tag"] == TAG_ALREADY_NATIVE
     assert "numba.jit" in by_name["compiled_dtw"]["reason"]
     assert by_name["pure_py_kernel"]["tag"] == TAG_PRIME_FOR_CPP
+
+
+def test_tier125_templ_souffle_xcode_rviz_qchem_extractors() -> None:
+    # 1. Web Templates: Go templ / Mako / Nunjucks / etlua (.templ/.mako/.nunjucks, #607)
+    tpl = "package ui\n\ntempl Card(title string) {\n  <h1>{ title }</h1>\n}\n"
+    tevs = extract_skeleton(tpl, "page.templ")
+    _assert_disjoint_invariants(tevs, len(tpl.splitlines()))
+    assert any("tpl:Card" in e.event_id for e in tevs)
+
+    # 2. Logic & Query DSLs: Souffle / JSONata / FEEL / CHR (.souffle/.datalog/.jsonata/.feel, #608)
+    dl = ".decl edge(x:number, y:number)\n.decl reach(x:number, y:number)\nreach(x, y) :- edge(x, y).\n"
+    devs = extract_skeleton(dl, "flow.souffle")
+    _assert_disjoint_invariants(devs, len(dl.splitlines()))
+    assert any("dsl:reach" in e.event_id for e in devs)
+
+    # 3. Apple Xcode Scheme & Workspace XML (.xcscheme/.xcworkspacedata, #609)
+    xc = '<Scheme>\n  <BuildAction>\n    <BuildableReference BlueprintName="App"/>\n  </BuildAction>\n  <LaunchAction/>\n</Scheme>\n'
+    xevs = extract_skeleton(xc, "App.xcscheme")
+    _assert_disjoint_invariants(xevs, len(xc.splitlines()))
+    assert any("xc:App" in e.event_id for e in xevs)
+
+    # 4. ROS RViz / Gazebo & Legacy GLSL Shaders (.rviz/.gazebo/.vsh/.fsh, #610)
+    sh = "uniform vec4 uColor;\nvec4 shade(vec2 uv) {\n  return uColor;\n}\nvoid main() {\n  gl_FragColor = shade(vec2(0.0));\n}\n"
+    sevs = extract_skeleton(sh, "quad.fsh")
+    _assert_disjoint_invariants(sevs, len(sh.splitlines()))
+    assert any("rvsh:main" in e.event_id for e in sevs)
+
+    # 5. Quantum Chemistry & DFT Decks (.qcin/.dal/.cp2k/.qe/.potcar, #611)
+    qc = "$molecule\n0 1\nO 0 0 0\n$end\n$rem\nMETHOD B3LYP\n$end\n"
+    qevs = extract_skeleton(qc, "h2o.qcin")
+    _assert_disjoint_invariants(qevs, len(qc.splitlines()))
+    assert any("dft:molecule" in e.event_id for e in qevs)
+    assert any("dft:rem" in e.event_id for e in qevs)
+
+
+def test_extract_call_edges_linear_time_no_per_event_regex_compile() -> None:
+    import time
+    from prism.skeleton import extract_call_edges
+
+    # 1,500 distinct functions in one large header/file + two unrelated `def main()`
+    src_a = "\n".join(f"def fn_{i}(x):\n    return fn_{(i + 1) % 1500}(x) + {i}\n" for i in range(1500))
+    src_b = "def main():\n    return 1\n"
+    src_c = "def main():\n    return 2\n"
+    evs = (*extract_skeleton(src_a, "big.py"), *extract_skeleton(src_b, "b.py"), *extract_skeleton(src_c, "c.py"))
+    sources = {"big.py": src_a, "b.py": src_b, "c.py": src_c}
+    t0 = time.monotonic()
+    edges = extract_call_edges(evs, sources)
+    dt = time.monotonic() - t0
+    assert dt < 1.0, f"extract_call_edges took {dt:.2f}s on 1500 events (expected < 1.0s)"
+    assert "big.py::fn_1" in edges["big.py::fn_0"]
+    assert "c.py::main" not in edges.get("b.py::main", ())
 
 
 
