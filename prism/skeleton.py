@@ -638,6 +638,11 @@ __all__ = [
     "extract_mgf_amber_genbank_bio_skeleton",
     "extract_blackbird_serpent_tecplot_skeleton",
     "extract_eos_nxos_hba_netacl_skeleton",
+    "extract_zscript_papyrus_unreal_mod_skeleton",
+    "extract_systemrdl_ipxact_vlsi_skeleton",
+    "extract_plc_l5x_iec61499_scada_skeleton",
+    "extract_modflow_galaxy_grid_skeleton",
+    "extract_bpftrace_ldap_authpolicy_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -908,6 +913,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".mgf", ".msp", ".pqr", ".prmtop", ".frcmod", ".rtf", ".rxn", ".gbff", ".ffn", ".ped", ".bim", ".fam",
         ".blackbird", ".jaqal", ".xir", ".mcnp", ".serpent", ".tec", ".neu", ".mae",
         ".hba", ".bind", ".shorewall", ".eos", ".nxos", ".modprobe", ".plb",
+        ".zs", ".zscript", ".psc", ".uc", ".uci", ".mapinfo", ".sndinfo", ".animdefs", ".modeldef", ".deh", ".bex", ".rvmat", ".bikb", ".rbxmx", ".rbxlx",
+        ".rdl", ".sysrdl", ".ipxact", ".spirit", ".xci", ".bd", ".mag", ".ocn", ".ils", ".evcd",
+        ".l5x", ".l5k", ".fbt", ".fboot", ".gvl", ".dut", ".plcopen", ".stx", ".dcf", ".knxprod", ".twincat",
+        ".nam", ".dis", ".sfr", ".wel", ".rch", ".upw", ".tcf", ".tgc", ".tbc", ".swmm", ".ga", ".gxformat2", ".sge", ".bsub", ".qsub", ".jdl", ".rsl",
+        ".bpftrace", ".schema", ".pam", ".krb5", ".kdc", ".nftables", ".pfconf", ".ip6tables", ".ebtables", ".seccomp", ".fw", ".pib",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -1359,9 +1369,11 @@ _TS_ANON_DEFAULT_RX = re.compile(r"^export\s+default\s*(?:[\{\[\(]|new\b|[A-Za-z
 _TS_AMBIENT_RX = re.compile(r"^declare\s+(?:(global)|module\s+[\"']([^\"']+)[\"']|module\s+([A-Za-z_$][A-Za-z0-9_$.]*))\s*\{")
 _TS_SUITE_RX = re.compile(r"^(describe|suite|context|test|it)(?:\.(?:only|skip|each|concurrent|todo|runIf|skipIf))*\s*\(")
 _TS_NS_ASSIGN_RX = re.compile(
-    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(class|function)\b"
+    r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(?:(class|function)\b|(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>)"
 )
-_TS_IIFE_OR_CALL_RX = re.compile(r"^(?:\(\s*(?:async\s+)?function\b|\(\s*\([^)]*\)\s*=>|angular\.module\s*\(|\$\s*\()")
+_TS_IIFE_OR_CALL_RX = re.compile(
+    r"^(?:(?:(?:void|await)\s+|[!;~+-]\s*)?\(\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)|angular\.module\s*\(|\$\s*\()"
+)
 _TS_REGEX_PRECEDERS = frozenset({
     "", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~",
     "+", "-", "*", "%", ">", "=>", "return", "case", "throw", "in", "of",
@@ -1955,9 +1967,9 @@ def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> t
             if mns:
                 seen_code_decl = True
                 start, doc = _attached_comment_start(i, floor)
-                n_kw = mns.group(3)
+                n_kw = mns.group(3) or "const"
                 end = _ts_find_decl_end(lines, i, n_kw)
-                n_kind = "class" if n_kw == "class" else ("async_func" if mns.group(2) else "func")
+                n_kind = "class" if mns.group(3) == "class" else ("async_func" if mns.group(2) else "func")
                 sig = f"{stripped}  // {doc}" if doc else stripped
                 _add(mns.group(1), n_kind, start, end, _clip(sig), band)
                 floor = max(floor, end)
@@ -8130,6 +8142,36 @@ def extract_eos_nxos_hba_netacl_skeleton(source: str, path: str, *, band: str | 
     return _fn(source, path, band=band)
 
 
+def extract_zscript_papyrus_unreal_mod_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier121 import extract_zscript_papyrus_unreal_mod_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_systemrdl_ipxact_vlsi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier121 import extract_systemrdl_ipxact_vlsi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_plc_l5x_iec61499_scada_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier121 import extract_plc_l5x_iec61499_scada_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_modflow_galaxy_grid_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier121 import extract_modflow_galaxy_grid_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bpftrace_ldap_authpolicy_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier121 import extract_bpftrace_ldap_authpolicy_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -9309,6 +9351,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_blackbird_serpent_tecplot_skeleton(source, path, band=band)
     if suf in (".hba", ".bind", ".shorewall", ".eos", ".nxos", ".modprobe", ".plb"):
         return extract_eos_nxos_hba_netacl_skeleton(source, path, band=band)
+    if suf in (".zs", ".zscript", ".psc", ".uc", ".uci", ".mapinfo", ".sndinfo", ".animdefs", ".modeldef", ".deh", ".bex", ".rvmat", ".bikb", ".rbxmx", ".rbxlx"):
+        return extract_zscript_papyrus_unreal_mod_skeleton(source, path, band=band)
+    if suf in (".rdl", ".sysrdl", ".ipxact", ".spirit", ".xci", ".bd", ".mag", ".ocn", ".ils", ".evcd"):
+        return extract_systemrdl_ipxact_vlsi_skeleton(source, path, band=band)
+    if suf in (".l5x", ".l5k", ".fbt", ".fboot", ".gvl", ".dut", ".plcopen", ".stx", ".dcf", ".knxprod", ".twincat"):
+        return extract_plc_l5x_iec61499_scada_skeleton(source, path, band=band)
+    if suf in (".nam", ".dis", ".sfr", ".wel", ".rch", ".upw", ".tcf", ".tgc", ".tbc", ".swmm", ".ga", ".gxformat2", ".sge", ".bsub", ".qsub", ".jdl", ".rsl"):
+        return extract_modflow_galaxy_grid_skeleton(source, path, band=band)
+    if suf in (".bpftrace", ".schema", ".pam", ".krb5", ".kdc", ".nftables", ".pfconf", ".ip6tables", ".ebtables", ".seccomp", ".fw", ".pib"):
+        return extract_bpftrace_ldap_authpolicy_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

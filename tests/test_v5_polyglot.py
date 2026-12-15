@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v193"
+    assert PARSER_CACHE_VERSION == "prism-skel-v195"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -6497,6 +6497,63 @@ def test_tier120_ipxe_nearley_mgf_blackbird_eos_extractors() -> None:
     eevs = extract_skeleton(eos, "sw.eos")
     _assert_disjoint_invariants(eevs, len(eos.splitlines()))
     assert any("acl:Ethernet1" in e.event_id for e in eevs)
+
+
+def test_tier121_zscript_rdl_plc_modflow_bpftrace_extractors() -> None:
+    # 1. Game-Modding ZScript / Papyrus / UnrealScript (.zs/.psc/.uc/.deh, #587)
+    psc = "ScriptName PlayerQuest extends Quest\nEvent OnInit()\n  Debug.Trace(\"hi\")\nEndEvent\nFunction CalcDamage(int x)\n  return x * 2\nEndFunction\n"
+    pevs = extract_skeleton(psc, "quest.psc")
+    _assert_disjoint_invariants(pevs, len(psc.splitlines()))
+    assert any("gmod:PlayerQuest" in e.event_id for e in pevs)
+    assert any("gmod:CalcDamage" in e.event_id for e in pevs)
+
+    # 2. Hardware Registers & VLSI (.rdl/.sysrdl/.ipxact/.mag/.ils, #588)
+    rdl = "addrmap spi_ctrl {\n  reg status {\n    field busy {} busy[0:0];\n  } STATUS @ 0x0;\n};\n"
+    revs = extract_skeleton(rdl, "spi.rdl")
+    _assert_disjoint_invariants(revs, len(rdl.splitlines()))
+    assert any("rdl:spi_ctrl" in e.event_id for e in revs)
+
+    # 3. Industrial PLC & SCADA (.l5x/.l5k/.fbt/.gvl/.dut, #589)
+    l5x = '<RSLogix5000Content>\n  <Controller Name="Line1">\n    <Routine Name="PumpSafety">\n    </Routine>\n  </Controller>\n</RSLogix5000Content>\n'
+    levs = extract_skeleton(l5x, "plant.l5x")
+    _assert_disjoint_invariants(levs, len(l5x.splitlines()))
+    assert any("plc:Line1" in e.event_id for e in levs)
+
+    # 4. Hydrology & Bio-Grid (.nam/.dis/.swmm/.ga/.sge, #590)
+    nam = "BEGIN OPTIONS\n  LIST model.lst\nEND OPTIONS\nBEGIN PACKAGES\n  DIS6 grid.dis\nEND PACKAGES\n"
+    nevs = extract_skeleton(nam, "mfsim.nam")
+    _assert_disjoint_invariants(nevs, len(nam.splitlines()))
+    assert any("hydro:PACKAGES" in e.event_id for e in nevs)
+
+    # 5. Kernel Trace & Auth Policy (.bpftrace/.schema/.pam/.krb5/.nftables, #591)
+    bt = 'BEGIN { printf("start\\n"); }\nkprobe:vfs_read {\n  @reads[comm] = count();\n}\n'
+    bevs = extract_skeleton(bt, "io.bpftrace")
+    _assert_disjoint_invariants(bevs, len(bt.splitlines()))
+    assert any("sec:kprobe:vfs_read" in e.event_id for e in bevs)
+
+
+def test_ts_arrow_member_assignment_and_async_void_iife() -> None:
+    worker = (
+        "import JSZip from 'jszip';\n\n"
+        "self.onmessage = async (e) => {\n"
+        "  const data = await fetch(e.data.url);\n"
+        "  self.postMessage({ ok: Boolean(data) });\n"
+        "};\n"
+    )
+    wevs = extract_skeleton(worker, "ast.worker.ts")
+    _assert_disjoint_invariants(wevs, len(worker.splitlines()))
+    assert any(e.event_id == "ast.worker.ts::self.onmessage" and e.kind == "async_func" and e.end_line == 6 for e in wevs)
+
+    iife = (
+        "import { t } from '.';\n\n"
+        "void (async () => {\n"
+        "  const res = await Promise.resolve(t);\n"
+        "  console.log(res);\n"
+        "})();\n"
+    )
+    ievs = extract_skeleton(iife, "example.ts")
+    _assert_disjoint_invariants(ievs, len(iife.splitlines()))
+    assert any(e.event_id == "example.ts::iife_L3" and e.end_line == 6 for e in ievs)
 
 
 
