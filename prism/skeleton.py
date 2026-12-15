@@ -913,6 +913,11 @@ __all__ = [
     "extract_picat_bosque_c2_tonel_skeleton",
     "extract_scons_bjam_tup_lint_skeleton",
     "extract_opendap_premis_archival_skeleton",
+    "extract_cocoon_wsdd_faces_xml_skeleton",
+    "extract_vrl_logstash_nagios_alfa_skeleton",
+    "extract_satysfi_sile_zim_pub_skeleton",
+    "extract_unicon_plm_algol_urbi_skeleton",
+    "extract_synth_patch_qpj_gis_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1493,6 +1498,14 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".sconstruct", ".sconscript", ".bjam", ".tup", ".shellcheckrc", ".hadolint",
         ".commitlintrc", ".lintstagedrc", ".releaserc", ".markdownlint", ".bandit", ".pydocstyle",
         ".das", ".dmr", ".thredds", ".premis", ".eac", ".nlm", ".pubmed", ".blq", ".otl",
+        ".xmap", ".xconf", ".xsp", ".wsdd", ".wddx", ".faces", ".taglib", ".struts", ".portlet", ".xreg",
+        ".vrl", ".logstash", ".fluentbit", ".supervisord", ".nagios", ".icinga",
+        ".zabbix", ".alfa", ".scap", ".sbom", ".taxii",
+        ".saty", ".satyh", ".sile", ".myst", ".zim", ".kdev4", ".mrss", ".aria2", ".sfv", ".diz",
+        ".unicon", ".plm", ".algol", ".urbi", ".kona", ".ngn", ".false", ".fractran",
+        ".thue", ".shakespeare", ".lols", ".unlambda", ".ook", ".malbolge",
+        ".synth", ".rack", ".fms", ".tfi", ".sunvox", ".vstpreset", ".fxp",
+        ".qpj", ".epsg", ".tm2", ".lyr", ".cpg", ".o5m",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -10495,6 +10508,36 @@ def extract_opendap_premis_archival_skeleton(source: str, path: str, *, band: st
     return _fn(source, path, band=band)
 
 
+def extract_cocoon_wsdd_faces_xml_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier176 import extract_cocoon_wsdd_faces_xml_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_vrl_logstash_nagios_alfa_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier176 import extract_vrl_logstash_nagios_alfa_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_satysfi_sile_zim_pub_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier176 import extract_satysfi_sile_zim_pub_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_unicon_plm_algol_urbi_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier176 import extract_unicon_plm_algol_urbi_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_synth_patch_qpj_gis_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier176 import extract_synth_patch_qpj_gis_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12249,6 +12292,25 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_scons_bjam_tup_lint_skeleton(source, path, band=band)
     if suf in (".das", ".dmr", ".thredds", ".premis", ".eac", ".nlm", ".pubmed", ".blq", ".otl"):
         return extract_opendap_premis_archival_skeleton(source, path, band=band)
+    if suf in (".xmap", ".xconf", ".xsp", ".wsdd", ".wddx", ".faces", ".taglib", ".struts", ".portlet", ".xreg"):
+        return extract_cocoon_wsdd_faces_xml_skeleton(source, path, band=band)
+    if suf in (
+        ".vrl", ".logstash", ".fluentbit", ".supervisord", ".nagios", ".icinga",
+        ".zabbix", ".alfa", ".scap", ".sbom", ".taxii",
+    ):
+        return extract_vrl_logstash_nagios_alfa_skeleton(source, path, band=band)
+    if suf in (".saty", ".satyh", ".sile", ".myst", ".zim", ".kdev4", ".mrss", ".aria2", ".sfv", ".diz"):
+        return extract_satysfi_sile_zim_pub_skeleton(source, path, band=band)
+    if suf in (
+        ".unicon", ".plm", ".algol", ".urbi", ".kona", ".ngn", ".false", ".fractran",
+        ".thue", ".shakespeare", ".lols", ".unlambda", ".ook", ".malbolge",
+    ):
+        return extract_unicon_plm_algol_urbi_skeleton(source, path, band=band)
+    if suf in (
+        ".synth", ".rack", ".fms", ".tfi", ".sunvox", ".vstpreset", ".fxp",
+        ".qpj", ".epsg", ".tm2", ".lyr", ".cpg", ".o5m",
+    ):
+        return extract_synth_patch_qpj_gis_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

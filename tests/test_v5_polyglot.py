@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v277"
+    assert PARSER_CACHE_VERSION == "prism-skel-v279"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9116,6 +9116,57 @@ def test_ruby_toplevel_dsl_do_block_after_require() -> None:
     _assert_disjoint_invariants(revs, len(rb.splitlines()))
     assert revs[0].kind == "imports" and revs[0].end_line == 1
     assert any(e.kind == "block" and "Rails.application.configure" in e.event_id and e.start_line == 3 and e.end_line == 6 for e in revs), revs
+
+
+def test_tier176_extractors() -> None:
+    """Tier-176 (#862-#866 -> 866 Universal Languages, Prism v22.3)."""
+    # 1. Apache Cocoon / Axis WSDD / Jakarta Faces (.xmap/.wsdd/.faces, #862)
+    xm = '<map:sitemap>\n  <map:pipelines>\n    <map:pipeline>\n      <map:match pattern="*.html"/>\n    </map:pipeline>\n  </map:pipelines>\n</map:sitemap>\n'
+    xevs = extract_skeleton(xm, "sitemap.xmap")
+    _assert_disjoint_invariants(xevs, len(xm.splitlines()))
+    assert any("xmap:match_html" in e.event_id for e in xevs)
+
+    # 2. Vector VRL / Logstash / Icinga / ALFA (.vrl/.icinga/.alfa, #863)
+    vr = '.parsed = parse_json!(.message)\nif .parsed.ok {\n  .tag = "ok"\n}\n'
+    vevs = extract_skeleton(vr, "remap.vrl")
+    _assert_disjoint_invariants(vevs, len(vr.splitlines()))
+    assert any("vrl:assign_parsed" in e.event_id for e in vevs)
+
+    # 3. SATySFi / SILE / MyST / Zim (.saty/.satyh/.sile/.zim, #864)
+    st = '@require: stdja\nmodule Math : sig\n  val norm : int -> int\nend = struct\n  let norm x = x\nend\n'
+    sevs = extract_skeleton(st, "paper.saty")
+    _assert_disjoint_invariants(sevs, len(st.splitlines()))
+    assert any("saty:mod_Math" in e.event_id for e in sevs)
+
+    # 4. Unicon / PL/M / ALGOL / Urbi (.unicon/.plm/.algol, #865)
+    un = 'package graph\nclass Node(id)\n  method label()\n    return id\n  end\nend\n'
+    uevs = extract_skeleton(un, "graph.unicon")
+    _assert_disjoint_invariants(uevs, len(un.splitlines()))
+    assert any("unicon:class_Node" in e.event_id for e in uevs)
+
+    # 5. Synth Patch / QGIS WKT CRS (.qpj/.synth/.rack, #866)
+    qp = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]]]\n'
+    qevs = extract_skeleton(qp, "wgs84.qpj")
+    _assert_disjoint_invariants(qevs, len(qp.splitlines()))
+    assert any("qpj:geogcs_WGS_84" in e.event_id for e in qevs)
+
+
+def test_ocaml_comment_char_literal_and_unindented_functor_struct() -> None:
+    """Wave 182 heals: OCaml `(* '\"' *)` char literal inside comments + unindented `module Make = struct` body."""
+    ml = (
+        "module Make (X : S) =\n"
+        "struct\n"
+        "open Printf\n"
+        "let f = function\n"
+        "  | '\"' -> 1 (* '\"' *)\n"
+        "  | _ -> 0\n"
+        "let after_comment x = x + 1\n"
+        "end\n"
+    )
+    mevs = extract_skeleton(ml, "package.ml")
+    _assert_disjoint_invariants(mevs, len(ml.splitlines()))
+    mids = [e.event_id.split("::")[-1] for e in mevs]
+    assert "Make.f" in mids and "Make.after_comment" in mids, mids
 
 
 

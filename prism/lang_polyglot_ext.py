@@ -2027,10 +2027,11 @@ _ML_TOP_STARTER_RX = re.compile(
 
 
 def _mask_ocaml_lines(lines: Sequence[str]) -> list[str]:
-    """Blank nested `(* ... *)` comments (including multi-line strings inside comments), quoted strings, and char literals."""
+    """Blank nested `(* ... *)` comments (including strings, char literals `'\"'`, and `{|...|}` inside comments), quoted strings, and char literals."""
     out: list[str] = []
     comment_depth = 0
     in_comment_str = False
+    comment_quoted_end: str | None = None
     in_str = False
     quoted_end: str | None = None
     for line in lines:
@@ -2049,6 +2050,16 @@ def _mask_ocaml_lines(lines: Sequence[str]) -> list[str]:
                     quoted_end = None
                 continue
             if comment_depth > 0:
+                if comment_quoted_end is not None:
+                    q = line.find(comment_quoted_end, i)
+                    if q < 0:
+                        buf.append(" " * (n - i))
+                        i = n
+                    else:
+                        buf.append(" " * (q + len(comment_quoted_end) - i))
+                        i = q + len(comment_quoted_end)
+                        comment_quoted_end = None
+                    continue
                 if in_comment_str:
                     if line[i] == "\\" and i + 1 < n:
                         buf.append("  ")
@@ -2067,6 +2078,23 @@ def _mask_ocaml_lines(lines: Sequence[str]) -> list[str]:
                     comment_depth -= 1
                     buf.append("  ")
                     i += 2
+                elif line[i] == "'":
+                    mc = _ML_CHAR_RX.match(line, i)
+                    if mc:
+                        buf.append(" " * (mc.end() - i))
+                        i = mc.end()
+                    else:
+                        buf.append(" ")
+                        i += 1
+                elif line[i] == "{":
+                    mq = _ML_QUOTED_OPEN_RX.match(line, i)
+                    if mq:
+                        comment_quoted_end = f"|{mq.group(1)}}}"
+                        buf.append(" " * (mq.end() - i))
+                        i = mq.end()
+                    else:
+                        buf.append(" ")
+                        i += 1
                 elif line[i] == '"':
                     in_comment_str = True
                     buf.append(" ")
@@ -2230,7 +2258,7 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                     for k in range(i + 1, close_idx):
                         if masked[k].strip():
                             ci = len(lines[k]) - len(lines[k].lstrip())
-                            if ci > indent:
+                            if ci >= indent:
                                 inner_ind = ci
                                 break
                     if inner_ind is not None:
@@ -2302,12 +2330,12 @@ def extract_ocaml_skeleton(source: str, path: str, *, band: str | None = None) -
                     None,
                 )
                 if close_idx > i + 2 and struct_line is not None:
-                    # Detect inner indentation of first non-empty code line inside struct/sig
+                    # Detect inner indentation of first non-empty code line inside struct/sig (supports unindented INRIA functors)
                     inner_ind: int | None = None
                     for k in range(struct_line + 1, close_idx):
                         if masked[k].strip():
                             ci = len(lines[k]) - len(lines[k].lstrip())
-                            if ci > indent:
+                            if ci >= indent:
                                 inner_ind = ci
                                 break
                     if inner_ind is not None:
