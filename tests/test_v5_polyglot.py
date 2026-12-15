@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v216"
+    assert PARSER_CACHE_VERSION == "prism-skel-v217"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -7236,6 +7236,38 @@ def test_julia_generator_comprehension_and_multiline_const_array() -> None:
     assert by_sym["resolve_disjoint"].start_line == 10 and by_sym["resolve_disjoint"].end_line == 12
     assert "TABLE" in by_sym
     assert by_sym["TABLE"].start_line == 14 and by_sym["TABLE"].end_line == 17
+
+
+def test_tier136_nle_qec_capl_fst_bionetgen_extractors() -> None:
+    # 1. Video NLE & VFX Compositing (.nk/.mlt/.fcpxml/.edl, #662)
+    nk = "Root {\n inputs 0\n}\nRead {\n file plate.exr\n name ReadPlate\n}\n"
+    nevs = extract_skeleton(nk, "comp.nk")
+    _assert_disjoint_invariants(nevs, len(nk.splitlines()))
+    assert any("nk:Read.ReadPlate" in e.event_id for e in nevs)
+
+    # 2. Quantum QEC & Circuit IR (.stim/.dem/.qasm2/.quil, #663)
+    stim = "QUBIT_COORDS(0, 0) 0\nREPEAT 5 {\n  M 0\n  DETECTOR(0, 0) rec[-1]\n}\n"
+    sevs = extract_skeleton(stim, "surf.stim")
+    _assert_disjoint_invariants(sevs, len(stim.splitlines()))
+    assert any("repeat:5" in e.event_id for e in sevs)
+
+    # 3. Automotive CAPL & ODX Diagnostics (.capl/.odx-d/.fibex, #664)
+    capl = "variables {\n  int n = 0;\n}\non message 0x100 {\n  n++;\n}\n"
+    cevs = extract_skeleton(capl, "ecu.capl")
+    _assert_disjoint_invariants(cevs, len(capl.splitlines()))
+    assert any("on:message_0x100" in e.event_id for e in cevs)
+
+    # 4. Computational Linguistics FST/Praat/Hunspell (.lexc/.praat/.aff, #665)
+    lexc = "Multichar_Symbols +N +Pl\nLEXICON Root\n  cat +N+Pl:s # ;\n"
+    levs = extract_skeleton(lexc, "morph.lexc")
+    _assert_disjoint_invariants(levs, len(lexc.splitlines()))
+    assert any("lexicon:Root" in e.event_id for e in levs)
+
+    # 5. Systems Biology & Neuroscience (.bngl/.ka/.neuroml/.lems, #666)
+    bngl = "begin model\nbegin parameters\n  kf 0.1\nend parameters\nbegin reaction rules\n  A() -> B() kf\nend reaction rules\nend model\n"
+    bevs = extract_skeleton(bngl, "egfr.bngl")
+    _assert_disjoint_invariants(bevs, len(bngl.splitlines()))
+    assert any("bngl:reaction_rules" in e.event_id for e in bevs)
 
 
 
