@@ -1258,6 +1258,11 @@ __all__ = [
     "extract_geojsonl_spatial_skeleton",
     "extract_cdisc_odm_proto2_skeleton",
     "extract_esac_chord_music_skeleton",
+    "extract_cubit_aprepro_smarts_skeleton",
+    "extract_opensim_charmm_bio_skeleton",
+    "extract_monorepo_workspace_cfg_skeleton",
+    "extract_lammps_dump_dosage_skeleton",
+    "extract_legacy_task_brew_spec_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2219,6 +2224,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".geojsonl", ".ndgeojson", ".gpxx", ".geohash",
         ".odm", ".cdisc", ".proto2", ".yanger",
         ".esac", ".chord", ".ug", ".tux",
+        ".aprepro", ".cub", ".projwfc", ".smarts",
+        ".osimx", ".cor",
+        ".lerna", ".nx", ".turbo", ".rush", ".pnpm", ".snowpack", ".dub",
+        ".dump", ".emblx", ".dosage",
+        ".gruntfile", ".gulpfile", ".jakefile", ".brew", ".mamba",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -13679,6 +13689,36 @@ def extract_esac_chord_music_skeleton(source: str, path: str, *, band: str | Non
     return _fn(source, path, band=band)
 
 
+def extract_cubit_aprepro_smarts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier245 import extract_cubit_aprepro_smarts_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_opensim_charmm_bio_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier245 import extract_opensim_charmm_bio_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_monorepo_workspace_cfg_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier245 import extract_monorepo_workspace_cfg_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_lammps_dump_dosage_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier245 import extract_lammps_dump_dosage_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_legacy_task_brew_spec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier245 import extract_legacy_task_brew_spec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16206,6 +16246,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_cdisc_odm_proto2_skeleton(source, path, band=band)
     if suf in (".esac", ".chord", ".ug", ".tux"):
         return extract_esac_chord_music_skeleton(source, path, band=band)
+    if suf in (".aprepro", ".cub", ".projwfc", ".smarts"):
+        return extract_cubit_aprepro_smarts_skeleton(source, path, band=band)
+    if suf in (".osimx", ".cor"):
+        return extract_opensim_charmm_bio_skeleton(source, path, band=band)
+    if suf in (".lerna", ".nx", ".turbo", ".rush", ".pnpm", ".snowpack", ".dub"):
+        return extract_monorepo_workspace_cfg_skeleton(source, path, band=band)
+    if suf in (".dump", ".emblx", ".dosage"):
+        return extract_lammps_dump_dosage_skeleton(source, path, band=band)
+    if suf in (".gruntfile", ".gulpfile", ".jakefile", ".brew", ".mamba"):
+        return extract_legacy_task_brew_spec_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

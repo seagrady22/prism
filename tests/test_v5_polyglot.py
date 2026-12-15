@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v389"
+    assert PARSER_CACHE_VERSION == "prism-skel-v390"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -12506,6 +12506,38 @@ def test_cpp_cli_ref_class_heal24() -> None:
     assert any(e.kind == "class" and e.event_id.endswith("::Science.XrayLib") for e in evs), evs
     assert any(e.event_id.endswith("::Science.XrayLib.LineEnergy") for e in evs), evs
     assert max(((e.end_line - e.start_line + 1) for e in evs if e.kind == "const"), default=0) < 5, evs
+
+
+def test_tier245_extractors() -> None:
+    # 1. CUBIT/Aprepro FEM, QE Projwfc & SMARTS (.aprepro/.smarts, #1207)
+    cub = "#{L = 10}\ncreate brick x {L}\nmesh volume 1\n&PROJWFC\n"
+    cevs = extract_skeleton(cub, "mesh.aprepro")
+    _assert_disjoint_invariants(cevs, len(cub.splitlines()))
+    assert len(cevs) >= 3, cevs
+
+    # 2. OpenSim Biomechanics & CHARMM (.osimx/.cor, #1208)
+    osim = '<OpenSimDocument Version="40000">\n  <Model name="arm">\n    <BodySet/>\n  </Model>\n</OpenSimDocument>\n'
+    oevs = extract_skeleton(osim, "arm.osimx")
+    _assert_disjoint_invariants(oevs, len(osim.splitlines()))
+    assert len(oevs) >= 2, oevs
+
+    # 3. Monorepo Workspace Configs (.turbo/.lerna/.dub, #1209)
+    tb = '{\n  "version": "2",\n  "tasks": {"build": {}}\n}\n'
+    tevs = extract_skeleton(tb, "ws.turbo")
+    _assert_disjoint_invariants(tevs, len(tb.splitlines()))
+    assert len(tevs) >= 2, tevs
+
+    # 4. LAMMPS Dump, EMBL-Extended & Dosage (.dump/.dosage, #1210)
+    dmp = "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n10\nITEM: ATOMS id x y z\n"
+    devs = extract_skeleton(dmp, "traj.dump")
+    _assert_disjoint_invariants(devs, len(dmp.splitlines()))
+    assert len(devs) >= 3, devs
+
+    # 5. Legacy JS Task Runners & Homebrew/Mamba (.brew/.mamba, #1211)
+    brw = 'tap "homebrew/core"\nbrew "ripgrep"\ncask "firefox"\n'
+    bevs = extract_skeleton(brw, "deps.brew")
+    _assert_disjoint_invariants(bevs, len(brw.splitlines()))
+    assert len(bevs) >= 2, bevs
 
 
 
