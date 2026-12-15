@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v285"
+    assert PARSER_CACHE_VERSION == "prism-skel-v287"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -9353,6 +9353,68 @@ def test_ocaml_functor_inline_sig_param_body() -> None:
     _assert_disjoint_invariants(evs, len(ml.splitlines()))
     ids = [e.event_id.split("::")[-1] for e in evs]
     assert "MakeOps.new_class" in ids and "MakeOps.add_enode" in ids, ids
+
+
+def test_tier180_extractors() -> None:
+    """Tier-180 (#882-#886 -> 886 Universal Languages, Prism v22.7)."""
+    # 1. AviSynth / DaVinci DCTL / JSFX Media (.avs/.dctl/.jsfx-inc, #882)
+    av = 'LoadPlugin("mvtools2.dll")\nfunction Denoise(clip c) {\n  return c\n}\n'
+    aevs = extract_skeleton(av, "denoise.avs")
+    _assert_disjoint_invariants(aevs, len(av.splitlines()))
+    assert any("avs:Denoise" in e.event_id for e in aevs)
+
+    # 2. Inko / Fantom / Umka / Cyber (.inko/.fan/.umka, #883)
+    ik = "import std.net.ip\nclass pub Socket {\n  fn pub read -> Int {\n    0\n  }\n}\n"
+    ievs = extract_skeleton(ik, "net.inko")
+    _assert_disjoint_invariants(ievs, len(ik.splitlines()))
+    assert any("inko:Socket" in e.event_id for e in ievs) and any("inko:read" in e.event_id for e in ievs)
+
+    # 3. Wannier90 / PLUMED / CERN MAD-X (.win/.plumed/.madx, #884)
+    wn = "num_wann = 8\nbegin projections\nSi:sp3\nend projections\n"
+    wevs = extract_skeleton(wn, "silicon.win")
+    _assert_disjoint_invariants(wevs, len(wn.splitlines()))
+    assert any("win:block_projections" in e.event_id for e in wevs)
+
+    # 4. Scheme Dialects & Aleo/Sophia Contracts (.aleo/.aes/.gerbil, #885)
+    al = "program token.aleo;\nrecord Token:\n  owner as address.private;\ntransition mint:\n  input r0 as address.private;\n"
+    alevs = extract_skeleton(al, "token.aleo")
+    _assert_disjoint_invariants(alevs, len(al.splitlines()))
+    assert any("aleo:transition_mint" in e.event_id for e in alevs)
+
+    # 5. Cloud Devfile / Kustomization / CFEngine (.devfile/.cfengine, #886)
+    df = "schemaVersion: 2.2.0\ncomponents:\n  - name: tools\n"
+    devs = extract_skeleton(df, "app.devfile")
+    _assert_disjoint_invariants(devs, len(df.splitlines()))
+    assert any("devfile:item_tools" in e.event_id for e in devs)
+
+
+def test_cpp_same_line_namespace_and_struct_disjoint() -> None:
+    """Wave 186 real-OSS heal: `namespace A::B{struct Foo{...` opening on the same line stays strictly disjoint."""
+    src = (
+        "#pragma once\n"
+        "#include <vector>\n"
+        "namespace Tegra::Engines{struct EngineInterface{int calls{};\n"
+        " EngineInterface(){calls=0;}\n"
+        " void CallMethod(int a){calls+=a;}\n"
+        "};}\n"
+    )
+    evs = extract_skeleton(src, "engine_interface.h")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    assert any("Tegra.Engines" in e.event_id for e in evs)
+    assert any("EngineInterface.CallMethod" in e.event_id for e in evs)
+
+    # Also test same-line `extern "C" {` empty block & `namespace X { typedef struct S {`
+    src2 = (
+        "int a = 1; extern \"C\" {\n"
+        "}\n"
+        "namespace X { typedef struct Vtable {\n"
+        "  int (*open)(void*);\n"
+        "  int (*close)(void*);\n"
+        "} Vtable; }\n"
+    )
+    evs2 = extract_skeleton(src2, "vtable.h")
+    _assert_disjoint_invariants(evs2, len(src2.splitlines()))
+
 
 
 

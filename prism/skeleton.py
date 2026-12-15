@@ -933,6 +933,11 @@ __all__ = [
     "extract_fastbuild_easybuild_sky_skeleton",
     "extract_gauge_tavern_venom_qa_skeleton",
     "extract_latexmk_pajek_openfoam_skeleton",
+    "extract_avisynth_dctl_jsfx_media_skeleton",
+    "extract_inko_fantom_umka_cyber_skeleton",
+    "extract_wannier_plumed_madx_physics_skeleton",
+    "extract_scheme_aleo_sophia_contract_skeleton",
+    "extract_cloud_devfile_ci_spec_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -1544,6 +1549,16 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".concordion", ".k6", ".insomnia", ".postman",
         ".latexmkrc", ".chktexrc", ".kilepr", ".bbl", ".glo", ".gls",
         ".ind", ".bcf", ".paj", ".openfoam", ".snappy",
+        ".avs", ".avsi", ".vpy", ".dctl", ".fuse", ".jsfx-inc",
+        ".reaconfig", ".reapreset", ".rpl", ".toc", ".elrc", ".mcc", ".ism", ".ismc",
+        ".inko", ".fan", ".fantom", ".boo", ".cobra", ".nemerle",
+        ".gosu", ".gsx", ".felix", ".umka", ".cyber", ".beef", ".cxy", ".frege", ".bl",
+        ".win", ".pw2wan", ".plumed", ".colvars", ".madx", ".elegant", ".lte",
+        ".lhe", ".slha", ".hepmc", ".ferret", ".jnl", ".fluka", ".geant4", ".warpx", ".smilei",
+        ".gerbil", ".guile", ".chez", ".chicken", ".gambit", ".bigloo", ".r5rs", ".r6rs", ".r7rs",
+        ".aes", ".sophia", ".aleo", ".clarity", ".cadence", ".ligo", ".religo", ".michelson", ".tealish", ".marlowe", ".plutus",
+        ".devfile", ".kustomization", ".buildspec", ".appspec", ".cloudbuild", ".compose",
+        ".wrangler", ".serverless", ".kong", ".apisix", ".krakend", ".boundary", ".cfengine",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -4097,11 +4112,12 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                 before_len = len(events)
                 hdr_idx = len(events)
                 add_ev(f"{prefix}extern_{lang_slug}", "block", s_line, open_line, sig, container_end_line=close_line)
+                hdr_added = len(events) > before_len
                 parse_scope(open_b + 1, close_b, prefix=prefix, in_class=False, floor=open_line)
-                if len(events) == before_len + 1:
-                    # Empty extern block -> cover full span
+                if hdr_added and len(events) == before_len + 1:
+                    # Empty extern block -> cover full span (preserving any start_line clamp)
                     ev = events[hdr_idx]
-                    events[hdr_idx] = _make_event(path, ev.event_id, "block", s_line, close_line, sig, lines, default_band, container_end_line=close_line)
+                    events[hdr_idx] = _make_event(path, ev.event_id, "block", ev.start_line, close_line, sig, lines, default_band, container_end_line=close_line)
                 floor = max(floor, close_line)
                 idx = close_b + 1
                 continue
@@ -4210,7 +4226,7 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     parse_scope(open_b + 1, close_b, prefix=child_prefix, in_class=False, floor=open_line)
                     if hdr_added and len(events) == before_len + 1:
                         ev = events[hdr_idx]
-                        events[hdr_idx] = _make_event(path, ev.event_id, "block", s_line, close_line, sig, lines, default_band, container_end_line=close_line)
+                        events[hdr_idx] = _make_event(path, ev.event_id, "block", ev.start_line, close_line, sig, lines, default_band, container_end_line=close_line)
                     floor = max(floor, close_line)
                     idx = close_b + 1
                     continue
@@ -4336,12 +4352,16 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                                 head_end = events[before_len].start_line - 1
                                 while head_end > s_line and not lines[head_end - 1].strip():
                                     head_end -= 1
-                                seen.add(td_eid)
-                                events.insert(
-                                    before_len,
-                                    _make_event(path, td_eid, "class", s_line, max(s_line, head_end), sig, lines, type_band, container_end_line=end_l),
-                                )
-                                last_m_end = max(m.end_line for m in events[before_len + 1 :])
+                                cls_start = s_line
+                                if before_len > 0 and cls_start <= events[before_len - 1].end_line:
+                                    cls_start = events[before_len - 1].end_line + 1
+                                if cls_start <= max(s_line, head_end) and cls_start < events[before_len].start_line:
+                                    seen.add(td_eid)
+                                    events.insert(
+                                        before_len,
+                                        _make_event(path, td_eid, "class", cls_start, max(cls_start, head_end), sig, lines, type_band, container_end_line=end_l),
+                                    )
+                                last_m_end = max(m.end_line for m in events[before_len:])
                                 tail_toks = [
                                     tok for tok in code_toks[open_b + 1 : close_b]
                                     if tok.start_line > last_m_end and tok.kind != "PREPROC"
@@ -4450,6 +4470,9 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     while head_end > s_line and not lines[head_end - 1].strip():
                         head_end -= 1
                     head_end = max(s_line, head_end)
+                    cls_start = s_line
+                    if before_len > 0 and cls_start <= events[before_len - 1].end_line:
+                        cls_start = events[before_len - 1].end_line + 1
                     cls_eid = f"{path}::{prefix}{name}"
                     if cls_eid in seen:
                         cls_eid = f"{cls_eid}@L{s_line}"
@@ -4463,22 +4486,23 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                                 new_id = new_pfx + me.event_id[len(old_pfx) :]
                                 seen.add(new_id)
                                 events[mi] = replace(me, event_id=new_id)
-                    seen.add(cls_eid)
-                    cls_ev = _make_event(
-                        path,
-                        cls_eid,
-                        "class",
-                        s_line,
-                        head_end,
-                        sig,
-                        lines,
-                        default_band,
-                        container_end_line=end_l,
-                    )
-                    events.insert(before_len, cls_ev)
+                    if cls_start <= head_end and cls_start < first_m.start_line:
+                        seen.add(cls_eid)
+                        cls_ev = _make_event(
+                            path,
+                            cls_eid,
+                            "class",
+                            cls_start,
+                            head_end,
+                            sig,
+                            lines,
+                            default_band,
+                            container_end_line=end_l,
+                        )
+                        events.insert(before_len, cls_ev)
 
                     # Emit trailing data fields block if tokens exist after the last member before closing `}`
-                    last_m_end = max(m.end_line for m in events[before_len + 1 :])
+                    last_m_end = max(m.end_line for m in events[before_len:])
                     tail_toks = [
                         tok for tok in code_toks[open_b + 1 : close_b]
                         if tok.start_line > last_m_end and tok.kind != "PREPROC"
@@ -10666,6 +10690,36 @@ def extract_latexmk_pajek_openfoam_skeleton(source: str, path: str, *, band: str
     return _fn(source, path, band=band)
 
 
+def extract_avisynth_dctl_jsfx_media_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier180 import extract_avisynth_dctl_jsfx_media_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_inko_fantom_umka_cyber_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier180 import extract_inko_fantom_umka_cyber_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_wannier_plumed_madx_physics_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier180 import extract_wannier_plumed_madx_physics_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_scheme_aleo_sophia_contract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier180 import extract_scheme_aleo_sophia_contract_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_cloud_devfile_ci_spec_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier180 import extract_cloud_devfile_ci_spec_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -12493,6 +12547,31 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         ".ind", ".bcf", ".paj", ".openfoam", ".snappy",
     ):
         return extract_latexmk_pajek_openfoam_skeleton(source, path, band=band)
+    if suf in (
+        ".avs", ".avsi", ".vpy", ".dctl", ".fuse", ".jsfx-inc",
+        ".reaconfig", ".reapreset", ".rpl", ".toc", ".elrc", ".mcc", ".ism", ".ismc",
+    ):
+        return extract_avisynth_dctl_jsfx_media_skeleton(source, path, band=band)
+    if suf in (
+        ".inko", ".fan", ".fantom", ".boo", ".cobra", ".nemerle",
+        ".gosu", ".gsx", ".felix", ".umka", ".cyber", ".beef", ".cxy", ".frege", ".bl",
+    ):
+        return extract_inko_fantom_umka_cyber_skeleton(source, path, band=band)
+    if suf in (
+        ".win", ".pw2wan", ".plumed", ".colvars", ".madx", ".elegant", ".lte",
+        ".lhe", ".slha", ".hepmc", ".ferret", ".jnl", ".fluka", ".geant4", ".warpx", ".smilei",
+    ):
+        return extract_wannier_plumed_madx_physics_skeleton(source, path, band=band)
+    if suf in (
+        ".gerbil", ".guile", ".chez", ".chicken", ".gambit", ".bigloo", ".r5rs", ".r6rs", ".r7rs",
+        ".aes", ".sophia", ".aleo", ".clarity", ".cadence", ".ligo", ".religo", ".michelson", ".tealish", ".marlowe", ".plutus",
+    ):
+        return extract_scheme_aleo_sophia_contract_skeleton(source, path, band=band)
+    if suf in (
+        ".devfile", ".kustomization", ".buildspec", ".appspec", ".cloudbuild", ".compose",
+        ".wrangler", ".serverless", ".kong", ".apisix", ".krakend", ".boundary", ".cfengine",
+    ):
+        return extract_cloud_devfile_ci_spec_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()
