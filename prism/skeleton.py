@@ -1313,6 +1313,11 @@ __all__ = [
     "extract_genpept_mzidentml_bio_skeleton",
     "extract_praat_penman_pfsx_skeleton",
     "extract_veripb_uppaal_zshenv_skeleton",
+    "extract_lustre_sync_dataflow_skeleton",
+    "extract_interlis_sosi_geo_skeleton",
+    "extract_speech_rttm_align_skeleton",
+    "extract_apertium_umr_ling_skeleton",
+    "extract_bmethod_hsail_ir_skeleton",
     "extract_whitepaper_skeleton",
     "extract_call_edges",
     "assign_relative_tiers",
@@ -2330,6 +2335,11 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = frozenset(
         ".gpff", ".mzidentml", ".uniprotxml", ".insd", ".gbwithparts",
         ".pitchtier", ".intensitytier", ".formant", ".penman", ".pfsx", ".vislcg3",
         ".veripb", ".nta", ".aldebaran", ".zshenv", ".bash_logout",
+        ".lus", ".lustre", ".ept", ".zls", ".scade",
+        ".ili", ".itf", ".xtf", ".sos", ".sosi",
+        ".rttm", ".stm", ".ctm", ".uem", ".phn", ".wrd",
+        ".lrx", ".t4x", ".pmscript", ".umr", ".drs", ".nif",
+        ".bxml", ".ebm", ".hsail", ".sair", ".aterm", ".het",
     }
 )
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(
@@ -5341,6 +5351,36 @@ def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> 
                     add_ev(f"{prefix}{ns_name}", "block", s_line, open_line, sig, container_end_line=close_line)
                     hdr_added = len(events) > before_len
                     parse_scope(open_b + 1, close_b, prefix=child_prefix, in_class=False, floor=open_line)
+                    if hdr_added and len(events) == before_len + 1:
+                        ev = events[hdr_idx]
+                        events[hdr_idx] = _make_event(path, ev.event_id, "block", ev.start_line, close_line, sig, lines, default_band, container_end_line=close_line)
+                    floor = max(floor, close_line)
+                    idx = close_b + 1
+                    continue
+
+            # Namespace-opening macro scope at file/namespace level, e.g. `BOOST_STL_INTERFACES_NAMESPACE_V1 { ... }`
+            if (
+                not in_class
+                and t.kind == "IDENT"
+                and "_" in t.text
+                and t.text.isupper()
+                and t.text not in _CPP_NON_FUNC_NAMES
+                and idx + 1 < hi
+                and code_toks[idx + 1].text == "{"
+            ):
+                open_b = idx + 1
+                close_b = _cpp_match_balanced(code_toks, open_b, "{", "}", hi)
+                open_line = code_toks[open_b].start_line
+                close_line = code_toks[close_b].end_line
+                has_semi_after = close_b + 1 < hi and code_toks[close_b + 1].text == ";"
+                if close_line > open_line and not has_semi_after:
+                    s_line, doc = attached_doc(t.start_line, floor)
+                    sig = _clip(f"{t.text} {{" + (f"  // {doc}" if doc else ""))
+                    before_len = len(events)
+                    hdr_idx = len(events)
+                    add_ev(f"{prefix}{t.text}", "block", s_line, open_line, sig, container_end_line=close_line)
+                    hdr_added = len(events) > before_len
+                    parse_scope(open_b + 1, close_b, prefix=f"{prefix}{t.text}.", in_class=False, floor=max(floor, open_line))
                     if hdr_added and len(events) == before_len + 1:
                         ev = events[hdr_idx]
                         events[hdr_idx] = _make_event(path, ev.event_id, "block", ev.start_line, close_line, sig, lines, default_band, container_end_line=close_line)
@@ -14158,6 +14198,36 @@ def extract_veripb_uppaal_zshenv_skeleton(source: str, path: str, *, band: str |
     return _fn(source, path, band=band)
 
 
+def extract_lustre_sync_dataflow_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier256 import extract_lustre_sync_dataflow_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_interlis_sosi_geo_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier256 import extract_interlis_sosi_geo_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_speech_rttm_align_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier256 import extract_speech_rttm_align_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_apertium_umr_ling_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier256 import extract_apertium_umr_ling_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
+def extract_bmethod_hsail_ir_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    from prism.lang_tier256 import extract_bmethod_hsail_ir_skeleton as _fn
+
+    return _fn(source, path, band=band)
+
+
 def extract_whitepaper_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     from prism.lang_whitepaper import extract_whitepaper_skeleton as _fn
 
@@ -16795,6 +16865,16 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
         return extract_praat_penman_pfsx_skeleton(source, path, band=band)
     if suf in (".veripb", ".nta", ".aldebaran", ".zshenv", ".bash_logout") or Path(path).name.lower() in (".zshenv", ".bash_logout"):
         return extract_veripb_uppaal_zshenv_skeleton(source, path, band=band)
+    if suf in (".lus", ".lustre", ".ept", ".zls", ".scade"):
+        return extract_lustre_sync_dataflow_skeleton(source, path, band=band)
+    if suf in (".ili", ".itf", ".xtf", ".sos", ".sosi"):
+        return extract_interlis_sosi_geo_skeleton(source, path, band=band)
+    if suf in (".rttm", ".stm", ".ctm", ".uem", ".phn", ".wrd"):
+        return extract_speech_rttm_align_skeleton(source, path, band=band)
+    if suf in (".lrx", ".t4x", ".pmscript", ".umr", ".drs", ".nif"):
+        return extract_apertium_umr_ling_skeleton(source, path, band=band)
+    if suf in (".bxml", ".ebm", ".hsail", ".sair", ".aterm", ".het"):
+        return extract_bmethod_hsail_ir_skeleton(source, path, band=band)
     if suf in (".tex", ".latex", ".bib", ".wp") or path.lower().endswith(".wp.txt"):
         return extract_whitepaper_skeleton(source, path, band=band)
     return ()

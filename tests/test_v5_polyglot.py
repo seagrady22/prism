@@ -20,7 +20,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 def test_v5_version_and_27_language_suffixes() -> None:
     assert SERVER_VERSION == "0.6.2"
-    assert PARSER_CACHE_VERSION == "prism-skel-v406"
+    assert PARSER_CACHE_VERSION == "prism-skel-v408"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",
         ".scala", ".sc", ".dart", ".lua", ".ex", ".exs", ".jl", ".r",
@@ -13013,6 +13013,57 @@ def test_tier255_extractors() -> None:
     zevs = extract_skeleton(ze, ".zshenv")
     _assert_disjoint_invariants(zevs, len(ze.splitlines()))
     assert len(zevs) >= 2, zevs
+
+
+def test_tier256_extractors() -> None:
+    # 1. Lustre / Heptagon / Zelus / SCADE Synchronous Dataflow (.lus/.ept/.zls, #1262)
+    lus = "node counter(reset: bool) returns (c: int);\nlet\n  c = 0 -> if reset then 0 else pre(c) + 1;\n  --%PROPERTY c >= 0;\ntel\n"
+    levs = extract_skeleton(lus, "counter.lus")
+    _assert_disjoint_invariants(levs, len(lus.splitlines()))
+    assert len(levs) >= 2, levs
+
+    # 2. INTERLIS & Norwegian SOSI (.ili/.itf/.xtf/.sos, #1263)
+    ili = "INTERLIS 2.3;\nMODEL Roads (en) AT \"http://example.org\" VERSION \"2026-01-01\" =\n  TOPIC Network =\n    CLASS Segment =\n      Name : TEXT*80;\n    END Segment;\n  END Network;\nEND Roads.\n"
+    ievs = extract_skeleton(ili, "roads.ili")
+    _assert_disjoint_invariants(ievs, len(ili.splitlines()))
+    assert len(ievs) >= 3, ievs
+
+    # 3. NIST Speech Diarization / ASR Evaluation (.rttm/.stm/.ctm, #1264)
+    rt = "SPEAKER file1 1 0.50 1.25 <NA> <NA> spk1 <NA> <NA>\nSPEAKER file1 1 2.00 3.10 <NA> <NA> spk2 <NA> <NA>\n"
+    revs = extract_skeleton(rt, "ref.rttm")
+    _assert_disjoint_invariants(revs, len(rt.splitlines()))
+    assert len(revs) >= 2, revs
+
+    # 4. Apertium Lexical Selection, HFST pmscript & UMR/DRS/NIF (.lrx/.t4x, #1265)
+    lrx = "<rules>\n  <rule weight=\"1.0\" c=\"pick bank\">\n    <match lemma=\"bank\"/>\n  </rule>\n</rules>\n"
+    aevs = extract_skeleton(lrx, "rules.lrx")
+    _assert_disjoint_invariants(aevs, len(lrx.splitlines()))
+    assert len(aevs) >= 2, aevs
+
+    # 5. Formal B-Method XML & HSAIL/SAIR IR (.bxml/.hsail, #1266)
+    hs = "module &demo:1:0:$full:$large:$default;\nkernel &vec_add(kernarg_u64 %a) {\n  ret;\n};\n"
+    hevs = extract_skeleton(hs, "kernel.hsail")
+    _assert_disjoint_invariants(hevs, len(hs.splitlines()))
+    assert len(hevs) >= 2, hevs
+
+
+def test_cpp_namespace_macro_scope_heal31() -> None:
+    src = (
+        "namespace boost { namespace stl_interfaces { BOOST_STL_INTERFACES_NAMESPACE_V1 {\n"
+        "    template<typename D>\n"
+        "    struct sequence_container_interface {\n"
+        "        bool empty() const noexcept { return true; }\n"
+        "        int size() const noexcept { return 0; }\n"
+        "    };\n"
+        "}}}\n"
+    )
+    evs = extract_skeleton(src, "seq.hpp")
+    _assert_disjoint_invariants(evs, len(src.splitlines()))
+    ids = [e.event_id for e in evs]
+    assert any("sequence_container_interface" in i for i in ids), ids
+    assert any("empty" in i for i in ids), ids
+    assert any("size" in i for i in ids), ids
+    assert not any(e.kind == "const" and (e.end_line - e.start_line + 1) >= 5 for e in evs), evs
 
 
 
