@@ -26,6 +26,7 @@ import io
 import math
 from pathlib import Path
 import re
+import textwrap
 import tokenize
 from typing import Any, Mapping, Sequence
 
@@ -175,19 +176,78 @@ _OPERATIONAL_PRIMITIVES: frozenset[str] = frozenset(
     }
 )
 
+#: Method / member / C-call primitives that should be preserved on member access
+#: (`obj.values()`, `v->size()`, `std::copy`) or direct calls (`read(fd, ...)`),
+#: while still alpha-normalizing when used as bare local variable / parameter names
+#: (e.g. `def f(values: list[int]):` -> `def f0(v0: list[int]):`).
+_MEMBER_OR_CALL_PRIMITIVES: frozenset[str] = frozenset(
+    {
+        "data", "size", "empty", "begin", "end", "push_back", "emplace_back", "pop_back",
+        "reserve", "resize", "clear", "front", "back", "insert", "erase", "find",
+        "copy", "replace", "read", "write", "readline", "readlines", "writelines",
+        "flush", "close", "connect", "send", "sendall", "recv", "listen", "bind",
+        "accept", "post", "put", "patch", "execute", "executemany", "executescript",
+        "fetchone", "fetchall", "fetchmany", "commit", "rollback", "digest", "hexdigest",
+        "new", "sign", "verify", "encrypt", "decrypt", "encode", "decode",
+        "loads", "dumps", "load", "dump", "parse", "search", "findall", "finditer",
+        "sub", "split", "rsplit", "splitlines", "strip", "lstrip", "rstrip", "join",
+        "startswith", "endswith", "lower", "upper", "isdigit", "isalpha", "isalnum",
+        "compress", "decompress", "append", "extend", "pop", "get", "setdefault",
+        "items", "keys", "values", "update", "add", "discard", "count", "index",
+        "sleep", "wait", "wait_for", "spawn", "acquire", "release",
+        "log", "info", "warning", "error", "debug",
+    }
+)
+
+_ALWAYS_PRESERVED_TOKENS: frozenset[str] = _KEYWORDS | (_OPERATIONAL_PRIMITIVES - _MEMBER_OR_CALL_PRIMITIVES)
 _PRESERVED_TOKENS: frozenset[str] = _KEYWORDS | _OPERATIONAL_PRIMITIVES
 
-# Regex for universal (non-Python) single-pass lexer
+# Language-aware single-pass lexers for non-Python and Python-fallback blind normalization.
+# 1. C/C++/Rust/Go/Zig/Java/C#: C++14 digit separators (1'000) in number, strict char literals (never swallow Rust 'a lifetimes or prose apostrophes)
+_CHAR_LIT_RX = r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'"
+_NUM_LIT_RX = r"0[xXbBoO][0-9a-fA-F_']+[uUlLfF]*|\d+(?:'\d+)*(?:\.\d+(?:'\d+)*)?(?:[eE][+-]?\d+)?[uUlLfF]*"
+
 _GENERIC_LEX_RX = re.compile(
     r"(?P<block_comment>/\*[\s\S]*?\*/)"
     r"|(?P<line_comment>//[^\n]*)"
-    r"|(?P<string>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"
-    r"|(?P<number>0[xXbBoO][0-9a-fA-F_]+[uUlLfF]*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[uUlLfF]*)"
+    r"|(?P<string>\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`|" + _CHAR_LIT_RX + r")"
+    r"|(?P<number>" + _NUM_LIT_RX + r")"
     r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
     r"|(?P<other>[^A-Za-z0-9_\"'`/]+|/)"
 )
 
+# 2. JS/TS/SQL/Shell/Ruby: single-quoted strings allowed on single line (still avoids multi-line swallowing)
+_JS_LEX_RX = re.compile(
+    r"(?P<block_comment>/\*[\s\S]*?\*/)"
+    r"|(?P<line_comment>//[^\n]*)"
+    r"|(?P<string>\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)"
+    r"|(?P<number>" + _NUM_LIT_RX + r")"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<other>[^A-Za-z0-9_\"'`/]+|/)"
+)
+
+# 3. Prose / Markdown: do NOT treat apostrophes or backticks as opaque strings so backticked code symbols normalize
+_PROSE_LEX_RX = re.compile(
+    r"(?P<block_comment><!--[\s\S]*?-->)"
+    r"|(?P<string>\"(?:\\.|[^\"\\\n])*\")"
+    r"|(?P<number>\d+(?:\.\d+)?)"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<other>[^A-Za-z0-9_\"<]+|<)"
+)
+
+# 4. Python fallback (for truncated mid-block grains where tokenize raises IndentationError/TokenError)
+_PY_FALLBACK_LEX_RX = re.compile(
+    r"(?P<line_comment>#[^\n]*)"
+    r"|(?P<docstring>\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"
+    r"|(?P<string>[rRuUbBfF]{0,2}(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'))"
+    r"|(?P<number>" + _NUM_LIT_RX + r")"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<other>[^A-Za-z0-9_\"'#]+|#)"
+)
+
 _PY_SUFFIXES: frozenset[str] = frozenset({".py", ".pyi", ".pyw"})
+_JS_LIKE_SUFFIXES: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".sql", ".sh", ".bash", ".zsh", ".rb", ".php"})
+_PROSE_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc"})
 
 # ------------------------------------------------------------------ Data Models
 
@@ -282,12 +342,28 @@ def _alpha_normalize_python(
     v_counter = 0
     comments_stripped = 0
 
-    def rename(tok_str: str, is_def_slot: bool) -> str:
+    def rename(tok_str: str, is_def_slot: bool, is_member_access: bool, is_call: bool) -> str:
         nonlocal f_counter, v_counter
-        if tok_str in _PRESERVED_TOKENS:
-            return tok_str
         if tok_str.startswith("__") and tok_str.endswith("__"):
             return tok_str
+        if not is_def_slot:
+            if tok_str in _ALWAYS_PRESERVED_TOKENS:
+                return tok_str
+            # Preserve member access (`obj.read()`) as operational primitive,
+            # but honor established local bindings / defined_names on bare calls (`def read(x): return read(x-1)`).
+            if is_member_access and tok_str in _MEMBER_OR_CALL_PRIMITIVES:
+                return tok_str
+            if not is_member_access and (tok_str in reverse or tok_str in defined_names):
+                existing_local = reverse.get(tok_str)
+                if existing_local is not None:
+                    return existing_local
+                alias = f"f{f_counter}"
+                f_counter += 1
+                reverse[tok_str] = alias
+                forward[alias] = tok_str
+                return alias
+            if is_call and tok_str in _MEMBER_OR_CALL_PRIMITIVES:
+                return tok_str
         existing = reverse.get(tok_str)
         if existing is not None:
             return existing
@@ -306,24 +382,57 @@ def _alpha_normalize_python(
     if not lines:
         return "", forward, reverse, 0
 
-    # Identify docstring string tokens: first standalone STRING statement at module or right after INDENT.
+    # Identify docstring string tokens: standalone STRING statement (including implicitly
+    # concatenated or parenthesized strings) at module start, right after INDENT, or
+    # single-line suite right after `:` (`def f(): """doc"""`).
     docstring_indices: set[int] = set()
     if strip_docstrings:
         prev_sig = tokenize.INDENT  # start of module behaves like start of block
-        for idx, tok in enumerate(tokens):
-            ttype = tok.type
+        prev_str = ""
+        n_t = len(tokens)
+        idx = 0
+        while idx < n_t:
+            tok = tokens[idx]
+            ttype, tstr = tok.type, tok.string
             if ttype in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENCODING):
+                idx += 1
                 continue
-            if ttype == tokenize.STRING and prev_sig in (tokenize.INDENT,):
-                # Check next non-comment token is NEWLINE/NL/ENDMARKER
-                nxt = None
-                for j in range(idx + 1, len(tokens)):
-                    if tokens[j].type != tokenize.COMMENT:
-                        nxt = tokens[j].type
+            at_doc_pos = (prev_sig == tokenize.INDENT) or (prev_sig == tokenize.OP and prev_str == ":")
+            if at_doc_pos and (ttype == tokenize.STRING or (ttype == tokenize.OP and tstr == "(")):
+                j = idx
+                str_hits: list[int] = []
+                paren_depth = 0
+                valid_doc = True
+                while j < n_t:
+                    tj = tokens[j]
+                    if tj.type in (tokenize.NL, tokenize.COMMENT):
+                        j += 1
+                        continue
+                    if tj.type == tokenize.STRING:
+                        str_hits.append(j)
+                        j += 1
+                        continue
+                    if tj.type == tokenize.OP and tj.string == "(":
+                        paren_depth += 1
+                        j += 1
+                        continue
+                    if tj.type == tokenize.OP and tj.string == ")" and paren_depth > 0:
+                        paren_depth -= 1
+                        j += 1
+                        continue
+                    if paren_depth == 0 and tj.type in (tokenize.NEWLINE, tokenize.ENDMARKER, tokenize.DEDENT):
                         break
-                if nxt in (tokenize.NEWLINE, tokenize.NL, tokenize.ENDMARKER):
-                    docstring_indices.add(idx)
+                    valid_doc = False
+                    break
+                if valid_doc and str_hits and paren_depth == 0:
+                    docstring_indices.update(str_hits)
+                    prev_sig = tokenize.STRING
+                    prev_str = ""
+                    idx = j
+                    continue
             prev_sig = ttype
+            prev_str = tstr
+            idx += 1
 
     # Build character-offset replacements line by line to preserve exact indentation & formatting.
     # Map (row 1-based, col 0-based) -> replacement edits per line.
@@ -342,8 +451,40 @@ def _alpha_normalize_python(
             return len(source)
         return line_offsets[row - 1] + col
 
+    _fstr_prefix_rx = re.compile(r"^[rRuUbBfF]*[fF][rRuUbBfF]*['\"]")
+    _fstr_expr_rx = re.compile(r"(?<!\{)\{([^{}]+)\}(?!\})")
+    _fstr_ident_rx = re.compile(r"(?P<dot>\.)?(?P<id>[A-Za-z_][A-Za-z0-9_]*)(?P<call>\s*\()?")
+
+    def _blind_fstring(raw_lit: str) -> str:
+        if not _fstr_prefix_rx.match(raw_lit):
+            return raw_lit
+
+        def _rep_expr(m: re.Match[str]) -> str:
+            inner = m.group(1)
+            # Split optional format spec (`:02d`) or conversion (`!r`) cleanly at top level
+            expr_part = inner
+            suffix = ""
+            for sep_idx, ch in enumerate(inner):
+                if ch in ("!", ":"):
+                    expr_part = inner[:sep_idx]
+                    suffix = inner[sep_idx:]
+                    break
+
+            def _rep_id(im: re.Match[str]) -> str:
+                dot = im.group("dot") or ""
+                ident = im.group("id")
+                call = im.group("call") or ""
+                aliased = rename(ident, False, bool(dot), bool(call))
+                return f"{dot}{aliased}{call}"
+
+            return "{" + _fstr_ident_rx.sub(_rep_id, expr_part) + suffix + "}"
+
+        return _fstr_expr_rx.sub(_rep_expr, raw_lit)
+
     edits: list[tuple[int, int, str]] = []
     expect_def_name = False
+    prev_op = ""
+    n_toks = len(tokens)
     for idx, tok in enumerate(tokens):
         ttype, tstr, start, end, _ = tok
         if ttype == tokenize.COMMENT:
@@ -355,16 +496,36 @@ def _alpha_normalize_python(
             edits.append((to_offset(start), to_offset(end), '""'))
             comments_stripped += 1
             continue
+        if ttype == tokenize.STRING:
+            blinded_lit = _blind_fstring(tstr)
+            if blinded_lit != tstr:
+                edits.append((to_offset(start), to_offset(end), blinded_lit))
+            expect_def_name = False
+            prev_op = ""
+            continue
         if ttype == tokenize.NAME:
             if tstr in ("def", "class"):
                 expect_def_name = True
+                prev_op = ""
                 continue
-            alias = rename(tstr, expect_def_name)
+            # Python 3.12+ PEP 701 f-string conversion specifiers (`!r`, `!s`, `!a`) must stay literal
+            if prev_op == "!" and tstr in ("r", "s", "a"):
+                expect_def_name = False
+                prev_op = ""
+                continue
+            next_is_call = (idx + 1 < n_toks and tokens[idx + 1].type == tokenize.OP and tokens[idx + 1].string == "(")
+            is_member = prev_op == "."
+            alias = rename(tstr, expect_def_name, is_member, next_is_call)
             expect_def_name = False
+            prev_op = ""
             if alias != tstr:
                 edits.append((to_offset(start), to_offset(end), alias))
+        elif ttype == tokenize.OP:
+            expect_def_name = False
+            prev_op = tstr
         elif ttype not in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
             expect_def_name = False
+            prev_op = ""
 
     if not edits:
         out = source
@@ -384,8 +545,6 @@ def _alpha_normalize_python(
     if strip_comments:
         # Remove empty comment-only lines cleanly without collapsing code layout.
         cleaned_lines = [ln.rstrip() for ln in out.splitlines()]
-        out = "\n".join(ln for ln in cleaned_lines if ln.strip() or not strip_comments)
-        # Keep non-empty lines; preserve blank lines only between code blocks (collapse runs > 1).
         out = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip("\n")
 
     return out, forward, reverse, comments_stripped
@@ -397,18 +556,34 @@ def _alpha_normalize_generic(
     defined_names: frozenset[str],
     strip_comments: bool,
     fn_start_index: int = 0,
+    path: str = "",
+    python_fallback: bool = False,
 ) -> tuple[str, dict[str, str], dict[str, str], int]:
-    """Single-pass string- and comment-aware alpha-normalizer for C/C++/TS/JS/Rust/Go/Java."""
+    """Single-pass string- and comment-aware alpha-normalizer for C/C++/TS/JS/Rust/Go/Java/MD/Py-fallback."""
     reverse: dict[str, str] = {}
     forward: dict[str, str] = {}
     f_counter = fn_start_index
     v_counter = 0
     comments_stripped = 0
 
-    def rename(ident: str, is_def_slot: bool) -> str:
+    def rename(ident: str, is_def_slot: bool, is_member_access: bool, is_call: bool) -> str:
         nonlocal f_counter, v_counter
-        if ident in _PRESERVED_TOKENS:
-            return ident
+        if not is_def_slot:
+            if ident in _ALWAYS_PRESERVED_TOKENS:
+                return ident
+            if is_member_access and ident in _MEMBER_OR_CALL_PRIMITIVES:
+                return ident
+            if not is_member_access and (ident in reverse or ident in defined_names):
+                existing_local = reverse.get(ident)
+                if existing_local is not None:
+                    return existing_local
+                alias = f"f{f_counter}"
+                f_counter += 1
+                reverse[ident] = alias
+                forward[alias] = ident
+                return alias
+            if is_call and ident in _MEMBER_OR_CALL_PRIMITIVES:
+                return ident
         existing = reverse.get(ident)
         if existing is not None:
             return existing
@@ -422,9 +597,23 @@ def _alpha_normalize_generic(
         forward[alias] = ident
         return alias
 
+    ext = Path(path).suffix.lower() if path else ""
+    if python_fallback:
+        lex_rx = _PY_FALLBACK_LEX_RX
+    elif ext in _PROSE_SUFFIXES:
+        lex_rx = _PROSE_LEX_RX
+    elif ext in _JS_LIKE_SUFFIXES:
+        lex_rx = _JS_LEX_RX
+    else:
+        lex_rx = _GENERIC_LEX_RX
+
+    def_keywords = ("def", "fn", "func", "function", "class", "struct", "enum", "trait", "interface")
     out_parts: list[str] = []
+    matches = list(lex_rx.finditer(source))
+    n_m = len(matches)
     prev_ident = ""
-    for m in _GENERIC_LEX_RX.finditer(source):
+    prev_punct = ""
+    for m_idx, m in enumerate(matches):
         kind = m.lastgroup
         tok = m.group(0)
         if kind in ("block_comment", "line_comment"):
@@ -435,14 +624,34 @@ def _alpha_normalize_generic(
                 continue
             out_parts.append(tok)
             continue
+        if kind == "docstring":
+            if strip_comments:
+                comments_stripped += 1
+                out_parts.append('""')
+                continue
+            out_parts.append(tok)
+            continue
         if kind == "ident":
-            is_def = prev_ident in ("fn", "func", "function", "class", "struct", "enum", "trait", "interface")
-            out_parts.append(rename(tok, is_def))
+            is_def = prev_ident in def_keywords
+            next_is_call = False
+            if m_idx + 1 < n_m:
+                nxt_tok = matches[m_idx + 1].group(0).lstrip()
+                next_is_call = nxt_tok.startswith("(")
+            # Exclude `..` (Rust ranges) and `...` (JS/TS spread/rest) from member-access detection
+            is_member = (
+                prev_punct == "."
+                or prev_punct.endswith(("->", "::"))
+                or (prev_punct.endswith(".") and not prev_punct.endswith(".."))
+            )
+            out_parts.append(rename(tok, is_def, is_member, next_is_call))
             prev_ident = tok
+            prev_punct = ""
         else:
             out_parts.append(tok)
-            if tok.strip():
+            st = tok.strip()
+            if st:
                 prev_ident = ""
+                prev_punct = st
 
     out = "".join(out_parts)
     if strip_comments:
@@ -465,7 +674,15 @@ def alpha_normalize_source(
     Keywords, primitive/stdlib types, operators, literals, and OS/IO/DB/crypto sinks stay
     intact so the operational *prime* remains 100% readable without name-priming bias.
     """
-    def_set = frozenset(n for n in defined_names if n)
+    expanded_defs: list[str] = []
+    for n in defined_names:
+        if not n:
+            continue
+        expanded_defs.append(n)
+        bare = n.rsplit(".", 1)[-1].rsplit("::", 1)[-1].split("@L", 1)[0]
+        if bare and bare != n:
+            expanded_defs.append(bare)
+    def_set = frozenset(expanded_defs)
     raw_tok = estimate_tokens(source)
     if _is_python_path(path):
         try:
@@ -477,18 +694,31 @@ def alpha_normalize_source(
                 fn_start_index=fn_start_index,
             )
         except (tokenize.TokenError, IndentationError):
-            blind_src, fwd, rev, n_comm = _alpha_normalize_generic(
-                source,
-                defined_names=def_set,
-                strip_comments=strip_comments,
-                fn_start_index=fn_start_index,
-            )
+            dedented = textwrap.dedent(source)
+            try:
+                blind_src, fwd, rev, n_comm = _alpha_normalize_python(
+                    dedented,
+                    defined_names=def_set,
+                    strip_comments=strip_comments,
+                    strip_docstrings=strip_docstrings,
+                    fn_start_index=fn_start_index,
+                )
+            except (tokenize.TokenError, IndentationError):
+                blind_src, fwd, rev, n_comm = _alpha_normalize_generic(
+                    source,
+                    defined_names=def_set,
+                    strip_comments=strip_comments,
+                    fn_start_index=fn_start_index,
+                    path=path,
+                    python_fallback=True,
+                )
     else:
         blind_src, fwd, rev, n_comm = _alpha_normalize_generic(
             source,
             defined_names=def_set,
             strip_comments=strip_comments,
             fn_start_index=fn_start_index,
+            path=path,
         )
     return BlindNormalization(
         blind_source=blind_src,
@@ -518,8 +748,8 @@ def alpha_normalize_signature(
     fn_start_index: int = 0,
 ) -> str:
     """Alpha-normalize a single-line signature stub, keeping types/arity and stripping names."""
-    # Drop inline trailing doc/comment trailers (` // ...` or ` # ...`) from stubs in blind mode
-    sig = re.sub(r"\s+(?://|#)\s+.*$", "", signature).strip()
+    # Quote-aware comment stripping happens inside alpha_normalize_source (never regex-chop inside string defaults).
+    sig = signature.strip()
     defined = (symbol_name,) if symbol_name else ()
     norm = alpha_normalize_source(
         sig,
@@ -537,6 +767,7 @@ def render_blind_skeleton(
     sources_by_path: Mapping[str, str],
     *,
     position_independent: bool = False,
+    path_order: Sequence[str] | None = None,
 ) -> BlindSkeletonResult:
     """Render a blind, address-only skeleton with zero path/symbol name leakage.
 
@@ -557,6 +788,10 @@ def render_blind_skeleton(
         path_to_alias[path] = al
         file_map[al] = path
         return al
+
+    if path_order:
+        for p_ord in path_order:
+            alias_for(p_ord)
 
     out: list[str] = []
     last_path: str | None = None

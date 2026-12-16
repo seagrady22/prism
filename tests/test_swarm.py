@@ -396,7 +396,10 @@ def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: P
 
 
 def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> None:
-    import tomllib
+    try:
+        import tomllib  # Python 3.11+ stdlib
+    except ImportError:
+        tomllib = None
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -409,14 +412,19 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     assert resolve_codex_model("sol") == "gpt-6.2-sol"
     assert resolve_codex_model("gpt-6.4-preview") == "gpt-6.4-preview"
 
-    # 2. Hardened TOML config parses cleanly with stdlib tomllib and confines --root to repo
+    # 2. Hardened TOML config parses cleanly with stdlib tomllib (3.11+) and confines --root to repo
     toml_txt = build_prism_codex_mcp_toml([repo])
-    parsed_toml = tomllib.loads(toml_txt)
-    srv = parsed_toml["mcp_servers"]["prism"]
-    assert srv["enabled"] is True
-    assert "-m" in srv["args"] and "prism.mcp_server" in srv["args"]
-    assert str(repo.resolve()) in srv["args"]
-    assert "PYTHONPATH" in srv["env"]
+    if tomllib is not None:
+        parsed_toml = tomllib.loads(toml_txt)
+        srv = parsed_toml["mcp_servers"]["prism"]
+        assert srv["enabled"] is True
+        assert "-m" in srv["args"] and "prism.mcp_server" in srv["args"]
+        assert str(repo.resolve()) in srv["args"]
+        assert "PYTHONPATH" in srv["env"]
+    else:
+        assert "[mcp_servers.prism]" in toml_txt
+        assert "prism.mcp_server" in toml_txt
+        assert str(repo.resolve()) in toml_txt
 
     # 3. build_codex_argv enforces sandbox security & wires prism-mcp + strict server disables
     with pytest.raises(SecurityError, match="sandbox"):
@@ -510,7 +518,10 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     # 5. CLI `tag-team mcp-config --format toml` emits valid TOML
     toml_out = tmp_path / "codex.prism.toml"
     assert swarm_main(["mcp-config", "--root", str(repo), "--format", "toml", "--out", str(toml_out)]) == 0
-    assert "prism" in tomllib.loads(toml_out.read_text(encoding="utf-8"))["mcp_servers"]
+    if tomllib is not None:
+        assert "prism" in tomllib.loads(toml_out.read_text(encoding="utf-8"))["mcp_servers"]
+    else:
+        assert "[mcp_servers.prism]" in toml_out.read_text(encoding="utf-8")
 
 
 def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

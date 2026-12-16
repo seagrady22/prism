@@ -23,17 +23,28 @@ import prism
 from prism import (
     FrozenPrefixSession,
     NodeBroker,
+    alpha_normalize_source,
+    analyze_name_prime_delta,
     compress_skeleton,
     extract_call_edges,
     extract_skeleton,
     hydrate_spans,
+    render_blind_skeleton,
     render_skeleton,
 )
+from prism.lambdaphone import focus_lambdaphones
+from prism.mcp_server import PrismMCPServer
+from prism.platonic_hz import analyze_source_fft
 
 src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
 events = extract_skeleton(src, 'app/demo.py')
 edges = extract_call_edges(events, {'app/demo.py': src})
 assert edges
+assert alpha_normalize_source(src, 'app/demo.py').ident_map['f0'] == 'helper'
+assert analyze_name_prime_delta('helper', src, path='app/demo.py').phase_delta >= 0.0
+assert analyze_source_fft(src).spectral_centroid_hz >= 0.0
+assert focus_lambdaphones('helper', {'app/demo.py': src}).hits
+assert callable(PrismMCPServer)
 sess = FrozenPrefixSession(events, {'app/demo.py': src})
 t1 = sess.turn_one()
 t2 = sess.append_delta(hydrate_ids=['app/demo.py::helper'])

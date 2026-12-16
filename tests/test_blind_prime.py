@@ -270,3 +270,377 @@ def test_blind_prime_is_zero_dependency() -> None:
         check=True,
     )
     assert "BLIND_ZERO_DEP_OK" in proc.stdout
+
+
+def test_prism_packet_blind_mode_across_all_five_modes_and_cache_isolation(tmp_path: Path) -> None:
+    import pytest
+
+    repo = tmp_path / "blind_pkt_repo"
+    repo.mkdir()
+    # Two files with DIFFERENT secret paths and DIFFERENT function/variable names,
+    # containing one structurally identical operational prime (exact binning sort) plus distinct logic.
+    f_alpha = repo / "acme_alpha_engine.py"
+    f_alpha.write_text(
+        "import hashlib\n"
+        "from acme_internal_secret import vault_key\n\n"
+        "def acme_bin_collapse_alpha(records: list[int], bucket_cap: int) -> list[int]:\n"
+        "    counts = [0] * bucket_cap\n"
+        "    for item in records:\n"
+        "        if 0 <= item < bucket_cap:\n"
+        "            counts[item] += 1\n"
+        "    out = []\n"
+        "    for idx in range(bucket_cap):\n"
+        "        if counts[idx] > 0:\n"
+        "            out.extend([idx] * counts[idx])\n"
+        "    return out\n\n"
+        "def acme_verify_digest_alpha(payload: bytes, expected_sig: str) -> bool:\n"
+        "    digest = hashlib.sha256(payload).hexdigest()\n"
+        "    if not expected_sig:\n"
+        "        raise ValueError('missing')\n"
+        "    return digest == expected_sig\n",
+        encoding="utf-8",
+    )
+    f_beta = repo / "zeta_beta_pipeline.py"
+    f_beta.write_text(
+        "import hashlib\n"
+        "from zeta_private_mod import secret_salt\n\n"
+        "def zeta_histogram_rebuild_beta(values: list[int], max_slot: int) -> list[int]:\n"
+        "    bins = [0] * max_slot\n"
+        "    for val in values:\n"
+        "        if 0 <= val < max_slot:\n"
+        "            bins[val] += 1\n"
+        "    result = []\n"
+        "    for k in range(max_slot):\n"
+        "        if bins[k] > 0:\n"
+        "            result.extend([k] * bins[k])\n"
+        "    return result\n\n"
+        "def zeta_retry_gate_beta(attempts: int, limit: int, backlog: int) -> int:\n"
+        "    if attempts < 0:\n"
+        "        raise ValueError('neg')\n"
+        "    if attempts >= limit:\n"
+        "        return 0\n"
+        "    if backlog > 100:\n"
+        "        return max(1, limit - attempts)\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    secret_tokens = (
+        "acme_alpha_engine",
+        "zeta_beta_pipeline",
+        "acme_bin_collapse_alpha",
+        "zeta_histogram_rebuild_beta",
+        "acme_verify_digest_alpha",
+        "zeta_retry_gate_beta",
+        "acme_internal_secret",
+        "zeta_private_mod",
+    )
+
+    # 1. Invalid blind type rejected cleanly
+    with pytest.raises(ValueError, match="blind"):
+        srv.tool_prism_packet({"paths": ["acme_alpha_engine.py"], "task": "audit", "blind": "yes"})
+
+    # 2. mode="skeleton" — cache isolation (named first, then blind must NOT return cached named text)
+    pk_named = srv.tool_prism_packet(
+        {"paths": ["acme_alpha_engine.py", "zeta_beta_pipeline.py"], "task": "audit hashlib", "mode": "skeleton"}
+    )
+    assert "acme_alpha_engine" in pk_named["packet"]
+    pk_blind = srv.tool_prism_packet(
+        {
+            "paths": ["acme_alpha_engine.py", "zeta_beta_pipeline.py"],
+            "task": "audit hashlib",
+            "mode": "skeleton",
+            "blind": True,
+        }
+    )
+    assert pk_blind["ok"] is True and pk_blind["blind"] is True
+    assert pk_blind["raw_passthrough_files"] == []
+    assert pk_blind["blind_file_map"] == {"@F0": "acme_alpha_engine.py", "@F1": "zeta_beta_pipeline.py"}
+    assert "@F0 (.py)" in pk_blind["packet"] and "@F1 (.py)" in pk_blind["packet"]
+    for tok in secret_tokens:
+        assert tok not in pk_blind["packet"], f"leaked {tok!r} in blind skeleton packet"
+
+    # Single tiny file must NOT raw-passthrough when blind=True
+    pk_single_blind = srv.tool_prism_packet(
+        {"paths": ["acme_alpha_engine.py"], "task": "audit hashlib", "mode": "skeleton", "blind": True}
+    )
+    assert pk_single_blind["raw_passthrough_files"] == []
+    assert "acme_verify_digest_alpha" not in pk_single_blind["packet"]
+
+    # 3. mode="mid_side" — renamed structurally identical primes collapse into MID · Identical!
+    ms_blind = srv.tool_prism_packet(
+        {
+            "paths": ["acme_alpha_engine.py", "zeta_beta_pipeline.py"],
+            "task": "compare structure",
+            "mode": "mid_side",
+            "blind": True,
+        }
+    )
+    assert ms_blind["ok"] is True and ms_blind["blind"] is True
+    assert ms_blind["shared_identical_blocks"] >= 1
+    assert ms_blind["blind_file_map"] == {"@F0": "acme_alpha_engine.py", "@F1": "zeta_beta_pipeline.py"}
+    assert "blind=on" in ms_blind["packet"]
+    for tok in secret_tokens:
+        assert tok not in ms_blind["packet"], f"leaked {tok!r} in blind mid_side packet"
+
+    # 4. mode="vocoder" — zero path/symbol leakage in full, stub, and @ring_diff_untested
+    voc_blind = srv.tool_prism_packet(
+        {
+            "paths": ["acme_alpha_engine.py", "zeta_beta_pipeline.py"],
+            "task": "cross-modulate retry and digest",
+            "mode": "vocoder",
+            "blind": True,
+        }
+    )
+    assert voc_blind["ok"] is True and voc_blind["blind"] is True
+    assert "blind=on" in voc_blind["packet"]
+    assert voc_blind["blind_file_map"]["@F0"] == "acme_alpha_engine.py"
+    assert voc_blind["blind_file_map"]["@F1"] == "zeta_beta_pipeline.py"
+    for tok in secret_tokens:
+        assert tok not in voc_blind["packet"], f"leaked {tok!r} in blind vocoder packet"
+
+    # 5. mode="ambisonic" — zero leakage across VBAP and W/X/Y/Z channels, identical prime in W
+    amb_blind = srv.tool_prism_packet(
+        {
+            "paths": ["acme_alpha_engine.py", "zeta_beta_pipeline.py"],
+            "task": "compare hashlib and retry",
+            "mode": "ambisonic",
+            "blind": True,
+        }
+    )
+    assert amb_blind["ok"] is True and amb_blind["blind"] is True
+    assert amb_blind["bformat"]["shared_identical_blocks"] >= 1
+    for tok in secret_tokens:
+        assert tok not in amb_blind["packet"], f"leaked {tok!r} in blind ambisonic packet"
+
+    # 6. mode="granular" — zero path/symbol leakage and deduplicates renamed identical grains
+    gc_blind = srv.tool_prism_packet(
+        {
+            "paths": ["acme_alpha_engine.py", "zeta_beta_pipeline.py"],
+            "task": "range extend ValueError",
+            "mode": "granular",
+            "blind": True,
+        }
+    )
+    assert gc_blind["ok"] is True and gc_blind["blind"] is True
+    assert "blind=on" in gc_blind["packet"]
+    for tok in secret_tokens:
+        assert tok not in gc_blind["packet"], f"leaked {tok!r} in blind granular packet"
+
+    # 7. tools/list JSON schema remains strictly < 1,000 tokens with prism_packet.blind included
+    resp_list = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    raw_schema = json.dumps(resp_list, separators=(",", ":"), ensure_ascii=False)
+    assert len(raw_schema) / 4.0 < 1000.0
+    pkt_def = [t for t in resp_list["result"]["tools"] if t["name"] == "prism_packet"][0]
+    assert pkt_def["inputSchema"]["properties"]["blind"] == {"type": "boolean"}
+
+
+def test_skeptic_regressions_recursive_fstring_tight_budget_and_cache_budget(tmp_path: Path) -> None:
+    # 1. Recursive primitive-named functions keep recursive call identity while member access stays intact
+    py_rec = "def read(x, stream):\n    return stream.read(1) if x == 0 else read(x - 1, stream)\n"
+    norm_py = alpha_normalize_source(py_rec, "rec.py", defined_names=("read",))
+    assert "def f0(v0, v1):" in norm_py.blind_source
+    assert "v1.read(1)" in norm_py.blind_source
+    assert "f0(v0 - 1, v1)" in norm_py.blind_source
+
+    cpp_rec = "int read(int size) { return size > 0 ? read(size - 1) : 0; }\n"
+    norm_cpp = alpha_normalize_source(cpp_rec, "rec.cpp", defined_names=("read",))
+    assert "int f0(int v0)" in norm_cpp.blind_source
+    assert "f0(v0 - 1)" in norm_cpp.blind_source
+
+    # 2. Python f-string interpolations never leak parameter names and keep !r/!s/!a specifiers intact
+    py_fstr = 'def secret_fn(user_ssn):\n    return f"hi {user_ssn} {user_ssn!r}"\n'
+    norm_fstr = alpha_normalize_source(py_fstr, "fstr.py", defined_names=("secret_fn",))
+    assert "user_ssn" not in norm_fstr.blind_source
+    assert 'f"hi {v0} {v0!r}"' in norm_fstr.blind_source
+
+    # 3. Strict budget_tokens=128 ceiling across all 5 prism_packet modes
+    repo = tmp_path / "tight_repo"
+    repo.mkdir()
+    (repo / "big_a.py").write_text(
+        "\n".join(
+            f"def secret_alpha_{i}(x, y):\n    if x > {i}:\n        return x + y + {i}\n    return y\n"
+            for i in range(30)
+        ),
+        encoding="utf-8",
+    )
+    (repo / "big_b.py").write_text(
+        "\n".join(
+            f"def secret_beta_{i}(a, b):\n    if a > {i}:\n        return a * b + {i}\n    return b\n"
+            for i in range(30)
+        ),
+        encoding="utf-8",
+    )
+    srv = PrismMCPServer(allowed_roots=[str(repo)])
+    for mode in ("skeleton", "vocoder", "mid_side", "ambisonic", "granular"):
+        res = srv.tool_prism_packet(
+            {
+                "paths": ["big_a.py", "big_b.py"],
+                "task": "return",
+                "mode": mode,
+                "budget_tokens": 128,
+                "blind": True,
+            }
+        )
+        assert res["ok"] is True
+        assert res["packet_tokens"] <= 128, f"{mode} overran budget: {res['packet_tokens']}"
+        assert "secret_alpha_" not in res["packet"] and "secret_beta_" not in res["packet"]
+
+    # 4. bounded_slack cache hit syncs requested budget_tokens in metadata and rendered footer
+    p1 = srv.tool_prism_packet({"paths": ["big_a.py"], "task": "return", "mode": "skeleton", "budget_tokens": 512})
+    p2 = srv.tool_prism_packet({"paths": ["big_a.py"], "task": "return", "mode": "skeleton", "budget_tokens": 490})
+    assert p1["ok"] is True and p2["ok"] is True
+    assert p2["budget_tokens"] == 490
+    assert "| budget=490 tok" in p2["packet"]
+
+
+def test_neon_skeptic_regressions_p0_p1_p2(tmp_path: Path) -> None:
+    from prism.blind_prime import alpha_normalize_signature
+    from prism.dsp_fx import ambisonic_bformat_encode
+    from prism.skeleton_types import SkeletonEvent
+
+    # P0-1: prism_skeleton forwards blind=True to all 4 non-skeleton modes
+    r_p0 = tmp_path / "p0_repo"
+    r_p0.mkdir()
+    (r_p0 / "acme_vault.py").write_text(
+        "def acme_secret_fn(x: str) -> str:\n    return x.upper()\n", encoding="utf-8"
+    )
+    (r_p0 / "zeta_vault.py").write_text(
+        "def zeta_secret_fn(y: str) -> str:\n    return y.upper()\n", encoding="utf-8"
+    )
+    srv0 = PrismMCPServer(allowed_roots=[str(r_p0)])
+    for m in ("mid_side", "vocoder", "ambisonic", "granular"):
+        res = srv0.tool_prism_skeleton(
+            {"paths": ["acme_vault.py", "zeta_vault.py"], "task": "upper acme_vault", "mode": m, "blind": True}
+        )
+        assert res["ok"] is True and res.get("blind") is True, m
+        assert "blind_file_map" in res, m
+        for leak in ("acme_vault", "zeta_vault", "acme_secret_fn", "zeta_secret_fn"):
+            assert leak not in res["packet"], f"P0-1 leak {leak!r} in prism_skeleton(mode={m}, blind=True)"
+
+    # P0-2: mid_side Fuzzy Mid Clustering never leaks raw const tables / docstrings / diffs
+    r_fz = tmp_path / "fuzzy_repo"
+    r_fz.mkdir()
+    (r_fz / "alpha_cfg.py").write_text(
+        "ACME_SECRET_PIPELINE = (\n"
+        "    'alpha_stage_one', 'shared_stage_two', 'shared_stage_three',\n"
+        "    'shared_stage_four', 'shared_stage_five', 'shared_stage_six',\n"
+        "    'shared_stage_seven', 'shared_stage_eight', 'shared_stage_nine',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    (r_fz / "beta_cfg.py").write_text(
+        "ZETA_SECRET_PIPELINE = (\n"
+        "    'beta_stage_one', 'shared_stage_two', 'shared_stage_three',\n"
+        "    'shared_stage_four', 'shared_stage_five', 'shared_stage_six',\n"
+        "    'shared_stage_seven', 'shared_stage_eight', 'shared_stage_nine',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    srv_fz = PrismMCPServer(allowed_roots=[str(r_fz)])
+    ms_fz = srv_fz.tool_prism_packet(
+        {"paths": ["alpha_cfg.py", "beta_cfg.py"], "task": "pipeline", "mode": "mid_side", "blind": True}
+    )
+    assert "ACME_SECRET_PIPELINE" not in ms_fz["packet"]
+    assert "ZETA_SECRET_PIPELINE" not in ms_fz["packet"]
+
+    # P1-1: Rust lifetimes, C++14 digit separators, and Markdown backticks/apostrophes never leak
+    rs = alpha_normalize_source(
+        "fn acme_verify<'a>(acme_secret_token: &'a str) -> &'a str { acme_secret_token }",
+        path="auth.rs",
+    ).blind_source
+    assert "acme_verify" not in rs and "acme_secret_token" not in rs
+
+    cpp14 = alpha_normalize_source(
+        "int a = 1'000; int acme_secret_val = acme_hidden_helper(a); int b = 2'000;",
+        path="num.cpp",
+    ).blind_source
+    assert "acme_secret_val" not in cpp14 and "acme_hidden_helper" not in cpp14
+
+    md = alpha_normalize_source(
+        "Don't skip `acme_secret_deploy` in `acme_diff.py` because it's critical.",
+        path="notes.md",
+    ).blind_source
+    assert "acme_secret_deploy" not in md and "acme_diff" not in md
+
+    # P1-2: Mid-block Python grain with IndentationError still strips # comments and docstrings
+    grain_py = (
+        "        # don't leak acme_comment_secret; it's hidden\n"
+        "        return acme_val\n"
+        "def acme_next():\n"
+        '    """Acme secret docstring."""\n'
+        "    return 1\n"
+    )
+    ng = alpha_normalize_source(grain_py, path="grain.py").blind_source
+    assert "acme_comment_secret" not in ng
+    assert "Acme secret docstring" not in ng
+    assert "acme_next" not in ng and "def f0(" in ng
+
+    # P1-3: Concatenated and single-line suite Python docstrings are stripped
+    doc_py = (
+        "def acme_fn(acme_u):\n"
+        '    "doc1 acme_secret " \\\n'
+        '    "doc2"\n'
+        "    return acme_u\n"
+        'def acme_one(): """Secret acme_inline_doc"""\n'
+    )
+    nd = alpha_normalize_source(doc_py, path="doc.py").blind_source
+    assert "acme_secret" not in nd and "acme_inline_doc" not in nd
+
+    # P1-4: Task/query text is never echoed in blind packet headers
+    for mode in ("skeleton", "mid_side", "granular"):
+        res_t = srv0.tool_prism_packet(
+            {
+                "paths": ["acme_vault.py", "zeta_vault.py"],
+                "task": "upper acme_vault::acme_secret_fn",
+                "mode": mode,
+                "blind": True,
+            }
+        )
+        assert "acme_vault" not in res_t["packet"] and "acme_secret_fn" not in res_t["packet"], mode
+
+    # P1-5: C++ qualified defined_names + JS spread (...values) + Rust range (0..end)
+    cpp_m = alpha_normalize_source("int parse(int x) { return x + 1; }", path="v.cpp", defined_names=("Acme.parse",)).blind_source
+    assert "int f0(int v0)" in cpp_m
+    js_sp = alpha_normalize_source("function f(values) { return [...values]; }", path="a.js").blind_source
+    assert "values" not in js_sp
+    rs_rng = alpha_normalize_source("fn f(end: usize) { for i in 0..end {} }", path="a.rs").blind_source
+    assert "end" not in rs_rng
+
+    # P1-6: mode="mid_side" on 10-file directory with only 1 lexical match does NOT crash
+    r_dir = tmp_path / "dir10"
+    r_dir.mkdir()
+    for i in range(10):
+        body = "def unique_xyz_needle(): return 1\n" if i == 0 else f"def other_fn_{i}(): return {i}\n"
+        (r_dir / f"m{i}.py").write_text(body, encoding="utf-8")
+    srv_d = PrismMCPServer(allowed_roots=[str(r_dir)])
+    res_d = srv_d.tool_prism_packet({"paths": ["."], "task": "unique_xyz_needle", "mode": "mid_side"})
+    assert res_d["ok"] is True and len(res_d["files"]) >= 2
+
+    # P1-7: ambisonic_bformat_encode with empty event signatures does NOT raise IndexError
+    ev_empty = [
+        SkeletonEvent(
+            event_id=f"f.py::fn_{i}", path="f.py", kind="func", band="BUSINESS",
+            start_line=i + 1, end_line=i + 1, signature="", body_terms=frozenset(),
+            raw_tokens=10, full_tokens=10, stub_tokens=2, addr_tokens=2,
+            novelty_crest=0.5, section_progress=i / 12.0,
+        )
+        for i in range(12)
+    ]
+    amb_e = ambisonic_bformat_encode({"f.py": "\n".join("pass" for _ in range(12))}, {"f.py": ev_empty}, budget_tokens=250)
+    assert amb_e["packet_tokens"] <= 250
+
+    # P2-1: alpha_normalize_signature preserves default string literals containing ' # ' or ' // '
+    sig_s = alpha_normalize_signature(
+        'def acme_split(acme_arg: str = "a # b", acme_other: int = 1) -> str:',
+        path="a.py",
+        symbol_name="acme_split",
+    )
+    assert '"a # b"' in sig_s and "acme_split" not in sig_s and "acme_arg" not in sig_s and "acme_other" not in sig_s
+
+    # P2-2: tool_prism_skeleton(max_tokens=64, blind=True) strictly stays <= 64 tokens
+    sk64 = srv0.tool_prism_skeleton(
+        {"paths": ["acme_vault.py", "zeta_vault.py"], "max_tokens": 64, "passthrough_below_tokens": 0, "blind": True}
+    )
+    assert sk64["ok"] is True and sk64["skeleton_tokens"] <= 64

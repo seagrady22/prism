@@ -82,15 +82,15 @@ Measured from [`prism/skeleton.py`](https://github.com/seagrady22/prism/blob/mai
 
 ### MCP tools
 
-All 7 tool schemas fit in about 976 tokens, and [CI](https://github.com/seagrady22/prism/blob/main/.github/workflows/ci.yml) enforces a limit of 1,000.
+All 7 tool schemas fit under 1,000 tokens, and [CI](https://github.com/seagrady22/prism/blob/main/.github/workflows/ci.yml) enforces that hard ceiling.
 
 | MCP tool | What it gives your agent |
 |---|---|
-| `prism_skeleton` | Address-tagged code map; files of 400 tokens or fewer pass through unchanged |
+| `prism_skeleton` | Address-tagged code map (supports `blind=True` address-only mode); files of 400 tokens or fewer pass through unchanged |
 | `prism_hydrate` | Exact source lines by `event_ids`, line ranges (`["10-45"]`), or constants |
 | `prism_session` | Byte-frozen prompt prefix, with hydrated spans appended at the tail |
-| `prism_packet` | Budget-capped task packet that protects call-graph neighbors |
-| `prism_spectrum` | Token and risk profile, plus `audit="xray"` and `audit="llm"` scanners |
+| `prism_packet` | Budget-capped task packet (5 modes + `blind=True`) that protects call-graph neighbors |
+| `prism_spectrum` | Token and risk profile, plus `audit="xray"`, `audit="llm"`, and `audit="phase_delta"` scanners |
 | `prism_log` | Shorter `pytest`, compiler, `git diff`, and bash logs that keep the errors |
 | `prism_binary` | Inspection of `.wasm`, `.dylib`, `.so`, and `.o` files |
 
@@ -203,7 +203,7 @@ Older whole-repo and cache-cost measurements are in [Why C++ & Benchmarks](https
 
 | Directory | Runtime Dependencies | What Lives Here |
 |---|---|---|
-| [`prism/`](https://github.com/seagrady22/prism/blob/main/prism/) | **None (Python 3.10+ stdlib only)** | Production core: `cli.py`, `skeleton.py` + `skeleton_types.py`, `bands.py`, `platonic_hz.py`, `dsp_fx.py`, `mcp_server.py`, `security_gate.py`, `defects.py`, `timelapse.py`, `eidophone.py`, `lambdaphone.py`, `autocomplete.py`, `llm_anatomy.py`, `adoption_planner.py`, `log_filter.py`, `binary_xray.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`. Enforced by [`tests/test_zero_deps.py`](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py). |
+| [`prism/`](https://github.com/seagrady22/prism/blob/main/prism/) | **None (Python 3.10+ stdlib only)** | Production core: `cli.py`, `skeleton.py` + `skeleton_types.py`, `blind_prime.py`, `bands.py`, `platonic_hz.py`, `dsp_fx.py`, `mcp_server.py`, `security_gate.py`, `defects.py`, `timelapse.py`, `eidophone.py`, `lambdaphone.py`, `autocomplete.py`, `llm_anatomy.py`, `adoption_planner.py`, `log_filter.py`, `binary_xray.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`. Enforced by [`tests/test_zero_deps.py`](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py). |
 | [`scripts/`](https://github.com/seagrady22/prism/blob/main/scripts/) | Optional (`pypdf` for PDF ingest) | Open-access corpus crawlers & reproducible benchmark runners (`llm_corpus_ingest.py`, `run_llm_anatomy_audit.py`, `oss_corpus_crawler.py`). |
 | [`docs/`](https://github.com/seagrady22/prism/blob/main/docs/) | — | [**Full Docs Hub (`docs/README.md`)**](https://github.com/seagrady22/prism/blob/main/docs/README.md): [Operator Runbook](https://github.com/seagrady22/prism/blob/main/docs/running-and-working-with-prism.md), [Math & Binning](https://github.com/seagrady22/prism/blob/main/docs/binning-and-mathematics.md), [Why C++ & Benchmarks](https://github.com/seagrady22/prism/blob/main/docs/cpp-and-benchmarks.md), [Hypotheses Ledger (`H-01`..`H-15`)](https://github.com/seagrady22/prism/blob/main/docs/hypotheses-ledger.md), [`DEFENSIVE_PRIMITIVES.md`](https://github.com/seagrady22/prism/blob/main/docs/DEFENSIVE_PRIMITIVES.md), [`LLM_TRIAD_AUDIT.md`](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md), [`open-prompt-and-trajectory-benchmarks.md`](https://github.com/seagrady22/prism/blob/main/docs/open-prompt-and-trajectory-benchmarks.md), [`how-prism-works.md`](https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md), [`ROADMAP.md`](https://github.com/seagrady22/prism/blob/main/docs/ROADMAP.md). |
 | [`lab/`](https://github.com/seagrady22/prism/blob/main/lab/) | Optional (`pip install -e ".[lab]"`) | Experimental NumPy / WordNet research sandbox: FFT spectroscopy, soft-saturation envelopes, rework-risk knob simulator, ASCII fluid visualizer, C++ 3-Space & 6-Domain studies, `libticket`, `libagreement` ([`lab/README.md`](https://github.com/seagrady22/prism/blob/main/lab/README.md)). |

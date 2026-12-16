@@ -1129,6 +1129,18 @@ def _leaf_name(ev: SkeletonEvent) -> str:
     return ev.event_id.split("::", 1)[-1]
 
 
+def _blind_path_aliases(paths: Sequence[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Build deterministic `@F0`, `@F1`, ... aliases (path->alias, alias->path) for blind mode."""
+    path_to_alias: dict[str, str] = {}
+    alias_to_path: dict[str, str] = {}
+    for p in paths:
+        if p not in path_to_alias:
+            al = f"@F{len(path_to_alias)}"
+            path_to_alias[p] = al
+            alias_to_path[al] = p
+    return path_to_alias, alias_to_path
+
+
 def mid_side_encode(
     sources_by_path: Mapping[str, str],
     events_by_path: Mapping[str, Sequence[SkeletonEvent]],
@@ -1136,6 +1148,7 @@ def mid_side_encode(
     task: str = "",
     budget_tokens: int = 2_000,
     fuzzy_mid_threshold: float = 0.50,
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Ch. 10 Mid/Side (`M/S`) Matrix: emit shared core ONCE (Mid) and unique deltas per channel (Side).
 
@@ -1144,11 +1157,19 @@ def mid_side_encode(
     disable) clusters near-duplicate sections across distinct files via date-stripped
     Jaccard similarity so each repeated block emits ONCE in Mid and ONLY its compact
     unified diff lands in subsequent Side channels.
+
+    When ``blind=True``, replaces all user file paths with ``@F0``, ``@F1``, ... and
+    alpha-normalizes symbols/bodies via :mod:`prism.blind_prime` so structural primes
+    collapse identically into Mid without leaking user paths or identifier names.
     """
     paths = list(sources_by_path.keys())
     raw_total = sum(estimate_tokens(t) for t in sources_by_path.values())
     if len(paths) < 2:
         raise ValueError("mode='mid_side' requires at least 2 paths to decompose Mid (shared) vs Side (delta).")
+
+    path_to_alias, blind_file_map = _blind_path_aliases(paths) if blind else ({p: p for p in paths}, {})
+    if blind:
+        from prism.blind_prime import alpha_normalize_signature, alpha_normalize_source
 
     # 1. Shared Imports/Includes (Mid) vs Unique Imports (Side)
     imports_by_file: dict[str, list[str]] = {}
@@ -1171,6 +1192,7 @@ def mid_side_encode(
     # 2. Group code/doc events by normalized body hash (Identical Mid) and leaf symbol name (Shared Contract)
     by_hash: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
     by_leaf: dict[str, list[tuple[str, SkeletonEvent, str]]] = defaultdict(list)
+    blind_body_by_ev: dict[str, str] = {}
     all_evs: list[SkeletonEvent] = []
     for p in paths:
         src = sources_by_path[p]
@@ -1178,17 +1200,24 @@ def mid_side_encode(
             if ev.kind == "imports":
                 continue
             body = _slice_event_body(ev, src)
-            h = _norm_body_hash(body, path=p)
-            if h is not None:
-                by_hash[h].append((p, ev, body))
             leaf_nm = _leaf_name(ev)
-            if ev.kind not in ("doc", "block") and leaf_nm not in ("__doc__", "imports"):
-                by_leaf[leaf_nm].append((p, ev, body))
+            if blind:
+                b_src = alpha_normalize_source(body, path=p, defined_names=(leaf_nm,)).blind_source
+                blind_body_by_ev[ev.event_id] = b_src
+                h = _norm_body_hash(b_src, path=p)
+                if h is not None:
+                    by_hash[h].append((p, ev, b_src))
+            else:
+                h = _norm_body_hash(body, path=p)
+                if h is not None:
+                    by_hash[h].append((p, ev, body))
+                if ev.kind not in ("doc", "block") and leaf_nm not in ("__doc__", "imports"):
+                    by_leaf[leaf_nm].append((p, ev, body))
             all_evs.append(ev)
 
     rel_map: dict[str, float] = {}
     if task.strip() and all_evs:
-        scores = score_task_relevance(all_evs, task, include_path_terms=True)
+        scores = score_task_relevance(all_evs, task, include_path_terms=not blind)
         rel_map = {ev.event_id: sc for ev, sc in zip(all_evs, scores)}
 
     mid_identical_ids: set[str] = set()
@@ -1196,9 +1225,12 @@ def mid_side_encode(
     shared_identical_count = 0
 
     if shared_imports:
-        imp_preview = "\n".join(shared_imports[:18])
-        more = f"\n# (+{len(shared_imports) - 18} more shared imports)" if len(shared_imports) > 18 else ""
-        mid_blocks.append(f"## MID · Shared Imports ({len(shared_imports)} common across >=2 files)\n{imp_preview}{more}")
+        if blind:
+            mid_blocks.append(f"## MID · Shared Imports ({len(shared_imports)} common across >=2 channels)")
+        else:
+            imp_preview = "\n".join(shared_imports[:18])
+            more = f"\n# (+{len(shared_imports) - 18} more shared imports)" if len(shared_imports) > 18 else ""
+            mid_blocks.append(f"## MID · Shared Imports ({len(shared_imports)} common across >=2 files)\n{imp_preview}{more}")
 
     # Identical blocks across >= 2 distinct files -> emit ONCE in Mid
     ident_groups: list[tuple[float, str, list[tuple[str, SkeletonEvent, str]]]] = []
@@ -1211,13 +1243,18 @@ def mid_side_encode(
 
     for _, _, grp in ident_groups:
         shared_identical_count += 1
-        locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for p, ev, _ in grp[:4])
+        locs = ", ".join(f"{path_to_alias[p]}:L{ev.start_line}-L{ev.end_line}" for p, ev, _ in grp[:4])
         rep_p, rep_ev, rep_body = grp[0]
         for _, ev, _ in grp:
             mid_identical_ids.add(ev.event_id)
         # Keep compact stub if huge, full if concise
-        content = rep_body if estimate_tokens(rep_body) <= 140 else rep_ev.signature
-        mid_blocks.append(f"## MID · Identical `{_leaf_name(rep_ev)}` [{locs}]\n{content}")
+        if blind:
+            rep_sig = alpha_normalize_signature(rep_ev.signature, path=rep_p, symbol_name=_leaf_name(rep_ev))
+            content = rep_body if estimate_tokens(rep_body) <= 140 else rep_sig
+            mid_blocks.append(f"## MID · Identical [{locs}]\n{content}")
+        else:
+            content = rep_body if estimate_tokens(rep_body) <= 140 else rep_ev.signature
+            mid_blocks.append(f"## MID · Identical `{_leaf_name(rep_ev)}` [{locs}]\n{content}")
 
     # Shared symbol names with DIVERGENT implementations -> shared signature in Mid, unified diff in Side
     divergent_ids: set[str] = set()
@@ -1283,7 +1320,7 @@ def mid_side_encode(
                     or ev.event_id in divergent_ids
                 ):
                     continue
-                body = _slice_event_body(ev, src)
+                body = blind_body_by_ev[ev.event_id] if blind else _slice_event_body(ev, src)
                 toks = _prose_token_set(body)
                 if len(toks) >= 8:
                     prose_pool.append((path_order[p], p, ev, body, toks))
@@ -1349,11 +1386,16 @@ def mid_side_encode(
         for avg_jac, members in clusters:
             fuzzy_mid_clusters += 1
             _, base_p, base_ev, base_body = members[0]
-            locs = ", ".join(f"{p}:L{ev.start_line}-L{ev.end_line}" for _, p, ev, _ in members[:4])
-            content = base_body if estimate_tokens(base_body) <= 140 else base_ev.signature
-            mid_blocks.append(
-                f"## MID · Fuzzy Baseline `{_leaf_name(base_ev)}` [{locs} | jaccard={avg_jac:.2f}]\n{content}"
-            )
+            locs = ", ".join(f"{path_to_alias[p]}:L{ev.start_line}-L{ev.end_line}" for _, p, ev, _ in members[:4])
+            if blind:
+                base_sig = alpha_normalize_signature(base_ev.signature, path=base_p, symbol_name=_leaf_name(base_ev))
+                content = base_body if estimate_tokens(base_body) <= 140 else base_sig
+                mid_blocks.append(f"## MID · Fuzzy Baseline [{locs} | jaccard={avg_jac:.2f}]\n{content}")
+            else:
+                content = base_body if estimate_tokens(base_body) <= 140 else base_ev.signature
+                mid_blocks.append(
+                    f"## MID · Fuzzy Baseline `{_leaf_name(base_ev)}` [{locs} | jaccard={avg_jac:.2f}]\n{content}"
+                )
             for _, _, ev, _ in members:
                 fuzzy_mid_ids.add(ev.event_id)
             base_lines = base_body.splitlines()
@@ -1362,8 +1404,16 @@ def mid_side_encode(
                     difflib.unified_diff(
                         base_lines,
                         body.splitlines(),
-                        fromfile=f"{base_p}:{_leaf_name(base_ev)}",
-                        tofile=f"{p}:{_leaf_name(ev)}",
+                        fromfile=(
+                            f"{path_to_alias[base_p]}:L{base_ev.start_line}-L{base_ev.end_line}"
+                            if blind
+                            else f"{base_p}:{_leaf_name(base_ev)}"
+                        ),
+                        tofile=(
+                            f"{path_to_alias[p]}:L{ev.start_line}-L{ev.end_line}"
+                            if blind
+                            else f"{p}:{_leaf_name(ev)}"
+                        ),
                         n=1,
                         lineterm="",
                     )
@@ -1371,17 +1421,19 @@ def mid_side_encode(
                 if diff_lines:
                     clipped = diff_lines[:20]
                     if len(diff_lines) > 20:
-                        clipped.append(f"... (+{len(diff_lines) - 20} diff lines; hydrate {ev.event_id})")
+                        hyd_ref = f"{path_to_alias[p]}:L{ev.start_line}-L{ev.end_line}" if blind else ev.event_id
+                        clipped.append(f"... (+{len(diff_lines) - 20} diff lines; hydrate {hyd_ref})")
                     divergent_diffs[p].append("\n".join(clipped))
 
     # 3. Side Channels: unique symbols + divergent diffs per file
     side_blocks_by_file: dict[str, list[tuple[float, str]]] = defaultdict(list)
     for p in paths:
         uniq_imp = [ln for ln in imports_by_file[p] if ln not in shared_import_set]
-        if uniq_imp:
+        if uniq_imp and not blind:
             side_blocks_by_file[p].append((0.1, f"# unique imports ({len(uniq_imp)}): " + "; ".join(uniq_imp[:6])))
         for diff_txt in divergent_diffs.get(p, ()):
             side_blocks_by_file[p].append((2.0, diff_txt))
+        al = path_to_alias[p]
         for ev in events_by_path.get(p, ()):
             if (
                 ev.kind == "imports"
@@ -1391,14 +1443,21 @@ def mid_side_encode(
             ):
                 continue
             src = sources_by_path[p]
-            body = _slice_event_body(ev, src)
+            body = blind_body_by_ev[ev.event_id] if blind else _slice_event_body(ev, src)
             r_sc = rel_map.get(ev.event_id, 0.0)
             slew = measure_event_slew(ev, src)
             pri = 1.5 * r_sc + (0.45 if slew["nyquist_exceeded"] else 0.0) + 0.1 * ev.novelty_crest
             if (r_sc > 0.15 or slew["nyquist_exceeded"]) and estimate_tokens(body) <= 130:
-                blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE full]\n{body}"
+                if blind:
+                    blk = f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE full]\n{body}"
+                else:
+                    blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE full]\n{body}"
             else:
-                blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE stub]\n{ev.signature}"
+                if blind:
+                    bsig = alpha_normalize_signature(ev.signature, path=p, symbol_name=_leaf_name(ev))
+                    blk = f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE stub]\n{bsig}" if bsig else f"# {al}:L{ev.start_line}-L{ev.end_line} [SIDE addr]"
+                else:
+                    blk = f"# {ev.event_id} (L{ev.start_line}-L{ev.end_line}) [SIDE stub]\n{ev.signature}"
             side_blocks_by_file[p].append((pri, blk))
         side_blocks_by_file[p].sort(key=lambda x: -x[0])
 
@@ -1428,7 +1487,7 @@ def mid_side_encode(
 
     # Emit compact cross-language structural Mid block when lexical code Mid has no shared symbols/blocks
     if shared_identical_count == 0 and shared_divergent_count == 0 and (shared_motifs or any(asymmetric_motifs.values())):
-        asym_parts = [f"{p}: [{', '.join(ms)}]" for p, ms in asymmetric_motifs.items() if ms]
+        asym_parts = [f"{path_to_alias[p]}: [{', '.join(ms)}]" for p, ms in asymmetric_motifs.items() if ms]
         motif_lines = [
             f"## MID · Cross-Language Spectral & Motif Contrast (spectral_cos={spectral_cosine:.3f}, dist={spectral_distance:.3f})",
             f"- shared_motifs: {', '.join(shared_motifs) if shared_motifs else '(none)'}",
@@ -1438,8 +1497,10 @@ def mid_side_encode(
         mid_blocks.append("\n".join(motif_lines))
 
     # 4. Pack Mid + Side cleanly under budget_tokens
-    task_hdr = f" | task: {task[:120]}" if task.strip() else ""
-    header = f"# PRISM MID/SIDE (M/S) MATRIX | channels={len(paths)} ({', '.join(paths)}){task_hdr}\n"
+    task_hdr = "" if blind else (f" | task: {task[:120]}" if task.strip() else "")
+    ch_names = ", ".join(f"{path_to_alias[p]} ({Path(p).suffix.lower() or 'text'})" for p in paths) if blind else ", ".join(paths)
+    blind_hdr = " | blind=on" if blind else ""
+    header = f"# PRISM MID/SIDE (M/S) MATRIX | channels={len(paths)} ({ch_names}){task_hdr}{blind_hdr}\n"
     avail = max(80, budget_tokens - estimate_tokens(header) - 56)
     mid_cap = max(64, int(avail * 0.55))
 
@@ -1459,7 +1520,7 @@ def mid_side_encode(
     emitted_side_sections: list[str] = []
     side_tok_used = 0
     for p in paths:
-        sec_hdr = f"## SIDE · {p} (unique delta)"
+        sec_hdr = f"## SIDE · {path_to_alias[p]} (unique delta)"
         sec_lines = [sec_hdr]
         used_p = estimate_tokens(sec_hdr) + 4
         for _, blk in side_blocks_by_file[p]:
@@ -1481,7 +1542,30 @@ def mid_side_encode(
     side_tokens = max(0, side_tok_used)
     stereo_width = round(side_tokens / max(1, mid_tokens + side_tokens), 3)
 
+    def _clip_body_to_budget(hdr: str, b_txt: str, ftr_est_tok: int, budget_tok: int) -> tuple[str, bool]:
+        """Hard-enforce budget_tokens ceiling on rendered packet body when framing alone fits."""
+        avail_body_tok = budget_tok - estimate_tokens(hdr) - ftr_est_tok
+        if avail_body_tok <= 0:
+            return "(Budget too tight for body; increase budget_tokens.)", True
+        if estimate_tokens(b_txt) <= avail_body_tok:
+            return b_txt, False
+        max_chars = max(32, avail_body_tok * 4 - 28)
+        lines_kept: list[str] = []
+        used_c = 0
+        for ln in b_txt.splitlines():
+            ln_c = len(ln) + 1
+            if used_c + ln_c > max_chars:
+                break
+            lines_kept.append(ln)
+            used_c += ln_c
+        if not lines_kept:
+            return b_txt[:max_chars].rstrip() + "\n... [clipped to budget]", True
+        return "\n".join(lines_kept) + "\n... [clipped to budget]", True
+
     body = f"{mid_body}\n\n{side_body}"
+    body, was_clipped_ms = _clip_body_to_budget(header, body, 42, budget_tokens)
+    if was_clipped_ms:
+        truncated = True
     pkt_tok = estimate_tokens(header + "\n" + body) + 40
     packet = ""
     fuzzy_note = f", fuzzy={fuzzy_mid_clusters}" if fuzzy_mid_clusters else ""
@@ -1501,7 +1585,7 @@ def mid_side_encode(
 
     ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
     saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
-    return {
+    res_ms: dict[str, Any] = {
         "raw_tokens": raw_total,
         "packet_tokens": pkt_tok,
         "compression_ratio": ratio,
@@ -1522,6 +1606,10 @@ def mid_side_encode(
         "truncated": truncated,
         "packet": packet,
     }
+    if blind:
+        res_ms["blind"] = True
+        res_ms["blind_file_map"] = blind_file_map
+    return res_ms
 
 
 # ---------------------------------------------------------------------------
@@ -1539,6 +1627,7 @@ def vocoder_cross_synth(
     task: str = "",
     budget_tokens: int = 2_000,
     carrier_mode: str = "auto",
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Ch. 8-9 Channel Vocoder + Ch. 7 Ring-Mod Difference Sideband (f_carrier - f_modulator).
 
@@ -1559,6 +1648,16 @@ def vocoder_cross_synth(
     raw_carrier_tok = sum(estimate_tokens(t) for t in carrier_sources.values())
     raw_mod_tok = estimate_tokens(modulator_text) if modulator_text else 0
     raw_total = raw_carrier_tok + (raw_mod_tok if modulator_label not in carrier_sources else 0)
+
+    all_voc_paths: list[str] = []
+    if modulator_label != "task_envelope":
+        all_voc_paths.append(modulator_label)
+    for cp in carrier_sources.keys():
+        if cp not in all_voc_paths:
+            all_voc_paths.append(cp)
+    path_to_alias, blind_file_map = _blind_path_aliases(all_voc_paths) if blind else ({p: p for p in all_voc_paths}, {})
+    if blind:
+        from prism.blind_prime import alpha_normalize_signature, alpha_normalize_source
 
     # 1. Extract 12-band spectral envelope from Modulator
     band_raw: Counter[str] = Counter()
@@ -1808,9 +1907,15 @@ def vocoder_cross_synth(
     # 4. Pack excited Carrier spans under strict budget_tokens
     active_bands = sorted([(b, v) for b, v in envelope.items() if v > 0.0], key=lambda x: -x[1])[:5]
     env_str = ", ".join(f"{b}={v:.2f}" for b, v in active_bands) if active_bands else "flat"
+    mod_disp = (
+        "task_envelope"
+        if modulator_label == "task_envelope"
+        else (f"{path_to_alias[modulator_label]} ({Path(modulator_label).suffix.lower() or 'text'})" if blind else modulator_label)
+    )
+    blind_hdr = " | blind=on" if blind else ""
     header = (
-        f"# PRISM CHANNEL VOCODER | modulator={modulator_label} | carriers={len(carrier_sources)} "
-        f"| envelope=[{env_str}]\n"
+        f"# PRISM CHANNEL VOCODER | modulator={mod_disp} | carriers={len(carrier_sources)} "
+        f"| envelope=[{env_str}]{blind_hdr}\n"
     )
     avail = max(80, budget_tokens - estimate_tokens(header) - 80)
     # Reserve headroom for excited stubs so one giant 300-line [full] function cannot starve the rest
@@ -1826,11 +1931,18 @@ def vocoder_cross_synth(
     gated_count = gated_boilerplate
     truncated = False
 
+    ev_alias_map: dict[str, str] = {}
+    for ev in carrier_events:
+        if ev.path in path_to_alias:
+            ev_alias_map[ev.event_id] = f"{path_to_alias[ev.path]}:L{ev.start_line}-L{ev.end_line}"
+
     for row in scored:
         ev = row["event"]
         exc = row["excitation"]
         src = carrier_sources.get(ev.path, "")
-        short_leaf = _leaf_name(ev).split(".")[-1].split("::")[-1].lower()
+        leaf_nm = _leaf_name(ev)
+        short_leaf = leaf_nm.split(".")[-1].split("::")[-1].lower()
+        b_addr = ev_alias_map.get(ev.event_id, f"@F?:L{ev.start_line}-L{ev.end_line}")
         # Never let 1-line structs/macros/getters or >2 near-identical virtual overrides
         # monopolize [full] slots and crowd out distinct stateful functions.
         span_lines = max(1, ev.end_line - ev.start_line + 1)
@@ -1845,47 +1957,55 @@ def vocoder_cross_synth(
             promote_full = exc >= 1.25
         else:
             promote_full = is_substantive and under_override_cap and (exc >= 1.25 or (included_full < 2 and exc >= 0.75))
-        if (
-            promote_full
-            and ev.raw_tokens <= max_single_full_tok
-            and (used + ev.raw_tokens + 16 <= full_budget_cap or not blocks)
-        ):
-            body = _slice_event_body(ev, src)
-            blk = f"## VOCODER [full · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})\n{body}"
-            t = estimate_tokens(blk) + 2
-            if used + t <= full_budget_cap or not blocks:
-                blocks.append(blk)
-                used += t
-                included_full += 1
-                full_leaf_counts[short_leaf] += 1
-                if len(top_resonances) < 12:
-                    top_resonances.append(
-                        {
+        if promote_full:
+            raw_body = _slice_event_body(ev, src)
+            body = alpha_normalize_source(raw_body, path=ev.path, defined_names=(leaf_nm,)).blind_source if blind else raw_body
+            body_tok = estimate_tokens(body)
+            if body_tok <= max_single_full_tok and (used + body_tok + 16 <= full_budget_cap or not blocks):
+                if blind:
+                    blk = f"## VOCODER [full · exc={exc:.2f}] {b_addr}\n{body}"
+                else:
+                    blk = f"## VOCODER [full · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})\n{body}"
+                t = estimate_tokens(blk) + 2
+                if used + t <= full_budget_cap or not blocks:
+                    blocks.append(blk)
+                    used += t
+                    included_full += 1
+                    full_leaf_counts[short_leaf] += 1
+                    if len(top_resonances) < 12:
+                        rec_r: dict[str, Any] = {
                             "event_id": ev.event_id,
                             "excitation": exc,
                             "tier": "full",
                             "lines": f"L{ev.start_line}-L{ev.end_line}",
                             "slew_energy": row["slew_energy"],
                         }
-                    )
-                continue
+                        if blind:
+                            rec_r["blind_addr"] = b_addr
+                        top_resonances.append(rec_r)
+                    continue
         if exc >= 0.30:
-            blk = f"# VOCODER [stub · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}) :: {ev.signature}"
+            if blind:
+                bsig = alpha_normalize_signature(ev.signature, path=ev.path, symbol_name=leaf_nm)
+                blk = f"# VOCODER [stub · exc={exc:.2f}] {b_addr} :: {bsig}" if bsig else f"# VOCODER [addr · exc={exc:.2f}] {b_addr}"
+            else:
+                blk = f"# VOCODER [stub · exc={exc:.2f}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}) :: {ev.signature}"
             t = estimate_tokens(blk) + 2
             if used + t <= avail or not blocks:
                 blocks.append(blk)
                 used += t
                 included_stub += 1
                 if len(top_resonances) < 12:
-                    top_resonances.append(
-                        {
-                            "event_id": ev.event_id,
-                            "excitation": exc,
-                            "tier": "stub",
-                            "lines": f"L{ev.start_line}-L{ev.end_line}",
-                            "slew_energy": row["slew_energy"],
-                        }
-                    )
+                    rec_s: dict[str, Any] = {
+                        "event_id": ev.event_id,
+                        "excitation": exc,
+                        "tier": "stub",
+                        "lines": f"L{ev.start_line}-L{ev.end_line}",
+                        "slew_energy": row["slew_energy"],
+                    }
+                    if blind:
+                        rec_s["blind_addr"] = b_addr
+                    top_resonances.append(rec_s)
                 continue
             truncated = True
         else:
@@ -1894,17 +2014,45 @@ def vocoder_cross_synth(
     # Append compact Ring-Mod difference sideband (untested high-slew paths or prose blind spots)
     ring_note = ""
     if ring_diff_untested:
+        if blind:
+            for r in ring_diff_untested:
+                r["blind_addr"] = ev_alias_map.get(r["event_id"], r["event_id"])
         shown_n = min(6, len(ring_diff_untested))
-        top_u = ", ".join(f"{r['event_id']}(slew={r['slew_rate']:.2f})" for r in ring_diff_untested[:shown_n])
+        top_u = ", ".join(
+            f"{(r['blind_addr'] if blind else r['event_id'])}(slew={r['slew_rate']:.2f})"
+            for r in ring_diff_untested[:shown_n]
+        )
         ring_note = f"\n# @ring_diff_untested (f_carrier - f_modulator, top {shown_n}/{len(ring_diff_untested)} high-slew): {top_u}"
     elif prose_audit and prose_audit["prompt_blind_spots"]:
-        top_b = ", ".join(prose_audit["prompt_blind_spots"][:6])
-        ring_note = (
-            f"\n# @prompt_blind_spots (f_modulator - f_carrier, "
-            f"{prose_audit['prompt_blind_spot_count']} unmentioned anchors): {top_b}"
-        )
+        if blind:
+            ring_note = (
+                f"\n# @prompt_blind_spots (f_modulator - f_carrier, "
+                f"{prose_audit['prompt_blind_spot_count']} unmentioned anchors)"
+            )
+        else:
+            top_b = ", ".join(prose_audit["prompt_blind_spots"][:6])
+            ring_note = (
+                f"\n# @prompt_blind_spots (f_modulator - f_carrier, "
+                f"{prose_audit['prompt_blind_spot_count']} unmentioned anchors): {top_b}"
+            )
 
     body_txt = ("\n\n".join(blocks) if blocks else "(No carrier symbols excited by modulator.)") + ring_note
+    # Hard budget ceiling enforcement on final vocoder body (prevents first-block overrun on tight budgets)
+    avail_voc_body = budget_tokens - estimate_tokens(header) - 44
+    if avail_voc_body > 0 and estimate_tokens(body_txt) > avail_voc_body:
+        max_c = max(32, avail_voc_body * 4 - 28)
+        kept_lns: list[str] = []
+        used_c = 0
+        for ln in body_txt.splitlines():
+            if used_c + len(ln) + 1 > max_c:
+                break
+            kept_lns.append(ln)
+            used_c += len(ln) + 1
+        body_txt = ("\n".join(kept_lns) if kept_lns else body_txt[:max_c].rstrip()) + "\n... [clipped to budget]"
+        truncated = True
+    elif avail_voc_body <= 0:
+        body_txt = "(Budget too tight for body; increase budget_tokens.)"
+        truncated = True
     pkt_tok = estimate_tokens(header + "\n" + body_txt) + 42
     packet = ""
     mode_note = f" | carrier={effective_mode}" if effective_mode == "prose" else ""
@@ -1944,6 +2092,9 @@ def vocoder_cross_synth(
     }
     if prose_audit is not None:
         result["prose_audit"] = prose_audit
+    if blind:
+        result["blind"] = True
+        result["blind_file_map"] = blind_file_map
     return result
 
 
@@ -2292,6 +2443,7 @@ def ambisonic_bformat_encode(
     budget_tokens: int = 2_000,
     steer_azimuth_deg: float | None = None,
     steer_elevation_deg: float | None = None,
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Ch. 9 (pp. 220-221, Eq. 9.13-9.16) First-Order 3D Ambisonics B-Format (W, X, Y, Z).
 
@@ -2304,6 +2456,10 @@ def ambisonic_bformat_encode(
     if not paths:
         raise ValueError("mode='ambisonic' requires at least 1 path.")
     raw_total = sum(estimate_tokens(t) for t in sources_by_path.values())
+
+    path_to_alias, blind_file_map = _blind_path_aliases(paths) if blind else ({p: p for p in paths}, {})
+    if blind:
+        from prism.blind_prime import alpha_normalize_signature, alpha_normalize_source
 
     auto_az, auto_el, steer_label = _infer_bformat_steering(task)
     az_deg = auto_az if steer_azimuth_deg is None else max(-180.0, min(180.0, float(steer_azimuth_deg)))
@@ -2336,14 +2492,17 @@ def ambisonic_bformat_encode(
         for ev in events_by_path.get(p, ()):
             if ev.kind == "imports":
                 continue
-            body = _slice_event_body(ev, src)
+            raw_b = _slice_event_body(ev, src)
+            body = alpha_normalize_source(raw_b, path=p, defined_names=(_leaf_name(ev),)).blind_source if blind else raw_b
             h = _norm_body_hash(body, path=p)
-            by_hash[h].append((p, ev, body))
-            by_leaf[_leaf_name(ev)].append((p, ev, body))
-            all_recs.append((f_idx, p, ev, body, h))
+            if h is not None:
+                by_hash[h].append((p, ev, body))
+            if not blind:
+                by_leaf[_leaf_name(ev)].append((p, ev, body))
+            all_recs.append((f_idx, p, ev, body, h or ""))
 
     all_evs = [r[2] for r in all_recs]
-    rel_list = score_task_relevance(all_evs, task, include_path_terms=True) if (task.strip() and all_evs) else [0.0] * len(all_evs)
+    rel_list = score_task_relevance(all_evs, task, include_path_terms=not blind) if (task.strip() and all_evs) else [0.0] * len(all_evs)
     peak_rel = max(rel_list, default=1.0) or 1.0
 
     # Identify identical multi-file hashes (pure W) and divergent shared code contracts (W signature + Y diffs)
@@ -2457,10 +2616,14 @@ def ambisonic_bformat_encode(
 
     # 3. Decode the 4 B-Format Channels (W, X, Y, Z) under strict budget_tokens
     ir_meta = build_repo_ir(sources_by_path, events_by_path)
-    vbap_s = ", ".join(f"{Path(r['file']).name}:{r['power_pct']:.0f}%" for r in vbap_triplet)
+    vbap_s = ", ".join(
+        f"{(path_to_alias[r['file']] if blind else Path(r['file']).name)}:{r['power_pct']:.0f}%"
+        for r in vbap_triplet
+    )
+    blind_hdr = " | blind=on" if blind else ""
     header = (
         f"# PRISM AMBISONIC B-FORMAT + 3D VBAP (Ch. 9 Eq. 9.9-9.16) | files={len(paths)} "
-        f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg:{steer_label}) | diffuseness={diffuseness:.2f}\n"
+        f"| steer=({az_deg:+.0f}deg,{el_deg:+.0f}deg:{steer_label}) | diffuseness={diffuseness:.2f}{blind_hdr}\n"
         f"# B-FIELD: W={w_sum:.1f} X={x_sum:+.1f} Y={y_sum:+.1f} Z={z_sum:+.1f} "
         f"| VBAP=[{vbap_s}] | alpha={ir_meta['absorption_alpha']:.2f} rt60={ir_meta['rt60_hops']:.1f}h\n"
     )
@@ -2487,9 +2650,12 @@ def ambisonic_bformat_encode(
     w_blocks: list[str] = []
     w_used = 0
     if shared_imports:
-        imp_blk = "## W · Shared Imports (" + str(len(shared_imports)) + ")\n" + "\n".join(shared_imports[:12])
-        if len(shared_imports) > 12:
-            imp_blk += f"\n# (+{len(shared_imports) - 12} more)"
+        if blind:
+            imp_blk = f"## W · Shared Imports ({len(shared_imports)})"
+        else:
+            imp_blk = "## W · Shared Imports (" + str(len(shared_imports)) + ")\n" + "\n".join(shared_imports[:12])
+            if len(shared_imports) > 12:
+                imp_blk += f"\n# (+{len(shared_imports) - 12} more)"
         t = estimate_tokens(imp_blk)
         if w_used + t <= w_cap or not w_blocks:
             w_blocks.append(imp_blk)
@@ -2499,10 +2665,16 @@ def ambisonic_bformat_encode(
     for h in sorted(identical_hashes, key=lambda hh: -len(by_hash[hh])):
         grp = by_hash[h]
         p0, ev0, body0 = grp[0]
-        hosts = ", ".join(sorted({p for p, _, _ in grp}))
-        blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{ev0.signature}"
-        if ev0.raw_tokens <= 80 and w_used + estimate_tokens(body0) + 12 <= w_cap:
-            blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{body0}"
+        hosts = ", ".join(sorted({path_to_alias[p] for p, _, _ in grp}))
+        if blind:
+            sig0 = alpha_normalize_signature(ev0.signature, path=p0, symbol_name=_leaf_name(ev0))
+            blk = f"### W · Identical (shared by: {hosts})\n{sig0}"
+            if estimate_tokens(body0) <= 80 and w_used + estimate_tokens(body0) + 12 <= w_cap:
+                blk = f"### W · Identical (shared by: {hosts})\n{body0}"
+        else:
+            blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{ev0.signature}"
+            if ev0.raw_tokens <= 80 and w_used + estimate_tokens(body0) + 12 <= w_cap:
+                blk = f"### W · Identical `{_leaf_name(ev0)}` (shared by: {hosts})\n{body0}"
         t = estimate_tokens(blk)
         if w_used + t > w_cap and w_blocks:
             truncated = True
@@ -2518,7 +2690,8 @@ def ambisonic_bformat_encode(
         grp = by_leaf[leaf]
         p0, ev0, _ = grp[0]
         hosts = ", ".join(sorted({Path(p).name for p, _, _ in grp}))
-        div_formant_lines.append(f"- `{leaf}` ({hosts}): {ev0.signature.splitlines()[0][:100]}")
+        sig_first = (ev0.signature.splitlines() or [""])[0][:100]
+        div_formant_lines.append(f"- `{leaf}` ({hosts}): {sig_first}")
     if div_formant_lines:
         f_blk = "## W · Shared Contract Formants (" + str(len(div_formant_lines)) + ")\n" + "\n".join(div_formant_lines[:10])
         t = estimate_tokens(f_blk)
@@ -2538,11 +2711,17 @@ def ambisonic_bformat_encode(
         ev = r["ev"]
         slew_tag = f" slew={r['slew']['slew_rate']:.2f}!" if r["slew"]["nyquist_exceeded"] else ""
         # Full body when compact and fits X lobe; else crisp signature stub
-        full_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag})\n{r['body']}"
-        stub_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag}) [stub]\n{ev.signature}"
+        if blind:
+            al = path_to_alias[r["path"]]
+            bsig = alpha_normalize_signature(ev.signature, path=r["path"], symbol_name=_leaf_name(ev))
+            full_blk = f"### X · {al}:L{ev.start_line}-L{ev.end_line} (g={r['decode_gain']:.2f}{slew_tag})\n{r['body']}"
+            stub_blk = f"### X · {al}:L{ev.start_line}-L{ev.end_line} (g={r['decode_gain']:.2f}{slew_tag}) [stub]\n{bsig}"
+        else:
+            full_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag})\n{r['body']}"
+            stub_blk = f"### X · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, g={r['decode_gain']:.2f}{slew_tag}) [stub]\n{ev.signature}"
         t_full = estimate_tokens(full_blk)
         t_stub = estimate_tokens(stub_blk)
-        if ev.raw_tokens <= 280 and x_used + t_full <= x_cap:
+        if estimate_tokens(r["body"]) <= 280 and x_used + t_full <= x_cap:
             x_blocks.append(full_blk)
             x_used += t_full
             emitted_ids.add(ev.event_id)
@@ -2599,7 +2778,12 @@ def ambisonic_bformat_encode(
     y_cands.sort(key=lambda r: (-abs(r["y"]), -r["decode_gain"], r["ev"].event_id))
     for r in y_cands:
         ev = r["ev"]
-        blk = f"- `Y` {ev.event_id} (L{ev.start_line}-L{ev.end_line}, y={r['y']:+.2f}): {ev.signature.splitlines()[0][:110]}"
+        if blind:
+            al = path_to_alias[r["path"]]
+            bsig = alpha_normalize_signature(ev.signature, path=r["path"], symbol_name=_leaf_name(ev))
+            blk = f"- `Y` {al}:L{ev.start_line}-L{ev.end_line} (y={r['y']:+.2f}): {bsig[:110]}"
+        else:
+            blk = f"- `Y` {ev.event_id} (L{ev.start_line}-L{ev.end_line}, y={r['y']:+.2f}): {(ev.signature.splitlines() or [''])[0][:110]}"
         t = estimate_tokens(blk)
         if y_used + t > y_cap:
             truncated = True
@@ -2627,10 +2811,20 @@ def ambisonic_bformat_encode(
     for r in z_cands:
         ev = r["ev"]
         layer = "+Z" if r["z"] > 0 else "-Z"
-        if abs(el_deg) >= 25.0 and (r["z"] * z_dir) > 0.4 and ev.raw_tokens <= 180 and z_used + ev.raw_tokens + 16 <= z_cap:
-            blk = f"### {layer} · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f})\n{r['body']}"
+        body_tok = estimate_tokens(r["body"])
+        if abs(el_deg) >= 25.0 and (r["z"] * z_dir) > 0.4 and body_tok <= 180 and z_used + body_tok + 16 <= z_cap:
+            if blind:
+                al = path_to_alias[r["path"]]
+                blk = f"### {layer} · {al}:L{ev.start_line}-L{ev.end_line} (z={r['z']:+.2f})\n{r['body']}"
+            else:
+                blk = f"### {layer} · {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f})\n{r['body']}"
         else:
-            blk = f"- `{layer}` [{ev.band}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f}): {ev.signature.splitlines()[0][:100]}"
+            if blind:
+                al = path_to_alias[r["path"]]
+                bsig = alpha_normalize_signature(ev.signature, path=r["path"], symbol_name=_leaf_name(ev))
+                blk = f"- `{layer}` [{ev.band}] {al}:L{ev.start_line}-L{ev.end_line} (z={r['z']:+.2f}): {bsig[:100]}"
+            else:
+                blk = f"- `{layer}` [{ev.band}] {ev.event_id} (L{ev.start_line}-L{ev.end_line}, z={r['z']:+.2f}): {(ev.signature.splitlines() or [''])[0][:100]}"
         t = estimate_tokens(blk)
         if z_used + t > z_cap:
             truncated = True
@@ -2650,6 +2844,21 @@ def ambisonic_bformat_encode(
         sections.append("## Z · Vertical Abstraction Lobe (Contracts / Tests / FFI Seams)\n" + "\n".join(z_blocks))
 
     body_txt = "\n\n".join(sections) if sections else "(No Ambisonic B-format symbols extracted.)"
+    avail_amb_body = budget_tokens - estimate_tokens(header) - 44
+    if avail_amb_body > 0 and estimate_tokens(body_txt) > avail_amb_body:
+        max_c = max(32, avail_amb_body * 4 - 28)
+        kept_lns = []
+        used_c = 0
+        for ln in body_txt.splitlines():
+            if used_c + len(ln) + 1 > max_c:
+                break
+            kept_lns.append(ln)
+            used_c += len(ln) + 1
+        body_txt = ("\n".join(kept_lns) if kept_lns else body_txt[:max_c].rstrip()) + "\n... [clipped to budget]"
+        truncated = True
+    elif avail_amb_body <= 0:
+        body_txt = "(Budget too tight for body; increase budget_tokens.)"
+        truncated = True
     pkt_tok = estimate_tokens(header + "\n" + body_txt) + 40
     packet = ""
     for _ in range(5):
@@ -2668,7 +2877,7 @@ def ambisonic_bformat_encode(
 
     ratio = round(raw_total / max(1, pkt_tok), 2) if raw_total else 1.0
     saved = round(100.0 * (1.0 - pkt_tok / max(1, raw_total)), 1) if raw_total else 0.0
-    return {
+    res_amb: dict[str, Any] = {
         "raw_tokens": raw_total,
         "packet_tokens": pkt_tok,
         "compression_ratio": ratio,
@@ -2692,6 +2901,10 @@ def ambisonic_bformat_encode(
         "channel_tokens": {"W": w_used, "X": x_used, "Y": y_used, "Z": z_used},
         "packet": packet,
     }
+    if blind:
+        res_amb["blind"] = True
+        res_amb["blind_file_map"] = blind_file_map
+    return res_amb
 
 
 # ---------------------------------------------------------------------------

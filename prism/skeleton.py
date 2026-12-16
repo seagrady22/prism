@@ -17015,6 +17015,7 @@ def render_skeleton(
     all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None = None,
     position_independent: bool = False,
     blind: bool = False,
+    blind_path_order: Sequence[str] | None = None,
 ) -> str:
     """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
 
@@ -17043,6 +17044,7 @@ def render_skeleton(
             compressed,
             sources_by_path,
             position_independent=position_independent,
+            path_order=blind_path_order,
         ).text
     if collapse_gaps or suppress_repeat_headers:
         body = _render_collapsed_body(

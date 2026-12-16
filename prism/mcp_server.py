@@ -929,6 +929,8 @@ def _demote_compressed_to_budget(
     *,
     task: str = "",
     preserve_per_file: bool = False,
+    blind: bool = False,
+    blind_path_order: Sequence[str] | None = None,
 ) -> tuple[CompressedSkeleton, list[str], bool]:
     """Progressively demote full->stub->addr, then drop lowest-priority entries to fit ``max_tokens``.
 
@@ -938,7 +940,12 @@ def _demote_compressed_to_budget(
     Returns ``(compressed, omitted_event_ids, truncated)``.
     """
     items: list[CompressedEvent] = list(comp.events)
-    if not items or estimate_tokens(render_skeleton(comp, sources_by_path)) <= max_tokens:
+    if (
+        not items
+        or estimate_tokens(
+            render_skeleton(comp, sources_by_path, blind=blind, blind_path_order=blind_path_order)
+        ) <= max_tokens
+    ):
         return comp, [], False
 
     tier_rank = {"high": 2, "mid": 1, "low": 0}
@@ -995,9 +1002,9 @@ def _demote_compressed_to_budget(
 
     def _fits(curr: Sequence[CompressedEvent]) -> CompressedSkeleton | None:
         cand = _rebuild_compressed(comp, curr)
-        if cand.compressed_total_tokens > max_tokens:
+        if not blind and cand.compressed_total_tokens > max_tokens:
             return None
-        if estimate_tokens(render_skeleton(cand, sources_by_path)) <= max_tokens:
+        if estimate_tokens(render_skeleton(cand, sources_by_path, blind=blind, blind_path_order=blind_path_order)) <= max_tokens:
             return cand
         return None
 
@@ -1523,6 +1530,7 @@ class PrismMCPServer:
         task: str,
         *,
         focus_top_k: int | None = None,
+        min_files: int = 1,
     ) -> tuple[Any, dict[str, Any] | None]:
         """Focus directory/multi-file inputs via N-Lambdaphone before packet compression.
 
@@ -1658,13 +1666,15 @@ class PrismMCPServer:
             for rf, _, _ in candidate_reals:
                 if rf in real_to_rel:
                     _push(rf)
-        elif not selected_reals:
-            # Fail-visible fallback if task had zero lexical/graph signal
-            fallback_reason = "no_lexical_hits"
+        elif len(selected_reals) < min_files:
+            # Fail-visible top-up (e.g. mode='mid_side' requires >=2 files when dir has >=2)
+            if not selected_reals:
+                fallback_reason = "no_lexical_hits"
+            target_n = eff_top_k if not selected_reals else min(eff_top_k, max(min_files, len(selected_reals)))
             for rf, _, _ in candidate_reals:
                 if rf in real_to_rel:
                     _push(rf)
-                    if len(selected_reals) >= eff_top_k:
+                    if len(selected_reals) >= target_n:
                         break
 
         meta: dict[str, Any] = {
@@ -1869,8 +1879,8 @@ class PrismMCPServer:
 
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under max_tokens
         if packet_mode == "granular":
-            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=max_tokens)
-            return {
+            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=max_tokens, blind=blind_mode)
+            out_sgc: dict[str, Any] = {
                 "ok": True,
                 "mode": "granular",
                 "task": task,
@@ -1887,11 +1897,15 @@ class PrismMCPServer:
                 "deduped_grains": gc["deduped_grains"],
                 "packet": gc["cloud"],
             }
+            if blind_mode:
+                out_sgc["blind"] = True
+                out_sgc["blind_file_map"] = gc.get("blind_file_map", {})
+            return out_sgc
 
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
-            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens)
+            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens, blind=blind_mode)
             return {
                 "ok": True,
                 "mode": "mid_side",
@@ -1904,7 +1918,9 @@ class PrismMCPServer:
         # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode
         if packet_mode == "ambisonic":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
-            amb = ambisonic_bformat_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens)
+            amb = ambisonic_bformat_encode(
+                sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=max_tokens, blind=blind_mode
+            )
             return {
                 "ok": True,
                 "mode": "ambisonic",
@@ -1937,6 +1953,7 @@ class PrismMCPServer:
                 carr_evs,
                 task=task,
                 budget_tokens=max_tokens,
+                blind=blind_mode,
             )
             return {
                 "ok": True,
@@ -2085,19 +2102,37 @@ class PrismMCPServer:
         pt_text = "\n\n".join(passthrough_blocks) if passthrough_blocks else ""
         pt_tokens = estimate_tokens(pt_text) + 4 if pt_text else 0
         skel_budget = max(MIN_MAX_TOKENS, max_tokens - pt_tokens)
+        blind_order_skel = [event_labels[lbl] for lbl in files] if blind_mode else None
         comp, omitted_ids, truncated = _demote_compressed_to_budget(
             comp,
             skel_sources,
             skel_budget,
             task=task,
+            blind=blind_mode,
+            blind_path_order=blind_order_skel,
         )
 
-        position_independent = arguments.get("position_independent", False)
-        if not isinstance(position_independent, bool):
-            raise ValueError("'position_independent' must be a boolean.")
-        rendered_skel = render_skeleton(comp, skel_sources, position_independent=position_independent, blind=blind_mode)
+        rendered_skel = render_skeleton(
+            comp,
+            skel_sources,
+            position_independent=position_independent,
+            blind=blind_mode,
+            blind_path_order=blind_order_skel,
+        )
         rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n" if pt_text else rendered_skel
         skel_tokens = estimate_tokens(rendered)
+        if skel_tokens > max_tokens:
+            max_chars_s = max(64, max_tokens * 4 - 28)
+            clipped_s: list[str] = []
+            used_c = 0
+            for ln in rendered.splitlines():
+                if used_c + len(ln) + 1 > max_chars_s:
+                    break
+                clipped_s.append(ln)
+                used_c += len(ln) + 1
+            rendered = ("\n".join(clipped_s) if clipped_s else rendered[:max_chars_s].rstrip()) + "\n... [clipped to budget]\n"
+            skel_tokens = estimate_tokens(rendered)
+            truncated = True
         ratio = round(raw_total / max(1, skel_tokens), 2) if raw_total else 1.0
         savings_pct = round(100.0 * (1.0 - skel_tokens / max(1, raw_total)), 1) if raw_total else 0.0
 
@@ -2129,6 +2164,7 @@ class PrismMCPServer:
         }
         if blind_mode:
             result["blind"] = True
+            result["blind_file_map"] = {f"@F{i}": event_labels[lbl] for i, lbl in enumerate(files)}
         if notes:
             result["note"] = " ".join(notes)
         if synergy_summary is not None:
@@ -2830,6 +2866,10 @@ class PrismMCPServer:
         if not isinstance(position_independent, bool):
             raise ValueError("'position_independent' must be a boolean.")
 
+        blind_mode = arguments.get("blind", False)
+        if not isinstance(blind_mode, bool):
+            raise ValueError("'blind' must be a boolean.")
+
         raw_focus_top_k = arguments.get("focus_top_k", None)
         if raw_focus_top_k is not None:
             if isinstance(raw_focus_top_k, bool) or not isinstance(raw_focus_top_k, int):
@@ -2841,6 +2881,7 @@ class PrismMCPServer:
             raw_paths,
             task,
             focus_top_k=raw_focus_top_k,
+            min_files=2 if packet_mode == "mid_side" else 1,
         )
 
         (
@@ -2855,7 +2896,7 @@ class PrismMCPServer:
 
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
         if packet_mode == "granular":
-            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens)
+            gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens, blind=blind_mode)
             out_gc: dict[str, Any] = {
                 "ok": True,
                 "mode": "granular",
@@ -2873,6 +2914,9 @@ class PrismMCPServer:
                 "deduped_grains": gc["deduped_grains"],
                 "packet": gc["cloud"],
             }
+            if blind_mode:
+                out_gc["blind"] = True
+                out_gc["blind_file_map"] = gc.get("blind_file_map", {})
             if lambdaphone_meta is not None:
                 out_gc["lambdaphone"] = lambdaphone_meta
             return out_gc
@@ -2880,7 +2924,7 @@ class PrismMCPServer:
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
-            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
+            ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens, blind=blind_mode)
             out_ms: dict[str, Any] = {
                 "ok": True,
                 "mode": "mid_side",
@@ -2896,7 +2940,9 @@ class PrismMCPServer:
         # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode: N-file rotatable sound field
         if packet_mode == "ambisonic":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
-            amb = ambisonic_bformat_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
+            amb = ambisonic_bformat_encode(
+                sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens, blind=blind_mode
+            )
             out_amb: dict[str, Any] = {
                 "ok": True,
                 "mode": "ambisonic",
@@ -2932,6 +2978,7 @@ class PrismMCPServer:
                 carr_evs,
                 task=task,
                 budget_tokens=budget_tokens,
+                blind=blind_mode,
             )
             out_voc: dict[str, Any] = {
                 "ok": True,
@@ -2948,6 +2995,9 @@ class PrismMCPServer:
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
         display_files = [event_labels[lbl] for lbl in files]
+        blind_file_map_pkt = (
+            {f"@F{i}": event_labels[lbl] for i, lbl in enumerate(files)} if blind_mode else {}
+        )
 
         focus_hdr = ""
         if lambdaphone_meta is not None and lambdaphone_meta["scanned_files"] > lambdaphone_meta["selected_files"]:
@@ -2956,7 +3006,13 @@ class PrismMCPServer:
                 f"# focus: N-Lambdaphone {lambdaphone_meta['selected_files']}/"
                 f"{lambdaphone_meta['scanned_files']} files ({ch_s})\n"
             )
-        header = f"# PRISM PACKET | task: {task[:200]}\n{focus_hdr}# files ({len(files)}): {', '.join(display_files)}\n"
+        if blind_mode:
+            blind_hdr_files = ", ".join(
+                f"@F{i} ({Path(event_labels[lbl]).suffix.lower() or 'text'})" for i, lbl in enumerate(files)
+            )
+            header = f"# PRISM PACKET (BLIND)\n{focus_hdr}# files ({len(files)}): {blind_hdr_files}\n"
+        else:
+            header = f"# PRISM PACKET | task: {task[:200]}\n{focus_hdr}# files ({len(files)}): {', '.join(display_files)}\n"
         # Reserve tokens for packet header + explicit footer
         overhead_reserve = estimate_tokens(header) + 52
         body_budget = max(64, budget_tokens - overhead_reserve)
@@ -2966,7 +3022,7 @@ class PrismMCPServer:
         passthrough_files: list[str] = []
         passthrough_blocks: list[str] = []
         skeleton_files: list[str] = []
-        allow_auto_passthrough = (not raw_keys) and (len(files) == 1) and (passthrough_floor > 0)
+        allow_auto_passthrough = (not blind_mode) and (not raw_keys) and (len(files) == 1) and (passthrough_floor > 0)
 
         if allow_auto_passthrough:
             cand_pt_files: list[str] = []
@@ -3014,7 +3070,14 @@ class PrismMCPServer:
                 per_band_compressed={},
                 sidechain_active=False,
             )
-            min_skel_tok = estimate_tokens(render_skeleton(min_comp, skel_sources))
+            min_skel_tok = estimate_tokens(
+                render_skeleton(
+                    min_comp,
+                    skel_sources,
+                    blind=blind_mode,
+                    blind_path_order=display_files if blind_mode else None,
+                )
+            )
             pt_reserve = (estimate_tokens("\n\n".join(passthrough_blocks)) + 4) if passthrough_blocks else 0
             min_budget_needed = estimate_tokens(header) + 40 + pt_reserve + min_skel_tok
             if min_budget_needed > budget_tokens:
@@ -3064,6 +3127,7 @@ class PrismMCPServer:
             passthrough_floor,
             include_event_ids,
             position_independent,
+            blind_mode,
             req_preset,
             bool(arguments.get("gut_feeling", True)),
             arguments.get("collapse_gaps"),
@@ -3075,6 +3139,15 @@ class PrismMCPServer:
         cache_hit, cached_res, cache_meta = self._packet_cache.get(pkt_cache_key, budget_tokens)
         if cache_hit and isinstance(cached_res, dict):
             out_cached = {**cached_res, "packet_cache": cache_meta}
+            old_budget = cached_res.get("budget_tokens")
+            if isinstance(old_budget, int) and old_budget != budget_tokens:
+                out_cached["budget_tokens"] = budget_tokens
+                pkt_txt = out_cached.get("packet")
+                if isinstance(pkt_txt, str):
+                    out_cached["packet"] = pkt_txt.replace(
+                        f"| budget={old_budget:,} tok", f"| budget={budget_tokens:,} tok"
+                    )
+                    out_cached["packet_tokens"] = estimate_tokens(out_cached["packet"])
             if skel_events:
                 curr_nids, _ = compute_node_ids(skel_events, skel_sources)
                 skel_path_prefixes = tuple(f"{p}::" for p in skel_sources)
@@ -3201,6 +3274,8 @@ class PrismMCPServer:
                 limiter_budget,
                 task=task,
                 preserve_per_file=True,
+                blind=blind_mode,
+                blind_path_order=display_files if blind_mode else None,
             )
             omitted_ids = [*gated_ids, *demote_omitted]
             truncated = bool(gated_ids) or demote_trunc
@@ -3221,7 +3296,14 @@ class PrismMCPServer:
             if not seed_ids:
                 seed_ids = [ce.event.event_id for ce in comp.events if ce.mode == "stub"][:4]
             if seed_ids:
-                direct_tok = estimate_tokens(render_skeleton(comp, skel_sources))
+                direct_tok = estimate_tokens(
+                    render_skeleton(
+                        comp,
+                        skel_sources,
+                        blind=blind_mode,
+                        blind_path_order=display_files if blind_mode else None,
+                    )
+                )
                 reverb_headroom = max(0, skel_body_budget - direct_tok)
                 direct_level = direct_tok / max(1.0, float(skel_body_budget))
                 duck_gain = max(0.0, 1.0 - (direct_level / 0.95) ** 2)
@@ -3285,7 +3367,15 @@ class PrismMCPServer:
                     and (ce.event.event_id in eff_set or rel_f[idx] > 0.0)
                 ]
                 cand_f.sort(key=lambda idx: (-(1 if ce_list_f[idx].event.event_id in eff_set else 0), -rel_f[idx], ce_list_f[idx].event.raw_tokens))
-                used_f = estimate_tokens(render_skeleton(comp, skel_sources, position_independent=position_independent))
+                used_f = estimate_tokens(
+                    render_skeleton(
+                        comp,
+                        skel_sources,
+                        position_independent=position_independent,
+                        blind=blind_mode,
+                        blind_path_order=display_files if blind_mode else None,
+                    )
+                )
                 promoted_f = 0
                 for idx in cand_f:
                     ev = ce_list_f[idx].event
@@ -3370,6 +3460,8 @@ class PrismMCPServer:
                 collapse_gaps=use_gap_collapse,
                 all_events_by_path=ev_by_skel_lbl,
                 position_independent=position_independent,
+                blind=blind_mode,
+                blind_path_order=display_files if blind_mode else None,
             ).rstrip("\n")
             body = f"{skel_body}\n\n{pt_text}" if pt_text else skel_body
             included_ids = [ce.event.event_id for ce in comp.events]
@@ -3468,7 +3560,7 @@ class PrismMCPServer:
             "packet": packet,
         }
         if compact_response:
-            return {
+            out_cmp: dict[str, Any] = {
                 "ok": True,
                 "mode": mode,
                 "raw_tokens": raw_total,
@@ -3480,6 +3572,13 @@ class PrismMCPServer:
                 "omitted_events": omitted_count,
                 "packet": packet,
             }
+            if blind_mode:
+                out_cmp["blind"] = True
+                out_cmp["blind_file_map"] = blind_file_map_pkt
+            return out_cmp
+        if blind_mode:
+            result["blind"] = True
+            result["blind_file_map"] = blind_file_map_pkt
         if frame_stats is not None:
             result["frame_stats"] = frame_stats
         if token_ledger is not None:
@@ -3857,7 +3956,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Task packet (5 modes); focus_top_k.",
+        "description": "Task packet (5 modes); blind.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3869,6 +3968,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
                 "position_independent": {"type": "boolean"},
                 "focus_top_k": {"type": "integer", "minimum": 0},
+                "blind": {"type": "boolean"},
             },
             "required": ["paths", "task"],
             "additionalProperties": False,

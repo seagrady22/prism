@@ -30,7 +30,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          pytest -q tests/test_zero_deps.py tests/test_cli_and_release.py tests/test_llm_anatomy.py tests/test_mcp_server.py
+          pytest -q tests/test_zero_deps.py tests/test_cli_and_release.py tests/test_llm_anatomy.py tests/test_mcp_server.py tests/test_blind_prime.py
 
       - name: Build sdist and wheel
         run: |

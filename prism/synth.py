@@ -95,6 +95,7 @@ def granular_cloud(
     window: int = 3,
     budget_tokens: int = 2_000,
     max_grains: int = 48,
+    blind: bool = False,
 ) -> dict[str, Any]:
     """Granular Synthesis: slice multi-file corpora into Hanning-windowed micro-grains under budget."""
     exact_lits, stems = _extract_query_tokens(query)
@@ -105,6 +106,17 @@ def granular_cloud(
     all_lines_by_path: dict[str, list[str]] = {p: txt.splitlines() for p, txt in sources_by_path.items()}
     raw_total_tokens = sum(estimate_tokens(txt) for txt in sources_by_path.values())
     total_files = max(1, len(all_lines_by_path))
+    path_to_alias: dict[str, str] = {}
+    blind_file_map: dict[str, str] = {}
+    if blind:
+        from prism.blind_prime import alpha_normalize_source
+
+        for idx_p, p_key in enumerate(sources_by_path.keys()):
+            al = f"@F{idx_p}"
+            path_to_alias[p_key] = al
+            blind_file_map[al] = p_key
+    else:
+        path_to_alias = {p_key: p_key for p_key in sources_by_path.keys()}
 
     # Compute document frequency (IDF) across files so rare diagnostic tokens dominate
     df: Counter[str] = Counter()
@@ -128,7 +140,7 @@ def granular_cloud(
         if n_lines == 0:
             continue
         path_low = p.lower()
-        path_bonus = 0.35 if any(t in path_low for t in (*exact_lits, *stems)) else 0.0
+        path_bonus = 0.0 if blind else (0.35 if any(t in path_low for t in (*exact_lits, *stems)) else 0.0)
 
         hit_lines: list[tuple[int, float, int]] = []  # (1-idx line, score, matched_term_count)
         for idx, ln in enumerate(lines, start=1):
@@ -180,7 +192,8 @@ def granular_cloud(
                 s_ln = max(1, peak_ln - max(window, 6))
                 e_ln = min(n_lines, peak_ln + max(window, 6))
             body_lines = lines[s_ln - 1 : e_ln]
-            body = "\n".join(body_lines)
+            raw_body = "\n".join(body_lines)
+            body = alpha_normalize_source(raw_body, path=p).blind_source if blind else raw_body
             peak_sc = max(x[1] for x in cl)
             # Ch. 8 Eq. 8.2 (pp. 192-193) Hann window taper: damp edge sidelobes vs rectangular window
             win_len = max(2, e_ln - s_ln + 1)
@@ -193,7 +206,7 @@ def granular_cloud(
             # Combined grain score: Hann-windowed cluster energy favors centered dense hits over edge sidelobes
             grain_score = round(peak_sc + 0.35 * math.log1p(hann_sum) + 0.8 * max_hits, 3)
             norm_hash = hashlib.sha256(
-                "\n".join(ln.strip() for ln in body_lines if ln.strip()).encode("utf-8", errors="replace")
+                "\n".join(ln.strip() for ln in body.splitlines() if ln.strip()).encode("utf-8", errors="replace")
             ).hexdigest()[:16]
             raw_grains.append(
                 {
@@ -215,7 +228,7 @@ def granular_cloud(
     for g in sorted(raw_grains, key=lambda x: (-x["score"], x["path"], x["start_line"])):
         h = g["norm_hash"]
         if h in by_hash:
-            by_hash[h]["dupes"].append(f"{g['path']}:L{g['start_line']}-L{g['end_line']}")
+            by_hash[h]["dupes"].append(f"{path_to_alias[g['path']]}:L{g['start_line']}-L{g['end_line']}")
             deduped_count += 1
         else:
             by_hash[h] = g
@@ -223,7 +236,10 @@ def granular_cloud(
 
     # Pass 3: Select highest-density grains under strict budget_tokens
     safe_query = " ".join(query.split())[:160]
-    header = f"# PRISM GRANULAR CLOUD | query: {safe_query} | window=+/-{window}L | files_scanned={len(all_lines_by_path)}\n"
+    if blind:
+        header = f"# PRISM GRANULAR CLOUD (BLIND) | window=+/-{window}L | files_scanned={len(all_lines_by_path)} | blind=on\n"
+    else:
+        header = f"# PRISM GRANULAR CLOUD | query: {safe_query} | window=+/-{window}L | files_scanned={len(all_lines_by_path)}\n"
     avail_budget = max(32, budget_tokens - estimate_tokens(header) - 52)
     selected: list[dict[str, Any]] = []
     used_tok = 0
@@ -261,7 +277,7 @@ def granular_cloud(
         blks: list[str] = []
         for g in sel_grains:
             dup_tag = f" | +{len(g['dupes'])} dupes: {', '.join(g['dupes'][:3])}" if g["dupes"] else ""
-            hdr = f"## GRAIN {g['path']}:L{g['start_line']}-L{g['end_line']} (score={g['score']:.2f}{dup_tag})"
+            hdr = f"## GRAIN {path_to_alias[g['path']]}:L{g['start_line']}-L{g['end_line']} (score={g['score']:.2f}{dup_tag})"
             blks.append(f"{hdr}\n{g['body']}")
         b_txt = "\n\n".join(blks) if blks else "(No matching granular micro-spans found.)"
         f_hit = sorted({g["path"] for g in sel_grains})
@@ -300,7 +316,7 @@ def granular_cloud(
 
     ratio = round(raw_total_tokens / max(1, cloud_tok), 2) if raw_total_tokens else 1.0
     saved = round(100.0 * (1.0 - cloud_tok / max(1, raw_total_tokens)), 1) if raw_total_tokens else 0.0
-    return {
+    res_gc: dict[str, Any] = {
         "grains_total": len(raw_grains),
         "grains_included": len(selected),
         "deduped_grains": deduped_count,
@@ -313,6 +329,10 @@ def granular_cloud(
         "truncated": omitted > 0 or clipped_first,
         "cloud": cloud,
     }
+    if blind:
+        res_gc["blind"] = True
+        res_gc["blind_file_map"] = blind_file_map
+    return res_gc
 
 
 # ---------------------------------------------------------------------------
