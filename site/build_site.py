@@ -143,13 +143,13 @@ def analyze(source, path, focus="", presets=False):
 
 def package():
     archive = ASSETS / "prism_core.zip"
-    modules = "__init__ bands skeleton skeleton_types prompt_lint log_filter watchdog eidophone recursive bio_primitives dsp_fx"
+    modules = (
+        "__init__ bands skeleton skeleton_types prompt_lint log_filter watchdog "
+        "eidophone recursive bio_primitives dsp_fx "
+        "lang_jvm_clr lang_script_sci lang_polyglot_ext lang_whitepaper"
+    )
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
         for name in modules.split():
-            path = f"prism/{name}.py"
-            bundle.write(ROOT / path, path)
-        skeleton = (ROOT / "prism/skeleton.py").read_text(encoding="utf-8")
-        for name in sorted(set(re.findall(r"from prism\.(lang_\w+) import", skeleton))):
             path = f"prism/{name}.py"
             bundle.write(ROOT / path, path)
         bundle.writestr("lab.py", inspect.getsource(analyze))
