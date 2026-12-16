@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -105,21 +106,22 @@ def _collect_xray_sources(
         base = root.parent
     else:
         base = root
-        for fp in root.rglob("*"):
-            if not fp.is_file() or fp.is_symlink():
-                continue
-            rel_parts = fp.relative_to(root).parts
-            if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):
-                continue
-            if fp.suffix.lower() not in _XRAY_EXTS and not fp.name.lower().endswith(".wp.txt"):
-                continue
-            try:
-                sz = fp.stat().st_size
-            except OSError:
-                continue
-            if sz == 0 or sz > max_file_bytes:
-                continue
-            cands.append(fp)
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+            dp = Path(dirpath)
+            for fname in filenames:
+                fp = dp / fname
+                if fp.is_symlink():
+                    continue
+                if fp.suffix.lower() not in _XRAY_EXTS and not fp.name.lower().endswith(".wp.txt"):
+                    continue
+                try:
+                    sz = fp.stat().st_size
+                except OSError:
+                    continue
+                if sz == 0 or sz > max_file_bytes:
+                    continue
+                cands.append(fp)
 
     cands.sort(key=lambda p: p.relative_to(base).as_posix())
     if len(cands) > max_files:
@@ -846,20 +848,53 @@ def _focus_main(argv: Sequence[str]) -> int:
     return 0
 
 
+def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
+    from prism.blind_prime import audit_source_phase_delta, format_phase_delta_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism phase-delta",
+        description="Audit Name-vs-Prime Phase Delta: compare symbol names against alpha-normalized blind bodies.",
+    )
+    parser.add_argument("paths", nargs="+", type=Path, help="Files or folders to audit.")
+    parser.add_argument("--min-delta", type=float, default=0.0, help="Only report symbols with phase_delta >= MIN_DELTA (default: 0.0).")
+    parser.add_argument("--top", type=int, default=25, help="Maximum findings to display in text mode (default: 25).")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON.")
+    parser.add_argument("--fail-on-lie", action="store_true", help="Exit 1 if any critical_lie finding is detected.")
+    args = parser.parse_args(argv)
+
+    all_findings = []
+    for root in args.paths:
+        if not root.exists():
+            parser.error(f"no such file or folder: {root}")
+        sources = _collect_xray_sources(root)
+        for rel, src in sources.items():
+            all_findings.extend(audit_source_phase_delta(src, rel, min_delta=args.min_delta))
+
+    all_findings.sort(key=lambda f: (-f.phase_delta, f.path, f.start_line))
+    if args.as_json:
+        print(json.dumps({"scanned": len(all_findings), "findings": [f.to_dict() for f in all_findings]}, indent=2))
+    else:
+        print(format_phase_delta_report(all_findings, top_k=args.top))
+    if args.fail_on_lie and any(f.severity == "critical_lie" for f in all_findings):
+        return 1
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
         "  prism focus [repo]       Rank top-K files for a task via N-Lambdaphone (BM25 + graph + sibling + git)\n"
+        "  prism phase-delta <path> Audit Name-vs-Prime Phase Delta (lying/drifted names vs blind body; alias: drift)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
-        "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...')\n"
+        "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
         "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"
         "  prism hub                Launch local agent brokerage & Control Deck\n\n"
-        "Shortcut: `prism <file_or_dir> [--task '...']` runs `skeleton` directly."
+        "Shortcut: `prism <file_or_dir> [--task '...'] [--blind]` runs `skeleton` directly."
     )
 
 
@@ -874,6 +909,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return xray_main(rest)
     if cmd == "focus":
         return _focus_main(rest)
+    if cmd in ("phase-delta", "drift"):
+        return _phase_delta_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

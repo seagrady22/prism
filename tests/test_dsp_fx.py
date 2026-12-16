@@ -438,8 +438,9 @@ def test_ch12_deesser_gate_waterfill_and_reverb_ducking(tmp_path: Path) -> None:
     assert fx["deesser_gate"]["gated_events"] > 0
     # Water-filling anti-punching: lean companion takes 0.0 dB GR and keeps real signatures!
     assert "_native_loader.py" not in fx.get("soft_knee", {}).get("per_file_gr_db", {})
+    assert "## _native_loader.py" in tight["packet"]
     assert any(
-        ("_native_loader.py" in ln) and (":stub]" in ln or ":full]" in ln)
+        ("::load_native_lib" in ln or "::find_native_lib" in ln) and (":stub]" in ln or ":full]" in ln)
         for ln in tight["packet"].splitlines()
     )
 

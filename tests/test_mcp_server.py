@@ -377,8 +377,10 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
     assert skel_data["files"] == ["src/pricing.py", "include/route_core.hpp"]
     assert skel_data["raw_tokens"] > 0 and skel_data["skeleton_tokens"] > 0
     assert "event_ids" not in skel_data
-    assert "src/pricing.py::compute_invoice_total" in skel_data["skeleton"]
-    assert "include/route_core.hpp::gex_demo.RouteAccumulator.add_point" in skel_data["skeleton"]
+    assert "## src/pricing.py" in skel_data["skeleton"]
+    assert "::compute_invoice_total" in skel_data["skeleton"]
+    assert "## include/route_core.hpp" in skel_data["skeleton"]
+    assert "::gex_demo.RouteAccumulator.add_point" in skel_data["skeleton"]
     assert "# PRISM SKELETON:" in skel_data["skeleton"]
 
     # 5. prism_hydrate Python — byte-exact check
@@ -796,8 +798,10 @@ def test_auto_raw_passthrough_floor_in_skeleton_and_packet(tmp_path: Path) -> No
     assert pk_mix["mode"] == "skeleton"
     assert pk_mix["raw_passthrough_files"] == []
     assert pk_mix["packet_tokens"] < pk_mix["raw_tokens"]
-    assert "big.py::worker_fn_3" in pk_mix["packet"]
-    assert "tiny.py::compute_invoice_total" in pk_mix["packet"]
+    assert "## big.py" in pk_mix["packet"]
+    assert "::worker_fn_3" in pk_mix["packet"]
+    assert "## tiny.py" in pk_mix["packet"]
+    assert "::compute_invoice_total" in pk_mix["packet"]
 
 
 def test_unity_passthrough_and_shared_bus_sidechain_ducking_on_small_file_batches(tmp_path: Path) -> None:
@@ -865,11 +869,14 @@ def test_unity_passthrough_and_shared_bus_sidechain_ducking_on_small_file_batche
     assert sk_bus["skeleton_tokens"] < sk_bus["raw_tokens"]
     assert sk_bus["compression_ratio"] > 1.3
     # On-task symbol kept [full] with its implementation visible; unrelated small siblings ducked to [addr]
-    assert "[MODEL:full] pkg/pricing.py::compute_invoice_total" in sk_bus["skeleton"]
+    assert "## pkg/pricing.py" in sk_bus["skeleton"]
+    assert "[MODEL:full] ::compute_invoice_total" in sk_bus["skeleton"]
     assert "tax = round(net * TAX_RATE)" in sk_bus["skeleton"]
     assert sk_bus["events_summary"]["addr"] >= 15
-    assert "[MODEL:addr] pkg/weather.py::summarize_forecast_batch" in sk_bus["skeleton"]
-    assert "[MODEL:addr] pkg/telemetry.py::summarize_beacon_batch" in sk_bus["skeleton"]
+    assert "## pkg/weather.py" in sk_bus["skeleton"]
+    assert "[MODEL:addr] ::summarize_forecast_batch" in sk_bus["skeleton"]
+    assert "## pkg/telemetry.py" in sk_bus["skeleton"]
+    assert "[MODEL:addr] ::summarize_beacon_batch" in sk_bus["skeleton"]
     assert "acc[rec.region] = acc.get(rec.region, 0.0) + rec.weight" not in sk_bus["skeleton"]
 
     # prism_packet on the same 5-file batch ALSO engages shared-bus ducking instead of raw-dumping siblings
@@ -880,8 +887,10 @@ def test_unity_passthrough_and_shared_bus_sidechain_ducking_on_small_file_batche
     assert pk_bus["mode"] == "skeleton"
     assert pk_bus["raw_passthrough_files"] == []
     assert pk_bus["packet_tokens"] < pk_bus["raw_tokens"]
-    assert "[MODEL:full] pkg/pricing.py::compute_invoice_total" in pk_bus["packet"]
-    assert "[MODEL:addr] pkg/shipping.py::summarize_freight_batch" in pk_bus["packet"]
+    assert "## pkg/pricing.py" in pk_bus["packet"]
+    assert "[MODEL:full] ::compute_invoice_total" in pk_bus["packet"]
+    assert "## pkg/shipping.py" in pk_bus["packet"]
+    assert "[MODEL:addr] ::summarize_freight_batch" in pk_bus["packet"]
 
     # Tight budget on shared-bus packet demotes gracefully without hard-clipping
     pk_tight = srv.tool_prism_packet(
@@ -889,7 +898,8 @@ def test_unity_passthrough_and_shared_bus_sidechain_ducking_on_small_file_batche
     )
     assert pk_tight["ok"] is True
     assert pk_tight["packet_tokens"] <= 260
-    assert "pkg/pricing.py::compute_invoice_total" in pk_tight["packet"]
+    assert "## pkg/pricing.py" in pk_tight["packet"]
+    assert "::compute_invoice_total" in pk_tight["packet"]
     assert "... [clipped to budget]" not in pk_tight["packet"]
 
     # (c) Multi-file batch of 5 small files WITHOUT task/sidechain/band_gains under max_tokens -> raw passthrough
@@ -1004,7 +1014,8 @@ def test_large_markdown_toc_and_default_max_tokens_cap(tmp_path: Path) -> None:
     assert sk["skeleton_tokens"] <= DEFAULT_SKELETON_MAX_TOKENS
     assert sk["events_summary"]["full"] == 0, "Large Markdown without task must render as headings-only TOC"
     assert "note" in sk and "headings-only TOC" in sk["note"]
-    assert "docs/ap.md#section-10-vendor-audit-rule-10" in sk["skeleton"]
+    assert "## docs/ap.md" in sk["skeleton"]
+    assert "#section-10-vendor-audit-rule-10" in sk["skeleton"]
 
 
 def test_prism_session_staleness_detection_and_o1_delta(tmp_path: Path) -> None:
@@ -1187,9 +1198,12 @@ def test_prism_packet_task_first_ranking_omitted_ids_and_min_budget_refusal(tmp_
     )
     assert pkt["ok"] is True
     assert pkt["packet_tokens"] <= 550
-    assert "route.py::thin_route" in pkt["packet"]
-    assert "route_core.hpp::gps.thin_fixes" in pkt["packet"]
-    assert "AGENTS.md#safety-rules" in pkt["packet"]
+    assert "## route.py" in pkt["packet"]
+    assert "::thin_route" in pkt["packet"]
+    assert "## route_core.hpp" in pkt["packet"]
+    assert "::gps.thin_fixes" in pkt["packet"]
+    assert "## AGENTS.md" in pkt["packet"]
+    assert "#safety-rules" in pkt["packet"]
     assert pkt["omitted_events"] > 0
     assert len(pkt["omitted_event_ids"]) == min(50, pkt["omitted_events"])
     assert any("CONST_PAD_" in eid for eid in pkt["omitted_event_ids"])
@@ -1308,8 +1322,9 @@ def test_subprocess_e2e_compact_git_worktree_ids_and_raw_passthrough(tmp_path: P
     assert not err1 and p_small["mode"] == "raw_passthrough"
     assert not err2 and p_large["mode"] == "skeleton"
     # Compact git-repo-relative event IDs inside worktree container (no 'feature-branch-demo/' prefix!)
-    assert "pkg/large.py::worker_fn_0" in p_large["skeleton"]
-    assert "feature-branch-demo/pkg/large.py::" not in p_large["skeleton"]
+    assert "## pkg/large.py" in p_large["skeleton"]
+    assert "::worker_fn_0" in p_large["skeleton"]
+    assert "feature-branch-demo/pkg/large.py" not in p_large["skeleton"]
 
 
 def test_canonical_prism_skill_contract() -> None:
@@ -1435,7 +1450,8 @@ def test_v030_hydrate_lines_constants_log_binary_large_md_and_crossfile_bus(tmp_
     assert bus_no_task["ok"] is True
     assert bus_no_task["sidechain_active"] is True
     assert bus_no_task["shared_bus_active"] is True
-    assert "pkg/core_a.py::shared_hub_compute" in bus_no_task["skeleton"]
+    assert "## pkg/core_a.py" in bus_no_task["skeleton"]
+    assert "::shared_hub_compute" in bus_no_task["skeleton"]
     assert bus_no_task["events_summary"]["addr"] >= 10
 
 

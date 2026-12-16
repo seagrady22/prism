@@ -1853,6 +1853,10 @@ class PrismMCPServer:
         if not isinstance(position_independent, bool):
             raise ValueError("'position_independent' must be a boolean.")
 
+        blind_mode = arguments.get("blind", False)
+        if not isinstance(blind_mode, bool):
+            raise ValueError("'blind' must be a boolean.")
+
         (
             files,
             event_labels,
@@ -1953,7 +1957,7 @@ class PrismMCPServer:
         passthrough_blocks: list[str] = []
         skeleton_files: list[str] = []
         has_task = bool(task.strip())
-        allow_auto_passthrough = (not raw_keys) and (band_gains is None) and not (has_task and len(files) > 1)
+        allow_auto_passthrough = (not blind_mode) and (not raw_keys) and (band_gains is None) and not (has_task and len(files) > 1)
 
         if allow_auto_passthrough:
             cand_pt_files: list[str] = []
@@ -2091,7 +2095,7 @@ class PrismMCPServer:
         position_independent = arguments.get("position_independent", False)
         if not isinstance(position_independent, bool):
             raise ValueError("'position_independent' must be a boolean.")
-        rendered_skel = render_skeleton(comp, skel_sources, position_independent=position_independent)
+        rendered_skel = render_skeleton(comp, skel_sources, position_independent=position_independent, blind=blind_mode)
         rendered = f"{rendered_skel.rstrip()}\n\n{pt_text}\n" if pt_text else rendered_skel
         skel_tokens = estimate_tokens(rendered)
         ratio = round(raw_total / max(1, skel_tokens), 2) if raw_total else 1.0
@@ -2123,6 +2127,8 @@ class PrismMCPServer:
             },
             "skeleton": rendered,
         }
+        if blind_mode:
+            result["blind"] = True
         if notes:
             result["note"] = " ".join(notes)
         if synergy_summary is not None:
@@ -2621,8 +2627,8 @@ class PrismMCPServer:
             raise ValueError("'closure' must be a boolean.")
         audit_mode = arguments.get("audit")
         if audit_mode is not None:
-            if not isinstance(audit_mode, str) or audit_mode not in ("xray", "llm"):
-                raise ValueError("'audit' must be 'xray' or 'llm'.")
+            if not isinstance(audit_mode, str) or audit_mode not in ("xray", "llm", "phase_delta"):
+                raise ValueError("'audit' must be 'xray', 'llm', or 'phase_delta'.")
         files, event_labels, sources_by_canonical, sources_by_ev, events_by_canonical, all_events, _ = (
             self._load_paths_detailed(raw_paths)
         )
@@ -2761,6 +2767,22 @@ class PrismMCPServer:
                     "hydration_lossless_pct": comp_d["hydration_lossless_pct"],
                 }
             out_spec["audit"] = audit_block
+        elif audit_mode == "phase_delta":
+            from prism.blind_prime import audit_source_phase_delta
+
+            ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
+            all_pd = []
+            for ev_lbl, src in sources_by_ev.items():
+                all_pd.extend(audit_source_phase_delta(src, ev_lbl, events=ev_by_ev_lbl.get(ev_lbl)))
+            all_pd.sort(key=lambda f: (-f.phase_delta, f.path, f.start_line))
+            out_spec["audit"] = {
+                "mode": "phase_delta",
+                "scanned": len(all_pd),
+                "critical_lies": sum(1 for f in all_pd if f.severity == "critical_lie"),
+                "mismatches": sum(1 for f in all_pd if f.severity == "mismatch"),
+                "drifts": sum(1 for f in all_pd if f.severity == "drift"),
+                "findings": [f.to_dict() for f in all_pd[:25]],
+            }
         return out_spec
 
     # -----------------------------------------------------------------------
@@ -3763,7 +3785,7 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Token skeleton (30+ langs); <=400t raw; bus ducking.",
+        "description": "Skeleton (30+ langs); <=400t raw; blind.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3773,6 +3795,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "band_gains": {"type": "object", "additionalProperties": {"type": "number"}},
                 "max_tokens": {"type": "integer", "minimum": MIN_MAX_TOKENS, "default": DEFAULT_SKELETON_MAX_TOKENS},
                 "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
+                "blind": {"type": "boolean"},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -3798,7 +3821,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "Frozen-prefix KV session (start|delta|status|close).",
+        "description": "Frozen-prefix session (start|delta|status|close).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3818,14 +3841,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_spectrum",
-        "description": "Tokens, risk R, depth=2, closure, audit=xray|llm.",
+        "description": "Tokens, risk R, depth=2, audit=xray|llm|phase_delta.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
                 "closure": {"type": "boolean"},
-                "audit": {"type": "string", "enum": ["xray", "llm"]},
+                "audit": {"type": "string", "enum": ["xray", "llm", "phase_delta"]},
             },
             "required": ["paths"],
             "additionalProperties": False,
@@ -3834,7 +3857,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_packet",
-        "description": "Task packet: skeleton|granular|mid_side|vocoder|ambisonic.",
+        "description": "Task packet (5 modes); focus_top_k.",
         "inputSchema": {
             "type": "object",
             "properties": {

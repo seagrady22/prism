@@ -119,9 +119,11 @@ int main() {
 
 def analyze(source, path, focus="", presets=False):
     """Shared by the offline builder and the browser interpreter."""
+    import hashlib
     from prism.bands import SE_BIN_KEYS, BandCompressorSpec
+    from prism.blind_prime import audit_source_phase_delta, render_blind_skeleton
     from prism.platonic_hz import analyze_source_fft, platonic_harmonic_transform
-    from prism.skeleton import FrozenPrefixSession, extract_skeleton
+    from prism.skeleton import FrozenPrefixSession, compress_skeleton, extract_skeleton
 
     events = extract_skeleton(source, path)
     bands = dict.fromkeys(SE_BIN_KEYS, 0)
@@ -135,21 +137,27 @@ def analyze(source, path, focus="", presets=False):
     rack = {key: BandCompressorSpec(0, 100, 1) for key in bands}
     mixes = {}
     for key in ([""] + [e.event_id for e in events] if presets else [focus]):
+        key_ids = [key] if key else []
         session = FrozenPrefixSession(events, {path: source}, rack=rack,
                                       include_neighbors=False,
-                                      sidechain_key_ids=[key] if key else [])
-        mixes[key] = dict(prefix=session.frozen_prefix, prefix_sha256=session.prefix_sha256)
+                                      sidechain_key_ids=key_ids)
+        comp = compress_skeleton(events, rack=rack, sidechain_key_ids=key_ids)
+        blind_res = render_blind_skeleton(comp, {path: source})
+        blind_sha = hashlib.sha256(blind_res.text.encode("utf-8")).hexdigest()
+        mixes[key] = dict(prefix=session.frozen_prefix, prefix_sha256=session.prefix_sha256,
+                          blind_prefix=blind_res.text, blind_sha256=blind_sha)
     platonic = platonic_harmonic_transform(bands, log_scale=True).to_dict()
     fft = analyze_source_fft(source).to_dict()
+    phase_delta = [f.to_dict() for f in audit_source_phase_delta(source, path, events=events)]
     return dict(source=source, path=path, bands=bands, events=rows, mixes=mixes,
-                platonic=platonic, fft=fft)
+                platonic=platonic, fft=fft, phase_delta=phase_delta)
 
 
 def package():
     archive = ASSETS / "prism_core.zip"
     modules = (
         "__init__ bands skeleton skeleton_types prompt_lint log_filter watchdog "
-        "eidophone platonic_hz recursive bio_primitives dsp_fx "
+        "eidophone platonic_hz blind_prime recursive bio_primitives dsp_fx "
         "lang_jvm_clr lang_script_sci lang_polyglot_ext lang_whitepaper"
     )
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
@@ -161,11 +169,12 @@ def package():
     test = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-import prism.skeleton, prism.bands, prism.platonic_hz, prism.prompt_lint, prism.log_filter, prism.watchdog
+import prism.skeleton, prism.bands, prism.platonic_hz, prism.blind_prime, prism.prompt_lint, prism.log_filter, prism.watchdog
 from lab import analyze
 assert prism.skeleton.__file__.startswith(sys.argv[1])
 for path, source in json.load(sys.stdin).items():
-    assert analyze(source, path)['events'], path
+    res = analyze(source, path)
+    assert res['events'] and 'phase_delta' in res, path
 """
     subprocess.run([sys.executable, "-IB", "-c", test, str(archive)],
                    input=json.dumps(SAMPLES), text=True, check=True)

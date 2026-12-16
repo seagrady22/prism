@@ -34,7 +34,8 @@ def test_broker_precompresses_node_ducks_on_sidechain_and_routes_user_asks(tmp_p
     # Sidechain duck shrinks packet further while keeping key function lossless
     n1_ducked = broker.sidechain_duck("N1", ["prism/skeleton.py::compress_skeleton"])
     assert n1_ducked.packet_tokens < n1.packet_tokens
-    assert "[MODEL:full] prism/skeleton.py::compress_skeleton" in n1_ducked.packet_text
+    assert "## prism/skeleton.py" in n1_ducked.packet_text
+    assert "[MODEL:full] ::compress_skeleton" in n1_ducked.packet_text
 
     # Dispatch against a mock CLI worker that emits an `ASK:` user-input request!
     mock_ask_cmd = [sys.executable, "-c", "import sys; _ = sys.stdin.read(); print('ASK: Keep floor at 0.12?')"]

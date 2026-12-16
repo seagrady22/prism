@@ -66,7 +66,8 @@ Tokens are estimated as characters / 4, and prompt-cache discounts are excluded.
 | Command | What it does |
 |---|---|
 | `prism xray .` | Reports compression, dependency cycles, untested hubs, and risky code patterns. Add `--llm` for eval and dataset checks, `--json` for machines, or `--fail-on-critical` for CI. |
-| `prism skeleton src/` | Prints a compact code map. Add `--task "..."` to focus it. |
+| `prism skeleton src/` | Prints a compact path-grouped code map (`## path` + `::symbol`). Add `--task "..."` to focus it, or `--blind` for address-only alpha-normalized auditing (`@F0`, `L1-L12`, `f0`, `v0`). |
+| `prism phase-delta src/` | Measures Name-vs-Prime Phase Delta (`Δφ` in `0°–90°`), comparing each symbol's name prior against its blind alpha-normalized body to flag lying or drifted names (`--fail-on-lie`, `--json`). |
 | `prism mcp --root .` | Starts the MCP server so your agent can map and hydrate code itself. |
 
 X-Ray findings come from deterministic heuristics. Treat them as leads to review, not confirmed bugs.

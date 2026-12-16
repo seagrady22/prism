@@ -285,7 +285,7 @@ def test_render_skeleton_default_is_unchanged_and_collapse_is_opt_in() -> None:
     assert plain.count(":addr]") == len(events) - 2
     assert "collapse_gaps" in inspect.signature(render_skeleton).parameters
     assert inspect.signature(render_skeleton).parameters["collapse_gaps"].default is False
-    assert inspect.signature(render_skeleton).parameters["suppress_repeat_headers"].default is False
+    assert inspect.signature(render_skeleton).parameters["suppress_repeat_headers"].default is True
 
     collapsed = render_skeleton(comp, sources, collapse_gaps=True)
     markers = [tuple(map(int, m.groups())) for m in GAP_RX.finditer(collapsed)]
@@ -317,9 +317,9 @@ def test_suppress_repeat_headers_emits_one_path_header_per_file_run() -> None:
     comp = _comp(py_events + c_events, ["stub"] * 12)
     sources = {"app/handlers.py": py_src, "src/foo_bar.c": c_src}
 
-    plain = render_skeleton(comp, sources)
+    plain = render_skeleton(comp, sources, suppress_repeat_headers=False)
     assert plain.count("app/handlers.py::") == 6
-    compact = render_skeleton(comp, sources, suppress_repeat_headers=True)
+    compact = render_skeleton(comp, sources)
     assert compact.count("## app/handlers.py") == 1 and compact.count("## src/foo_bar.c") == 1
     assert compact.count("app/handlers.py") == 1 and compact.count("src/foo_bar.c") == 1
     assert "] ::clSetKernelArg (L7-L16)" in compact

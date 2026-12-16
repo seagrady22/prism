@@ -16993,7 +16993,7 @@ def _render_collapsed_body(
             led.add(ev.path)
             out.extend(tag(m, ev.path) for m in lead.get(ev.path, ()))
         entry = _render_entry(ce, sources_by_path, position_independent)
-        if suppress_repeat_headers and ev.event_id.startswith(ev.path):
+        if suppress_repeat_headers and ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
             if position_independent and ce.mode in ("stub", "addr"):
                 entry = entry.replace(f"] {ev.event_id}", f"] {ev.event_id[len(ev.path):]}", 1)
             else:
@@ -17011,23 +17011,39 @@ def render_skeleton(
     sources_by_path: Mapping[str, str],
     *,
     collapse_gaps: bool = False,
-    suppress_repeat_headers: bool = False,
+    suppress_repeat_headers: bool = True,
     all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None = None,
     position_independent: bool = False,
+    blind: bool = False,
 ) -> str:
     """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
+
+    `suppress_repeat_headers` (on by default): a `## path` line opens each contiguous run of
+    entries of one file and the entries under it drop the repeated path (`::Class.method`
+    instead of `path::Class.method`), eliminating 11-26% repeated-path token overhead with zero
+    semantic loss. Pass `suppress_repeat_headers=False` for flat per-line paths.
+
+    `blind` (off by default): address-only alpha-normalized rendering (`## @F0 (.ext)`,
+    `[BAND:addr] L1-L12`, and user identifiers stripped to `f0`, `v0`, `v1`, ... while keeping
+    keywords, types, operators, and OS/IO/DB/crypto primitives intact) for unbiased security
+    auditing and identifier-noise-free structural compression measurement.
 
     `position_independent` (off by default; 7-Zip BCJ style): `[BAND:stub]` / `[BAND:addr]` lines omit
     their volatile `(Lstart-Lend)`, so inserting lines near the top of a file leaves the rendered line
     of every untouched symbol below byte-identical. `full` entries keep their line range.
 
-    Opt-in compaction (both off by default, so the default text is unchanged):
-    - `collapse_gaps`: each contiguous run of elided entries (two or more `addr` entries, plus any
-      entry of `all_events_by_path` that was gated out of `compressed`) becomes one marker
-      `# [-{n_lines}L: L{s}-L{e}, {count} elided]`; the lines stay reachable by line range.
-    - `suppress_repeat_headers`: a `## path` line opens each run of entries of one file and the
-      entries under it drop the repeated path (`::Class.method` instead of `path::Class.method`).
+    `collapse_gaps` (opt-in, off by default): each contiguous run of elided entries (two or more
+    `addr` entries, plus any entry of `all_events_by_path` that was gated out of `compressed`)
+    becomes one marker `# [-{n_lines}L: L{s}-L{e}, {count} elided]`.
     """
+    if blind:
+        from prism.blind_prime import render_blind_skeleton
+
+        return render_blind_skeleton(
+            compressed,
+            sources_by_path,
+            position_independent=position_independent,
+        ).text
     if collapse_gaps or suppress_repeat_headers:
         body = _render_collapsed_body(
             compressed,
@@ -17063,19 +17079,32 @@ def hydrate_spans(
 ) -> tuple[HydratedSpan, ...]:
     """The exact source lines of the requested entries, in request order; unknown ids are skipped.
 
+    Accepts canonical full IDs (`path::symbol` / `path#heading`), and also resolves unambiguous
+    short suffix IDs (`::symbol` / `#heading`) emitted under `## path` file headers (failing
+    closed if a short suffix matches more than one file).
+
     A class comes back whole: its own lines and all its members'.
     """
     by_id = {e.event_id: e for e in events}
+    suffix_matches: dict[str, list[SkeletonEvent]] = {}
+    for e in events:
+        if e.event_id.startswith(e.path):
+            suf = e.event_id[len(e.path):]
+            if suf:
+                suffix_matches.setdefault(suf, []).append(e)
     out: list[HydratedSpan] = []
     for eid in requested_ids:
         ev = by_id.get(eid)
+        if ev is None and eid in suffix_matches and len(suffix_matches[eid]) == 1:
+            ev = suffix_matches[eid][0]
         if ev is None or ev.path not in sources_by_path:
             continue
+        full_eid = ev.event_id
         end = ev.end_line
         if ev.kind == "class" or ev.container_end_line > end:
             end = max(
                 [end, ev.container_end_line]
-                + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(eid + ".")]
+                + [m.end_line for m in events if m.path == ev.path and m.event_id.startswith(full_eid + ".")]
             )
         raw = "\n".join(split_source_lines(sources_by_path[ev.path])[ev.start_line - 1 : end])
         out.append(HydratedSpan(ev.event_id, ev.path, ev.start_line, end, raw, estimate_tokens(raw)))
@@ -17339,6 +17368,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--task", default="", help="What you are about to do; the entries that match it best are shown in full.")
     parser.add_argument("--key", action="append", default=[], help="An entry id to show in full while everything else shrinks (repeatable).")
     parser.add_argument("--focus", action="append", default=[], help="An entry id to show in full (repeatable).")
+    parser.add_argument("--blind", action="store_true", help="Address-only alpha-normalized mode (strip user names & paths).")
+    parser.add_argument("--flat", action="store_true", help="Emit flat per-line paths instead of grouped `## path` file headers.")
     args = parser.parse_args(argv)
 
     sources: dict[str, str] = {}
@@ -17352,7 +17383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("No supported code or Markdown entries found.", file=sys.stderr)
         return 1
     comp = compress_skeleton(events, sidechain_key_ids=args.key, focus_ids=args.focus, task=args.task)
-    sys.stdout.write(render_skeleton(comp, sources))
+    sys.stdout.write(render_skeleton(comp, sources, suppress_repeat_headers=not args.flat, blind=args.blind))
     return 0
 
 
@@ -17360,6 +17391,7 @@ register_core_extractor("python", extract_python_skeleton)
 register_core_extractor("ts", extract_ts_skeleton)
 register_core_extractor("cpp", extract_cpp_skeleton)
 register_core_extractor("compress", compress_skeleton)
+register_core_extractor("extract", extract_skeleton)
 
 
 if __name__ == "__main__":

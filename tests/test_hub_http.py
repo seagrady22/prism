@@ -72,7 +72,8 @@ def test_http_routes_round_trip(tmp_path):
         code, ducked = call("POST", "/duck", {"node_id": "N1", "key_ids": [key]})
         assert code == 200 and ducked["packet_tokens"] < n1["packet_tokens"]
         _, ducked_pkt = call("GET", "/packet/N1")
-        assert f"full] {key}" in ducked_pkt["packet"]
+        assert f"## {SKELETON}" in ducked_pkt["packet"]
+        assert "full] ::compress_skeleton" in ducked_pkt["packet"]
 
         code, dry = call("POST", "/dispatch",
                                {"node_id": "N1", "dry_run": True, "tmux_session": "prism-hub"})

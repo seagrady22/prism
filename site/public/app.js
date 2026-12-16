@@ -385,15 +385,35 @@ function jsPreviewAnalyze(source, path, bandKeys) {
   return { source, path, bands, events };
 }
 
-function buildJsFrozenPrefix(analysis, focusId) {
+function buildJsFrozenPrefix(analysis, focusId, blindMode = false) {
   const lines = analysis.source.split("\n");
-  const out = [`# PRISM SKELETON (JS PREVIEW) | ${analysis.path} | sidechain=${focusId || "off"}`];
+  if (blindMode) {
+    const ext = (analysis.path.includes(".") ? "." + analysis.path.split(".").pop() : "text");
+    const out = [
+      `# PRISM SKELETON (BLIND · JS PREVIEW) | sidechain=${focusId ? "on" : "off"} | addresses only`,
+      `## @F0 (${ext})`,
+    ];
+    for (const ev of analysis.events) {
+      if (focusId && ev.id === focusId) {
+        out.push(`[${ev.band}:full] L${ev.start}-L${ev.end}`);
+        out.push(lines.slice(ev.start - 1, ev.end).join("\n"));
+      } else {
+        out.push(`[${ev.band}:addr] L${ev.start}-L${ev.end}`);
+      }
+    }
+    return out.join("\n");
+  }
+  const out = [
+    `# PRISM SKELETON (JS PREVIEW) | ${analysis.path} | sidechain=${focusId || "off"}`,
+    `## ${analysis.path}`,
+  ];
   for (const ev of analysis.events) {
+    const shortId = ev.id.startsWith(analysis.path) ? ev.id.slice(analysis.path.length) || ev.id : ev.id;
     if (focusId && ev.id === focusId) {
-      out.push(`[${ev.band}:full] ${ev.id} (L${ev.start}-L${ev.end})`);
+      out.push(`[${ev.band}:full] ${shortId} (L${ev.start}-L${ev.end})`);
       out.push(lines.slice(ev.start - 1, ev.end).join("\n"));
     } else {
-      out.push(`[${ev.band}:stub] ${ev.id} (L${ev.start}-L${ev.end}): ${ev.signature}`);
+      out.push(`[${ev.band}:stub] ${shortId} (L${ev.start}-L${ev.end}): ${ev.signature}`);
     }
   }
   return out.join("\n");
@@ -900,6 +920,7 @@ async function main() {
 
   let activeIdx = 0;
   let focusId = "";
+  let blindMode = false;
   let hydratedIds = [];
   let currentAnalysis = null;
   let frozenPrefix = "";
@@ -915,19 +936,20 @@ async function main() {
       const rawJson = pyodideInstance.globals.get("_browser_analyze")(src, preset.path, focusId);
       currentAnalysis = JSON.parse(rawJson);
       const mix = currentAnalysis.mixes[focusId] || Object.values(currentAnalysis.mixes)[0];
-      frozenPrefix = mix.prefix;
-      frozenHash = mix.prefix_sha256;
-      engineEl.textContent = `${(performance.now() - t0).toFixed(1)} ms · PYODIDE PYTHON`;
+      frozenPrefix = (blindMode && mix.blind_prefix) ? mix.blind_prefix : mix.prefix;
+      frozenHash = (blindMode && mix.blind_sha256) ? mix.blind_sha256 : mix.prefix_sha256;
+      engineEl.textContent = `${(performance.now() - t0).toFixed(1)} ms · PYODIDE PYTHON${blindMode ? " · BLIND" : ""}`;
     } else if (isExactPreset && preset.mixes[focusId]) {
       currentAnalysis = preset;
-      frozenPrefix = preset.mixes[focusId].prefix;
-      frozenHash = preset.mixes[focusId].prefix_sha256;
-      engineEl.textContent = "0 ms · PRESET (REAL PRISM)";
+      const mix = preset.mixes[focusId];
+      frozenPrefix = (blindMode && mix.blind_prefix) ? mix.blind_prefix : mix.prefix;
+      frozenHash = (blindMode && mix.blind_sha256) ? mix.blind_sha256 : mix.prefix_sha256;
+      engineEl.textContent = `0 ms · PRESET (REAL PRISM)${blindMode ? " · BLIND" : ""}`;
     } else {
       currentAnalysis = jsPreviewAnalyze(src, preset.path, bandKeys);
-      frozenPrefix = buildJsFrozenPrefix(currentAnalysis, focusId);
+      frozenPrefix = buildJsFrozenPrefix(currentAnalysis, focusId, blindMode);
       frozenHash = await sha256Hex(frozenPrefix);
-      engineEl.textContent = `${(performance.now() - t0).toFixed(1)} ms · JS PREVIEW`;
+      engineEl.textContent = `${(performance.now() - t0).toFixed(1)} ms · JS PREVIEW${blindMode ? " · BLIND" : ""}`;
     }
 
     hydratedIds = hydratedIds.filter((id) => currentAnalysis.events.some((e) => e.id === id));
@@ -971,6 +993,16 @@ async function main() {
       const right = document.createElement("span");
       right.innerHTML = `1D Source FFT: <b>${(fftSpec.spectral_centroid_hz || 0).toFixed(2)} cyc/line</b> (Lo ${pctStr(fftSpec.low_hz_share)} · Mid ${pctStr(fftSpec.mid_hz_share)} · Hi ${pctStr(fftSpec.high_hz_share)})`;
       hzStripEl.append(left, right);
+      if (Array.isArray(currentAnalysis.phase_delta) && currentAnalysis.phase_delta.length) {
+        const pd = currentAnalysis.phase_delta;
+        const lies = pd.filter((f) => f.severity === "critical_lie" || f.severity === "mismatch");
+        const top = pd[0];
+        const pdEl = document.createElement("span");
+        pdEl.innerHTML = lies.length
+          ? `Name-vs-Prime Δφ: <b>${lies.length} flagged</b> (${top.symbol_name} ${top.phase_degrees.toFixed(0)}°)`
+          : `Name-vs-Prime Δφ: <b>${pd.length} aligned</b> (max ${top.phase_degrees.toFixed(1)}°)`;
+        hzStripEl.append(pdEl);
+      }
     }
 
     // Events list (Focus = Sidechain Duck, Hydrate = append verbatim lines to Turn 2)
@@ -1064,6 +1096,14 @@ async function main() {
     hydratedIds = [];
     recomputeTurn1();
   });
+  const blindBtn = $("blind");
+  if (blindBtn) {
+    blindBtn.addEventListener("click", () => {
+      blindMode = !blindMode;
+      blindBtn.setAttribute("aria-pressed", String(blindMode));
+      recomputeTurn1();
+    });
+  }
   $("clear").addEventListener("click", () => {
     focusId = "";
     recomputeTurn1();

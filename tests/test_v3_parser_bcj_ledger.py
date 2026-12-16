@@ -268,8 +268,9 @@ def test_position_independent_stubs_are_byte_identical_after_inserting_lines() -
     base = _render(PY_SRC, position_independent=True).splitlines()[1:]
     shifted = _render(shifted_src, position_independent=True).splitlines()[1:]
     assert base and base == shifted
-    assert any(line.startswith("[") and ":stub] pkg/mod.py::worker_1: def worker_1" in line for line in base)
-    assert any(":addr] pkg/mod.py::" in line for line in base)
+    assert "## pkg/mod.py" in base
+    assert any(line.startswith("[") and ":stub] ::worker_1: def worker_1" in line for line in base)
+    assert any(":addr] ::" in line for line in base)
     assert not any("(L" in line for line in base)
     # the default rendering carries line numbers, so the same insertion moves every line
     assert _render(PY_SRC).splitlines()[1:] != _render(shifted_src).splitlines()[1:]
@@ -284,7 +285,13 @@ def test_position_independent_default_off_and_compact_modes() -> None:
     # `full` entries keep their range: the body they print is tied to those lines
     evs = extract_skeleton(PY_SRC, "pkg/mod.py")
     full = render_skeleton(_comp(evs, ["full"] * len(evs)), {"pkg/mod.py": PY_SRC}, position_independent=True)
-    assert f":full] {evs[0].event_id} (L{evs[0].start_line}-L{evs[0].end_line})" in full
+    short0 = evs[0].event_id[len(evs[0].path):]
+    assert "## pkg/mod.py" in full
+    assert f":full] {short0} (L{evs[0].start_line}-L{evs[0].end_line})" in full
+    flat_full = render_skeleton(
+        _comp(evs, ["full"] * len(evs)), {"pkg/mod.py": PY_SRC}, position_independent=True, suppress_repeat_headers=False
+    )
+    assert f":full] {evs[0].event_id} (L{evs[0].start_line}-L{evs[0].end_line})" in flat_full
 
 
 # --- 5. Cost-based passthrough, zero-sum ledger, hysteresis ----------------------------------------

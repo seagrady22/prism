@@ -78,7 +78,8 @@ def test_fm_traceback_modulator_reverb_halo_and_phaser_ordering(tmp_path: Path) 
     assert fx.get("reverb_halo", {}).get("hop1", 0) >= 1
     assert fx.get("phaser_ordered") is True
     # Phaser places the FM-modulated faulting function BEFORE unrelated noise_helper addrs!
-    pos_fault = pkt["packet"].find("src/leaf.py::leaf_fault")
+    assert "## src/leaf.py" in pkt["packet"]
+    pos_fault = pkt["packet"].find("::leaf_fault")
     pos_noise = pkt["packet"].find("noise_helper_0")
     assert pos_fault != -1 and pos_noise != -1 and pos_fault < pos_noise
 

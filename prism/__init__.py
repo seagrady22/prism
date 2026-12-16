@@ -168,6 +168,16 @@ __all__ = [
     "fft_bin_signal",
     "line_density_signal",
     "analyze_source_fft",
+    "FACET_KEYS",
+    "BlindNormalization",
+    "BlindSkeletonResult",
+    "PhaseDeltaFinding",
+    "alpha_normalize_source",
+    "alpha_normalize_signature",
+    "render_blind_skeleton",
+    "analyze_name_prime_delta",
+    "audit_source_phase_delta",
+    "format_phase_delta_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -286,6 +296,18 @@ _PLATONIC_HZ_EXPORTS = frozenset({
     "line_density_signal",
     "analyze_source_fft",
 })
+_BLIND_PRIME_EXPORTS = frozenset({
+    "FACET_KEYS",
+    "BlindNormalization",
+    "BlindSkeletonResult",
+    "PhaseDeltaFinding",
+    "alpha_normalize_source",
+    "alpha_normalize_signature",
+    "render_blind_skeleton",
+    "analyze_name_prime_delta",
+    "audit_source_phase_delta",
+    "format_phase_delta_report",
+})
 
 
 def __getattr__(name: str):
@@ -325,4 +347,7 @@ def __getattr__(name: str):
     if name in _PLATONIC_HZ_EXPORTS:
         from prism import platonic_hz
         return getattr(platonic_hz, name)
+    if name in _BLIND_PRIME_EXPORTS:
+        from prism import blind_prime
+        return getattr(blind_prime, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

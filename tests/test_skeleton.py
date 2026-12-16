@@ -190,8 +190,12 @@ Zero-net credits must resolve to neutral state before invoicing.
     hydrated = hydrate_spans(ranked, sources, ["core/records.py::helper_boilerplate"])
     assert len(hydrated) == 1
     assert "return e" in hydrated[0].source
+    # Unambiguous short suffix emitted under `## path` headers hydrates identically
+    hydrated_short = hydrate_spans(ranked, sources, ["::helper_boilerplate"])
+    assert len(hydrated_short) == 1 and hydrated_short[0].source == hydrated[0].source
     rendered = render_skeleton(comp, sources)
-    assert "[MODEL:full] core/records.py::parse_record" in rendered
+    assert "## core/records.py" in rendered
+    assert "[MODEL:full] ::parse_record" in rendered
 
 
 def test_without_a_task_imports_and_constants_are_never_full():
@@ -232,11 +236,31 @@ def test_the_header_counts_the_text_it_heads():
     shown = estimate_tokens(text)
     in_files = sum(estimate_tokens(t) for t in sources.values())
     assert text.startswith(f"# PRISM SKELETON: {in_files:,} tok in the files -> {shown:,} tok here")
-    # The entries' own counts add up to the text, give or take the line breaks between them.
-    assert abs(comp.compressed_total_tokens - shown) <= 0.02 * shown
+    # Default path grouping (`## path` + `::symbol`) strictly saves tokens over flat per-line paths.
+    flat = render_skeleton(comp, sources, suppress_repeat_headers=False)
+    flat_shown = estimate_tokens(flat)
+    assert shown < flat_shown
+    assert abs(comp.compressed_total_tokens - flat_shown) <= 0.02 * flat_shown
     for ce in comp.events:
         ev = ce.event
-        assert f"[{ev.band}:{ce.mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})" in text
+        short_id = ev.event_id[len(ev.path):] if ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path) else ev.event_id
+        assert f"## {ev.path}" in text
+        assert f"[{ev.band}:{ce.mode}] {short_id} (L{ev.start_line}-L{ev.end_line})" in text
+        assert f"[{ev.band}:{ce.mode}] {ev.event_id} (L{ev.start_line}-L{ev.end_line})" in flat
+
+
+def test_hydrate_spans_short_suffix_and_fail_closed_ambiguity():
+    src_a = "def shared() -> int:\n    return 1\n\ndef unique_a() -> int:\n    return 2\n"
+    src_b = "def shared() -> int:\n    return 9\n"
+    evs = extract_python_skeleton(src_a, "a.py") + extract_python_skeleton(src_b, "b.py")
+    sources = {"a.py": src_a, "b.py": src_b}
+    # Unique short suffix resolves cleanly; ambiguous `::shared` fails closed (never guesses!)
+    got_unique = hydrate_spans(evs, sources, ["::unique_a"])
+    assert len(got_unique) == 1 and got_unique[0].event_id == "a.py::unique_a"
+    assert hydrate_spans(evs, sources, ["::shared"]) == ()
+    # Full canonical ID disambiguates cleanly
+    got_exact = hydrate_spans(evs, sources, ["b.py::shared"])
+    assert len(got_exact) == 1 and "return 9" in got_exact[0].source
 
 
 def test_a_task_shows_the_entries_it_names_in_full():
@@ -281,8 +305,10 @@ def test_the_command_line_walks_folders_and_skips_environments(tmp_path, capsys,
     assert main([".", "--task", "parse a record"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("# PRISM SKELETON: ")
-    assert "[MODEL:full] pkg/rec.py::parse (L33-L37)" in out
-    assert "README.md#usage-2" in out
+    assert "## pkg/rec.py" in out
+    assert "[MODEL:full] ::parse (L33-L37)" in out
+    assert "## README.md" in out
+    assert "#usage-2" in out
     assert "dep.py" not in out
 
 
@@ -645,9 +671,12 @@ def test_cli_walks_cpp_and_c_files_and_compresses(tmp_path, capsys, monkeypatch)
     assert main(["include", "src", "--task", "combine pairs exact mode"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("# PRISM SKELETON: ")
-    assert "[MODEL:full] include/math_core.hpp::demo.math.combine_pairs" in out
-    assert "include/demo_cabi.h::DemoState" in out
-    assert "src/demo_cabi.cc::demo_eval" in out
+    assert "## include/math_core.hpp" in out
+    assert "[MODEL:full] ::demo.math.combine_pairs" in out
+    assert "## include/demo_cabi.h" in out
+    assert "::DemoState" in out
+    assert "## src/demo_cabi.cc" in out
+    assert "::demo_eval" in out
 
 
 TSX_COMPONENT = '''import Link from "next/link";

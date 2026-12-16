@@ -51,7 +51,8 @@ def test_process_key_extracts_rules_defers_scars_and_supports_seat_ducking(tmp_p
     # Task-scoped query hydrates the matching rule [full] (including its scar) while ducking others
     sk_task = srv.tool_prism_skeleton({"paths": ["AGENTS.md"], "task": "fly secrets production deploy"})
     assert sk_task["ok"] is True
-    assert "[PROCESS:full] AGENTS.md::rule.stage-fly-secrets-carefully" in sk_task["skeleton"]
+    assert "## AGENTS.md" in sk_task["skeleton"]
+    assert "[PROCESS:full] ::rule.stage-fly-secrets-carefully" in sk_task["skeleton"]
     assert "On 2026-08-24 two sessions collided" in sk_task["skeleton"]
 
     # Exact byte-lossless hydration of a single rule by short name
