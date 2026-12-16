@@ -110,3 +110,42 @@ def test_billing_benchmark_repo_and_mock_replay_matrix(tmp_path: Path) -> None:
         assert row["cache_hit_pct"] == 80.0
     # Prism v9 arm carries pre-compressed context metadata
     assert rows[1]["prism_raw_tokens"] > 0 and rows[1]["prism_comp_tokens"] > 0
+
+
+def test_haystack_benchmark_v9_vs_v14_lambdaphone_and_polyglot(tmp_path: Path) -> None:
+    """50-file haystack isolates 3/3 hidden targets, cuts context >4x vs v9, and extracts 6/6 Tier-253/Core-Heal files."""
+    import subprocess
+    import sys
+    from lab.haystack_benchmark import (
+        HAYSTACK_TASK,
+        build_haystack_context,
+        materialize_haystack_benchmark_repo,
+    )
+
+    repo_dir, base_sha, gold_sha, file_cnt = materialize_haystack_benchmark_repo(tmp_path / "haystack")
+    assert file_cnt == 50
+
+    # Base fails public O0; gold passes both O0 public and O1 holdout
+    subprocess.run(["git", "checkout", "-q", base_sha], cwd=repo_dir, check=True)
+    r_base = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_ops_public.py"], cwd=repo_dir)
+    assert r_base.returncode != 0
+
+    subprocess.run(["git", "checkout", "-q", gold_sha], cwd=repo_dir, check=True)
+    r_gold = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "tests/test_ops_public.py", "tests/test_ops_holdout.py"],
+        cwd=repo_dir,
+    )
+    assert r_gold.returncode == 0
+
+    # Evaluate context builders strictly against base_sha (no gold history leak)
+    subprocess.run(["git", "checkout", "-q", base_sha], cwd=repo_dir, check=True)
+    ctx_v9 = build_haystack_context(REPO_ROOT, repo_dir, "829f756", task=HAYSTACK_TASK, use_lambdaphone=False)
+    ctx_v14 = build_haystack_context(REPO_ROOT, repo_dir, "HEAD", task=HAYSTACK_TASK, use_lambdaphone=True, top_k=8)
+
+    assert ctx_v14["focus_meta"]["used_lambdaphone"] is True
+    assert ctx_v14["target_recall"] == ctx_v14["target_total"] == 3
+    assert ctx_v14["files_included"] < ctx_v9["files_included"]
+    assert ctx_v14["comp_tokens"] * 4 < ctx_v9["comp_tokens"]
+    assert ctx_v14["poly_extracted"] == ctx_v14["poly_total"] == 6
+    assert ctx_v9["poly_extracted"] < ctx_v14["poly_extracted"]
+
