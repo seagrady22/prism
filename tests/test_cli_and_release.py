@@ -1,13 +1,18 @@
 """Tests for the unified 60-second `prism` CLI, `prism xray`, `prism mcp-config`, and MCP `audit` mode."""
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
+import pytest
+
 from prism.cli import format_xray_report, main as cli_main, render_mcp_config, run_repo_xray
 from prism.mcp_server import PrismMCPServer
+from prism.skeleton import SUPPORTED_SKELETON_SUFFIXES
 
 PRISM_ROOT = Path(__file__).resolve().parents[1]
 
@@ -121,3 +126,66 @@ def test_mcp_prism_spectrum_audit_modes_under_1000_token_schema(tmp_path: Path) 
     scar_types = {s["scar_type"] for s in res["audit"]["eval_grader_scars"]}
     assert "brittle_regex_or_string_grader" in scar_types
     assert res["audit"]["compression_density"]["hydration_lossless_pct"] == 100.0
+
+
+def _extractor_counts() -> tuple[int, int]:
+    """(core, lightweight) extractors reachable from `extract_skeleton`; lightweight ones delegate to `prism.lang_*`."""
+    tree = ast.parse((PRISM_ROOT / "prism" / "skeleton.py").read_text(encoding="utf-8"))
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    dispatched = {
+        c.func.id
+        for c in ast.walk(funcs["extract_skeleton"])
+        if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id.startswith("extract_")
+    }
+    light = {
+        name
+        for name in dispatched
+        if any(isinstance(n, ast.ImportFrom) and (n.module or "").startswith("prism.lang_") for n in ast.walk(funcs[name]))
+    }
+    return len(dispatched - light), len(light)
+
+
+def test_release_metadata_and_scripts() -> None:
+    tomllib = pytest.importorskip("tomllib")  # stdlib from Python 3.11
+    project = tomllib.loads((PRISM_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["name"] == "prism-tokens"
+    assert project["version"] == "0.4.0"
+    assert project["urls"]["Homepage"] == "https://prismhz.dev"
+    assert project["dependencies"] == []
+    assert set(project["scripts"]) == {
+        "prism", "prism-xray", "prism-mcp", "prism-skeleton", "prism-hub", "prism-tag-team", "prism-swarm",
+    }
+
+
+def test_readme_assets_and_links_resolve_on_disk_and_pypi() -> None:
+    readme = (PRISM_ROOT / "README.md").read_text(encoding="utf-8")
+    raw_base = "https://raw.githubusercontent.com/seagrady22/prism/main/"
+    blob_base = "https://github.com/seagrady22/prism/blob/main/"
+
+    # PyPI does not resolve repo-relative targets, so every asset and link must be absolute.
+    assets = re.findall(r'(?:src|srcset)="([^"]+)"', readme)
+    assert len(assets) == 3
+    for url in assets:
+        assert url.startswith(raw_base), url
+        assert (PRISM_ROOT / url.removeprefix(raw_base)).is_file(), url
+
+    links = re.findall(r"\]\(([^)\s]+)\)", readme)
+    assert "https://prismhz.dev" in links
+    for url in links:
+        assert url.startswith(("https://", "#")), url
+        if url.startswith(blob_base):
+            assert (PRISM_ROOT / url.removeprefix(blob_base)).exists(), url
+
+
+def test_public_coverage_claims_match_source() -> None:
+    core, light = _extractor_counts()
+    readme = (PRISM_ROOT / "README.md").read_text(encoding="utf-8")
+    pyproject = (PRISM_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    suffixes = len(SUPPORTED_SKELETON_SUFFIXES)
+    for text in (readme, pyproject):
+        assert f"{core} core structural extractors" in text
+        assert f"{light:,} lightweight extractors" in text
+        assert re.search(rf"{suffixes:,} (?:recognized )?file suffixes", text)
+        assert not re.search(r"\d+\+`? lang", text)
+    assert "2-second" not in readme.lower()
+    assert not re.search(r"context[^.\n]*losslessly", readme, re.IGNORECASE)

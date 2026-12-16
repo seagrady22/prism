@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prism-tokens"
-version = "0.3.1"
-description = "Zero-dependency pre-LLM code skeletonizer (560+ languages), lossless span hydrator, <1k-token MCP server, White-Light security refraction, prompt-DSP/watchdog/replay, and structural codebase auditor."
+version = "0.4.0"
+description = "Give your coding agent the whole repo without paying for the whole repo: 4-8x smaller code maps with 100% byte-exact source hydration on demand. Zero-dependency CLI and <1k-token MCP server with 8 core structural extractors and 1,246 lightweight extractors across 5,900 file suffixes."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -46,7 +46,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/seagrady22/prism"
+Homepage = "https://prismhz.dev"
+Website = "https://prismhz.dev"
+Labs = "https://github.com/seagrady22/prism/tree/main/lab"
 Repository = "https://github.com/seagrady22/prism"
 Documentation = "https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md"
 Issues = "https://github.com/seagrady22/prism/issues"
@@ -70,7 +72,6 @@ prism-xray = "prism.cli:xray_main"
 prism-mcp = "prism.mcp_server:main"
 prism-skeleton = "prism.skeleton:main"
 prism-hub = "prism.hub:main"
-tag-team = "prism.tag_team:main"
 prism-tag-team = "prism.tag_team:main"
 prism-swarm = "prism.tag_team:main"
 
