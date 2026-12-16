@@ -73,70 +73,209 @@ def spectrum(p):
     return mix(BANDS[int(i)], BANDS[(int(i)+1) % 7], t)
 
 
+def _rot_x(v: Vec, angle: float) -> Vec:
+    c, s = math.cos(angle), math.sin(angle)
+    return (v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c)
+
+
+def platonic_icosahedron() -> tuple[list[Vec], list[tuple[int, int, int]]]:
+    """Return the exact unit-circumsphere Regular Icosahedron (12 vertices, 20 equilateral faces),
+    rigidly rotated so a 5-fold apex axis stands upright along +Y/-Y for wobble-free spin."""
+    phi = (1.0 + math.sqrt(5.0)) / 2.0
+    inv = 1.0 / math.sqrt(1.0 + phi * phi)
+    a, b = inv, phi * inv
+    # Rigid rotation around X aligning vertex (0, a, b) onto the +Y pole (0, 1, 0).
+    tilt = -math.atan2(phi, 1.0)
+    raw = [
+        _rot_x(p, tilt)
+        for p in (
+            (0.0,  a,  b), (0.0, -a,  b), (0.0,  a, -b), (0.0, -a, -b),
+            ( a,  b, 0.0), (-a,  b, 0.0), ( a, -b, 0.0), (-a, -b, 0.0),
+            ( b, 0.0,  a), ( b, 0.0, -a), (-b, 0.0,  a), (-b, 0.0, -a),
+        )
+    ]
+    # Order outer vertices around the spectrum so indices 0..11 map cleanly to Prism's 12 SE bands.
+    vertices = sorted(raw, key=lambda p: (hue(p), p[2]))
+    edge_len = 2.0 * a
+    adj = {
+        i: {j for j in range(12) if j != i and abs(math.dist(vertices[i], vertices[j]) - edge_len) < 1e-6}
+        for i in range(12)
+    }
+    faces: list[tuple[int, int, int]] = []
+    for i in range(12):
+        for j in sorted(adj[i]):
+            if j <= i:
+                continue
+            for k in sorted(adj[i] & adj[j]):
+                if k <= j:
+                    continue
+                va, vb, vc = vertices[i], vertices[j], vertices[k]
+                c = center(va, vb, vc)
+                n = normal(va, vb, vc)
+                faces.append((i, j, k) if dot(n, c) > 0 else (i, k, j))
+    return vertices, faces
+
+
+def platonic_octahedron(radius: float, offset: int) -> tuple[list[Vec], list[tuple[int, int, int]]]:
+    """Return a concentric Regular Octahedron (6 vertices, 8 equilateral faces) sharing the exact
+    same rigid frame as the upright icosahedron so all 8 core faces stay co-normal with the 8 octant faces."""
+    phi = (1.0 + math.sqrt(5.0)) / 2.0
+    tilt = -math.atan2(phi, 1.0)
+    vertices: list[Vec] = [
+        _rot_x(p, tilt)
+        for p in (
+            ( radius, 0.0, 0.0), (-radius, 0.0, 0.0),
+            (0.0,  radius, 0.0), (0.0, -radius, 0.0),
+            (0.0, 0.0,  radius), (0.0, 0.0, -radius),
+        )
+    ]
+    faces: list[tuple[int, int, int]] = []
+    for sx in (1, -1):
+        for sy in (1, -1):
+            for sz in (1, -1):
+                ids = (
+                    offset + (0 if sx > 0 else 1),
+                    offset + (2 if sy > 0 else 3),
+                    offset + (4 if sz > 0 else 5),
+                )
+                va, vb, vc = (vertices[idx - offset] for idx in ids)
+                c = center(va, vb, vc)
+                n = normal(va, vb, vc)
+                faces.append(ids if dot(n, c) > 0 else (ids[0], ids[2], ids[1]))
+    return vertices, faces
+
+
+def verify_platonic_scene(scene: dict[str, object]) -> None:
+    """Fail closed if outer shell (icosahedron) or inner core (octahedron) departs from exact Platonic regularity."""
+    verts: list[Vec] = scene["vertices"]  # type: ignore[assignment]
+    faces: list[dict[str, object]] = scene["faces"]  # type: ignore[assignment]
+    n_shell = int(scene["shell_vertex_count"])
+    if n_shell != 12 or len(verts) != 18:
+        raise AssertionError(f"Expected 12 icosahedron + 6 octahedron vertices, got {n_shell}/{len(verts)}")
+
+    shell_faces = [f for f in faces if f["style"] != "core"]
+    core_faces = [f for f in faces if f["style"] == "core"]
+    if len(shell_faces) != 20 or len(core_faces) != 8:
+        raise AssertionError(f"Expected 20 shell + 8 core Platonic faces, got {len(shell_faces)}+{len(core_faces)}")
+
+    # Every shell vertex sits on the unit sphere; every core vertex sits on the concentric core sphere.
+    shell_r = [math.sqrt(dot(v, v)) for v in verts[:n_shell]]
+    core_r = [math.sqrt(dot(v, v)) for v in verts[n_shell:]]
+    if max(abs(r - 1.0) for r in shell_r) > 1e-9:
+        raise AssertionError(f"Outer icosahedron vertices are not on unit sphere: {shell_r}")
+    if max(core_r) - min(core_r) > 1e-9:
+        raise AssertionError(f"Inner octahedron vertices are not concentric: {core_r}")
+
+    for label, group, expected_edges in (("icosahedron", shell_faces, 30), ("octahedron", core_faces, 12)):
+        edge_lens: dict[tuple[int, int], float] = {}
+        areas: list[float] = []
+        for f in group:
+            ids = f["ids"]
+            va, vb, vc = (verts[i] for i in ids)
+            area = 0.5 * math.sqrt(dot(cross(sub(vb, va), sub(vc, va)), cross(sub(vb, va), sub(vc, va))))
+            areas.append(area)
+            for u, w in ((ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])):
+                edge_lens[tuple(sorted((u, w)))] = math.dist(verts[u], verts[w])
+        if len(edge_lens) != expected_edges:
+            raise AssertionError(f"{label} expected {expected_edges} edges, got {len(edge_lens)}")
+        if max(edge_lens.values()) - min(edge_lens.values()) > 1e-9:
+            raise AssertionError(f"{label} edges are not equal length")
+        if max(areas) - min(areas) > 1e-9:
+            raise AssertionError(f"{label} faces are not congruent equilateral triangles")
+
+    # Every dispersion ray must align strictly co-normally between inner octahedron and outer icosahedron octant faces.
+    for inner_idx, outer_idx in scene["rays"]:  # type: ignore[iterable]
+        alignment = dot(faces[inner_idx]["n"], faces[outer_idx]["n"])
+        if alignment < 1.0 - 1e-9:
+            raise AssertionError(f"Dispersion ray ({inner_idx}, {outer_idx}) misaligned: dot={alignment}")
+
+
 def crystal():
-    """The two renderers use the original facets, before OBJ port triangulation."""
-    vertices: list[Vec] = []
+    """Build nested Platonic solids: Regular Icosahedron outer shell + Regular Octahedron white-light core.
+
+    The 8 octant faces of the canonical icosahedron share exact normals (+/-1, +/-1, +/-1)/sqrt(3)
+    with the 8 faces of the concentric octahedron core, so all 8 optical dispersion filaments travel
+    strictly normal from core to shell with zero geometric irregularity.
+    """
+    shell_verts, shell_tris = platonic_icosahedron()
+    core_verts, core_tris = platonic_octahedron(radius=0.34, offset=len(shell_verts))
+    vertices: list[Vec] = shell_verts + core_verts
     faces = []
-
-    def ring(radius, z, angle):
-        for k in range(6):
-            a = math.radians(angle + 60*k)
-            vertices.append((radius*math.cos(a), radius*math.sin(a), z))
-
-    ring(1, 0, 90)
-    ring(.73, -.51, 113)
-    ring(.57, .57, 62)
-    vertices.extend([(0, 0, -.86), (0, 0, .84), (0, .345, 0), (0, -.345, 0)])
-    for k in range(4):
-        a = math.radians(24 + 90*k)
-        vertices.append((.25*math.cos(a), 0, .25*math.sin(a)))
 
     def facet(ids, style):
         a, b, c = (vertices[i] for i in ids)
         n = normal(a, b, c)
-        if dot(n, a) < 0:
-            ids = ids[::-1]
-            n = tuple(-v for v in n)
         p = center(a, b, c)
-        band = round(7*hue(p)) % 7
-        material = "white" if style == "core" else list(OPTICAL_PALETTE)[1+band]
-        layer = round(math.atan2(p[1], p[0])*6/math.pi) % 12
-        faces.append(dict(ids=ids, n=n, p=p, style=style, material=material, band=band, layer=layer))
+        if dot(n, p) < 0:
+            ids = (ids[0], ids[2], ids[1])
+            n = tuple(-v for v in n)
+        band = int(7 * hue(p)) % 7
+        material = "white" if style == "core" else list(OPTICAL_PALETTE)[1 + band]
+        faces.append(dict(ids=ids, n=n, p=p, style=style, material=material, band=band, layer=0))
 
-    for i in range(6):
-        j, prev = (i+1) % 6, (i-1) % 6
-        facet((i, j, 6+i), "belt")
-        facet((i, 6+i, 6+prev), "kite")
-        facet((18, 6+i, 6+j), "table")
-        facet((i, j, 12+j), "belt")
-        facet((i, 12+i, 12+j), "kite")
-        facet((19, 12+i, 12+j), "table")
-    for pole in (20, 21):
-        for i in range(4):
-            facet((pole, 22+i, 22+(i+1) % 4), "core")
+    # Compute the 8 rotated Regular Octahedron normals first (coordinate-invariant octant matching).
+    core_normals = []
+    for ids in core_tris:
+        a, b, c = (vertices[i] for i in ids)
+        n, p = normal(a, b, c), center(a, b, c)
+        core_normals.append(tuple(-v for v in n) if dot(n, p) < 0 else n)
 
-    shell = [i for i, f in enumerate(faces) if f["style"] != "core"]
+    # Build the 20 congruent equilateral faces of the Regular Icosahedron.
+    for ids in shell_tris:
+        a, b, c = (vertices[i] for i in ids)
+        n, p = normal(a, b, c), center(a, b, c)
+        if dot(n, p) < 0:
+            n = tuple(-v for v in n)
+        is_octant = any(dot(n, cn) > 1.0 - 1e-6 for cn in core_normals)
+        facet(ids, "window" if is_octant else "facet")
+
+    # Sort shell faces around the spectrum and assign all 12 SE EQ layers evenly (0..11).
+    shell_order = sorted(range(len(faces)), key=lambda i: (hue(faces[i]["p"]), faces[i]["p"][2]))
+    for rank, idx in enumerate(shell_order):
+        faces[idx]["layer"] = rank % 12
+
+    # Build the 8 congruent equilateral faces of the concentric Regular Octahedron core.
+    for ids in core_tris:
+        facet(ids, "core")
+
+    # Pair each of the 8 core faces with its exact parallel octant face on the outer icosahedron.
+    shell_windows = [i for i, f in enumerate(faces) if f["style"] == "window"]
     rays = []
     for i, f in enumerate(faces):
         if f["style"] == "core":
-            j = max(shell, key=lambda k: dot(f["p"], unit(faces[k]["p"])))
-            shell.remove(j)
+            j = max(shell_windows, key=lambda k: dot(f["n"], faces[k]["n"]))
+            shell_windows.remove(j)
             rays.append((i, j))
 
-    # Store color stops once so the interactive scene has the same optical coating.
+    # Store color stops once so the SVG and interactive renderers share identical optical coatings.
     for f in faces:
         if f["style"] == "core":
-            shade = max(0, dot(f["n"], unit((-.65, .8, .35))))
+            shade = max(0.0, dot(f["n"], unit((-.65, .8, .35))))
             f["colors"] = ["#FFFFFF", mix("#C0D4FF", WHITE, shade),
                            mix("#6982D3", WHITE, shade)]
         else:
             color = OPTICAL_PALETTE[f["material"]]
             tint = mix(color, spectrum(f["p"]), .65)
-            strength = {"belt": .18, "kite": .61, "table": .83}[f["style"]]
-            f["colors"] = [mix(tint, WHITE, .32), color, mix(tint, "#10143D", strength)]
-    return dict(vertices=vertices, faces=faces, rays=rays,
-                hues=[spectrum(p) for p in vertices], palette=BANDS,
-                pitch=-.26, yaw=.11, distance=4.6, scale=252, offset=-13)
+            strength = {"facet": .46, "window": .64}[f["style"]]
+            f["colors"] = [mix(tint, WHITE, .34), color, mix(tint, "#10143D", strength)]
+
+    scene = dict(
+        solid="icosahedron",
+        core_solid="octahedron",
+        shell_vertex_count=len(shell_verts),
+        vertices=vertices,
+        faces=faces,
+        rays=rays,
+        hues=[spectrum(p) if idx < len(shell_verts) else WHITE for idx, p in enumerate(vertices)],
+        palette=BANDS,
+        pitch=-.22,
+        yaw=.25,
+        distance=4.6,
+        scale=238,
+        offset=0,
+    )
+    verify_platonic_scene(scene)
+    return scene
 
 
 def wavefront(scene):
@@ -256,11 +395,12 @@ def svg(scene, light):
         return (f'<path d="M{xy(a)} L{xy(b)}" stroke="{color}" '
                 f'stroke-width="{width:.2f}" opacity="{opacity:.3f}"/>')
 
+    n_shell = scene["shell_vertex_count"]
     halos = set()
     bg = LIGHT if light else f"url(#{pfx}studio)"
     elements.append(f'<rect width="640" height="640" fill="{bg}"/>')
-    for i in range(6):
-        halo(points[i], 105, scene["hues"][i], .085 if light else .14)
+    for i in range(n_shell):
+        halo(points[i], 96, scene["hues"][i], .055 if light else .095)
 
     # Painter's order for transparent convex glass: rear skin, optical
     # filaments and emitter, then the front skin. Sort each pass in depth.
@@ -289,9 +429,6 @@ def svg(scene, light):
                 ray = gradient(a, b, (WHITE, mix(color, WHITE, .62), color))
                 elements.extend([line(a, b, ray, 8, .17), line(a, b, ray, 2.4, .95)])
                 halo(b, 14, color, .85)
-            # The incident path bends at the crown and terminates in the core.
-            for a, b in ((points[0], points[19]), (points[19], points[20])):
-                elements.extend([line(a, b, WHITE, 12, .12), line(a, b, WHITE, 2.6, .96)])
             halo(origin, 148, "#6484EE" if light else WHITE, .54)
         edges = {}
         for depth, f, fresnel, n in sorted(facets, key=lambda item: item[0]):
@@ -302,10 +439,10 @@ def svg(scene, light):
             if core:
                 opacity = 1
             else:
-                opacity = {"belt": .86, "kite": .69, "table": .10}[f["style"]]
-                opacity = min(.98, opacity + .45*fresnel + (.09 if light else 0))
+                opacity = {"facet": .58, "window": .44}.get(f["style"], .52)
+                opacity = min(.94, opacity + .42*fresnel + (.09 if light else 0))
                 if layer == 0:
-                    opacity *= .57
+                    opacity *= .54
                 colors = colors[::-1]
             fill = gradient(a, b, colors)
             elements.append(f'<polygon points="{poly}" fill="{fill}" opacity="{opacity:.3f}"/>')
@@ -322,7 +459,7 @@ def svg(scene, light):
         glow, wires = [], []
         for (i, j), fresnel in edges.items():
             a, b = points[i], points[j]
-            colors = [scene["hues"][k] if k < 18 else WHITE for k in (i, j)]
+            colors = [scene["hues"][k] if k < n_shell else WHITE for k in (i, j)]
             if light and not core:
                 colors = [mix(c, "#203178", .24) for c in colors]
             stroke = gradient(a, b, colors)
@@ -334,15 +471,14 @@ def svg(scene, light):
         elements.extend([f'<g filter="url(#{pfx}glow)">', *glow, '</g>', *wires])
         for i in sorted({v for edge in edges for v in edge}):
             p = points[i]
-            color = scene["hues"][i] if i < 18 else WHITE
-            radius = 3.3 if i < 6 else 2.3
+            color = scene["hues"][i] if i < n_shell else WHITE
+            radius = 2.9 if i < n_shell else 2.1
             if layer:
-                halo(p, 19, color, .9)
+                halo(p, 17, color, .85)
                 elements.append(f'<circle cx="{p[0]:.2f}" cy="{p[1]:.2f}" r="{radius}" '
                                 f'fill="white" stroke="{color}" stroke-width="1.1"/>')
     elements.extend(emission)
-    halo(origin, 54, "#FFFFFF", .78)
-    halo(points[20], 26, "#FFFFFF", 1)
+    halo(origin, 58, "#FFFFFF", .82)
     return "\n".join([
         '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640" '
         'role="img" stroke-linecap="round" stroke-linejoin="round">',
@@ -590,17 +726,18 @@ def viewer_html(scene) -> str:
     const origin = project([0, 0, 0]);
 
     // Spectral floor caustic pool in caustic/glass modes
+    const nShell = SCENE.shell_vertex_count || 12;
     if (mode === "caustic" || mode === "glass") {{
       ctx.save();
       ctx.globalCompositeOperation = lightTheme ? "multiply" : "lighter";
-      for (let i = 0; i < 6; i++) {{
+      for (let i = 0; i < nShell; i++) {{
         const p = pv[i];
-        const r = baseScale * (mode === "caustic" ? 0.62 : 0.44);
+        const r = baseScale * (mode === "caustic" ? 0.56 : 0.40);
         const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r);
         const col = SCENE.hues[i];
         g.addColorStop(0, col);
         g.addColorStop(1, rgbaHex(col, 0));
-        ctx.globalAlpha = Math.min(1, (lightTheme ? 0.08 : (mode === "caustic" ? 0.24 : 0.13)) * coreIntensity);
+        ctx.globalAlpha = Math.min(1, (lightTheme ? 0.045 : (mode === "caustic" ? 0.14 : 0.075)) * coreIntensity);
         ctx.fillStyle = g;
         ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
       }}
@@ -613,7 +750,7 @@ def viewer_html(scene) -> str:
     for (let idx = 0; idx < SCENE.faces.length; idx++) {{
       const f = SCENE.faces[idx];
       const isCore = f.style === "core";
-      const shiftScale = isCore ? 0 : exp * (0.22 + 0.05 * (f.layer % 4));
+      const shiftScale = isCore ? 0 : exp * 0.28;
       const fn = norm3(rotate3(f.n, yaw, pitch));
       const fpBase = rotate3(f.p, yaw, pitch);
       const fp = [fpBase[0] + fn[0]*shiftScale, fpBase[1] + fn[1]*shiftScale, fpBase[2] + fn[2]*shiftScale];
@@ -643,7 +780,7 @@ def viewer_html(scene) -> str:
           const pa = project(rotate3(fa.p, yaw, pitch));
           const nb = norm3(rotate3(fb.n, yaw, pitch));
           const pb3 = rotate3(fb.p, yaw, pitch);
-          const s = exp * (0.22 + 0.05 * (fb.layer % 4));
+          const s = exp * 0.28;
           const pb = project([pb3[0]+nb[0]*s, pb3[1]+nb[1]*s, pb3[2]+nb[2]*s]);
           const col = SCENE.palette[fb.band];
           const g = ctx.createLinearGradient(pa[0], pa[1], pb[0], pb[1]);
@@ -686,9 +823,9 @@ def viewer_html(scene) -> str:
           grad.addColorStop(0, cols[0]);
           grad.addColorStop(0.5, cols[1]);
           grad.addColorStop(1, cols[2]);
-          let op = isCore ? Math.min(1, 0.95 * coreIntensity) : ({{ belt: 0.78, kite: 0.62, table: 0.14 }}[f.style] || 0.5);
+          let op = isCore ? Math.min(1, 0.95 * coreIntensity) : ({{ facet: 0.56, window: 0.42 }}[f.style] || 0.52);
           if (!isCore) {{
-            op = Math.min(0.95, op + 0.42 * fresnel + (lightTheme ? 0.08 : 0));
+            op = Math.min(0.94, op + 0.42 * fresnel + (lightTheme ? 0.08 : 0));
             if (mode === "caustic") op *= 0.68;
             if (layer === 0) op *= 0.52;
           }}
@@ -708,8 +845,8 @@ def viewer_html(scene) -> str:
         for (let e = 0; e < 3; e++) {{
           const a = pts[e], b = pts[(e + 1) % 3];
           const ia = f.ids[e], ib = f.ids[(e + 1) % 3];
-          let ca = ia < 18 ? SCENE.hues[ia] : "#FFFFFF";
-          let cb = ib < 18 ? SCENE.hues[ib] : "#FFFFFF";
+          let ca = ia < nShell ? SCENE.hues[ia] : "#FFFFFF";
+          let cb = ib < nShell ? SCENE.hues[ib] : "#FFFFFF";
           if (lightTheme && !isCore) {{
             ca = mixHex(ca, "#203178", 0.25);
             cb = mixHex(cb, "#203178", 0.25);
@@ -736,18 +873,18 @@ def viewer_html(scene) -> str:
     // Luminous vertex nodes on front shell (fade out cleanly while facets explode)
     const nodeFade = Math.max(0, 1 - exp * 2.5);
     if (nodeFade > 0.01) {{
-      for (let i = 0; i < 18; i++) {{
+      for (let i = 0; i < nShell; i++) {{
         const p = pv[i];
         if (p[2] < -0.2 && mode !== "wire") continue;
         const col = SCENE.hues[i];
         ctx.save();
-        const ng = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], i < 6 ? 13 : 9);
+        const ng = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], 11);
         ng.addColorStop(0, col); ng.addColorStop(1, rgbaHex(col, 0));
         ctx.fillStyle = ng; ctx.globalAlpha = Math.min(1, 0.72 * coreIntensity) * nodeFade;
-        ctx.beginPath(); ctx.arc(p[0], p[1], i < 6 ? 13 : 9, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(p[0], p[1], 11, 0, Math.PI * 2); ctx.fill();
         ctx.globalAlpha = nodeFade;
         ctx.fillStyle = "#FFFFFF"; ctx.strokeStyle = col; ctx.lineWidth = 1.1;
-        ctx.beginPath(); ctx.arc(p[0], p[1], i < 6 ? 2.8 : 2.0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(p[0], p[1], 2.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         ctx.restore();
       }}
     }}

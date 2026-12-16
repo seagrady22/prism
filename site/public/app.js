@@ -174,19 +174,20 @@ function initCrystal(scene, getBandBoost) {
     const pv = rv.map(project);
     const origin = project([0, 0, 0]);
 
-    // Spectral halo bloom
+    // Spectral halo bloom across all 12 Platonic icosahedron vertices (1-to-1 with 12 SE bands)
+    const nShell = scene.shell_vertex_count ?? 12;
     if (mode !== "Pure Wireframe") {
       ctx.save();
       ctx.globalCompositeOperation = lightTheme ? "multiply" : "lighter";
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < nShell; i++) {
         const p = pv[i];
-        const r = baseScale * (mode === "Caustics" ? 0.62 : 0.44);
+        const r = baseScale * (mode === "Caustics" ? 0.56 : 0.40);
         const col = scene.hues[i];
         const g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r);
         g.addColorStop(0, col);
         g.addColorStop(1, rgbaHex(col, 0));
-        const boost = 0.85 + 0.45 * (boosts[i * 2] || 0);
-        ctx.globalAlpha = Math.min(1, (lightTheme ? 0.08 : (mode === "Caustics" ? 0.24 : 0.13)) * boost);
+        const boost = 0.85 + 0.55 * (boosts[i % 12] || 0);
+        ctx.globalAlpha = Math.min(1, (lightTheme ? 0.045 : (mode === "Caustics" ? 0.14 : 0.075)) * boost);
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
@@ -200,7 +201,7 @@ function initCrystal(scene, getBandBoost) {
       const f = scene.faces[idx];
       const isCore = f.style === "core";
       const bandBoost = isCore ? 0 : (boosts[f.layer % 12] || 0);
-      const shift = isCore ? 0 : explodeNow * (0.20 + 0.06 * (f.layer % 4)) + bandBoost * 0.045;
+      const shift = isCore ? 0 : explodeNow * 0.28 + bandBoost * 0.06;
       const fn = norm3(rotate3(f.n, yaw, pitch));
       const fpBase = rotate3(f.p, yaw, pitch);
       const fp = [fpBase[0] + fn[0] * shift, fpBase[1] + fn[1] * shift, fpBase[2] + fn[2] * shift];
@@ -226,7 +227,7 @@ function initCrystal(scene, getBandBoost) {
           const pa = project(rotate3(fa.p, yaw, pitch));
           const nb = norm3(rotate3(fb.n, yaw, pitch));
           const pb3 = rotate3(fb.p, yaw, pitch);
-          const s = explodeNow * (0.20 + 0.06 * (fb.layer % 4)) + (boosts[fb.layer % 12] || 0) * 0.045;
+          const s = explodeNow * 0.28 + (boosts[fb.layer % 12] || 0) * 0.06;
           const pb = project([pb3[0] + nb[0] * s, pb3[1] + nb[1] * s, pb3[2] + nb[2] * s]);
           const col = scene.palette[fb.band ?? 0];
           const g = ctx.createLinearGradient(pa[0], pa[1], pb[0], pb[1]);
@@ -269,9 +270,9 @@ function initCrystal(scene, getBandBoost) {
           grad.addColorStop(0, cols[0]);
           grad.addColorStop(0.5, cols[1]);
           grad.addColorStop(1, cols[2]);
-          let op = isCore ? 0.96 : ({ belt: 0.78, kite: 0.62, table: 0.14 }[f.style] || 0.5);
+          let op = isCore ? 0.96 : ({ facet: 0.56, window: 0.42, belt: 0.78, kite: 0.62, table: 0.14 }[f.style] ?? 0.52);
           if (!isCore) {
-            op = Math.min(0.96, op + 0.40 * fresnel + bandBoost * 0.16 + (lightTheme ? 0.08 : 0));
+            op = Math.min(0.94, op + 0.40 * fresnel + bandBoost * 0.16 + (lightTheme ? 0.08 : 0));
             if (mode === "Caustics") op *= 0.68;
             if (layer === 0) op *= 0.52;
           }
@@ -290,8 +291,8 @@ function initCrystal(scene, getBandBoost) {
         for (let e = 0; e < 3; e++) {
           const a = pts[e], b = pts[(e + 1) % 3];
           const ia = f.ids[e], ib = f.ids[(e + 1) % 3];
-          let ca = ia < 18 ? scene.hues[ia] : "#FFFFFF";
-          let cb = ib < 18 ? scene.hues[ib] : "#FFFFFF";
+          let ca = ia < nShell ? scene.hues[ia] : "#FFFFFF";
+          let cb = ib < nShell ? scene.hues[ib] : "#FFFFFF";
           if (lightTheme && !isCore) {
             ca = mixHex(ca, "#203178", 0.25);
             cb = mixHex(cb, "#203178", 0.25);
@@ -304,29 +305,38 @@ function initCrystal(scene, getBandBoost) {
           ctx.lineWidth = w;
           ctx.globalAlpha = layer === 0 ? 0.35 : (isCore ? 0.95 : 0.92);
           ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+
+          if (layer > 0) {
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.lineWidth = w * 0.30;
+            ctx.globalAlpha = 0.34 + 0.42 * fresnel;
+            ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+          }
         }
       }
     }
 
+    // Luminous 12-vertex spectral nodes on front shell (fade out while exploding)
     const nodeFade = Math.max(0, 1 - explodeNow * 2.5);
     if (nodeFade > 0.01) {
-      for (let i = 0; i < 18; i++) {
+      for (let i = 0; i < nShell; i++) {
         const p = pv[i];
-        if (p[2] < -0.2 && mode !== "Pure Wireframe") continue;
+        if (p[2] < -0.22 && mode !== "Pure Wireframe") continue;
         const col = scene.hues[i];
+        const b = boosts[i % 12] || 0;
+        const glowR = 9.5 + 4.0 * b;
         ctx.save();
-        const r = i < 6 ? 12 : 8;
-        const ng = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], r);
+        const ng = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], glowR);
         ng.addColorStop(0, col);
         ng.addColorStop(1, rgbaHex(col, 0));
         ctx.fillStyle = ng;
-        ctx.globalAlpha = 0.72 * nodeFade;
-        ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = Math.min(1, 0.72 + 0.25 * b) * nodeFade;
+        ctx.beginPath(); ctx.arc(p[0], p[1], glowR, 0, Math.PI * 2); ctx.fill();
         ctx.globalAlpha = nodeFade;
         ctx.fillStyle = "#FFFFFF";
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.1;
-        ctx.beginPath(); ctx.arc(p[0], p[1], i < 6 ? 2.6 : 1.9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(p[0], p[1], 2.3 + 0.8 * b, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         ctx.restore();
       }
     }
