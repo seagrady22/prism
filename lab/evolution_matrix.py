@@ -57,11 +57,16 @@ DEFAULT_EPOCHS: tuple[EpochSpec, ...] = (
     EpochSpec("v7_tier244_pre_triad", "fec1c31", "Tier-244 (1,206 langs)", "opus-pre-triad", "1,206 languages on feat/prism-mcp without Triad skeptic fixes"),
     EpochSpec("v8_tier116_post_triad", "56b1432", "Tier-116 + Triad", "triad-skeptic", "566 langs + GPT-6.3 Astra + full Triad skeptic fixes"),
     EpochSpec("v9_united_main", "829f756", "Tier-244 + Triad", "triad-skeptic", "United main: 1,206 langs + Astra + full Triad skeptic fixes"),
+    EpochSpec("v10_guard_tallies", "697916e", "ADR-0017 GuardLedger", "triad+adr0017", "Codex replay backend + ADR-0017 GuardLedger fail-visible scanner overrides"),
+    EpochSpec("v11_driver_fingerprints", "f8dd319", "PDN/1 + Audit Ledger", "triad+audit", "PDN/1 driver notation, SHA-256 MCP black-box ledger, road-stratified fingerprints"),
+    EpochSpec("v12_tier253_united", "e7b6ddf", "Tier-253 (1,251 langs)", "triad+audit", "Tier-245..253 (1,251 langs, 5,900 suffixes) + Core Heals #25-#29 (prism-skel-v403)"),
+    EpochSpec("v13_fingerprints_v2", "766d279", "PDN/1 Brakes+Fiedler", "triad+audit", "Stop-brake preservation, sideband entropy, 3D file-fold contacts, blind Fiedler clustering"),
+    EpochSpec("v14_lambdaphone", "446675b", "N-Lambdaphone Focus", "triad+focus", "Zero-dep pluggable N-Lambdaphone task-focusing array (BM25+norm-adj+test-sibling+cochange)"),
 )
 
 
 # ---------------------------------------------------------------------------
-# Stratified 16-Language Polyglot Probe Corpus (v0 Core -> Tier-244)
+# Stratified 20-Language Polyglot Probe Corpus (v0 Core -> Tier-253)
 # ---------------------------------------------------------------------------
 
 STRATIFIED_CORPUS: dict[str, str] = {
@@ -273,6 +278,31 @@ STRATIFIED_CORPUS: dict[str, str] = {
         [Am]Lossless spans on [F]demand
         {end_of_verse}
     """),
+    "mesh/beam.aprepro": textwrap.dedent("""\
+        # {length = 12.0}
+        # {width = 2.5}
+        create brick x {length} y {width} z 1.0
+        mesh volume 1
+    """),
+    "hw/regs.systemrdl": textwrap.dedent("""\
+        addrmap prism_ctrl {
+          reg status_reg {
+            field {} ready[0:0];
+          } STATUS @ 0x00;
+        };
+    """),
+    "sim/reservoir.grdecl": textwrap.dedent("""\
+        SPECGRID
+          10 10 4 1 F /
+        PORO
+          400*0.22 /
+        PERMX
+          400*125.0 /
+    """),
+    "wasm/iface.wai": textwrap.dedent("""\
+        record span { start: u32, end: u32 }
+        hydrate: func(id: string) -> option<span>
+    """),
 }
 
 
@@ -316,6 +346,9 @@ out = {
     "scanner_total": 7,
     "invariant_passed": 0,
     "invariant_total": 7,
+    "frontier_passed": 0,
+    "frontier_total": 10,
+    "frontier_pct": 0.0,
     "tag_team_runners": [],
     "probes": {},
 }
@@ -702,6 +735,151 @@ except Exception:
     pass
 out["tag_team_runners"] = runners
 
+# 7. Frontier Capability Probes (10 — measures v10 GuardLedger -> v14 N-Lambdaphone)
+front_probes = {}
+# 7.1 Native Codex replay streaming backend (v10+)
+try:
+    rp = importlib.import_module("prism.replay")
+    front_probes["codex_replay_backend"] = hasattr(rp, "_parse_codex_stream_line")
+except Exception:
+    front_probes["codex_replay_backend"] = False
+
+# 7.2 ADR-0017 GuardLedger auto-disqualification + strict unrounded >98% bar (v10+)
+try:
+    gt = importlib.import_module("prism.guard_tallies")
+    gl = gt.GuardLedger()
+    gl.record("data_filter_guard", confirmed=True, sample_id="s1")
+    gl.record("data_filter_guard", confirmed=False, sample_id="s2")
+    gl.record("data_filter_guard", confirmed=False, sample_id="s3")
+    bar_ok = (
+        gt.readiness_summary([gt.EXACT] * 49 + [gt.UNEXPLAINED])["meets_bar"] is False
+        and gt.readiness_summary([gt.EXACT] * 2451 + [gt.UNEXPLAINED] * 50)["meets_bar"] is True
+    )
+    front_probes["guard_ledger_adr0017"] = (
+        gl.is_trusted("data_filter_guard") is False
+        and gl.judge(exact=False, rules_fired=["data_filter_guard"], record_confirms=True) == gt.UNTRUSTED
+        and bar_ok
+    )
+except Exception:
+    front_probes["guard_ledger_adr0017"] = False
+
+# 7.3 Disqualified guard refuses silent suppression in defects scanner (v10+)
+try:
+    gt = importlib.import_module("prism.guard_tallies")
+    df = importlib.import_module("prism.defects")
+    bad = gt.GuardLedger()
+    bad.record("data_filter_guard", confirmed=False, sample_id="fp")
+    safe_tar = {
+        "a.py": (
+            "import tarfile\n"
+            "def u(arc, dst):\n"
+            "    with tarfile.open(arc) as t:\n"
+            "        t.extraction_filter = tarfile.data_filter\n"
+            "        t.extractall(dst)\n"
+        )
+    }
+    hits_d = df.scan_python_defects(safe_tar, guard_ledger=bad)
+    front_probes["guard_disqualify_fail_visible"] = any(
+        h["scar_type"] == "tarfile_extractall_no_filter" and "disqualified" in h.get("detail", "")
+        for h in hits_d
+    )
+except Exception:
+    front_probes["guard_disqualify_fail_visible"] = False
+
+# 7.4 PDN/1 Driver Notation round-trip (v11+)
+try:
+    dl = importlib.import_module("prism.driver_lang")
+    mv = dl.DriverManeuver(verb="SKL", modifiers=("compact",), outcome="ok", raw_tokens=400, out_tokens=120, ratio=3.33)
+    enc = dl.encode_maneuver(mv)
+    dec = dl.parse_maneuver(enc)
+    front_probes["pdn1_driver_roundtrip"] = (dec.verb == "SKL" and dec.outcome == "ok")
+except Exception:
+    front_probes["pdn1_driver_roundtrip"] = False
+
+# 7.5 SHA-256 hash-chained MCP Audit Ledger detects tampering (v11+)
+try:
+    al = importlib.import_module("prism.audit_ledger")
+    with tempfile.TemporaryDirectory() as td:
+        lp_path = Path(td) / "audit.jsonl"
+        led = al.PrismAuditLedger(lp_path, model="test-model", agent="triad")
+        led.record_tool_call("prism_skeleton", {"path": "core/engine.py"}, {"tokens": 42})
+        led.record_tool_call("prism_hydrate", {"path": "core/engine.py", "ids": ["e1"]}, {"tokens": 18})
+        ok_v = al.verify_audit_chain(lp_path)
+        # Tamper a byte in line 1 and confirm verification fails
+        raw_txt = lp_path.read_text(encoding="utf-8").replace("prism_skeleton", "prism_tampered", 1)
+        lp_path.write_text(raw_txt, encoding="utf-8")
+        bad_v = al.verify_audit_chain(lp_path)
+        front_probes["sha256_audit_ledger_tamper"] = bool(ok_v.ok and ok_v.entry_count == 2 and not bad_v.ok)
+except Exception:
+    front_probes["sha256_audit_ledger_tamper"] = False
+
+# 7.6 Road-stratified Agent Fingerprints (v11+)
+try:
+    dl = importlib.import_module("prism.driver_lang")
+    fp = importlib.import_module("prism.fingerprints")
+    m1 = dl.DriverManeuver(verb="SKL", outcome="ok", raw_tokens=800, out_tokens=160, ratio=5.0)
+    m2 = dl.DriverManeuver(verb="HYD", outcome="ok", raw_tokens=800, out_tokens=80, ratio=10.0)
+    trip = dl.DriverTrip(trip_id="t1", model="astra", agent="codex", visibility="mcp_blackbox", source="test", maneuvers=(m1, m2))
+    af = fp.build_fingerprint("astra", [trip])
+    front_probes["road_stratified_fingerprints"] = (af.trips == 1 and bool(af.axes))
+except Exception:
+    front_probes["road_stratified_fingerprints"] = False
+
+# 7.7 Tier-253 (5,900+ suffixes) + Core Heals #26/#28 (C++20 const requires + Java static final brace-init) (v12+)
+try:
+    cpp20 = "struct Vec {\n  int size() const requires (sizeof(int) == 4) {\n    return 4;\n  }\n};\n"
+    java_f = "public class Cfg {\n  static final int[] RATES = {\n    1, 2, 3\n  };\n}\n"
+    c_ids = [e.event_id for e in _extract_any(cpp20, "v.hpp")]
+    j_ids = [e.event_id for e in _extract_any(java_f, "Cfg.java")]
+    front_probes["tier253_and_core_heals"] = (
+        out["supported_suffixes"] >= 5900
+        and any("Vec.size" in x for x in c_ids)
+        and any("Cfg.RATES" in x for x in j_ids)
+    )
+except Exception:
+    front_probes["tier253_and_core_heals"] = False
+
+# 7.8 PDN/1 Stop-Brake Preservation (v13+)
+try:
+    dl = importlib.import_module("prism.driver_lang")
+    brakes = getattr(dl, "BRAKE_OUTCOMES", ())
+    mv_b = dl.DriverManeuver(verb="HYD", outcome="deny", path_hashes=("h_env",))
+    enc_b = dl.encode_maneuver(mv_b)
+    dec_b = dl.parse_maneuver(enc_b)
+    front_probes["pdn1_stop_brake_preservation"] = bool(brakes) and ("deny" in brakes) and (dec_b.outcome == "deny")
+except Exception:
+    front_probes["pdn1_stop_brake_preservation"] = False
+
+# 7.9 Sideband Entropy + 3D File-Fold Contacts + Blind Fiedler Clustering (v13+)
+try:
+    dl = importlib.import_module("prism.driver_lang")
+    fp = importlib.import_module("prism.fingerprints")
+    ms = (
+        dl.DriverManeuver(verb="SKL", outcome="ok", path_hashes=("p1",), raw_tokens=600, out_tokens=150),
+        dl.DriverManeuver(verb="HYD", outcome="ok", path_hashes=("p1",), raw_tokens=600, out_tokens=90),
+        dl.DriverManeuver(verb="PKT", outcome="ok", path_hashes=("p2",), raw_tokens=900, out_tokens=200),
+        dl.DriverManeuver(verb="HYD", outcome="deny", path_hashes=("p1",)),
+    )
+    trip = dl.DriverTrip(trip_id="t_v2", model="neon", agent="agy", visibility="transcript_jsonl", source="test", maneuvers=ms)
+    se = fp.compute_sideband_entropy(ms)
+    fc = fp.fold_trip_contacts(ms)
+    cl = fp.cluster_verbs_blind([trip])
+    front_probes["fingerprints_sideband_fold_fiedler"] = isinstance(se, dict) and isinstance(fc, dict) and isinstance(cl, dict)
+except Exception:
+    front_probes["fingerprints_sideband_fold_fiedler"] = False
+
+# 7.10 N-Lambdaphone Pluggable Task-Focusing Array ranks target #1 over polyglot corpus (v14+)
+try:
+    lp = importlib.import_module("prism.lambdaphone")
+    fres = lp.focus_lambdaphones("pricing engine apply_discount compute_total tax rate", corpus, top_k=5)
+    front_probes["lambdaphone_task_focus"] = bool(fres.hits) and (fres.hits[0].path == "core/engine.py")
+except Exception:
+    front_probes["lambdaphone_task_focus"] = False
+
+out["frontier_passed"] = sum(1 for v in front_probes.values() if v)
+out["frontier_pct"] = round(100.0 * out["frontier_passed"] / max(1, out["frontier_total"]), 1)
+out["probes"]["frontier"] = front_probes
+
 tot_pass = out["security_passed"] + out["scanner_passed"] + out["invariant_passed"]
 tot_all = out["security_total"] + out["scanner_total"] + out["invariant_total"]
 out["overall_hardening_pct"] = round(100.0 * tot_pass / max(1, tot_all), 1)
@@ -913,6 +1091,29 @@ def run_pipeline_ablation(corpus: Mapping[str, str] = STRATIFIED_CORPUS) -> list
                 "notes": f"vs naive 5-turn rerender ({round(res.naive_rerender_cost)} tok), prefix_intact={res.prefix_intact}",
             }
         )
+    # 7. N-Lambdaphone Top-3 Task Focus + 12-Band Multiband EQ (v14)
+    try:
+        from prism.lambdaphone import focus_lambdaphones
+
+        fres = focus_lambdaphones(task, corpus, top_k=3)
+        focused_paths = [h.path for h in fres.hits]
+        focused_sources = {p: corpus[p] for p in focused_paths if p in corpus}
+        focused_events = [ev for ev in all_events if ev.path in focused_sources]
+        if focused_events:
+            fcomp = compress_skeleton(focused_events, task=task)
+            ftxt = render_skeleton(fcomp, focused_sources)
+            ftok = estimate_tokens(ftxt)
+            rows.append(
+                {
+                    "combination": "7. N-Lambdaphone Top-3 Focus + Multiband EQ",
+                    "tokens": ftok,
+                    "ratio_vs_raw": round(raw_total / max(1, ftok), 2),
+                    "savings_pct": round(100.0 * (1.0 - ftok / max(1, raw_total)), 1),
+                    "notes": f"focused {len(focused_sources)}/{len(corpus)} files (top1={focused_paths[0] if focused_paths else '?'})",
+                }
+            )
+    except Exception:
+        pass
     return rows
 
 
@@ -1482,27 +1683,29 @@ def run_evolution_matrix(
 
 def render_markdown_report(report: Mapping[str, Any]) -> str:
     """Render the empirical matrices as a clean GitHub-Flavored Markdown document."""
+    c_size = int(report.get("corpus_size") or len(STRATIFIED_CORPUS))
     lines = [
         "# Prism Evolution & Skeptic Matrix (`v0 → vN`)",
         "",
         "> **Reproduce anytime:** `python3 -m lab.evolution_matrix --repo . --md-out docs/PRISM_EVOLUTION_MATRIX.md`",
         ">",
-        "> Every cell below is measured live by checking out each historical git commit via isolated `git archive` into an ephemeral tempdir and running `python -P` against the exact same **16-language stratified corpus** + **26-probe adversarial skeptic battery** (zero external deps, zero LLM spend, zero cross-version import leakage).",
+        f"> Every cell below is measured live by checking out each historical git commit via isolated `git archive` into an ephemeral tempdir and running `python -P` against the exact same **{c_size}-language stratified corpus** + **26-probe adversarial skeptic battery** + **10-probe frontier capability suite** (zero external deps, zero LLM spend, zero cross-version import leakage).",
         "",
         "---",
         "",
         "## 1. Chronological `v0 → vN` Development & Language-Learning Matrix",
         "",
-        "| Epoch | SHA | Date | Skeptic Stage | Modules | Tiers | Suffixes | Cycles | Corpus Parsed | Multiband Ratio | 5-Turn KV | Security | Scanner | Invariants | Hardening | Runners |",
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Epoch | SHA | Date | Skeptic Stage | Modules | Tiers | Suffixes | Cycles | Corpus Parsed | Multiband Ratio | 5-Turn KV | Security | Scanner | Invariants | Hardening | Frontier | Runners |",
+        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in report.get("epochs", []):
         if not r.get("available"):
-            lines.append(f"| `{r['label']}` | `{r.get('sha', '?')}` | — | — | — | — | — | — | unavailable: {r.get('error', '')[:40]} | — | — | — | — | — | — | — |")
+            lines.append(f"| `{r['label']}` | `{r.get('sha', '?')}` | — | — | — | — | — | — | unavailable: {r.get('error', '')[:40]} | — | — | — | — | — | — | — | — |")
             continue
         kv_s = f"{r['frozen_5turn_ratio']:.2f}×" if r.get("frozen_5turn_ratio") is not None else "—"
         mb_s = f"{r['multiband_ratio']:.2f}×" if r.get("multiband_tokens") else "—"
         runners_s = "+".join(r["tag_team_runners"]) if r["tag_team_runners"] else "—"
+        fr_s = f"{r.get('frontier_passed', 0)}/{r.get('frontier_total', 10)}"
         lines.append(
             f"| `{r['label']}` | `{r['sha']}` | {r['date']} | `{r['skeptic_stage']}` "
             f"| {r['prism_modules']} | {r['lang_tier_files']} | {r['supported_suffixes']:,} "
@@ -1511,7 +1714,7 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
             f"| {r['security_passed']}/{r['security_total']} "
             f"| {r['scanner_passed']}/{r['scanner_total']} "
             f"| {r['invariant_passed']}/{r['invariant_total']} "
-            f"| **{r['overall_hardening_pct']}%** | `{runners_s}` |"
+            f"| **{r['overall_hardening_pct']}%** | **{fr_s}** | `{runners_s}` |"
         )
 
     fact = report.get("factorial_2x2", {})
@@ -1541,6 +1744,33 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
             ]
         )
 
+    # Post-Triad Frontier Capability Progression Matrix (v9 -> vN)
+    frontier_epochs = [
+        r for r in report.get("epochs", [])
+        if r.get("available") and r.get("probes", {}).get("frontier")
+        and (r.get("frontier_passed", 0) > 0 or r.get("label") == "v9_united_main")
+    ]
+    if frontier_epochs:
+        probe_keys = list(frontier_epochs[-1]["probes"]["frontier"].keys())
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 2b. Frontier Feature Progression Matrix (`v9 → HEAD`)",
+                "",
+                "Tracks the 10 post-Triad architectural capabilities (ADR-0017 `GuardLedger`, `codex` replay backend, `PDN/1` driver notation + stop-brake preservation, SHA-256 MCP black-box ledger, road-stratified + sideband/3D-fold/blind-Fiedler fingerprints, Tier-253 + Core Heals #25–#29, and N-Lambdaphone task focusing):",
+                "",
+                "| Capability Probe | " + " | ".join(f"`{r['label']}`" for r in frontier_epochs) + " |",
+                "|---|" + "|".join(":---:" for _ in frontier_epochs) + "|",
+            ]
+        )
+        for pk in probe_keys:
+            cells = ["✓" if r["probes"]["frontier"].get(pk) else "—" for r in frontier_epochs]
+            lines.append(f"| `{pk}` | " + " | ".join(cells) + " |")
+        totals = [f"**{r['frontier_passed']}/{r['frontier_total']}**" for r in frontier_epochs]
+        lines.append("| **Total Frontier Score** | " + " | ".join(totals) + " |")
+
     ablation = report.get("pipeline_ablation", [])
     if ablation:
         lines.extend(
@@ -1548,7 +1778,7 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
                 "",
                 "---",
                 "",
-                "## 3. Feature Combination Ablation Matrix (Current `HEAD`, Same 16-Language Corpus)",
+                f"## 3. Feature Combination Ablation Matrix (Current `HEAD`, Same {c_size}-Language Corpus)",
                 "",
                 "| Pipeline Combination | Effective Tokens | Compression / Win | Savings | Details |",
                 "|---|---:|---:|---:|---|",
@@ -1618,8 +1848,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--json-out", default="", help="Write raw JSON matrix data to this path")
     ap.add_argument("--no-ablation", action="store_true", help="Skip current-HEAD pipeline ablation table")
     ap.add_argument("--replay", action="store_true", help="Also run the live multi-model & multi-epoch Replay Matrix")
+    ap.add_argument("--replay-json", default="", help="Optional path to previously recorded replay_rows JSON to embed")
     ap.add_argument("--replay-backends", nargs="*", default=["claude", "codex", "agy"], help="Replay backends (claude, codex, agy)")
-    ap.add_argument("--replay-contexts", nargs="*", default=["raw", "v0:8165b3b", "v9:HEAD"], help="Context specs: 'raw' or 'label:git_ref'")
+    ap.add_argument("--replay-contexts", nargs="*", default=["raw", "v0:8165b3b", "v14:HEAD"], help="Context specs: 'raw' or 'label:git_ref'")
     ap.add_argument("--replay-max-turns", type=int, default=8)
     ap.add_argument("--replay-timeout", type=int, default=120)
     args = ap.parse_args(argv)
@@ -1631,6 +1862,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         epochs = DEFAULT_EPOCHS
 
     replay_rows: list[dict[str, Any]] = []
+    if args.replay_json:
+        raw_rj = json.loads(Path(args.replay_json).read_text(encoding="utf-8"))
+        replay_rows = list(raw_rj.get("live_replay_matrix", raw_rj) if isinstance(raw_rj, dict) else raw_rj)
     if args.replay:
         ctx_specs: list[tuple[str, str | None]] = []
         for item in args.replay_contexts:

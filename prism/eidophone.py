@@ -132,11 +132,23 @@ def _is_test_rel(rel: str) -> bool:
         return True
     if (
         name.startswith("test_")
-        or name.endswith("_test.py")
-        or name.endswith(".test.mjs")
-        or name.endswith(".test.js")
-        or name.endswith(".test.ts")
-        or name.endswith(".spec.ts")
+        or name.endswith(("_test.py", "_test.go", "_test.rs"))
+        or name.endswith(
+            (
+                ".test.mjs",
+                ".test.cjs",
+                ".test.js",
+                ".test.jsx",
+                ".test.ts",
+                ".test.tsx",
+                ".spec.mjs",
+                ".spec.cjs",
+                ".spec.js",
+                ".spec.jsx",
+                ".spec.ts",
+                ".spec.tsx",
+            )
+        )
         or raw_name.endswith(("Tests.swift", "Test.swift"))
     ):
         return True
