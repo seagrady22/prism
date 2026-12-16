@@ -98,6 +98,55 @@ Hermetic 1-commit snapshots (`git archive` + fresh `git init`, zero git history 
 
 ---
 
+## 4b. Live 50-File Haystack Showdown (`raw` vs `v9_whole_repo` vs `v14_lambdaphone`) + `v11`/`v13` Telemetry
+
+> **Reproduce:** `python3 -m lab.haystack_benchmark [results.json] [audit.jsonl]`
+>
+> Section 4's 6-file benchmark hardcodes filenames in the prompt, so `v9` whole-repo skeletons and `v14` N-Lambdaphone focusing look nearly identical. `lab/haystack_benchmark.py` scales to a **50-file polyglot operations monorepo (`28,138` raw tokens)** across 9 sibling subsystems with **zero implementation filenames in the prompt**, organic git co-change commits, and 6 Tier-245..253 + C++20/Java Core-Heal probe files (`native/telemetry_guard.hpp`, `java/RateSchedule.java`, `hw/regs.systemrdl`, `mesh/pit_grade.aprepro`, `sim/aquifer.grdecl`, `wasm/contract.wai`).
+
+### Context Compression, Focus Recall, & Polyglot Extraction (`v9` vs `v14`)
+
+| Context Epoch | Mode | Raw Tok | Skeleton Tok | Full Prompt Tok | Files Included | Hidden Target Recall@5 | Tier-253 + Core-Heal Extraction |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `v9_whole_repo` (`829f756`) | Whole-repo skeleton | 28,138 | 18,465 | 18,745 | 49 / 49 | 3/3 *(all 49 dumped)* | **1 / 6 (16.7%)** |
+| `v14_lambdaphone` (`HEAD`) | 4-channel N-Lambdaphone (`bm25_lexical`, `norm_adj_d12`, `test_sibling`, `cosine_cochange`) + Multiband EQ | 28,138 | **2,286** *(8.08× smaller)* | **2,567** *(7.30× smaller)* | **7 / 49** | **3 / 3 (100%)** *(6.6× score cliff to #6 decoy)* | **6 / 6 (100.0%)** |
+
+Top-5 N-Lambdaphone hits out of 50 files with zero filenames in the prompt: `tests/test_ops_public.py` (`1.491`), `ops/fuel/attribution.py` (`1.378`, bug #1), `ops/shared/types.py` (`1.203`, shared records), `ops/dispatch/shift_clock.py` (`1.049`, bug #2), `ops/billing/readiness_gate.py` (`0.982`, bug #3) — vs nearest lexical decoy `ops/fleet/shop_workorders.py` (`0.149`).
+
+### Live 9-Arm Multi-Model Showdown Results (`claude`, `codex`, `agy`)
+
+| Model Backend | Context Arm | Prompt Tok | O0 Public | O1 Holdout | Turns | Maneuvers (Brakes) | Elapsed | Uncached In | Cache Read | Cache Hit | Output Tok | Churn vs Gold | Watchdog |
+|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `claude` | `raw` | 251 | **PASS** | **PASS** | 7 | 18 (0) | 48.32s | 14 | 216,734 | 88.5% | 5,810 | 0.48× | `ok` |
+| `claude` | `v9_whole_repo` | 18,745 | FAIL* | FAIL* | 3 | 2 (0) | 19.33s | 4 | 79,601 | 59.1% | 1,991 | 0.00× | `ok` *(quota wall)* |
+| `claude` | `v14_lambdaphone` | 2,567 | FAIL* | FAIL* | 1 | 0 (0) | 2.87s | 0 | 0 | 0.0% | 0 | 0.00× | `ok` *(quota wall)* |
+| `codex` | `raw` | 251 | **PASS** | **PASS** | 2 | 6 (0) | 42.48s | 6,541 | 95,793 | 93.6% | 1,243 | 0.44× | `ok` |
+| `codex` | `v9_whole_repo` | 18,745 | **PASS** | **PASS** | 2 | 5 (1) | 39.24s | 26,025 | 180,369 | 87.4% | 1,232 | 0.47× | `warn` |
+| `codex` | `v14_lambdaphone` | **2,567** | **PASS** | **PASS** | 2 | **5 (0)** | 42.81s | **8,332** *(-68% vs v9)* | **91,932** *(-49% vs v9)* | **91.7%** | **1,203** | 0.47× | **`ok`** |
+| `agy` | `raw` | 251 | **PASS** | **PASS** | 10 | 18 (4) | 136.81s | 38,795 | 142,214 | 78.6% | 16,416 | 0.64× | `trip (abort)` |
+| `agy` | `v9_whole_repo` | 18,745 | **PASS** | **PASS** | 7 | 17 (4) | 151.27s | 62,268 | 254,478 | 80.3% | 16,111 | 0.61× | `warn (abort)` |
+| `agy` | `v14_lambdaphone` | **2,567** | **PASS** | **PASS** | 10 | **17 (3)** | **134.31s** *(-17.0s vs v9)* | **48,379** *(-22% vs v9)* | **229,426** *(-10% vs v9)* | **82.6%** *(best)* | **14,013** *(-13% vs v9 / -15% vs raw)* | **0.45×** *(sharpest)* | `trip (abort)` |
+
+*\*Honest note on `claude`:* `v9_whole_repo`'s `18,745`-token prompt pushed `claude` into the weekly account quota wall mid-run (turn 3, `59.1%` cache hit), immediately terminating both `claude__v9_whole_repo` and the subsequent `claude__v14_lambdaphone` arm (`0` output tokens in `2.87s`).
+
+### Live `v11` + `v13` Telemetry (`PDN/1`, Blind Fiedler Axis, SHA-256 Black-Box Ledger)
+
+- **SHA-256 Audit Ledger (`v11`):** `verify_audit_chain` verified `ok=True`, `9/9` valid hash-chained records (`head_sha256=289398906beaabbe...`).
+- **Blind Fiedler Verb Axis (`v13`, `drop_introns=True`):** Converged with `lambda_2 = 1.2313` (residual `3.91e-13`), separating host actions strictly by structural role: `EDT (-0.4593) — RD (-0.1172) — GRP (+1.0000)`.
+- **Observed Model Driving Idioms (`PDN/1`):**
+  - `codex` (`v14`): `SH->ok×2 -> EDT[f3]->ok -> SH->ok×2` — batches all 3 module edits into one `EDT[f3]` call, `0` brakes, `SH->SH` (7), `SH->EDT` (3), `EDT->SH` (3).
+  - `claude` (`raw`): `SH -> GRP -> SH -> RD[f1]×4 -> GRP -> SH -> EDT[f1]×6 -> SH` — `18` surgical single-file maneuvers, `0` brakes, `EDT->EDT` (5), `RD->RD` (3).
+  - `agy` (`v14`): `RD[f1]×5 -> SH->ok -> EDT[f1]×3 -> SH->err×2 -> SH->ok×2 -> SH->err -> RD[f1]×3` — `17` maneuvers (`3` brakes, down from `4` on `raw`/`v9`), re-reading files 3× after editing (`RD->RD` bigram = 18 across 3 trips).
+
+### Honest Audit: Why `v11–v14` Were Not Yet Visible in Day-to-Day Agent Runs
+
+1. **`v14` (`prism/lambdaphone.py`) has zero production callers yet:** `focus_lambdaphones` / `focus_repo` is exported by `prism/__init__.py` and verified by unit tests, **but is not yet wired into `prism/mcp_server.py` (`tool_prism_packet`), `prism/tag_team.py`, `prism/replay.py`, or `prism/cli.py`**. Live MCP and Tag-Team runs therefore still pay the `v9` whole-repo/manual-file cost until wired.
+2. **`v11` + `v13` are observability layers, not compressors (plus a replay flag gap):** `PrismAuditLedger` is wired into `prism/mcp_server.py` and `driver_trace` into `prism/replay.py`, making model habits (`EDT[f3]` batching vs `RD×3` post-edit re-reads) visible, **but** they do not yet feed back into live routing/steering, and `replay.py` still passes `prism_available=False` on host tools even on `use_prism=True` arms.
+3. **`v10` (`GuardLedger`) is opt-in, not default-wired; `v12` (`Tier-253`) only fires on exotic/Core-Heal languages:** `GuardLedger` is accepted by `prism/defects.py` and `prism/llm_anatomy.py` when passed explicitly, not auto-persisted by `prism/cli.py`; and `v12`'s `6/6` vs `1/6` jump only surfaces on Tier-245..253 or C++20/Java Core-Heal files, not pure-Python codebases.
+4. **Why `raw` stayed close to `v14` on this specific prompt:** Naming `tests/test_ops_public.py` gave `raw` a free 1-hop import pointer to all 3 target modules. On 500+ file repos without a single test file naming every target—and once `v14` is wired into `prism_packet` / `tag_team`—`N-Lambdaphone` removes the multi-turn blind grep/read tax outright.
+
+---
+
 ## 5. Structural Parallels: GEX Live Billing Lessons Learned ↔ Prism Evolution
 
 Comparing GEX's live GPS-first billing & fuel attribution program (`WA_BILLING.md`, `fuel.md`, `ADR 0007`, `ADR 0017`) against Prism's `v0 → v9` trajectory reveals seven exact engineering isomorphisms:
