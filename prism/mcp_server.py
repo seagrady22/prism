@@ -91,6 +91,7 @@ from prism.security_gate import (
 )
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.eidophone import compute_graph_spectrum
+from prism.lambdaphone import build_git_cochange, focus_lambdaphones
 from prism.llm_anatomy import (
     measure_compression_density,
     scan_dataset_pipeline_scars,
@@ -183,6 +184,9 @@ MAX_BUDGET_TOKENS = 128_000         # upper bound for packet/skeleton token caps
 MIN_BUDGET_TOKENS = 128             # lower bound for prism_packet budget_tokens
 MIN_MAX_TOKENS = 64                 # lower bound for prism_skeleton max_tokens
 DEFAULT_PACKET_BUDGET = 4_000
+DEFAULT_FOCUS_TOP_K = 8                 # N-Lambdaphone auto-focus ceiling when prism_packet receives a directory
+MAX_FOCUS_SCAN_FILES = 600              # bounded directory scan ceiling before N-Lambdaphone top-K selection
+MAX_FOCUS_SCAN_BYTES = 16_000_000       # 16 MB cumulative text read cap during N-Lambdaphone focusing
 DEFAULT_SKELETON_MAX_TOKENS = 4_000     # safe inline default (< Claude Code tool-result spill cap)
 DEFAULT_PASSTHROUGH_BELOW_TOKENS = 400  # GEX-5078 raw passthrough floor (p90 <1.0x = 414 tok)
 LARGE_MD_TOC_TOKENS = 10_000            # large Markdown (>10k tok, no task) -> headings-only TOC
@@ -1513,6 +1517,176 @@ class PrismMCPServer:
             raise ValueError(f"Directory {label!r} contains no supported non-sensitive source files.")
         return found
 
+    def _focus_packet_paths(
+        self,
+        raw_paths: Any,
+        task: str,
+        *,
+        focus_top_k: int | None = None,
+    ) -> tuple[Any, dict[str, Any] | None]:
+        """Focus directory/multi-file inputs via N-Lambdaphone before packet compression.
+
+        - ``focus_top_k == 0``: explicit opt-out (returns ``raw_paths`` unchanged).
+        - ``focus_top_k is None`` and no directory in ``raw_paths``: preserves explicit file list unchanged.
+        - Directory input (auto) or ``focus_top_k >= 1``: collects Blue-Team-sanitized candidates
+          (confined to ``allowed_roots`` and filtered by ``_matches_deny_list``) and ranks them with
+          ``focus_lambdaphones`` (+ git co-change when available).
+        """
+        if focus_top_k == 0:
+            return raw_paths, None
+        if not isinstance(raw_paths, list) or not raw_paths:
+            return raw_paths, None
+        if len(raw_paths) > MAX_FILES_PER_CALL:
+            return raw_paths, None
+
+        resolved_items: list[tuple[str, str, str, bool]] = []
+        has_dir = False
+        for item in raw_paths:
+            if not isinstance(item, str) or not item.strip():
+                return raw_paths, None
+            _, real_probe, matched_root = self._resolve_allowed_file_with_root(item)
+            is_dir = os.path.isdir(real_probe)
+            if is_dir:
+                has_dir = True
+            resolved_items.append((item, real_probe, matched_root, is_dir))
+
+        if not has_dir and focus_top_k is None:
+            return raw_paths, None
+
+        explicit_reals: list[str] = []
+        candidate_reals: list[tuple[str, str, bool]] = []  # (real_path, matched_root, from_dir)
+        seen_reals: set[str] = set()
+        for item, real_probe, matched_root, is_dir in resolved_items:
+            if is_dir:
+                rem = MAX_FOCUS_SCAN_FILES - len(candidate_reals)
+                if rem <= 0:
+                    break
+                for fp_str in self._expand_directory_entries(item, rem):
+                    if fp_str not in seen_reals:
+                        seen_reals.add(fp_str)
+                        candidate_reals.append((fp_str, matched_root, True))
+            else:
+                if real_probe not in seen_reals:
+                    seen_reals.add(real_probe)
+                    candidate_reals.append((real_probe, matched_root, False))
+                if real_probe not in explicit_reals:
+                    explicit_reals.append(real_probe)
+
+        if not candidate_reals:
+            return raw_paths, None
+
+        eff_top_k = focus_top_k if focus_top_k is not None else DEFAULT_FOCUS_TOP_K
+        if has_dir and focus_top_k is None and explicit_reals:
+            eff_top_k = max(eff_top_k, len(explicit_reals))
+        eff_top_k = min(MAX_FILES_PER_CALL, eff_top_k)
+
+        distinct_roots = sorted({mr for _, mr, _ in candidate_reals})
+        multi_root = len(distinct_roots) > 1
+        root_idx = {mr: i for i, mr in enumerate(distinct_roots)}
+
+        rel_sources: dict[str, str] = {}
+        rel_to_real: dict[str, str] = {}
+        real_to_rel: dict[str, str] = {}
+        scan_bytes = 0
+        for real_f, matched_root, from_dir in candidate_reals:
+            if scan_bytes >= MAX_FOCUS_SCAN_BYTES:
+                break
+            try:
+                _, _, text, byte_len, _ = self._read_safe_file_meta(real_f)
+            except (ValueError, FileNotFoundError):
+                if from_dir:
+                    continue
+                raise
+            if scan_bytes + byte_len > MAX_FOCUS_SCAN_BYTES:
+                if from_dir and rel_sources:
+                    continue
+                if not from_dir and not rel_sources:
+                    raise ValueError(f"Total read size exceeds focus limit ({MAX_FOCUS_SCAN_BYTES:,} bytes).")
+                continue
+            rel = os.path.relpath(real_f, matched_root).replace("\\", "/")
+            if multi_root:
+                rel = f"r{root_idx[matched_root]}/{rel}"
+            if rel in rel_sources:
+                continue
+            scan_bytes += byte_len
+            rel_sources[rel] = text
+            rel_to_real[rel] = real_f
+            real_to_rel[real_f] = rel
+
+        if not rel_sources:
+            return raw_paths, None
+
+        cochange = None
+        if not multi_root and distinct_roots:
+            cochange = build_git_cochange(
+                Path(distinct_roots[0]),
+                max_commits=120,
+                allowed_paths=frozenset(rel_sources.keys()),
+            )
+
+        focus_res = focus_lambdaphones(
+            task,
+            rel_sources,
+            cochange=cochange,
+            top_k=eff_top_k,
+        )
+
+        selected_reals: list[str] = []
+        selected_set: set[str] = set()
+
+        def _push(real_f: str) -> None:
+            if real_f not in selected_set:
+                selected_set.add(real_f)
+                selected_reals.append(real_f)
+
+        # Preserve explicitly named anchor files when auto-focusing a mixed [file, dir] call
+        if has_dir and focus_top_k is None:
+            for rf in explicit_reals:
+                if rf in real_to_rel:
+                    _push(rf)
+
+        for hit in focus_res.hits:
+            if len(selected_reals) >= eff_top_k:
+                break
+            rf = rel_to_real.get(hit.path)
+            if rf:
+                _push(rf)
+
+        fallback_reason: str | None = None
+        if focus_top_k is None and len(rel_sources) <= eff_top_k:
+            # Small directories (<= top_k): keep every file, ordered with N-Lambdaphone hits first
+            for rf, _, _ in candidate_reals:
+                if rf in real_to_rel:
+                    _push(rf)
+        elif not selected_reals:
+            # Fail-visible fallback if task had zero lexical/graph signal
+            fallback_reason = "no_lexical_hits"
+            for rf, _, _ in candidate_reals:
+                if rf in real_to_rel:
+                    _push(rf)
+                    if len(selected_reals) >= eff_top_k:
+                        break
+
+        meta: dict[str, Any] = {
+            "active": True,
+            "scanned_files": len(rel_sources),
+            "selected_files": len(selected_reals),
+            "top_k": eff_top_k,
+            "channels": list(focus_res.active_channels),
+            "cochange_commits": focus_res.cochange_commits_scanned,
+            "hits": [
+                {
+                    "path": h.path,
+                    "score": round(h.score, 4),
+                    "channels": {k: round(v, 3) for k, v in h.channel_scores.items()},
+                }
+                for h in focus_res.hits
+            ],
+        }
+        if fallback_reason:
+            meta["fallback"] = fallback_reason
+        return selected_reals, meta
+
     def _load_paths_detailed(
         self,
         raw_paths: Any,
@@ -2634,6 +2808,19 @@ class PrismMCPServer:
         if not isinstance(position_independent, bool):
             raise ValueError("'position_independent' must be a boolean.")
 
+        raw_focus_top_k = arguments.get("focus_top_k", None)
+        if raw_focus_top_k is not None:
+            if isinstance(raw_focus_top_k, bool) or not isinstance(raw_focus_top_k, int):
+                raise ValueError("'focus_top_k' must be an integer >= 0.")
+            if raw_focus_top_k < 0 or raw_focus_top_k > MAX_FILES_PER_CALL:
+                raise ValueError(f"'focus_top_k' must be between 0 and {MAX_FILES_PER_CALL}.")
+
+        effective_paths, lambdaphone_meta = self._focus_packet_paths(
+            raw_paths,
+            task,
+            focus_top_k=raw_focus_top_k,
+        )
+
         (
             files,
             event_labels,
@@ -2642,12 +2829,12 @@ class PrismMCPServer:
             events_by_canonical,
             all_events,
             fingerprints,
-        ) = self._load_paths_detailed(raw_paths)
+        ) = self._load_paths_detailed(effective_paths)
 
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
         if packet_mode == "granular":
             gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens)
-            return {
+            out_gc: dict[str, Any] = {
                 "ok": True,
                 "mode": "granular",
                 "task": task,
@@ -2664,12 +2851,15 @@ class PrismMCPServer:
                 "deduped_grains": gc["deduped_grains"],
                 "packet": gc["cloud"],
             }
+            if lambdaphone_meta is not None:
+                out_gc["lambdaphone"] = lambdaphone_meta
+            return out_gc
 
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             ms = mid_side_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
-            return {
+            out_ms: dict[str, Any] = {
                 "ok": True,
                 "mode": "mid_side",
                 "task": task,
@@ -2677,12 +2867,15 @@ class PrismMCPServer:
                 "budget_tokens": budget_tokens,
                 **ms,
             }
+            if lambdaphone_meta is not None:
+                out_ms["lambdaphone"] = lambdaphone_meta
+            return out_ms
 
         # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode: N-file rotatable sound field
         if packet_mode == "ambisonic":
             ev_by_ev_lbl = {event_labels[lbl]: events_by_canonical[lbl] for lbl in files}
             amb = ambisonic_bformat_encode(sources_by_ev, ev_by_ev_lbl, task=task, budget_tokens=budget_tokens)
-            return {
+            out_amb: dict[str, Any] = {
                 "ok": True,
                 "mode": "ambisonic",
                 "task": task,
@@ -2690,6 +2883,9 @@ class PrismMCPServer:
                 "budget_tokens": budget_tokens,
                 **amb,
             }
+            if lambdaphone_meta is not None:
+                out_amb["lambdaphone"] = lambdaphone_meta
+            return out_amb
 
         # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
         if packet_mode == "vocoder":
@@ -2715,7 +2911,7 @@ class PrismMCPServer:
                 task=task,
                 budget_tokens=budget_tokens,
             )
-            return {
+            out_voc: dict[str, Any] = {
                 "ok": True,
                 "mode": "vocoder",
                 "task": task,
@@ -2723,12 +2919,22 @@ class PrismMCPServer:
                 "budget_tokens": budget_tokens,
                 **voc,
             }
+            if lambdaphone_meta is not None:
+                out_voc["lambdaphone"] = lambdaphone_meta
+            return out_voc
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
         display_files = [event_labels[lbl] for lbl in files]
 
-        header = f"# PRISM PACKET | task: {task[:200]}\n# files ({len(files)}): {', '.join(display_files)}\n"
+        focus_hdr = ""
+        if lambdaphone_meta is not None and lambdaphone_meta["scanned_files"] > lambdaphone_meta["selected_files"]:
+            ch_s = "+".join(lambdaphone_meta["channels"]) or "fallback"
+            focus_hdr = (
+                f"# focus: N-Lambdaphone {lambdaphone_meta['selected_files']}/"
+                f"{lambdaphone_meta['scanned_files']} files ({ch_s})\n"
+            )
+        header = f"# PRISM PACKET | task: {task[:200]}\n{focus_hdr}# files ({len(files)}): {', '.join(display_files)}\n"
         # Reserve tokens for packet header + explicit footer
         overhead_reserve = estimate_tokens(header) + 52
         body_budget = max(64, budget_tokens - overhead_reserve)
@@ -2840,6 +3046,8 @@ class PrismMCPServer:
             bool(arguments.get("gut_feeling", True)),
             arguments.get("collapse_gaps"),
             compact_response,
+            raw_focus_top_k,
+            lambdaphone_meta["scanned_files"] if lambdaphone_meta is not None else 0,
         )
         # OpenCV ocl.cpp bounded-slack best-fit packet reuse (<=12.5% oversize slack or exact hit)
         cache_hit, cached_res, cache_meta = self._packet_cache.get(pkt_cache_key, budget_tokens)
@@ -3258,6 +3466,8 @@ class PrismMCPServer:
             result["cost_passthrough"] = cost_passthrough_info
         if position_independent:
             result["position_independent"] = True
+        if lambdaphone_meta is not None:
+            result["lambdaphone"] = lambdaphone_meta
         if demand_info is not None:
             result["demand"] = demand_info
         if gut_info is not None:
@@ -3635,6 +3845,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "passthrough_below_tokens": {"type": "integer", "minimum": 0, "default": DEFAULT_PASSTHROUGH_BELOW_TOKENS},
                 "position_independent": {"type": "boolean"},
+                "focus_top_k": {"type": "integer", "minimum": 0},
             },
             "required": ["paths", "task"],
             "additionalProperties": False,

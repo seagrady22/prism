@@ -24,6 +24,8 @@ from typing import Any, Mapping, Sequence
 
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import assess_security_posture, scan_python_defects
+from prism.guard_tallies import GuardLedger
+from prism.lambdaphone import focus_repo
 from prism.llm_anatomy import (
     audit_triad_repo_spectral,
     audit_yaml_task_saturation,
@@ -173,18 +175,77 @@ def _find_yaml_tasks_dir(root: Path) -> Path | None:
     return None
 
 
+def _resolve_guard_ledger(
+    root: Path,
+    guard_ledger: GuardLedger | str | Path | None,
+) -> tuple[GuardLedger | None, dict[str, Any]]:
+    """Resolve explicit or default (`<repo>/.prism_hub/guard_ledger.json`) ADR-0017 GuardLedger."""
+    if isinstance(guard_ledger, GuardLedger):
+        d = guard_ledger.to_dict()
+        return guard_ledger, {
+            "active": True,
+            "source": "in_memory",
+            "disqualified_rules": d["disqualified_rules"],
+            "tallies_count": len(d["tallies"]),
+            "events_recorded": d["events_recorded"],
+        }
+    if guard_ledger is not None:
+        p = Path(guard_ledger).expanduser().resolve()
+        loaded = GuardLedger.load_json(p)
+        d = loaded.to_dict()
+        return loaded, {
+            "active": True,
+            "source": str(p),
+            "disqualified_rules": d["disqualified_rules"],
+            "tallies_count": len(d["tallies"]),
+            "events_recorded": d["events_recorded"],
+        }
+    default_p = (root / ".prism_hub" / "guard_ledger.json") if root.is_dir() else None
+    if default_p is not None and default_p.is_file():
+        try:
+            loaded = GuardLedger.load_json(default_p)
+            d = loaded.to_dict()
+            return loaded, {
+                "active": True,
+                "source": str(default_p),
+                "disqualified_rules": d["disqualified_rules"],
+                "tallies_count": len(d["tallies"]),
+                "events_recorded": d["events_recorded"],
+            }
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            # Fail-visible: report corrupt default ledger instead of silently pretending it is absent
+            return None, {
+                "active": False,
+                "source": str(default_p),
+                "error": f"Failed to load guard ledger: {exc}",
+                "disqualified_rules": [],
+                "tallies_count": 0,
+                "events_recorded": 0,
+            }
+    return None, {
+        "active": False,
+        "source": None,
+        "disqualified_rules": [],
+        "tallies_count": 0,
+        "events_recorded": 0,
+    }
+
+
 def run_repo_xray(
     target: str | Path = ".",
     *,
     max_files: int = 400,
     min_degree: int = 4,
     include_llm: bool | None = None,
+    guard_ledger: GuardLedger | str | Path | None = None,
 ) -> dict[str, Any]:
     """Run a complete, zero-dep, zero-LLM X-Ray on any local directory or repository."""
     t0 = time.monotonic()
     root = Path(target).resolve()
     if not root.exists():
         raise FileNotFoundError(f"Path does not exist: {target}")
+
+    active_ledger, ledger_meta = _resolve_guard_ledger(root, guard_ledger)
 
     sources = _collect_xray_sources(root, max_files=max_files)
     compression = measure_compression_density(sources, hydrate_sample_n=12)
@@ -196,7 +257,7 @@ def run_repo_xray(
     }
     non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
     policy_scars = scan_policy_scars(sources, max_findings=10)
-    ast_defects = scan_python_defects(sources, max_findings=20)
+    ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger)
 
     # Dependency graph spectral audit (for directories)
     spectral: dict[str, Any] | None = None
@@ -214,7 +275,7 @@ def run_repo_xray(
     dataset_scars: list[dict[str, Any]] = []
     yaml_saturation: dict[str, Any] | None = None
     if llm_active:
-        eval_scars = scan_eval_grader_scars(sources, max_findings=25)
+        eval_scars = scan_eval_grader_scars(sources, max_findings=25, guard_ledger=active_ledger)
         dataset_scars = scan_dataset_pipeline_scars(sources, max_findings=25)
         if root.is_dir():
             tdir = _find_yaml_tasks_dir(root)
@@ -290,6 +351,7 @@ def run_repo_xray(
             "ast_by_type": dict(Counter(s["scar_type"] for s in ast_defects)),
         },
         "security_posture": security_posture,
+        "guard_ledger": ledger_meta,
         "yaml_benchmark_saturation": yaml_saturation,
     }
 
@@ -347,6 +409,15 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
             f"3. DETERMINISTIC CODE & AI-STACK SCARS ({s['total']} found: {s['critical']} critical, {s['high']} high)",
         ]
     )
+    gl = report.get("guard_ledger") or {}
+    if gl.get("error"):
+        lines.append(f"   [GUARD-LEDGER WARNING] {gl['error']}")
+    elif gl.get("active"):
+        dq = gl.get("disqualified_rules") or []
+        dq_s = ", ".join(dq) if dq else "none"
+        lines.append(
+            f"   ADR-0017 Ledger   : {gl.get('tallies_count', 0)} guard rule(s) tracked | disqualified (fail-visible): {dq_s}"
+        )
     if s["total"] == 0:
         lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
     else:
@@ -474,6 +545,11 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--llm", action="store_true", help="Force LLM eval & dataset pipeline scar scanners")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
     ap.add_argument(
+        "--guard-ledger",
+        default=None,
+        help="Optional ADR-0017 GuardLedger JSON path (auto-loads <repo>/.prism_hub/guard_ledger.json when present)",
+    )
+    ap.add_argument(
         "--fail-on-critical",
         action="store_true",
         help="Exit with status 1 if any critical scar is detected (CI gate mode)",
@@ -485,6 +561,7 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
         max_files=max(1, args.max_files),
         min_degree=max(1, args.min_degree),
         include_llm=True if args.llm else None,
+        guard_ledger=args.guard_ledger,
     )
     if args.as_json:
         print(json.dumps(report, indent=2))
@@ -727,11 +804,54 @@ def _fingerprint_main(argv: Sequence[str]) -> int:
     return 0
 
 
+def _focus_main(argv: Sequence[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="prism focus",
+        description="Focus a cold task query onto top-K files via Prism's 4-channel N-Lambdaphone array.",
+    )
+    ap.add_argument("repo", nargs="?", default=".", help="Repository or folder to focus (default: .)")
+    ap.add_argument("--task", required=True, help="Task description, bug symptom, or search prompt")
+    ap.add_argument("--top-k", type=int, default=8, help="Max ranked files to return (default: 8)")
+    ap.add_argument("--max-files", type=int, default=2000, help="Max repo files to scan (default: 2000)")
+    ap.add_argument("--max-commits", type=int, default=250, help="Max git commits for co-change channel (default: 250)")
+    ap.add_argument("--no-git", action="store_true", help="Disable git co-change channel")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
+    args = ap.parse_args(list(argv))
+
+    res = focus_repo(
+        args.repo,
+        args.task,
+        max_files=max(1, args.max_files),
+        use_git_cochange=not bool(args.no_git),
+        max_commits=max(1, args.max_commits),
+        top_k=max(1, args.top_k),
+    )
+    if args.as_json:
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0
+
+    ch_s = ", ".join(res.active_channels) if res.active_channels else "none"
+    print(
+        f"PRISM FOCUS (N-Lambdaphone) · {Path(args.repo).resolve().name} "
+        f"| {len(res.hits)}/{res.total_files} files | channels=[{ch_s}] | cochange_commits={res.cochange_commits_scanned}"
+    )
+    print("=" * 78)
+    if not res.hits:
+        print("  (no lexical/graph/co-change hits matched this task)")
+        return 0
+    for h in res.hits:
+        parts = " ".join(f"{k}={v:.3f}" for k, v in h.channel_scores.items())
+        tag = " [test]" if h.is_test else ""
+        print(f"  {h.rank:2d}. {h.score:6.3f}  {h.path}{tag}  ({parts})")
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
         "Commands:\n"
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
+        "  prism focus [repo]       Rank top-K files for a task via N-Lambdaphone (BM25 + graph + sibling + git)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...')\n"
@@ -752,6 +872,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd, rest = raw[0], raw[1:]
     if cmd in ("xray", "audit"):
         return xray_main(rest)
+    if cmd == "focus":
+        return _focus_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

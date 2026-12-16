@@ -428,6 +428,8 @@ def _infer_tuned_knobs_from_mods(verb: str, mods: Sequence[str]) -> tuple[str, .
             tuned.append("position_independent")
         elif m.startswith("+pt"):
             tuned.append("passthrough_below_tokens")
+        elif m.startswith("+fk") and m[3:].isdigit():
+            tuned.append("focus_top_k")
         elif m in ("#d2", "#cls", "#const", "#cue"):
             tuned.append(m[1:])
         elif m in ("!large", "!full"):
@@ -655,6 +657,10 @@ def maneuver_from_tool_call(
             mods.append(f"+pt{pt_val}")
             if pt_val != _DEFAULT_PASSTHROUGH_BELOW:
                 tuned.append("passthrough_below_tokens")
+        if "focus_top_k" in args and isinstance(args["focus_top_k"], int) and not isinstance(args["focus_top_k"], bool):
+            fk_val = args["focus_top_k"]
+            mods.append(f"+fk{fk_val}")
+            tuned.append("focus_top_k")
         if "max_tokens" in args and isinstance(args["max_tokens"], int) and not isinstance(args["max_tokens"], bool):
             mt = args["max_tokens"]
             mods.append(f"b{mt}")
@@ -732,6 +738,10 @@ def maneuver_from_tool_call(
             mods.append(f"+pt{pt_val}")
             if pt_val != _DEFAULT_PASSTHROUGH_BELOW:
                 tuned.append("passthrough_below_tokens")
+        if "focus_top_k" in args and isinstance(args["focus_top_k"], int) and not isinstance(args["focus_top_k"], bool):
+            fk_val = args["focus_top_k"]
+            mods.append(f"+fk{fk_val}")
+            tuned.append("focus_top_k")
         if "budget_tokens" in args and isinstance(args["budget_tokens"], int) and not isinstance(args["budget_tokens"], bool):
             bt = args["budget_tokens"]
             mods.append(f"b{bt}")

@@ -60,6 +60,7 @@ from prism.dsp_fx import (
     build_repo_ir,
     measure_imd_crosstalk,
 )
+from prism.lambdaphone import build_git_cochange, focus_lambdaphones
 from prism.log_filter import compress_log
 from prism.mcp_server import PrismMCPServer
 from prism.security_gate import SecurityError, _matches_deny_list
@@ -855,6 +856,7 @@ class TagTeamPlan:
     workers: list[TagTeamWorkerPlan] = field(default_factory=list)
     hinge_contracts: list[dict[str, Any]] = field(default_factory=list)
     evolutionary_ms: dict[str, Any] = field(default_factory=dict)
+    lambdaphone_focus: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -863,7 +865,7 @@ class TagTeamPlan:
             if not include_briefs:
                 d.pop("brief_text", None)
             workers_out.append(d)
-        return {
+        out = {
             "run_id": self.run_id,
             "root": self.root,
             "task": self.task,
@@ -882,6 +884,9 @@ class TagTeamPlan:
             "evolutionary_ms": self.evolutionary_ms,
             "workers": workers_out,
         }
+        if self.lambdaphone_focus:
+            out["lambdaphone_focus"] = self.lambdaphone_focus
+        return out
 
 
 # Backwards-compatible aliases
@@ -1586,6 +1591,104 @@ def render_worker_brief(
     )
 
 
+def _select_tag_team_files(
+    real_root: str,
+    targets: Sequence[str],
+    task: str,
+    *,
+    max_files: int,
+    focus: bool | None = None,
+    focus_scan_limit: int = 600,
+) -> tuple[list[str], dict[str, Any]]:
+    """Discover target files and focus large directories via N-Lambdaphone when appropriate."""
+    has_dir = False
+    explicit_rels: list[str] = []
+    for raw in targets:
+        cleaned = str(raw).strip()
+        if not cleaned:
+            continue
+        cand = cleaned if os.path.isabs(cleaned) else os.path.join(real_root, cleaned)
+        real_c = os.path.realpath(cand)
+        if os.path.isdir(real_c):
+            has_dir = True
+        elif os.path.isfile(real_c):
+            try:
+                if os.path.commonpath([real_c, real_root]) == real_root:
+                    explicit_rels.append(os.path.relpath(real_c, real_root).replace("\\", "/"))
+            except ValueError:
+                pass
+
+    if focus is False or (focus is None and not has_dir):
+        return discover_target_paths(real_root, targets, max_files=max_files), {}
+
+    scan_cap = max(max_files, focus_scan_limit)
+    candidates = discover_target_paths(real_root, targets, max_files=scan_cap)
+    if focus is None and len(candidates) <= max_files:
+        return candidates, {}
+
+    rel_sources: dict[str, str] = {}
+    total_bytes = 0
+    max_scan_bytes = 16_000_000
+    for rel in candidates:
+        if total_bytes >= max_scan_bytes:
+            break
+        fp = os.path.join(real_root, rel)
+        try:
+            with open(fp, "rb") as fh:
+                raw_b = fh.read(min(1_048_576, max_scan_bytes - total_bytes))
+            if b"\x00" in raw_b[:8192]:
+                continue
+            total_bytes += len(raw_b)
+            rel_sources[rel] = raw_b.decode("utf-8", errors="replace")
+        except OSError:
+            continue
+
+    if not rel_sources:
+        return candidates[:max_files], {}
+
+    cochange = build_git_cochange(
+        Path(real_root),
+        max_commits=120,
+        allowed_paths=frozenset(rel_sources.keys()),
+    )
+    focus_res = focus_lambdaphones(task.strip(), rel_sources, cochange=cochange, top_k=max_files)
+
+    selected: list[str] = []
+    seen: set[str] = set()
+    if has_dir and focus is None:
+        for rel in explicit_rels:
+            if rel in rel_sources and rel not in seen:
+                seen.add(rel)
+                selected.append(rel)
+    for hit in focus_res.hits:
+        if len(selected) >= max_files:
+            break
+        if hit.path not in seen:
+            seen.add(hit.path)
+            selected.append(hit.path)
+
+    fallback_reason: str | None = None
+    if not selected:
+        fallback_reason = "no_lexical_hits"
+        selected = candidates[:max_files]
+
+    meta: dict[str, Any] = {
+        "active": True,
+        "scanned_files": len(rel_sources),
+        "selected_files": len(selected),
+        "top_k": max_files,
+        "channels": list(focus_res.active_channels),
+        "cochange_commits": focus_res.cochange_commits_scanned,
+        "hits": [
+            {"path": h.path, "score": round(h.score, 4), "channels": {k: round(v, 3) for k, v in h.channel_scores.items()}}
+            for h in focus_res.hits[:12]
+        ],
+    }
+    if fallback_reason:
+        meta["fallback"] = fallback_reason
+    return selected, meta
+
+
 def plan_tag_team(
     root: str | Path,
     targets: Sequence[str],
@@ -1595,6 +1698,8 @@ def plan_tag_team(
     budget_per_worker: int = 1_600,
     max_rounds: int = 2,
     max_files: int = 20,
+    focus: bool | None = None,
+    focus_scan_limit: int = 600,
 ) -> TagTeamPlan:
     """Spatially partition target files into orthogonal, IMD-isolated Tag-Team shards."""
     if not task or not task.strip():
@@ -1605,7 +1710,14 @@ def plan_tag_team(
         raise ValueError("'budget_per_worker' must be between 256 and 16,000.")
 
     real_root = os.path.realpath(os.path.expanduser(str(root)))
-    files = discover_target_paths(real_root, targets, max_files=max_files)
+    files, lambdaphone_focus = _select_tag_team_files(
+        real_root,
+        targets,
+        task,
+        max_files=max_files,
+        focus=focus,
+        focus_scan_limit=focus_scan_limit,
+    )
     srv = PrismMCPServer(allowed_roots=[real_root])
     (
         canon_files,
@@ -1876,6 +1988,7 @@ def plan_tag_team(
             "heme_core": evo_ms.get("heme_core", [])[:8],
             "outer_shell": evo_ms.get("outer_shell", [])[:8],
         },
+        lambdaphone_focus=lambdaphone_focus,
     )
 
 
@@ -2695,8 +2808,15 @@ def _format_plan_table(plan: TagTeamPlan) -> str:
         f"  Tokens:  {plan.raw_tokens_total:,} raw -> {plan.brief_tokens_total:,} brief ({plan.compression_ratio:.2f}x, {plan.savings_pct:.1f}% saved)",
         f"  B-Field: W={bf['W']} X={bf['X']:+} Y={bf['Y']:+} Z={bf['Z']:+} diff={bf['diffuseness']} | VBAP=[{vbap}]",
         f"  IMD:     splits_applied={plan.imd_splits_applied}",
-        "  Shards (disjoint write ownership + auto prism-mcp confinement):",
     ]
+    if plan.lambdaphone_focus:
+        lf = plan.lambdaphone_focus
+        ch_s = "+".join(lf.get("channels") or ()) or "fallback"
+        lines.append(
+            f"  Focus:   N-Lambdaphone {lf.get('selected_files', plan.total_files)}/{lf.get('scanned_files', plan.total_files)} "
+            f"files ({ch_s}, cochange_commits={lf.get('cochange_commits', 0)})"
+        )
+    lines.append("  Shards (disjoint write ownership + auto prism-mcp confinement):")
     for w in plan.workers:
         dep = f" after={','.join(w.depends_on)}" if w.depends_on else ""
         lines.append(
@@ -2721,6 +2841,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--budget", type=int, default=1600, help="Per-worker brief token budget (default 1600).")
         p.add_argument("--max-rounds", type=int, default=2, help="Per-worker circuit-breaker round cap (default 2).")
         p.add_argument("--max-files", type=int, default=20, help="Max target files discovered inside --paths (default 20).")
+        p.add_argument("--focus", dest="focus", action="store_true", default=None, help="Force N-Lambdaphone task focusing over target files.")
+        p.add_argument("--no-focus", dest="focus", action="store_false", help="Disable automatic N-Lambdaphone focusing on large directories.")
         p.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     p_plan = sub.add_parser("plan", help="Dry-run Ambisonics/VBAP spatial sharding + IMD isolation DAG.")
@@ -2799,6 +2921,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             budget_per_worker=args.budget,
             max_rounds=args.max_rounds,
             max_files=args.max_files,
+            focus=args.focus,
         )
         if args.subcmd == "plan":
             payload = plan.to_dict(include_briefs=False)

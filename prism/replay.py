@@ -40,6 +40,7 @@ from prism.driver_lang import (
     parse_maneuver,
 )
 from prism.dsp_fx import vocoder_cross_synth
+from prism.lambdaphone import focus_repo
 from prism.prompt_lint import lint_prompt
 from prism.skeleton import (
     compress_skeleton,
@@ -112,6 +113,8 @@ class ReplayArm:
     use_prism: bool = False
     prism_paths: tuple[str, ...] = ()
     prism_budget_tokens: int = 1800
+    prism_focus_top_k: int = 8
+    prism_use_lambdaphone: bool = True
     max_turns: int = 20
     watchdog_abort: bool = False
     watchdog_config: WatchdogConfig | None = None
@@ -642,6 +645,7 @@ def _parse_claude_stream_line(
     *,
     verbose: bool,
     driver_trace: list[dict[str, Any]] | None = None,
+    prism_available: bool = False,
 ) -> tuple[bool, str]:
     """Feed one `claude -p --output-format stream-json --verbose` event into Watchdog."""
     line = line.strip()
@@ -680,7 +684,7 @@ def _parse_claude_stream_line(
                     driver_trace,
                     tname,
                     inp if isinstance(inp, dict) else None,
-                    prism_available=False,
+                    prism_available=prism_available or tname.startswith("mcp__prism__"),
                 )
         body = "\n".join(texts) + (("\n[tools: " + ", ".join(tools) + "]") if tools else "")
         # Deduplicate repeated stream-json chunks sharing the same Anthropic message.id
@@ -750,6 +754,7 @@ def _parse_agy_stream_line(
     *,
     verbose: bool,
     driver_trace: list[dict[str, Any]] | None = None,
+    prism_available: bool = False,
 ) -> tuple[bool, str]:
     """Feed one `agy -p --output-format stream-json` NDJSON event into Watchdog."""
     line = line.strip()
@@ -835,7 +840,7 @@ def _parse_agy_stream_line(
                 params if isinstance(params, dict) else None,
                 is_error=("error" in low_out and "0 error" not in low_out),
                 error_text=out_str[:120] if "error" in low_out else "",
-                prism_available=False,
+                prism_available=prism_available or tname.startswith("prism_"),
             )
             if verbose:
                 print(f"    [{arm_name} | tool] {tname}({path_hint[:46]})", flush=True)
@@ -872,6 +877,7 @@ def _parse_codex_stream_line(
     *,
     verbose: bool,
     driver_trace: list[dict[str, Any]] | None = None,
+    prism_available: bool = False,
 ) -> tuple[bool, str]:
     """Feed one `codex exec --json` NDJSON event into Watchdog and live usage telemetry."""
     line = line.strip()
@@ -920,7 +926,7 @@ def _parse_codex_stream_line(
                 "command_execution",
                 {"command": cmd_str},
                 is_error=bool(item.get("exit_code") not in (None, 0)),
-                prism_available=False,
+                prism_available=prism_available,
             )
             v = wd.observe("tool", f"cmd({cmd_str}): {out_s}")
             return (v.status == "trip"), ", ".join(v.reasons)
@@ -931,7 +937,7 @@ def _parse_codex_stream_line(
                 driver_trace,
                 "file_change",
                 {"paths": paths},
-                prism_available=False,
+                prism_available=prism_available,
             )
             v = wd.observe("tool", f"Updated {', '.join(paths[:6])}")
             return (v.status == "trip"), ", ".join(v.reasons)
@@ -944,7 +950,7 @@ def _parse_codex_stream_line(
                 f"{srv}.{tname}",
                 raw_args,
                 is_error=str(item.get("status") or "") not in ("", "completed", "ok"),
-                prism_available=(srv == "prism"),
+                prism_available=prism_available or (srv == "prism"),
             )
             v = wd.observe("tool", f"{srv}.{tname}")
             return (v.status == "trip"), ", ".join(v.reasons)
@@ -1046,6 +1052,7 @@ def _run_backend_stage(
     timeout_seconds: int,
     verbose: bool,
     driver_trace: list[dict[str, Any]] | None = None,
+    prism_available: bool = False,
 ) -> tuple[dict[str, Any], bool, str]:
     """Execute one agent session against `wt_dir` and stream telemetry into `wd`."""
     usage_out: dict[str, Any] = {"backend": backend}
@@ -1151,7 +1158,15 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_claude_stream_line(
-                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose, driver_trace=driver_trace
+                ln,
+                wd,
+                arm_label,
+                usage_out,
+                seen_msg_ids,
+                per_msg_usage,
+                verbose=verbose,
+                driver_trace=driver_trace,
+                prism_available=prism_available,
             )
             if not ln.strip().startswith("{") and ln.strip():
                 v = wd.observe("assistant", ln.strip())
@@ -1213,7 +1228,15 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_claude_stream_line(
-                ln, wd, arm_label, usage_out, seen_msg_ids, per_msg_usage, verbose=verbose, driver_trace=driver_trace
+                ln,
+                wd,
+                arm_label,
+                usage_out,
+                seen_msg_ids,
+                per_msg_usage,
+                verbose=verbose,
+                driver_trace=driver_trace,
+                prism_available=prism_available,
             )
             do_abort, final_reason = _check_abort(tripped, reason)
             if do_abort:
@@ -1270,7 +1293,15 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_agy_stream_line(
-                ln, wd, arm_label, usage_out, agy_state, per_msg_usage, verbose=verbose, driver_trace=driver_trace
+                ln,
+                wd,
+                arm_label,
+                usage_out,
+                agy_state,
+                per_msg_usage,
+                verbose=verbose,
+                driver_trace=driver_trace,
+                prism_available=prism_available,
             )
             do_abort, final_reason = _check_abort(tripped, reason)
             if do_abort:
@@ -1335,7 +1366,14 @@ def _run_backend_stage(
                 proc.terminate()
                 break
             tripped, reason = _parse_codex_stream_line(
-                ln, wd, arm_label, usage_out, codex_state, verbose=verbose, driver_trace=driver_trace
+                ln,
+                wd,
+                arm_label,
+                usage_out,
+                codex_state,
+                verbose=verbose,
+                driver_trace=driver_trace,
+                prism_available=prism_available,
             )
             do_abort, final_reason = _check_abort(tripped, reason)
             if do_abort:
@@ -1394,15 +1432,45 @@ def run_replay_arm(
         _materialize_hermetic_snapshot(repo, base_commit, wt_dir, strip_paths=strip_paths)
 
         # Optionally inject Prism pre-compressed skeleton block on Turn 1
+        # (auto-focusing via v14 N-Lambdaphone when prism_paths is omitted or contains directories)
         effective_prompt = arm.prompt
         prism_meta: dict[str, Any] = {}
-        if arm.use_prism and arm.prism_paths:
-            pblock, raw_t, comp_t = build_prism_context_block(
-                wt_dir, arm.prism_paths, task=arm.prompt, budget_tokens=arm.prism_budget_tokens
-            )
-            if pblock:
-                effective_prompt = arm.prompt + pblock
-                prism_meta = {"prism_raw_tokens": raw_t, "prism_skeleton_tokens": comp_t}
+        if arm.use_prism:
+            resolved_prism_paths: list[str] = []
+            needs_focus = not arm.prism_paths
+            for rp in arm.prism_paths:
+                cand_p = (wt_dir / rp).resolve()
+                try:
+                    cand_p.relative_to(wt_dir.resolve())
+                except ValueError:
+                    continue
+                if cand_p.is_dir():
+                    needs_focus = True
+                elif cand_p.is_file():
+                    resolved_prism_paths.append(rp)
+
+            if needs_focus and arm.prism_use_lambdaphone:
+                top_k = max(1, int(arm.prism_focus_top_k))
+                focus_res = focus_repo(wt_dir, arm.prompt, top_k=top_k)
+                seen_p = set(resolved_prism_paths)
+                for hit in focus_res.hits:
+                    if len(resolved_prism_paths) >= max(top_k, len(seen_p)):
+                        break
+                    if hit.path not in seen_p:
+                        seen_p.add(hit.path)
+                        resolved_prism_paths.append(hit.path)
+                prism_meta["prism_focused_paths"] = list(resolved_prism_paths)
+                prism_meta["prism_focus_channels"] = list(focus_res.active_channels)
+                prism_meta["prism_focus_scanned"] = focus_res.total_files
+
+            if resolved_prism_paths:
+                pblock, raw_t, comp_t = build_prism_context_block(
+                    wt_dir, resolved_prism_paths, task=arm.prompt, budget_tokens=arm.prism_budget_tokens
+                )
+                if pblock:
+                    effective_prompt = arm.prompt + pblock
+                    prism_meta["prism_raw_tokens"] = raw_t
+                    prism_meta["prism_skeleton_tokens"] = comp_t
         eff_tok = estimate_tokens(effective_prompt)
 
         wd = TrajectoryWatchdog(
@@ -1443,6 +1511,7 @@ def run_replay_arm(
                 timeout_seconds=timeout_seconds,
                 verbose=verbose,
                 driver_trace=driver_trace,
+                prism_available=arm.use_prism,
             )
             usage_out.update(s1_usage)
             aborted = s1_aborted
@@ -1463,6 +1532,9 @@ def run_replay_arm(
                 s2_prism_paths = arm.prism_paths or tuple(
                     fp for fp in wd.verdict().touched_files if (wt_dir / fp).is_file()
                 )[:6]
+                if arm.stage2_use_prism and not s2_prism_paths and arm.prism_use_lambdaphone:
+                    s2_focus = focus_repo(wt_dir, arm.prompt, top_k=max(1, int(arm.prism_focus_top_k)))
+                    s2_prism_paths = tuple(h.path for h in s2_focus.hits)
                 s2_prompt = _build_stage2_reset_prompt(
                     arm.prompt,
                     stage1_packet,
@@ -1495,6 +1567,8 @@ def run_replay_arm(
                     custom_agent_cmd=custom_agent_cmd,
                     timeout_seconds=timeout_seconds,
                     verbose=verbose,
+                    driver_trace=driver_trace,
+                    prism_available=arm.stage2_use_prism,
                 )
                 # Combine Stage 1 + Stage 2 telemetry cleanly while keeping stage breakdowns
                 for k in (
