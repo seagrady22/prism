@@ -158,17 +158,17 @@ python3 -m prism.replay --spec replay_spec.json --out-json results.json
 
 ```mermaid
 flowchart LR
-    A["Your Repo<br/>(code · config · docs)"] --> B["1. Zero-Dep Skeletonizer<br/>(Pure Python Stdlib · CPU only)"]
-    B --> C["2. 12-Band Priority Mixer<br/>Keep Types/Contracts Crisp ·<br/>Compress Repetitive Boilerplate"]
-    C --> D["3. Frozen-Prefix KV Session<br/>Turn-1 Bytes Locked ·<br/>1-Hop Callers Protected"]
-    D --> E["Coding Agent / LLM"]
-    E -- "Requests exact event_ids" --> F["4. Append-Only Exact Hydrator<br/>(100% Byte-Exact Source Lines at Tail)"]
+    A["Your Repo<br/>(code · config · docs)"] --> B["1. Low-Hz Skeletonizer<br/>(Pure Python Stdlib · CPU only)"]
+    B --> C["2. 12-Band Spectral Mixer<br/>Platonic 4-Shell · 1D FFT ·<br/>Eidophone Graph Laplacian"]
+    C --> D["3. Append-Only Spectral Session<br/>Low-Hz Map Stable ·<br/>1-Hop Callers Protected"]
+    D --> E["Coding Agent / Model"]
+    E -- "Requests exact event_ids" --> F["4. High-Hz Sparse Hydrator<br/>(100% Byte-Exact Source Lines)"]
     F --> E
 ```
 
-1. **Compact skeletons, not blind truncation:** Prism separates code into 12 engineering bands so small interface seams (`TYPES`, `CONTRACT`, `UNIT`) stay sharp while repetitive scaffolding and verbose docs compress hard.
-2. **Byte-frozen prompt caches (`FrozenPrefixSession`):** Re-rendering context every turn busts provider KV caches (`1.25×` write vs. `0.10×` cached read). Prism freezes Turn-1 bytes and appends hydrated spans strictly to the tail (`prefix_intact=True`).
-3. **Deterministic structural X-Ray (`prism.eidophone`, `prism.autocomplete`, `prism.llm_anatomy`):** Uses exact graph Laplacians + Tarjan strongly-connected components + AST/pattern scar scanners to surface architectural risk with zero LLM calls.
+1. **Low-Hz skeletons + sparse High-Hz hydration (`prism.skeleton`, `prism.bands`):** Prism separates code into 12 engineering bands (6 antipodal Major/Minor pairs) so interface seams (`TYPES`, `CONTRACT`, `UNIT`) stay sharp while repetitive scaffolding compresses hard. Exact implementation lines are pulled only as sparse impulses on demand.
+2. **Three-dimensional frequency analysis (`prism.platonic_hz`, `prism.eidophone`, `prism.lambdaphone`):** Pure-stdlib 1D Radix-2 FFT on line complexity density, 2D Graph Laplacian Eidophone sweeps (`L_sym u_k = lambda_k u_k`) for natural subsystems and nodal bridges, and a 3D Regular Icosahedron 4-shell Platonic Harmonic Transform (`DC`, `Dipole`, `Quadrupole`, `Octupole/Nyquist`) over Prism's 12 chromatic bands.
+3. **Architecture-agnostic transport (with optional Transformer cache adapter):** Because the Low-Hz skeleton stays byte-stable and High-Hz hydrated spans append strictly to the tail (`FrozenPrefixSession`, `prefix_intact=True`), Prism reduces raw bandwidth on *any* model — and as a bonus on today's Transformer APIs, avoids busting provider prefix caches.
 
 ### Python API and Benchmark
 
@@ -202,7 +202,7 @@ Older whole-repo and cache-cost measurements are in [Why C++ & Benchmarks](https
 
 | Directory | Runtime Dependencies | What Lives Here |
 |---|---|---|
-| [`prism/`](https://github.com/seagrady22/prism/blob/main/prism/) | **None (Python 3.10+ stdlib only)** | Production core: `cli.py`, `skeleton.py` + `skeleton_types.py`, `bands.py`, `dsp_fx.py`, `mcp_server.py`, `security_gate.py`, `defects.py`, `timelapse.py`, `eidophone.py`, `autocomplete.py`, `llm_anatomy.py`, `adoption_planner.py`, `log_filter.py`, `binary_xray.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`. Enforced by [`tests/test_zero_deps.py`](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py). |
+| [`prism/`](https://github.com/seagrady22/prism/blob/main/prism/) | **None (Python 3.10+ stdlib only)** | Production core: `cli.py`, `skeleton.py` + `skeleton_types.py`, `bands.py`, `platonic_hz.py`, `dsp_fx.py`, `mcp_server.py`, `security_gate.py`, `defects.py`, `timelapse.py`, `eidophone.py`, `lambdaphone.py`, `autocomplete.py`, `llm_anatomy.py`, `adoption_planner.py`, `log_filter.py`, `binary_xray.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`. Enforced by [`tests/test_zero_deps.py`](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py). |
 | [`scripts/`](https://github.com/seagrady22/prism/blob/main/scripts/) | Optional (`pypdf` for PDF ingest) | Open-access corpus crawlers & reproducible benchmark runners (`llm_corpus_ingest.py`, `run_llm_anatomy_audit.py`, `oss_corpus_crawler.py`). |
 | [`docs/`](https://github.com/seagrady22/prism/blob/main/docs/) | — | [**Full Docs Hub (`docs/README.md`)**](https://github.com/seagrady22/prism/blob/main/docs/README.md): [Operator Runbook](https://github.com/seagrady22/prism/blob/main/docs/running-and-working-with-prism.md), [Math & Binning](https://github.com/seagrady22/prism/blob/main/docs/binning-and-mathematics.md), [Why C++ & Benchmarks](https://github.com/seagrady22/prism/blob/main/docs/cpp-and-benchmarks.md), [Hypotheses Ledger (`H-01`..`H-15`)](https://github.com/seagrady22/prism/blob/main/docs/hypotheses-ledger.md), [`DEFENSIVE_PRIMITIVES.md`](https://github.com/seagrady22/prism/blob/main/docs/DEFENSIVE_PRIMITIVES.md), [`LLM_TRIAD_AUDIT.md`](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md), [`open-prompt-and-trajectory-benchmarks.md`](https://github.com/seagrady22/prism/blob/main/docs/open-prompt-and-trajectory-benchmarks.md), [`how-prism-works.md`](https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md), [`ROADMAP.md`](https://github.com/seagrady22/prism/blob/main/docs/ROADMAP.md). |
 | [`lab/`](https://github.com/seagrady22/prism/blob/main/lab/) | Optional (`pip install -e ".[lab]"`) | Experimental NumPy / WordNet research sandbox: FFT spectroscopy, soft-saturation envelopes, rework-risk knob simulator, ASCII fluid visualizer, C++ 3-Space & 6-Domain studies, `libticket`, `libagreement` ([`lab/README.md`](https://github.com/seagrady22/prism/blob/main/lab/README.md)). |

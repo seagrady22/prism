@@ -120,6 +120,7 @@ int main() {
 def analyze(source, path, focus="", presets=False):
     """Shared by the offline builder and the browser interpreter."""
     from prism.bands import SE_BIN_KEYS, BandCompressorSpec
+    from prism.platonic_hz import analyze_source_fft, platonic_harmonic_transform
     from prism.skeleton import FrozenPrefixSession, extract_skeleton
 
     events = extract_skeleton(source, path)
@@ -138,14 +139,17 @@ def analyze(source, path, focus="", presets=False):
                                       include_neighbors=False,
                                       sidechain_key_ids=[key] if key else [])
         mixes[key] = dict(prefix=session.frozen_prefix, prefix_sha256=session.prefix_sha256)
-    return dict(source=source, path=path, bands=bands, events=rows, mixes=mixes)
+    platonic = platonic_harmonic_transform(bands, log_scale=True).to_dict()
+    fft = analyze_source_fft(source).to_dict()
+    return dict(source=source, path=path, bands=bands, events=rows, mixes=mixes,
+                platonic=platonic, fft=fft)
 
 
 def package():
     archive = ASSETS / "prism_core.zip"
     modules = (
         "__init__ bands skeleton skeleton_types prompt_lint log_filter watchdog "
-        "eidophone recursive bio_primitives dsp_fx "
+        "eidophone platonic_hz recursive bio_primitives dsp_fx "
         "lang_jvm_clr lang_script_sci lang_polyglot_ext lang_whitepaper"
     )
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
@@ -157,7 +161,7 @@ def package():
     test = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-import prism.skeleton, prism.bands, prism.prompt_lint, prism.log_filter, prism.watchdog
+import prism.skeleton, prism.bands, prism.platonic_hz, prism.prompt_lint, prism.log_filter, prism.watchdog
 from lab import analyze
 assert prism.skeleton.__file__.startswith(sys.argv[1])
 for path, source in json.load(sys.stdin).items():

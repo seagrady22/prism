@@ -715,7 +715,7 @@ function initPromptLint(patterns) {
 
     floorEl.value = Math.min(190, tok);
     if (fileCount >= 4 && tok < 190) {
-      riskEl.textContent = `Kolmogorov floor warning: ${fileCount} files in ~${tok} tok (< 190 tok floor) risks cache-read thrash. (${engineLabel})`;
+      riskEl.textContent = `Kolmogorov floor warning: ${fileCount} files in ~${tok} tok (< 190 tok floor) risks multi-turn rework thrash. (${engineLabel})`;
       riskEl.className = "warn";
     } else if (tok < 35) {
       riskEl.textContent = `Under-specified (~${tok} tok): add Anchor + Done-When + Bounds. (${engineLabel})`;
@@ -734,6 +734,94 @@ function initPromptLint(patterns) {
   ta.value = PROMPT_EXAMPLES[exSel.value] || PROMPT_EXAMPLES["Scoped change"];
   scorePrompt();
   return scorePrompt;
+}
+
+// --------------------------------- Pure-JS Platonic 4-Shell & 1D FFT Parity
+function jsPlatonicTransform(vals12, adjacency) {
+  const x = vals12.map((v) => Math.log1p(Math.max(0, Number(v) || 0)));
+  const xEven = new Array(12).fill(0);
+  const xOdd = new Array(12).fill(0);
+  for (let k = 0; k < 6; k++) {
+    const e = 0.5 * (x[2 * k] + x[2 * k + 1]);
+    const o = 0.5 * (x[2 * k] - x[2 * k + 1]);
+    xEven[2 * k] = e; xEven[2 * k + 1] = e;
+    xOdd[2 * k] = o;  xOdd[2 * k + 1] = -o;
+  }
+  const mean = x.reduce((s, v) => s + v, 0) / 12;
+  const pDc = new Array(12).fill(mean);
+  const pQuad = xEven.map((v) => v - mean);
+  const invSqrt5 = 1 / Math.sqrt(5);
+  const axOdd = adjacency.map((nbrs) => nbrs.reduce((s, j) => s + xOdd[j], 0));
+  const pDip = xOdd.map((v, i) => 0.5 * (v + invSqrt5 * axOdd[i]));
+  const pOct = xOdd.map((v, i) => 0.5 * (v - invSqrt5 * axOdd[i]));
+  const sq = (arr) => arr.reduce((s, v) => s + v * v, 0);
+  const tot = sq(x) || 1;
+  return {
+    shell_shares: {
+      dc: sq(pDc) / tot,
+      dipole: sq(pDip) / tot,
+      quadrupole: sq(pQuad) / tot,
+      octupole: sq(pOct) / tot,
+    },
+    shell_projections: { dc: pDc, dipole: pDip, quadrupole: pQuad, octupole: pOct },
+  };
+}
+
+function jsSourceFFT(source) {
+  const lines = (source || "").split("\n");
+  const sig = lines.map((raw) => {
+    const t = raw.trim();
+    if (!t) return 0;
+    const indent = raw.length - raw.replace(/^[ \t]+/, "").length;
+    const slew = (t.match(/[({[\]:?=]|->|=>/g) || []).length;
+    return t.length / 4 + 0.35 * slew + 0.15 * indent;
+  });
+  const n = sig.length;
+  if (n < 2) return { spectral_centroid_hz: 0, low_hz_share: 0, mid_hz_share: 0, high_hz_share: 0 };
+  const mean = sig.reduce((s, v) => s + v, 0) / n;
+  let fftN = 32;
+  while (fftN < n) fftN <<= 1;
+  const re = new Float64Array(fftN);
+  const im = new Float64Array(fftN);
+  for (let i = 0; i < n; i++) {
+    re[i] = (sig[i] - mean) * 0.5 * (1 - Math.cos((2 * Math.PI * i) / (n - 1)));
+  }
+  for (let i = 1, j = 0; i < fftN; i++) {
+    let bit = fftN >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= fftN; len <<= 1) {
+    const half = len >> 1;
+    const ang = (-2 * Math.PI) / len;
+    const wRe = Math.cos(ang), wIm = Math.sin(ang);
+    for (let s = 0; s < fftN; s += len) {
+      let cRe = 1, cIm = 0;
+      for (let k = 0; k < half; k++) {
+        const tRe = cRe * re[s + k + half] - cIm * im[s + k + half];
+        const tIm = cRe * im[s + k + half] + cIm * re[s + k + half];
+        re[s + k + half] = re[s + k] - tRe;
+        im[s + k + half] = im[s + k] - tIm;
+        re[s + k] += tRe;
+        im[s + k] += tIm;
+        const nRe = cRe * wRe - cIm * wIm;
+        cIm = cRe * wIm + cIm * wRe;
+        cRe = nRe;
+      }
+    }
+  }
+  let tot = 0, cent = 0, lo = 0, mid = 0, hi = 0;
+  for (let k = 1; k <= fftN / 2; k++) {
+    const f = k / fftN;
+    const p = re[k] * re[k] + im[k] * im[k];
+    tot += p; cent += f * p;
+    if (f <= 0.08) lo += p;
+    else if (f <= 0.25) mid += p;
+    else hi += p;
+  }
+  if (tot <= 1e-12) return { spectral_centroid_hz: 0, low_hz_share: 0, mid_hz_share: 0, high_hz_share: 0 };
+  return { spectral_centroid_hz: cent / tot, low_hz_share: lo / tot, mid_hz_share: mid / tot, high_hz_share: hi / tot };
 }
 
 // ---------------------------------------------------------------- Bootstrap
@@ -767,7 +855,31 @@ async function main() {
 
   const bandKeys = labData.bands || [];
   const presets = labData.presets || [];
+  const icoAdj = crystalData.adjacency || Array.from({ length: 12 }, () => []);
   let activeBandBoosts = new Array(12).fill(0);
+  let activePlatonic = null;
+  let shellMode = "auto";
+
+  const shellSel = $("shell");
+  if (shellSel) {
+    shellSel.addEventListener("change", () => {
+      shellMode = shellSel.value;
+      updateCrystalBoosts();
+    });
+  }
+
+  function updateCrystalBoosts() {
+    if (!currentAnalysis) return;
+    if (shellMode !== "auto" && activePlatonic && activePlatonic.shell_projections && activePlatonic.shell_projections[shellMode]) {
+      const proj = activePlatonic.shell_projections[shellMode];
+      const maxAbs = Math.max(1e-6, ...proj.map((v) => Math.abs(v)));
+      activeBandBoosts = proj.map((v) => Math.abs(v) / maxAbs);
+      return;
+    }
+    const vals = bandKeys.map((k) => currentAnalysis.bands[k] || 0);
+    const maxV = Math.max(1, ...vals);
+    activeBandBoosts = vals.map((v) => v / maxV);
+  }
 
   initCrystal(crystalData, () => activeBandBoosts);
   initXRay(labData);
@@ -776,6 +888,7 @@ async function main() {
   // Lab 1: 12-Band Skeleton, Sidechain Duck & Exact Hydration Mixer
   const langsEl = $("languages");
   const bandsEl = $("bands");
+  const hzStripEl = $("hz-strip");
   const srcEl = $("source");
   const fileEl = $("filename");
   const engineEl = $("engine");
@@ -828,10 +941,12 @@ async function main() {
       b.setAttribute("aria-pressed", String(Number(b.dataset.idx) === activeIdx));
     }
 
-    // 12-Band EQ bars + feed normalized weights into Hero 3D Crystal
+    // 12-Band EQ bars + Platonic 4-Shell Laplacian + 1D Source FFT telemetry
     const vals = bandKeys.map((k) => currentAnalysis.bands[k] || 0);
     const maxV = Math.max(1, ...vals);
-    activeBandBoosts = vals.map((v) => v / maxV);
+    activePlatonic = currentAnalysis.platonic || jsPlatonicTransform(vals, icoAdj);
+    const fftSpec = currentAnalysis.fft || jsSourceFFT(srcEl.value);
+    updateCrystalBoosts();
 
     bandsEl.textContent = "";
     bandKeys.forEach((k, i) => {
@@ -846,6 +961,17 @@ async function main() {
       col.append(bar, lbl);
       bandsEl.appendChild(col);
     });
+
+    if (hzStripEl && activePlatonic) {
+      const sh = activePlatonic.shell_shares || {};
+      const pctStr = (v) => `${Math.round((v || 0) * 100)}%`;
+      hzStripEl.textContent = "";
+      const left = document.createElement("span");
+      left.innerHTML = `Platonic 4-Shell (log dB): <b>DC ${pctStr(sh.dc)}</b> · Dipole ${pctStr(sh.dipole)} · Quad ${pctStr(sh.quadrupole)} · Nyq ${pctStr(sh.octupole)}`;
+      const right = document.createElement("span");
+      right.innerHTML = `1D Source FFT: <b>${(fftSpec.spectral_centroid_hz || 0).toFixed(2)} cyc/line</b> (Lo ${pctStr(fftSpec.low_hz_share)} · Mid ${pctStr(fftSpec.mid_hz_share)} · Hi ${pctStr(fftSpec.high_hz_share)})`;
+      hzStripEl.append(left, right);
+    }
 
     // Events list (Focus = Sidechain Duck, Hydrate = append verbatim lines to Turn 2)
     eventsEl.textContent = "";
@@ -879,7 +1005,7 @@ async function main() {
 
   function renderTailAndMeters() {
     prefixEl.textContent = frozenPrefix;
-    hashEl.textContent = `prefix_sha256: ${frozenHash.slice(0, 16)}… · LOCKED (0.10× cached read)`;
+    hashEl.textContent = `prefix_sha256: ${frozenHash.slice(0, 16)}… · BYTE-STABLE PREFIX (append-only)`;
 
     const srcLines = srcEl.value.split("\n");
     const chunks = hydratedIds.map((id) => {
@@ -888,23 +1014,23 @@ async function main() {
       const body = srcLines.slice(ev.start - 1, ev.end).join("\n");
       return `+HYDRATE ${ev.id} (L${ev.start}-${ev.end})\n${body}`;
     }).filter(Boolean);
-    const tailText = chunks.length ? chunks.join("\n\n") : "# Click '+ Hydrate exact' on any symbol above to append verbatim source lines to Turn 2.";
+    const tailText = chunks.length ? chunks.join("\n\n") : "# Click '+ Hydrate exact' on any symbol above to append verbatim high-Hz lines.";
     tailEl.textContent = tailText;
 
     const rawTok = estTokens(srcEl.value);
     const t1Tok = estTokens(frozenPrefix);
     const deltaTok = chunks.length ? estTokens(tailText) : 0;
-    const t2Eff = Math.round(t1Tok * 0.1 + deltaTok);
+    const totalOut = t1Tok + deltaTok;
     const ratio = (rawTok / Math.max(1, t1Tok)).toFixed(2);
-    const kvWin = (rawTok / Math.max(1, t2Eff)).toFixed(2);
+    const netRatio = (rawTok / Math.max(1, totalOut)).toFixed(2);
 
     metersEl.textContent = "";
     const stats = [
       ["Raw source", `${rawTok} tok`],
-      ["Turn 1 map", `${t1Tok} tok`],
-      ["Turn 2 delta", `+${deltaTok} tok`],
-      ["Map ratio", `${ratio}×`],
-      ["Turn 2 KV eff.", `${kvWin}×`],
+      ["Low-Hz map", `${t1Tok} tok`],
+      ["High-Hz span", `+${deltaTok} tok`],
+      ["Skeleton ratio", `${ratio}×`],
+      ["Net bandwidth", `${netRatio}×`],
     ];
     for (const [label, val] of stats) {
       const box = document.createElement("div");

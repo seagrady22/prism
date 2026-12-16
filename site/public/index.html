@@ -20,7 +20,7 @@
 <div>
 <div class="eyebrow"><i></i> PRISM HZ &nbsp; / &nbsp; INTERACTIVE LAB</div>
 <h1>Give your coding agent the <em>whole repo</em> without paying for the whole repo.</h1>
-<p>Send a skeleton first. Pull exact source lines on demand. Keep the rest of your context cached.</p>
+<p>Send a low-Hz skeleton first. Pull exact high-Hz source lines on demand. Zero dependencies, zero LLM calls.</p>
 <div class="commands">
 <button class="copy"><small>UVX</small><code>uvx --from prism-tokens prism xray .</code></button>
 <button class="copy"><small>MCP</small><code>claude mcp add prism -- prism-mcp --root .</code></button>
@@ -34,28 +34,30 @@
 </div>
 <figcaption>
 <button id="explode" aria-pressed="false">Explode 12-Band</button>
+<select id="shell" aria-label="Platonic harmonic shell"><option value="auto">Auto · 12-Band EQ</option><option value="dc">ℓ=0 DC (λ=0)</option><option value="dipole">ℓ=1 Dipole (λ=2.76)</option><option value="quadrupole">ℓ=2 Quadrupole (λ=6)</option><option value="octupole">ℓ=3 Nyquist (λ=7.24)</option></select>
 <select id="mode" aria-label="Crystal rendering"><option>Glass + Mesh</option><option>Pure Wireframe</option><option>Caustics</option></select>
 </figcaption>
 </figure>
 </section>
 <p id="status" role="status"></p>
 <section id="labs" class="lab">
-<div class="eyebrow">LAB 01 &nbsp; / &nbsp; CONTEXT MIXER</div>
-<h2>Live 12-Band Skeleton</h2>
+<div class="eyebrow">LAB 01 &nbsp; / &nbsp; SPECTRAL MIXER</div>
+<h2>Live 12-Band Hz Skeleton</h2>
 <div class="row"><span class="badge">Runs locally in your browser — your code never leaves this tab.</span>
 <button id="wasm" class="push">Load Live Python WASM (Pyodide)</button></div>
 <div class="panel">
 <div class="row"><div id="languages" class="row"></div><small class="push" id="engine">0 ms · PRESET</small></div>
 <div id="bands"></div>
+<div id="hz-strip" class="hz-strip" aria-live="polite"></div>
 <div class="split">
 <div><div class="row"><label for="source" id="filename">Source</label><button class="push" id="reset">Reset</button></div>
 <textarea id="source" spellcheck="false" aria-label="Editable source" maxlength="60000"></textarea></div>
 <div><div class="row">Sidechain Duck <button class="push" id="clear">Clear focus</button></div>
-<p>Focus a symbol to keep it full. Click a stub to append exact lines.</p>
+<p>Focus a symbol to keep it full. Click a stub to append exact high-Hz lines.</p>
 <div id="events"></div>
-<details><summary>Turn 1 · Frozen prefix</summary><pre id="prefix"></pre></details>
+<details><summary>Pass 1 · Low-Hz skeleton</summary><pre id="prefix"></pre></details>
 <small id="hash"></small>
-<h3>Exact hydration · Turn 2</h3><pre id="tail"></pre>
+<h3>High-Hz exact span · Pass 2</h3><pre id="tail"></pre>
 </div>
 </div>
 <div id="meters" class="row"></div>

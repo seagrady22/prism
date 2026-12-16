@@ -78,42 +78,48 @@ def _rot_x(v: Vec, angle: float) -> Vec:
     return (v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c)
 
 
-def platonic_icosahedron() -> tuple[list[Vec], list[tuple[int, int, int]]]:
+def platonic_icosahedron() -> tuple[list[Vec], list[tuple[int, int, int]], list[list[int]]]:
     """Return the exact unit-circumsphere Regular Icosahedron (12 vertices, 20 equilateral faces),
-    rigidly rotated so a 5-fold apex axis stands upright along +Y/-Y for wobble-free spin."""
+    ordered as 6 exact antipodal pairs (2k, 2k+1) matching Prism's 12 chromatic SE bins and
+    rigidly stood upright on its 5-fold polar axis (+Y / -Y) for wobble-free spin."""
     phi = (1.0 + math.sqrt(5.0)) / 2.0
     inv = 1.0 / math.sqrt(1.0 + phi * phi)
     a, b = inv, phi * inv
     # Rigid rotation around X aligning vertex (0, a, b) onto the +Y pole (0, 1, 0).
     tilt = -math.atan2(phi, 1.0)
-    raw = [
-        _rot_x(p, tilt)
-        for p in (
-            (0.0,  a,  b), (0.0, -a,  b), (0.0,  a, -b), (0.0, -a, -b),
-            ( a,  b, 0.0), (-a,  b, 0.0), ( a, -b, 0.0), (-a, -b, 0.0),
-            ( b, 0.0,  a), ( b, 0.0, -a), (-b, 0.0,  a), (-b, 0.0, -a),
-        )
-    ]
-    # Order outer vertices around the spectrum so indices 0..11 map cleanly to Prism's 12 SE bands.
-    vertices = sorted(raw, key=lambda p: (hue(p), p[2]))
+    half_axes = (
+        (0.0,  a,  b),  # Pair 0: MODEL <-> TYPES       (+Y / -Y poles)
+        ( a,  b, 0.0),  # Pair 1: CONTROLLER <-> CONTRACT
+        (-a,  b, 0.0),  # Pair 2: VIEW <-> INTERACTION
+        ( b, 0.0,  a),  # Pair 3: INTEGRATION <-> UNIT
+        (-b, 0.0,  a),  # Pair 4: DOMAIN <-> ARCH
+        (0.0, -a,  b),  # Pair 5: PROCESS <-> DEVOPS
+    )
+    vertices: list[Vec] = []
+    for axis in half_axes:
+        pos = _rot_x(axis, tilt)
+        vertices.append(pos)
+        vertices.append((-pos[0], -pos[1], -pos[2]))
+
     edge_len = 2.0 * a
-    adj = {
+    adj_sets = {
         i: {j for j in range(12) if j != i and abs(math.dist(vertices[i], vertices[j]) - edge_len) < 1e-6}
         for i in range(12)
     }
     faces: list[tuple[int, int, int]] = []
     for i in range(12):
-        for j in sorted(adj[i]):
+        for j in sorted(adj_sets[i]):
             if j <= i:
                 continue
-            for k in sorted(adj[i] & adj[j]):
+            for k in sorted(adj_sets[i] & adj_sets[j]):
                 if k <= j:
                     continue
                 va, vb, vc = vertices[i], vertices[j], vertices[k]
                 c = center(va, vb, vc)
                 n = normal(va, vb, vc)
                 faces.append((i, j, k) if dot(n, c) > 0 else (i, k, j))
-    return vertices, faces
+    adjacency = [sorted(adj_sets[i]) for i in range(12)]
+    return vertices, faces, adjacency
 
 
 def platonic_octahedron(radius: float, offset: int) -> tuple[list[Vec], list[tuple[int, int, int]]]:
@@ -197,7 +203,7 @@ def crystal():
     with the 8 faces of the concentric octahedron core, so all 8 optical dispersion filaments travel
     strictly normal from core to shell with zero geometric irregularity.
     """
-    shell_verts, shell_tris = platonic_icosahedron()
+    shell_verts, shell_tris, shell_adj = platonic_icosahedron()
     core_verts, core_tris = platonic_octahedron(radius=0.34, offset=len(shell_verts))
     vertices: list[Vec] = shell_verts + core_verts
     faces = []
@@ -263,6 +269,11 @@ def crystal():
         solid="icosahedron",
         core_solid="octahedron",
         shell_vertex_count=len(shell_verts),
+        bin_keys=[
+            "MODEL", "TYPES", "CONTROLLER", "CONTRACT", "VIEW", "INTERACTION",
+            "INTEGRATION", "UNIT", "DOMAIN", "ARCH", "PROCESS", "DEVOPS",
+        ],
+        adjacency=shell_adj,
         vertices=vertices,
         faces=faces,
         rays=rays,

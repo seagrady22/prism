@@ -159,6 +159,15 @@ __all__ = [
     "score_cosine_cochange",
     "focus_lambdaphones",
     "focus_repo",
+    "ICOSAHEDRON_VERTICES",
+    "ICOSAHEDRON_ADJACENCY",
+    "PLATONIC_SHELL_LAMBDAS",
+    "PlatonicSpectrum",
+    "SequenceFFTSpectrum",
+    "platonic_harmonic_transform",
+    "fft_bin_signal",
+    "line_density_signal",
+    "analyze_source_fft",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -266,6 +275,17 @@ _LAMBDAPHONE_EXPORTS = frozenset({
     "focus_lambdaphones",
     "focus_repo",
 })
+_PLATONIC_HZ_EXPORTS = frozenset({
+    "ICOSAHEDRON_VERTICES",
+    "ICOSAHEDRON_ADJACENCY",
+    "PLATONIC_SHELL_LAMBDAS",
+    "PlatonicSpectrum",
+    "SequenceFFTSpectrum",
+    "platonic_harmonic_transform",
+    "fft_bin_signal",
+    "line_density_signal",
+    "analyze_source_fft",
+})
 
 
 def __getattr__(name: str):
@@ -302,4 +322,7 @@ def __getattr__(name: str):
     if name in _LAMBDAPHONE_EXPORTS:
         from prism import lambdaphone
         return getattr(lambdaphone, name)
+    if name in _PLATONIC_HZ_EXPORTS:
+        from prism import platonic_hz
+        return getattr(platonic_hz, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
