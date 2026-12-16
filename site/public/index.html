@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prism — Interactive code lab</title>
+<link rel="icon" href="assets/prism-logo-2d-mark.svg">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header><nav class="wrap">
+<a href="#top" class="brand"><img src="assets/prism-logo-2d-mark.svg" alt="">Prism</a>
+<a href="#labs">Labs</a><a href="#xray">Repo X-Ray</a><a href="#lint">Prompt-Lint</a>
+<a class="push" href="https://github.com/seagrady22/prism">GitHub ↗</a>
+<button id="theme" aria-label="Toggle light and dark mode">☼</button>
+</nav></header>
+<main class="wrap" id="top">
+<section class="hero">
+<div>
+<div class="eyebrow"><i></i> PRISM HZ &nbsp; / &nbsp; INTERACTIVE LAB</div>
+<h1>Give your coding agent the <em>whole repo</em> without paying for the whole repo.</h1>
+<p>Send a skeleton first. Pull exact source lines on demand. Keep the rest of your context cached.</p>
+<div class="commands">
+<button class="copy"><small>UVX</small><code>uvx --from prism-tokens prism xray .</code></button>
+<button class="copy"><small>MCP</small><code>claude mcp add prism -- prism-mcp --root .</code></button>
+</div>
+</div>
+<figure>
+<div class="scene">
+<canvas id="crystal" tabindex="0" aria-label="Crystal Dispersion. Drag or use arrows to orbit. Scroll or use plus and minus to zoom."></canvas>
+<span>01 / CRYSTAL DISPERSION</span><a href="assets/prism-logo-3d.obj" download>3D OBJ ↓</a>
+<small>DRAG TO ORBIT &nbsp; · &nbsp; SCROLL TO ZOOM</small>
+</div>
+<figcaption>
+<button id="explode" aria-pressed="false">Explode 12-Band</button>
+<select id="mode" aria-label="Crystal rendering"><option>Glass + Mesh</option><option>Pure Wireframe</option><option>Caustics</option></select>
+</figcaption>
+</figure>
+</section>
+<p id="status" role="status"></p>
+<section id="labs" class="lab">
+<div class="eyebrow">LAB 01 &nbsp; / &nbsp; CONTEXT MIXER</div>
+<h2>Live 12-Band Skeleton</h2>
+<div class="row"><span class="badge">Runs locally in your browser — your code never leaves this tab.</span>
+<button id="wasm" class="push">Load Live Python WASM (Pyodide)</button></div>
+<div class="panel">
+<div class="row"><div id="languages" class="row"></div><small class="push" id="engine">0 ms · PRESET</small></div>
+<div id="bands"></div>
+<div class="split">
+<div><div class="row"><label for="source" id="filename">Source</label><button class="push" id="reset">Reset</button></div>
+<textarea id="source" spellcheck="false" aria-label="Editable source" maxlength="60000"></textarea></div>
+<div><div class="row">Sidechain Duck <button class="push" id="clear">Clear focus</button></div>
+<p>Focus a symbol to keep it full. Click a stub to append exact lines.</p>
+<div id="events"></div>
+<details><summary>Turn 1 · Frozen prefix</summary><pre id="prefix"></pre></details>
+<small id="hash"></small>
+<h3>Exact hydration · Turn 2</h3><pre id="tail"></pre>
+</div>
+</div>
+<div id="meters" class="row"></div>
+</div>
+<button class="copy"><code>prism xray .</code></button>
+</section>
+<section id="xray" class="lab">
+<div class="eyebrow">LAB 02 &nbsp; / &nbsp; ARCHITECTURE</div>
+<h2>Repo X-Ray Explorer</h2>
+<div id="reports" class="row"></div>
+<div class="split">
+<div class="panel"><h3>Dependency cycles</h3>
+<svg id="graph" viewBox="0 0 440 178" role="group" aria-label="Select a cycle to reveal the weakest edge"></svg>
+<p id="cut" aria-live="polite"></p></div>
+<div class="panel"><h3>Untested hubs</h3><table><thead><tr><th>Module</th><th>Degree</th></tr></thead><tbody id="hubs"></tbody></table>
+<p id="hubNote"></p></div>
+</div>
+<div class="row"><h3>LLM scars</h3><select id="severity" aria-label="Filter scar severity"><option>All severities</option><option>High</option><option>Critical</option><option>Medium</option><option>Low</option></select></div>
+<div id="scars" class="split"></div>
+</section>
+<section class="lab" id="lint">
+<div class="eyebrow">LAB 03 &nbsp; / &nbsp; PROMPT-LINT</div>
+<h2>Signal Contract Studio</h2>
+<div class="split panel">
+<div><div class="row"><label for="prompt">Agent prompt</label><select id="examples" class="push" aria-label="Prompt examples"><option>Scoped change</option><option>Vague request</option><option>Multi-file change</option></select></div>
+<textarea id="prompt" maxlength="16000"></textarea></div>
+<div><div class="row">4-part contract <strong id="score" class="push" aria-live="polite"></strong></div>
+<div id="slots"></div>
+<h3>Kolmogorov floor</h3><meter id="floor" max="190"></meter><p id="risk"></p></div>
+</div>
+<button class="copy"><code>python3 -m prism.prompt_lint --file task.md</code></button>
+</section>
+</main>
+<footer class="wrap row">Prism &nbsp; / &nbsp; Crystal Dispersion <a class="push" href="assets/prism-logo-3d.mtl" download>Mesh material ↓</a><a href="#top">Back to top ↑</a></footer>
+</body></html>
