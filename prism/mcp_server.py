@@ -107,6 +107,7 @@ from prism.synth import (
     granular_cloud,
     phaser_order_events,
 )
+from prism.harmonics import measure_group_delay
 from prism.radiation import measure_event_radiation
 from prism.skeleton import (
     SUPPORTED_SKELETON_FILENAMES,
@@ -149,7 +150,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.7.0"
+SERVER_VERSION = "0.8.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -3109,6 +3110,7 @@ class PrismMCPServer:
         aa_info: dict[str, Any] = {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
         final_rad_receipt: list[dict[str, Any]] = []
         imd_info: dict[str, Any] = {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
+        gd_meta: dict[str, Any] | None = None
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         demand_info: dict[str, Any] | None = None
         gut_info: dict[str, Any] | None = None
@@ -3180,8 +3182,14 @@ class PrismMCPServer:
             skel_body_budget = max(64, body_budget - pt_tok)
             multi_file_bus_duck = (len(skeleton_files) > 1) and (len({ev.path for ev in skel_events}) > 1)
 
-            # Precompute intra-slice call graph ONCE and share across demand, bus, gut, and reverb halo
-            shared_call_edges = extract_call_edges(skel_events, skel_sources)
+            # Precompute intra-slice call graph ONCE (directed caller->callee + symmetric 1-hop)
+            directed_call_edges = extract_call_edges(skel_events, skel_sources, directed=True)
+            _undir_edges: dict[str, set[str]] = {}
+            for _src_id, _dst_ids in directed_call_edges.items():
+                _undir_edges.setdefault(_src_id, set()).update(_dst_ids)
+                for _dst_id in _dst_ids:
+                    _undir_edges.setdefault(_dst_id, set()).add(_src_id)
+            shared_call_edges = {k: tuple(sorted(v)) for k, v in _undir_edges.items() if v}
 
             # [0] Mesa NIR + GEGL + Blender Backward Demand Pass (eliminates dead A<->B mutual cycles)
             demand_res = backward_demand_pass(
@@ -3419,7 +3427,20 @@ class PrismMCPServer:
                 ]
 
             # [9] Ch. 4 All-Pass Phaser + Tracktion `nodeID` state delta + Audacity `FrameStats`
-            comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
+            comp = phaser_order_events(
+                comp, anchor_path=anchor_p, fused_files=fused_p, call_edges=directed_call_edges
+            )
+            gd = measure_group_delay(
+                [ce.event.event_id for ce in comp.events],
+                directed_call_edges,
+                token_weights={ce.event.event_id: ce.tokens_used for ce in comp.events},
+            )
+            if gd.edge_count > 0:
+                gd_meta = {
+                    "edges": gd.edge_count,
+                    "inversion_rate": gd.inversion_rate,
+                    "dispersion": gd.dispersion_score,
+                }
             if multi_file_bus_duck:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
@@ -3655,6 +3676,32 @@ class PrismMCPServer:
                     {**p, "a": _blind_eid(str(p["a"])), "b": _blind_eid(str(p["b"]))}
                     for p in imd_info["non_harmonic_pairs"]
                 ]
+            if gut_info is not None and isinstance(gut_info.get("closure_ids"), list):
+                gut_info = dict(gut_info)
+                gut_info["closure_ids"] = [_blind_eid(str(x)) for x in gut_info["closure_ids"]]
+            if demand_info is not None and isinstance(demand_info.get("missing_anchors"), list):
+                demand_info = dict(demand_info)
+                demand_info["missing_anchors"] = [_blind_eid(str(x)) for x in demand_info["missing_anchors"]]
+            if node_delta_info is not None:
+                node_delta_info = dict(node_delta_info)
+                for _nk in ("changed_ids", "added_ids", "removed_ids"):
+                    if isinstance(node_delta_info.get(_nk), list):
+                        node_delta_info[_nk] = [_blind_eid(str(x)) for x in node_delta_info[_nk]]
+            if "stop_brake_info" in locals() and stop_brake_info is not None:
+                stop_brake_info = dict(stop_brake_info)
+                if isinstance(stop_brake_info.get("pinned_events"), list):
+                    stop_brake_info["pinned_events"] = [
+                        _blind_eid(str(x)) for x in stop_brake_info["pinned_events"]
+                    ]
+                if isinstance(stop_brake_info.get("dropped_brake_snippets"), list):
+                    stop_brake_info["dropped_brake_snippets"] = [
+                        {
+                            "event_id": _blind_eid(str(row.get("event_id", ""))),
+                            "line": row.get("line", 0),
+                        }
+                        for row in stop_brake_info["dropped_brake_snippets"]
+                        if isinstance(row, dict)
+                    ]
             if include_event_ids:
                 included_ids = [_blind_eid(eid) for eid in included_ids]
         if frame_stats is not None:
@@ -3692,6 +3739,7 @@ class PrismMCPServer:
             or aa_info.get("radiation_receipt")
             or imd_info["non_harmonic_pairs"]
             or sk_info["active"]
+            or gd_meta is not None
         ):
             fx_meta: dict[str, Any] = {
                 "fm_signals": fm_signals,
@@ -3708,6 +3756,8 @@ class PrismMCPServer:
                 fx_meta["imd_crosstalk"] = imd_info
             if sk_info["active"]:
                 fx_meta["soft_knee"] = sk_info
+            if gd_meta is not None:
+                fx_meta["group_delay"] = gd_meta
             result["fx"] = fx_meta
         if include_event_ids:
             result["event_ids"] = included_ids

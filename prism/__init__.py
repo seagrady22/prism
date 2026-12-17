@@ -246,6 +246,19 @@ __all__ = [
     "lift_transport_graph",
     "disassemble_native_functions",
     "analyze_binary_functions",
+    "JUST_INTERVALS",
+    "TopologyReport",
+    "CheegerCutReport",
+    "WaveguideSeam",
+    "WaveguideReport",
+    "GroupDelayReport",
+    "analyze_graph_topology",
+    "compute_cheeger_cut",
+    "analyze_waveguide_impedance",
+    "measure_group_delay",
+    "order_for_min_group_delay",
+    "analyze_paths_topology",
+    "format_topology_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -452,6 +465,21 @@ _BINARY_XRAY_EXPORTS = frozenset({
     "disassemble_native_functions",
     "analyze_binary_functions",
 })
+_HARMONICS_EXPORTS = frozenset({
+    "JUST_INTERVALS",
+    "TopologyReport",
+    "CheegerCutReport",
+    "WaveguideSeam",
+    "WaveguideReport",
+    "GroupDelayReport",
+    "analyze_graph_topology",
+    "compute_cheeger_cut",
+    "analyze_waveguide_impedance",
+    "measure_group_delay",
+    "order_for_min_group_delay",
+    "analyze_paths_topology",
+    "format_topology_report",
+})
 
 
 def __getattr__(name: str):
@@ -506,4 +534,7 @@ def __getattr__(name: str):
     if name in _BINARY_XRAY_EXPORTS:
         from prism import binary_xray
         return getattr(binary_xray, name)
+    if name in _HARMONICS_EXPORTS:
+        from prism import harmonics
+        return getattr(harmonics, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

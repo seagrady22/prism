@@ -16644,8 +16644,16 @@ _CALL_EDGE_DECL_RX = re.compile(
 def extract_call_edges(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
+    *,
+    directed: bool = False,
 ) -> dict[str, tuple[str, ...]]:
-    """Build intra-slice 1-hop reference/caller graph (`event_id -> connected event_ids`) without an LLM."""
+    """Build intra-slice 1-hop reference/caller graph (`event_id -> connected event_ids`) without an LLM.
+
+    When ``directed=False`` (default), returns the symmetric 1-hop neighbor graph used by
+    reverb halos and backward demand passes. When ``directed=True``, emits strictly directed
+    caller -> callee reference edges (``ev.event_id -> referenced_target``) for causal
+    group-delay ordering and acoustic waveguide polarity.
+    """
     sym_to_ids: dict[str, list[str]] = {}
     for ev in events:
         if "::" not in ev.event_id or ev.kind in ("doc", "imports", "block"):
@@ -16691,7 +16699,8 @@ def extract_call_edges(
             for tid in targets:
                 if tid != ev.event_id:
                     adj[ev.event_id].add(tid)
-                    adj[tid].add(ev.event_id)
+                    if not directed:
+                        adj[tid].add(ev.event_id)
     return {k: tuple(sorted(v)) for k, v in adj.items() if v}
 
 

@@ -53,6 +53,11 @@ from prism import (
     match_platonic_solid,
     solve_bateman_chain,
     solve_crossover_equilibrium,
+    analyze_graph_topology,
+    analyze_waveguide_impedance,
+    compute_cheeger_cut,
+    measure_group_delay,
+    order_for_min_group_delay,
 )
 
 src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
@@ -86,6 +91,11 @@ assert compute_criticality({'a': ['b'], 'b': ['a']}).regime == 'CRITICAL'
 assert evaluate_shielding(classify_boundary_radiation('eval(x)', 'a.py'), ['vm_airgap_witness']).contained is True
 assert fit_half_life([(0.0, 8.0), (1.0, 4.0)]).half_life is not None
 assert analyze_valence_profile('void f0(int v0)', 'return 1', 'a.cpp').primary_valence
+assert analyze_graph_topology({'a': ['b'], 'b': ['c']}).bridges == (('a', 'b'), ('b', 'c'))
+assert compute_cheeger_cut({'a': ['b', 'c'], 'b': ['c'], 'c': ['d'], 'd': ['e', 'f'], 'e': ['f']}).cheeger_holds is True
+assert analyze_waveguide_impedance({'a': ['b']}, {'a': 10.0, 'b': 15.0}).reflections[0].consonance_interval == 'fifth (3:2)'
+assert order_for_min_group_delay(['b', 'a'], {'a': ['b']}) == ['a', 'b']
+assert measure_group_delay(['a', 'b'], {'a': ['b']}).inversion_rate == 0.0
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

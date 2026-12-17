@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from prism.harmonics import order_for_min_group_delay
 from prism.radiation import measure_event_radiation
 from prism.skeleton import (
     CompressedEvent,
@@ -534,13 +535,18 @@ def phaser_order_events(
     *,
     anchor_path: str = "",
     fused_files: Sequence[str] = (),
+    call_edges: Mapping[str, Sequence[str]] | None = None,
 ) -> CompressedSkeleton:
     """All-pass Phaser: reorder events into causal attention phase at zero token cost.
 
     Order: [0] keys/FM full -> [1] anchor & fused-prime full/stub -> [2] 1-hop reverb/task stubs
     -> [3] remaining stubs -> [4] addr quiet floor (synergy_duck last), preserving line order within each band.
+
+    When ``call_edges`` is provided, each phase tier with >=2 events is additionally reordered
+    into minimum-group-delay causal order (callers immediately precede direct callees) at +0 tokens.
     """
-    if len(comp.events) <= 2:
+    has_edges = bool(call_edges) and any(call_edges.values())
+    if len(comp.events) <= (1 if has_edges else 2):
         return comp
     fused_set = set(fused_files)
 
@@ -569,6 +575,27 @@ def phaser_order_events(
         return (tier, p, ce.event.start_line)
 
     ordered = tuple(sorted(comp.events, key=_phase_key))
+    if has_edges and call_edges is not None:
+        tiers: list[list[CompressedEvent]] = []
+        last_tier: int | None = None
+        for ce in ordered:
+            t = _phase_key(ce)[0]
+            if t != last_tier:
+                tiers.append([])
+                last_tier = t
+            tiers[-1].append(ce)
+        regrouped: list[CompressedEvent] = []
+        for tier_events in tiers:
+            if len(tier_events) <= 1:
+                regrouped.extend(tier_events)
+                continue
+            by_id: dict[str, list[CompressedEvent]] = {}
+            for ce in tier_events:
+                by_id.setdefault(ce.event.event_id, []).append(ce)
+            new_ids = order_for_min_group_delay([ce.event.event_id for ce in tier_events], call_edges)
+            for eid in new_ids:
+                regrouped.append(by_id[eid].pop(0))
+        ordered = tuple(regrouped)
     if ordered == comp.events:
         return comp
     return CompressedSkeleton(

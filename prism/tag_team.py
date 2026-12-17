@@ -857,6 +857,7 @@ class TagTeamPlan:
     hinge_contracts: list[dict[str, Any]] = field(default_factory=list)
     evolutionary_ms: dict[str, Any] = field(default_factory=dict)
     lambdaphone_focus: dict[str, Any] = field(default_factory=dict)
+    topology: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -882,6 +883,7 @@ class TagTeamPlan:
             "bformat_summary": self.bformat_summary,
             "hinge_contracts": self.hinge_contracts,
             "evolutionary_ms": self.evolutionary_ms,
+            "topology": self.topology,
             "workers": workers_out,
         }
         if self.lambdaphone_focus:
@@ -1913,10 +1915,24 @@ def plan_tag_team(
 
     from prism.bio_primitives import compute_git_evolutionary_ms, find_fiedler_hinge_scissors
     from prism.eidophone import build_code_graph_from_sources
+    from prism.harmonics import analyze_graph_topology
 
     hinge_info = find_fiedler_hinge_scissors(sources_by_ev, ev_by_ev_lbl, top_k=6)
     hinge_contracts = hinge_info.get("hinge_scissors", [])
     cg_evo = build_code_graph_from_sources(sources_by_ev, events_by_path=ev_by_ev_lbl)
+    file_edges: dict[str, list[str]] = {ev_to_canon.get(fn, fn): [] for fn in cg_evo.nodes}
+    for src_i, dst_i, _ in cg_evo.directed_edges:
+        src_canon = ev_to_canon.get(cg_evo.nodes[src_i], cg_evo.nodes[src_i])
+        dst_canon = ev_to_canon.get(cg_evo.nodes[dst_i], cg_evo.nodes[dst_i])
+        file_edges[src_canon].append(dst_canon)
+    topo = analyze_graph_topology(file_edges)
+    topo_summary: dict[str, Any] = {
+        "betti_0": topo.betti_0,
+        "betti_1": topo.betti_1,
+        "euler_characteristic": topo.euler_characteristic,
+        "articulation_points": list(topo.articulation_points[:8]),
+        "bridges": [list(b) for b in topo.bridges[:8]],
+    }
     fan_in_map: dict[str, int] = {}
     for _, dst_i, _ in cg_evo.directed_edges:
         fn_dst = cg_evo.nodes[dst_i]
@@ -1927,12 +1943,18 @@ def plan_tag_team(
         max_commits=80,
         call_fan_in=fan_in_map,
     )
-    heme_set = {r["file"] for r in evo_ms.get("heme_core", ())}
+    heme_set = {ev_to_canon.get(r["file"], r["file"]) for r in evo_ms.get("heme_core", ())}
 
-    # Annotate worker briefs with any owned Heme-Core / Fiedler hinge seams
+    # Annotate worker briefs with any owned Heme-Core / Fiedler hinge / Topology cut-set seams
     hinge_by_file: dict[str, list[str]] = {}
     for hc in hinge_contracts:
-        hinge_by_file.setdefault(hc["file"], []).append(hc["event_id"])
+        hinge_by_file.setdefault(ev_to_canon.get(hc["file"], hc["file"]), []).append(hc["event_id"])
+    art_set_topo = set(topo.articulation_points)
+    bridge_by_file: dict[str, list[str]] = {}
+    for a_f, b_f in topo.bridges:
+        seam_lbl = f"{a_f}<->{b_f}"
+        bridge_by_file.setdefault(a_f, []).append(seam_lbl)
+        bridge_by_file.setdefault(b_f, []).append(seam_lbl)
     for wp in worker_plans:
         guards_extra: list[str] = []
         owned_heme = [p for p in wp.owned_paths if p in heme_set]
@@ -1941,12 +1963,22 @@ def plan_tag_team(
         owned_hinges = [eid for p in wp.owned_paths for eid in hinge_by_file.get(p, ())][:3]
         if owned_hinges:
             guards_extra.append(f"FIEDLER_HINGE(preserve ABI): {', '.join(owned_hinges)}")
+        owned_chokes = [p for p in wp.owned_paths if p in art_set_topo]
+        if owned_chokes:
+            guards_extra.append(f"TOPO_CHOKEPOINT(cut-vertex): {', '.join(owned_chokes[:3])}")
+        owned_bridges = list(dict.fromkeys(b for p in wp.owned_paths for b in bridge_by_file.get(p, ())))[:2]
+        if owned_bridges:
+            guards_extra.append(f"BRIDGE_SEAM(single-wire): {', '.join(owned_bridges)}")
         if guards_extra:
-            wp.brief_text = wp.brief_text.replace(
-                "# TAG-TEAM HANDOFF",
-                "# BIO-GUARD: " + " | ".join(guards_extra) + "\n# TAG-TEAM HANDOFF",
-                1,
-            )
+            guard_line = "# BIO-GUARD: " + " | ".join(guards_extra) + "\n"
+            head, sep, tail = wp.brief_text.rpartition("# TAG-TEAM HANDOFF")
+            if sep:
+                wp.brief_text = head + guard_line + sep + tail
+            else:
+                wp.brief_text = wp.brief_text + "\n" + guard_line
+            wp.brief_tokens = estimate_tokens(wp.brief_text)
+            wp.compression_ratio = round(wp.raw_tokens / max(1, wp.brief_tokens), 2) if wp.raw_tokens else 1.0
+            wp.savings_pct = round(100.0 * (1.0 - wp.brief_tokens / max(1, wp.raw_tokens)), 1) if wp.raw_tokens else 0.0
 
     brief_total = sum(w.brief_tokens for w in worker_plans)
     total_ratio = round(raw_total / max(1, brief_total), 2) if raw_total else 1.0
@@ -1988,6 +2020,7 @@ def plan_tag_team(
             "heme_core": evo_ms.get("heme_core", [])[:8],
             "outer_shell": evo_ms.get("outer_shell", [])[:8],
         },
+        topology=topo_summary,
         lambdaphone_focus=lambdaphone_focus,
     )
 
