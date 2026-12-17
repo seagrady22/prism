@@ -2339,6 +2339,238 @@ def test_wave27_sys_exc_info_guard_and_tailfree_single_group_redos() -> None:
     assert {h["file"] for h in redos_hits} == set(unsafe_redos.keys())
 
 
+def test_scoped_tarfile_extract_no_filter() -> None:
+    """Detect unfiltered `tar.extract(member, dest)` on scope-bound `tarfile.open()` handles
+    (e.g. torchaudio datasets/utils.py) while ignoring non-tar `.extract()`, shadowed `tarfile`,
+    ZipFile/branch/comprehension/walrus rebindings, and sibling scopes."""
+    unsafe_cases = {
+        "torchaudio_extract_loop.py": (
+            "import os, tarfile\n"
+            "def _extract_tar(from_path, to_path):\n"
+            "    with tarfile.open(from_path, 'r') as tar:\n"
+            "        for member in tar:\n"
+            "            tar.extract(member, to_path)\n"
+        ),
+        "assigned_tarfile_extract.py": (
+            "import tarfile\n"
+            "def extract_one(p, d):\n"
+            "    tf = tarfile.open(p)\n"
+            "    tf.extract(tf.getmembers()[0], d)\n"
+            "    tf.close()\n"
+        ),
+        "aliased_tarfile_module.py": (
+            "import tarfile as tf_mod\n"
+            "def f(p, d):\n"
+            "    with tf_mod.open(p) as t:\n"
+            "        t.extract('a', d)\n"
+        ),
+        "from_tarfile_import_open_alias.py": (
+            "from tarfile import open as tar_open\n"
+            "def f(p, d):\n"
+            "    with tar_open(p) as t:\n"
+            "        t.extract('a', d)\n"
+        ),
+        "function_local_import_tarfile.py": (
+            "def f(p, d):\n"
+            "    import tarfile\n"
+            "    with tarfile.open(p) as t:\n"
+            "        t.extract('a', d)\n"
+        ),
+        "chained_and_alias_assign.py": (
+            "import tarfile\n"
+            "def f(p, d):\n"
+            "    t = u = tarfile.open(p)\n"
+            "    v = u\n"
+            "    v.extract('a', d)\n"
+        ),
+        "conditional_ifexp_tar_open.py": (
+            "import tarfile\n"
+            "def f(p1, p2, c, d):\n"
+            "    t = tarfile.open(p1) if c else tarfile.open(p2)\n"
+            "    t.extract('a', d)\n"
+        ),
+        "walrus_tar_open.py": (
+            "import tarfile\n"
+            "def f(p, d):\n"
+            "    if (t := tarfile.open(p)):\n"
+            "        t.extract('a', d)\n"
+        ),
+        "nested_closure_captures_tar.py": (
+            "import tarfile\n"
+            "def outer(p, d):\n"
+            "    with tarfile.open(p) as t:\n"
+            "        def inner(m):\n"
+            "            t.extract(m, d)\n"
+            "        inner('a')\n"
+        ),
+        "inline_tarfile_open_extract.py": (
+            "import tarfile\n"
+            "def f(p, d):\n"
+            "    tarfile.open(p).extract('a', d)\n"
+        ),
+        "inline_tarfile_open_extract_inside_with.py": (
+            "import tarfile\n"
+            "def f(cfg, p, d):\n"
+            "    with open(cfg) as fh:\n"
+            "        tarfile.open(p).extract('a', d)\n"
+        ),
+        "module_level_handle_used_in_func.py": (
+            "import tarfile\n"
+            "TAR = tarfile.open('x.tar')\n"
+            "def f(d):\n"
+            "    TAR.extract('a', d)\n"
+        ),
+    }
+    hits = [
+        f
+        for f in scan_python_defects(unsafe_cases, max_findings=200)
+        if f["scar_type"] == "tarfile_extract_no_filter"
+    ]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+    clean_cases = {
+        "filtered_extract.py": (
+            "import tarfile\n"
+            "def ok(p, d):\n"
+            "    with tarfile.open(p) as tar:\n"
+            "        for m in tar:\n"
+            "            tar.extract(m, d, filter='data')\n"
+        ),
+        "sibling_func_non_tar_extract.py": (
+            "import tarfile\n"
+            "def read_tar(p):\n"
+            "    with tarfile.open(p) as tar:\n"
+            "        return tar.getnames()\n"
+            "def other(tar, carrier):\n"
+            "    return tar.extract(carrier)\n"
+        ),
+        "nested_def_shadow_param.py": (
+            "import tarfile\n"
+            "def outer(p):\n"
+            "    with tarfile.open(p) as tar:\n"
+            "        def inner(tar):\n"
+            "            return tar.extract('x')\n"
+            "        return inner\n"
+        ),
+        "zipfile_extract_same_var.py": (
+            "import tarfile, zipfile\n"
+            "def f1(p):\n"
+            "    with tarfile.open(p) as f:\n"
+            "        return f.getnames()\n"
+            "def f2(p, d):\n"
+            "    with zipfile.ZipFile(p) as f:\n"
+            "        f.extract('a.txt', d)\n"
+        ),
+        "rebound_tar_var_to_zip.py": (
+            "import tarfile, zipfile\n"
+            "def f(p, d):\n"
+            "    t = tarfile.open(p)\n"
+            "    t.close()\n"
+            "    t = zipfile.ZipFile(p)\n"
+            "    t.extract('a.txt', d)\n"
+        ),
+        "branch_rebound_to_zip.py": (
+            "import tarfile, zipfile\n"
+            "def f(p, c, d):\n"
+            "    t = tarfile.open(p)\n"
+            "    if c:\n"
+            "        t = zipfile.ZipFile(p)\n"
+            "    t.extract('a.txt', d)\n"
+        ),
+        "walrus_rebound_to_zip.py": (
+            "import tarfile, zipfile\n"
+            "def f(p, d):\n"
+            "    t = tarfile.open(p)\n"
+            "    if (t := zipfile.ZipFile(p)):\n"
+            "        t.extract('a.txt', d)\n"
+        ),
+        "except_as_shadows_tar.py": (
+            "import tarfile\n"
+            "def f(p, d):\n"
+            "    t = tarfile.open(p)\n"
+            "    try:\n"
+            "        pass\n"
+            "    except Exception as t:\n"
+            "        t.extract('a')\n"
+        ),
+        "match_case_shadows_tar.py": (
+            "import tarfile\n"
+            "def f(p, obj):\n"
+            "    t = tarfile.open(p)\n"
+            "    match obj:\n"
+            "        case [t]:\n"
+            "            t.extract('a')\n"
+        ),
+        "comprehension_target_shadows_tar.py": (
+            "import tarfile\n"
+            "def f(p, zs):\n"
+            "    t = tarfile.open(p)\n"
+            "    return [t.extract('a') for t in zs]\n"
+        ),
+        "shadowed_tarfile_param.py": (
+            "import tarfile\n"
+            "def f(tarfile, p, d):\n"
+            "    with tarfile.open(p) as t:\n"
+            "        t.extract('a', d)\n"
+        ),
+        "shadowed_tarfile_assign.py": (
+            "import tarfile\n"
+            "tarfile = object()\n"
+            "def f(p, d):\n"
+            "    with tarfile.open(p) as t:\n"
+            "        t.extract('a', d)\n"
+        ),
+        "import_rebinds_handle.py": (
+            "import tarfile\n"
+            "def f(p, d):\n"
+            "    t = tarfile.open(p)\n"
+            "    import zipfile as t\n"
+            "    t.extract('a', d)\n"
+        ),
+        "non_tar_extract_no_import.py": (
+            "def f(ct, tile):\n"
+            "    return ct.extract(tile, (0, 0))\n"
+        ),
+        "global_rebinds_tar_to_zip.py": (
+            "import tarfile, zipfile\n"
+            "t = tarfile.open('a.tar')\n"
+            "def swap(p):\n"
+            "    global t\n"
+            "    t = zipfile.ZipFile(p)\n"
+            "def run(p, d):\n"
+            "    swap(p)\n"
+            "    t.extract('a', d)\n"
+        ),
+        "nonlocal_rebinds_tar_to_zip.py": (
+            "import tarfile, zipfile\n"
+            "def run(p, d):\n"
+            "    t = tarfile.open(p)\n"
+            "    def swap():\n"
+            "        nonlocal t\n"
+            "        t = zipfile.ZipFile(p)\n"
+            "    swap()\n"
+            "    t.extract('a', d)\n"
+        ),
+        "class_body_tar_not_visible_in_method.py": (
+            "import tarfile, zipfile\n"
+            "t = zipfile.ZipFile('a.zip')\n"
+            "class C:\n"
+            "    t = tarfile.open('a.tar')\n"
+            "    def run(self, d):\n"
+            "        t.extract('a', d)\n"
+        ),
+        "module_wildcard_import_shadows_tarfile.py": (
+            "import tarfile\n"
+            "from other import *\n"
+            "def f(p, d):\n"
+            "    with tarfile.open(p) as t:\n"
+            "        t.extract('a', d)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "tarfile_extract_no_filter"] == []
+
+
+
 
 
 

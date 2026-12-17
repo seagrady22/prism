@@ -2182,6 +2182,365 @@ def _scan_one_python_file(
 
     _walk_sys_guarded_raises(tree.body, set(), set(), set(), False)
 
+    # Track exact scope-bound `tarfile.open()` / `TarFile()` handles (including aliases,
+    # function-local/try imports, chained/conditional/walrus bindings, handle aliases, inline
+    # `tarfile.open(...).extract(...)`, and nested closures) for `.extract()` (CWE-22), while
+    # failing closed on any shadowed `tarfile` name or non-tar rebinding/comprehension target.
+    exact_tarfile_extract_call_ids: set[int] = set()
+
+    def _collect_scope_stmts(stmts: list[ast.stmt]) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for st in stmts:
+            out.append(st)
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(st, ast.If):
+                out.extend(_collect_scope_stmts(st.body))
+                out.extend(_collect_scope_stmts(st.orelse))
+            elif isinstance(st, _try_types):
+                out.extend(_collect_scope_stmts(st.body))
+                for h in st.handlers:
+                    out.extend(_collect_scope_stmts(h.body))
+                out.extend(_collect_scope_stmts(st.orelse))
+                out.extend(_collect_scope_stmts(st.finalbody))
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                out.extend(_collect_scope_stmts(st.body))
+            elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+                out.extend(_collect_scope_stmts(st.body))
+                out.extend(_collect_scope_stmts(st.orelse))
+            elif hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    out.extend(_collect_scope_stmts(mc.body))
+        return out
+
+    def _collect_expr_nodes_in_scope(stmts: list[ast.stmt]) -> list[ast.AST]:
+        """Collect all non-statement expression nodes directly evaluated in `stmts` (not entering nested defs/classes)."""
+        out: list[ast.AST] = []
+        stack: list[ast.AST] = list(stmts)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            out.append(cur)
+            stack.extend(ast.iter_child_nodes(cur))
+        return out
+
+    def _is_tar_open_expr(
+        expr: ast.expr | None,
+        mod_aliases: set[str],
+        fn_aliases: set[str],
+    ) -> bool:
+        if expr is None:
+            return False
+        if isinstance(expr, ast.IfExp):
+            return _is_tar_open_expr(expr.body, mod_aliases, fn_aliases) and _is_tar_open_expr(
+                expr.orelse, mod_aliases, fn_aliases
+            )
+        if not isinstance(expr, ast.Call):
+            return False
+        f = expr.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            return f.value.id in mod_aliases and f.attr in ("open", "TarFile")
+        if isinstance(f, ast.Name):
+            return f.id in fn_aliases
+        return False
+
+    def _target_store_names(node: ast.AST) -> list[str]:
+        return [
+            inner.id
+            for inner in ast.walk(node)
+            if isinstance(inner, ast.Name) and isinstance(inner.ctx, (ast.Store, ast.Del))
+        ]
+
+    # Collect module-level names declared `global` anywhere (so a nested function rebinding a
+    # module-level tar handle or `tarfile` via `global` fails closed conservatively).
+    tar_global_mutated: set[str] = set()
+    for _gn in ast.walk(tree):
+        if isinstance(_gn, ast.Global):
+            tar_global_mutated.update(_gn.names)
+
+    def _analyze_tarfile_extract_scope(
+        stmts: list[ast.stmt],
+        param_names: set[str],
+        enc_mod_aliases: set[str],
+        enc_fn_aliases: set[str],
+        enc_tar_vars: set[str],
+        *,
+        is_module_scope: bool = False,
+        is_class_scope: bool = False,
+        extra_non_tar_names: set[str] | None = None,
+    ) -> None:
+        scope_stmts = _collect_scope_stmts(stmts)
+        # 1. Discover local tarfile imports vs any non-tarfile bindings in this scope
+        local_mod_imports: set[str] = set()
+        local_fn_imports: set[str] = set()
+        local_non_tar_import_names: set[str] = set(extra_non_tar_names or set())
+        local_all_bound: set[str] = set(param_names)
+        local_non_tar_vars: set[str] = set(param_names) | set(extra_non_tar_names or set())
+        if is_module_scope:
+            local_non_tar_vars.update(tar_global_mutated)
+            local_non_tar_import_names.update(tar_global_mutated)
+        has_local_wildcard = False
+        # Candidate bindings: list of (target_name, rhs_expr)
+        tar_candidates: list[tuple[str, ast.expr]] = []
+
+        for st in scope_stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                local_all_bound.add(st.name)
+                local_non_tar_vars.add(st.name)
+                local_non_tar_import_names.add(st.name)
+            elif isinstance(st, ast.Import):
+                for al in st.names:
+                    b = al.asname or al.name.split(".", 1)[0]
+                    local_all_bound.add(b)
+                    local_non_tar_vars.add(b)
+                    if al.name == "tarfile":
+                        local_mod_imports.add(b)
+                    else:
+                        local_non_tar_import_names.add(b)
+            elif isinstance(st, ast.ImportFrom):
+                if any(al.name == "*" for al in st.names):
+                    has_local_wildcard = True
+                elif st.level == 0 and st.module == "tarfile":
+                    for al in st.names:
+                        b = al.asname or al.name
+                        local_all_bound.add(b)
+                        local_non_tar_vars.add(b)
+                        if al.name in ("open", "TarFile"):
+                            local_fn_imports.add(b)
+                        else:
+                            local_non_tar_import_names.add(b)
+                else:
+                    for al in st.names:
+                        b = al.asname or al.name
+                        local_all_bound.add(b)
+                        local_non_tar_vars.add(b)
+                        local_non_tar_import_names.add(b)
+            elif isinstance(st, (ast.Global, ast.Nonlocal)):
+                local_all_bound.update(st.names)
+                local_non_tar_vars.update(st.names)
+                local_non_tar_import_names.update(st.names)
+            elif isinstance(st, ast.Assign):
+                if all(isinstance(t, ast.Name) for t in st.targets):
+                    for t in st.targets:
+                        assert isinstance(t, ast.Name)
+                        local_all_bound.add(t.id)
+                        local_non_tar_import_names.add(t.id)
+                        tar_candidates.append((t.id, st.value))
+                else:
+                    for t in st.targets:
+                        for nm in _target_store_names(t):
+                            local_all_bound.add(nm)
+                            local_non_tar_vars.add(nm)
+                            local_non_tar_import_names.add(nm)
+            elif isinstance(st, ast.AnnAssign):
+                if isinstance(st.target, ast.Name):
+                    local_all_bound.add(st.target.id)
+                    local_non_tar_import_names.add(st.target.id)
+                    if st.value is not None:
+                        tar_candidates.append((st.target.id, st.value))
+                    else:
+                        local_non_tar_vars.add(st.target.id)
+                else:
+                    for nm in _target_store_names(st.target):
+                        local_all_bound.add(nm)
+                        local_non_tar_vars.add(nm)
+                        local_non_tar_import_names.add(nm)
+            elif isinstance(st, ast.AugAssign):
+                for nm in _target_store_names(st.target):
+                    local_all_bound.add(nm)
+                    local_non_tar_vars.add(nm)
+                    local_non_tar_import_names.add(nm)
+            elif isinstance(st, ast.Delete):
+                for dt in st.targets:
+                    for nm in _target_store_names(dt):
+                        local_all_bound.add(nm)
+                        local_non_tar_vars.add(nm)
+                        local_non_tar_import_names.add(nm)
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                for wi in st.items:
+                    if isinstance(wi.optional_vars, ast.Name):
+                        local_all_bound.add(wi.optional_vars.id)
+                        local_non_tar_import_names.add(wi.optional_vars.id)
+                        tar_candidates.append((wi.optional_vars.id, wi.context_expr))
+                    elif wi.optional_vars is not None:
+                        for nm in _target_store_names(wi.optional_vars):
+                            local_all_bound.add(nm)
+                            local_non_tar_vars.add(nm)
+                            local_non_tar_import_names.add(nm)
+            elif isinstance(st, (ast.For, ast.AsyncFor)):
+                for nm in _target_store_names(st.target):
+                    local_all_bound.add(nm)
+                    local_non_tar_vars.add(nm)
+                    local_non_tar_import_names.add(nm)
+            elif isinstance(st, _try_types):
+                for h in st.handlers:
+                    if h.name:
+                        local_all_bound.add(h.name)
+                        local_non_tar_vars.add(h.name)
+                        local_non_tar_import_names.add(h.name)
+            elif hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    for pat_node in ast.walk(mc.pattern):
+                        for pat_attr in ("name", "rest"):
+                            pv = getattr(pat_node, pat_attr, None)
+                            if isinstance(pv, str) and type(pat_node).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
+                                local_all_bound.add(pv)
+                                local_non_tar_vars.add(pv)
+                                local_non_tar_import_names.add(pv)
+
+        # Also collect walrus `NamedExpr` bindings anywhere in expressions of this scope
+        for expr_n in _collect_expr_nodes_in_scope(stmts):
+            if isinstance(expr_n, ast.NamedExpr) and isinstance(expr_n.target, ast.Name):
+                nm = expr_n.target.id
+                local_all_bound.add(nm)
+                local_non_tar_import_names.add(nm)
+                tar_candidates.append((nm, expr_n.value))
+
+        # Effective tarfile module/function aliases in this scope (shadowed, wildcard, or role-conflicted dropped)
+        role_conflict = local_mod_imports & local_fn_imports
+        if has_local_wildcard:
+            eff_mod: set[str] = set()
+            eff_fn: set[str] = set()
+            inherited_tar: set[str] = set()
+        else:
+            eff_mod = ((enc_mod_aliases - local_all_bound) | local_mod_imports) - local_non_tar_import_names - role_conflict
+            eff_fn = ((enc_fn_aliases - local_all_bound) | local_fn_imports) - local_non_tar_import_names - role_conflict
+            eff_mod -= param_names
+            eff_fn -= param_names
+            inherited_tar = enc_tar_vars - local_all_bound
+
+        # 2. Classify candidate bindings: a local variable is a pure tar handle iff EVERY binding
+        # to it in this scope is a tar-open expression or an alias of another pure tar handle.
+        cand_by_name: dict[str, list[ast.expr]] = {}
+        for nm, rhs in tar_candidates:
+            cand_by_name.setdefault(nm, []).append(rhs)
+
+        pure_tar: set[str] = set(inherited_tar)
+
+        def _rhs_is_tar(rhs: ast.expr, known_tar: set[str]) -> bool:
+            if _is_tar_open_expr(rhs, eff_mod, eff_fn):
+                return True
+            if isinstance(rhs, ast.Name) and rhs.id in known_tar:
+                return True
+            if isinstance(rhs, ast.IfExp):
+                return _rhs_is_tar(rhs.body, known_tar) and _rhs_is_tar(rhs.orelse, known_tar)
+            return False
+
+        changed_tar = True
+        while changed_tar:
+            changed_tar = False
+            for nm, rhs_list in cand_by_name.items():
+                if nm in pure_tar or nm in local_non_tar_vars:
+                    continue
+                if rhs_list and all(_rhs_is_tar(r, pure_tar) for r in rhs_list):
+                    pure_tar.add(nm)
+                    changed_tar = True
+
+        # 3. Walk expressions in this scope tracking comprehension target shadowing
+        def _scan_exprs_for_extract(node: ast.AST, comp_shadowed: frozenset[str]) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                return
+            if isinstance(node, ast.Lambda):
+                l_params = {
+                    a.arg
+                    for a in (
+                        node.args.posonlyargs
+                        + node.args.args
+                        + node.args.kwonlyargs
+                        + ([node.args.vararg] if node.args.vararg else [])
+                        + ([node.args.kwarg] if node.args.kwarg else [])
+                    )
+                }
+                for d in node.args.defaults:
+                    _scan_exprs_for_extract(d, comp_shadowed)
+                for d in node.args.kw_defaults:
+                    if d is not None:
+                        _scan_exprs_for_extract(d, comp_shadowed)
+                _scan_exprs_for_extract(node.body, comp_shadowed | l_params)
+                return
+            if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                cur_sh = set(comp_shadowed)
+                for gen in node.generators:
+                    _scan_exprs_for_extract(gen.iter, frozenset(cur_sh))
+                    cur_sh.update(_target_store_names(gen.target))
+                    for if_e in gen.ifs:
+                        _scan_exprs_for_extract(if_e, frozenset(cur_sh))
+                if isinstance(node, ast.DictComp):
+                    _scan_exprs_for_extract(node.key, frozenset(cur_sh))
+                    _scan_exprs_for_extract(node.value, frozenset(cur_sh))
+                else:
+                    _scan_exprs_for_extract(node.elt, frozenset(cur_sh))
+                return
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "extract":
+                recv = node.func.value
+                if isinstance(recv, ast.Name) and recv.id in pure_tar and recv.id not in comp_shadowed:
+                    exact_tarfile_extract_call_ids.add(id(node))
+                elif _is_tar_open_expr(recv, eff_mod - comp_shadowed, eff_fn - comp_shadowed):
+                    exact_tarfile_extract_call_ids.add(id(node))
+            for child in ast.iter_child_nodes(node):
+                _scan_exprs_for_extract(child, comp_shadowed)
+
+        # Class-body bindings are NOT visible to nested functions/methods in Python scope rules.
+        child_enc_mod = enc_mod_aliases if is_class_scope else eff_mod
+        child_enc_fn = enc_fn_aliases if is_class_scope else eff_fn
+        child_enc_tar = enc_tar_vars if is_class_scope else pure_tar
+
+        for st in scope_stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Scan header expressions in outer scope, then recurse into nested function body
+                for dec in st.decorator_list:
+                    _scan_exprs_for_extract(dec, frozenset())
+                for d in st.args.defaults:
+                    _scan_exprs_for_extract(d, frozenset())
+                for d in st.args.kw_defaults:
+                    if d is not None:
+                        _scan_exprs_for_extract(d, frozenset())
+                child_params = {
+                    a.arg
+                    for a in (
+                        st.args.posonlyargs
+                        + st.args.args
+                        + st.args.kwonlyargs
+                        + ([st.args.vararg] if st.args.vararg else [])
+                        + ([st.args.kwarg] if st.args.kwarg else [])
+                    )
+                }
+                child_nonlocal_mut: set[str] = set()
+                for nested_n in ast.walk(st):
+                    if nested_n is not st and isinstance(nested_n, ast.Nonlocal):
+                        child_nonlocal_mut.update(nested_n.names)
+                _analyze_tarfile_extract_scope(
+                    st.body,
+                    child_params,
+                    child_enc_mod,
+                    child_enc_fn,
+                    child_enc_tar,
+                    extra_non_tar_names=child_nonlocal_mut,
+                )
+            elif isinstance(st, ast.ClassDef):
+                for dec in st.decorator_list:
+                    _scan_exprs_for_extract(dec, frozenset())
+                for b in st.bases:
+                    _scan_exprs_for_extract(b, frozenset())
+                for kw in st.keywords:
+                    _scan_exprs_for_extract(kw.value, frozenset())
+                _analyze_tarfile_extract_scope(
+                    st.body,
+                    set(),
+                    child_enc_mod,
+                    child_enc_fn,
+                    child_enc_tar,
+                    is_class_scope=True,
+                )
+            else:
+                for child in ast.iter_child_nodes(st):
+                    if isinstance(child, (ast.stmt, ast.ExceptHandler)) or type(child).__name__ == "match_case":
+                        continue
+                    _scan_exprs_for_extract(child, frozenset())
+
+    _analyze_tarfile_extract_scope(tree.body, set(), set(), set(), set(), is_module_scope=True)
+
     for st in tree.body:
         if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
             module_func_def_names.add(st.name)
@@ -3183,9 +3542,10 @@ def _scan_one_python_file(
                         "safe_archive_and_paths",
                     )
 
-            # 8e. `tar.extractall(dest)` without `filter=` or `data_filter` guard
-            # Matches BOTH exact AST `tarfile.open()` bindings (even 1-letter `as t:`) AND tar-named vars
-            if (
+            # 8e. `tar.extractall(dest)` or scoped `tar.extract(member, dest)` without `filter=` or `data_filter` guard
+            # Matches BOTH exact AST `tarfile.open()` bindings (even 1-letter `as t:`) AND tar-named vars (extractall),
+            # plus exact scope-tracked `tarfile.open()` handles for `.extract()` (e.g. torchaudio datasets/utils.py).
+            is_extractall_cand = (
                 isinstance(fn, ast.Attribute)
                 and fn.attr == "extractall"
                 and isinstance(fn.value, ast.Name)
@@ -3193,29 +3553,39 @@ def _scan_one_python_file(
                     fn.value.id in tarfile_vars
                     or any(k in fn.value.id.lower() for k in ("tar", "tf", "archive"))
                 )
+            )
+            is_scoped_extract_cand = (
+                isinstance(fn, ast.Attribute)
+                and fn.attr == "extract"
+                and id(node) in exact_tarfile_extract_call_ids
+            )
+            if (
+                (is_extractall_cand or is_scoped_extract_cand)
                 and not any(kw.arg == "filter" for kw in node.keywords)
                 and not has_data_filter_guard
             ):
-                is_exact_tar = fn.value.id in tarfile_vars
+                recv_name = fn.value.id if isinstance(fn.value, ast.Name) else None
+                is_exact_tar = is_scoped_extract_cand or (recv_name is not None and recv_name in tarfile_vars)
                 # Distinguish `with zipfile.ZipFile(...) as f: f.extractall(...)` from a sibling function's
                 # `with tarfile.open(...) as f:` reusing the same variable name `f` (e.g. PyG data/extract.py).
                 is_local_zipfile_var = False
-                for _znode in ast.walk(tree):
-                    if isinstance(_znode, ast.With) and getattr(_znode, "lineno", 0) <= node.lineno <= getattr(_znode, "end_lineno", 0):
-                        for _zitem in _znode.items:
-                            if (
-                                isinstance(_zitem.optional_vars, ast.Name)
-                                and _zitem.optional_vars.id == fn.value.id
-                                and isinstance(_zitem.context_expr, ast.Call)
-                                and (
-                                    (isinstance(_zitem.context_expr.func, ast.Attribute) and _zitem.context_expr.func.attr == "ZipFile")
-                                    or (isinstance(_zitem.context_expr.func, ast.Name) and _zitem.context_expr.func.id == "ZipFile")
-                                )
-                            ):
-                                is_local_zipfile_var = True
-                                break
-                    if is_local_zipfile_var:
-                        break
+                if recv_name is not None:
+                    for _znode in ast.walk(tree):
+                        if isinstance(_znode, ast.With) and getattr(_znode, "lineno", 0) <= node.lineno <= getattr(_znode, "end_lineno", 0):
+                            for _zitem in _znode.items:
+                                if (
+                                    isinstance(_zitem.optional_vars, ast.Name)
+                                    and _zitem.optional_vars.id == recv_name
+                                    and isinstance(_zitem.context_expr, ast.Call)
+                                    and (
+                                        (isinstance(_zitem.context_expr.func, ast.Attribute) and _zitem.context_expr.func.attr == "ZipFile")
+                                        or (isinstance(_zitem.context_expr.func, ast.Name) and _zitem.context_expr.func.id == "ZipFile")
+                                    )
+                                ):
+                                    is_local_zipfile_var = True
+                                    break
+                        if is_local_zipfile_var:
+                            break
                 if is_local_zipfile_var:
                     continue
                 # Check preceding 25 lines (comments stripped) for an explicit member path + link/type validation loop,
@@ -3295,11 +3665,13 @@ def _scan_one_python_file(
                         override_note = " [guard disqualified: data_filter_guard]"
                     elif raw_hand_guard and not has_hand_guard:
                         override_note = " [guard disqualified: hand_tar_guard]"
+                    scar_id = "tarfile_extract_no_filter" if is_scoped_extract_cand else "tarfile_extractall_no_filter"
+                    call_label = "tarfile.extract()" if is_scoped_extract_cand else "tarfile.extractall()"
                     add(
-                        "tarfile_extractall_no_filter",
+                        scar_id,
                         "high",
                         node.lineno,
-                        "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)" + override_note,
+                        f"Unfiltered `{call_label}` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)" + override_note,
                         "safe_archive_and_paths",
                     )
 
