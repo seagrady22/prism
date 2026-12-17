@@ -419,15 +419,199 @@ def _scan_one_python_file(
             }
         )
 
-    # Track except handler spans, except-only error helpers, same-file yaml.SafeLoader subclasses, and tarfile.open() bindings
+    # Track except handler spans, except-only error helpers, same-file yaml.SafeLoader subclasses,
+    # safe YAML loader helper functions, and tarfile.open() bindings
     except_lines: set[int] = set()
     except_helper_lines: set[int] = set()
-    safe_yaml_loaders: set[str] = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
+    base_safe_yaml_loaders: frozenset[str] = frozenset({"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"})
+    safe_yaml_loaders: set[str] = set(base_safe_yaml_loaders)
+    safe_yaml_loader_funcs: set[str] = set()
+    monkeypatched_yaml_attrs: set[str] = set()
     tarfile_vars: set[str] = set()
-    class_bases: list[tuple[str, list[str]]] = []
+    class_bases: list[tuple[str, list[tuple[str, str]]]] = []
     func_defs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    module_assign_nodes: list[ast.Assign | ast.AnnAssign] = []
+    module_unsafe_names: set[str] = set()
+    module_func_def_names: set[str] = set()
     call_sites_in_except: set[str] = set()
     call_sites_outside_except: set[str] = set()
+
+    def _is_safe_loader_value(v: ast.AST, safe_names: set[str], *, allow_ext_suffix: bool = False) -> bool:
+        if isinstance(v, ast.Attribute):
+            if v.attr in monkeypatched_yaml_attrs:
+                return False
+            # Attribute access (e.g. `yaml.Loader`) must match real PyYAML safe loader names only,
+            # never local import aliases like `from yaml import SafeLoader as Loader`!
+            if v.attr in base_safe_yaml_loaders:
+                return True
+            return allow_ext_suffix and v.attr.endswith(("SafeLoader", "BaseLoader"))
+        if isinstance(v, ast.Name):
+            if v.id in safe_names:
+                return True
+            return (
+                allow_ext_suffix
+                and v.id not in module_unsafe_names
+                and v.id.endswith(("SafeLoader", "BaseLoader"))
+            )
+        if isinstance(v, ast.IfExp):
+            return _is_safe_loader_value(v.body, safe_names, allow_ext_suffix=allow_ext_suffix) and _is_safe_loader_value(
+                v.orelse, safe_names, allow_ext_suffix=allow_ext_suffix
+            )
+        if (
+            isinstance(v, ast.Call)
+            and isinstance(v.func, ast.Name)
+            and v.func.id == "getattr"
+            and not v.keywords
+            and len(v.args) in (2, 3)
+            and isinstance(v.args[1], ast.Constant)
+            and isinstance(v.args[1].value, str)
+            and v.args[1].value not in monkeypatched_yaml_attrs
+            and v.args[1].value in base_safe_yaml_loaders
+        ):
+            if len(v.args) == 2:
+                return True
+            default = v.args[2]
+            # None default is safe on PyYAML >=6 (raises TypeError) and matches existing getattr(..., None) idiom
+            return (isinstance(default, ast.Constant) and default.value is None) or _is_safe_loader_value(
+                default, safe_names, allow_ext_suffix=allow_ext_suffix
+            )
+        return False
+
+    def _always_returns_or_raises(stmts: list[ast.stmt]) -> bool:
+        for st in stmts:
+            if isinstance(st, (ast.Return, ast.Raise)):
+                return True
+            if isinstance(st, ast.If):
+                if st.body and st.orelse and _always_returns_or_raises(st.body) and _always_returns_or_raises(st.orelse):
+                    return True
+            if isinstance(st, (ast.With, ast.AsyncWith)):
+                if _always_returns_or_raises(st.body):
+                    return True
+            if isinstance(st, ast.Try):
+                if st.finalbody and _always_returns_or_raises(st.finalbody):
+                    return True
+                if (
+                    st.body
+                    and _always_returns_or_raises(st.body)
+                    and st.handlers
+                    and all(_always_returns_or_raises(h.body) for h in st.handlers)
+                    and (not st.orelse or _always_returns_or_raises(st.orelse))
+                ):
+                    return True
+        return False
+
+    def _iter_func_body_nodes(stmts: list[ast.stmt], *, yield_nested_defs: bool = False):
+        stack: list[ast.AST] = list(stmts)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                if yield_nested_defs and isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    yield cur
+                continue
+            yield cur
+            stack.extend(ast.iter_child_nodes(cur))
+
+    def _analyze_func_local_loaders(
+        fdef: ast.FunctionDef | ast.AsyncFunctionDef,
+        enclosing_safe: set[str],
+        enclosing_unsafe: set[str],
+    ) -> tuple[set[str], set[str], list[ast.Return]]:
+        """Partition local bindings in `fdef` into (provably_safe_locals, unsafe_or_tainted_locals, returns)."""
+        unsafe_locals: set[str] = set(enclosing_unsafe) | {
+            a.arg for a in fdef.args.posonlyargs + fdef.args.args + fdef.args.kwonlyargs
+        }
+        if fdef.args.vararg is not None:
+            unsafe_locals.add(fdef.args.vararg.arg)
+        if fdef.args.kwarg is not None:
+            unsafe_locals.add(fdef.args.kwarg.arg)
+        local_imported_safe: set[str] = set()
+        simple_assigns: list[tuple[list[str], ast.AST]] = []
+        returns: list[ast.Return] = []
+        for sub in _iter_func_body_nodes(fdef.body, yield_nested_defs=True):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                unsafe_locals.add(sub.name)
+            elif isinstance(sub, ast.Return):
+                returns.append(sub)
+            elif isinstance(sub, ast.Assign):
+                if all(isinstance(t, ast.Name) for t in sub.targets):
+                    simple_assigns.append(([t.id for t in sub.targets if isinstance(t, ast.Name)], sub.value))
+                else:
+                    for t in sub.targets:
+                        for inner in ast.walk(t):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                unsafe_locals.add(inner.id)
+            elif isinstance(sub, ast.AnnAssign):
+                if isinstance(sub.target, ast.Name) and sub.value is not None:
+                    simple_assigns.append(([sub.target.id], sub.value))
+                else:
+                    for inner in ast.walk(sub.target):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            unsafe_locals.add(inner.id)
+            elif isinstance(sub, (ast.AugAssign, ast.NamedExpr)):
+                for inner in ast.walk(sub.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        unsafe_locals.add(inner.id)
+            elif isinstance(sub, (ast.For, ast.AsyncFor)):
+                for inner in ast.walk(sub.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        unsafe_locals.add(inner.id)
+            elif isinstance(sub, (ast.With, ast.AsyncWith)):
+                for item in sub.items:
+                    if item.optional_vars is not None:
+                        for inner in ast.walk(item.optional_vars):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                unsafe_locals.add(inner.id)
+            elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                unsafe_locals.add(sub.name)
+            elif isinstance(sub, (ast.Global, ast.Nonlocal)):
+                unsafe_locals.update(sub.names)
+            elif isinstance(sub, ast.ImportFrom):
+                for alias in sub.names:
+                    bound = alias.asname or alias.name
+                    if (
+                        (sub.module == "yaml" and alias.name in base_safe_yaml_loaders)
+                        or (sub.module != "yaml" and alias.name.endswith(("SafeLoader", "BaseLoader")))
+                    ):
+                        local_imported_safe.add(bound)
+                    else:
+                        unsafe_locals.add(bound)
+            elif isinstance(sub, ast.Import):
+                for alias in sub.names:
+                    unsafe_locals.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(sub, ast.comprehension):
+                for inner in ast.walk(sub.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        unsafe_locals.add(inner.id)
+            elif hasattr(ast, "MatchAs") and isinstance(sub, ast.MatchAs) and sub.name:
+                unsafe_locals.add(sub.name)
+            elif hasattr(ast, "MatchStar") and isinstance(sub, ast.MatchStar) and sub.name:
+                unsafe_locals.add(sub.name)
+        local_safe: set[str] = local_imported_safe - unsafe_locals
+        tainted: set[str] = set(unsafe_locals)
+        for _ in range(4):
+            known = (enclosing_safe - tainted) | local_safe
+            next_safe: set[str] = set(local_imported_safe)
+            next_tainted: set[str] = set(unsafe_locals)
+            for names, val in simple_assigns:
+                if _is_safe_loader_value(val, known):
+                    next_safe.update(names)
+                else:
+                    next_tainted.update(names)
+            next_safe -= next_tainted
+            if next_safe == local_safe and next_tainted == tainted:
+                break
+            local_safe = next_safe
+            tainted = next_tainted
+        return local_safe, tainted, returns
+
+    def _func_returns_only_safe_yaml_loader(fdef: ast.FunctionDef) -> bool:
+        if fdef.decorator_list or not _always_returns_or_raises(fdef.body):
+            return False
+        local_safe, tainted, returns = _analyze_func_local_loaders(fdef, safe_yaml_loaders, set())
+        if not returns:
+            return False
+        effective_safe = (safe_yaml_loaders - tainted) | local_safe
+        return all(r.value is not None and _is_safe_loader_value(r.value, effective_safe) for r in returns)
 
     def _is_tarfile_open_call(expr: ast.AST | None) -> bool:
         if not isinstance(expr, ast.Call):
@@ -445,50 +629,100 @@ def _scan_one_python_file(
                 ln = getattr(sub, "lineno", None)
                 if ln is not None:
                     except_lines.add(ln)
+            if node.name:
+                module_unsafe_names.add(node.name)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             func_defs.append(node)
-        elif isinstance(node, ast.ImportFrom) and node.module == "yaml":
+        elif isinstance(node, ast.ImportFrom):
+            if node.module == "yaml":
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if alias.name in base_safe_yaml_loaders:
+                        safe_yaml_loaders.add(bound)
+                    else:
+                        module_unsafe_names.add(bound)
+            else:
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if alias.name.endswith(("SafeLoader", "BaseLoader")):
+                        safe_yaml_loaders.add(bound)
+                    else:
+                        module_unsafe_names.add(bound)
+        elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name in safe_yaml_loaders:
-                    safe_yaml_loaders.add(alias.asname or alias.name)
+                module_unsafe_names.add(alias.asname or alias.name.split(".", 1)[0])
         elif isinstance(node, ast.ClassDef):
-            base_names: list[str] = []
+            base_specs: list[tuple[str, str]] = []
             for b in node.bases:
                 if isinstance(b, ast.Name):
-                    base_names.append(b.id)
+                    base_specs.append(("name", b.id))
                 elif isinstance(b, ast.Attribute):
-                    base_names.append(b.attr)
-            if base_names:
-                class_bases.append((node.name, base_names))
+                    base_specs.append(("attr", b.attr))
+            if base_specs:
+                class_bases.append((node.name, base_specs))
+            else:
+                module_unsafe_names.add(node.name)
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 if isinstance(item.optional_vars, ast.Name) and _is_tarfile_open_call(item.context_expr):
                     tarfile_vars.add(item.optional_vars.id)
+                elif item.optional_vars is not None:
+                    for inner in ast.walk(item.optional_vars):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            module_unsafe_names.add(inner.id)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            for inner in ast.walk(node.target):
+                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                    module_unsafe_names.add(inner.id)
+        elif isinstance(node, (ast.AugAssign, ast.NamedExpr)):
+            for inner in ast.walk(node.target):
+                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                    module_unsafe_names.add(inner.id)
         elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Attribute):
+                    monkeypatched_yaml_attrs.add(tgt.attr)
             if _is_tarfile_open_call(node.value):
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Name):
                         tarfile_vars.add(tgt.id)
-            else:
-                # Track safe YAML loader aliases (e.g. `_SAFE = getattr(yaml, "CSafeLoader", yaml.SafeLoader)`)
-                v = node.value
-                is_safe_loader_expr = (
-                    (isinstance(v, ast.Attribute) and v.attr in safe_yaml_loaders)
-                    or (isinstance(v, ast.Name) and v.id in safe_yaml_loaders)
-                    or (
-                        isinstance(v, ast.Call)
-                        and isinstance(v.func, ast.Name)
-                        and v.func.id == "getattr"
-                        and len(v.args) >= 2
-                        and isinstance(v.args[1], ast.Constant)
-                        and isinstance(v.args[1].value, str)
-                        and v.args[1].value in safe_yaml_loaders
-                    )
-                )
-                if is_safe_loader_expr:
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name):
-                            safe_yaml_loaders.add(tgt.id)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Attribute):
+                monkeypatched_yaml_attrs.add(node.target.attr)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "setattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            monkeypatched_yaml_attrs.add(node.args[1].value)
+
+    # Collect module-scope (including module-level if/try/with, excluding function/class bodies) assignments
+    def _collect_module_scope_stmts(stmts: list[ast.stmt]):
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            yield st
+            if isinstance(st, ast.If):
+                yield from _collect_module_scope_stmts(st.body)
+                yield from _collect_module_scope_stmts(st.orelse)
+            elif isinstance(st, ast.Try):
+                yield from _collect_module_scope_stmts(st.body)
+                for h in st.handlers:
+                    yield from _collect_module_scope_stmts(h.body)
+                yield from _collect_module_scope_stmts(st.orelse)
+                yield from _collect_module_scope_stmts(st.finalbody)
+            elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
+                yield from _collect_module_scope_stmts(st.body)
+                orelse = getattr(st, "orelse", None)
+                if orelse:
+                    yield from _collect_module_scope_stmts(orelse)
+
+    for mst in _collect_module_scope_stmts(tree.body):
+        if isinstance(mst, (ast.Assign, ast.AnnAssign)):
+            module_assign_nodes.append(mst)
     # Collect same-file call sites relative to `except` spans so helpers exclusively invoked from `except`
     # (e.g. `_handle_stale_cache_error`, `_recover_from_auth_error`) and `shutil.rmtree` `onerror`/`onexc`
     # callbacks are not flagged for bare `raise`.
@@ -522,14 +756,165 @@ def _scan_one_python_file(
                 ln = getattr(sub, "lineno", None)
                 if ln is not None:
                     except_helper_lines.add(ln)
-    # Fixed-point propagation for subclasses of SafeLoader / BaseLoader
+    # Fixed-point propagation for subclasses of SafeLoader / BaseLoader.
+    # Attribute bases (`yaml.Loader`) only match real PyYAML safe loaders (`base_safe_yaml_loaders`),
+    # preventing `from yaml import SafeLoader as Loader; class Custom(yaml.Loader)` from passing.
+    def _is_safe_base(kind: str, bname: str) -> bool:
+        if kind == "attr":
+            return bname not in monkeypatched_yaml_attrs and bname in base_safe_yaml_loaders
+        return bname in safe_yaml_loaders
+
     changed = True
     while changed:
         changed = False
-        for cname, bnames in class_bases:
-            if cname not in safe_yaml_loaders and any(bn in safe_yaml_loaders for bn in bnames):
+        for cname, bspecs in class_bases:
+            if cname not in safe_yaml_loaders and any(_is_safe_base(k, bn) for k, bn in bspecs):
                 safe_yaml_loaders.add(cname)
                 changed = True
+    for cname, bspecs in class_bases:
+        if not any(_is_safe_base(k, bn) for k, bn in bspecs):
+            module_unsafe_names.add(cname)
+    for st in tree.body:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            module_func_def_names.add(st.name)
+
+    # Track module-scope safe YAML loader aliases with chained-alias fixed-point propagation,
+    # disqualifying any name bound/rebound to a non-safe value anywhere at module scope or via `global`,
+    # or shadowed by a module-level `def SafeLoader(...)`.
+    global_mutated_names: set[str] = set()
+    for fd in func_defs:
+        for sub in _iter_func_body_nodes(fd.body):
+            if isinstance(sub, ast.Global):
+                global_mutated_names.update(sub.names)
+    base_and_subclasses = set(safe_yaml_loaders) - module_unsafe_names - global_mutated_names - module_func_def_names
+    alias_safe: set[str] = set()
+    unsafe_alias_names: set[str] = set(module_unsafe_names) | global_mutated_names | module_func_def_names
+    for _ in range(4):
+        known = (base_and_subclasses - unsafe_alias_names) | alias_safe
+        next_safe: set[str] = set()
+        next_unsafe: set[str] = set(module_unsafe_names) | global_mutated_names | module_func_def_names
+        for anode in module_assign_nodes:
+            if isinstance(anode, ast.Assign):
+                if all(isinstance(t, ast.Name) for t in anode.targets) and _is_safe_loader_value(anode.value, known):
+                    for tgt in anode.targets:
+                        if isinstance(tgt, ast.Name):
+                            next_safe.add(tgt.id)
+                else:
+                    for tgt in anode.targets:
+                        for inner in ast.walk(tgt):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                next_unsafe.add(inner.id)
+            elif isinstance(anode, ast.AnnAssign):
+                if (
+                    isinstance(anode.target, ast.Name)
+                    and anode.value is not None
+                    and _is_safe_loader_value(anode.value, known)
+                ):
+                    next_safe.add(anode.target.id)
+                elif anode.value is not None:
+                    for inner in ast.walk(anode.target):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            next_unsafe.add(inner.id)
+        next_safe -= next_unsafe
+        if next_safe == alias_safe and next_unsafe == unsafe_alias_names:
+            break
+        alias_safe = next_safe
+        unsafe_alias_names = next_unsafe
+    # Keep non-func unsafe bindings (imports, classes, assigns, global mutations) for disqualifying
+    # shadowed helpers, while adding `module_func_def_names` only to `module_unsafe_names` so
+    # `def SafeLoader(...)` cannot be passed as Loader=SafeLoader.
+    unsafe_top_level_funcs: set[str] = set(module_unsafe_names) | global_mutated_names
+    module_unsafe_names.update(unsafe_alias_names)
+    safe_yaml_loaders = (base_and_subclasses - module_unsafe_names) | alias_safe
+
+    # Track top-level helper functions whose every return path provably returns a SafeLoader/BaseLoader
+    # (e.g. SkyPilot's `def _get_safe_loader()`). Disqualify any function name rebound/shadowed anywhere
+    # at module scope (including inside module-level `if`/`try`), via `global`, via imports/classes, or
+    # redefined non-top-level.
+    for anode in module_assign_nodes:
+        targets = anode.targets if isinstance(anode, ast.Assign) else [anode.target]
+        for tgt in targets:
+            for inner in ast.walk(tgt):
+                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                    unsafe_top_level_funcs.add(inner.id)
+    top_level_fdef_ids: set[int] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef):
+            top_level_fdef_ids.add(id(stmt))
+            if _func_returns_only_safe_yaml_loader(stmt):
+                safe_yaml_loader_funcs.add(stmt.name)
+            else:
+                unsafe_top_level_funcs.add(stmt.name)
+        elif isinstance(stmt, ast.AsyncFunctionDef):
+            top_level_fdef_ids.add(id(stmt))
+            unsafe_top_level_funcs.add(stmt.name)
+        elif isinstance(stmt, ast.ClassDef):
+            unsafe_top_level_funcs.add(stmt.name)
+    for fd in func_defs:
+        if id(fd) not in top_level_fdef_ids:
+            unsafe_top_level_funcs.add(fd.name)
+    safe_yaml_loader_funcs -= unsafe_top_level_funcs
+
+    # Propagate per-scope safe/unsafe local bindings across nested functions & lambdas so:
+    # - a function-local `loader = yaml.SafeLoader` IS accepted at `yaml.load(s, Loader=loader)`, AND
+    # - a closure/lambda inside `def outer(SafeLoader): return (lambda: yaml.load(s, Loader=SafeLoader))()`
+    #   inherits `SafeLoader` as unsafe/shadowed.
+    call_scope_safe: dict[int, set[str]] = {}
+    call_scope_unsafe: dict[int, set[str]] = {}
+
+    def _walk_scope_for_calls(
+        node_cur: ast.AST,
+        cur_safe: set[str],
+        cur_unsafe: set[str],
+    ) -> None:
+        if isinstance(node_cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            loc_safe, loc_unsafe, _ = _analyze_func_local_loaders(node_cur, cur_safe, cur_unsafe)
+            child_safe = (cur_safe - loc_unsafe) | loc_safe
+            child_unsafe = (cur_unsafe | loc_unsafe) - loc_safe
+            for st in node_cur.body:
+                _walk_scope_for_calls(st, child_safe, child_unsafe)
+            return
+        if isinstance(node_cur, ast.ClassDef):
+            cls_unsafe: set[str] = set()
+            for st in node_cur.body:
+                if isinstance(st, ast.Assign):
+                    for t in st.targets:
+                        for inner in ast.walk(t):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                cls_unsafe.add(inner.id)
+                elif isinstance(st, (ast.AnnAssign, ast.AugAssign)):
+                    for inner in ast.walk(st.target):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            cls_unsafe.add(inner.id)
+            for st in node_cur.body:
+                _walk_scope_for_calls(st, cur_safe - cls_unsafe, cur_unsafe | cls_unsafe)
+            return
+        if isinstance(node_cur, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            comp_unsafe: set[str] = set()
+            for gen in node_cur.generators:
+                for inner in ast.walk(gen.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        comp_unsafe.add(inner.id)
+            for child in ast.iter_child_nodes(node_cur):
+                _walk_scope_for_calls(child, cur_safe - comp_unsafe, cur_unsafe | comp_unsafe)
+            return
+        if isinstance(node_cur, ast.Lambda):
+            lam_params = {
+                a.arg for a in node_cur.args.posonlyargs + node_cur.args.args + node_cur.args.kwonlyargs
+            }
+            if node_cur.args.vararg is not None:
+                lam_params.add(node_cur.args.vararg.arg)
+            if node_cur.args.kwarg is not None:
+                lam_params.add(node_cur.args.kwarg.arg)
+            _walk_scope_for_calls(node_cur.body, cur_safe - lam_params, cur_unsafe | lam_params)
+            return
+        if isinstance(node_cur, ast.Call):
+            call_scope_safe[id(node_cur)] = cur_safe
+            call_scope_unsafe[id(node_cur)] = cur_unsafe
+        for child in ast.iter_child_nodes(node_cur):
+            _walk_scope_for_calls(child, cur_safe, cur_unsafe)
+
+    _walk_scope_for_calls(tree, safe_yaml_loaders, set())
 
     for node in ast.walk(tree):
         # 1. `if x == "a" or "b":` — always-truthy non-empty string literal in boolean condition
@@ -823,13 +1208,23 @@ def _scan_one_python_file(
                 and fn.attr in ("load", "unsafe_load")
                 and (fn.attr == "unsafe_load" or not has_safe_ruamel)
             ):
+                scope_safe = call_scope_safe.get(id(node), safe_yaml_loaders)
+                scope_unsafe = call_scope_unsafe.get(id(node), set())
+
                 def _is_safe_loader_expr(expr: ast.AST) -> bool:
-                    if isinstance(expr, ast.Name) and expr.id in safe_yaml_loaders:
-                        return True
-                    if isinstance(expr, ast.Attribute) and expr.attr in safe_yaml_loaders:
-                        return True
-                    dumped = ast.dump(expr)
-                    return "Safe" in dumped or "Base" in dumped
+                    if isinstance(expr, ast.IfExp):
+                        return _is_safe_loader_expr(expr.body) and _is_safe_loader_expr(expr.orelse)
+                    if isinstance(expr, ast.Call):
+                        if isinstance(expr.func, ast.Name):
+                            if expr.func.id == "getattr":
+                                return _is_safe_loader_value(expr, scope_safe)
+                            if expr.func.id in scope_unsafe:
+                                return False
+                            return expr.func.id in safe_yaml_loader_funcs
+                        return False
+                    if isinstance(expr, ast.Name) and expr.id in scope_unsafe:
+                        return False
+                    return _is_safe_loader_value(expr, scope_safe, allow_ext_suffix=True)
 
                 raw_noqa = fn.attr != "unsafe_load" and ("# noqa: S506" in line_text(node.lineno))
                 has_safe_loader = raw_noqa and _guard_trusted("noqa_s506_guard")

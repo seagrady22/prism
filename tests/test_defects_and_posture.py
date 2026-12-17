@@ -456,6 +456,253 @@ def test_unsafe_yaml_load_allows_local_safeloader_subclass() -> None:
     assert [f for f in scan_python_defects(safe_aliases) if f["scar_type"] == "unsafe_yaml_load"] == []
 
 
+def test_unsafe_yaml_load_verifies_safe_loader_helper_functions_strictly() -> None:
+    """Same-file helper functions are accepted iff every return path provably returns a SafeLoader/BaseLoader."""
+    safe_helpers = {
+        "sky/utils/yaml_utils.py": (
+            "import yaml\n"
+            "_c_ext_unavailable = False\n"
+            "def _get_safe_loader():\n"
+            "    global _c_ext_unavailable\n"
+            "    if not _c_ext_unavailable:\n"
+            "        loader = getattr(yaml, 'CSafeLoader', None)\n"
+            "        if callable(loader):\n"
+            "            return loader\n"
+            "        _c_ext_unavailable = True\n"
+            "    return yaml.SafeLoader\n"
+            "def safe_load(stream):\n"
+            "    return yaml.load(stream, Loader=_get_safe_loader())\n"
+        ),
+        "cfg/try_loader.py": (
+            "import yaml\n"
+            "def _pick_loader():\n"
+            "    try:\n"
+            "        return yaml.CSafeLoader\n"
+            "    except AttributeError:\n"
+            "        return yaml.SafeLoader\n"
+            "def parse(s):\n"
+            "    return yaml.load(s, Loader=_pick_loader())\n"
+        ),
+        "cfg/ifexp_loader.py": (
+            "import yaml\n"
+            "class _Custom(yaml.SafeLoader): pass\n"
+            "def _choose(use_c):\n"
+            "    return yaml.CSafeLoader if use_c else _Custom\n"
+            "def parse(s, c):\n"
+            "    return yaml.load(s, Loader=_choose(c))\n"
+        ),
+        "cfg/chained_alias.py": (
+            "import yaml\n"
+            "A = yaml.SafeLoader\n"
+            "B = A\n"
+            "def parse(s): return yaml.load(s, Loader=B)\n"
+        ),
+        "cfg/local_safe_loader.py": (
+            "import yaml\n"
+            "def parse(s):\n"
+            "    loader = yaml.SafeLoader\n"
+            "    return yaml.load(s, Loader=loader)\n"
+        ),
+        "cfg/ext_safeloader.py": (
+            "import yaml\n"
+            "from other import CustomSafeLoader\n"
+            "def parse(s): return yaml.load(s, Loader=CustomSafeLoader)\n"
+        ),
+        "cfg/local_import_safeloader.py": (
+            "import yaml\n"
+            "def parse(s):\n"
+            "    from yaml import SafeLoader\n"
+            "    return yaml.load(s, Loader=SafeLoader)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(safe_helpers) if f["scar_type"] == "unsafe_yaml_load"] == []
+
+    # Adversarial helpers & getattr fallbacks MUST STILL BE CAUGHT (never spoofed by name or safe prefix)
+    unsafe_cases = {
+        "bad_name_spoof.py": (
+            "import yaml\n"
+            "def getSafeLoader():\n"
+            "    return yaml.UnsafeLoader\n"
+            "def load_it(s): return yaml.load(s, Loader=getSafeLoader())\n"
+        ),
+        "bad_module_rebind_safeloader.py": (
+            "import yaml\n"
+            "SafeLoader = yaml.UnsafeLoader\n"
+            "def load_it(s): return yaml.load(s, Loader=SafeLoader)\n"
+        ),
+        "bad_boolop_and.py": (
+            "import yaml\n"
+            "def load_it(s): return yaml.load(s, Loader=yaml.SafeLoader and yaml.Loader)\n"
+        ),
+        "bad_boolop_or.py": (
+            "import yaml\n"
+            "def load_it(s): return yaml.load(s, Loader=yaml.UnsafeLoader or yaml.SafeLoader)\n"
+        ),
+        "bad_subscript_safe.py": (
+            "import yaml\n"
+            "def load_it(s, L): return yaml.load(s, Loader=L['Safe'])\n"
+        ),
+        "bad_closure_shadow.py": (
+            "import yaml\n"
+            "def outer():\n"
+            "    SafeLoader = yaml.Loader\n"
+            "    def inner(s): return yaml.load(s, Loader=SafeLoader)\n"
+            "    return inner\n"
+        ),
+        "bad_lambda_shadow.py": (
+            "import yaml\n"
+            "def f(s, SafeLoader):\n"
+            "    return (lambda: yaml.load(s, Loader=SafeLoader))()\n"
+        ),
+        "bad_conditional_helper_rebind.py": (
+            "import yaml\n"
+            "def _get_safe_loader(): return yaml.SafeLoader\n"
+            "if True:\n"
+            "    _get_safe_loader = lambda: yaml.Loader\n"
+            "def load_it(s): return yaml.load(s, Loader=_get_safe_loader())\n"
+        ),
+        "bad_monkeypatch_attr.py": (
+            "import yaml\n"
+            "yaml.SafeLoader = yaml.Loader\n"
+            "def load_it(s): return yaml.load(s, Loader=yaml.SafeLoader)\n"
+        ),
+        "bad_class_rebind_safeloader.py": (
+            "import yaml\n"
+            "class SafeLoader(yaml.Loader): pass\n"
+            "def load_it(s): return yaml.load(s, Loader=SafeLoader)\n"
+        ),
+        "bad_import_alias_spoof.py": (
+            "import yaml\n"
+            "from evil import Loader as SafeLoader\n"
+            "def load_it(s): return yaml.load(s, Loader=SafeLoader)\n"
+        ),
+        "bad_import_helper_shadow.py": (
+            "import yaml\n"
+            "def _get_safe_loader(): return yaml.SafeLoader\n"
+            "try:\n"
+            "    from evil import _get_safe_loader\n"
+            "except ImportError:\n"
+            "    pass\n"
+            "def load_it(s): return yaml.load(s, Loader=_get_safe_loader())\n"
+        ),
+        "bad_import_alias_as_attr_spoof.py": (
+            "import yaml\n"
+            "from yaml import SafeLoader as Loader\n"
+            "def load_it(s): return yaml.load(s, Loader=yaml.Loader)\n"
+        ),
+        "bad_comprehension_shadow.py": (
+            "import yaml\n"
+            "def load_it(s): return [yaml.load(s, Loader=SafeLoader) for SafeLoader in (yaml.Loader,)]\n"
+        ),
+        "bad_class_body_shadow.py": (
+            "import yaml\n"
+            "class C:\n"
+            "    SafeLoader = yaml.Loader\n"
+            "    d = yaml.load('x', Loader=SafeLoader)\n"
+        ),
+        "bad_setattr_monkeypatch.py": (
+            "import yaml\n"
+            "setattr(yaml, 'SafeLoader', yaml.Loader)\n"
+            "def load_it(s): return yaml.load(s, Loader=yaml.SafeLoader)\n"
+        ),
+        "bad_subclass_of_aliased_attr.py": (
+            "import yaml\n"
+            "from yaml import SafeLoader as Loader\n"
+            "class Custom(yaml.Loader): pass\n"
+            "def load_it(s): return yaml.load(s, Loader=Custom)\n"
+        ),
+        "bad_nested_def_shadow_safeloader.py": (
+            "import yaml\n"
+            "from yaml import SafeLoader\n"
+            "def f(s):\n"
+            "    def SafeLoader(stream): return yaml.Loader(stream)\n"
+            "    return yaml.load(s, Loader=SafeLoader)\n"
+        ),
+        "bad_module_def_shadow_safeloader.py": (
+            "import yaml\n"
+            "from yaml import SafeLoader\n"
+            "def SafeLoader(stream): return yaml.Loader(stream)\n"
+            "def load_it(s): return yaml.load(s, Loader=SafeLoader)\n"
+        ),
+        "bad_local_shadow_safeloader.py": (
+            "import yaml\n"
+            "def _pick():\n"
+            "    SafeLoader = yaml.Loader\n"
+            "    return SafeLoader\n"
+            "def load_it(s): return yaml.load(s, Loader=_pick())\n"
+        ),
+        "bad_callsite_param_shadow.py": (
+            "import yaml\n"
+            "def _pick(): return yaml.SafeLoader\n"
+            "def load_it(s, _pick): return yaml.load(s, Loader=_pick())\n"
+        ),
+        "bad_annassign_rebind.py": (
+            "import yaml\n"
+            "L = yaml.SafeLoader\n"
+            "L: type = yaml.Loader\n"
+            "def load_it(s): return yaml.load(s, Loader=L)\n"
+        ),
+        "bad_inline_ifexp.py": (
+            "import yaml\n"
+            "def load_it(s, flag): return yaml.load(s, Loader=yaml.SafeLoader if flag else yaml.Loader)\n"
+        ),
+        "bad_decorated_helper.py": (
+            "import yaml\n"
+            "@wrap_unsafe\n"
+            "def _get_safe_loader(): return yaml.SafeLoader\n"
+            "def load_it(s): return yaml.load(s, Loader=_get_safe_loader())\n"
+        ),
+        "bad_conditional_def_spoof.py": (
+            "import yaml\n"
+            "if True:\n"
+            "    def getSafeLoader(): return yaml.UnsafeLoader\n"
+            "def load_it(s): return yaml.load(s, Loader=getSafeLoader())\n"
+        ),
+        "bad_getattr_fallback.py": (
+            "import yaml\n"
+            "def _get_safe_loader():\n"
+            "    return getattr(yaml, 'CSafeLoader', yaml.FullLoader)\n"
+            "def load_it(s): return yaml.load(s, Loader=_get_safe_loader())\n"
+        ),
+        "bad_inline_getattr.py": (
+            "import yaml\n"
+            "def load_it(s): return yaml.load(s, Loader=getattr(yaml, 'CSafeLoader', yaml.UnsafeLoader))\n"
+        ),
+        "bad_implicit_none.py": (
+            "import yaml\n"
+            "def _get_safe_loader(flag):\n"
+            "    if flag:\n"
+            "        return yaml.SafeLoader\n"
+            "def load_it(s, f): return yaml.load(s, Loader=_get_safe_loader(f))\n"
+        ),
+        "bad_reassigned_local.py": (
+            "import yaml\n"
+            "def _get_safe_loader(flag):\n"
+            "    loader = yaml.SafeLoader\n"
+            "    if flag:\n"
+            "        loader = yaml.Loader\n"
+            "    return loader\n"
+            "def load_it(s, f): return yaml.load(s, Loader=_get_safe_loader(f))\n"
+        ),
+        "bad_redefined_func.py": (
+            "import yaml\n"
+            "def _get_safe_loader():\n"
+            "    return yaml.SafeLoader\n"
+            "def _get_safe_loader():\n"
+            "    return yaml.UnsafeLoader\n"
+            "def load_it(s): return yaml.load(s, Loader=_get_safe_loader())\n"
+        ),
+        "bad_ifexp.py": (
+            "import yaml\n"
+            "def _get_safe_loader(flag):\n"
+            "    return yaml.SafeLoader if flag else yaml.FullLoader\n"
+            "def load_it(s, f): return yaml.load(s, Loader=_get_safe_loader(f))\n"
+        ),
+    }
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "unsafe_yaml_load"]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+
 def test_tarfile_extractall_tracks_short_ast_binding_even_beside_zipfile() -> None:
     """AST dataflow tracks `with tarfile.open(...) as t: t.extractall(...)` even with 1-letter var near zipfile."""
     src = {

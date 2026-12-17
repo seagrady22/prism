@@ -1995,6 +1995,14 @@ def plan_tag_team(
 plan_swarm = plan_tag_team
 
 
+def _is_inside_git_repo(path: str | Path) -> bool:
+    cur = Path(path).resolve()
+    for p in (cur, *cur.parents):
+        if (p / ".git").exists():
+            return True
+    return False
+
+
 def _resolve_runner_argv(
     runner: str,
     *,
@@ -2433,6 +2441,9 @@ def run_tag_team(
         exec_workers = [(w, runner) for w in plan.workers]
 
     def _preview_for(w_runner: str) -> list[str]:
+        eff_skip_git = bool(skip_git_repo_check) or (
+            w_runner == "codex" and eff_readonly and not _is_inside_git_repo(plan.root)
+        )
         return _resolve_runner_argv(
             w_runner,
             cmd_template=cmd_template,
@@ -2448,7 +2459,7 @@ def run_tag_team(
             max_budget_usd=max_budget_usd,
             ephemeral=ephemeral,
             output_schema_path=output_schema_path,
-            skip_git_repo_check=skip_git_repo_check,
+            skip_git_repo_check=eff_skip_git,
         )
 
     sample_mcp_cfg = build_prism_mcp_config([plan.root])
@@ -2648,6 +2659,9 @@ def run_tag_team(
                 encoding="utf-8",
             )
 
+        eff_skip_git = bool(skip_git_repo_check) or (
+            w_runner == "codex" and eff_readonly and not _is_inside_git_repo(cwd)
+        )
         worker_argv = _resolve_runner_argv(
             w_runner,
             cmd_template=cmd_template,
@@ -2663,7 +2677,7 @@ def run_tag_team(
             max_budget_usd=max_budget_usd,
             ephemeral=ephemeral,
             output_schema_path=output_schema_path,
-            skip_git_repo_check=skip_git_repo_check,
+            skip_git_repo_check=eff_skip_git,
             audit_log=audit_log_path if w_runner == "codex" else None,
         )
 

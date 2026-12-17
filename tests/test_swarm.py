@@ -716,3 +716,27 @@ def test_triad_default_runner_fans_out_claude_and_codex_astra(tmp_path: Path, mo
     assert "VERDICT: HOLDS (claude opus)" in baton_txt
     assert "VERDICT: HOLDS (astra)" in baton_txt
 
+
+def test_codex_auto_skip_git_repo_check_only_on_readonly_nongit_root(tmp_path: Path) -> None:
+    """Read-only Codex audits on non-git scratch dirs auto-pass --skip-git-repo-check; writable runs keep it off."""
+    nongit = tmp_path / "scratch_patches"
+    nongit.mkdir()
+    (nongit / "fix.patch").write_text("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+
+    plan = plan_swarm(nongit, ["fix.patch"], task="Audit patch", workers=1)
+    ro_dry = run_swarm(plan, runner="triad", readonly=True, execute=False)
+    assert "--skip-git-repo-check" in ro_dry["runner_argv_preview"]["codex"]
+
+    rw_dry = run_swarm(plan, runner="codex", permission_mode="acceptEdits", readonly=False, execute=False)
+    assert "--skip-git-repo-check" not in rw_dry["runner_argv_preview"]
+
+    # Inside a git repo, even read-only omits --skip-git-repo-check unless explicitly requested
+    gitdir = tmp_path / "real_repo"
+    gitdir.mkdir()
+    (gitdir / ".git").mkdir()
+    (gitdir / "a.py").write_text("x = 1\n", encoding="utf-8")
+    plan_git = plan_swarm(gitdir, ["a.py"], task="Audit git file", workers=1)
+    ro_git_dry = run_swarm(plan_git, runner="triad", readonly=True, execute=False)
+    assert "--skip-git-repo-check" not in ro_git_dry["runner_argv_preview"]["codex"]
+
+
