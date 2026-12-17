@@ -288,6 +288,17 @@ __all__ = [
     "detect_structural_isomers",
     "analyze_paths_isomers",
     "format_isomer_report",
+    "AbsorbingContainmentReport",
+    "ImpulseResponseReport",
+    "CatalystNode",
+    "KineticsReport",
+    "WassersteinReport",
+    "analyze_absorbing_containment",
+    "compute_impulse_response",
+    "analyze_catalysis_and_bottlenecks",
+    "compute_wasserstein_1d",
+    "analyze_paths_kinetics",
+    "format_kinetics_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -543,6 +554,20 @@ _ISOMERS_EXPORTS = frozenset({
     "format_isomer_report",
 })
 
+_KINETICS_EXPORTS = frozenset({
+    "AbsorbingContainmentReport",
+    "ImpulseResponseReport",
+    "CatalystNode",
+    "KineticsReport",
+    "WassersteinReport",
+    "analyze_absorbing_containment",
+    "compute_impulse_response",
+    "analyze_catalysis_and_bottlenecks",
+    "compute_wasserstein_1d",
+    "analyze_paths_kinetics",
+    "format_kinetics_report",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
@@ -605,4 +630,7 @@ def __getattr__(name: str):
     if name in _ISOMERS_EXPORTS:
         from prism import isomers
         return getattr(isomers, name)
+    if name in _KINETICS_EXPORTS:
+        from prism import kinetics
+        return getattr(kinetics, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

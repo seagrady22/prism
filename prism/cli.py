@@ -1079,6 +1079,42 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _kinetics_main(argv: Sequence[str] | None = None) -> int:
+    import math
+
+    from prism.kinetics import analyze_paths_kinetics, format_kinetics_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism kinetics",
+        description="Reaction Kinetics: Brandes catalysts, Michaelis-Menten bottlenecks, absorbing containment, and BIBO impulse-response blast radius.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--seed", type=str, default="", help="Impulse seed node/function (default: top catalyst).")
+    parser.add_argument("--gain", type=float, default=0.85, help="Impulse propagation gain per hop (default: 0.85).")
+    parser.add_argument("--top", type=int, default=10, help="Maximum entries per section to report (default: 10).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    if not math.isfinite(args.gain) or args.gain <= 0:
+        parser.error("--gain must be finite and > 0")
+    if args.top < 1:
+        parser.error("--top must be >= 1")
+    rep = analyze_paths_kinetics(args.paths, seed=args.seed, gain=args.gain, top_k=args.top)
+    if rep["files_analyzed"] == 0 and rep.get("unreadable_paths"):
+        print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
+        return 1
+    if args.seed.strip() and not rep.get("seed_matched", True):
+        print(f"error: seed {args.seed.strip()!r} did not match any analyzed symbol", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        print(format_kinetics_report(rep))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1090,6 +1126,7 @@ def _print_help() -> None:
         "  prism topo <paths>       Harmonic Topology (Betti, cut-sets, Cheeger, waveguide, group delay; alias: harmonics)\n"
         "  prism thermo <paths>     Info Thermodynamics (entropy, JS/MI, rate-distortion, Gibbs, Landauer; alias: entropy, gibbs)\n"
         "  prism isomers <paths>    Structural Isomers (1-WL gauge clones, isomer families, chiral order; alias: symmetry, clones)\n"
+        "  prism kinetics <paths>   Reaction Kinetics (catalysts, bottlenecks, containment, BIBO impulse; alias: blast, impulse)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1123,6 +1160,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _thermo_main(rest)
     if cmd in ("isomers", "symmetry", "clones"):
         return _isomers_main(rest)
+    if cmd in ("kinetics", "blast", "impulse"):
+        return _kinetics_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

@@ -67,6 +67,10 @@ from prism import (
     audit_chiral_commutators,
     classify_counterpoint_pair,
     wl_graph_hash,
+    analyze_absorbing_containment,
+    analyze_catalysis_and_bottlenecks,
+    compute_impulse_response,
+    compute_wasserstein_1d,
 )
 
 src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
@@ -113,6 +117,10 @@ assert evaluate_gibbs_refactor({'a': ['b'], 'c': ['d']}, {'g1': ['a', 'b'], 'g2'
 assert wl_graph_hash({'a': ['b']}).graph_hash == wl_graph_hash({'x': ['y']}).graph_hash
 assert classify_counterpoint_pair('def f(p):\\n    verify_sha256(p)\\n    import_module(p)\\n', 'def f(p):\\n    import_module(p)\\n    verify_sha256(p)\\n').classification == 'RETROGRADE_CHIRAL'
 assert audit_chiral_commutators('def f(p):\\n    import_module(p)\\n    verify_sha256(p)\\n')[0].rule_id == 'verify_before_import'
+assert abs(analyze_absorbing_containment({'req': ['auth', 'exec'], 'auth': ['safe']}, absorbing=['safe', 'exec'], damping=1.0).absorption_probs['req']['exec'] - 0.5) < 1e-6
+assert compute_impulse_response({'a': ['b'], 'b': ['a']}, ['a'], gain=1.2, steps=16).bibo_stable is False
+assert analyze_catalysis_and_bottlenecks({'a': ['hub'], 'hub': ['b']}).catalysts[0].node == 'hub'
+assert abs(compute_wasserstein_1d([1.0, 2.0], [4.0, 5.0]).distance_w1 - 3.0) < 1e-12
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

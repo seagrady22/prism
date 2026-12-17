@@ -109,6 +109,7 @@ from prism.synth import (
 )
 from prism.harmonics import measure_group_delay
 from prism.isomers import detect_structural_isomers
+from prism.kinetics import analyze_catalysis_and_bottlenecks, compute_impulse_response
 from prism.thermo import measure_landauer_erasure
 from prism.radiation import measure_event_radiation
 from prism.skeleton import (
@@ -152,7 +153,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.10.0"
+SERVER_VERSION = "0.11.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -2898,6 +2899,69 @@ class PrismMCPServer:
             fingerprints,
         ) = self._load_paths_detailed(effective_paths)
 
+        def _scrub_early_blind(payload: dict[str, Any]) -> dict[str, Any]:
+            if not blind_mode:
+                return payload
+            bfm = payload.get("blind_file_map")
+            if not isinstance(bfm, dict) or not bfm:
+                bfm = {f"@F{i}": event_labels[lbl] for i, lbl in enumerate(files)}
+                payload["blind_file_map"] = bfm
+            payload["blind"] = True
+            rev: dict[str, str] = {}
+            for alias, ev_lbl in bfm.items():
+                rev[str(ev_lbl)] = str(alias)
+            for lbl in files:
+                ev_lbl = event_labels[lbl]
+                alias = rev.get(ev_lbl)
+                if alias:
+                    rev[lbl] = alias
+            ev_lookup = {ev.event_id: ev for ev in all_events}
+            sym_rev: dict[str, str] = {}
+            for ev in all_events:
+                nm = getattr(ev, "name", "")
+                if isinstance(nm, str) and nm and nm not in sym_rev:
+                    sym_rev[nm] = f"@S{len(sym_rev)}"
+
+            def _map_str(val: str, scrub_syms: bool = False) -> str:
+                if val in rev:
+                    return rev[val]
+                ev_obj = ev_lookup.get(val)
+                if ev_obj is not None:
+                    al = rev.get(ev_obj.path, "@F?")
+                    return f"{al}:L{ev_obj.start_line}-L{ev_obj.end_line}"
+                if "::" in val:
+                    p_part, _ = val.split("::", 1)
+                    if p_part in rev:
+                        return f"{rev[p_part]}:L?"
+                if scrub_syms and val in sym_rev:
+                    return sym_rev[val]
+                return val
+
+            _sym_keys = frozenset(
+                {"top_resonances", "ring_diff_untested", "ring_diff_covered", "shared_motifs", "asymmetric_motifs"}
+            )
+            _skip_keys = frozenset({"blind_file_map", "blind_ident_map", "packet", "task"})
+
+            def _walk(obj: Any, scrub_syms: bool = False) -> Any:
+                if isinstance(obj, str):
+                    return _map_str(obj, scrub_syms=scrub_syms)
+                if isinstance(obj, list):
+                    return [_walk(x, scrub_syms=scrub_syms) for x in obj]
+                if isinstance(obj, tuple):
+                    return [_walk(x, scrub_syms=scrub_syms) for x in obj]
+                if isinstance(obj, dict):
+                    out_d: dict[Any, Any] = {}
+                    for k, v in obj.items():
+                        nk = _map_str(k, scrub_syms=scrub_syms) if isinstance(k, str) else k
+                        if k in _skip_keys:
+                            out_d[nk] = v
+                        else:
+                            out_d[nk] = _walk(v, scrub_syms=(scrub_syms or (k in _sym_keys)))
+                    return out_d
+                return obj
+
+            return _walk(payload)
+
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under budget_tokens
         if packet_mode == "granular":
             gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=budget_tokens, blind=blind_mode)
@@ -2923,7 +2987,7 @@ class PrismMCPServer:
                 out_gc["blind_file_map"] = gc.get("blind_file_map", {})
             if lambdaphone_meta is not None:
                 out_gc["lambdaphone"] = lambdaphone_meta
-            return out_gc
+            return _scrub_early_blind(out_gc)
 
         # Ch. 9 Mid/Side (M/S) Matrix mode: shared core emitted ONCE (Mid) + unique deltas per file (Side)
         if packet_mode == "mid_side":
@@ -2939,7 +3003,7 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_ms["lambdaphone"] = lambdaphone_meta
-            return out_ms
+            return _scrub_early_blind(out_ms)
 
         # Ch. 9 First-Order 3D Ambisonics B-Format (W, X, Y, Z) mode: N-file rotatable sound field
         if packet_mode == "ambisonic":
@@ -2957,7 +3021,7 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_amb["lambdaphone"] = lambdaphone_meta
-            return out_amb
+            return _scrub_early_blind(out_amb)
 
         # Ch. 8 Channel Vocoder + Ch. 5 Ring-Mod Diff mode: paths[0] modulates paths[1:] (or task modulates paths[0])
         if packet_mode == "vocoder":
@@ -2994,7 +3058,7 @@ class PrismMCPServer:
             }
             if lambdaphone_meta is not None:
                 out_voc["lambdaphone"] = lambdaphone_meta
-            return out_voc
+            return _scrub_early_blind(out_voc)
 
         per_file_raw_tok = {lbl: estimate_tokens(sources_by_canonical[lbl]) for lbl in files}
         raw_total = sum(per_file_raw_tok.values())
@@ -3115,6 +3179,7 @@ class PrismMCPServer:
         gd_meta: dict[str, Any] | None = None
         thermo_meta: dict[str, Any] | None = None
         isomers_meta: dict[str, Any] | None = None
+        kinetics_meta: dict[str, Any] | None = None
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         demand_info: dict[str, Any] | None = None
         gut_info: dict[str, Any] | None = None
@@ -3468,6 +3533,19 @@ class PrismMCPServer:
                         }
                 except Exception:
                     isomers_meta = None
+                if directed_call_edges and len(directed_call_edges) <= 256:
+                    try:
+                        kin = analyze_catalysis_and_bottlenecks(directed_call_edges, top_k=4)
+                        seed = kin.catalysts[0].node if kin.catalysts else next(iter(directed_call_edges))
+                        imp = compute_impulse_response(directed_call_edges, [seed], gain=0.85, steps=24, top_k=4)
+                        kinetics_meta = {
+                            "bibo_stable": imp.bibo_stable,
+                            "peak_gain": imp.peak_gain,
+                            "t60_hops": imp.t60_hops,
+                            "top_catalyst_betweenness": round(kin.top_catalyst_betweenness, 6),
+                        }
+                    except Exception:
+                        kinetics_meta = None
             if multi_file_bus_duck:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
@@ -3778,6 +3856,10 @@ class PrismMCPServer:
             or gd_meta is not None
             or (thermo_meta is not None and thermo_meta["erasure_ratio"] > 0.0)
             or isomers_meta is not None
+            or (
+                kinetics_meta is not None
+                and (not kinetics_meta["bibo_stable"] or kinetics_meta["top_catalyst_betweenness"] > 0.0)
+            )
         ):
             fx_meta: dict[str, Any] = {
                 "fm_signals": fm_signals,
@@ -3800,6 +3882,8 @@ class PrismMCPServer:
                 fx_meta["thermo"] = thermo_meta
             if isomers_meta is not None:
                 fx_meta["isomers"] = isomers_meta
+            if kinetics_meta is not None:
+                fx_meta["kinetics"] = kinetics_meta
             result["fx"] = fx_meta
         if include_event_ids:
             result["event_ids"] = included_ids

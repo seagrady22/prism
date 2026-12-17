@@ -860,6 +860,7 @@ class TagTeamPlan:
     topology: dict[str, Any] = field(default_factory=dict)
     thermo: dict[str, Any] = field(default_factory=dict)
     isomers: dict[str, Any] = field(default_factory=dict)
+    kinetics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -888,6 +889,7 @@ class TagTeamPlan:
             "topology": self.topology,
             "thermo": self.thermo,
             "isomers": self.isomers,
+            "kinetics": self.kinetics,
             "workers": workers_out,
         }
         if self.lambdaphone_focus:
@@ -2011,6 +2013,47 @@ def plan_tag_team(
             "chiral_inversions": [],
         }
 
+    from prism.kinetics import analyze_catalysis_and_bottlenecks, compute_impulse_response
+
+    kinetics_summary: dict[str, Any] = {
+        "catalysts": [],
+        "bottlenecks": [],
+        "top_catalyst_betweenness": 0.0,
+        "max_saturation": 0.0,
+        "impulse": None,
+    }
+    catalyst_guards: dict[str, str] = {}
+    try:
+        # Keep the full ranking for worker guards, even when the manifest is capped.
+        kin_rep = analyze_catalysis_and_bottlenecks(file_edges, top_k=len(file_edges) or 1)
+        catalyst_guards = {
+            c.node: f"CATALYST_HUB(betw={c.betweenness:.2f}): {c.node}"
+            for c in kin_rep.catalysts
+            if c.role in ("CATALYST", "CATALYST_BOTTLENECK")
+        }
+        top_cat_seed = next(
+            (c.node for c in kin_rep.catalysts if c.role in ("CATALYST", "CATALYST_BOTTLENECK")),
+            None,
+        )
+        imp_dict: dict[str, Any] | None = None
+        if top_cat_seed is not None:
+            try:
+                imp_rep = compute_impulse_response(
+                    file_edges, [top_cat_seed], gain=0.85, steps=24, top_k=6
+                )
+                imp_dict = imp_rep.to_dict()
+            except Exception:
+                imp_dict = None
+        kinetics_summary = {
+            "catalysts": [c.to_dict() for c in kin_rep.catalysts[:6]],
+            "bottlenecks": [b.to_dict() for b in kin_rep.bottlenecks[:6]],
+            "top_catalyst_betweenness": kin_rep.top_catalyst_betweenness,
+            "max_saturation": kin_rep.max_saturation,
+            "impulse": imp_dict,
+        }
+    except Exception:
+        pass
+
     topo_summary: dict[str, Any] = {
         "betti_0": topo.betti_0,
         "betti_1": topo.betti_1,
@@ -2097,6 +2140,7 @@ def plan_tag_team(
         guards_extra.extend(list(wires_by_worker.get(wp.worker_id, {}).values())[:2])
         guards_extra.extend(f"ISOMER_CLONE(sync): {m}" for m in clones_by_worker.get(wp.worker_id, ()))
         guards_extra.extend(chiral_by_worker.get(wp.worker_id, ()))
+        guards_extra.extend([g for path, g in catalyst_guards.items() if path in wp.owned_paths][:2])
         if guards_extra:
             guard_line = "# BIO-GUARD: " + " | ".join(guards_extra) + "\n"
             head, sep, tail = wp.brief_text.rpartition("# TAG-TEAM HANDOFF")
@@ -2151,6 +2195,7 @@ def plan_tag_team(
         topology=topo_summary,
         thermo=thermo_summary,
         isomers=isomers_summary,
+        kinetics=kinetics_summary,
         lambdaphone_focus=lambdaphone_focus,
     )
 
