@@ -1854,6 +1854,492 @@ def test_non_pyyaml_constructor_binding_and_tar_members_helper() -> None:
     assert {h["file"] for h in tar_hits} == set(unsafe_tar.keys())
 
 
+def test_wave27_sys_exc_info_guard_and_tailfree_single_group_redos() -> None:
+    """Wave 27 FP eliminations: Flask `if error is sys.exc_info()[1]: raise` and
+    W&B Weave tail-free `re.sub(r'([._-]{2,})+', '-', s)` are clean; adversarial
+    edge cases fail closed."""
+    clean_sys_guard = {
+        "flask_handle_url_build_error.py": (
+            "import sys\n"
+            "class BuildError(Exception): pass\n"
+            "class App:\n"
+            "    def handle_url_build_error(self, error: BuildError, endpoint: str, values: dict) -> str:\n"
+            "        for handler in self.url_build_error_handlers:\n"
+            "            try:\n"
+            "                rv = handler(error, endpoint, values)\n"
+            "            except BuildError as e:\n"
+            "                error = e\n"
+            "            else:\n"
+            "                if rv is not None:\n"
+            "                    return rv\n"
+            "        if error is sys.exc_info()[1]:\n"
+            "            raise\n"
+            "        raise error\n"
+        ),
+        "sys_exc_info_is_not_none.py": (
+            "import sys\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "sys_exc_info_truthy.py": (
+            "import sys\n"
+            "def f():\n"
+            "    if sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "sys_exception_py311.py": (
+            "import sys\n"
+            "def f():\n"
+            "    if sys.exception() is not None:\n"
+            "        raise\n"
+        ),
+        "any_sys_exc_info.py": (
+            "from sys import exc_info as ei\n"
+            "def f():\n"
+            "    if any(ei()):\n"
+            "        raise\n"
+        ),
+        "optional_param_with_not_none_and_guard.py": (
+            "import sys\nfrom typing import Optional\n"
+            "def f(err: Optional[Exception]):\n"
+            "    if err is not None and err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "compound_and_guard.py": (
+            "import sys\n"
+            "def f(flag):\n"
+            "    if flag and sys.exc_info()[0] is not None:\n"
+            "        raise\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_sys_guard) if f["scar_type"] == "bare_raise_outside_except"] == []
+
+    unsafe_sys_guard = {
+        "none_literal_is_exc_info.py": (
+            "import sys\n"
+            "def f():\n"
+            "    if None is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "wrong_polarity_is_none.py": (
+            "import sys\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is None:\n"
+            "        raise\n"
+        ),
+        "orelse_branch_not_guarded.py": (
+            "import sys\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        return\n"
+            "    else:\n"
+            "        raise\n"
+        ),
+        "or_chain_not_guaranteed.py": (
+            "import sys\n"
+            "def f(flag):\n"
+            "    if flag or sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "default_none_param.py": (
+            "import sys\n"
+            "def f(err=None):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "optional_annotated_param.py": (
+            "import sys\nfrom typing import Optional\n"
+            "def f(err: Optional[Exception]):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "union_none_annotated_param.py": (
+            "import sys\n"
+            "def f(err: Exception | None):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "reassigned_to_none.py": (
+            "import sys\n"
+            "def f(err):\n"
+            "    err = None\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "unbound_global_comparand.py": (
+            "import sys\n"
+            "err = None\n"
+            "def f():\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "local_shadowed_sys.py": (
+            "import sys\n"
+            "def f(sys):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "enclosing_shadowed_sys.py": (
+            "import sys\n"
+            "def outer(sys):\n"
+            "    def inner():\n"
+            "        if sys.exc_info()[1] is not None:\n"
+            "            raise\n"
+        ),
+        "rebound_module_sys.py": (
+            "import sys\n"
+            "sys = object()\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "global_mutated_sys.py": (
+            "import sys\n"
+            "def poison():\n"
+            "    global sys\n"
+            "    sys = object()\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "monkeypatched_exc_info.py": (
+            "import sys\n"
+            "sys.exc_info = lambda: (None, 1, None)\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "wildcard_import_sys.py": (
+            "import sys\n"
+            "from other import *\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "bool_subscript_not_int.py": (
+            "import sys\n"
+            "def f():\n"
+            "    if sys.exc_info()[True] is not None:\n"
+            "        raise\n"
+        ),
+        "nonlocal_reassigned_to_none.py": (
+            "import sys\n"
+            "def f(error):\n"
+            "    def clear():\n"
+            "        nonlocal error\n"
+            "        error = None\n"
+            "    clear()\n"
+            "    if error is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "narrowed_then_reassigned_to_none.py": (
+            "import sys\n"
+            "def f(err=None):\n"
+            "    if err is not None:\n"
+            "        err = None\n"
+            "        if err is sys.exc_info()[1]:\n"
+            "            raise\n"
+        ),
+        "walrus_none_inside_and_guard.py": (
+            "import sys\n"
+            "def f(err):\n"
+            "    if err is not None and (err := None) is None and err is sys.exception():\n"
+            "        raise\n"
+        ),
+        "string_annotation_optional.py": (
+            "import sys\nfrom typing import Optional\n"
+            "def f(err: 'Optional[Exception]'):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "string_annotation_union_none.py": (
+            "import sys\n"
+            "def f(err: 'Exception | None'):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "optional_import_alias.py": (
+            "import sys\nfrom typing import Optional as O\n"
+            "def f(err: O[Exception]):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "type_alias_maybe_none.py": (
+            "import sys\nfrom typing import Optional\n"
+            "MaybeErr = Optional[Exception]\n"
+            "def f(err: MaybeErr):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "object_annotation_allows_none.py": (
+            "import sys\n"
+            "def f(err: object):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "yield_suspends_exc_guard.py": (
+            "import sys\n"
+            "def gen():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        yield 1\n"
+            "        raise\n"
+        ),
+        "await_suspends_exc_guard.py": (
+            "import sys\n"
+            "async def coro(aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        await aw\n"
+            "        raise\n"
+        ),
+        "class_global_sys_rebound.py": (
+            "import sys\n"
+            "class C:\n"
+            "    global sys\n"
+            "    sys = object()\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "types_nonetype_union.py": (
+            "import sys, types\n"
+            "def f(err: Exception | types.NoneType):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "imported_nonetype_alias.py": (
+            "import sys\nfrom types import NoneType as NT\n"
+            "def f(err: 'Exception | NT'):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "try_await_else_raise.py": (
+            "import sys\n"
+            "async def f(aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        try:\n"
+            "            await aw\n"
+            "        except ValueError:\n"
+            "            pass\n"
+            "        else:\n"
+            "            raise\n"
+        ),
+        "try_await_finally_raise.py": (
+            "import sys\n"
+            "async def f(aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        try:\n"
+            "            await aw\n"
+            "        finally:\n"
+            "            raise\n"
+        ),
+        "async_comprehension_suspends.py": (
+            "import sys\n"
+            "async def f(ait):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        _ = [x async for x in ait]\n"
+            "        raise\n"
+        ),
+        "class_scope_nullable_alias.py": (
+            "import sys\nfrom typing import Optional\n"
+            "class C:\n"
+            "    Maybe = Optional[Exception]\n"
+            "    def f(self, err: Maybe):\n"
+            "        if err is sys.exc_info()[1]:\n"
+            "            raise\n"
+        ),
+        "global_except_as_sys.py": (
+            "import sys\n"
+            "def poison():\n"
+            "    global sys\n"
+            "    try:\n"
+            "        1 / 0\n"
+            "    except ZeroDivisionError as sys:\n"
+            "        pass\n"
+            "def f():\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        raise\n"
+        ),
+        "class_local_nonetype_import.py": (
+            "import sys\n"
+            "class C:\n"
+            "    from types import NoneType as NT\n"
+            "    def f(self, err: NT):\n"
+            "        if err is sys.exc_info()[1]:\n"
+            "            raise\n"
+        ),
+        "qualified_class_alias_annotation.py": (
+            "import sys\nfrom typing import Optional\n"
+            "class C:\n"
+            "    Maybe = Optional[Exception]\n"
+            "def f(err: C.Maybe):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "match_guard_await_suspends.py": (
+            "import sys\n"
+            "async def f(x, aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        match x:\n"
+            "            case _ if await aw:\n"
+            "                raise\n"
+        ),
+        "except_type_await_suspends.py": (
+            "import sys\n"
+            "async def f(get_exc):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        try:\n"
+            "            pass\n"
+            "        except (await get_exc()):\n"
+            "            pass\n"
+            "        finally:\n"
+            "            raise\n"
+        ),
+        "nested_def_default_await_suspends.py": (
+            "import sys\n"
+            "async def f(aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        def inner(x=await aw):\n"
+            "            return x\n"
+            "        raise\n"
+        ),
+        "if_nested_def_decorator_await_suspends.py": (
+            "import sys\n"
+            "async def f(cond, deco):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        if cond:\n"
+            "            @(await deco)\n"
+            "            def inner():\n"
+            "                pass\n"
+            "        raise\n"
+        ),
+        "if_nested_class_base_await_suspends.py": (
+            "import sys\n"
+            "async def f(cond, get_base):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        if cond:\n"
+            "            class Inner(await get_base()):\n"
+            "                pass\n"
+            "        raise\n"
+        ),
+        "lambda_default_await_suspends.py": (
+            "import sys\n"
+            "async def f(aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        _ = lambda x=(await aw): x\n"
+            "        raise\n"
+        ),
+        "qualified_attr_assign_nullable_alias.py": (
+            "import sys\n"
+            "class C: pass\n"
+            "C.Maybe = Exception | None\n"
+            "def f(err: C.Maybe):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "qualified_attr_annassign_nullable_alias.py": (
+            "import sys\n"
+            "class C: pass\n"
+            "C.Maybe: object = Exception | None\n"
+            "def f(err: C.Maybe):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "walrus_nullable_alias.py": (
+            "import sys\nfrom typing import Optional\n"
+            "_ = (Maybe := Optional[Exception])\n"
+            "def f(err: Maybe):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "setattr_nullable_alias.py": (
+            "import sys\n"
+            "class C: pass\n"
+            "setattr(C, 'Maybe', Exception | None)\n"
+            "def f(err: C.Maybe):\n"
+            "    if err is sys.exc_info()[1]:\n"
+            "        raise\n"
+        ),
+        "vararg_annotation_await_suspends.py": (
+            "import sys\n"
+            "async def f(aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        def inner(*args: (await aw)):\n"
+            "            return args\n"
+            "        raise\n"
+        ),
+        "kwarg_annotation_await_suspends.py": (
+            "import sys\n"
+            "async def f(aw):\n"
+            "    if sys.exc_info()[1] is not None:\n"
+            "        def inner(**kwargs: (await aw)):\n"
+            "            return kwargs\n"
+            "        raise\n"
+        ),
+    }
+    sys_hits = [
+        f
+        for f in scan_python_defects(unsafe_sys_guard, max_findings=200)
+        if f["scar_type"] == "bare_raise_outside_except"
+    ]
+    assert {h["file"] for h in sys_hits} == set(unsafe_sys_guard.keys())
+
+    clean_redos = {
+        "weave_sanitize_object_name.py": (
+            "import re\n"
+            "def sanitize_object_name(name: str) -> str:\n"
+            "    return re.sub(r'([._-]{2,})+', '-', name)\n"
+        ),
+        "tailfree_search.py": (
+            "import re\n"
+            "def f(s): return re.search(r'^([a-z]+)+', s)\n"
+        ),
+        "tailfree_star.py": (
+            "import re\n"
+            "def f(s): return re.findall(r'([0-9]+)*', s)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_redos) if f["scar_type"] == "redos_nested_quantifier"] == []
+
+    unsafe_redos = {
+        "fullmatch_same_pattern.py": (
+            "import re\n"
+            "def f(s): return re.fullmatch(r'([._-]{2,})+', s)\n"
+        ),
+        "compile_same_pattern.py": (
+            "import re\n"
+            "PAT = re.compile(r'([._-]{2,})+')\n"
+        ),
+        "trailing_anchor_dollar.py": (
+            "import re\n"
+            "def f(s): return re.sub(r'([._-]{2,})+$', '-', s)\n"
+        ),
+        "trailing_literal.py": (
+            "import re\n"
+            "def f(s): return re.sub(r'([._-]{2,})+x', '-', s)\n"
+        ),
+        "outer_min_ge_2.py": (
+            "import re\n"
+            "def f(s): return re.sub(r'(a+){20,}', '-', s)\n"
+        ),
+        "nested_group_with_inner_tail.py": (
+            "import re\n"
+            "def f(s): return re.sub(r'((a+)+b)+', '-', s)\n"
+        ),
+        "fullmatch_keyword_pattern.py": (
+            "import re\n"
+            "def f(s): return re.fullmatch(pattern=r'(a+)+', string=s)\n"
+        ),
+        "compile_keyword_pattern.py": (
+            "import re\n"
+            "PAT = re.compile(pattern=r'(a+)+')\n"
+        ),
+    }
+    redos_hits = [f for f in scan_python_defects(unsafe_redos) if f["scar_type"] == "redos_nested_quantifier"]
+    assert {h["file"] for h in redos_hits} == set(unsafe_redos.keys())
+
+
+
 
 
 

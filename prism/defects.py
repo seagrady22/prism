@@ -373,6 +373,90 @@ def _has_nested_quantifier_redos(pattern: str) -> bool:
     return False
 
 
+def _is_tailfree_single_atomic_group(pattern: str) -> bool:
+    """Return True iff `pattern` (with optional leading `^` / `\\A`) is purely a single
+    top-level quantified group `(...)+` / `(...)*` / `(...){0..1,...}` with NOTHING after
+    the outer quantifier AND every branch inside consists of a single simple non-group,
+    non-anchor, non-backreference quantified atom (e.g. `r"([._-]{2,})+"`).
+    For direct unanchored calls (`re.sub`, `re.search`, `re.match`, `re.findall`,
+    `re.finditer`, `re.split` — NOT `re.fullmatch` or `re.compile`), once the inner atom
+    matches greedily the outer repeat minimum (<= 1) is immediately satisfied and the
+    regex accepts at end-of-pattern in O(N) with zero backtracking."""
+    p = pattern
+    if p.startswith("\\A"):
+        p = p[2:]
+    elif p.startswith("^"):
+        p = p[1:]
+    if not p.startswith("("):
+        return False
+    if p.startswith("(?") and not (p.startswith("(?:") or p.startswith("(?P<")):
+        return False
+    n = len(p)
+    depth = 0
+    in_cc = False
+    close_idx = -1
+    i = 0
+    while i < n:
+        ch = p[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if in_cc:
+            if ch == "]":
+                in_cc = False
+            i += 1
+            continue
+        if ch == "[":
+            in_cc = True
+            i += 1
+            if i < n and p[i] == "^":
+                i += 1
+            if i < n and p[i] == "]":
+                i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                close_idx = i
+                break
+        i += 1
+    if close_idx <= 0:
+        return False
+    rest = p[close_idx + 1 :]
+    if not rest:
+        return False
+    # Outer quantifier must have minimum repeat <= 1 (`+`, `*`, `{0,...}`, `{1,...}`, `{,...}`)
+    # because `{2,}` / `{20,}` can backtrack exponentially on `lo - 1` chars even with no tail.
+    m_outer = re.fullmatch(r"(?:[+*]|\{([01]?),(?:\d*)\})[?+]?", rest)
+    if not m_outer:
+        return False
+    body = p[1:close_idx]
+    if body.startswith("?:"):
+        body = body[2:]
+    elif body.startswith("?P<") and ">" in body:
+        body = body[body.index(">") + 1 :]
+    branches = _split_top_level_branches(body)
+    if not branches:
+        return False
+    for br in branches:
+        atoms = _tokenize_regex_branch(br)
+        if len(atoms) != 1:
+            return False
+        atom, quant = atoms[0]
+        if not quant:
+            return False
+        if atom.startswith("(") or atom in ("^", "$"):
+            return False
+        if atom.startswith("\\") and len(atom) >= 2 and (atom[1].isdigit() or atom[1] in "bBgZzA"):
+            return False
+    return True
+
+
+_UNANCHORED_RE_FUNCS = frozenset({"sub", "subn", "search", "match", "findall", "finditer", "split"})
+
+
 _NOQA_S506_RE = re.compile(r"#\s*noqa\s*:\s*[^#\n]*\bS506\b", re.IGNORECASE)
 
 
@@ -1220,6 +1304,9 @@ def _scan_one_python_file(
     http_server_aliases: set[str] = set()
     wsgiref_pkg_aliases: set[str] = set()
     wsgiref_simple_aliases: set[str] = set()
+    sys_mod_aliases: set[str] = set()
+    sys_exc_info_aliases: set[str] = set()
+    sys_exception_aliases: set[str] = set()
     # Map bound local class name -> (stdlib_module, original_class_name)
     stdlib_server_classes: dict[str, tuple[str, str]] = {}
     stdlib_cb_rebound_names: set[str] = set(module_rebound_yaml_names)
@@ -1298,6 +1385,9 @@ def _scan_one_python_file(
                 elif (alias.name == "wsgiref" or alias.name.startswith("wsgiref.")) and not alias.asname:
                     _record_stdlib_binding("wsgiref", ("pkg", "wsgiref"))
                     wsgiref_pkg_aliases.add("wsgiref")
+                elif alias.name == "sys":
+                    _record_stdlib_binding(bound, ("mod", "sys"))
+                    sys_mod_aliases.add(bound)
                 else:
                     stdlib_cb_rebound_names.add(bound)
         elif isinstance(mst, ast.ImportFrom):
@@ -1362,6 +1452,17 @@ def _scan_one_python_file(
                         stdlib_server_classes[bound] = ("wsgiref.simple_server", alias.name)
                     else:
                         stdlib_cb_rebound_names.add(bound)
+            elif mst.level == 0 and mst.module == "sys":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name == "exc_info":
+                        _record_stdlib_binding(bound, ("fn", "sys", "exc_info"))
+                        sys_exc_info_aliases.add(bound)
+                    elif alias.name == "exception":
+                        _record_stdlib_binding(bound, ("fn", "sys", "exception"))
+                        sys_exception_aliases.add(bound)
+                    else:
+                        stdlib_cb_rebound_names.add(bound)
             else:
                 for alias in mst.names:
                     stdlib_cb_rebound_names.add(alias.asname or alias.name)
@@ -1372,6 +1473,38 @@ def _scan_one_python_file(
                         stdlib_cb_rebound_names.add(inner.id)
                     elif isinstance(inner, ast.Attribute) and isinstance(inner.ctx, ast.Del):
                         stdlib_cb_mutated_attrs.add(inner.attr)
+    # Fail closed if any function or class mutates or deletes a module-level stdlib binding via `global`.
+    for scope_node in ast.walk(tree):
+        if isinstance(scope_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            g_names: set[str] = set()
+            for sub_g in _iter_func_body_nodes(scope_node.body):
+                if isinstance(sub_g, ast.Global):
+                    g_names.update(sub_g.names)
+            if g_names:
+                for sub_g in _iter_func_body_nodes(scope_node.body):
+                    if isinstance(sub_g, ast.Name) and isinstance(sub_g.ctx, (ast.Store, ast.Del)) and sub_g.id in g_names:
+                        stdlib_cb_rebound_names.add(sub_g.id)
+                    elif isinstance(sub_g, (ast.Import, ast.ImportFrom)):
+                        for al_g in sub_g.names:
+                            b_g = al_g.asname or al_g.name.split(".", 1)[0]
+                            if b_g in g_names:
+                                stdlib_cb_rebound_names.add(b_g)
+                    elif (
+                        isinstance(sub_g, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                        and sub_g.name in g_names
+                    ):
+                        stdlib_cb_rebound_names.add(sub_g.name)
+                    elif isinstance(sub_g, ast.ExceptHandler) and sub_g.name in g_names:
+                        stdlib_cb_rebound_names.add(sub_g.name)
+                    elif isinstance(sub_g, ast.AST):
+                        for pat_attr in ("name", "rest"):
+                            pv = getattr(sub_g, pat_attr, None)
+                            if (
+                                isinstance(pv, str)
+                                and pv in g_names
+                                and type(sub_g).__name__ in ("MatchAs", "MatchStar", "MatchMapping")
+                            ):
+                                stdlib_cb_rebound_names.add(pv)
     for node_mut in ast.walk(tree):
         if isinstance(node_mut, ast.Attribute) and isinstance(node_mut.ctx, (ast.Store, ast.Del)):
             stdlib_cb_mutated_attrs.add(node_mut.attr)
@@ -1588,6 +1721,467 @@ def _scan_one_python_file(
                     if ln is not None:
                         except_helper_lines.add(ln)
                         except_ctx_lines.add(ln)
+    # Recognize bare `raise` guarded by a provable stdlib `sys.exc_info()` / `sys.exception()`
+    # active-exception check (e.g. Flask `if error is sys.exc_info()[1]: raise`), failing closed
+    # on None/Optional/alias/reassigned/nonlocal comparands, yield/await suspension, wrong polarity
+    # (`is None`), `or` chains, or shadowed/global-mutated `sys`.
+    sys_guarded_bare_raise_lines: set[int] = set()
+
+    nullable_type_names: set[str] = {"None", "NoneType", "Optional", "Any", "object"}
+    for sub_n in ast.walk(tree):
+        if isinstance(sub_n, ast.ImportFrom) and sub_n.level == 0 and sub_n.module in ("typing", "typing_extensions"):
+            for al in sub_n.names:
+                if al.name in ("Optional", "Any", "Union"):
+                    nullable_type_names.add(al.asname or al.name)
+        elif isinstance(sub_n, ast.ImportFrom) and sub_n.level == 0 and sub_n.module == "types":
+            for al in sub_n.names:
+                if al.name == "NoneType":
+                    nullable_type_names.add(al.asname or al.name)
+        elif isinstance(sub_n, ast.Assign):
+            for tgt in sub_n.targets:
+                for inner in ast.walk(tgt):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        nullable_type_names.add(inner.id)
+                    elif isinstance(inner, ast.Attribute) and isinstance(inner.ctx, ast.Store):
+                        nullable_type_names.add(inner.attr)
+        elif isinstance(sub_n, ast.AnnAssign):
+            if isinstance(sub_n.target, ast.Name):
+                nullable_type_names.add(sub_n.target.id)
+            elif isinstance(sub_n.target, ast.Attribute):
+                nullable_type_names.add(sub_n.target.attr)
+        elif isinstance(sub_n, ast.NamedExpr) and isinstance(sub_n.target, ast.Name):
+            nullable_type_names.add(sub_n.target.id)
+        elif (
+            isinstance(sub_n, ast.Call)
+            and isinstance(sub_n.func, ast.Name)
+            and sub_n.func.id == "setattr"
+            and len(sub_n.args) >= 2
+            and isinstance(sub_n.args[1], ast.Constant)
+            and isinstance(sub_n.args[1].value, str)
+        ):
+            nullable_type_names.add(sub_n.args[1].value)
+        elif type(sub_n).__name__ == "TypeAlias":
+            ta_name = getattr(sub_n, "name", None)
+            if isinstance(ta_name, ast.Name):
+                nullable_type_names.add(ta_name.id)
+
+    def _annotation_allows_none(
+        ann: ast.expr | None,
+        extra_nullable: frozenset[str] = frozenset(),
+        _depth: int = 0,
+    ) -> bool:
+        if ann is None:
+            return False
+        if _depth > 4:
+            return True
+        for sub in ast.walk(ann):
+            if isinstance(sub, ast.Constant):
+                if sub.value is None:
+                    return True
+                if isinstance(sub.value, str):
+                    try:
+                        parsed = ast.parse(sub.value, mode="eval").body
+                    except SyntaxError:
+                        return True
+                    if _annotation_allows_none(parsed, extra_nullable, _depth + 1):
+                        return True
+            elif isinstance(sub, ast.Name) and (sub.id in nullable_type_names or sub.id in extra_nullable):
+                return True
+            elif isinstance(sub, ast.Attribute) and (sub.attr in nullable_type_names or sub.attr in extra_nullable):
+                return True
+        return False
+
+    def _expr_or_stmt_suspends(node: ast.AST) -> bool:
+        # Walk enclosing-scope evaluation only: inspect nested def/class/lambda headers
+        # (decorators, defaults, annotations, bases, keywords) evaluated at definition time,
+        # without descending into their deferred bodies.
+        stack: list[ast.AST] = [node]
+        while stack:
+            sub = stack.pop()
+            if isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await, ast.AsyncFor, ast.AsyncWith)):
+                return True
+            if isinstance(sub, ast.comprehension) and getattr(sub, "is_async", 0):
+                return True
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                stack.extend(sub.decorator_list)
+                stack.extend(sub.args.defaults)
+                stack.extend(d for d in sub.args.kw_defaults if d is not None)
+                if sub.returns is not None:
+                    stack.append(sub.returns)
+                for a in sub.args.posonlyargs + sub.args.args + sub.args.kwonlyargs:
+                    if a.annotation is not None:
+                        stack.append(a.annotation)
+                for va in (sub.args.vararg, sub.args.kwarg):
+                    if va is not None and va.annotation is not None:
+                        stack.append(va.annotation)
+                continue
+            if isinstance(sub, ast.ClassDef):
+                stack.extend(sub.decorator_list)
+                stack.extend(sub.bases)
+                stack.extend(kw.value for kw in sub.keywords)
+                continue
+            if isinstance(sub, ast.Lambda):
+                stack.extend(sub.args.defaults)
+                stack.extend(d for d in sub.args.kw_defaults if d is not None)
+                continue
+            stack.extend(ast.iter_child_nodes(sub))
+        return False
+
+    def _is_sys_exc_info_call(expr: ast.expr, shadowed: set[str]) -> bool:
+        if has_module_wildcard_import or not isinstance(expr, ast.Call):
+            return False
+        if expr.args or expr.keywords:
+            return False
+        fn = expr.func
+        if isinstance(fn, ast.Name):
+            return (
+                fn.id in sys_exc_info_aliases
+                and fn.id not in stdlib_cb_rebound_names
+                and fn.id not in shadowed
+                and "exc_info" not in stdlib_cb_mutated_attrs
+            )
+        if (
+            isinstance(fn, ast.Attribute)
+            and fn.attr == "exc_info"
+            and "exc_info" not in stdlib_cb_mutated_attrs
+            and isinstance(fn.value, ast.Name)
+            and fn.value.id in sys_mod_aliases
+            and fn.value.id not in stdlib_cb_rebound_names
+            and fn.value.id not in shadowed
+        ):
+            return True
+        return False
+
+    def _is_sys_exc_value_expr(expr: ast.expr, shadowed: set[str]) -> bool:
+        if has_module_wildcard_import:
+            return False
+        # `sys.exception()` / `exception()` (Python 3.11+)
+        if isinstance(expr, ast.Call) and not expr.args and not expr.keywords:
+            fn = expr.func
+            if isinstance(fn, ast.Name):
+                return (
+                    fn.id in sys_exception_aliases
+                    and fn.id not in stdlib_cb_rebound_names
+                    and fn.id not in shadowed
+                    and "exception" not in stdlib_cb_mutated_attrs
+                )
+            if (
+                isinstance(fn, ast.Attribute)
+                and fn.attr == "exception"
+                and "exception" not in stdlib_cb_mutated_attrs
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id in sys_mod_aliases
+                and fn.value.id not in stdlib_cb_rebound_names
+                and fn.value.id not in shadowed
+            ):
+                return True
+        # `sys.exc_info()[0]` / `[1]` / `[2]`
+        if (
+            isinstance(expr, ast.Subscript)
+            and _is_sys_exc_info_call(expr.value, shadowed)
+            and isinstance(expr.slice, ast.Constant)
+            and type(expr.slice.value) is int
+            and expr.slice.value in (0, 1, 2)
+        ):
+            return True
+        return False
+
+    def _extract_non_none_guard_names(test: ast.expr) -> set[str]:
+        out: set[str] = set()
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            for v in test.values:
+                out.update(_extract_non_none_guard_names(v))
+        elif isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+            op = test.ops[0]
+            left, right = test.left, test.comparators[0]
+            if isinstance(op, (ast.IsNot, ast.NotEq)):
+                if isinstance(left, ast.Name) and isinstance(right, ast.Constant) and right.value is None:
+                    out.add(left.id)
+                elif isinstance(right, ast.Name) and isinstance(left, ast.Constant) and left.value is None:
+                    out.add(right.id)
+        return out
+
+    def _is_active_exc_guard_test(
+        test: ast.expr,
+        shadowed: set[str],
+        non_none_names: set[str],
+        reassigned: set[str],
+    ) -> bool:
+        if _expr_or_stmt_suspends(test):
+            return False
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            augmented = non_none_names | (_extract_non_none_guard_names(test) - reassigned)
+            return any(_is_active_exc_guard_test(v, shadowed, augmented, reassigned) for v in test.values)
+        if _is_sys_exc_value_expr(test, shadowed):
+            return True
+        if (
+            isinstance(test, ast.Call)
+            and isinstance(test.func, ast.Name)
+            and test.func.id == "any"
+            and "any" not in shadowed
+            and "any" not in stdlib_cb_rebound_names
+            and len(test.args) == 1
+            and not test.keywords
+            and _is_sys_exc_info_call(test.args[0], shadowed)
+        ):
+            return True
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+            op = test.ops[0]
+            left, right = test.left, test.comparators[0]
+            if isinstance(op, (ast.IsNot, ast.NotEq)):
+                if _is_sys_exc_value_expr(left, shadowed) and isinstance(right, ast.Constant) and right.value is None:
+                    return True
+                if _is_sys_exc_value_expr(right, shadowed) and isinstance(left, ast.Constant) and left.value is None:
+                    return True
+            elif isinstance(op, ast.Is):
+                if _is_sys_exc_value_expr(right, shadowed) and isinstance(left, ast.Name) and left.id in non_none_names:
+                    return True
+                if _is_sys_exc_value_expr(left, shadowed) and isinstance(right, ast.Name) and right.id in non_none_names:
+                    return True
+        return False
+
+    def _collect_scope_bindings(
+        stmts: list[ast.stmt],
+        active_except_as: frozenset[str],
+        local_shadowed: set[str],
+        maybe_none: set[str],
+        except_derived: set[str],
+    ) -> None:
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                local_shadowed.add(st.name)
+                maybe_none.add(st.name)
+                continue
+            if isinstance(st, ast.Import):
+                for al in st.names:
+                    b = al.asname or al.name.split(".", 1)[0]
+                    local_shadowed.add(b)
+                    maybe_none.add(b)
+                continue
+            if isinstance(st, ast.ImportFrom):
+                for al in st.names:
+                    b = al.asname or al.name
+                    local_shadowed.add(b)
+                    maybe_none.add(b)
+                continue
+            if isinstance(st, ast.Assign):
+                is_except_alias = (
+                    len(st.targets) == 1
+                    and isinstance(st.targets[0], ast.Name)
+                    and isinstance(st.value, ast.Name)
+                    and st.value.id in active_except_as
+                )
+                for tgt in st.targets:
+                    for inner in ast.walk(tgt):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            local_shadowed.add(inner.id)
+                            if is_except_alias and inner is st.targets[0]:
+                                except_derived.add(inner.id)
+                            else:
+                                maybe_none.add(inner.id)
+            elif isinstance(st, ast.AnnAssign):
+                if isinstance(st.target, ast.Name):
+                    local_shadowed.add(st.target.id)
+                    if st.value is not None:
+                        if isinstance(st.value, ast.Name) and st.value.id in active_except_as:
+                            except_derived.add(st.target.id)
+                        else:
+                            maybe_none.add(st.target.id)
+            elif isinstance(st, ast.AugAssign):
+                if isinstance(st.target, ast.Name):
+                    local_shadowed.add(st.target.id)
+                    maybe_none.add(st.target.id)
+            elif isinstance(st, ast.Delete):
+                for dt in st.targets:
+                    for inner in ast.walk(dt):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Del):
+                            local_shadowed.add(inner.id)
+                            maybe_none.add(inner.id)
+            # Also catch walrus `NamedExpr` inside expressions on this statement (not inside nested defs/lambdas)
+            for child in ast.iter_child_nodes(st):
+                if isinstance(child, (ast.stmt, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                for sub_e in _iter_func_body_nodes([child]):
+                    if isinstance(sub_e, ast.NamedExpr) and isinstance(sub_e.target, ast.Name):
+                        local_shadowed.add(sub_e.target.id)
+                        maybe_none.add(sub_e.target.id)
+            if isinstance(st, ast.If):
+                _collect_scope_bindings(st.body, active_except_as, local_shadowed, maybe_none, except_derived)
+                _collect_scope_bindings(st.orelse, active_except_as, local_shadowed, maybe_none, except_derived)
+            elif isinstance(st, _try_types):
+                _collect_scope_bindings(st.body, active_except_as, local_shadowed, maybe_none, except_derived)
+                for h in st.handlers:
+                    h_rebound = False
+                    if h.name:
+                        local_shadowed.add(h.name)
+                        for sub_h in _iter_func_body_nodes(h.body):
+                            if isinstance(sub_h, ast.Name) and isinstance(sub_h.ctx, (ast.Store, ast.Del)) and sub_h.id == h.name:
+                                h_rebound = True
+                                break
+                    next_exc = active_except_as | ({h.name} if h.name and not h_rebound else set())
+                    _collect_scope_bindings(h.body, next_exc, local_shadowed, maybe_none, except_derived)
+                _collect_scope_bindings(st.orelse, active_except_as, local_shadowed, maybe_none, except_derived)
+                _collect_scope_bindings(st.finalbody, active_except_as, local_shadowed, maybe_none, except_derived)
+            elif isinstance(st, (ast.For, ast.AsyncFor)):
+                for inner in ast.walk(st.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        local_shadowed.add(inner.id)
+                        maybe_none.add(inner.id)
+                _collect_scope_bindings(st.body, active_except_as, local_shadowed, maybe_none, except_derived)
+                _collect_scope_bindings(st.orelse, active_except_as, local_shadowed, maybe_none, except_derived)
+            elif isinstance(st, ast.While):
+                _collect_scope_bindings(st.body, active_except_as, local_shadowed, maybe_none, except_derived)
+                _collect_scope_bindings(st.orelse, active_except_as, local_shadowed, maybe_none, except_derived)
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                for wi in st.items:
+                    if wi.optional_vars is not None:
+                        for inner in ast.walk(wi.optional_vars):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                local_shadowed.add(inner.id)
+                                maybe_none.add(inner.id)
+                _collect_scope_bindings(st.body, active_except_as, local_shadowed, maybe_none, except_derived)
+            elif hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    for pat_node in ast.walk(mc.pattern):
+                        nm = getattr(pat_node, "name", None)
+                        if isinstance(nm, str):
+                            local_shadowed.add(nm)
+                            maybe_none.add(nm)
+                    _collect_scope_bindings(mc.body, active_except_as, local_shadowed, maybe_none, except_derived)
+
+    def _walk_sys_guarded_raises(
+        stmts: list[ast.stmt],
+        shadowed: set[str],
+        non_none_names: set[str],
+        reassigned: set[str],
+        in_guard: bool,
+        extra_nullable: frozenset[str] = frozenset(),
+    ) -> None:
+        cur_guard = in_guard
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Compute fresh scope for child function (inheriting enclosing shadowed names & type params)
+                tp_names = {
+                    tp.name for tp in getattr(st, "type_params", ()) if isinstance(getattr(tp, "name", None), str)
+                }
+                fn_extra_nullable = extra_nullable | tp_names
+                pos_args = list(st.args.posonlyargs) + list(st.args.args)
+                n_def = len(st.args.defaults)
+                defaulted_pos = {a.arg for a in pos_args[len(pos_args) - n_def :]} if n_def else set()
+                defaulted_kw = {
+                    a.arg for a, d in zip(st.args.kwonlyargs, st.args.kw_defaults) if d is not None
+                }
+                all_params = pos_args + list(st.args.kwonlyargs)
+                fn_shadowed: set[str] = set(shadowed) | {a.arg for a in all_params}
+                if st.args.vararg is not None:
+                    fn_shadowed.add(st.args.vararg.arg)
+                if st.args.kwarg is not None:
+                    fn_shadowed.add(st.args.kwarg.arg)
+                fn_reassigned: set[str] = set()
+                # Any name mutated via `nonlocal` inside a nested def can be reassigned to None
+                for nested in ast.walk(st):
+                    if nested is not st and isinstance(nested, ast.Nonlocal):
+                        fn_reassigned.update(nested.names)
+                fn_maybe_none: set[str] = set(defaulted_pos) | set(defaulted_kw) | set(fn_reassigned)
+                for a in all_params:
+                    if _annotation_allows_none(a.annotation, fn_extra_nullable):
+                        fn_maybe_none.add(a.arg)
+                fn_except_derived: set[str] = set()
+                fn_body_mutated: set[str] = set()
+                _collect_scope_bindings(st.body, frozenset(), fn_shadowed, fn_body_mutated, fn_except_derived)
+                fn_reassigned |= fn_body_mutated
+                fn_maybe_none |= fn_body_mutated
+                fn_non_none = ({a.arg for a in all_params} | fn_except_derived) - fn_maybe_none
+                _walk_sys_guarded_raises(st.body, fn_shadowed, fn_non_none, fn_reassigned, False, fn_extra_nullable)
+                if _expr_or_stmt_suspends(st):
+                    cur_guard = False
+                continue
+            if isinstance(st, ast.ClassDef):
+                cls_extra: set[str] = {
+                    tp.name for tp in getattr(st, "type_params", ()) if isinstance(getattr(tp, "name", None), str)
+                }
+                _walk_sys_guarded_raises(st.body, shadowed, set(), set(), False, extra_nullable | cls_extra)
+                if _expr_or_stmt_suspends(st):
+                    cur_guard = False
+                continue
+            if isinstance(st, ast.Raise) and st.exc is None and cur_guard:
+                sys_guarded_bare_raise_lines.add(st.lineno)
+                continue
+            if isinstance(st, ast.If):
+                test_suspends = _expr_or_stmt_suspends(st.test)
+                guard_here = (not test_suspends) and (
+                    cur_guard or _is_active_exc_guard_test(st.test, shadowed, non_none_names, reassigned)
+                )
+                body_non_none = (
+                    non_none_names
+                    if test_suspends
+                    else (non_none_names | (_extract_non_none_guard_names(st.test) - reassigned))
+                )
+                _walk_sys_guarded_raises(st.body, shadowed, body_non_none, reassigned, guard_here, extra_nullable)
+                _walk_sys_guarded_raises(
+                    st.orelse, shadowed, non_none_names, reassigned, cur_guard and not test_suspends, extra_nullable
+                )
+            elif isinstance(st, _try_types):
+                try_body_suspends = any(_expr_or_stmt_suspends(s) for s in st.body)
+                any_handler_suspends = any(
+                    (h.type is not None and _expr_or_stmt_suspends(h.type))
+                    or any(_expr_or_stmt_suspends(s) for s in h.body)
+                    for h in st.handlers
+                )
+                orelse_suspends = any(_expr_or_stmt_suspends(s) for s in st.orelse)
+                _walk_sys_guarded_raises(st.body, shadowed, non_none_names, reassigned, cur_guard, extra_nullable)
+                prior_handler_type_suspends = False
+                for h in st.handlers:
+                    if h.type is not None and _expr_or_stmt_suspends(h.type):
+                        prior_handler_type_suspends = True
+                    _walk_sys_guarded_raises(
+                        h.body,
+                        shadowed,
+                        non_none_names,
+                        reassigned,
+                        cur_guard and not try_body_suspends and not prior_handler_type_suspends,
+                        extra_nullable,
+                    )
+                _walk_sys_guarded_raises(
+                    st.orelse, shadowed, non_none_names, reassigned, cur_guard and not try_body_suspends, extra_nullable
+                )
+                _walk_sys_guarded_raises(
+                    st.finalbody,
+                    shadowed,
+                    non_none_names,
+                    reassigned,
+                    cur_guard and not (try_body_suspends or any_handler_suspends or orelse_suspends),
+                    extra_nullable,
+                )
+            elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+                loop_guard = cur_guard and not _expr_or_stmt_suspends(st)
+                _walk_sys_guarded_raises(st.body, shadowed, non_none_names, reassigned, loop_guard, extra_nullable)
+                _walk_sys_guarded_raises(st.orelse, shadowed, non_none_names, reassigned, loop_guard, extra_nullable)
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                with_guard = cur_guard and not isinstance(st, ast.AsyncWith) and not any(
+                    _expr_or_stmt_suspends(wi.context_expr) for wi in st.items
+                )
+                _walk_sys_guarded_raises(st.body, shadowed, non_none_names, reassigned, with_guard, extra_nullable)
+            elif hasattr(st, "cases"):
+                subj_suspends = _expr_or_stmt_suspends(getattr(st, "subject"))
+                prior_case_guard_suspends = False
+                for mc in getattr(st, "cases", []):
+                    mc_guard = getattr(mc, "guard", None)
+                    if mc_guard is not None and _expr_or_stmt_suspends(mc_guard):
+                        prior_case_guard_suspends = True
+                    _walk_sys_guarded_raises(
+                        mc.body,
+                        shadowed,
+                        non_none_names,
+                        reassigned,
+                        cur_guard and not subj_suspends and not prior_case_guard_suspends,
+                        extra_nullable,
+                    )
+            if _expr_or_stmt_suspends(st):
+                cur_guard = False
+
+    _walk_sys_guarded_raises(tree.body, set(), set(), set(), False)
+
     for st in tree.body:
         if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
             module_func_def_names.add(st.name)
@@ -2482,6 +3076,7 @@ def _scan_one_python_file(
             and node.lineno not in except_lines
             and node.lineno not in except_helper_lines
             and node.lineno not in unreachable_bare_raise_lines
+            and node.lineno not in sys_guarded_bare_raise_lines
         ):
             lt_raise = line_text(node.lineno)
             if not re.search(r"#.*\b(?:misplaced-bare-raise|PLE0704|noqa)\b", lt_raise):
@@ -2536,29 +3131,33 @@ def _scan_one_python_file(
                 and isinstance(fn.value, ast.Name)
                 and fn.value.id in ("re", "regex")
                 and fn.attr in _RE_FUNCS
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
             ):
-                pat_val = node.args[0].value
-                if "\x08" in pat_val:
-                    lt = line_text(node.lineno)
-                    if "\\u0008" not in lt and "\\x08" not in lt:
+                pat_expr = node.args[0] if node.args else next(
+                    (kw.value for kw in node.keywords if kw.arg == "pattern"),
+                    None,
+                )
+                if isinstance(pat_expr, ast.Constant) and isinstance(pat_expr.value, str):
+                    pat_val = pat_expr.value
+                    if "\x08" in pat_val:
+                        lt = line_text(node.lineno)
+                        if "\\u0008" not in lt and "\\x08" not in lt:
+                            add(
+                                "nonraw_regex_backspace_escape",
+                                "high",
+                                node.lineno,
+                                "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
+                                "isolated_hook_and_boundary_tests",
+                            )
+                    if _has_nested_quantifier_redos(pat_val) and not (
+                        fn.attr in _UNANCHORED_RE_FUNCS and _is_tailfree_single_atomic_group(pat_val)
+                    ):
                         add(
-                            "nonraw_regex_backspace_escape",
+                            "redos_nested_quantifier",
                             "high",
                             node.lineno,
-                            "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
-                            "isolated_hook_and_boundary_tests",
+                            f"Regex pattern {pat_val[:60]!r} contains nested unbounded quantifiers (catastrophic backtracking / ReDoS CWE-1333)",
+                            "safe_eval_and_parsers",
                         )
-                if _has_nested_quantifier_redos(pat_val):
-                    add(
-                        "redos_nested_quantifier",
-                        "high",
-                        node.lineno,
-                        f"Regex pattern {pat_val[:60]!r} contains nested unbounded quantifiers (catastrophic backtracking / ReDoS CWE-1333)",
-                        "safe_eval_and_parsers",
-                    )
 
             # 8d. `.lstrip("models/")` / `.rstrip(".json")` character-set misuse for prefix/suffix
             if (
