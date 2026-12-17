@@ -25,11 +25,17 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "PLATONIC_SOLID_SPECTRA",
+    "TRANSPORT_12_CHANNELS",
     "analyze_binary",
+    "analyze_binary_functions",
     "analyze_wasm_bytes",
+    "disassemble_native_functions",
     "lift_native_dag",
+    "lift_transport_graph",
     "lift_wasm_dag",
     "mask_disasm_instruction",
+    "match_platonic_solid",
 ]
 
 _WASM_MAGIC = b"\x00asm"
@@ -505,6 +511,590 @@ def lift_native_dag(
     return map_dag, territory
 
 
+# ---------------------------------------------------------------------------
+# Move-Only (Transport-Triggered) Graph Lifter & 3D Platonic Spectral Matcher
+# ---------------------------------------------------------------------------
+
+_SQRT5 = math.sqrt(5.0)
+
+# Exact analytical normalized Graph Laplacian (L_norm = I - D^{-1/2} A D^{-1/2})
+# fingerprints of the 5 Platonic solids (eigenvalues in [0, 2]).
+PLATONIC_SOLID_SPECTRA: dict[str, dict[str, Any]] = {
+    "tetrahedron": {
+        "vertices": 4,
+        "edges": 6,
+        "degree": 3,
+        "diameter": 1,
+        "lambda_2": 4.0 / 3.0,
+        "lambda_max": 4.0 / 3.0,
+        "lambda_med": 4.0 / 3.0,
+        "gap_ratio": 1.0,
+        "bipartite": False,
+        "meaning": "All-to-all tight local clique (register-resident arithmetic / 4-lane SIMD)",
+    },
+    "octahedron": {
+        "vertices": 6,
+        "edges": 12,
+        "degree": 4,
+        "diameter": 2,
+        "lambda_2": 1.0,
+        "lambda_max": 1.5,
+        "lambda_med": 1.0,
+        "gap_ratio": 1.0 / 1.5,
+        "bipartite": False,
+        "meaning": "Antipodal pole->equator->pole hourglass (gather -> scan -> scatter)",
+    },
+    "cube": {
+        "vertices": 8,
+        "edges": 12,
+        "degree": 3,
+        "diameter": 3,
+        "lambda_2": 2.0 / 3.0,
+        "lambda_max": 2.0,
+        "lambda_med": 4.0 / 3.0,
+        "gap_ratio": 1.0 / 3.0,
+        "bipartite": True,
+        "meaning": "Bipartite 3D lattice (ping-pong src<->dst buffers / bitonic & FFT butterflies)",
+    },
+    "icosahedron": {
+        "vertices": 12,
+        "edges": 30,
+        "degree": 5,
+        "diameter": 3,
+        "lambda_2": 1.0 - _SQRT5 / 5.0,
+        "lambda_max": 1.0 + _SQRT5 / 5.0,
+        "lambda_med": 1.2,
+        "gap_ratio": (1.0 - _SQRT5 / 5.0) / (1.0 + _SQRT5 / 5.0),
+        "bipartite": False,
+        "meaning": "High-expansion 3D sphere (balanced multi-port / multi-core cache mesh)",
+    },
+    "dodecahedron": {
+        "vertices": 20,
+        "edges": 30,
+        "degree": 3,
+        "diameter": 5,
+        "lambda_2": 1.0 - _SQRT5 / 3.0,
+        "lambda_max": 1.0 + _SQRT5 / 3.0,
+        "lambda_med": 1.0,
+        "gap_ratio": (1.0 - _SQRT5 / 3.0) / (1.0 + _SQRT5 / 3.0),
+        "bipartite": False,
+        "meaning": "Long-diameter sparse cage (serial dependency / pointer-chasing bottleneck)",
+    },
+}
+
+# 6 antipodal silicon transport pairs (12 channels) projected onto prism.platonic_hz's Regular Icosahedron.
+TRANSPORT_12_CHANNELS: tuple[str, ...] = (
+    "mem_load", "mem_store",         # Pair 0: inbound vs outbound memory flux (conservation!)
+    "alu_flow", "simd_flow",         # Pair 1: scalar ALU vs vector SIMD compute
+    "rename_move", "stack_traffic",  # Pair 2: 0-cyc register rename vs L1 stack spills
+    "addr_wire", "atomic_fence",     # Pair 3: address-wire arithmetic vs cross-core fence
+    "pc_branch", "call_edge",        # Pair 4: local PC jump vs cross-boundary call
+    "flags_cmp", "branchless_sel",   # Pair 5: branchy compare vs branchless select/minmax
+)
+
+# Physical silicon transport cost weights (approximate Apple Silicon / modern OoO cycles per edge)
+_CHANNEL_CYCLE_COST: dict[str, float] = {
+    "rename_move": 0.0,
+    "alu_flow": 1.0,
+    "flags_cmp": 1.0,
+    "branchless_sel": 1.0,
+    "addr_wire": 1.0,
+    "simd_flow": 2.0,
+    "pc_branch": 3.0,
+    "stack_traffic": 4.0,
+    "call_edge": 8.0,
+    "mem_load": 14.0,
+    "mem_store": 14.0,
+    "atomic_fence": 32.0,
+}
+
+_NODE_LAYER_Z: dict[str, int] = {
+    "reg": 0,
+    "port": 0,
+    "stack": 1,
+    "mem": 2,
+    "ctrl": 3,
+}
+
+_ATOMIC_OP_PREFIXES = ("ldadd", "ldaxr", "stlxr", "cas", "swp", "dmb", "dsb", "isb", "lock", "xchg", "cmpxchg", "mfence", "sfence", "lfence")
+
+
+def _canon_reg_node(reg: str, arch: str) -> str:
+    low = reg.lower().lstrip("%")
+    if arch == "arm64":
+        if low in ("sp", "fp", "x29"):
+            return "stack:sp"
+        if low in ("xzr", "wzr"):
+            return "reg:zr"
+        if low.startswith("w") and low[1:].isdigit():
+            return f"reg:x{low[1:]}"
+        if low[0] in "dvqsb" and low[1:].isdigit():
+            idx = int(low[1:])
+            return f"reg:v{idx}" if idx < 16 else "reg:v_hi"
+        return f"reg:{low}"
+    if low in ("rsp", "esp", "rbp", "ebp"):
+        return "stack:sp"
+    if low.startswith(("xmm", "ymm", "zmm")):
+        return f"reg:{low}"
+    # Normalize 32-bit/16-bit x86 regs onto 64-bit architectural state
+    x86_map = {"eax": "rax", "ebx": "rbx", "ecx": "rcx", "edx": "rdx", "esi": "rsi", "edi": "rdi"}
+    return f"reg:{x86_map.get(low, low)}"
+
+
+def _node_z(node: str) -> int:
+    prefix = node.split(":", 1)[0]
+    return _NODE_LAYER_Z.get(prefix, 0)
+
+
+def _platonic_mixture(distances: dict[str, float]) -> dict[str, Any]:
+    # Equal scores give a uniform mixture when the spectrum is empty.
+    scores = {name: math.exp(-distances.get(name, 0.0) / 0.35) for name in PLATONIC_SOLID_SPECTRA}
+    total = sum(scores.values())
+    weights = {name: round(score / total, 4) for name, score in scores.items()}
+    ranked = sorted(weights, key=weights.__getitem__, reverse=True)
+    contributors = [name for name in ranked if weights[name] >= 0.15] or [ranked[0]]
+    label = " + ".join(f"{weights[name]:.0%} {name}" for name in contributors)
+    return {
+        "platonic_weights": weights,
+        "platonic_purity": max(weights.values()),
+        "hybrid_label": label,
+    }
+
+
+def match_platonic_solid(eigenvalues: list[float]) -> dict[str, Any]:
+    """Match a normalized Graph Laplacian spectrum (0 <= lambda <= 2) to the 5 Platonic solids."""
+    nz = sorted(ev for ev in eigenvalues if ev > 1e-6)
+    if not nz:
+        return {
+            "nearest_platonic": "tetrahedron",
+            "lambda_2": 0.0,
+            "lambda_max": 0.0,
+            "lambda_med": 0.0,
+            "gap_ratio": 0.0,
+            "bipartite_index": 0.0,
+            "effective_dimension": 0.0,
+            "platonic_distances": {},
+            **_platonic_mixture({}),
+            "meaning": "Trivial/disconnected single-node flow",
+        }
+
+    lam2 = nz[0]
+    lam_max = nz[-1]
+    lam_med = nz[len(nz) // 2]
+    gap_ratio = lam2 / max(lam_max, 1e-9)
+    bipartite_index = lam_max / 2.0
+
+    # Spectral / effective dimension via Weyl scaling N(lambda) ~ lambda^(d/2) across lower half of spectrum
+    eff_dim = 1.0
+    if len(nz) >= 4:
+        lo_idx = max(1, len(nz) // 6)
+        hi_idx = max(lo_idx + 1, (2 * len(nz)) // 3)
+        l_lo, l_hi = nz[lo_idx], nz[hi_idx]
+        if l_hi > l_lo * 1.05 and l_lo > 1e-6:
+            slope = (math.log(hi_idx + 1) - math.log(lo_idx + 1)) / (math.log(l_hi) - math.log(l_lo))
+            eff_dim = max(0.5, min(8.0, 2.0 * slope))
+
+    # Standardized Euclidean distance in (lambda_2, lambda_max, lambda_med, gap_ratio) space
+    dists: dict[str, float] = {}
+    for name, ref in PLATONIC_SOLID_SPECTRA.items():
+        d2 = (
+            ((lam2 - ref["lambda_2"]) / 0.45) ** 2
+            + ((lam_max - ref["lambda_max"]) / 0.35) ** 2
+            + ((lam_med - ref["lambda_med"]) / 0.25) ** 2
+            + ((gap_ratio - ref["gap_ratio"]) / 0.35) ** 2
+        )
+        dists[name] = round(math.sqrt(d2), 4)
+
+    nearest = min(dists, key=lambda k: dists[k])
+    return {
+        "nearest_platonic": nearest,
+        "lambda_2": round(lam2, 4),
+        "lambda_max": round(lam_max, 4),
+        "lambda_med": round(lam_med, 4),
+        "gap_ratio": round(gap_ratio, 4),
+        "bipartite_index": round(bipartite_index, 4),
+        "effective_dimension": round(eff_dim, 2),
+        "platonic_distances": dict(sorted(dists.items(), key=lambda kv: kv[1])),
+        **_platonic_mixture(dists),
+        "meaning": PLATONIC_SOLID_SPECTRA[nearest]["meaning"],
+    }
+
+
+_CALL_OP_RX = re.compile(r"^(?:bl|blr|blraa|blrab|blraaz|blrabz|call[lq]?)$")
+_BRANCH_OP_RX = re.compile(
+    r"^(?:b(?:\.[a-z0-9]+)?|br|braa|brab|braaz|brabz|cbn?z|tbn?z|ret[a-z]*|"
+    r"j(?:mp|e|ne|z|nz|g|ge|l|le|a|ae|b|be|c|nc|o|no|s|ns|p|np|pe|po|cxz|ecxz|rcxz)[lq]?)$"
+)
+MAX_NATIVE_BINARY_BYTES: int = 64 * 1024 * 1024
+
+
+def _fmt_weight(w: float) -> int | float:
+    return int(w) if float(w).is_integer() else round(w, 2)
+
+
+def lift_transport_graph(
+    insns: list[tuple[str, str]],
+    *,
+    arch: str = "arm64",
+    top_n: int = 8,
+) -> dict[str, Any]:
+    """Lift native ARM64/x86-64 disassembly into Move-Only (Transport-Triggered) semantics
+    and compute its 3D spectral embedding + Platonic solid geometry.
+
+    Every instruction becomes directed state-transport edges ``src -> dst`` across physical
+    z-layers: ``z=0`` (REG/ALU/SIMD), ``z=1`` (STACK/L1), ``z=2`` (MEM/L2-DRAM), ``z=3`` (PC/CALL).
+    """
+    from prism.eidophone import _jacobi_eigh
+    from prism.platonic_hz import platonic_harmonic_transform
+
+    directed_w: dict[tuple[str, str], float] = collections.defaultdict(float)
+    channel_counts: dict[str, int] = {ch: 0 for ch in TRANSPORT_12_CHANNELS}
+    z_layer_moves: dict[str, int] = {"z0_reg_alu": 0, "z1_stack_l1": 0, "z2_mem_dram": 0, "z3_ctrl_pc": 0}
+    in_flow: dict[str, float] = collections.defaultdict(float)
+    out_flow: dict[str, float] = collections.defaultdict(float)
+    total_edges = 0
+
+    def _emit(src: str, dst: str, channel: str, weight: float = 1.0) -> None:
+        nonlocal total_edges
+        if src == dst:
+            return
+        directed_w[(src, dst)] += weight
+        in_flow[dst] += weight
+        out_flow[src] += weight
+        total_edges += 1
+        z_hi = max(_node_z(src), _node_z(dst))
+        if z_hi == 0:
+            z_layer_moves["z0_reg_alu"] += 1
+        elif z_hi == 1:
+            z_layer_moves["z1_stack_l1"] += 1
+        elif z_hi == 2:
+            z_layer_moves["z2_mem_dram"] += 1
+        else:
+            z_layer_moves["z3_ctrl_pc"] += 1
+
+    for raw_op, raw_args in insns:
+        low_op = raw_op.lower()
+        cop = _canon_native_op(raw_op)
+        ops = _split_operands(raw_args)
+        is_att = arch == "x86_64" and any("%" in o for o in ops)
+
+        # Control-flow moves into PC or across CALL seam (exact mnemonics, never matching bic/bfi/tbl/bswap/blsr)
+        if _CALL_OP_RX.match(low_op):
+            channel_counts["call_edge"] += 1
+            _emit("reg:x0" if arch == "arm64" else "reg:rax", "ctrl:call", "call_edge")
+            _emit("ctrl:call", "ctrl:pc", "call_edge")
+            continue
+        if _BRANCH_OP_RX.match(low_op):
+            channel_counts["pc_branch"] += 1
+            src = "port:flags"
+            if ops:
+                r = _extract_reg(ops[0], arch)
+                if r:
+                    src = _canon_reg_node(r, arch)
+            _emit(src, "ctrl:pc", "pc_branch")
+            continue
+
+        # Atomic / memory ordering barriers [Mf]
+        if low_op.startswith(_ATOMIC_OP_PREFIXES):
+            channel_counts["atomic_fence"] += 1
+            _emit("mem:load", "mem:atomic", "atomic_fence")
+            _emit("mem:atomic", "mem:store", "atomic_fence")
+            continue
+
+        if not ops:
+            continue
+
+        # Pure register-to-register move -> 0-cycle rename edge
+        if cop == "mov" and len(ops) == 2:
+            src_tok, dst_tok = (ops[0], ops[1]) if is_att else (ops[1], ops[0])
+            is_mem_src = "[" in src_tok or "(" in src_tok
+            is_mem_dst = "[" in dst_tok or "(" in dst_tok
+            dst_r = _extract_reg(dst_tok, arch)
+            src_r = _extract_reg(src_tok, arch)
+            if dst_r and src_r and not is_mem_src and not is_mem_dst:
+                channel_counts["rename_move"] += 1
+                _emit(_canon_reg_node(src_r, arch), _canon_reg_node(dst_r, arch), "rename_move")
+                continue
+            if is_mem_dst:
+                cop = "store"
+            elif is_mem_src:
+                cop = "load"
+            elif dst_r:
+                channel_counts["rename_move"] += 1
+                _emit("port:alu", _canon_reg_node(dst_r, arch), "rename_move")
+                continue
+
+        # Memory stores (REG -> STACK or MEM, plus base/index ptr -> MEM address wire)
+        if cop == "store":
+            mem_tok = next((o for o in ops if "[" in o or "(" in o), ops[-1])
+            val_toks = [o for o in ops if o != mem_tok]
+            is_stack = bool(_SP_REF_RX.search(mem_tok))
+            dst_mem = "stack:sp" if is_stack else "mem:store"
+            ch = "stack_traffic" if is_stack else "mem_store"
+            channel_counts[ch] += 1
+            if not is_stack:
+                for mr in (_ANY_REG_ARM64_RX if arch == "arm64" else _ANY_REG_X86_RX).findall(mem_tok):
+                    channel_counts["addr_wire"] += 1
+                    _emit(_canon_reg_node(mr, arch), dst_mem, "addr_wire")
+            for vt in val_toks:
+                vr = _extract_reg(vt, arch)
+                if vr:
+                    _emit(_canon_reg_node(vr, arch), dst_mem, ch)
+            continue
+
+        # Memory loads (STACK or MEM -> REG, plus base/index ptr -> MEM address wire)
+        if cop == "load":
+            mem_tok = next((o for o in ops if "[" in o or "(" in o), ops[-1])
+            dst_toks = [o for o in ops if o != mem_tok]
+            is_stack = bool(_SP_REF_RX.search(mem_tok))
+            src_mem = "stack:sp" if is_stack else "mem:load"
+            ch = "stack_traffic" if is_stack else "mem_load"
+            channel_counts[ch] += 1
+            if not is_stack:
+                for mr in (_ANY_REG_ARM64_RX if arch == "arm64" else _ANY_REG_X86_RX).findall(mem_tok):
+                    channel_counts["addr_wire"] += 1
+                    _emit(_canon_reg_node(mr, arch), src_mem, "addr_wire")
+            for dt in dst_toks:
+                dr = _extract_reg(dt, arch)
+                if dr:
+                    _emit(src_mem, _canon_reg_node(dr, arch), ch)
+            continue
+
+        # Comparisons -> direct register interaction + control flags
+        if cop == "cmp":
+            channel_counts["flags_cmp"] += 1
+            regs = [_canon_reg_node(r, arch) for o in ops[:2] if (r := _extract_reg(o, arch))]
+            for rn in regs:
+                _emit(rn, "port:flags", "flags_cmp")
+            if len(regs) == 2:
+                _emit(regs[0], regs[1], "flags_cmp")
+            continue
+
+        # Branchless select / conditional move -> direct src -> dst transport
+        if cop == "select":
+            channel_counts["branchless_sel"] += 1
+            if is_att and len(ops) >= 2:
+                sel_dst_tok, sel_src_toks = ops[-1], ops[:-1]
+            else:
+                sel_dst_tok, sel_src_toks = ops[0], ops[1:3]
+            dr = _extract_reg(sel_dst_tok, arch)
+            if dr:
+                dst_n = _canon_reg_node(dr, arch)
+                _emit("port:flags", dst_n, "branchless_sel")
+                for o in sel_src_toks:
+                    r = _extract_reg(o, arch)
+                    if r:
+                        _emit(_canon_reg_node(r, arch), dst_n, "branchless_sel")
+            continue
+
+        # SIMD vs scalar ALU direct state-to-state transport: src_reg -> dst_reg (no star-hub!)
+        is_simd = _classify_op(raw_op) == "fp_simd" or bool(_ARM64_VEC_RX.search(raw_args))
+        ch = "simd_flow" if is_simd else "alu_flow"
+        if low_op.startswith(("adr", "lea")):
+            ch = "addr_wire"
+        channel_counts[ch] += 1
+
+        if is_att and len(ops) == 2:
+            dst_tok, src_toks = ops[1], [ops[0], ops[1]]
+        elif is_att and len(ops) >= 3:
+            dst_tok, src_toks = ops[-1], ops[:-1]
+        else:
+            dst_tok, src_toks = ops[0], ops[1:] or [ops[0]]
+        dr = _extract_reg(dst_tok, arch)
+        if dr:
+            dst_n = _canon_reg_node(dr, arch)
+            src_nodes = []
+            for st in src_toks:
+                sr = _extract_reg(st, arch)
+                if sr:
+                    sn = _canon_reg_node(sr, arch)
+                    src_nodes.append(sn)
+                    _emit(sn, dst_n, ch)
+            # In-place immediate op (e.g. `add x0, x0, #1`) links self via ALU cycle edge on channel counts
+            if len(src_nodes) == 2 and src_nodes[0] != src_nodes[1]:
+                _emit(src_nodes[0], src_nodes[1], ch, weight=0.5)
+
+    # Collapse directed edges into undirected weighted transport graph (keep top 48 active nodes)
+    node_traffic: dict[str, float] = collections.defaultdict(float)
+    for (u, v), w in directed_w.items():
+        node_traffic[u] += w
+        node_traffic[v] += w
+
+    # Measure charge before limiting the spectral embedding to the busiest nodes.
+    charges = {n: out_flow[n] - in_flow[n] for n in node_traffic}
+
+    def _top_charges(sign: int) -> list[dict[str, Any]]:
+        nodes = (n for n, charge in charges.items() if sign * charge > 0)
+        ranked = sorted(nodes, key=lambda n: (-sign * charges[n], n))
+        return [
+            {"node": n, "charge": round(charges[n], 2), "z_tier": _node_z(n)}
+            for n in ranked[:4]
+        ]
+
+    top_nodes = [n for n, _ in sorted(node_traffic.items(), key=lambda kv: (-kv[1], kv[0]))[:48]]
+    idx_of = {n: i for i, n in enumerate(top_nodes)}
+    n_nodes = len(top_nodes)
+
+    undir: dict[tuple[int, int], float] = collections.defaultdict(float)
+    for (u, v), w in directed_w.items():
+        iu, iv = idx_of.get(u), idx_of.get(v)
+        if iu is not None and iv is not None and iu != iv:
+            a, b = (iu, iv) if iu < iv else (iv, iu)
+            undir[(a, b)] += w
+
+    # Extract largest connected component for exact normalized Laplacian spectrum
+    adj_list: list[list[tuple[int, float]]] = [[] for _ in range(n_nodes)]
+    for (a, b), w in undir.items():
+        adj_list[a].append((b, w))
+        adj_list[b].append((a, w))
+
+    visited = [False] * n_nodes
+    best_comp: list[int] = []
+    for i in range(n_nodes):
+        if visited[i] or not adj_list[i]:
+            continue
+        comp: list[int] = []
+        q = collections.deque([i])
+        visited[i] = True
+        while q:
+            cur = q.popleft()
+            comp.append(cur)
+            for nb, _ in adj_list[cur]:
+                if not visited[nb]:
+                    visited[nb] = True
+                    q.append(nb)
+        if len(comp) > len(best_comp):
+            best_comp = comp
+
+    eigenvalues: list[float] = []
+    coords_3d: list[dict[str, Any]] = []
+    if len(best_comp) >= 2:
+        m = len(best_comp)
+        loc = {g: i for i, g in enumerate(best_comp)}
+        deg = [0.0] * m
+        for g in best_comp:
+            i = loc[g]
+            deg[i] = sum(w for nb, w in adj_list[g] if nb in loc)
+        mat = [[0.0] * m for _ in range(m)]
+        for i in range(m):
+            mat[i][i] = 1.0
+        for g in best_comp:
+            i = loc[g]
+            di = deg[i]
+            if di <= 0.0:
+                continue
+            for nb, w in adj_list[g]:
+                j = loc.get(nb)
+                if j is not None and j != i and deg[j] > 0.0:
+                    mat[i][j] = -w / math.sqrt(di * deg[j])
+        vals, vecs = _jacobi_eigh(mat)
+        eigenvalues = [max(0.0, min(2.0, v)) for v in vals]
+        # Hall's 3D spectral embedding: (u_2, u_3, u_4) scaled by D^{-1/2}
+        u2 = [vecs[r][1] / math.sqrt(max(deg[r], 1e-12)) if m > 1 else 0.0 for r in range(m)]
+        u3 = [vecs[r][2] / math.sqrt(max(deg[r], 1e-12)) if m > 2 else 0.0 for r in range(m)]
+        u4 = [vecs[r][3] / math.sqrt(max(deg[r], 1e-12)) if m > 3 else 0.0 for r in range(m)]
+        for r, g in enumerate(best_comp):
+            nm = top_nodes[g]
+            coords_3d.append({
+                "node": nm,
+                "z_tier": _node_z(nm),
+                "traffic": _fmt_weight(node_traffic[nm]),
+                "wire_charge": round(charges[nm], 2),
+                "xyz": [round(u2[r], 4), round(u3[r], 4), round(u4[r], 4)],
+            })
+        coords_3d.sort(key=lambda c: -c["traffic"])
+
+    platonic_match = match_platonic_solid(eigenvalues)
+
+    # Also measure the SIMD/vector register-file core subgraph independently when >= 4 vector regs are active
+    # (reveals whether vector lanes form a Tetrahedron/Octahedron/Cube/Icosahedron/Dodecahedron crystal
+    # without being drowned out by the scalar pointer+DRAM cage!).
+    simd_core: dict[str, Any] | None = None
+    vec_indices = [i for i, nm in enumerate(top_nodes) if nm.startswith("reg:v") or nm.startswith(("reg:xmm", "reg:ymm", "reg:zmm"))]
+    if len(vec_indices) >= 4:
+        vec_set = set(vec_indices)
+        v_vis: set[int] = set()
+        best_vc: list[int] = []
+        for vi in vec_indices:
+            if vi in v_vis:
+                continue
+            vc: list[int] = []
+            q = collections.deque([vi])
+            v_vis.add(vi)
+            while q:
+                cur = q.popleft()
+                vc.append(cur)
+                for nb, _ in adj_list[cur]:
+                    if nb in vec_set and nb not in v_vis:
+                        v_vis.add(nb)
+                        q.append(nb)
+            if len(vc) > len(best_vc):
+                best_vc = vc
+        if len(best_vc) >= 3:
+            vm = len(best_vc)
+            vloc = {g: i for i, g in enumerate(best_vc)}
+            vdeg = [sum(w for nb, w in adj_list[g] if nb in vloc) for g in best_vc]
+            vmat = [[1.0 if i == j else 0.0 for j in range(vm)] for i in range(vm)]
+            for g in best_vc:
+                i = vloc[g]
+                if vdeg[i] <= 0.0:
+                    continue
+                for nb, w in adj_list[g]:
+                    j = vloc.get(nb)
+                    if j is not None and j != i and vdeg[j] > 0.0:
+                        vmat[i][j] = -w / math.sqrt(vdeg[i] * vdeg[j])
+            vvals, _ = _jacobi_eigh(vmat)
+            simd_core = match_platonic_solid([max(0.0, min(2.0, v)) for v in vvals])
+            simd_core["vector_nodes"] = vm
+
+    # 12-channel antipodal silicon transport projection onto prism.platonic_hz's Regular Icosahedron
+    ico_spec = platonic_harmonic_transform(channel_counts, keys=TRANSPORT_12_CHANNELS, log_scale=True)
+
+    # Energy / wire-wall breakdown
+    total_cost = sum(channel_counts[ch] * _CHANNEL_CYCLE_COST[ch] for ch in TRANSPORT_12_CHANNELS)
+    mem_cost = (
+        channel_counts["mem_load"] * _CHANNEL_CYCLE_COST["mem_load"]
+        + channel_counts["mem_store"] * _CHANNEL_CYCLE_COST["mem_store"]
+        + channel_counts["stack_traffic"] * _CHANNEL_CYCLE_COST["stack_traffic"]
+        + channel_counts["atomic_fence"] * _CHANNEL_CYCLE_COST["atomic_fence"]
+    )
+    transport_energy_ratio = round(mem_cost / max(1.0, total_cost), 4)
+    mem_loads = channel_counts["mem_load"]
+    mem_stores = channel_counts["mem_store"]
+    flux_balance = round(min(mem_loads, mem_stores) / max(1, max(mem_loads, mem_stores)), 3)
+
+    top_edges = [
+        {"src": u, "dst": v, "count": _fmt_weight(w), "z_span": abs(_node_z(v) - _node_z(u))}
+        for (u, v), w in sorted(directed_w.items(), key=lambda kv: (-kv[1], kv[0]))[:top_n]
+    ]
+
+    return {
+        "nodes": n_nodes,
+        "directed_edges": len(directed_w),
+        "total_moves": total_edges,
+        "z_layers": z_layer_moves,
+        "channels": {k: v for k, v in channel_counts.items() if v > 0},
+        "transport_energy_ratio": transport_energy_ratio,
+        "mem_flux_balance": flux_balance,
+        "platonic_geometry": platonic_match,
+        "simd_core_geometry": simd_core,
+        "icosahedral_harmonics": {
+            "shell_shares": {k: round(v, 4) for k, v in ico_spec.shell_shares.items()},
+            "dominant_pair": ico_spec.dominant_pair,
+            "spectral_centroid_lambda": round(ico_spec.spectral_centroid_lambda, 4),
+            "dipole_vector": [round(c, 4) for c in ico_spec.dipole_vector],
+        },
+        "top_transport_edges": top_edges,
+        "embedding_3d_top": coords_3d[: min(12, len(coords_3d))],
+        "wire_charge_summary": {
+            "net_charge": round(sum(charges.values(), 0.0), 6),
+            "max_abs_charge": round(max(map(abs, charges.values()), default=0.0), 2),
+            "top_sources": _top_charges(1),
+            "top_sinks": _top_charges(-1),
+        },
+    }
+
+
 _WASM_UNARY: dict[int, str] = {
     0x45: "cmp", 0x50: "cmp",
     0x67: "clz", 0x68: "ctz", 0x69: "popcnt",
@@ -754,26 +1344,44 @@ def _kgram_stats(seq: list[str] | bytes, k: int, *, top_n: int = 5) -> dict[str,
     if n < k:
         return {"dup_coverage_pct": 0.0, "dup_instances": 0, "unique_ratio": 1.0, "top_motifs": []}
     is_bytes = isinstance(seq, (bytes, bytearray))
+    total_grams = n - k + 1
     if is_bytes:
-        grams = [seq[i : i + k] for i in range(n - k + 1)]
+        mv = memoryview(seq)
+        counts = collections.Counter(mv[i : i + k] for i in range(total_grams))
     else:
-        grams = [tuple(seq[i : i + k]) for i in range(n - k + 1)]
-    counts = collections.Counter(grams)
-    dup_positions: set[int] = set()
-    for i, g in enumerate(grams):
-        if counts[g] >= 2:
-            for j in range(i, i + k):
-                dup_positions.add(j)
+        counts = collections.Counter(tuple(seq[i : i + k]) for i in range(total_grams))
+
+    # O(1)-RAM interval merge over sorted duplicate window starts [i, i + k)
+    covered_count = 0
+    covered_end = -1
+    if is_bytes:
+        mv = memoryview(seq)
+        for i in range(total_grams):
+            if counts[mv[i : i + k]] >= 2:
+                start = i if i > covered_end else covered_end
+                end = i + k
+                if end > start:
+                    covered_count += end - start
+                    covered_end = end
+    else:
+        for i in range(total_grams):
+            if counts[tuple(seq[i : i + k])] >= 2:
+                start = i if i > covered_end else covered_end
+                end = i + k
+                if end > start:
+                    covered_count += end - start
+                    covered_end = end
+
     top_motifs: list[dict[str, Any]] = []
     for g, cnt in counts.most_common(top_n):
         if cnt < 2:
             break
-        label = g.hex() if is_bytes else " ; ".join(g)
+        label = bytes(g).hex() if is_bytes else " ; ".join(g)
         top_motifs.append({"count": cnt, "motif": label})
     return {
-        "dup_coverage_pct": round(100.0 * len(dup_positions) / max(1, n), 1),
+        "dup_coverage_pct": round(100.0 * covered_count / max(1, n), 1),
         "dup_instances": sum(cnt - 1 for cnt in counts.values() if cnt >= 2),
-        "unique_ratio": round(len(counts) / max(1, len(grams)), 3),
+        "unique_ratio": round(len(counts) / max(1, total_grams), 3),
         "top_motifs": top_motifs,
     }
 
@@ -833,12 +1441,16 @@ def _extract_macho_text_bytes(path: Path) -> bytes:
     if not shutil.which("otool"):
         return b""
     resolved = str(path.resolve())
-    proc = subprocess.run(
-        ["otool", "-s", "__TEXT", "__text", resolved],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
+    try:
+        proc = subprocess.run(
+            ["otool", "-s", "__TEXT", "__text", resolved],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return b""
     if proc.returncode != 0:
         return b""
     raw = bytearray()
@@ -854,6 +1466,111 @@ def _extract_macho_text_bytes(path: Path) -> bytes:
     return bytes(raw)
 
 
+def disassemble_native_functions(path: Path) -> tuple[str, dict[str, list[tuple[str, str]]]]:
+    """Disassemble native Mach-O/ELF binary partitioned by function symbol name."""
+    try:
+        st = path.stat()
+        if st.st_size > MAX_NATIVE_BINARY_BYTES:
+            return "unknown", {}
+        with path.open("rb") as fh:
+            head = fh.read(4)
+    except OSError:
+        return "unknown", {}
+    fmt = "macho" if head in _MACHO_MAGICS else ("elf" if head == _ELF_MAGIC else "raw")
+    if fmt not in ("macho", "elf"):
+        return "unknown", {}
+    resolved = str(path.resolve())
+    cmd: list[str] | None = None
+    if fmt == "macho" and shutil.which("otool"):
+        cmd = ["otool", "-tv", resolved]
+    elif shutil.which("llvm-objdump"):
+        cmd = ["llvm-objdump", "-d", "--no-show-raw-insn", "--", resolved]
+    elif shutil.which("objdump"):
+        cmd = ["objdump", "-d", "--no-show-raw-insn", "--", resolved]
+    if not cmd:
+        return "unknown", {}
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown", {}
+    if proc.returncode != 0:
+        return "unknown", {}
+
+    funcs: dict[str, list[tuple[str, str]]] = {}
+    cur_sym = "<text>"
+    arm_hits = 0
+    x86_hits = 0
+    for line in proc.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # ELF/objdump function header: `0000000000001234 <symbol>:`
+        m_elf = re.match(r"^[0-9a-fA-F]+\s+<([^>]+)>:$", stripped)
+        if m_elf:
+            cur_sym = m_elf.group(1)
+            funcs.setdefault(cur_sym, [])
+            continue
+        # Mach-O otool function header: `__ZN5prism4sort...:` (does not start with hex addr + tab/space)
+        if stripped.endswith(":") and not re.match(r"^[0-9a-fA-F]+:", stripped) and " " not in stripped:
+            if not stripped.startswith("(") and stripped not in ("(__TEXT,__text)",):
+                cur_sym = stripped[:-1]
+                funcs.setdefault(cur_sym, [])
+                continue
+        m = re.match(r"^[0-9a-fA-F]+:?\s+([a-zA-Z][a-zA-Z0-9_.]*)\s*(.*)$", stripped)
+        if not m:
+            continue
+        op, args = m.group(1), m.group(2).strip()
+        if op in ("file", "Disassembly", "Contents"):
+            continue
+        funcs.setdefault(cur_sym, []).append((op, args))
+        if _ARM64_REG_RX.search(args):
+            arm_hits += 1
+        if _X86_REG_RX.search(args):
+            x86_hits += 1
+
+    # Batch demangle C++ symbols when c++filt is available (graceful fallback otherwise)
+    names = [k for k, v in funcs.items() if v]
+    demangled: dict[str, str] = {n: n for n in names}
+    mangled = [n for n in names if n.startswith(("__Z", "_Z"))]
+    if mangled and shutil.which("c++filt"):
+        try:
+            dp = subprocess.run(["c++filt"], input="\n".join(mangled) + "\n", capture_output=True, text=True, timeout=15)
+            if dp.returncode == 0:
+                lines_d = dp.stdout.splitlines()
+                if len(lines_d) == len(mangled):
+                    demangled.update(zip(mangled, lines_d))
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    out: dict[str, list[tuple[str, str]]] = {}
+    for raw_name in names:
+        clean = demangled.get(raw_name, raw_name)
+        # Disambiguate colliding demangled names cleanly
+        key = clean if clean not in out else f"{clean}@{raw_name}"
+        out[key] = funcs[raw_name]
+    arch = "x86_64" if x86_hits > arm_hits else "arm64"
+    return arch, out
+
+
+def analyze_binary_functions(path: Path, *, min_insns: int = 8, top_n: int = 5) -> dict[str, Any]:
+    """Per-function Binary Prism X-Ray: map_dag + territory_residual + 3D Platonic transport graph."""
+    arch, funcs = disassemble_native_functions(path)
+    results: dict[str, dict[str, Any]] = {}
+    for name, insns in funcs.items():
+        if len(insns) < min_insns:
+            continue
+        map_dag, territory = lift_native_dag(insns, arch=arch, top_n=top_n)
+        transport = lift_transport_graph(insns, arch=arch, top_n=top_n)
+        results[name] = {
+            "instructions": len(insns),
+            "map_dag": map_dag,
+            "territory_residual": territory,
+            "transport_graph": transport,
+        }
+    return {"ok": True, "path": path.name, "arch": arch, "function_count": len(results), "functions": results}
+
+
 def _disassemble_native(path: Path, fmt: str) -> tuple[str, list[tuple[str, str]]]:
     """Disassemble native binary using otool (macOS) or llvm-objdump/objdump (Linux)."""
     resolved = str(path.resolve())
@@ -867,7 +1584,10 @@ def _disassemble_native(path: Path, fmt: str) -> tuple[str, list[tuple[str, str]
     if not cmd:
         return "unknown", []
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown", []
     if proc.returncode != 0:
         return "unknown", []
 
@@ -877,7 +1597,7 @@ def _disassemble_native(path: Path, fmt: str) -> tuple[str, list[tuple[str, str]
     for line in proc.stdout.splitlines():
         stripped = line.strip()
         # Match `0000000000001234  mnemonic  operands` or `1234:  mnemonic  operands`
-        m = re.match(r"^[0-9a-fA-F]+:?\s+([a-zA-Z][a-zA-Z0-9_.]+)\s*(.*)$", stripped)
+        m = re.match(r"^[0-9a-fA-F]+:?\s+([a-zA-Z][a-zA-Z0-9_.]*)\s*(.*)$", stripped)
         if not m:
             continue
         op, args = m.group(1), m.group(2).strip()
@@ -896,7 +1616,7 @@ def _classify_op(op: str) -> str:
     low = op.lower()
     if low.startswith(("f", "v", "scvtf", "fcvtz", "umov", "ld1", "st1", "movsd", "addsd", "mulsd")):
         return "fp_simd"
-    if low.startswith(("b", "cb", "tb", "bl", "ret", "j", "call")):
+    if _CALL_OP_RX.match(low) or _BRANCH_OP_RX.match(low):
         return "branch_call"
     if low.startswith(("ld", "st", "adr", "mov", "lea", "push", "pop")):
         return "mem_load_store"
@@ -939,6 +1659,7 @@ def analyze_binary(path: Path, *, k: int = 6, top_n: int = 5) -> dict[str, Any]:
         classes = dict(collections.Counter(_classify_op(op) for op, _ in insns))
         smear = round(masked_kg["dup_coverage_pct"] / max(0.1, raw_kg["dup_coverage_pct"]), 2)
         map_dag, territory_res = lift_native_dag(insns, arch=arch, top_n=top_n)
+        transport_graph = lift_transport_graph(insns, arch=arch, top_n=top_n)
         return {
             "ok": True,
             "path": path.name,
@@ -958,6 +1679,7 @@ def analyze_binary(path: Path, *, k: int = 6, top_n: int = 5) -> dict[str, Any]:
             "top_composites": masked_kg["top_motifs"],
             "map_dag": map_dag,
             "territory_residual": territory_res,
+            "transport_graph": transport_graph,
         }
 
     # Pure-Python fallback when no disassembler is available

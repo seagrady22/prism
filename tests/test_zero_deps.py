@@ -35,6 +35,16 @@ from prism import (
 from prism.lambdaphone import focus_lambdaphones
 from prism.mcp_server import PrismMCPServer
 from prism.platonic_hz import analyze_source_fft
+from prism import (
+    ComputeQuantity,
+    analyze_function_chemistry,
+    analyze_narrative,
+    balance_flow,
+    check_refactor_conservation,
+    lift_transport_graph,
+    match_platonic_solid,
+    solve_crossover_equilibrium,
+)
 
 src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
 events = extract_skeleton(src, 'app/demo.py')
@@ -54,6 +64,13 @@ assert t2.prefix_intact is True
 cpp_src = '#include <cstdint>\\nnamespace demo { inline int add(int a, int b) noexcept { return a + b; } }\\n'
 cpp_events = extract_skeleton(cpp_src, 'include/demo.hpp')
 assert cpp_events
+assert balance_flow([[2, 0, -2], [0, 2, -1]]) == [(2, 1, 2)]
+assert ComputeQuantity.of(8, bytes=1).format_dims() == 'bytes'
+assert solve_crossover_equilibrium(lambda x: x, lambda x: 2.0, 0.0, 4.0).converged is True
+assert match_platonic_solid([0.0, 4/3, 4/3, 4/3])['nearest_platonic'] == 'tetrahedron'
+assert lift_transport_graph([('ldr', 'x1, [x0]'), ('str', 'x1, [x2]')])['wire_charge_summary']['net_charge'] == 0.0
+assert analyze_function_chemistry(src, 'app/demo.py')
+assert analyze_narrative('Hello world.\\n\\n"Good morning," she said.', include_null=False).total_words > 0
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

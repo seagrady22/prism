@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+import inspect
 import json
 from pathlib import Path
 import random
@@ -516,7 +517,12 @@ def test_prism_skeleton_compresses_libagreement_natively():
     ducked = compress_skeleton(events, sidechain_key_ids=[f"{rel}::link_seat"])
     assert ducked.compressed_total_tokens < comp.compressed_total_tokens
     rendered = render_skeleton(ducked, {rel: src})
-    assert f"{rel}::link_seat" in rendered
+    assert f"## {rel}" in rendered and "::link_seat" in rendered
+    if "group_by_path" in inspect.signature(render_skeleton).parameters:
+        ungrouped = render_skeleton(ducked, {rel: src}, group_by_path=False)
+    else:
+        ungrouped = render_skeleton(ducked, {rel: src}, suppress_repeat_headers=False)
+    assert f"{rel}::link_seat" in ungrouped
     assert estimate_tokens(rendered) < comp.raw_total_tokens
 
     # Exact lossless span hydration on link_seat

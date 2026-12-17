@@ -880,6 +880,121 @@ def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _narrative_main(argv: Sequence[str] | None = None) -> int:
+    from prism.narrative import (
+        analyze_narrative,
+        compare_narratives,
+        format_narrative_comparison,
+        format_narrative_report,
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="prism narrative",
+        description=(
+            "Opt-in zero-dependency prose & literature spectroscopy: blank-line-collapsed "
+            "paragraph FFT, blind Graph Laplacian content hubs, quoted-vs-unquoted subtext "
+            "phase delta, and 20-bin Fourier phase chords."
+        ),
+    )
+    parser.add_argument("paths", nargs="+", type=Path, help="Prose/literature files to analyze (.txt, .md).")
+    parser.add_argument("--segments", type=int, default=8, help="Chronological narrative arc slices (default: 8).")
+    parser.add_argument("--hub-vocab", type=int, default=64, help="Vocab cap for blind Graph Laplacian (default: 64).")
+    parser.add_argument("--query", default="", help="Optional Granular Cloud motif query across the input file(s).")
+    parser.add_argument("--budget", type=int, default=600, help="Token budget for --query Granular Cloud (default: 600).")
+    parser.add_argument("--compare", action="store_true", help="Print compact cross-work comparison table for multiple files.")
+    parser.add_argument("--no-null", action="store_true", help="Skip shuffled null controls for faster batch runs.")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON.")
+    args = parser.parse_args(argv)
+
+    reports = []
+    sources_map: dict[str, str] = {}
+    name_counts: dict[str, int] = {}
+    for p in args.paths:
+        name_counts[p.name] = name_counts.get(p.name, 0) + 1
+    for p in args.paths:
+        if not p.is_file():
+            parser.error(f"not a readable file: {p}")
+        text = p.read_text(encoding="utf-8", errors="replace")
+        src_key = str(p) if name_counts.get(p.name, 0) > 1 else p.name
+        sources_map[src_key] = text
+        reports.append(
+            analyze_narrative(
+                text,
+                title=p.stem.replace("_", " ").replace("-", " ").title(),
+                path=str(p),
+                segments=max(1, args.segments),
+                hub_vocab=max(16, args.hub_vocab),
+                include_null=not bool(args.no_null),
+            )
+        )
+
+    cloud_res = None
+    if args.query.strip():
+        from prism.synth import granular_cloud
+
+        cloud_res = granular_cloud(
+            sources_map,
+            args.query.strip(),
+            window=1,
+            budget_tokens=max(100, args.budget),
+            max_grains=12,
+        )
+
+    if args.as_json:
+        payload: dict[str, Any] = {
+            "reports": [r.to_dict() for r in reports],
+        }
+        if len(reports) > 1 or args.compare:
+            payload["comparison"] = compare_narratives(reports)
+        if cloud_res is not None:
+            payload["granular_cloud"] = cloud_res
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.compare and len(reports) > 1:
+        print(format_narrative_comparison(reports))
+    else:
+        for idx, r in enumerate(reports):
+            if idx > 0:
+                print()
+            print(format_narrative_report(r))
+        if len(reports) > 1:
+            print()
+            print(format_narrative_comparison(reports))
+
+    if cloud_res is not None:
+        print()
+        print(cloud_res["cloud"])
+    return 0
+
+
+def _chem_main(argv: Sequence[str] | None = None) -> int:
+    from prism.func_chem import analyze_paths_chemistry, format_chemistry_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism chem",
+        description="Conceptual Physics & Chemistry of Functions: 2D Periodic Table (Compute Atoms x Systems Invariants), blind valences, isomers, reactions, and 3D binary Platonic transport geometry.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--binary", default=None, help="Optional compiled .o/.dylib/.so binary to fuse 3D Platonic transport physics.")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    parser.add_argument("--max-rows", type=int, default=40, help="Maximum function rows to display (default: 40).")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    if args.binary and not Path(args.binary).is_file():
+        parser.error(f"not a readable binary file: {args.binary}")
+    if args.max_rows < 1:
+        parser.error("--max-rows must be >= 1")
+    rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        print(format_chemistry_report(rep, max_rows=args.max_rows))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -887,12 +1002,14 @@ def _print_help() -> None:
         "  prism xray [path]        Run 60-second compression, cycle, hub, and scar X-Ray (alias: audit)\n"
         "  prism focus [repo]       Rank top-K files for a task via N-Lambdaphone (BM25 + graph + sibling + git)\n"
         "  prism phase-delta <path> Audit Name-vs-Prime Phase Delta (lying/drifted names vs blind body; alias: drift)\n"
+        "  prism chem <paths>       2D Function Physics/Chemistry (Compute Atoms x Invariants + 3D binary Platonic geometry)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
         "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"
+        "  prism narrative <paths>  Opt-in prose/literature spectroscopy (subtext delta, Laplacian hubs, chords)\n"
         "  prism hub                Launch local agent brokerage & Control Deck\n\n"
         "Shortcut: `prism <file_or_dir> [--task '...'] [--blind]` runs `skeleton` directly."
     )
@@ -911,6 +1028,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _focus_main(rest)
     if cmd in ("phase-delta", "drift"):
         return _phase_delta_main(rest)
+    if cmd in ("chem", "chemistry"):
+        return _chem_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):
@@ -926,6 +1045,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if cmd == "log":
         from prism.log_filter import main as log_main
         return int(log_main(rest) or 0)
+    if cmd == "narrative":
+        return _narrative_main(rest)
     if cmd == "hub":
         from prism.hub import main as hub_main
         return int(hub_main(rest) or 0)

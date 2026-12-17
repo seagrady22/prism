@@ -178,6 +178,53 @@ __all__ = [
     "analyze_name_prime_delta",
     "audit_source_phase_delta",
     "format_phase_delta_report",
+    "DialogueNarrationSplit",
+    "ParagraphFFTSpectrum",
+    "StructuralHubReport",
+    "SubtextPhaseDelta",
+    "NarrativeChord",
+    "NarrativeChordReport",
+    "NarrativeBandSpectrum",
+    "NarrativeArcSlice",
+    "NarrativeReport",
+    "split_paragraphs",
+    "split_dialogue_narration",
+    "analyze_paragraph_fft",
+    "analyze_structural_hubs",
+    "analyze_subtext_phase_delta",
+    "extract_narrative_chords",
+    "compute_narrative_band_spectrum",
+    "analyze_narrative_arc",
+    "extract_narrative_skeleton",
+    "analyze_narrative",
+    "compare_narratives",
+    "format_narrative_report",
+    "format_narrative_comparison",
+    "COMPUTE_ATOMS",
+    "INVARIANT_ELEMENTS",
+    "FunctionMolecule",
+    "FunctionIsomer",
+    "FunctionReaction",
+    "UnitError",
+    "ComputeQuantity",
+    "ConservationIssue",
+    "ConservationReport",
+    "CrossoverResult",
+    "classify_blind_valence",
+    "analyze_function_chemistry",
+    "analyze_paths_chemistry",
+    "find_isomers",
+    "find_reactions",
+    "format_chemistry_report",
+    "check_refactor_conservation",
+    "balance_flow",
+    "solve_crossover_equilibrium",
+    "PLATONIC_SOLID_SPECTRA",
+    "TRANSPORT_12_CHANNELS",
+    "match_platonic_solid",
+    "lift_transport_graph",
+    "disassemble_native_functions",
+    "analyze_binary_functions",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -308,6 +355,59 @@ _BLIND_PRIME_EXPORTS = frozenset({
     "audit_source_phase_delta",
     "format_phase_delta_report",
 })
+_NARRATIVE_EXPORTS = frozenset({
+    "DialogueNarrationSplit",
+    "ParagraphFFTSpectrum",
+    "StructuralHubReport",
+    "SubtextPhaseDelta",
+    "NarrativeChord",
+    "NarrativeChordReport",
+    "NarrativeBandSpectrum",
+    "NarrativeArcSlice",
+    "NarrativeReport",
+    "split_paragraphs",
+    "split_dialogue_narration",
+    "analyze_paragraph_fft",
+    "analyze_structural_hubs",
+    "analyze_subtext_phase_delta",
+    "extract_narrative_chords",
+    "compute_narrative_band_spectrum",
+    "analyze_narrative_arc",
+    "extract_narrative_skeleton",
+    "analyze_narrative",
+    "compare_narratives",
+    "format_narrative_report",
+    "format_narrative_comparison",
+})
+_FUNC_CHEM_EXPORTS = frozenset({
+    "COMPUTE_ATOMS",
+    "INVARIANT_ELEMENTS",
+    "FunctionMolecule",
+    "FunctionIsomer",
+    "FunctionReaction",
+    "UnitError",
+    "ComputeQuantity",
+    "ConservationIssue",
+    "ConservationReport",
+    "CrossoverResult",
+    "classify_blind_valence",
+    "analyze_function_chemistry",
+    "analyze_paths_chemistry",
+    "find_isomers",
+    "find_reactions",
+    "format_chemistry_report",
+    "check_refactor_conservation",
+    "balance_flow",
+    "solve_crossover_equilibrium",
+})
+_BINARY_XRAY_EXPORTS = frozenset({
+    "PLATONIC_SOLID_SPECTRA",
+    "TRANSPORT_12_CHANNELS",
+    "match_platonic_solid",
+    "lift_transport_graph",
+    "disassemble_native_functions",
+    "analyze_binary_functions",
+})
 
 
 def __getattr__(name: str):
@@ -350,4 +450,13 @@ def __getattr__(name: str):
     if name in _BLIND_PRIME_EXPORTS:
         from prism import blind_prime
         return getattr(blind_prime, name)
+    if name in _NARRATIVE_EXPORTS:
+        from prism import narrative
+        return getattr(narrative, name)
+    if name in _FUNC_CHEM_EXPORTS:
+        from prism import func_chem
+        return getattr(func_chem, name)
+    if name in _BINARY_XRAY_EXPORTS:
+        from prism import binary_xray
+        return getattr(binary_xray, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

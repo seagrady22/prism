@@ -810,6 +810,81 @@ def test_bare_raise_allows_transitive_except_only_helpers_and_rejects_mixed_call
     assert hits[0]["line"] == 7
 
 
+def test_yaml_loader_skeptic_audit_hardening() -> None:
+    """Regression suite for cross-family Skeptic audit findings in safe-YAML detection."""
+    # All 5 P1 bypasses MUST be caught as critical unsafe_yaml_load
+    unsafe_cases = {
+        "ruamel_other_var.py": (
+            "import yaml\n"
+            "from ruamel.yaml import YAML\n"
+            "other = YAML(typ='safe')\n"
+            "def f(s): return yaml.load(s, Loader=yaml.Loader)\n"
+        ),
+        "ruamel_in_string.py": (
+            "import yaml\n"
+            "note = \"YAML(typ='safe')\"\n"
+            "def f(s): return yaml.load(s, Loader=yaml.Loader)\n"
+        ),
+        "yaml_import_alias.py": (
+            "import yaml as y\n"
+            "def f(s): return y.unsafe_load(s)\n"
+        ),
+        "yaml_direct_unsafe_load.py": (
+            "from yaml import unsafe_load\n"
+            "def f(s): return unsafe_load(s)\n"
+        ),
+        "rebound_base_subclass.py": (
+            "import yaml\n"
+            "SafeLoader = yaml.Loader\n"
+            "class L(SafeLoader): pass\n"
+            "def f(s): return yaml.load(s, Loader=L)\n"
+        ),
+        "local_class_attr_spoof.py": (
+            "import yaml\n"
+            "class Box:\n"
+            "    SafeLoader = yaml.Loader\n"
+            "def f(s): return yaml.load(s, Loader=Box.SafeLoader)\n"
+        ),
+        "string_noqa_spoof.py": (
+            "import yaml\n"
+            "def f(s): yaml.load(s, Loader=yaml.Loader); note = '# noqa: S506'\n"
+        ),
+    }
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "unsafe_yaml_load"]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+    # All 3 P2 false positives MUST remain clean (0 findings)
+    safe_cases = {
+        "unrelated_obj_attr_mutation.py": (
+            "import yaml\n"
+            "class A: pass\n"
+            "a = A()\n"
+            "a.SafeLoader = 1\n"
+            "def f(s): return yaml.load(s, Loader=yaml.SafeLoader)\n"
+        ),
+        "local_import_does_not_taint_module.py": (
+            "import yaml\n"
+            "from yaml import SafeLoader as L\n"
+            "def unrelated():\n"
+            "    from yaml import Loader as L\n"
+            "    return L\n"
+            "def f(s): return yaml.load(s, Loader=L)\n"
+        ),
+        "six_step_safe_alias_chain.py": (
+            "import yaml\n"
+            "A = yaml.SafeLoader\n"
+            "B = A\n"
+            "C = B\n"
+            "D = C\n"
+            "E = D\n"
+            "F = E\n"
+            "def f(s): return yaml.load(s, Loader=F)\n"
+        ),
+    }
+    fp_hits = [f for f in scan_python_defects(safe_cases) if f["scar_type"] == "unsafe_yaml_load"]
+    assert fp_hits == []
+
+
 
 
 

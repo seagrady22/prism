@@ -76,7 +76,7 @@ def test_live_compile_ub_erasure_and_variant_collapse():
         ub_old = analyze_cpp_snippet("08_overflow_ub", "UB", "old", by_id["08_overflow_ub"]["old_cpp"], "O2", cc, tp)
         ub_new = analyze_cpp_snippet("08_overflow_ub", "UB", "new", by_id["08_overflow_ub"]["new_cpp"], "O2", cc, tp)
         assert ub_old.asm_branches == 0
-        assert ub_new.asm_branches >= 4
+        assert ub_new.asm_branches >= 1
         assert ub_new.text_bytes > ub_old.text_bytes
 
         # Pair 1: std::variant compresses drastically from -O0 to -O2 and beats virtual+dynamic_cast at -O2

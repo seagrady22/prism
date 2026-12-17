@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+import io
 from pathlib import Path
 import re
+import tokenize
 from typing import Any, Mapping, Sequence
 
 from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS, SE_TWELVE_BINS
@@ -371,6 +373,44 @@ def _has_nested_quantifier_redos(pattern: str) -> bool:
     return False
 
 
+def _comment_noqa_s506_lines(src: str) -> set[int]:
+    """Return 1-based line numbers carrying `# noqa: S506` inside an actual Python COMMENT token."""
+    out: set[int] = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.COMMENT and "# noqa: S506" in tok.string:
+                out.add(tok.start[0])
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return out
+
+
+def _ruamel_yaml_ctor_safety(expr: ast.AST | None, *, has_ruamel_import: bool) -> str | None:
+    """Classify `YAML(...)` / `ruamel.yaml.YAML(...)` constructor calls as 'safe', 'unsafe', or None."""
+    if not isinstance(expr, ast.Call):
+        return None
+    fn = expr.func
+    is_yaml_ctor = (
+        (isinstance(fn, ast.Name) and fn.id == "YAML")
+        or (isinstance(fn, ast.Attribute) and fn.attr == "YAML")
+    )
+    if not is_yaml_ctor:
+        return None
+    typ_val: str | None = None
+    for kw in expr.keywords:
+        if kw.arg == "typ" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+            typ_val = kw.value.value
+    if typ_val is None and expr.args and isinstance(expr.args[0], ast.Constant) and isinstance(expr.args[0].value, str):
+        typ_val = expr.args[0].value
+    if typ_val == "unsafe":
+        return "unsafe"
+    if typ_val in ("safe", "rt"):
+        return "safe"
+    if typ_val is None and has_ruamel_import:
+        return "safe"
+    return None
+
+
 def _file_has_safe_ruamel_yaml(code_no_comments: str) -> bool:
     if re.search(r"YAML\s*\([^)]*typ\s*=\s*['\"]unsafe['\"]", code_no_comments):
         return False
@@ -400,8 +440,7 @@ def _scan_one_python_file(
     findings: list[dict[str, Any]] = []
     raw_data_filter = "data_filter" in code_no_comments
     has_data_filter_guard = raw_data_filter and _guard_trusted("data_filter_guard")
-    raw_safe_ruamel = _file_has_safe_ruamel_yaml(code_no_comments)
-    has_safe_ruamel = raw_safe_ruamel and _guard_trusted("ruamel_safe_yaml_guard")
+    noqa_s506_lines = _comment_noqa_s506_lines(src)
 
     def line_text(lineno: int) -> str:
         return lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
@@ -426,22 +465,51 @@ def _scan_one_python_file(
     base_safe_yaml_loaders: frozenset[str] = frozenset({"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"})
     safe_yaml_loaders: set[str] = set(base_safe_yaml_loaders)
     safe_yaml_loader_funcs: set[str] = set()
-    monkeypatched_yaml_attrs: set[str] = set()
+    monkeypatched_yaml_attrs: set[tuple[str | None, str]] = set()
+    yaml_module_aliases: set[str] = {"yaml"}
+    yaml_direct_load_funcs: dict[str, str] = {}
+    safe_ruamel_vars: set[str] = set()
+    unsafe_ruamel_vars: set[str] = set()
+    has_ruamel_import = False
+    local_class_names: set[str] = set()
     tarfile_vars: set[str] = set()
-    class_bases: list[tuple[str, list[tuple[str, str]]]] = []
+    class_bases: list[tuple[str, list[tuple[str, str | None, str]]]] = []
     func_defs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     module_assign_nodes: list[ast.Assign | ast.AnnAssign] = []
     module_unsafe_names: set[str] = set()
     module_func_def_names: set[str] = set()
 
+    def _attr_root_name(expr: ast.AST) -> str | None:
+        cur = expr
+        while isinstance(cur, ast.Attribute):
+            cur = cur.value
+        return cur.id if isinstance(cur, ast.Name) else None
+
+    def _is_attr_monkeypatched(recv: str | None, attr: str) -> bool:
+        return (recv, attr) in monkeypatched_yaml_attrs or (None, attr) in monkeypatched_yaml_attrs
+
+    def _is_yaml_receiver(expr: ast.AST) -> bool:
+        root = _attr_root_name(expr)
+        if root is None or root in local_class_names:
+            return False
+        if root in yaml_module_aliases:
+            return True
+        if isinstance(expr, ast.Attribute) and expr.attr in ("yaml", "cyaml"):
+            return True
+        return False
+
     def _is_safe_loader_value(v: ast.AST, safe_names: set[str], *, allow_ext_suffix: bool = False) -> bool:
         if isinstance(v, ast.Attribute):
-            if v.attr in monkeypatched_yaml_attrs:
+            recv = v.value.id if isinstance(v.value, ast.Name) else None
+            root = _attr_root_name(v.value)
+            if _is_attr_monkeypatched(recv, v.attr) or (root is not None and _is_attr_monkeypatched(root, v.attr)):
                 return False
-            # Attribute access (e.g. `yaml.Loader`) must match real PyYAML safe loader names only,
-            # never local import aliases like `from yaml import SafeLoader as Loader`!
+            if root is not None and root in local_class_names:
+                return False
+            # Attribute access (e.g. `yaml.SafeLoader`, `y.SafeLoader`, `yaml.cyaml.CSafeLoader`) must match
+            # real PyYAML safe loader names from a yaml-module receiver (never `Box.SafeLoader` or `yaml.Loader`).
             if v.attr in base_safe_yaml_loaders:
-                return True
+                return _is_yaml_receiver(v.value)
             return allow_ext_suffix and v.attr.endswith(("SafeLoader", "BaseLoader"))
         if isinstance(v, ast.Name):
             if v.id in safe_names:
@@ -463,7 +531,8 @@ def _scan_one_python_file(
             and len(v.args) in (2, 3)
             and isinstance(v.args[1], ast.Constant)
             and isinstance(v.args[1].value, str)
-            and v.args[1].value not in monkeypatched_yaml_attrs
+            and _is_yaml_receiver(v.args[0])
+            and not _is_attr_monkeypatched(_attr_root_name(v.args[0]), v.args[1].value)
             and v.args[1].value in base_safe_yaml_loaders
         ):
             if len(v.args) == 2:
@@ -586,7 +655,7 @@ def _scan_one_python_file(
                 unsafe_locals.add(sub.name)
         local_safe: set[str] = local_imported_safe - unsafe_locals
         tainted: set[str] = set(unsafe_locals)
-        for _ in range(4):
+        for _ in range(max(8, len(simple_assigns) + 2)):
             known = (enclosing_safe - tainted) | local_safe
             next_safe: set[str] = set(local_imported_safe)
             next_tainted: set[str] = set(unsafe_locals)
@@ -622,6 +691,15 @@ def _scan_one_python_file(
         return False
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "ruamel.yaml" or alias.name.startswith("ruamel.yaml."):
+                    has_ruamel_import = True
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and (node.module == "ruamel.yaml" or node.module.startswith("ruamel.yaml.")):
+                has_ruamel_import = True
+
+    for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
             for sub in ast.walk(node):
                 ln = getattr(sub, "lineno", None)
@@ -631,31 +709,14 @@ def _scan_one_python_file(
                 module_unsafe_names.add(node.name)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             func_defs.append(node)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module == "yaml":
-                for alias in node.names:
-                    bound = alias.asname or alias.name
-                    if alias.name in base_safe_yaml_loaders:
-                        safe_yaml_loaders.add(bound)
-                    else:
-                        module_unsafe_names.add(bound)
-            else:
-                for alias in node.names:
-                    bound = alias.asname or alias.name
-                    if alias.name.endswith(("SafeLoader", "BaseLoader")):
-                        safe_yaml_loaders.add(bound)
-                    else:
-                        module_unsafe_names.add(bound)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                module_unsafe_names.add(alias.asname or alias.name.split(".", 1)[0])
         elif isinstance(node, ast.ClassDef):
-            base_specs: list[tuple[str, str]] = []
+            local_class_names.add(node.name)
+            base_specs: list[tuple[str, str | None, str]] = []
             for b in node.bases:
                 if isinstance(b, ast.Name):
-                    base_specs.append(("name", b.id))
+                    base_specs.append(("name", None, b.id))
                 elif isinstance(b, ast.Attribute):
-                    base_specs.append(("attr", b.attr))
+                    base_specs.append(("attr", _attr_root_name(b.value), b.attr))
             if base_specs:
                 class_bases.append((node.name, base_specs))
             else:
@@ -679,14 +740,30 @@ def _scan_one_python_file(
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
                 if isinstance(tgt, ast.Attribute):
-                    monkeypatched_yaml_attrs.add(tgt.attr)
+                    recv = tgt.value.id if isinstance(tgt.value, ast.Name) else None
+                    monkeypatched_yaml_attrs.add((recv, tgt.attr))
+            ruamel_state = _ruamel_yaml_ctor_safety(node.value, has_ruamel_import=has_ruamel_import)
+            if ruamel_state is not None:
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        if ruamel_state == "safe":
+                            safe_ruamel_vars.add(tgt.id)
+                        else:
+                            unsafe_ruamel_vars.add(tgt.id)
             if _is_tarfile_open_call(node.value):
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Name):
                         tarfile_vars.add(tgt.id)
         elif isinstance(node, ast.AnnAssign):
             if isinstance(node.target, ast.Attribute):
-                monkeypatched_yaml_attrs.add(node.target.attr)
+                recv = node.target.value.id if isinstance(node.target.value, ast.Name) else None
+                monkeypatched_yaml_attrs.add((recv, node.target.attr))
+            ruamel_state = _ruamel_yaml_ctor_safety(node.value, has_ruamel_import=has_ruamel_import)
+            if ruamel_state is not None and isinstance(node.target, ast.Name):
+                if ruamel_state == "safe":
+                    safe_ruamel_vars.add(node.target.id)
+                else:
+                    unsafe_ruamel_vars.add(node.target.id)
         elif (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -695,7 +772,9 @@ def _scan_one_python_file(
             and isinstance(node.args[1], ast.Constant)
             and isinstance(node.args[1].value, str)
         ):
-            monkeypatched_yaml_attrs.add(node.args[1].value)
+            recv = node.args[0].id if isinstance(node.args[0], ast.Name) else None
+            monkeypatched_yaml_attrs.add((recv, node.args[1].value))
+    safe_ruamel_vars -= unsafe_ruamel_vars
 
     # Collect module-scope (including module-level if/try/with, excluding function/class bodies) assignments
     def _collect_module_scope_stmts(stmts: list[ast.stmt]):
@@ -721,6 +800,29 @@ def _scan_one_python_file(
     for mst in _collect_module_scope_stmts(tree.body):
         if isinstance(mst, (ast.Assign, ast.AnnAssign)):
             module_assign_nodes.append(mst)
+        elif isinstance(mst, ast.ImportFrom):
+            if mst.module == "yaml":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name in base_safe_yaml_loaders:
+                        safe_yaml_loaders.add(bound)
+                    else:
+                        module_unsafe_names.add(bound)
+                    if alias.name in ("load", "unsafe_load"):
+                        yaml_direct_load_funcs[bound] = alias.name
+            else:
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name.endswith(("SafeLoader", "BaseLoader")):
+                        safe_yaml_loaders.add(bound)
+                    else:
+                        module_unsafe_names.add(bound)
+        elif isinstance(mst, ast.Import):
+            for alias in mst.names:
+                bound = alias.asname or alias.name.split(".", 1)[0]
+                module_unsafe_names.add(bound)
+                if alias.name == "yaml":
+                    yaml_module_aliases.add(bound)
     # Collect same-file call sites relative to `except` spans with fixed-point transitive propagation
     # so 1-hop and multi-hop helpers exclusively invoked from `except` (e.g. `_handle_execution_error`
     # -> `_check_execution_error`) and `shutil.rmtree` `onerror`/`onexc` callbacks are not flagged
@@ -768,41 +870,36 @@ def _scan_one_python_file(
                     if ln is not None:
                         except_helper_lines.add(ln)
                         except_ctx_lines.add(ln)
-    # Fixed-point propagation for subclasses of SafeLoader / BaseLoader.
-    # Attribute bases (`yaml.Loader`) only match real PyYAML safe loaders (`base_safe_yaml_loaders`),
-    # preventing `from yaml import SafeLoader as Loader; class Custom(yaml.Loader)` from passing.
-    def _is_safe_base(kind: str, bname: str) -> bool:
-        if kind == "attr":
-            return bname not in monkeypatched_yaml_attrs and bname in base_safe_yaml_loaders
-        return bname in safe_yaml_loaders
-
-    changed = True
-    while changed:
-        changed = False
-        for cname, bspecs in class_bases:
-            if cname not in safe_yaml_loaders and any(_is_safe_base(k, bn) for k, bn in bspecs):
-                safe_yaml_loaders.add(cname)
-                changed = True
-    for cname, bspecs in class_bases:
-        if not any(_is_safe_base(k, bn) for k, bn in bspecs):
-            module_unsafe_names.add(cname)
     for st in tree.body:
         if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
             module_func_def_names.add(st.name)
 
-    # Track module-scope safe YAML loader aliases with chained-alias fixed-point propagation,
-    # disqualifying any name bound/rebound to a non-safe value anywhere at module scope or via `global`,
-    # or shadowed by a module-level `def SafeLoader(...)`.
+    # Track module-scope safe YAML loader aliases and SafeLoader subclasses jointly in a
+    # fixed-point convergence loop so:
+    # - `SafeLoader = yaml.Loader; class L(SafeLoader): pass` NEVER propagates safety, AND
+    # - arbitrarily long safe alias chains `A = yaml.SafeLoader; B = A; ...; F = E` converge.
     global_mutated_names: set[str] = set()
     for fd in func_defs:
         for sub in _iter_func_body_nodes(fd.body):
             if isinstance(sub, ast.Global):
                 global_mutated_names.update(sub.names)
-    base_and_subclasses = set(safe_yaml_loaders) - module_unsafe_names - global_mutated_names - module_func_def_names
+
+    def _is_safe_base(kind: str, root: str | None, bname: str, known_safe: set[str]) -> bool:
+        if kind == "attr":
+            if _is_attr_monkeypatched(root, bname):
+                return False
+            if root is not None and root in local_class_names:
+                return False
+            return bname in base_safe_yaml_loaders and (root is None or root in yaml_module_aliases)
+        return bname in known_safe
+
+    seed_safe = set(safe_yaml_loaders) - module_unsafe_names - global_mutated_names - module_func_def_names
     alias_safe: set[str] = set()
+    subclass_safe: set[str] = set()
     unsafe_alias_names: set[str] = set(module_unsafe_names) | global_mutated_names | module_func_def_names
-    for _ in range(4):
-        known = (base_and_subclasses - unsafe_alias_names) | alias_safe
+    max_fp_iters = max(8, len(module_assign_nodes) + len(class_bases) + 2)
+    for _ in range(max_fp_iters):
+        known = (seed_safe - unsafe_alias_names) | alias_safe | subclass_safe
         next_safe: set[str] = set()
         next_unsafe: set[str] = set(module_unsafe_names) | global_mutated_names | module_func_def_names
         for anode in module_assign_nodes:
@@ -828,16 +925,25 @@ def _scan_one_python_file(
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             next_unsafe.add(inner.id)
         next_safe -= next_unsafe
-        if next_safe == alias_safe and next_unsafe == unsafe_alias_names:
+        known_for_classes = (seed_safe - next_unsafe) | next_safe | subclass_safe
+        next_sub: set[str] = set()
+        for cname, bspecs in class_bases:
+            if any(_is_safe_base(k, rt, bn, known_for_classes) for k, rt, bn in bspecs):
+                next_sub.add(cname)
+            else:
+                next_unsafe.add(cname)
+        next_sub -= next_unsafe
+        if next_safe == alias_safe and next_sub == subclass_safe and next_unsafe == unsafe_alias_names:
             break
         alias_safe = next_safe
+        subclass_safe = next_sub
         unsafe_alias_names = next_unsafe
     # Keep non-func unsafe bindings (imports, classes, assigns, global mutations) for disqualifying
     # shadowed helpers, while adding `module_func_def_names` only to `module_unsafe_names` so
     # `def SafeLoader(...)` cannot be passed as Loader=SafeLoader.
     unsafe_top_level_funcs: set[str] = set(module_unsafe_names) | global_mutated_names
     module_unsafe_names.update(unsafe_alias_names)
-    safe_yaml_loaders = (base_and_subclasses - module_unsafe_names) | alias_safe
+    safe_yaml_loaders = (seed_safe - module_unsafe_names) | alias_safe | subclass_safe
 
     # Track top-level helper functions whose every return path provably returns a SafeLoader/BaseLoader
     # (e.g. SkyPilot's `def _get_safe_loader()`). Disqualify any function name rebound/shadowed anywhere
@@ -1212,14 +1318,22 @@ def _scan_one_python_file(
                         "safe_archive_and_paths",
                     )
 
-            # 8f. `yaml.load(text)` / `yaml.unsafe_load(text)` without SafeLoader (ignoring `ruamel.yaml.YAML(typ='safe')`)
+            # 8f. `yaml.load(text)` / `yaml.unsafe_load(text)` (including import aliases `import yaml as y`,
+            # `from yaml import load, unsafe_load`), respecting receiver-bound `ruamel.yaml.YAML(typ='safe'|'rt')`.
+            yaml_call_kind: str | None = None
+            raw_safe_ruamel_call = False
             if (
                 isinstance(fn, ast.Attribute)
                 and isinstance(fn.value, ast.Name)
-                and fn.value.id == "yaml"
                 and fn.attr in ("load", "unsafe_load")
-                and (fn.attr == "unsafe_load" or not has_safe_ruamel)
+                and (fn.value.id in yaml_module_aliases or fn.value.id in safe_ruamel_vars)
             ):
+                yaml_call_kind = fn.attr
+                raw_safe_ruamel_call = fn.attr == "load" and fn.value.id in safe_ruamel_vars
+            elif isinstance(fn, ast.Name) and fn.id in yaml_direct_load_funcs:
+                yaml_call_kind = yaml_direct_load_funcs[fn.id]
+
+            if yaml_call_kind is not None and not (raw_safe_ruamel_call and _guard_trusted("ruamel_safe_yaml_guard")):
                 scope_safe = call_scope_safe.get(id(node), safe_yaml_loaders)
                 scope_unsafe = call_scope_unsafe.get(id(node), set())
 
@@ -1238,9 +1352,9 @@ def _scan_one_python_file(
                         return False
                     return _is_safe_loader_value(expr, scope_safe, allow_ext_suffix=True)
 
-                raw_noqa = fn.attr != "unsafe_load" and ("# noqa: S506" in line_text(node.lineno))
+                raw_noqa = yaml_call_kind != "unsafe_load" and (node.lineno in noqa_s506_lines)
                 has_safe_loader = raw_noqa and _guard_trusted("noqa_s506_guard")
-                if fn.attr != "unsafe_load":
+                if yaml_call_kind != "unsafe_load":
                     for kw in node.keywords:
                         if kw.arg == "Loader" and _is_safe_loader_expr(kw.value):
                             has_safe_loader = True
@@ -1248,7 +1362,7 @@ def _scan_one_python_file(
                         has_safe_loader = True
                 if not has_safe_loader:
                     override_note = ""
-                    if fn.attr != "unsafe_load" and raw_safe_ruamel and not has_safe_ruamel:
+                    if yaml_call_kind != "unsafe_load" and raw_safe_ruamel_call and not _guard_trusted("ruamel_safe_yaml_guard"):
                         override_note = " [guard disqualified: ruamel_safe_yaml_guard]"
                     elif raw_noqa and not _guard_trusted("noqa_s506_guard"):
                         override_note = " [guard disqualified: noqa_s506_guard]"
@@ -1256,7 +1370,7 @@ def _scan_one_python_file(
                         "unsafe_yaml_load",
                         "critical",
                         node.lineno,
-                        f"`yaml.{fn.attr}()` called without SafeLoader/BaseLoader (arbitrary object deserialization CWE-502){override_note}",
+                        f"`yaml.{yaml_call_kind}()` called without SafeLoader/BaseLoader (arbitrary object deserialization CWE-502){override_note}",
                         "safe_eval_and_parsers",
                     )
 
