@@ -1049,6 +1049,36 @@ def _thermo_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _isomers_main(argv: Sequence[str] | None = None) -> int:
+    from prism.isomers import analyze_paths_isomers, format_isomer_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism isomers",
+        description="Structural Isomers & Chiral Symmetry: 1-WL gauge-equivalent clones, same-formula isomer families, and [guard, sink] commutator order inversions.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--min-ops", type=int, default=5, help="Minimum op count per function to fingerprint (default: 5).")
+    parser.add_argument("--top", type=int, default=12, help="Maximum entries per section to report (default: 12).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    if args.min_ops < 1:
+        parser.error("--min-ops must be >= 1")
+    if args.top < 1:
+        parser.error("--top must be >= 1")
+    rep = analyze_paths_isomers(args.paths, min_ops=args.min_ops, top_k=args.top)
+    if rep["files_analyzed"] == 0 and rep.get("unreadable_paths"):
+        print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        print(format_isomer_report(rep))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1059,6 +1089,7 @@ def _print_help() -> None:
         "  prism chem <paths>       2D Function Physics/Chemistry (Compute Atoms x Invariants + 3D binary Platonic geometry)\n"
         "  prism topo <paths>       Harmonic Topology (Betti, cut-sets, Cheeger, waveguide, group delay; alias: harmonics)\n"
         "  prism thermo <paths>     Info Thermodynamics (entropy, JS/MI, rate-distortion, Gibbs, Landauer; alias: entropy, gibbs)\n"
+        "  prism isomers <paths>    Structural Isomers (1-WL gauge clones, isomer families, chiral order; alias: symmetry, clones)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1090,6 +1121,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _topology_main(rest)
     if cmd in ("thermo", "entropy", "gibbs"):
         return _thermo_main(rest)
+    if cmd in ("isomers", "symmetry", "clones"):
+        return _isomers_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

@@ -859,6 +859,7 @@ class TagTeamPlan:
     lambdaphone_focus: dict[str, Any] = field(default_factory=dict)
     topology: dict[str, Any] = field(default_factory=dict)
     thermo: dict[str, Any] = field(default_factory=dict)
+    isomers: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -886,6 +887,7 @@ class TagTeamPlan:
             "evolutionary_ms": self.evolutionary_ms,
             "topology": self.topology,
             "thermo": self.thermo,
+            "isomers": self.isomers,
             "workers": workers_out,
         }
         if self.lambdaphone_focus:
@@ -1949,6 +1951,66 @@ def plan_tag_team(
         "cross_language_couplings": [c.to_dict() for c in cross_mi_all[:6]],
     }
 
+    from prism.isomers import detect_structural_isomers
+
+    all_ev_list = [ev for evs in ev_by_ev_lbl.values() for ev in evs]
+    ev_id_to_canon_path: dict[str, str] = {
+        ev.event_id: ev_to_canon.get(ev.path, ev.path) for ev in all_ev_list
+    }
+    ev_id_to_canon_id: dict[str, str] = {}
+    for ev in all_ev_list:
+        cpath = ev_to_canon.get(ev.path, ev.path)
+        prefix = f"{ev.path}::"
+        if ev.event_id.startswith(prefix):
+            ev_id_to_canon_id[ev.event_id] = cpath + "::" + ev.event_id[len(prefix) :]
+        else:
+            ev_id_to_canon_id[ev.event_id] = ev.event_id
+
+    try:
+        iso_rep = detect_structural_isomers(all_ev_list, sources_by_ev, min_ops=6, top_k=None)
+    except Exception:
+        iso_rep = None
+
+    if iso_rep is not None:
+        clone_groups_raw = [
+            (
+                group,
+                [(m, ev_id_to_canon_id.get(m, m), ev_id_to_canon_path.get(m, m.rsplit("::", 1)[0])) for m in group.members],
+            )
+            for group in iso_rep.gauge_clone_groups
+        ]
+        clone_groups = [
+            {**group.to_dict(), "members": [cid for _, cid, _ in mem_info]}
+            for group, mem_info in clone_groups_raw
+        ]
+        inversions = [
+            {
+                **inv.to_dict(),
+                "event_id": ev_id_to_canon_id.get(inv.event_id, inv.event_id),
+                "path": ev_to_canon.get(inv.path, inv.path),
+            }
+            for inv in iso_rep.chiral_inversions
+        ]
+        isomers_summary = {
+            "clone_group_count": iso_rep.clone_group_count,
+            "clone_member_count": iso_rep.clone_member_count,
+            "isomer_group_count": iso_rep.isomer_group_count,
+            "chiral_inversion_count": iso_rep.chiral_inversion_count,
+            "gauge_clone_groups": clone_groups[:6],
+            "chiral_inversions": inversions[:6],
+        }
+    else:
+        clone_groups_raw = []
+        inversions = []
+        isomers_summary = {
+            "clone_group_count": 0,
+            "clone_member_count": 0,
+            "isomer_group_count": 0,
+            "chiral_inversion_count": 0,
+            "gauge_clone_groups": [],
+            "chiral_inversions": [],
+        }
+
     topo_summary: dict[str, Any] = {
         "betti_0": topo.betti_0,
         "betti_1": topo.betti_1,
@@ -1969,6 +2031,30 @@ def plan_tag_team(
     heme_set = {ev_to_canon.get(r["file"], r["file"]) for r in evo_ms.get("heme_core", ())}
 
     owner_by_path = {p: wp.worker_id for wp in worker_plans for p in wp.owned_paths}
+    clones_by_worker: dict[str, list[str]] = {}
+    for _, mem_info in clone_groups_raw:
+        owners = [(cid, owner_by_path.get(cpath)) for _, cid, cpath in mem_info]
+        distinct_owners = sorted({ow for _, ow in owners if ow is not None})
+        if len(distinct_owners) < 2:
+            continue
+        for owner in distinct_owners:
+            peers = clones_by_worker.setdefault(owner, [])
+            for cid, other in owners:
+                if len(peers) >= 2:
+                    break
+                if other and other != owner and cid not in peers:
+                    peers.append(cid)
+
+    chiral_by_worker: dict[str, list[str]] = {}
+    for inv in inversions:
+        owner = owner_by_path.get(inv["path"])
+        if owner is None:
+            continue
+        guards = chiral_by_worker.setdefault(owner, [])
+        guard = f"CHIRAL_ORDER({inv['rule_id']}): {inv['path']}:L{inv['sink_line']}"
+        if len(guards) < 2 and guard not in guards:
+            guards.append(guard)
+
     wires_by_worker: dict[str, dict[str, str]] = {}
     for c in cross_mi_all:
         owner_a = owner_by_path.get(c.file_a)
@@ -2009,6 +2095,8 @@ def plan_tag_team(
         if owned_bridges:
             guards_extra.append(f"BRIDGE_SEAM(single-wire): {', '.join(owned_bridges)}")
         guards_extra.extend(list(wires_by_worker.get(wp.worker_id, {}).values())[:2])
+        guards_extra.extend(f"ISOMER_CLONE(sync): {m}" for m in clones_by_worker.get(wp.worker_id, ()))
+        guards_extra.extend(chiral_by_worker.get(wp.worker_id, ()))
         if guards_extra:
             guard_line = "# BIO-GUARD: " + " | ".join(guards_extra) + "\n"
             head, sep, tail = wp.brief_text.rpartition("# TAG-TEAM HANDOFF")
@@ -2062,6 +2150,7 @@ def plan_tag_team(
         },
         topology=topo_summary,
         thermo=thermo_summary,
+        isomers=isomers_summary,
         lambdaphone_focus=lambdaphone_focus,
     )
 

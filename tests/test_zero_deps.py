@@ -64,6 +64,9 @@ from prism import (
     compute_js_divergence,
     evaluate_gibbs_refactor,
     optimize_rate_distortion_budget,
+    audit_chiral_commutators,
+    classify_counterpoint_pair,
+    wl_graph_hash,
 )
 
 src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
@@ -107,6 +110,9 @@ assert compute_js_divergence('a b', 'c d').js_divergence_bits == 1.0
 assert compute_cross_language_mi({'a.py': 'LIVE_HEADER_LEN = 128; STATIC_CALL_HIJACKED = 1', 'b.rs': 'const LIVE_HEADER_LEN: usize = 128; const X: &str = "STATIC_CALL_HIJACKED";'}, cross_language_only=True)
 assert optimize_rate_distortion_budget([RateDistortionItem('e1', 5, 15, 50, 100.0)], 60).efficiency_rd == 1.0
 assert evaluate_gibbs_refactor({'a': ['b'], 'c': ['d']}, {'g1': ['a', 'b'], 'g2': ['c', 'd']}).spontaneous is True
+assert wl_graph_hash({'a': ['b']}).graph_hash == wl_graph_hash({'x': ['y']}).graph_hash
+assert classify_counterpoint_pair('def f(p):\\n    verify_sha256(p)\\n    import_module(p)\\n', 'def f(p):\\n    import_module(p)\\n    verify_sha256(p)\\n').classification == 'RETROGRADE_CHIRAL'
+assert audit_chiral_commutators('def f(p):\\n    import_module(p)\\n    verify_sha256(p)\\n')[0].rule_id == 'verify_before_import'
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

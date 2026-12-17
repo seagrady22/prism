@@ -108,6 +108,7 @@ from prism.synth import (
     phaser_order_events,
 )
 from prism.harmonics import measure_group_delay
+from prism.isomers import detect_structural_isomers
 from prism.thermo import measure_landauer_erasure
 from prism.radiation import measure_event_radiation
 from prism.skeleton import (
@@ -151,7 +152,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.9.0"
+SERVER_VERSION = "0.10.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -3113,6 +3114,7 @@ class PrismMCPServer:
         imd_info: dict[str, Any] = {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
         gd_meta: dict[str, Any] | None = None
         thermo_meta: dict[str, Any] | None = None
+        isomers_meta: dict[str, Any] | None = None
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         demand_info: dict[str, Any] | None = None
         gut_info: dict[str, Any] | None = None
@@ -3451,6 +3453,21 @@ class PrismMCPServer:
                         "erasure_ratio": le.erasure_ratio,
                         "mean_entropy_bits": le.mean_entropy_bits,
                     }
+                try:
+                    iso_rep = detect_structural_isomers(skel_events, skel_sources, min_ops=6, top_k=6)
+                    if (
+                        iso_rep.clone_group_count
+                        or iso_rep.isomer_group_count
+                        or iso_rep.chiral_inversion_count
+                    ):
+                        isomers_meta = {
+                            "clone_groups": iso_rep.clone_group_count,
+                            "clone_members": iso_rep.clone_member_count,
+                            "isomer_groups": iso_rep.isomer_group_count,
+                            "chiral_inversions": iso_rep.chiral_inversion_count,
+                        }
+                except Exception:
+                    isomers_meta = None
             if multi_file_bus_duck:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
@@ -3760,6 +3777,7 @@ class PrismMCPServer:
             or sk_info["active"]
             or gd_meta is not None
             or (thermo_meta is not None and thermo_meta["erasure_ratio"] > 0.0)
+            or isomers_meta is not None
         ):
             fx_meta: dict[str, Any] = {
                 "fm_signals": fm_signals,
@@ -3780,6 +3798,8 @@ class PrismMCPServer:
                 fx_meta["group_delay"] = gd_meta
             if thermo_meta is not None:
                 fx_meta["thermo"] = thermo_meta
+            if isomers_meta is not None:
+                fx_meta["isomers"] = isomers_meta
             result["fx"] = fx_meta
         if include_event_ids:
             result["event_ids"] = included_ids

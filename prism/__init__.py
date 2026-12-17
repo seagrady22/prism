@@ -274,6 +274,20 @@ __all__ = [
     "measure_landauer_erasure",
     "analyze_paths_thermo",
     "format_thermo_report",
+    "COMMUTATOR_PAIRS",
+    "WLSignature",
+    "FunctionFingerprint",
+    "ChiralInversion",
+    "CounterpointComparison",
+    "IsomerGroup",
+    "IsomerReport",
+    "wl_graph_hash",
+    "fingerprint_function_structure",
+    "audit_chiral_commutators",
+    "classify_counterpoint_pair",
+    "detect_structural_isomers",
+    "analyze_paths_isomers",
+    "format_isomer_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -512,6 +526,22 @@ _THERMO_EXPORTS = frozenset({
     "analyze_paths_thermo",
     "format_thermo_report",
 })
+_ISOMERS_EXPORTS = frozenset({
+    "COMMUTATOR_PAIRS",
+    "WLSignature",
+    "FunctionFingerprint",
+    "ChiralInversion",
+    "CounterpointComparison",
+    "IsomerGroup",
+    "IsomerReport",
+    "wl_graph_hash",
+    "fingerprint_function_structure",
+    "audit_chiral_commutators",
+    "classify_counterpoint_pair",
+    "detect_structural_isomers",
+    "analyze_paths_isomers",
+    "format_isomer_report",
+})
 
 
 def __getattr__(name: str):
@@ -572,4 +602,7 @@ def __getattr__(name: str):
     if name in _THERMO_EXPORTS:
         from prism import thermo
         return getattr(thermo, name)
+    if name in _ISOMERS_EXPORTS:
+        from prism import isomers
+        return getattr(isomers, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
