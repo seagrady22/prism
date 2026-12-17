@@ -72,6 +72,13 @@ from prism import (
     compute_impulse_response,
     compute_wasserstein_1d,
 )
+from prism.stoich import (
+    analyze_rational_meter,
+    analyze_stoichiometry,
+    audit_resource_stoichiometry,
+    balance_reaction,
+    bjorklund_rhythm,
+)
 
 src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
 events = extract_skeleton(src, 'app/demo.py')
@@ -121,6 +128,16 @@ assert abs(analyze_absorbing_containment({'req': ['auth', 'exec'], 'auth': ['saf
 assert compute_impulse_response({'a': ['b'], 'b': ['a']}, ['a'], gain=1.2, steps=16).bibo_stable is False
 assert analyze_catalysis_and_bottlenecks({'a': ['hub'], 'hub': ['b']}).catalysts[0].node == 'hub'
 assert abs(compute_wasserstein_1d([1.0, 2.0], [4.0, 5.0]).distance_w1 - 3.0) < 1e-12
+_rx = balance_reaction([{'H': 2}, {'O': 2}], [{'H': 2, 'O': 1}])
+assert _rx.status == 'UNIQUE_BALANCED' and _rx.reactant_coeffs == (2, 1) and _rx.product_coeffs == (2,)
+_st = analyze_stoichiometry([[-1, 1], [1, -1]])
+assert _st.rank == 1 and len(_st.conservation_laws) == 1 and _st.balance_ratio == 1.0
+assert bjorklund_rhythm(3, 8) == (1, 0, 0, 1, 0, 0, 1, 0)
+_mt = analyze_rational_meter({'a': [0.5, 0.5], 'b': [0.25, 0.5]})
+assert _mt.conserved_voices == ('a',) and _mt.drifting_voices == ('b',) and _mt.all_conserved is False
+_leak = audit_resource_stoichiometry({'a.py': 'def f(p):\\n    fh = open(p)\\n    return fh\\n'})
+assert _leak.functions_with_ops == 1 and _leak.unbalanced_species == ('file_handle',)
+assert audit_resource_stoichiometry({'a.py': 'def f(p):\\n    fh = open(p)\\n    fh.close()\\n'}).unbalanced_species == ()
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

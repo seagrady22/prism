@@ -861,6 +861,7 @@ class TagTeamPlan:
     thermo: dict[str, Any] = field(default_factory=dict)
     isomers: dict[str, Any] = field(default_factory=dict)
     kinetics: dict[str, Any] = field(default_factory=dict)
+    stoich: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -890,6 +891,7 @@ class TagTeamPlan:
             "thermo": self.thermo,
             "isomers": self.isomers,
             "kinetics": self.kinetics,
+            "stoich": self.stoich,
             "workers": workers_out,
         }
         if self.lambdaphone_focus:
@@ -2054,6 +2056,40 @@ def plan_tag_team(
     except Exception:
         pass
 
+    stoich_summary: dict[str, Any] = {
+        "status": "ok",
+        "balance_ratio": 1.0,
+        "rank": 0,
+        "conserved_moieties": 0,
+        "unbalanced_species": [],
+        "leak_files": [],
+    }
+    try:
+        from prism.stoich import audit_resource_stoichiometry
+
+        audit = audit_resource_stoichiometry(sources_by_canonical)
+        stoich_summary = {
+            "status": "partial" if audit.parse_errors else "ok",
+            "balance_ratio": audit.stoichiometry.balance_ratio,
+            "rank": audit.stoichiometry.rank,
+            "conserved_moieties": len(audit.stoichiometry.conservation_laws),
+            "unbalanced_species": list(audit.unbalanced_species),
+            "leak_files": sorted({
+                function.rsplit("::", 1)[0]
+                for function, _, _delta in audit.positive_leaks
+            }),
+        }
+    except Exception as exc:
+        stoich_summary = {
+            "status": "error",
+            "error": type(exc).__name__,
+            "balance_ratio": None,
+            "rank": 0,
+            "conserved_moieties": 0,
+            "unbalanced_species": [],
+            "leak_files": [],
+        }
+
     topo_summary: dict[str, Any] = {
         "betti_0": topo.betti_0,
         "betti_1": topo.betti_1,
@@ -2141,6 +2177,13 @@ def plan_tag_team(
         guards_extra.extend(f"ISOMER_CLONE(sync): {m}" for m in clones_by_worker.get(wp.worker_id, ()))
         guards_extra.extend(chiral_by_worker.get(wp.worker_id, ()))
         guards_extra.extend([g for path, g in catalyst_guards.items() if path in wp.owned_paths][:2])
+        owned_leaks = [
+            p.replace("\r", "\\r").replace("\n", "\\n")
+            for p in wp.owned_paths
+            if p in stoich_summary["leak_files"]
+        ][:3]
+        if owned_leaks:
+            guards_extra.append(f"STOICH_LEAK(check resource release): {', '.join(owned_leaks)}")
         if guards_extra:
             guard_line = "# BIO-GUARD: " + " | ".join(guards_extra) + "\n"
             head, sep, tail = wp.brief_text.rpartition("# TAG-TEAM HANDOFF")
@@ -2196,6 +2239,7 @@ def plan_tag_team(
         thermo=thermo_summary,
         isomers=isomers_summary,
         kinetics=kinetics_summary,
+        stoich=stoich_summary,
         lambdaphone_focus=lambdaphone_focus,
     )
 

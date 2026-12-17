@@ -153,7 +153,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.11.0"
+SERVER_VERSION = "0.12.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -3180,6 +3180,7 @@ class PrismMCPServer:
         thermo_meta: dict[str, Any] | None = None
         isomers_meta: dict[str, Any] | None = None
         kinetics_meta: dict[str, Any] | None = None
+        stoich_meta: dict[str, Any] | None = None
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         demand_info: dict[str, Any] | None = None
         gut_info: dict[str, Any] | None = None
@@ -3546,6 +3547,20 @@ class PrismMCPServer:
                         }
                     except Exception:
                         kinetics_meta = None
+                if sources_by_canonical and len(sources_by_canonical) <= 64:
+                    try:
+                        from prism.stoich import audit_resource_stoichiometry
+
+                        st_audit = audit_resource_stoichiometry(sources_by_canonical)
+                        if st_audit.functions_with_ops > 0:
+                            stoich_meta = {
+                                "balance_ratio": st_audit.stoichiometry.balance_ratio,
+                                "conserved_moieties": len(st_audit.stoichiometry.conservation_laws),
+                                "unbalanced_species": len(st_audit.unbalanced_species),
+                                "rank": st_audit.stoichiometry.rank,
+                            }
+                    except Exception:
+                        stoich_meta = None
             if multi_file_bus_duck:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
@@ -3860,6 +3875,7 @@ class PrismMCPServer:
                 kinetics_meta is not None
                 and (not kinetics_meta["bibo_stable"] or kinetics_meta["top_catalyst_betweenness"] > 0.0)
             )
+            or stoich_meta is not None
         ):
             fx_meta: dict[str, Any] = {
                 "fm_signals": fm_signals,
@@ -3884,6 +3900,8 @@ class PrismMCPServer:
                 fx_meta["isomers"] = isomers_meta
             if kinetics_meta is not None:
                 fx_meta["kinetics"] = kinetics_meta
+            if stoich_meta is not None:
+                fx_meta["stoich"] = stoich_meta
             result["fx"] = fx_meta
         if include_event_ids:
             result["event_ids"] = included_ids

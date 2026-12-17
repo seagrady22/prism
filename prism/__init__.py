@@ -8,6 +8,8 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
+__version__ = "0.12.0"
+
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
     SE_BIN_KEYS,
@@ -299,6 +301,19 @@ __all__ = [
     "compute_wasserstein_1d",
     "analyze_paths_kinetics",
     "format_kinetics_report",
+    "StoichiometryReport",
+    "ReactionBalanceReport",
+    "RationalMeterReport",
+    "ResourceAuditReport",
+    "rational_rref",
+    "rational_nullspace",
+    "analyze_stoichiometry",
+    "balance_reaction",
+    "bjorklund_rhythm",
+    "analyze_rational_meter",
+    "audit_resource_stoichiometry",
+    "analyze_paths_stoich",
+    "format_stoich_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -568,6 +583,22 @@ _KINETICS_EXPORTS = frozenset({
     "format_kinetics_report",
 })
 
+_STOICH_EXPORTS = frozenset({
+    "StoichiometryReport",
+    "ReactionBalanceReport",
+    "RationalMeterReport",
+    "ResourceAuditReport",
+    "rational_rref",
+    "rational_nullspace",
+    "analyze_stoichiometry",
+    "balance_reaction",
+    "bjorklund_rhythm",
+    "analyze_rational_meter",
+    "audit_resource_stoichiometry",
+    "analyze_paths_stoich",
+    "format_stoich_report",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
@@ -633,4 +664,7 @@ def __getattr__(name: str):
     if name in _KINETICS_EXPORTS:
         from prism import kinetics
         return getattr(kinetics, name)
+    if name in _STOICH_EXPORTS:
+        from prism import stoich
+        return getattr(stoich, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

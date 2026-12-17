@@ -1115,6 +1115,33 @@ def _kinetics_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _stoich_main(argv: Sequence[str] | None = None) -> int:
+    from prism.stoich import analyze_paths_stoich, format_stoich_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism stoich",
+        description="Exact Rational Stoichiometry: Q-nullspace conserved moieties, flux cycles, and acquire/release resource balance.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    rep = analyze_paths_stoich(args.paths)
+    if rep.get("unreadable_paths"):
+        print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
+        return 1
+    if rep.get("parse_errors"):
+        print(f"error: failed to parse input path(s): {', '.join(rep['parse_errors'])}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        print(format_stoich_report(rep))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1127,6 +1154,7 @@ def _print_help() -> None:
         "  prism thermo <paths>     Info Thermodynamics (entropy, JS/MI, rate-distortion, Gibbs, Landauer; alias: entropy, gibbs)\n"
         "  prism isomers <paths>    Structural Isomers (1-WL gauge clones, isomer families, chiral order; alias: symmetry, clones)\n"
         "  prism kinetics <paths>   Reaction Kinetics (catalysts, bottlenecks, containment, BIBO impulse; alias: blast, impulse)\n"
+        "  prism stoich <paths>     Exact Stoichiometry (Q-nullspace conservation, acquire/release balance; alias: balance, conserve)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1162,6 +1190,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _isomers_main(rest)
     if cmd in ("kinetics", "blast", "impulse"):
         return _kinetics_main(rest)
+    if cmd in ("stoich", "balance", "conserve"):
+        return _stoich_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):
