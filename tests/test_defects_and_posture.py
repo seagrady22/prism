@@ -1589,6 +1589,122 @@ def test_bare_raise_allows_stdlib_logging_handler_handle_error() -> None:
             "    def handleError(self, record):\n"
             "        raise\n"
         ),
+        "import_role_collision_handler.py": (
+            "from logging import Handler\n"
+            "import logging as Handler\n"
+            "class Sub(Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "class_level_alias_handle_error.py": (
+            "import logging\n"
+            "class Sub(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+            "    cb = handleError\n"
+        ),
+    }
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "bare_raise_outside_except"]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+
+def test_bare_raise_allows_stdlib_socketserver_handle_error() -> None:
+    """`socketserver.BaseServer.handle_error(self, request, client_address)` (e.g. Werkzeug serving.py) is clean; spoofed or externally referenced overrides fail closed."""
+    clean_cases = {
+        "werkzeug_http_server.py": (
+            "import socketserver\n"
+            "from http.server import HTTPServer\n"
+            "class BaseWSGIServer(HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        if self.passthrough_errors:\n"
+            "            raise\n"
+            "        return super().handle_error(request, client_address)\n"
+        ),
+        "socketserver_tcp_server.py": (
+            "import socketserver\n"
+            "class MyServer(socketserver.TCPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+        ),
+        "http_sibling_import.py": (
+            "import http.server\n"
+            "import http.client\n"
+            "class MyServer(http.server.ThreadingHTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+        ),
+        "wsgiref_server.py": (
+            "from wsgiref.simple_server import WSGIServer\n"
+            "class MyWSGI(WSGIServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "bare_raise_outside_except"] == []
+
+    unsafe_cases = {
+        "non_server_class.py": (
+            "class Custom:\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+        ),
+        "wrong_arity.py": (
+            "from http.server import HTTPServer\n"
+            "class MyServer(HTTPServer):\n"
+            "    def handle_error(self, request):\n"
+            "        raise\n"
+        ),
+        "called_outside_except.py": (
+            "from http.server import HTTPServer\n"
+            "class MyServer(HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+            "def trigger(s):\n"
+            "    s.handle_error(None, None)\n"
+        ),
+        "indirect_ref_outside_except.py": (
+            "from http.server import HTTPServer\n"
+            "class MyServer(HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+            "cb = MyServer.handle_error\n"
+        ),
+        "rebound_role_collision.py": (
+            "from http.server import HTTPServer\n"
+            "import socketserver as HTTPServer\n"
+            "class MyServer(HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+        ),
+        "monkeypatched_http_server.py": (
+            "import http.server\n"
+            "http.server.HTTPServer = object\n"
+            "class MyServer(http.server.HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+        ),
+        "wildcard_import_server.py": (
+            "from http.server import HTTPServer\n"
+            "from mylib import *\n"
+            "class MyServer(HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+        ),
+        "nested_def_in_handle_error.py": (
+            "from http.server import HTTPServer\n"
+            "class MyServer(HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        def bad():\n"
+            "            raise\n"
+            "        return bad\n"
+        ),
+        "class_level_alias_server_handle_error.py": (
+            "from http.server import HTTPServer\n"
+            "class MyServer(HTTPServer):\n"
+            "    def handle_error(self, request, client_address):\n"
+            "        raise\n"
+            "    cb = handle_error\n"
+        ),
     }
     hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "bare_raise_outside_except"]
     assert {h["file"] for h in hits} == set(unsafe_cases.keys())

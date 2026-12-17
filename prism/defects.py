@@ -1050,9 +1050,12 @@ def _scan_one_python_file(
         yaml_module_aliases.add("yaml")
     # Collect same-file call sites relative to `except` spans with fixed-point transitive propagation
     # so 1-hop and multi-hop helpers exclusively invoked from `except` (e.g. `_handle_execution_error`
-    # -> `_check_execution_error`), `shutil.rmtree` `onerror`/`onexc` callbacks, and stdlib
-    # `logging.Handler.handleError(self, record)` overrides (invoked from `Handler.emit`'s `except`)
-    # are not flagged for bare `raise`, while helpers also called outside `except` remain flagged.
+    # -> `_check_execution_error`), `shutil.rmtree` `onerror`/`onexc` callbacks, stdlib
+    # `logging.Handler.handleError(self, record)` overrides (invoked from `Handler.emit`'s `except`),
+    # and stdlib `socketserver.BaseServer.handle_error(self, request, client_address)` overrides
+    # (including `http.server.HTTPServer` / `wsgiref.simple_server.WSGIServer`, invoked from
+    # `BaseServer._handle_request_noblock` / `process_request`'s `except`) are not flagged for bare
+    # `raise`, while helpers also called or referenced outside `except` remain flagged.
     _STDLIB_LOGGING_HANDLERS = frozenset(
         {
             "Handler",
@@ -1074,17 +1077,52 @@ def _scan_one_python_file(
             "QueueHandler",
         }
     )
+    _STDLIB_SOCKETSERVER_CLASSES = frozenset(
+        {
+            "BaseServer",
+            "TCPServer",
+            "UDPServer",
+            "UnixStreamServer",
+            "UnixDatagramServer",
+            "ThreadingTCPServer",
+            "ThreadingUDPServer",
+            "ThreadingUnixStreamServer",
+            "ThreadingUnixDatagramServer",
+            "ForkingTCPServer",
+            "ForkingUDPServer",
+            "ForkingUnixStreamServer",
+            "ForkingUnixDatagramServer",
+        }
+    )
+    _STDLIB_HTTP_SERVER_CLASSES = frozenset({"HTTPServer", "ThreadingHTTPServer"})
+    _STDLIB_WSGI_SERVER_CLASSES = frozenset({"WSGIServer"})
+
     logging_mod_aliases: set[str] = set()
     logging_handlers_aliases: set[str] = set()
     # Map bound local class name -> original stdlib logging handler attr name (e.g. {"SH": "StreamHandler"})
     logging_handler_classes: dict[str, str] = {}
-    logging_rebound_names: set[str] = set(module_rebound_yaml_names)
+    socketserver_mod_aliases: set[str] = set()
+    http_pkg_aliases: set[str] = set()
+    http_server_aliases: set[str] = set()
+    wsgiref_pkg_aliases: set[str] = set()
+    wsgiref_simple_aliases: set[str] = set()
+    # Map bound local class name -> (stdlib_module, original_class_name)
+    stdlib_server_classes: dict[str, tuple[str, str]] = {}
+    stdlib_cb_rebound_names: set[str] = set(module_rebound_yaml_names)
+    stdlib_cb_bound_roles: dict[str, tuple[str, ...]] = {}
     has_module_wildcard_import = False
+
+    def _record_stdlib_binding(bound: str, role: tuple[str, ...]) -> None:
+        prev = stdlib_cb_bound_roles.get(bound)
+        if prev is not None and prev != role:
+            stdlib_cb_rebound_names.add(bound)
+        else:
+            stdlib_cb_bound_roles[bound] = role
 
     def _collect_module_block_def_names(stmts: list[ast.stmt]) -> None:
         for st in stmts:
             if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                logging_rebound_names.add(st.name)
+                stdlib_cb_rebound_names.add(st.name)
             elif isinstance(st, ast.If):
                 _collect_module_block_def_names(st.body)
                 _collect_module_block_def_names(st.orelse)
@@ -1105,22 +1143,49 @@ def _scan_one_python_file(
 
     _collect_module_block_def_names(tree.body)
 
-    logging_mutated_attrs: set[str] = {attr for _, attr in monkeypatched_yaml_attrs}
+    stdlib_cb_mutated_attrs: set[str] = {attr for _, attr in monkeypatched_yaml_attrs}
     for mst in _collect_module_scope_stmts(tree.body):
         if isinstance(mst, ast.Import):
             for alias in mst.names:
                 bound = alias.asname or alias.name.split(".", 1)[0]
                 if alias.name == "logging":
+                    _record_stdlib_binding(bound, ("mod", "logging"))
                     logging_mod_aliases.add(bound)
                 elif alias.name == "logging.handlers":
                     if alias.asname:
+                        _record_stdlib_binding(alias.asname, ("mod", "logging.handlers"))
                         logging_handlers_aliases.add(alias.asname)
                     else:
+                        _record_stdlib_binding("logging", ("mod", "logging"))
                         logging_mod_aliases.add("logging")
                 elif alias.name.startswith("logging.") and not alias.asname:
+                    _record_stdlib_binding("logging", ("mod", "logging"))
                     logging_mod_aliases.add("logging")
+                elif alias.name == "socketserver":
+                    _record_stdlib_binding(bound, ("mod", "socketserver"))
+                    socketserver_mod_aliases.add(bound)
+                elif alias.name == "http.server":
+                    if alias.asname:
+                        _record_stdlib_binding(alias.asname, ("mod", "http.server"))
+                        http_server_aliases.add(alias.asname)
+                    else:
+                        _record_stdlib_binding("http", ("pkg", "http"))
+                        http_pkg_aliases.add("http")
+                elif (alias.name == "http" or alias.name.startswith("http.")) and not alias.asname:
+                    _record_stdlib_binding("http", ("pkg", "http"))
+                    http_pkg_aliases.add("http")
+                elif alias.name == "wsgiref.simple_server":
+                    if alias.asname:
+                        _record_stdlib_binding(alias.asname, ("mod", "wsgiref.simple_server"))
+                        wsgiref_simple_aliases.add(alias.asname)
+                    else:
+                        _record_stdlib_binding("wsgiref", ("pkg", "wsgiref"))
+                        wsgiref_pkg_aliases.add("wsgiref")
+                elif (alias.name == "wsgiref" or alias.name.startswith("wsgiref.")) and not alias.asname:
+                    _record_stdlib_binding("wsgiref", ("pkg", "wsgiref"))
+                    wsgiref_pkg_aliases.add("wsgiref")
                 else:
-                    logging_rebound_names.add(bound)
+                    stdlib_cb_rebound_names.add(bound)
         elif isinstance(mst, ast.ImportFrom):
             if any(alias.name == "*" for alias in mst.names):
                 has_module_wildcard_import = True
@@ -1128,31 +1193,74 @@ def _scan_one_python_file(
                 for alias in mst.names:
                     bound = alias.asname or alias.name
                     if alias.name == "handlers":
+                        _record_stdlib_binding(bound, ("mod", "logging.handlers"))
                         logging_handlers_aliases.add(bound)
                     elif alias.name in _STDLIB_LOGGING_HANDLERS:
+                        _record_stdlib_binding(bound, ("cls", "logging", alias.name))
                         logging_handler_classes[bound] = alias.name
                     else:
-                        logging_rebound_names.add(bound)
+                        stdlib_cb_rebound_names.add(bound)
             elif mst.level == 0 and mst.module == "logging.handlers":
                 for alias in mst.names:
                     bound = alias.asname or alias.name
                     if alias.name in _STDLIB_LOGGING_HANDLERS:
+                        _record_stdlib_binding(bound, ("cls", "logging.handlers", alias.name))
                         logging_handler_classes[bound] = alias.name
                     else:
-                        logging_rebound_names.add(bound)
+                        stdlib_cb_rebound_names.add(bound)
+            elif mst.level == 0 and mst.module == "socketserver":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name in _STDLIB_SOCKETSERVER_CLASSES:
+                        _record_stdlib_binding(bound, ("cls", "socketserver", alias.name))
+                        stdlib_server_classes[bound] = ("socketserver", alias.name)
+                    else:
+                        stdlib_cb_rebound_names.add(bound)
+            elif mst.level == 0 and mst.module == "http":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name == "server":
+                        _record_stdlib_binding(bound, ("mod", "http.server"))
+                        http_server_aliases.add(bound)
+                    else:
+                        stdlib_cb_rebound_names.add(bound)
+            elif mst.level == 0 and mst.module == "http.server":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name in _STDLIB_HTTP_SERVER_CLASSES:
+                        _record_stdlib_binding(bound, ("cls", "http.server", alias.name))
+                        stdlib_server_classes[bound] = ("http.server", alias.name)
+                    else:
+                        stdlib_cb_rebound_names.add(bound)
+            elif mst.level == 0 and mst.module == "wsgiref":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name == "simple_server":
+                        _record_stdlib_binding(bound, ("mod", "wsgiref.simple_server"))
+                        wsgiref_simple_aliases.add(bound)
+                    else:
+                        stdlib_cb_rebound_names.add(bound)
+            elif mst.level == 0 and mst.module == "wsgiref.simple_server":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name in _STDLIB_WSGI_SERVER_CLASSES:
+                        _record_stdlib_binding(bound, ("cls", "wsgiref.simple_server", alias.name))
+                        stdlib_server_classes[bound] = ("wsgiref.simple_server", alias.name)
+                    else:
+                        stdlib_cb_rebound_names.add(bound)
             else:
                 for alias in mst.names:
-                    logging_rebound_names.add(alias.asname or alias.name)
+                    stdlib_cb_rebound_names.add(alias.asname or alias.name)
         elif isinstance(mst, ast.Delete):
             for dt in mst.targets:
                 for inner in ast.walk(dt):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Del):
-                        logging_rebound_names.add(inner.id)
+                        stdlib_cb_rebound_names.add(inner.id)
                     elif isinstance(inner, ast.Attribute) and isinstance(inner.ctx, ast.Del):
-                        logging_mutated_attrs.add(inner.attr)
+                        stdlib_cb_mutated_attrs.add(inner.attr)
     for node_mut in ast.walk(tree):
         if isinstance(node_mut, ast.Attribute) and isinstance(node_mut.ctx, (ast.Store, ast.Del)):
-            logging_mutated_attrs.add(node_mut.attr)
+            stdlib_cb_mutated_attrs.add(node_mut.attr)
         elif (
             isinstance(node_mut, ast.Call)
             and isinstance(node_mut.func, ast.Name)
@@ -1160,11 +1268,11 @@ def _scan_one_python_file(
             and len(node_mut.args) >= 2
         ):
             if isinstance(node_mut.args[1], ast.Constant) and isinstance(node_mut.args[1].value, str):
-                logging_mutated_attrs.add(node_mut.args[1].value)
+                stdlib_cb_mutated_attrs.add(node_mut.args[1].value)
             elif isinstance(node_mut.args[0], ast.Name):
-                logging_rebound_names.add(node_mut.args[0].id)
+                stdlib_cb_rebound_names.add(node_mut.args[0].id)
             elif isinstance(node_mut.args[0], ast.Attribute):
-                logging_mutated_attrs.add(node_mut.args[0].attr)
+                stdlib_cb_mutated_attrs.add(node_mut.args[0].attr)
 
     def _is_stdlib_logging_handler_base(base: ast.expr) -> bool:
         if has_module_wildcard_import:
@@ -1173,33 +1281,81 @@ def _scan_one_python_file(
             orig_attr = logging_handler_classes.get(base.id)
             return (
                 orig_attr is not None
-                and base.id not in logging_rebound_names
-                and orig_attr not in logging_mutated_attrs
+                and base.id not in stdlib_cb_rebound_names
+                and orig_attr not in stdlib_cb_mutated_attrs
             )
         if isinstance(base, ast.Attribute) and base.attr in _STDLIB_LOGGING_HANDLERS:
-            if base.attr in logging_mutated_attrs:
+            if base.attr in stdlib_cb_mutated_attrs:
                 return False
             val = base.value
             if isinstance(val, ast.Name):
                 return (
                     val.id in (logging_mod_aliases | logging_handlers_aliases)
-                    and val.id not in logging_rebound_names
+                    and val.id not in stdlib_cb_rebound_names
                 )
             if (
                 isinstance(val, ast.Attribute)
                 and val.attr == "handlers"
-                and "handlers" not in logging_mutated_attrs
+                and "handlers" not in stdlib_cb_mutated_attrs
                 and isinstance(val.value, ast.Name)
                 and val.value.id in logging_mod_aliases
-                and val.value.id not in logging_rebound_names
+                and val.value.id not in stdlib_cb_rebound_names
             ):
                 return True
         return False
 
+    def _is_stdlib_socketserver_base(base: ast.expr) -> bool:
+        if has_module_wildcard_import:
+            return False
+        if isinstance(base, ast.Name):
+            spec = stdlib_server_classes.get(base.id)
+            if spec is None or base.id in stdlib_cb_rebound_names:
+                return False
+            mod_name, orig_attr = spec
+            if orig_attr in stdlib_cb_mutated_attrs:
+                return False
+            if mod_name == "http.server" and "server" in stdlib_cb_mutated_attrs:
+                return False
+            if mod_name == "wsgiref.simple_server" and "simple_server" in stdlib_cb_mutated_attrs:
+                return False
+            return True
+        if isinstance(base, ast.Attribute):
+            if base.attr in stdlib_cb_mutated_attrs:
+                return False
+            val = base.value
+            if isinstance(val, ast.Name) and val.id not in stdlib_cb_rebound_names:
+                if base.attr in _STDLIB_SOCKETSERVER_CLASSES and val.id in socketserver_mod_aliases:
+                    return True
+                if base.attr in _STDLIB_HTTP_SERVER_CLASSES and val.id in http_server_aliases:
+                    return "server" not in stdlib_cb_mutated_attrs
+                if base.attr in _STDLIB_WSGI_SERVER_CLASSES and val.id in wsgiref_simple_aliases:
+                    return "simple_server" not in stdlib_cb_mutated_attrs
+            elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name):
+                if val.value.id in stdlib_cb_rebound_names:
+                    return False
+                if (
+                    base.attr in _STDLIB_HTTP_SERVER_CLASSES
+                    and val.attr == "server"
+                    and "server" not in stdlib_cb_mutated_attrs
+                    and val.value.id in http_pkg_aliases
+                ):
+                    return True
+                if (
+                    base.attr in _STDLIB_WSGI_SERVER_CLASSES
+                    and val.attr == "simple_server"
+                    and "simple_server" not in stdlib_cb_mutated_attrs
+                    and val.value.id in wsgiref_pkg_aliases
+                ):
+                    return True
+        return False
+
     # Restrict to top-level ClassDefs so function-local or enclosing-class shadowing cannot spoof bases.
     logging_handle_error_ids: set[int] = set()
+    server_handle_error_ids: set[int] = set()
     for node_cls in tree.body:
-        if isinstance(node_cls, ast.ClassDef) and any(_is_stdlib_logging_handler_base(b) for b in node_cls.bases):
+        if not isinstance(node_cls, ast.ClassDef):
+            continue
+        if any(_is_stdlib_logging_handler_base(b) for b in node_cls.bases):
             for cst in node_cls.body:
                 if (
                     isinstance(cst, ast.FunctionDef)
@@ -1208,13 +1364,31 @@ def _scan_one_python_file(
                     and len(cst.args.posonlyargs) + len(cst.args.args) == 2
                 ):
                     logging_handle_error_ids.add(id(cst))
+        if any(_is_stdlib_socketserver_base(b) for b in node_cls.bases):
+            for cst in node_cls.body:
+                if (
+                    isinstance(cst, ast.FunctionDef)
+                    and cst.name == "handle_error"
+                    and not cst.decorator_list
+                    and len(cst.args.posonlyargs) + len(cst.args.args) == 3
+                ):
+                    server_handle_error_ids.add(id(cst))
 
     rmtree_error_callbacks: set[str] = set()
     call_site_lines_by_name: dict[str, set[int]] = {}
     handle_error_ref_lines: set[int] = set()
+    server_handle_error_ref_lines: set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "handleError":
-            handle_error_ref_lines.add(node.lineno)
+        if isinstance(node, ast.Attribute):
+            if node.attr == "handleError":
+                handle_error_ref_lines.add(node.lineno)
+            elif node.attr == "handle_error":
+                server_handle_error_ref_lines.add(node.lineno)
+        elif isinstance(node, ast.Name):
+            if node.id == "handleError":
+                handle_error_ref_lines.add(node.lineno)
+            elif node.id == "handle_error":
+                server_handle_error_ref_lines.add(node.lineno)
         elif isinstance(node, ast.Call):
             for kw in node.keywords:
                 if kw.arg in ("onerror", "onexc"):
@@ -1233,6 +1407,8 @@ def _scan_one_python_file(
     added_helper_ids: set[int] = set()
     all_handle_error_own_lines: set[int] = set()
     handle_error_own_lines_by_id: dict[int, set[int]] = {}
+    all_server_handle_error_own_lines: set[int] = set()
+    server_handle_error_own_lines_by_id: dict[int, set[int]] = {}
     for fdef in func_defs:
         if id(fdef) in logging_handle_error_ids:
             own_lns = {
@@ -1242,18 +1418,38 @@ def _scan_one_python_file(
             }
             handle_error_own_lines_by_id[id(fdef)] = own_lns
             all_handle_error_own_lines.update(own_lns)
+        if id(fdef) in server_handle_error_ids:
+            own_lns = {
+                ln
+                for sub in _iter_func_body_nodes(fdef.body)
+                if (ln := getattr(sub, "lineno", None)) is not None
+            }
+            server_handle_error_own_lines_by_id[id(fdef)] = own_lns
+            all_server_handle_error_own_lines.update(own_lns)
     handle_error_external_lines = (
         call_site_lines_by_name.get("handleError", set()) | handle_error_ref_lines
     ) - all_handle_error_own_lines
+    server_handle_error_external_lines = (
+        call_site_lines_by_name.get("handle_error", set()) | server_handle_error_ref_lines
+    ) - all_server_handle_error_own_lines
     for fdef in func_defs:
         arg_names = {a.arg for a in fdef.args.args + fdef.args.posonlyargs + fdef.args.kwonlyargs}
         is_logging_handle_error = (
             id(fdef) in logging_handle_error_ids
             and handle_error_external_lines.issubset(except_ctx_lines)
         )
+        is_server_handle_error = (
+            id(fdef) in server_handle_error_ids
+            and server_handle_error_external_lines.issubset(except_ctx_lines)
+        )
         if is_logging_handle_error:
             added_helper_ids.add(id(fdef))
             for ln in handle_error_own_lines_by_id[id(fdef)]:
+                except_helper_lines.add(ln)
+                except_ctx_lines.add(ln)
+        elif is_server_handle_error:
+            added_helper_ids.add(id(fdef))
+            for ln in server_handle_error_own_lines_by_id[id(fdef)]:
                 except_helper_lines.add(ln)
                 except_ctx_lines.add(ln)
         elif "exc_info" in arg_names or fdef.name in rmtree_error_callbacks:
