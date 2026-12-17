@@ -373,12 +373,15 @@ def _has_nested_quantifier_redos(pattern: str) -> bool:
     return False
 
 
+_NOQA_S506_RE = re.compile(r"#\s*noqa\s*:\s*[^#\n]*\bS506\b", re.IGNORECASE)
+
+
 def _comment_noqa_s506_lines(src: str) -> set[int]:
-    """Return 1-based line numbers carrying `# noqa: S506` inside an actual Python COMMENT token."""
+    """Return 1-based line numbers carrying `# noqa: S506` (exact rule token) inside a Python COMMENT token."""
     out: set[int] = set()
     try:
         for tok in tokenize.generate_tokens(io.StringIO(src).readline):
-            if tok.type == tokenize.COMMENT and "# noqa: S506" in tok.string:
+            if tok.type == tokenize.COMMENT and _NOQA_S506_RE.search(tok.string):
                 out.add(tok.start[0])
     except (tokenize.TokenError, IndentationError):
         pass
@@ -488,17 +491,24 @@ def _scan_one_python_file(
     def _is_attr_monkeypatched(recv: str | None, attr: str) -> bool:
         return (recv, attr) in monkeypatched_yaml_attrs or (None, attr) in monkeypatched_yaml_attrs
 
-    def _is_yaml_receiver(expr: ast.AST) -> bool:
+    def _is_yaml_receiver(expr: ast.AST, yaml_aliases: set[str] | None = None) -> bool:
+        aliases = yaml_module_aliases if yaml_aliases is None else yaml_aliases
         root = _attr_root_name(expr)
         if root is None or root in local_class_names:
             return False
-        if root in yaml_module_aliases:
+        if root in aliases:
             return True
         if isinstance(expr, ast.Attribute) and expr.attr in ("yaml", "cyaml"):
             return True
         return False
 
-    def _is_safe_loader_value(v: ast.AST, safe_names: set[str], *, allow_ext_suffix: bool = False) -> bool:
+    def _is_safe_loader_value(
+        v: ast.AST,
+        safe_names: set[str],
+        *,
+        allow_ext_suffix: bool = False,
+        yaml_aliases: set[str] | None = None,
+    ) -> bool:
         if isinstance(v, ast.Attribute):
             recv = v.value.id if isinstance(v.value, ast.Name) else None
             root = _attr_root_name(v.value)
@@ -509,7 +519,7 @@ def _scan_one_python_file(
             # Attribute access (e.g. `yaml.SafeLoader`, `y.SafeLoader`, `yaml.cyaml.CSafeLoader`) must match
             # real PyYAML safe loader names from a yaml-module receiver (never `Box.SafeLoader` or `yaml.Loader`).
             if v.attr in base_safe_yaml_loaders:
-                return _is_yaml_receiver(v.value)
+                return _is_yaml_receiver(v.value, yaml_aliases)
             return allow_ext_suffix and v.attr.endswith(("SafeLoader", "BaseLoader"))
         if isinstance(v, ast.Name):
             if v.id in safe_names:
@@ -520,8 +530,10 @@ def _scan_one_python_file(
                 and v.id.endswith(("SafeLoader", "BaseLoader"))
             )
         if isinstance(v, ast.IfExp):
-            return _is_safe_loader_value(v.body, safe_names, allow_ext_suffix=allow_ext_suffix) and _is_safe_loader_value(
-                v.orelse, safe_names, allow_ext_suffix=allow_ext_suffix
+            return _is_safe_loader_value(
+                v.body, safe_names, allow_ext_suffix=allow_ext_suffix, yaml_aliases=yaml_aliases
+            ) and _is_safe_loader_value(
+                v.orelse, safe_names, allow_ext_suffix=allow_ext_suffix, yaml_aliases=yaml_aliases
             )
         if (
             isinstance(v, ast.Call)
@@ -531,7 +543,7 @@ def _scan_one_python_file(
             and len(v.args) in (2, 3)
             and isinstance(v.args[1], ast.Constant)
             and isinstance(v.args[1].value, str)
-            and _is_yaml_receiver(v.args[0])
+            and _is_yaml_receiver(v.args[0], yaml_aliases)
             and not _is_attr_monkeypatched(_attr_root_name(v.args[0]), v.args[1].value)
             and v.args[1].value in base_safe_yaml_loaders
         ):
@@ -540,7 +552,7 @@ def _scan_one_python_file(
             default = v.args[2]
             # None default is safe on PyYAML >=6 (raises TypeError) and matches existing getattr(..., None) idiom
             return (isinstance(default, ast.Constant) and default.value is None) or _is_safe_loader_value(
-                default, safe_names, allow_ext_suffix=allow_ext_suffix
+                default, safe_names, allow_ext_suffix=allow_ext_suffix, yaml_aliases=yaml_aliases
             )
         return False
 
@@ -567,6 +579,83 @@ def _scan_one_python_file(
                     return True
         return False
 
+    def _has_control_escape(stmts: list[ast.stmt]) -> bool:
+        for sub in _iter_func_body_nodes(stmts):
+            if isinstance(sub, (ast.Return, ast.Break, ast.Continue)):
+                return True
+        return False
+
+    def _has_return_escape(stmts: list[ast.stmt]) -> bool:
+        for sub in _iter_func_body_nodes(stmts):
+            if isinstance(sub, ast.Return):
+                return True
+        return False
+
+    def _contains_yield_in_frame(fdef: ast.FunctionDef) -> bool:
+        """Detect `yield`/`yield from` evaluated in `fdef`'s own frame, including nested def/class/lambda
+        defaults, annotations, decorators, and class bases (which Python evaluates in the enclosing frame)."""
+        stack: list[ast.AST] = list(fdef.body)
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, (ast.Yield, ast.YieldFrom)):
+                return True
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                stack.extend(cur.decorator_list)
+                stack.extend(cur.args.defaults)
+                stack.extend(d for d in cur.args.kw_defaults if d is not None)
+                if cur.returns is not None:
+                    stack.append(cur.returns)
+                for a in cur.args.posonlyargs + cur.args.args + cur.args.kwonlyargs:
+                    if a.annotation is not None:
+                        stack.append(a.annotation)
+                if cur.args.vararg and cur.args.vararg.annotation is not None:
+                    stack.append(cur.args.vararg.annotation)
+                if cur.args.kwarg and cur.args.kwarg.annotation is not None:
+                    stack.append(cur.args.kwarg.annotation)
+                continue
+            if isinstance(cur, ast.ClassDef):
+                stack.extend(cur.decorator_list)
+                stack.extend(cur.bases)
+                stack.extend(kw.value for kw in cur.keywords)
+                continue
+            if isinstance(cur, ast.Lambda):
+                stack.extend(cur.args.defaults)
+                stack.extend(d for d in cur.args.kw_defaults if d is not None)
+                continue
+            stack.extend(ast.iter_child_nodes(cur))
+        return False
+
+    def _always_raises(stmts: list[ast.stmt]) -> bool:
+        # Fail closed if any `return` appears anywhere in the statement block (inside `if`, `try`, `for`, `while`, `with`).
+        if _has_return_escape(stmts):
+            return False
+        for st in stmts:
+            if isinstance(st, (ast.Return, ast.Break, ast.Continue)):
+                return False
+            if isinstance(st, ast.Raise) and st.exc is not None:
+                return True
+            if isinstance(st, ast.If):
+                if st.body and st.orelse and _always_raises(st.body) and _always_raises(st.orelse):
+                    return True
+            if isinstance(st, ast.Try):
+                if st.finalbody and _always_raises(st.finalbody):
+                    return True
+                if (
+                    st.body
+                    and _always_raises(st.body)
+                    and all(_always_raises(h.body) for h in st.handlers)
+                    and (not st.orelse or _always_raises(st.orelse))
+                    and not _has_control_escape(st.finalbody)
+                ):
+                    return True
+        return False
+
+    def _is_non_pyyaml_import_from(node: ast.ImportFrom) -> bool:
+        if node.level > 0:
+            return True
+        mod = node.module or ""
+        return bool(mod) and mod not in ("yaml", "ruamel") and not mod.startswith(("yaml.", "ruamel."))
+
     def _iter_func_body_nodes(stmts: list[ast.stmt], *, yield_nested_defs: bool = False):
         stack: list[ast.AST] = list(stmts)
         while stack:
@@ -582,6 +671,7 @@ def _scan_one_python_file(
         fdef: ast.FunctionDef | ast.AsyncFunctionDef,
         enclosing_safe: set[str],
         enclosing_unsafe: set[str],
+        yaml_aliases: set[str] | None = None,
     ) -> tuple[set[str], set[str], list[ast.Return]]:
         """Partition local bindings in `fdef` into (provably_safe_locals, unsafe_or_tainted_locals, returns)."""
         unsafe_locals: set[str] = set(enclosing_unsafe) | {
@@ -601,7 +691,7 @@ def _scan_one_python_file(
                 if (
                     sub.bases
                     and not sub.decorator_list
-                    and all(_is_safe_loader_value(b, enclosing_safe - unsafe_locals) for b in sub.bases)
+                    and all(_is_safe_loader_value(b, enclosing_safe - unsafe_locals, yaml_aliases=yaml_aliases) for b in sub.bases)
                 ):
                     local_imported_safe.add(sub.name)
                 else:
@@ -662,6 +752,8 @@ def _scan_one_python_file(
                 unsafe_locals.add(sub.name)
             elif hasattr(ast, "MatchStar") and isinstance(sub, ast.MatchStar) and sub.name:
                 unsafe_locals.add(sub.name)
+            elif hasattr(ast, "MatchMapping") and isinstance(sub, ast.MatchMapping) and sub.rest:
+                unsafe_locals.add(sub.rest)
         local_safe: set[str] = local_imported_safe - unsafe_locals
         tainted: set[str] = set(unsafe_locals)
         for _ in range(max(8, len(simple_assigns) + 2)):
@@ -669,7 +761,7 @@ def _scan_one_python_file(
             next_safe: set[str] = set(local_imported_safe)
             next_tainted: set[str] = set(unsafe_locals)
             for names, val in simple_assigns:
-                if _is_safe_loader_value(val, known):
+                if _is_safe_loader_value(val, known, yaml_aliases=yaml_aliases):
                     next_safe.update(names)
                 else:
                     next_tainted.update(names)
@@ -746,6 +838,12 @@ def _scan_one_python_file(
             for inner in ast.walk(node.target):
                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                     module_unsafe_names.add(inner.id)
+        elif hasattr(ast, "MatchAs") and isinstance(node, ast.MatchAs) and node.name:
+            module_unsafe_names.add(node.name)
+        elif hasattr(ast, "MatchStar") and isinstance(node, ast.MatchStar) and node.name:
+            module_unsafe_names.add(node.name)
+        elif hasattr(ast, "MatchMapping") and isinstance(node, ast.MatchMapping) and node.rest:
+            module_unsafe_names.add(node.rest)
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
                 if isinstance(tgt, ast.Attribute):
@@ -785,7 +883,9 @@ def _scan_one_python_file(
             monkeypatched_yaml_attrs.add((recv, node.args[1].value))
     safe_ruamel_vars -= unsafe_ruamel_vars
 
-    # Collect module-scope (including module-level if/try/with, excluding function/class bodies) assignments
+    # Collect module-scope (including module-level if/try/try*/with/for/while/match, excluding function/class bodies)
+    _try_types: tuple[type, ...] = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+
     def _collect_module_scope_stmts(stmts: list[ast.stmt]):
         for st in stmts:
             if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -794,7 +894,7 @@ def _scan_one_python_file(
             if isinstance(st, ast.If):
                 yield from _collect_module_scope_stmts(st.body)
                 yield from _collect_module_scope_stmts(st.orelse)
-            elif isinstance(st, ast.Try):
+            elif isinstance(st, _try_types):
                 yield from _collect_module_scope_stmts(st.body)
                 for h in st.handlers:
                     yield from _collect_module_scope_stmts(h.body)
@@ -805,13 +905,21 @@ def _scan_one_python_file(
                 orelse = getattr(st, "orelse", None)
                 if orelse:
                     yield from _collect_module_scope_stmts(orelse)
+            elif hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    yield from _collect_module_scope_stmts(mc.body)
 
+    explicit_pyyaml_aliases: set[str] = set()
     for mst in _collect_module_scope_stmts(tree.body):
         if isinstance(mst, (ast.Assign, ast.AnnAssign)):
             module_assign_nodes.append(mst)
         elif isinstance(mst, ast.ImportFrom):
-            if mst.module == "yaml":
+            if mst.level == 0 and mst.module == "yaml":
                 for alias in mst.names:
+                    if alias.name == "*":
+                        yaml_direct_load_funcs["load"] = "load"
+                        yaml_direct_load_funcs["unsafe_load"] = "unsafe_load"
+                        continue
                     bound = alias.asname or alias.name
                     if alias.name in base_safe_yaml_loaders:
                         safe_yaml_loaders.add(bound)
@@ -819,6 +927,22 @@ def _scan_one_python_file(
                         module_unsafe_names.add(bound)
                     if alias.name in ("load", "unsafe_load"):
                         yaml_direct_load_funcs[bound] = alias.name
+            elif mst.level == 0 and mst.module == "ruamel.yaml":
+                for alias in mst.names:
+                    if alias.name == "*":
+                        yaml_direct_load_funcs["load"] = "load"
+                        yaml_direct_load_funcs["unsafe_load"] = "unsafe_load"
+                        continue
+                    bound = alias.asname or alias.name
+                    module_unsafe_names.add(bound)
+                    if alias.name in ("load", "unsafe_load"):
+                        yaml_direct_load_funcs[bound] = alias.name
+            elif mst.level == 0 and mst.module == "ruamel":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    module_unsafe_names.add(bound)
+                    if alias.name == "yaml":
+                        explicit_pyyaml_aliases.add(bound)
             else:
                 for alias in mst.names:
                     bound = alias.asname or alias.name
@@ -830,8 +954,100 @@ def _scan_one_python_file(
             for alias in mst.names:
                 bound = alias.asname or alias.name.split(".", 1)[0]
                 module_unsafe_names.add(bound)
-                if alias.name == "yaml":
-                    yaml_module_aliases.add(bound)
+                if alias.name == "yaml" or (alias.name == "ruamel.yaml" and alias.asname):
+                    explicit_pyyaml_aliases.add(bound)
+
+    # Also treat `global X` + PyYAML/ruamel import inside functions as explicit module-level aliases/direct loads
+    for fd in func_defs:
+        fd_globals: set[str] = set()
+        fd_pyyaml: set[str] = set()
+        fd_direct: dict[str, str] = {}
+        for sub in _iter_func_body_nodes(fd.body):
+            if isinstance(sub, ast.Global):
+                fd_globals.update(sub.names)
+            elif isinstance(sub, ast.Import):
+                for alias in sub.names:
+                    if alias.name == "yaml" or (alias.name == "ruamel.yaml" and alias.asname):
+                        fd_pyyaml.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(sub, ast.ImportFrom):
+                if sub.level == 0 and sub.module == "ruamel":
+                    for alias in sub.names:
+                        if alias.name == "yaml":
+                            fd_pyyaml.add(alias.asname or alias.name)
+                elif sub.level == 0 and sub.module in ("yaml", "ruamel.yaml"):
+                    for alias in sub.names:
+                        if alias.name in ("load", "unsafe_load"):
+                            fd_direct[alias.asname or alias.name] = alias.name
+        explicit_pyyaml_aliases.update(fd_globals & fd_pyyaml)
+        for bound, kind in fd_direct.items():
+            if bound in fd_globals:
+                yaml_direct_load_funcs[bound] = kind
+
+    # Unconditional top-level non-PyYAML import shadowing `"yaml"` (e.g. `from meltano.core.yaml import yaml`)
+    # suppresses default `"yaml"` alias ONLY when no PyYAML/ruamel `yaml` import exists at module scope
+    # AND the shadowed name is never rebound/assigned/mutated at module scope or via `global`.
+    module_rebound_yaml_names: set[str] = set()
+    for mst in _collect_module_scope_stmts(tree.body):
+        if isinstance(mst, ast.Assign):
+            for t in mst.targets:
+                for inner in ast.walk(t):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        module_rebound_yaml_names.add(inner.id)
+        elif isinstance(mst, (ast.AnnAssign, ast.AugAssign)):
+            for inner in ast.walk(mst.target):
+                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                    module_rebound_yaml_names.add(inner.id)
+        elif isinstance(mst, (ast.For, ast.AsyncFor)):
+            for inner in ast.walk(mst.target):
+                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                    module_rebound_yaml_names.add(inner.id)
+        elif isinstance(mst, (ast.With, ast.AsyncWith)):
+            for item in mst.items:
+                if item.optional_vars is not None:
+                    for inner in ast.walk(item.optional_vars):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            module_rebound_yaml_names.add(inner.id)
+        elif isinstance(mst, _try_types):
+            for h in mst.handlers:
+                if h.name:
+                    module_rebound_yaml_names.add(h.name)
+    for st in tree.body:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            module_rebound_yaml_names.add(st.name)
+    for fd in func_defs:
+        for sub in _iter_func_body_nodes(fd.body):
+            if isinstance(sub, ast.Global):
+                module_rebound_yaml_names.update(sub.names)
+            elif isinstance(sub, ast.NamedExpr) and isinstance(sub.target, ast.Name):
+                # Walrus at module scope is caught below; keep module-scope NamedExpr separate
+                pass
+    for mst in _collect_module_scope_stmts(tree.body):
+        for inner in ast.walk(mst):
+            if isinstance(inner, ast.NamedExpr) and isinstance(inner.target, ast.Name):
+                module_rebound_yaml_names.add(inner.target.id)
+            elif hasattr(ast, "MatchAs") and isinstance(inner, ast.MatchAs) and inner.name:
+                module_rebound_yaml_names.add(inner.name)
+            elif hasattr(ast, "MatchStar") and isinstance(inner, ast.MatchStar) and inner.name:
+                module_rebound_yaml_names.add(inner.name)
+            elif hasattr(ast, "MatchMapping") and isinstance(inner, ast.MatchMapping) and inner.rest:
+                module_rebound_yaml_names.add(inner.rest)
+
+    module_uncond_non_pyyaml: set[str] = set()
+    for st in tree.body:
+        if isinstance(st, ast.ImportFrom) and _is_non_pyyaml_import_from(st):
+            for alias in st.names:
+                bound = alias.asname or alias.name
+                if bound not in module_rebound_yaml_names:
+                    module_uncond_non_pyyaml.add(bound)
+        elif isinstance(st, ast.Import):
+            for alias in st.names:
+                if alias.name != "yaml" and not alias.name.startswith(("yaml.", "ruamel.")):
+                    bound = alias.asname or alias.name.split(".", 1)[0]
+                    if bound not in module_rebound_yaml_names:
+                        module_uncond_non_pyyaml.add(bound)
+    yaml_module_aliases = set(explicit_pyyaml_aliases)
+    if "yaml" not in module_uncond_non_pyyaml:
+        yaml_module_aliases.add("yaml")
     # Collect same-file call sites relative to `except` spans with fixed-point transitive propagation
     # so 1-hop and multi-hop helpers exclusively invoked from `except` (e.g. `_handle_execution_error`
     # -> `_check_execution_error`) and `shutil.rmtree` `onerror`/`onexc` callbacks are not flagged
@@ -964,6 +1180,7 @@ def _scan_one_python_file(
             for inner in ast.walk(tgt):
                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                     unsafe_top_level_funcs.add(inner.id)
+    rebound_top_level_names: set[str] = set(unsafe_top_level_funcs) | safe_yaml_loaders
     top_level_fdef_ids: set[int] = set()
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef):
@@ -975,35 +1192,466 @@ def _scan_one_python_file(
         elif isinstance(stmt, ast.AsyncFunctionDef):
             top_level_fdef_ids.add(id(stmt))
             unsafe_top_level_funcs.add(stmt.name)
+            rebound_top_level_names.add(stmt.name)
         elif isinstance(stmt, ast.ClassDef):
             unsafe_top_level_funcs.add(stmt.name)
+            rebound_top_level_names.add(stmt.name)
     for fd in func_defs:
         if id(fd) not in top_level_fdef_ids:
             unsafe_top_level_funcs.add(fd.name)
+            rebound_top_level_names.add(fd.name)
     safe_yaml_loader_funcs -= unsafe_top_level_funcs
 
-    # Propagate per-scope safe/unsafe local bindings across nested functions & lambdas so:
-    # - a function-local `loader = yaml.SafeLoader` IS accepted at `yaml.load(s, Loader=loader)`, AND
+    # Track same-file provably always-raising functions/methods so an unreachable bare `raise`
+    # written immediately after calling one (mypy NoReturn narrowing idiom, e.g. SQLMesh
+    # `ParsetimeAdapter._raise_parsetime_adapter_call_error(...)`) is not flagged as a runtime bug.
+    always_raising_top_funcs: set[str] = set()
+    top_func_def_counts: dict[str, int] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            top_func_def_counts[stmt.name] = top_func_def_counts.get(stmt.name, 0) + 1
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.FunctionDef)
+            and not stmt.decorator_list
+            and top_func_def_counts.get(stmt.name) == 1
+            and stmt.name not in rebound_top_level_names
+            and not _contains_yield_in_frame(stmt)
+            and _always_raises(stmt.body)
+        ):
+            always_raising_top_funcs.add(stmt.name)
+
+    # Track per-class always-raising methods, disqualifying any method name that is overridden
+    # non-raising on another class in the file, conditionally/multiply defined, mutated on an
+    # attribute, async, generator, or decorated with anything other than unshadowed @staticmethod/@classmethod.
+    shadowed_builtin_decs: set[str] = set()
+    for n_any in ast.walk(tree):
+        if isinstance(n_any, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if n_any.name in ("staticmethod", "classmethod"):
+                shadowed_builtin_decs.add(n_any.name)
+            if isinstance(n_any, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for a in n_any.args.posonlyargs + n_any.args.args + n_any.args.kwonlyargs:
+                    if a.arg in ("staticmethod", "classmethod"):
+                        shadowed_builtin_decs.add(a.arg)
+        elif isinstance(n_any, ast.Name) and isinstance(n_any.ctx, ast.Store) and n_any.id in ("staticmethod", "classmethod"):
+            shadowed_builtin_decs.add(n_any.id)
+        elif isinstance(n_any, ast.ExceptHandler) and n_any.name in ("staticmethod", "classmethod"):
+            shadowed_builtin_decs.add(n_any.name)
+        elif hasattr(ast, "MatchAs") and isinstance(n_any, ast.MatchAs) and n_any.name in ("staticmethod", "classmethod"):
+            shadowed_builtin_decs.add(n_any.name)
+        elif hasattr(ast, "MatchStar") and isinstance(n_any, ast.MatchStar) and n_any.name in ("staticmethod", "classmethod"):
+            shadowed_builtin_decs.add(n_any.name)
+        elif hasattr(ast, "MatchMapping") and isinstance(n_any, ast.MatchMapping) and n_any.rest in ("staticmethod", "classmethod"):
+            shadowed_builtin_decs.add(n_any.rest)
+        elif isinstance(n_any, (ast.Import, ast.ImportFrom)):
+            for alias in n_any.names:
+                bound = alias.asname or alias.name.split(".", 1)[0]
+                if bound in ("staticmethod", "classmethod"):
+                    shadowed_builtin_decs.add(bound)
+
+    def _collect_cls_body_stmts(stmts: list[ast.stmt], *, direct: bool = True):
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                yield st, direct
+                continue
+            yield st, direct
+            if isinstance(st, ast.If):
+                yield from _collect_cls_body_stmts(st.body, direct=False)
+                yield from _collect_cls_body_stmts(st.orelse, direct=False)
+            elif isinstance(st, _try_types):
+                yield from _collect_cls_body_stmts(st.body, direct=False)
+                for h in st.handlers:
+                    yield from _collect_cls_body_stmts(h.body, direct=False)
+                yield from _collect_cls_body_stmts(st.orelse, direct=False)
+                yield from _collect_cls_body_stmts(st.finalbody, direct=False)
+            elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
+                yield from _collect_cls_body_stmts(st.body, direct=False)
+                orelse = getattr(st, "orelse", None)
+                if orelse:
+                    yield from _collect_cls_body_stmts(orelse, direct=False)
+            elif hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    yield from _collect_cls_body_stmts(mc.body, direct=False)
+
+    non_raising_class_method_names: set[str] = set()
+    mutated_attr_names: set[str] = {attr for _, attr in monkeypatched_yaml_attrs}
+    cls_candidate_methods: dict[int, set[str]] = {}
+    for node_cls in ast.walk(tree):
+        if isinstance(node_cls, ast.ClassDef):
+            m_counts: dict[str, int] = {}
+            cls_assigned: set[str] = set()
+            for st, is_direct in _collect_cls_body_stmts(node_cls.body, direct=True):
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    m_counts[st.name] = m_counts.get(st.name, 0) + 1
+                    if not is_direct:
+                        non_raising_class_method_names.add(st.name)
+                elif isinstance(st, ast.ClassDef):
+                    cls_assigned.add(st.name)
+                elif isinstance(st, ast.Assign):
+                    for t in st.targets:
+                        for inner in ast.walk(t):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                cls_assigned.add(inner.id)
+                elif isinstance(st, (ast.AnnAssign, ast.AugAssign)):
+                    for inner in ast.walk(st.target):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            cls_assigned.add(inner.id)
+                elif isinstance(st, (ast.Import, ast.ImportFrom)):
+                    for alias in st.names:
+                        cls_assigned.add(alias.asname or alias.name.split(".", 1)[0])
+            cand: set[str] = set()
+            for st in node_cls.body:
+                if isinstance(st, ast.AsyncFunctionDef):
+                    non_raising_class_method_names.add(st.name)
+                elif isinstance(st, ast.FunctionDef):
+                    allowed_decs = all(
+                        isinstance(d, ast.Name)
+                        and d.id in ("staticmethod", "classmethod")
+                        and d.id not in shadowed_builtin_decs
+                        for d in st.decorator_list
+                    )
+                    is_gen = _contains_yield_in_frame(st)
+                    if (
+                        allowed_decs
+                        and not is_gen
+                        and m_counts.get(st.name) == 1
+                        and st.name not in cls_assigned
+                        and st.name not in mutated_attr_names
+                        and _always_raises(st.body)
+                    ):
+                        cand.add(st.name)
+                    else:
+                        non_raising_class_method_names.add(st.name)
+            non_raising_class_method_names.update(cls_assigned)
+            cls_candidate_methods[id(node_cls)] = cand
+    cls_always_raising_methods: dict[int, set[str]] = {
+        cid: names - non_raising_class_method_names for cid, names in cls_candidate_methods.items()
+    }
+
+    unreachable_bare_raise_lines: set[int] = set()
+
+    def _collect_local_bound_and_reassigned(fdef: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], set[str]]:
+        params = {a.arg for a in fdef.args.posonlyargs + fdef.args.args + fdef.args.kwonlyargs}
+        if fdef.args.vararg is not None:
+            params.add(fdef.args.vararg.arg)
+        if fdef.args.kwarg is not None:
+            params.add(fdef.args.kwarg.arg)
+        reassigned: set[str] = set()
+        for sub in _iter_func_body_nodes(fdef.body, yield_nested_defs=True):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                reassigned.add(sub.name)
+            elif isinstance(sub, ast.Assign):
+                for t in sub.targets:
+                    for inner in ast.walk(t):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            reassigned.add(inner.id)
+            elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                for inner in ast.walk(sub.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        reassigned.add(inner.id)
+            elif isinstance(sub, (ast.For, ast.AsyncFor)):
+                for inner in ast.walk(sub.target):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                        reassigned.add(inner.id)
+            elif isinstance(sub, (ast.With, ast.AsyncWith)):
+                for item in sub.items:
+                    if item.optional_vars is not None:
+                        for inner in ast.walk(item.optional_vars):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                reassigned.add(inner.id)
+            elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                reassigned.add(sub.name)
+            elif hasattr(ast, "MatchAs") and isinstance(sub, ast.MatchAs) and sub.name:
+                reassigned.add(sub.name)
+            elif hasattr(ast, "MatchStar") and isinstance(sub, ast.MatchStar) and sub.name:
+                reassigned.add(sub.name)
+            elif hasattr(ast, "MatchMapping") and isinstance(sub, ast.MatchMapping) and sub.rest:
+                reassigned.add(sub.rest)
+            elif isinstance(sub, ast.ImportFrom):
+                for alias in sub.names:
+                    reassigned.add(alias.asname or alias.name)
+            elif isinstance(sub, ast.Import):
+                for alias in sub.names:
+                    reassigned.add(alias.asname or alias.name.split(".", 1)[0])
+        return params | reassigned, reassigned
+
+    def _walk_stmts_for_unreachable_raise(
+        stmts: list[ast.stmt],
+        local_bound: set[str],
+        reassigned: set[str],
+        enclosing_cls: ast.ClassDef | None,
+        first_param: str | None,
+    ) -> None:
+        cls_methods = cls_always_raising_methods.get(id(enclosing_cls), set()) if enclosing_cls is not None else set()
+        for idx, st in enumerate(stmts):
+            if (
+                isinstance(st, ast.Raise)
+                and st.exc is None
+                and idx > 0
+                and isinstance(stmts[idx - 1], ast.Expr)
+                and isinstance(stmts[idx - 1].value, ast.Call)
+            ):
+                call_fn = stmts[idx - 1].value.func
+                if (
+                    isinstance(call_fn, ast.Name)
+                    and call_fn.id in always_raising_top_funcs
+                    and call_fn.id not in local_bound
+                ):
+                    unreachable_bare_raise_lines.add(st.lineno)
+                elif (
+                    enclosing_cls is not None
+                    and isinstance(call_fn, ast.Attribute)
+                    and isinstance(call_fn.value, ast.Name)
+                    and call_fn.attr in cls_methods
+                ):
+                    recv = call_fn.value.id
+                    if (first_param is not None and recv == first_param and first_param not in reassigned) or (
+                        recv == enclosing_cls.name and recv not in local_bound
+                    ):
+                        unreachable_bare_raise_lines.add(st.lineno)
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_bound, fn_reassigned = _collect_local_bound_and_reassigned(st)
+                # Fail closed for nested functions: do not inherit enclosing method's `self`/`cls` receiver.
+                _walk_stmts_for_unreachable_raise(
+                    st.body,
+                    local_bound | fn_bound,
+                    fn_reassigned,
+                    None,
+                    None,
+                )
+            elif isinstance(st, ast.ClassDef):
+                for cst in st.body:
+                    if isinstance(cst, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        fn_bound, fn_reassigned = _collect_local_bound_and_reassigned(cst)
+                        pos_args = cst.args.posonlyargs + cst.args.args
+                        is_static = any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in cst.decorator_list)
+                        f_param = None if is_static else (pos_args[0].arg if pos_args else None)
+                        _walk_stmts_for_unreachable_raise(
+                            cst.body,
+                            local_bound | fn_bound,
+                            fn_reassigned,
+                            st,
+                            f_param,
+                        )
+                    else:
+                        _walk_stmts_for_unreachable_raise([cst], local_bound, set(), st, None)
+            elif isinstance(st, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                _walk_stmts_for_unreachable_raise(st.body, local_bound, reassigned, enclosing_cls, first_param)
+                if st.orelse:
+                    _walk_stmts_for_unreachable_raise(st.orelse, local_bound, reassigned, enclosing_cls, first_param)
+            elif isinstance(st, (ast.With, ast.AsyncWith)):
+                _walk_stmts_for_unreachable_raise(st.body, local_bound, reassigned, enclosing_cls, first_param)
+            elif isinstance(st, _try_types):
+                _walk_stmts_for_unreachable_raise(st.body, local_bound, reassigned, enclosing_cls, first_param)
+                for h in st.handlers:
+                    _walk_stmts_for_unreachable_raise(h.body, local_bound, reassigned, enclosing_cls, first_param)
+                if st.orelse:
+                    _walk_stmts_for_unreachable_raise(st.orelse, local_bound, reassigned, enclosing_cls, first_param)
+                if st.finalbody:
+                    _walk_stmts_for_unreachable_raise(st.finalbody, local_bound, reassigned, enclosing_cls, first_param)
+            elif hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    _walk_stmts_for_unreachable_raise(mc.body, local_bound, reassigned, enclosing_cls, first_param)
+
+    _walk_stmts_for_unreachable_raise(tree.body, set(), set(), None, None)
+
+    # Propagate per-scope safe/unsafe local bindings and scoped PyYAML module/direct-load imports across
+    # nested functions & lambdas so:
+    # - a function-local `loader = yaml.SafeLoader` IS accepted at `yaml.load(s, Loader=loader)`,
+    # - a function-local `from sqlmesh.utils import yaml` shadows `"yaml"` only inside that scope,
+    # - a function-local `import yaml as y` or `from yaml import load` IS caught inside that scope, AND
     # - a closure/lambda inside `def outer(SafeLoader): return (lambda: yaml.load(s, Loader=SafeLoader))()`
     #   inherits `SafeLoader` as unsafe/shadowed.
     call_scope_safe: dict[int, set[str]] = {}
     call_scope_unsafe: dict[int, set[str]] = {}
+    call_scope_yaml_aliases: dict[int, set[str]] = {}
+    call_scope_yaml_direct: dict[int, dict[str, str]] = {}
+    call_scope_comp_bound: dict[int, set[str]] = {}
+
+    def _walk_func_outer_exprs(
+        fdef: ast.FunctionDef | ast.AsyncFunctionDef,
+        cur_safe: set[str],
+        cur_unsafe: set[str],
+        cur_yaml_aliases: set[str],
+        cur_yaml_direct: dict[str, str],
+        method_enclosing: tuple[set[str], set[str], set[str], dict[str, str]] | None,
+    ) -> None:
+        for expr in fdef.decorator_list:
+            _walk_scope_for_calls(expr, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing)
+        for expr in fdef.args.defaults:
+            _walk_scope_for_calls(expr, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing)
+        for expr in fdef.args.kw_defaults:
+            if expr is not None:
+                _walk_scope_for_calls(expr, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing)
+        if fdef.returns is not None:
+            _walk_scope_for_calls(fdef.returns, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing)
+        for a in fdef.args.posonlyargs + fdef.args.args + fdef.args.kwonlyargs:
+            if a.annotation is not None:
+                _walk_scope_for_calls(
+                    a.annotation, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing
+                )
+        if fdef.args.vararg and fdef.args.vararg.annotation is not None:
+            _walk_scope_for_calls(
+                fdef.args.vararg.annotation, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing
+            )
+        if fdef.args.kwarg and fdef.args.kwarg.annotation is not None:
+            _walk_scope_for_calls(
+                fdef.args.kwarg.annotation, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing
+            )
 
     def _walk_scope_for_calls(
         node_cur: ast.AST,
         cur_safe: set[str],
         cur_unsafe: set[str],
+        cur_yaml_aliases: set[str],
+        cur_yaml_direct: dict[str, str],
+        method_enclosing: tuple[set[str], set[str], set[str], dict[str, str]] | None = None,
+        cur_comp_bound: set[str] = frozenset(),  # type: ignore[assignment]
     ) -> None:
         if isinstance(node_cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            loc_safe, loc_unsafe, _ = _analyze_func_local_loaders(node_cur, cur_safe, cur_unsafe)
-            child_safe = (cur_safe - loc_unsafe) | loc_safe
-            child_unsafe = (cur_unsafe | loc_unsafe) - loc_safe
+            # Decorators, default arguments, and annotations execute in the immediate enclosing scope
+            # (which IS the class body for methods), whereas the function body skips class scopes.
+            _walk_func_outer_exprs(
+                node_cur, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing
+            )
+            if method_enclosing is not None:
+                body_safe, body_unsafe, body_yaml_aliases, body_yaml_direct = method_enclosing
+            else:
+                body_safe, body_unsafe, body_yaml_aliases, body_yaml_direct = (
+                    cur_safe,
+                    cur_unsafe,
+                    cur_yaml_aliases,
+                    cur_yaml_direct,
+                )
+
+            loc_glob_nonloc: set[str] = set()
+            loc_rebound_names: set[str] = set()
+            loc_pyyaml_aliases: set[str] = set()
+            loc_pyyaml_direct: dict[str, str] = {}
+            for sub in _iter_func_body_nodes(node_cur.body, yield_nested_defs=True):
+                if isinstance(sub, (ast.Global, ast.Nonlocal)):
+                    loc_glob_nonloc.update(sub.names)
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    loc_rebound_names.add(sub.name)
+                elif isinstance(sub, ast.Assign):
+                    for t in sub.targets:
+                        for inner in ast.walk(t):
+                            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                loc_rebound_names.add(inner.id)
+                elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                    for inner in ast.walk(sub.target):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            loc_rebound_names.add(inner.id)
+                elif isinstance(sub, (ast.For, ast.AsyncFor)):
+                    for inner in ast.walk(sub.target):
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                            loc_rebound_names.add(inner.id)
+                elif isinstance(sub, (ast.With, ast.AsyncWith)):
+                    for item in sub.items:
+                        if item.optional_vars is not None:
+                            for inner in ast.walk(item.optional_vars):
+                                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+                                    loc_rebound_names.add(inner.id)
+                elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                    loc_rebound_names.add(sub.name)
+                elif hasattr(ast, "MatchAs") and isinstance(sub, ast.MatchAs) and sub.name:
+                    loc_rebound_names.add(sub.name)
+                elif hasattr(ast, "MatchStar") and isinstance(sub, ast.MatchStar) and sub.name:
+                    loc_rebound_names.add(sub.name)
+                elif hasattr(ast, "MatchMapping") and isinstance(sub, ast.MatchMapping) and sub.rest:
+                    loc_rebound_names.add(sub.rest)
+                elif isinstance(sub, ast.Import):
+                    for alias in sub.names:
+                        if alias.name == "yaml" or (alias.name == "ruamel.yaml" and alias.asname):
+                            loc_pyyaml_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                elif isinstance(sub, ast.ImportFrom):
+                    if sub.level == 0 and sub.module in ("yaml", "ruamel.yaml"):
+                        for alias in sub.names:
+                            if alias.name == "*":
+                                loc_pyyaml_direct["load"] = "load"
+                                loc_pyyaml_direct["unsafe_load"] = "unsafe_load"
+                            elif alias.name in ("load", "unsafe_load"):
+                                loc_pyyaml_direct[alias.asname or alias.name] = alias.name
+                    elif sub.level == 0 and sub.module == "ruamel":
+                        for alias in sub.names:
+                            if alias.name == "yaml":
+                                loc_pyyaml_aliases.add(alias.asname or alias.name)
+            # Disqualify any local name mutated via `nonlocal` in a nested closure AND propagate any
+            # `nonlocal`-rebound PyYAML/ruamel imports back to this enclosing function's scope.
+            for nested_sub in ast.walk(node_cur):
+                if nested_sub is node_cur:
+                    continue
+                if isinstance(nested_sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    n_nonloc: set[str] = set()
+                    n_pyyaml_aliases: set[str] = set()
+                    n_pyyaml_direct: dict[str, str] = {}
+                    for nsub in _iter_func_body_nodes(nested_sub.body):
+                        if isinstance(nsub, ast.Nonlocal):
+                            n_nonloc.update(nsub.names)
+                        elif isinstance(nsub, ast.Import):
+                            for alias in nsub.names:
+                                if alias.name == "yaml" or (alias.name == "ruamel.yaml" and alias.asname):
+                                    n_pyyaml_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                        elif isinstance(nsub, ast.ImportFrom):
+                            if nsub.level == 0 and nsub.module in ("yaml", "ruamel.yaml"):
+                                for alias in nsub.names:
+                                    if alias.name in ("load", "unsafe_load"):
+                                        n_pyyaml_direct[alias.asname or alias.name] = alias.name
+                            elif nsub.level == 0 and nsub.module == "ruamel":
+                                for alias in nsub.names:
+                                    if alias.name == "yaml":
+                                        n_pyyaml_aliases.add(alias.asname or alias.name)
+                    loc_rebound_names.update(n_nonloc)
+                    loc_pyyaml_aliases.update(n_nonloc & n_pyyaml_aliases)
+                    for b_nm, b_kind in n_pyyaml_direct.items():
+                        if b_nm in n_nonloc:
+                            loc_pyyaml_direct[b_nm] = b_kind
+            loc_uncond_non_pyyaml: set[str] = set()
             for st in node_cur.body:
-                _walk_scope_for_calls(st, child_safe, child_unsafe)
+                if isinstance(st, ast.ImportFrom) and _is_non_pyyaml_import_from(st):
+                    for alias in st.names:
+                        bound = alias.asname or alias.name
+                        if bound not in loc_glob_nonloc and bound not in loc_rebound_names:
+                            loc_uncond_non_pyyaml.add(bound)
+                elif isinstance(st, ast.Import):
+                    for alias in st.names:
+                        if alias.name != "yaml" and not alias.name.startswith(("yaml.", "ruamel.")):
+                            bound = alias.asname or alias.name.split(".", 1)[0]
+                            if bound not in loc_glob_nonloc and bound not in loc_rebound_names:
+                                loc_uncond_non_pyyaml.add(bound)
+            child_yaml_aliases = (body_yaml_aliases - loc_uncond_non_pyyaml) | loc_pyyaml_aliases
+            child_yaml_direct = {
+                k: v for k, v in body_yaml_direct.items() if k not in loc_uncond_non_pyyaml
+            }
+            child_yaml_direct.update(loc_pyyaml_direct)
+
+            loc_safe, loc_unsafe, _ = _analyze_func_local_loaders(
+                node_cur, body_safe, body_unsafe, yaml_aliases=child_yaml_aliases
+            )
+            child_safe = (body_safe - loc_unsafe) | loc_safe
+            child_unsafe = (body_unsafe | loc_unsafe) - loc_safe
+
+            for st in node_cur.body:
+                _walk_scope_for_calls(
+                    st, child_safe, child_unsafe, child_yaml_aliases, child_yaml_direct, None, cur_comp_bound
+                )
             return
         if isinstance(node_cur, ast.ClassDef):
+            # Class decorators, bases, and metaclass keywords evaluate in the enclosing scope.
+            for expr in node_cur.decorator_list:
+                _walk_scope_for_calls(expr, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing)
+            for expr in node_cur.bases:
+                _walk_scope_for_calls(expr, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing)
+            for kw in node_cur.keywords:
+                _walk_scope_for_calls(
+                    kw.value, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing
+                )
+            # In Python, class namespace bindings are visible to class-body statements, NOT methods.
+            enclosing_for_methods = method_enclosing or (cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct)
             cls_unsafe: set[str] = set()
-            for st in node_cur.body:
+            cls_pyyaml_aliases: set[str] = set()
+            cls_pyyaml_direct: dict[str, str] = {}
+            for st, _ in _collect_cls_body_stmts(node_cur.body, direct=True):
                 if isinstance(st, ast.Assign):
                     for t in st.targets:
                         for inner in ast.walk(t):
@@ -1013,8 +1661,33 @@ def _scan_one_python_file(
                     for inner in ast.walk(st.target):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             cls_unsafe.add(inner.id)
+                elif isinstance(st, ast.Import):
+                    for alias in st.names:
+                        if alias.name == "yaml" or (alias.name == "ruamel.yaml" and alias.asname):
+                            cls_pyyaml_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                elif isinstance(st, ast.ImportFrom):
+                    if st.level == 0 and st.module in ("yaml", "ruamel.yaml"):
+                        for alias in st.names:
+                            if alias.name == "*":
+                                cls_pyyaml_direct["load"] = "load"
+                                cls_pyyaml_direct["unsafe_load"] = "unsafe_load"
+                            elif alias.name in ("load", "unsafe_load"):
+                                cls_pyyaml_direct[alias.asname or alias.name] = alias.name
+                    elif st.level == 0 and st.module == "ruamel":
+                        for alias in st.names:
+                            if alias.name == "yaml":
+                                cls_pyyaml_aliases.add(alias.asname or alias.name)
+            cls_yaml_aliases = cur_yaml_aliases | cls_pyyaml_aliases
+            cls_yaml_direct = {**cur_yaml_direct, **cls_pyyaml_direct}
             for st in node_cur.body:
-                _walk_scope_for_calls(st, cur_safe - cls_unsafe, cur_unsafe | cls_unsafe)
+                _walk_scope_for_calls(
+                    st,
+                    cur_safe - cls_unsafe,
+                    cur_unsafe | cls_unsafe,
+                    cls_yaml_aliases,
+                    cls_yaml_direct,
+                    enclosing_for_methods,
+                )
             return
         if isinstance(node_cur, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             comp_unsafe: set[str] = set()
@@ -1022,10 +1695,29 @@ def _scan_one_python_file(
                 for inner in ast.walk(gen.target):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         comp_unsafe.add(inner.id)
+            # Fail closed when a comprehension binds a loop variable named `yaml` (could hold PyYAML),
+            # and track `comp_bound` so comprehension targets cannot inherit a safe ruamel.yaml exemption.
+            comp_yaml_aliases = cur_yaml_aliases | ({"yaml"} & comp_unsafe)
+            next_comp_bound = set(cur_comp_bound) | comp_unsafe
             for child in ast.iter_child_nodes(node_cur):
-                _walk_scope_for_calls(child, cur_safe - comp_unsafe, cur_unsafe | comp_unsafe)
+                _walk_scope_for_calls(
+                    child,
+                    cur_safe - comp_unsafe,
+                    cur_unsafe | comp_unsafe,
+                    comp_yaml_aliases,
+                    cur_yaml_direct,
+                    method_enclosing,
+                    next_comp_bound,
+                )
             return
         if isinstance(node_cur, ast.Lambda):
+            for expr in node_cur.args.defaults:
+                _walk_scope_for_calls(expr, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing)
+            for expr in node_cur.args.kw_defaults:
+                if expr is not None:
+                    _walk_scope_for_calls(
+                        expr, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing
+                    )
             lam_params = {
                 a.arg for a in node_cur.args.posonlyargs + node_cur.args.args + node_cur.args.kwonlyargs
             }
@@ -1033,15 +1725,32 @@ def _scan_one_python_file(
                 lam_params.add(node_cur.args.vararg.arg)
             if node_cur.args.kwarg is not None:
                 lam_params.add(node_cur.args.kwarg.arg)
-            _walk_scope_for_calls(node_cur.body, cur_safe - lam_params, cur_unsafe | lam_params)
+            lam_base_safe, lam_base_unsafe, lam_base_aliases, lam_base_direct = (
+                method_enclosing or (cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct)
+            )
+            _walk_scope_for_calls(
+                node_cur.body,
+                lam_base_safe - lam_params,
+                lam_base_unsafe | lam_params,
+                lam_base_aliases,
+                lam_base_direct,
+                None,
+                cur_comp_bound,
+            )
             return
         if isinstance(node_cur, ast.Call):
             call_scope_safe[id(node_cur)] = cur_safe
             call_scope_unsafe[id(node_cur)] = cur_unsafe
+            call_scope_yaml_aliases[id(node_cur)] = cur_yaml_aliases
+            call_scope_yaml_direct[id(node_cur)] = cur_yaml_direct
+            if cur_comp_bound:
+                call_scope_comp_bound[id(node_cur)] = set(cur_comp_bound)
         for child in ast.iter_child_nodes(node_cur):
-            _walk_scope_for_calls(child, cur_safe, cur_unsafe)
+            _walk_scope_for_calls(
+                child, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing, cur_comp_bound
+            )
 
-    _walk_scope_for_calls(tree, safe_yaml_loaders, set())
+    _walk_scope_for_calls(tree, safe_yaml_loaders, set(), yaml_module_aliases, yaml_direct_load_funcs)
 
     for node in ast.walk(tree):
         # 1. `if x == "a" or "b":` — always-truthy non-empty string literal in boolean condition
@@ -1185,6 +1894,7 @@ def _scan_one_python_file(
             and node.exc is None
             and node.lineno not in except_lines
             and node.lineno not in except_helper_lines
+            and node.lineno not in unreachable_bare_raise_lines
         ):
             lt_raise = line_text(node.lineno)
             if not re.search(r"#.*\b(?:misplaced-bare-raise|PLE0704|noqa)\b", lt_raise):
@@ -1327,20 +2037,32 @@ def _scan_one_python_file(
                         "safe_archive_and_paths",
                     )
 
-            # 8f. `yaml.load(text)` / `yaml.unsafe_load(text)` (including import aliases `import yaml as y`,
-            # `from yaml import load, unsafe_load`), respecting receiver-bound `ruamel.yaml.YAML(typ='safe'|'rt')`.
+            # 8f. `yaml.load(text)` / `yaml.unsafe_load(text)` (including scoped import aliases `import yaml as y`,
+            # `from yaml import load, unsafe_load`, `from ruamel import yaml`), respecting receiver-bound
+            # `ruamel.yaml.YAML(typ='safe'|'rt')` and unconditional non-PyYAML wrapper imports.
+            scope_yaml_aliases = call_scope_yaml_aliases.get(id(node), yaml_module_aliases)
+            scope_yaml_direct = call_scope_yaml_direct.get(id(node), yaml_direct_load_funcs)
             yaml_call_kind: str | None = None
             raw_safe_ruamel_call = False
             if (
                 isinstance(fn, ast.Attribute)
                 and isinstance(fn.value, ast.Name)
                 and fn.attr in ("load", "unsafe_load")
-                and (fn.value.id in yaml_module_aliases or fn.value.id in safe_ruamel_vars)
+                and (
+                    fn.value.id in scope_yaml_aliases
+                    or fn.value.id in safe_ruamel_vars
+                    or fn.value.id in unsafe_ruamel_vars
+                    or (fn.attr == "unsafe_load" and fn.value.id == "yaml")
+                )
             ):
                 yaml_call_kind = fn.attr
-                raw_safe_ruamel_call = fn.attr == "load" and fn.value.id in safe_ruamel_vars
-            elif isinstance(fn, ast.Name) and fn.id in yaml_direct_load_funcs:
-                yaml_call_kind = yaml_direct_load_funcs[fn.id]
+                raw_safe_ruamel_call = (
+                    fn.attr == "load"
+                    and fn.value.id in safe_ruamel_vars
+                    and fn.value.id not in call_scope_comp_bound.get(id(node), ())
+                )
+            elif isinstance(fn, ast.Name) and fn.id in scope_yaml_direct:
+                yaml_call_kind = scope_yaml_direct[fn.id]
 
             if yaml_call_kind is not None and not (raw_safe_ruamel_call and _guard_trusted("ruamel_safe_yaml_guard")):
                 scope_safe = call_scope_safe.get(id(node), safe_yaml_loaders)
@@ -1352,16 +2074,20 @@ def _scan_one_python_file(
                     if isinstance(expr, ast.Call):
                         if isinstance(expr.func, ast.Name):
                             if expr.func.id == "getattr":
-                                return _is_safe_loader_value(expr, scope_safe)
+                                return _is_safe_loader_value(expr, scope_safe, yaml_aliases=scope_yaml_aliases)
                             if expr.func.id in scope_unsafe:
                                 return False
                             return expr.func.id in safe_yaml_loader_funcs
                         return False
                     if isinstance(expr, ast.Name) and expr.id in scope_unsafe:
                         return False
-                    return _is_safe_loader_value(expr, scope_safe, allow_ext_suffix=True)
+                    return _is_safe_loader_value(
+                        expr, scope_safe, allow_ext_suffix=True, yaml_aliases=scope_yaml_aliases
+                    )
 
-                raw_noqa = yaml_call_kind != "unsafe_load" and (node.lineno in noqa_s506_lines)
+                raw_noqa = yaml_call_kind != "unsafe_load" and any(
+                    ln in noqa_s506_lines for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1)
+                )
                 has_safe_loader = raw_noqa and _guard_trusted("noqa_s506_guard")
                 if yaml_call_kind != "unsafe_load":
                     for kw in node.keywords:

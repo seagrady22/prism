@@ -907,6 +907,417 @@ def test_yaml_loader_skeptic_audit_hardening() -> None:
     assert fp_hits == []
 
 
+def test_scoped_yaml_wrapper_shadowing_and_local_pyyaml_detection() -> None:
+    """Unconditional project YAML wrapper imports eliminate Meltano/SQLMesh FPs while failing closed on PyYAML/ruamel."""
+    clean_cases = {
+        "meltano_module_wrapper.py": (
+            "from meltano.core.yaml import yaml\n"
+            "def parse(s): return yaml.load(s)\n"
+        ),
+        "sqlmesh_local_wrapper.py": (
+            "def convert(value):\n"
+            "    from sqlmesh.utils import yaml\n"
+            "    return yaml.load(source=value, render_jinja=False)\n"
+        ),
+        "relative_wrapper.py": (
+            "from .utils import yaml\n"
+            "def parse(s): return yaml.load(s)\n"
+        ),
+        "local_pyyaml_with_safeloader.py": (
+            "from meltano.core.yaml import yaml\n"
+            "def parse_raw(s):\n"
+            "    import yaml as y\n"
+            "    L = y.SafeLoader\n"
+            "    return y.load(s, Loader=L)\n"
+        ),
+        "multiline_noqa_s506.py": (
+            "import yaml\n"
+            "def parse(s, loader):\n"
+            "    return yaml.load(\n"
+            "        s,\n"
+            "        loader,  # noqa: S506\n"
+            "    )\n"
+        ),
+        "class_import_does_not_leak_into_method.py": (
+            "import json as y\n"
+            "class C:\n"
+            "    import yaml as y\n"
+            "    def read(self, fp): return y.load(fp)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "unsafe_yaml_load"] == []
+
+    unsafe_cases = {
+        "importless_snippet.py": "def f(s): return yaml.load(s)\n",
+        "ruamel_module_import.py": (
+            "from ruamel import yaml\n"
+            "def f(s): return yaml.load(s)\n"
+        ),
+        "ruamel_direct_load.py": (
+            "from ruamel.yaml import load\n"
+            "def f(s): return load(s)\n"
+        ),
+        "ruamel_unsafe_ctor.py": (
+            "from ruamel.yaml import YAML\n"
+            "y = YAML(typ='unsafe')\n"
+            "def f(s): return y.load(s)\n"
+        ),
+        "conditional_wrapper_shadow.py": (
+            "if True:\n"
+            "    from meltano.core.yaml import yaml\n"
+            "def f(s): return yaml.load(s)\n"
+        ),
+        "mixed_pyyaml_and_wrapper.py": (
+            "import yaml\n"
+            "from meltano.core.yaml import yaml\n"
+            "def f(s): return yaml.load(s)\n"
+        ),
+        "local_pyyaml_reimport.py": (
+            "from meltano.core.yaml import yaml\n"
+            "def bad(s):\n"
+            "    import yaml\n"
+            "    return yaml.load(s)\n"
+        ),
+        "local_pyyaml_alias.py": (
+            "def bad(s):\n"
+            "    import yaml as y\n"
+            "    return y.load(s)\n"
+        ),
+        "local_direct_load.py": (
+            "def bad(s):\n"
+            "    from yaml import load\n"
+            "    return load(s)\n"
+        ),
+        "wrapper_unsafe_load_method.py": (
+            "from meltano.core.yaml import yaml\n"
+            "def bad(s): return yaml.unsafe_load(s)\n"
+        ),
+        "param_named_yaml_not_exempt.py": (
+            "import yaml\n"
+            "def bad(yaml, s): return yaml.load(s)\n"
+        ),
+        "local_conditional_shadow.py": (
+            "import yaml\n"
+            "def bad(s, cond):\n"
+            "    if cond:\n"
+            "        from meltano.core.yaml import yaml\n"
+            "    return yaml.load(s)\n"
+        ),
+        "global_reimport_from_func.py": (
+            "from meltano.core.yaml import yaml\n"
+            "def init():\n"
+            "    global yaml\n"
+            "    import yaml\n"
+            "def bad(s): return yaml.load(s)\n"
+        ),
+        "wrapper_rebound_to_pyyaml_module.py": (
+            "import json as yaml\n"
+            "import yaml as y\n"
+            "yaml = y\n"
+            "result = yaml.load('!!python/tuple [1]', Loader=yaml.Loader)\n"
+        ),
+        "wrapper_rebound_via_nonlocal.py": (
+            "import yaml as y\n"
+            "def outer(s):\n"
+            "    from meltano.core.yaml import yaml\n"
+            "    def inner():\n"
+            "        nonlocal yaml\n"
+            "        yaml = y\n"
+            "    inner()\n"
+            "    return yaml.load(s)\n"
+        ),
+        "star_import_yaml.py": (
+            "from yaml import *\n"
+            "def bad(s): return load(s)\n"
+        ),
+        "match_mapping_rebind_yaml.py": (
+            "from meltano.core.yaml import yaml\n"
+            "import yaml as y\n"
+            "match {'k': y}:\n"
+            "    case {**yaml}:\n"
+            "        pass\n"
+            "def bad(s): return yaml.load(s)\n"
+        ),
+        "nested_default_arg_yaml_call.py": (
+            "def outer():\n"
+            "    import yaml as y\n"
+            "    def inner(x=y.unsafe_load('1')): pass\n"
+        ),
+        "global_direct_load_import.py": (
+            "def setup():\n"
+            "    global parse\n"
+            "    from yaml import unsafe_load as parse\n"
+            "setup()\n"
+            "parse('1')\n"
+        ),
+        "nonlocal_pyyaml_alias_propagation.py": (
+            "def outer():\n"
+            "    import json as y\n"
+            "    def swap():\n"
+            "        nonlocal y\n"
+            "        import yaml as y\n"
+            "    swap()\n"
+            "    y.unsafe_load('1')\n"
+        ),
+        "comprehension_shadows_yaml_wrapper.py": (
+            "from project import yaml\n"
+            "import yaml as y\n"
+            "res = [yaml.load(s, Loader=yaml.Loader) for yaml in [y]]\n"
+        ),
+        "comprehension_shadows_safe_ruamel_yaml.py": (
+            "from ruamel.yaml import YAML\n"
+            "import yaml as y\n"
+            "yaml = YAML(typ='safe')\n"
+            "res = [yaml.load(s, Loader=yaml.Loader) for yaml in [y]]\n"
+        ),
+        "noqa_s5060_prefix_not_s506.py": (
+            "import yaml\n"
+            "yaml.load(\n"
+            "    s, Loader=yaml.Loader,  # noqa: S5060\n"
+            ")\n"
+        ),
+    }
+    if sys.version_info >= (3, 11):
+        unsafe_cases["trystar_import_yaml.py"] = (
+            "from meltano.core.yaml import yaml\n"
+            "try:\n"
+            "    import yaml\n"
+            "except* ImportError:\n"
+            "    pass\n"
+            "def bad(s): return yaml.load(s)\n"
+        )
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "unsafe_yaml_load"]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+
+def test_bare_raise_after_provably_always_raising_helper_and_bypass_guards() -> None:
+    """Unreachable bare `raise` right after a provably always-raising helper (e.g. SQLMesh ParsetimeAdapter) is clean; bypasses fail closed."""
+    clean_cases = {
+        "parsetime_adapter.py": (
+            "class ParsetimeAdapter:\n"
+            "    def get_relation(self, db):\n"
+            "        self._raise_err('get')\n"
+            "        raise\n"
+            "    @staticmethod\n"
+            "    def _raise_err(action):\n"
+            "        raise RuntimeError(action)\n"
+        ),
+        "top_level_raiser.py": (
+            "def _fail(msg):\n"
+            "    if msg:\n"
+            "        raise ValueError(msg)\n"
+            "    else:\n"
+            "        raise RuntimeError('empty')\n"
+            "def parse(x):\n"
+            "    if not x:\n"
+            "        _fail('bad')\n"
+            "        raise\n"
+            "    return x\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "bare_raise_outside_except"] == []
+
+    unsafe_cases = {
+        "may_return_helper.py": (
+            "def _maybe_fail(flag):\n"
+            "    if flag:\n"
+            "        raise ValueError('bad')\n"
+            "def run(x):\n"
+            "    _maybe_fail(x)\n"
+            "    raise\n"
+        ),
+        "generator_raiser.py": (
+            "def _gen_fail():\n"
+            "    raise ValueError('never runs on call')\n"
+            "    yield 1\n"
+            "def run():\n"
+            "    _gen_fail()\n"
+            "    raise\n"
+        ),
+        "async_raiser.py": (
+            "async def _afail():\n"
+            "    raise ValueError('unawaited coroutine')\n"
+            "def run():\n"
+            "    _afail()\n"
+            "    raise\n"
+        ),
+        "decorated_raiser.py": (
+            "@suppress_errors\n"
+            "def _fail():\n"
+            "    raise ValueError('decorated')\n"
+            "def run():\n"
+            "    _fail()\n"
+            "    raise\n"
+        ),
+        "finally_return_swallows.py": (
+            "def _swallow():\n"
+            "    try:\n"
+            "        raise ValueError('swallowed')\n"
+            "    finally:\n"
+            "        return None\n"
+            "def run():\n"
+            "    _swallow()\n"
+            "    raise\n"
+        ),
+        "with_suppress_not_trusted.py": (
+            "def _sup():\n"
+            "    with suppress(ValueError):\n"
+            "        raise ValueError('suppressed')\n"
+            "def run():\n"
+            "    _sup()\n"
+            "    raise\n"
+        ),
+        "nested_func_param_not_self.py": (
+            "class C:\n"
+            "    def outer(self):\n"
+            "        def inner(x):\n"
+            "            x._fail()\n"
+            "            raise\n"
+            "        return inner\n"
+            "    @staticmethod\n"
+            "    def _fail():\n"
+            "        raise ValueError('boom')\n"
+        ),
+        "reassigned_self.py": (
+            "class C:\n"
+            "    def bad(self):\n"
+            "        self = object()\n"
+            "        self._fail()\n"
+            "        raise\n"
+            "    def _fail(self):\n"
+            "        raise ValueError('boom')\n"
+        ),
+        "subclass_overrides_raiser.py": (
+            "class Base:\n"
+            "    def run(self):\n"
+            "        self._fail()\n"
+            "        raise\n"
+            "    def _fail(self):\n"
+            "        raise ValueError('boom')\n"
+            "class Sub(Base):\n"
+            "    def _fail(self):\n"
+            "        return None\n"
+        ),
+        "shadowed_param_top_raiser.py": (
+            "def _fail():\n"
+            "    raise ValueError('boom')\n"
+            "def bad(_fail):\n"
+            "    _fail()\n"
+            "    raise\n"
+        ),
+        "conditional_call_before_raise.py": (
+            "def _fail():\n"
+            "    raise ValueError('boom')\n"
+            "def bad(cond):\n"
+            "    if cond:\n"
+            "        _fail()\n"
+            "    raise\n"
+        ),
+        "early_return_in_if_before_raise.py": (
+            "def f(x):\n"
+            "    if x:\n"
+            "        return\n"
+            "    raise ValueError()\n"
+            "def g():\n"
+            "    f(1)\n"
+            "    raise\n"
+        ),
+        "early_return_in_except_before_raise.py": (
+            "def f():\n"
+            "    try:\n"
+            "        risky()\n"
+            "    except OSError:\n"
+            "        return\n"
+            "    raise ValueError()\n"
+            "def g():\n"
+            "    f()\n"
+            "    raise\n"
+        ),
+        "early_return_in_for_before_raise.py": (
+            "def f(xs):\n"
+            "    for x in xs:\n"
+            "        return\n"
+            "    raise ValueError()\n"
+            "def g(xs):\n"
+            "    f(xs)\n"
+            "    raise\n"
+        ),
+        "yield_in_nested_default_arg.py": (
+            "def fail():\n"
+            "    def g(x=(yield)): pass\n"
+            "    raise ValueError()\n"
+            "def run():\n"
+            "    fail()\n"
+            "    raise\n"
+        ),
+        "yield_in_nested_decorator.py": (
+            "def fail():\n"
+            "    @(yield)\n"
+            "    def g(): pass\n"
+            "    raise ValueError()\n"
+            "def run():\n"
+            "    fail()\n"
+            "    raise\n"
+        ),
+        "match_rebind_top_raiser.py": (
+            "def h():\n"
+            "    raise ValueError('x')\n"
+            "def noop():\n"
+            "    pass\n"
+            "match noop:\n"
+            "    case h:\n"
+            "        pass\n"
+            "def f():\n"
+            "    h()\n"
+            "    raise\n"
+        ),
+        "match_rebind_local_raiser.py": (
+            "def h():\n"
+            "    raise ValueError('x')\n"
+            "def noop():\n"
+            "    pass\n"
+            "def f():\n"
+            "    match noop:\n"
+            "        case h:\n"
+            "            pass\n"
+            "    h()\n"
+            "    raise\n"
+        ),
+        "conditional_method_redefinition.py": (
+            "class C:\n"
+            "    def fail(self): raise ValueError\n"
+            "    if True:\n"
+            "        def fail(self): pass\n"
+            "    def f(self):\n"
+            "        self.fail()\n"
+            "        raise\n"
+        ),
+        "shadowed_staticmethod_decorator.py": (
+            "def staticmethod(f): return lambda self: None\n"
+            "class C:\n"
+            "    @staticmethod\n"
+            "    def fail(): raise ValueError\n"
+            "    def run(self):\n"
+            "        self.fail()\n"
+            "        raise\n"
+        ),
+        "match_shadowed_staticmethod_decorator.py": (
+            "match (lambda f: (lambda self: None)):\n"
+            "    case staticmethod:\n"
+            "        pass\n"
+            "class C:\n"
+            "    @staticmethod\n"
+            "    def fail(): raise ValueError\n"
+            "    def run(self):\n"
+            "        self.fail()\n"
+            "        raise\n"
+        ),
+    }
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "bare_raise_outside_except"]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+
+
 
 
 
