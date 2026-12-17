@@ -647,3 +647,72 @@ def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: 
     # Total denom = (100+100+800) + (100+0+900) = 2000; cache_read = 1700 => 85.0%
     assert mix_baton["telemetry"]["cache_hit_pct"] == 85.0
     assert mix_baton["telemetry"]["total_cost_usd"] == 0.03
+
+
+def test_triad_default_runner_fans_out_claude_and_codex_astra(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default runner='triad' must coordinate BOTH Claude and Codex (GPT-6.3 Astra) —
+    alternating across multi-worker shards and fanning out 1-worker readonly audits to BOTH."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text(CORE_A, encoding="utf-8")
+    (repo / "test_a.py").write_text(TEST_ORACLE, encoding="utf-8")
+    plan2 = plan_swarm(root=repo, targets=["a.py", "test_a.py"], task="Triad review", workers=2, budget_per_worker=1000)
+
+    # 1. Default runner is triad (never silently drops Astra!)
+    dry2 = run_swarm(plan2, model="opus,astra", execute=False)
+    assert dry2["runner"] == "triad"
+    assert dry2["triad_runners"] == ["claude", "codex"]
+    assert dry2["model"] == {"claude": "opus", "codex": "gpt-6.3-astra"}
+    assert "claude" in dry2["runner_argv_preview"] and "codex" in dry2["runner_argv_preview"]
+    assert "codex_mcp_toml_preview" in dry2
+    assert [w["runner"] for w in dry2["workers"]] == ["claude", "codex"]
+
+    # 2. Single-shard readonly plan fans out to BOTH Claude and Codex Astra!
+    plan1 = plan_swarm(root=repo, targets=["a.py"], task="Single-shard audit", workers=1, budget_per_worker=1000)
+    dry1 = run_swarm(plan1, runner="triad", readonly=True, execute=False)
+    assert len(dry1["workers"]) == 2
+    assert {w["runner"] for w in dry1["workers"]} == {"claude", "codex"}
+    assert dry1["workers"][0]["worker_id"].endswith("-claude")
+    assert dry1["workers"][1]["worker_id"].endswith("-codex")
+
+    # 3. End-to-end Triad execution with fake claude + fake codex scripts in PATH
+    fake_bin = tmp_path / "fake_triad_bin"
+    fake_bin.mkdir()
+    fake_claude = fake_bin / "claude"
+    fake_claude.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "_ = sys.stdin.read()\n"
+        "print(json.dumps({\n"
+        "  'type': 'result', 'subtype': 'success', 'is_error': False,\n"
+        "  'result': 'VERDICT: HOLDS (claude opus)', 'session_id': 'cl-triad-1',\n"
+        "  'total_cost_usd': 0.04,\n"
+        "  'usage': {'input_tokens': 1000, 'cache_creation_input_tokens': 200, 'cache_read_input_tokens': 8800, 'output_tokens': 250}\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    fake_codex = fake_bin / "codex"
+    fake_codex.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "_ = sys.stdin.read()\n"
+        "assert 'gpt-6.3-astra' in sys.argv\n"
+        "print(json.dumps({'type': 'thread.started', 'thread_id': 'cx-triad-1'}))\n"
+        "print(json.dumps({'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'VERDICT: HOLDS (astra)'}}))\n"
+        "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 10000, 'cached_input_tokens': 9000, 'output_tokens': 200}}))\n",
+        encoding="utf-8",
+    )
+    fake_codex.chmod(0o755)
+    import os as _os
+    monkeypatch.setenv("PATH", f"{fake_bin}:{_os.environ.get('PATH', '')}")
+
+    state_dir = tmp_path / "triad_state"
+    executed = run_swarm(plan1, runner="triad", claude_model="opus", codex_model="astra", readonly=True, execute=True, state_dir=state_dir)
+    assert executed["ok"] is True
+    assert {r["runner"] for r in executed["results"]} == {"claude", "codex"}
+    baton_txt = Path(executed["baton_path"]).read_text(encoding="utf-8")
+    assert "# TRIAD TELEMETRY (claude+codex):" in baton_txt
+    assert "VERDICT: HOLDS (claude opus)" in baton_txt
+    assert "VERDICT: HOLDS (astra)" in baton_txt
+

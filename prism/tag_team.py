@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import datetime
 import hashlib
 import json
@@ -2243,6 +2243,8 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
     plan_runner = str(plan_ev.get("runner") or "")
     if runners_seen == {"codex"} or (not runners_seen and plan_runner == "codex"):
         tel_label = "CODEX TELEMETRY"
+    elif plan_runner == "triad" and runners_seen == {"claude", "codex"}:
+        tel_label = "TRIAD TELEMETRY (claude+codex)"
     elif not runners_seen or runners_seen == {"claude"}:
         tel_label = "CLAUDE TELEMETRY"
     else:
@@ -2343,10 +2345,30 @@ def inspect_tag_team_status(state_dir: str | Path) -> dict[str, Any]:
     }
 
 
+def _resolve_triad_models(
+    model: str | None,
+    claude_model: str | None,
+    codex_model: str | None,
+) -> tuple[str | None, str]:
+    """Resolve `(claude_model, codex_model)` for `runner='triad'` (defaulting Codex to GPT-6.3 Astra)."""
+    cm = claude_model
+    xm = codex_model
+    if model:
+        if "," in model:
+            left, right = [p.strip() or None for p in model.split(",", 1)]
+            cm = cm or left
+            xm = xm or right
+        elif model.strip().lower() in ("astra", "gpt-6.3-astra", "sol", "gpt-6.3-sol"):
+            xm = xm or model.strip()
+        else:
+            cm = cm or model.strip()
+    return cm, resolve_codex_model(xm)
+
+
 def run_tag_team(
     plan: TagTeamPlan,
     *,
-    runner: str = "claude",
+    runner: str = "triad",
     cmd_template: str | None = None,
     execute: bool = False,
     concurrency: int = 3,
@@ -2354,6 +2376,8 @@ def run_tag_team(
     worktree_base: str | Path | None = None,
     state_dir: str | Path | None = None,
     model: str | None = None,
+    claude_model: str | None = None,
+    codex_model: str | None = None,
     effort: str | None = None,
     permission_mode: str | None = None,
     readonly: bool | None = None,
@@ -2368,6 +2392,9 @@ def run_tag_team(
     """Execute (or dry-run) a `TagTeamPlan` with auto-wired `prism-mcp` + live telemetry.
 
     Defaults to **dry-run** (`execute=False`): zero subprocesses spawned, zero worktrees created.
+    - When `runner="triad"` (default): coordinates BOTH `claude` AND `codex` (GPT-6.3 Astra)
+      in parallel alongside the orchestrating agent — alternating across multi-worker shards
+      or fanning out a single read-only audit shard to BOTH Claude and Astra so Astra is never dropped.
     - When `runner="claude"`, wires `--mcp-config <worker.mcp.json> --strict-mcp-config`
       so Claude only loads the lean `3,860 B` `prism-mcp` schema confined to that worker's root.
     - When `runner="codex"`, wires inline `-c mcp_servers.prism.*` TOML overrides confined
@@ -2380,27 +2407,58 @@ def run_tag_team(
     eff_perm = permission_mode or ("acceptEdits" if wt_root is not None else "dontAsk")
     # Under strict_mcp=True, Codex uses --ignore-user-config directly (no redundant user-config disables needed).
     codex_disable_mcps: tuple[str, ...] = ()
-    codex_model = resolve_codex_model(model) if runner == "codex" else None
+    if runner == "triad":
+        eff_claude_model, eff_codex_model = _resolve_triad_models(model, claude_model, codex_model)
+    elif runner == "codex":
+        eff_claude_model = None
+        eff_codex_model = resolve_codex_model(codex_model or model)
+    else:
+        eff_claude_model = claude_model or model
+        eff_codex_model = resolve_codex_model(codex_model)
+
+    exec_workers: list[tuple[TagTeamWorkerPlan, str]]
+    if runner == "triad":
+        if len(plan.workers) == 1 and eff_readonly:
+            w0 = plan.workers[0]
+            exec_workers = [
+                (replace(w0, worker_id=f"{w0.worker_id}-claude"), "claude"),
+                (replace(w0, worker_id=f"{w0.worker_id}-codex"), "codex"),
+            ]
+        else:
+            exec_workers = [
+                (w, "claude" if (idx % 2 == 0) else "codex")
+                for idx, w in enumerate(plan.workers)
+            ]
+    else:
+        exec_workers = [(w, runner) for w in plan.workers]
+
+    def _preview_for(w_runner: str) -> list[str]:
+        return _resolve_runner_argv(
+            w_runner,
+            cmd_template=cmd_template,
+            mcp_config_path="<state_dir>/<worker_id>.mcp.json" if w_runner == "claude" else None,
+            allowed_roots=[plan.root] if w_runner == "codex" else None,
+            strict_mcp=strict_mcp,
+            disable_mcp_servers=codex_disable_mcps,
+            session_name=f"{plan.run_id}:<worker_id>",
+            model=eff_codex_model if w_runner == "codex" else eff_claude_model,
+            effort=effort,
+            permission_mode=eff_perm,
+            readonly=eff_readonly,
+            max_budget_usd=max_budget_usd,
+            ephemeral=ephemeral,
+            output_schema_path=output_schema_path,
+            skip_git_repo_check=skip_git_repo_check,
+        )
 
     sample_mcp_cfg = build_prism_mcp_config([plan.root])
-    sample_codex_toml = build_prism_codex_mcp_toml([plan.root]) if runner == "codex" else None
-    preview_argv = _resolve_runner_argv(
-        runner,
-        cmd_template=cmd_template,
-        mcp_config_path="<state_dir>/<worker_id>.mcp.json" if runner == "claude" else None,
-        allowed_roots=[plan.root] if runner == "codex" else None,
-        strict_mcp=strict_mcp,
-        disable_mcp_servers=codex_disable_mcps,
-        session_name=f"{plan.run_id}:<worker_id>",
-        model=codex_model if runner == "codex" else model,
-        effort=effort,
-        permission_mode=eff_perm,
-        readonly=eff_readonly,
-        max_budget_usd=max_budget_usd,
-        ephemeral=ephemeral,
-        output_schema_path=output_schema_path,
-        skip_git_repo_check=skip_git_repo_check,
-    )
+    sample_codex_toml = build_prism_codex_mcp_toml([plan.root]) if runner in ("codex", "triad") else None
+    if runner == "triad":
+        preview_by_runner = {"claude": _preview_for("claude"), "codex": _preview_for("codex")}
+        preview_argv: Any = preview_by_runner
+    else:
+        preview_by_runner = {runner: _preview_for(runner)}
+        preview_argv = preview_by_runner[runner]
 
     if not execute:
         dry_res: dict[str, Any] = {
@@ -2408,7 +2466,11 @@ def run_tag_team(
             "mode": "dry_run",
             "run_id": plan.run_id,
             "runner": runner,
-            "model": codex_model if runner == "codex" else model,
+            "model": (
+                {"claude": eff_claude_model, "codex": eff_codex_model}
+                if runner == "triad"
+                else (eff_codex_model if runner == "codex" else eff_claude_model)
+            ),
             "runner_argv_preview": preview_argv,
             "prism_mcp_config_preview": sample_mcp_cfg,
             "worktree_base": str(wt_root) if wt_root else None,
@@ -2421,15 +2483,19 @@ def run_tag_team(
             "workers": [
                 {
                     "worker_id": w.worker_id,
+                    "runner": w_runner,
+                    "model": eff_codex_model if w_runner == "codex" else eff_claude_model,
                     "stage": w.stage,
                     "role": w.role,
                     "owned_paths": w.owned_paths,
                     "brief_tokens": w.brief_tokens,
-                    "cmd": preview_argv,
+                    "cmd": preview_by_runner[w_runner],
                 }
-                for w in plan.workers
+                for w, w_runner in exec_workers
             ],
         }
+        if runner == "triad":
+            dry_res["triad_runners"] = sorted({w_runner for _, w_runner in exec_workers})
         if sample_codex_toml is not None:
             dry_res["codex_mcp_toml_preview"] = sample_codex_toml
         return dry_res
@@ -2445,14 +2511,14 @@ def run_tag_team(
             "run_id": plan.run_id,
             "runner": runner,
             "readonly": eff_readonly,
-            "workers": len(plan.workers),
+            "workers": len(exec_workers),
             "delay_lines": plan.delay_lines_required,
             "raw_tokens": plan.raw_tokens_total,
             "brief_tokens": plan.brief_tokens_total,
         },
     )
 
-    def _run_one(w: TagTeamWorkerPlan) -> dict[str, Any]:
+    def _run_one(w: TagTeamWorkerPlan, w_runner: str) -> dict[str, Any]:
         t0 = time.perf_counter()
         cwd = plan.root
         wt_path: Path | None = None
@@ -2461,8 +2527,11 @@ def run_tag_team(
         worker_tel: dict[str, Any] | None = None
         summary_excerpt = ""
         audit_log_path = base_state / f"{w.worker_id}.prism_audit.jsonl"
+        w_model = eff_codex_model if w_runner == "codex" else eff_claude_model
 
         def _finish(res_dict: dict[str, Any]) -> dict[str, Any]:
+            res_dict.setdefault("runner", w_runner)
+            res_dict.setdefault("model", w_model)
             if rollback_on_fail and not res_dict.get("ok") and wt_created and wt_path is not None and wt_path.is_dir():
                 tx = WorktreeTransactionScope(wt_path, base_sha=base_sha, enabled=True)
                 res_dict["rolled_back"] = tx.rollback()
@@ -2478,6 +2547,8 @@ def run_tag_team(
                 "event": "worker_done",
                 "run_id": plan.run_id,
                 "worker_id": w.worker_id,
+                "runner": w_runner,
+                "model": w_model,
                 "stage": w.stage,
                 "owned_paths": w.owned_paths,
                 "base_sha": base_sha,
@@ -2500,9 +2571,9 @@ def run_tag_team(
                     tel_clean["prism_pdn_trip"] = prism_audit_summary.get("pdn_trip", "")
                     tel_clean["prism_audit_head_sha256"] = prism_audit_summary.get("head_sha256", "")
                 board_rec["runner_telemetry"] = tel_clean
-                if runner == "claude":
+                if w_runner == "claude":
                     board_rec["claude_telemetry"] = tel_clean
-                elif runner == "codex":
+                elif w_runner == "codex":
                     board_rec["codex_telemetry"] = tel_clean
             _append_board(board_path, board_rec)
             return res_dict
@@ -2554,23 +2625,23 @@ def run_tag_team(
 
         mcp_cfg_path: Path | None = None
         worker_session_label = f"{plan.run_id}:{w.worker_id}"
-        if runner == "claude":
+        if w_runner == "claude":
             mcp_cfg = build_prism_mcp_config(
                 [cwd],
                 audit_log=audit_log_path,
-                audit_model=model or "",
+                audit_model=w_model or "",
                 audit_agent="claude",
                 audit_session=worker_session_label,
             )
             mcp_cfg_path = base_state / f"{w.worker_id}.mcp.json"
             mcp_cfg_path.write_text(json.dumps(mcp_cfg, indent=2) + "\n", encoding="utf-8")
-        elif runner == "codex":
+        elif w_runner == "codex":
             mcp_cfg_path = base_state / f"{w.worker_id}.codex.mcp.toml"
             mcp_cfg_path.write_text(
                 build_prism_codex_mcp_toml(
                     [cwd],
                     audit_log=audit_log_path,
-                    audit_model=codex_model,
+                    audit_model=eff_codex_model,
                     audit_agent="codex",
                     audit_session=worker_session_label,
                 ),
@@ -2578,14 +2649,14 @@ def run_tag_team(
             )
 
         worker_argv = _resolve_runner_argv(
-            runner,
+            w_runner,
             cmd_template=cmd_template,
-            mcp_config_path=mcp_cfg_path if runner == "claude" else None,
-            allowed_roots=[cwd] if runner == "codex" else None,
+            mcp_config_path=mcp_cfg_path if w_runner == "claude" else None,
+            allowed_roots=[cwd] if w_runner == "codex" else None,
             strict_mcp=strict_mcp,
             disable_mcp_servers=codex_disable_mcps,
             session_name=worker_session_label,
-            model=codex_model if runner == "codex" else model,
+            model=w_model,
             effort=effort,
             permission_mode=eff_perm,
             readonly=eff_readonly,
@@ -2593,11 +2664,11 @@ def run_tag_team(
             ephemeral=ephemeral,
             output_schema_path=output_schema_path,
             skip_git_repo_check=skip_git_repo_check,
-            audit_log=audit_log_path if runner == "codex" else None,
+            audit_log=audit_log_path if w_runner == "codex" else None,
         )
 
         (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
-        _append_board(board_path, {"ts": time.time(), "event": "worker_start", "worker_id": w.worker_id, "cwd": cwd})
+        _append_board(board_path, {"ts": time.time(), "event": "worker_start", "worker_id": w.worker_id, "runner": w_runner, "cwd": cwd})
 
         try:
             proc = subprocess.Popen(
@@ -2626,13 +2697,15 @@ def run_tag_team(
                     encoding="utf-8",
                 )
                 # Preserve completed-turn telemetry from partial stdout on timeout so spend is never undercounted
-                if runner == "claude" and part_out:
+                if w_runner == "claude" and part_out:
                     worker_tel = parse_claude_json_output(part_out)
-                elif runner == "codex" and part_out:
-                    worker_tel = parse_codex_jsonl_output(part_out, model=codex_model)
+                elif w_runner == "codex" and part_out:
+                    worker_tel = parse_codex_jsonl_output(part_out, model=eff_codex_model)
                 summary_excerpt = f"Timed out after {timeout_seconds}s"
                 timeout_res: dict[str, Any] = {
                     "worker_id": w.worker_id,
+                    "runner": w_runner,
+                    "model": w_model,
                     "stage": w.stage,
                     "role": w.role,
                     "owned_paths": w.owned_paths,
@@ -2645,16 +2718,16 @@ def run_tag_team(
                 if worker_tel is not None:
                     tel_clean = {k: v for k, v in worker_tel.items() if k != "result_text"}
                     timeout_res["runner_telemetry"] = tel_clean
-                    if runner == "claude":
+                    if w_runner == "claude":
                         timeout_res["claude_telemetry"] = tel_clean
-                    elif runner == "codex":
+                    elif w_runner == "codex":
                         timeout_res["codex_telemetry"] = tel_clean
                 return _finish(timeout_res)
 
-            if runner == "claude":
+            if w_runner == "claude":
                 worker_tel = parse_claude_json_output(stdout_txt or "")
-            elif runner == "codex":
-                worker_tel = parse_codex_jsonl_output(stdout_txt or "", model=codex_model)
+            elif w_runner == "codex":
+                worker_tel = parse_codex_jsonl_output(stdout_txt or "", model=eff_codex_model)
             raw_out = (
                 worker_tel["result_text"]
                 if (worker_tel and worker_tel.get("result_text"))
@@ -2666,7 +2739,7 @@ def run_tag_team(
             )
             comp_log = compress_log(raw_out, kind="auto", max_tokens=600)
             summary_excerpt = " ".join(comp_log["output"].splitlines()[:3])[:260]
-            missing_structured = runner in ("claude", "codex") and worker_tel is None
+            missing_structured = w_runner in ("claude", "codex") and worker_tel is None
             declared_fault = bool(_WORKER_FAULT_RE.search(raw_out or ""))
             worker_ok = (
                 proc.returncode == 0
@@ -2676,6 +2749,8 @@ def run_tag_team(
             )
             res: dict[str, Any] = {
                 "worker_id": w.worker_id,
+                "runner": w_runner,
+                "model": w_model,
                 "stage": w.stage,
                 "role": w.role,
                 "owned_paths": w.owned_paths,
@@ -2693,9 +2768,9 @@ def run_tag_team(
             if worker_tel is not None:
                 tel_clean = {k: v for k, v in worker_tel.items() if k != "result_text"}
                 res["runner_telemetry"] = tel_clean
-                if runner == "claude":
+                if w_runner == "claude":
                     res["claude_telemetry"] = tel_clean
-                elif runner == "codex":
+                elif w_runner == "codex":
                     res["codex_telemetry"] = tel_clean
             return _finish(res)
         except FileNotFoundError:
@@ -2726,33 +2801,33 @@ def run_tag_team(
             })
 
     results: list[dict[str, Any]] = []
-    stages = sorted({w.stage for w in plan.workers})
+    stages = sorted({w.stage for w, _ in exec_workers})
     max_par = max(1, min(8, concurrency))
     halted_stage: int | None = None
 
     def _is_cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
-    def _run_unless_cancelled(w: TagTeamWorkerPlan) -> dict[str, Any] | None:
+    def _run_unless_cancelled(item: tuple[TagTeamWorkerPlan, str]) -> dict[str, Any] | None:
         # QGIS-style partial cancel: a queued worker that has not started is skipped outright.
-        return None if _is_cancelled() else _run_one(w)
+        return None if _is_cancelled() else _run_one(item[0], item[1])
 
     cancelled = False
     for st in stages:
         if _is_cancelled():
             cancelled = True
             break
-        stage_workers = [w for w in plan.workers if w.stage == st]
+        stage_workers = [item for item in exec_workers if item[0].stage == st]
         stage_res: list[dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
-            futs = [pool.submit(_run_unless_cancelled, w) for w in stage_workers]
+            futs = [pool.submit(_run_unless_cancelled, item) for item in stage_workers]
             for fut in as_completed(futs):
                 res = fut.result()
                 if res is not None:
                     stage_res.append(res)
         results.extend(stage_res)
         # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).
-        if _is_cancelled() and len(results) < len(plan.workers):
+        if _is_cancelled() and len(results) < len(exec_workers):
             cancelled = True
             break
         # Gate Stage N+1 on Stage N succeeding (enforces depends_on!)
@@ -2762,7 +2837,7 @@ def run_tag_team(
 
     results.sort(key=lambda r: (r["stage"], r["worker_id"]))
     baton = build_relay_baton(base_state)
-    all_ok = (len(results) == len(plan.workers)) and all(r["ok"] for r in results) and baton["ok"]
+    all_ok = (len(results) == len(exec_workers)) and all(r["ok"] for r in results) and baton["ok"]
     _append_board(
         board_path,
         {
@@ -2854,11 +2929,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_brief.add_argument("--worker", default=None, help="Optional single worker_id to print.")
     p_brief.add_argument("--out-dir", default=None, help="Optional directory to write <worker_id>.brief.md files.")
 
-    p_run = sub.add_parser("run", help="Dispatch Claude/Gemini/Codex (GPT-6.3 Astra) Tag-Team via prism-mcp (dry-run unless --exec).")
+    p_run = sub.add_parser("run", help="Dispatch Triad (Claude + Codex/GPT-6.3 Astra) or single-runner Tag-Team via prism-mcp (dry-run unless --exec).")
     _add_common(p_run)
-    p_run.add_argument("--runner", choices=("claude", "gemini", "codex", "cmd"), default="claude")
+    p_run.add_argument("--runner", choices=("triad", "claude", "gemini", "codex", "cmd"), default="triad")
     p_run.add_argument("--cmd-template", default=None, help="Custom runner argv (required when --runner=cmd).")
-    p_run.add_argument("--model", default=None, help="Model alias/name (Claude: sonnet/opus/fable; Codex: astra/gpt-6.3-astra/sol).")
+    p_run.add_argument("--model", default=None, help="Model alias/name (Claude: sonnet/opus; Codex: astra/gpt-6.3-astra; Triad: 'opus,astra').")
+    p_run.add_argument("--claude-model", default=None, help="Triad/Claude model override (e.g. opus, sonnet).")
+    p_run.add_argument("--codex-model", default=None, help="Triad/Codex model override (default: astra -> gpt-6.3-astra).")
     p_run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default=None)
     p_run.add_argument("--permission-mode", choices=("plan", "acceptEdits", "auto", "dontAsk"), default=None)
     p_run.add_argument("--readonly", action="store_true", help="Force read-only tool allowlist / Codex read-only sandbox.")
@@ -2961,6 +3038,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             worktree_base=args.worktree_base,
             state_dir=args.state_dir,
             model=args.model,
+            claude_model=args.claude_model,
+            codex_model=args.codex_model,
             effort=args.effort,
             permission_mode=args.permission_mode,
             readonly=True if args.readonly else None,
@@ -2975,14 +3054,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             tel = res.get("telemetry", {})
             print(
-                f"PRISM TAG-TEAM EXEC | {res['run_id']} | ok={res['ok']} | baton={res['baton_path']} "
+                f"PRISM TAG-TEAM EXEC | {res['run_id']} | runner={args.runner} | ok={res['ok']} | baton={res['baton_path']} "
                 f"| cache_hit={tel.get('cache_hit_pct', 0.0)}% cost=${tel.get('total_cost_usd', 0.0):.4f}"
             )
             for r in res["results"]:
                 w_tel = r.get("runner_telemetry") or r.get("claude_telemetry") or r.get("codex_telemetry") or {}
                 c_s = f" cache={w_tel.get('cache_hit_pct', 0.0)}% ${w_tel.get('total_cost_usd', 0.0):.4f}" if w_tel else ""
+                r_tag = f"[{r.get('runner', args.runner)}]"
                 print(
-                    f"  [S{r['stage']}] {r['worker_id']:<28} | ok={r['ok']} exit={r['exit_code']} "
+                    f"  [S{r['stage']}]{r_tag:<8} {r['worker_id']:<28} | ok={r['ok']} exit={r['exit_code']} "
                     f"| {r['duration_s']}s{c_s} | log={r.get('raw_log_tokens', 0)}->{r.get('compressed_log_tokens', 0)}t"
                 )
         return 0 if res["ok"] else 1
