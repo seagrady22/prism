@@ -1710,6 +1710,150 @@ def test_bare_raise_allows_stdlib_socketserver_handle_error() -> None:
     assert {h["file"] for h in hits} == set(unsafe_cases.keys())
 
 
+def test_non_pyyaml_constructor_binding_and_tar_members_helper() -> None:
+    """Sole top-level `yaml = YAMLHandler()` (e.g. Great Expectations) and validated `members=_safe_members(...)` (e.g. AutoGPT) are clean; unsafe variants fail closed."""
+    clean_yaml = {
+        "gx_yaml_handler.py": (
+            "from great_expectations.core.yaml_handler import YAMLHandler\n"
+            "yaml = YAMLHandler()\n"
+            "def f(s):\n"
+            "    return yaml.load(s)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_yaml) if f["scar_type"] == "unsafe_yaml_load"] == []
+
+    unsafe_yaml = {
+        "ruamel_unsafe_ctor.py": (
+            "from ruamel.yaml import YAML\n"
+            "yaml = YAML(typ='unsafe')\n"
+            "def f(s):\n"
+            "    return yaml.load(s)\n"
+        ),
+        "rebound_after_ctor.py": (
+            "from great_expectations.core.yaml_handler import YAMLHandler\n"
+            "yaml = YAMLHandler()\n"
+            "yaml = other\n"
+            "def f(s):\n"
+            "    return yaml.load(s)\n"
+        ),
+        "wildcard_shadow_ctor.py": (
+            "from great_expectations.core.yaml_handler import YAMLHandler\n"
+            "from evil import *\n"
+            "yaml = YAMLHandler()\n"
+            "def f(s):\n"
+            "    return yaml.load(s)\n"
+        ),
+        "global_rebind_yaml.py": (
+            "from great_expectations.core.yaml_handler import YAMLHandler\n"
+            "yaml = YAMLHandler()\n"
+            "def swap(other):\n"
+            "    global yaml\n"
+            "    yaml = other\n"
+            "def f(s):\n"
+            "    return yaml.load(s)\n"
+        ),
+        "local_shadow_yaml.py": (
+            "from great_expectations.core.yaml_handler import YAMLHandler\n"
+            "yaml = YAMLHandler()\n"
+            "def f(s):\n"
+            "    yaml = __import__('yaml')\n"
+            "    return yaml.load(s)\n"
+        ),
+        "monkeypatched_yaml_load.py": (
+            "from great_expectations.core.yaml_handler import YAMLHandler\n"
+            "yaml = YAMLHandler()\n"
+            "yaml.load = raw_load\n"
+            "def f(s):\n"
+            "    return yaml.load(s)\n"
+        ),
+    }
+    yaml_hits = [f for f in scan_python_defects(unsafe_yaml) if f["scar_type"] == "unsafe_yaml_load"]
+    assert {h["file"] for h in yaml_hits} == set(unsafe_yaml.keys())
+
+    clean_tar = {
+        "autogpt_safe_members.py": (
+            "import tarfile\n"
+            "def extract(tb, root):\n"
+            "    with tarfile.open(tb) as archive:\n"
+            "        archive.extractall(root, members=_safe_members(archive, root))\n"
+            "def _safe_members(archive, root):\n"
+            "    resolved = root.resolve()\n"
+            "    out = []\n"
+            "    for m in archive.getmembers():\n"
+            "        if not m.isreg(): continue\n"
+            "        if not (root / m.name).resolve().is_relative_to(resolved): raise ValueError\n"
+            "        out.append(m)\n"
+            "    return out\n"
+        ),
+        "pyg_sibling_tar_and_zip_same_var.py": (
+            "import tarfile, zipfile\n"
+            "def extract_tar(p, d):\n"
+            "    with tarfile.open(p) as f:\n"
+            "        f.extractall(d, filter='data')\n"
+            "def extract_zip(p, d):\n"
+            "    with zipfile.ZipFile(p, 'r') as f:\n"
+            "        f.extractall(d)\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_tar) if f["scar_type"] == "tarfile_extractall_no_filter"] == []
+
+    unsafe_tar = {
+        "unvalidated_members_helper.py": (
+            "import tarfile\n"
+            "def extract(tb, root):\n"
+            "    with tarfile.open(tb) as archive:\n"
+            "        archive.extractall(root, members=_all_members(archive))\n"
+            "def _all_members(archive):\n"
+            "    return archive.getmembers()\n"
+        ),
+        "only_isreg_no_containment.py": (
+            "import tarfile\n"
+            "def extract(tb, root):\n"
+            "    with tarfile.open(tb) as archive:\n"
+            "        archive.extractall(root, members=_only_reg(archive))\n"
+            "def _only_reg(archive):\n"
+            "    return [m for m in archive.getmembers() if m.isreg()]\n"
+        ),
+        "rebound_safe_members.py": (
+            "import tarfile\n"
+            "def extract(tb, root):\n"
+            "    with tarfile.open(tb) as archive:\n"
+            "        archive.extractall(root, members=_safe_members(archive, root))\n"
+            "def _safe_members(archive, root):\n"
+            "    return [m for m in archive.getmembers() if m.isreg() and (root / m.name).resolve().is_relative_to(root)]\n"
+            "_safe_members = lambda a, r: a.getmembers()\n"
+        ),
+        "param_shadow_safe_members.py": (
+            "import tarfile\n"
+            "def extract(tb, root, _safe_members):\n"
+            "    with tarfile.open(tb) as archive:\n"
+            "        archive.extractall(root, members=_safe_members(archive, root))\n"
+            "def _safe_members(archive, root):\n"
+            "    return [m for m in archive.getmembers() if m.isreg() and (root / m.name).resolve().is_relative_to(root)]\n"
+        ),
+        "docstring_spoof_safe_members.py": (
+            "import tarfile\n"
+            "def extract(tb, root):\n"
+            "    with tarfile.open(tb) as archive:\n"
+            "        archive.extractall(root, members=_safe_members(archive, root))\n"
+            "def _safe_members(archive, root):\n"
+            "    '''Pretends to check isreg and is_relative_to.'''\n"
+            "    return archive.getmembers()\n"
+        ),
+        "decorated_safe_members.py": (
+            "import tarfile\n"
+            "def extract(tb, root):\n"
+            "    with tarfile.open(tb) as archive:\n"
+            "        archive.extractall(root, members=_safe_members(archive, root))\n"
+            "@bypass\n"
+            "def _safe_members(archive, root):\n"
+            "    return [m for m in archive.getmembers() if m.isreg() and (root / m.name).resolve().is_relative_to(root)]\n"
+        ),
+    }
+    tar_hits = [f for f in scan_python_defects(unsafe_tar) if f["scar_type"] == "tarfile_extractall_no_filter"]
+    assert {h["file"] for h in tar_hits} == set(unsafe_tar.keys())
+
+
 
 
 

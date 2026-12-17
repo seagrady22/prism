@@ -1032,21 +1032,135 @@ def _scan_one_python_file(
             elif hasattr(ast, "MatchMapping") and isinstance(inner, ast.MatchMapping) and inner.rest:
                 module_rebound_yaml_names.add(inner.rest)
 
+    has_any_pyyaml_or_ruamel_import = has_ruamel_import or bool(explicit_pyyaml_aliases)
+    has_any_module_wildcard_import = False
+    for node_imp in ast.walk(tree):
+        if isinstance(node_imp, ast.Import):
+            for alias in node_imp.names:
+                if alias.name == "yaml" or alias.name.startswith(("yaml.", "ruamel.")):
+                    has_any_pyyaml_or_ruamel_import = True
+        elif isinstance(node_imp, ast.ImportFrom):
+            if any(alias.name == "*" for alias in node_imp.names):
+                has_any_module_wildcard_import = True
+            if node_imp.level == 0 and (
+                node_imp.module in ("yaml", "ruamel", "ruamel.yaml")
+                or (node_imp.module or "").startswith(("yaml.", "ruamel."))
+            ):
+                has_any_pyyaml_or_ruamel_import = True
+
     module_uncond_non_pyyaml: set[str] = set()
-    for st in tree.body:
-        if isinstance(st, ast.ImportFrom) and _is_non_pyyaml_import_from(st):
-            for alias in st.names:
-                bound = alias.asname or alias.name
-                if bound not in module_rebound_yaml_names:
-                    module_uncond_non_pyyaml.add(bound)
-        elif isinstance(st, ast.Import):
-            for alias in st.names:
-                if alias.name != "yaml" and not alias.name.startswith(("yaml.", "ruamel.")):
-                    bound = alias.asname or alias.name.split(".", 1)[0]
+    if not has_any_module_wildcard_import:
+        for st in tree.body:
+            if isinstance(st, ast.ImportFrom) and _is_non_pyyaml_import_from(st):
+                for alias in st.names:
+                    bound = alias.asname or alias.name
                     if bound not in module_rebound_yaml_names:
                         module_uncond_non_pyyaml.add(bound)
+            elif isinstance(st, ast.Import):
+                for alias in st.names:
+                    if alias.name != "yaml" and not alias.name.startswith(("yaml.", "ruamel.")):
+                        bound = alias.asname or alias.name.split(".", 1)[0]
+                        if bound not in module_rebound_yaml_names:
+                            module_uncond_non_pyyaml.add(bound)
+
+    # Unconditional sole top-level non-PyYAML constructor binding (e.g. `from ... import YAMLHandler; yaml = YAMLHandler()`)
+    # suppresses default `"yaml"` alias ONLY when no PyYAML/ruamel import or wildcard import exists anywhere in the module,
+    # `"yaml"` is never otherwise assigned/rebound/deleted/global/monkeypatched, and the constructor came unconditionally
+    # from a non-PyYAML import.
+    yaml_top_ctor_safe = False
+    if (
+        not has_any_pyyaml_or_ruamel_import
+        and not has_any_module_wildcard_import
+        and ("yaml", "load") not in monkeypatched_yaml_attrs
+        and (None, "load") not in monkeypatched_yaml_attrs
+    ):
+        top_yaml_ctor_nodes: list[ast.stmt] = []
+        for st in tree.body:
+            if (
+                isinstance(st, ast.Assign)
+                and len(st.targets) == 1
+                and isinstance(st.targets[0], ast.Name)
+                and st.targets[0].id == "yaml"
+                and isinstance(st.value, ast.Call)
+                and isinstance(st.value.func, ast.Name)
+                and st.value.func.id in module_uncond_non_pyyaml
+            ):
+                top_yaml_ctor_nodes.append(st)
+            elif (
+                isinstance(st, ast.AnnAssign)
+                and isinstance(st.target, ast.Name)
+                and st.target.id == "yaml"
+                and isinstance(st.value, ast.Call)
+                and isinstance(st.value.func, ast.Name)
+                and st.value.func.id in module_uncond_non_pyyaml
+            ):
+                top_yaml_ctor_nodes.append(st)
+        if len(top_yaml_ctor_nodes) == 1:
+            sole_ctor_node = top_yaml_ctor_nodes[0]
+            other_yaml_bindings = False
+            for mst in _collect_module_scope_stmts(tree.body):
+                if mst is sole_ctor_node:
+                    continue
+                for inner in ast.walk(mst):
+                    if isinstance(inner, ast.Name) and inner.id == "yaml" and isinstance(inner.ctx, (ast.Store, ast.Del)):
+                        other_yaml_bindings = True
+                        break
+                    if isinstance(inner, ast.Import):
+                        if any((a.asname or a.name.split(".", 1)[0]) == "yaml" for a in inner.names):
+                            other_yaml_bindings = True
+                            break
+                    elif isinstance(inner, ast.ImportFrom):
+                        if any((a.asname or a.name) == "yaml" for a in inner.names):
+                            other_yaml_bindings = True
+                            break
+                    elif isinstance(inner, ast.ExceptHandler) and inner.name == "yaml":
+                        other_yaml_bindings = True
+                        break
+                    elif hasattr(ast, "MatchAs") and isinstance(inner, ast.MatchAs) and inner.name == "yaml":
+                        other_yaml_bindings = True
+                        break
+                    elif hasattr(ast, "MatchStar") and isinstance(inner, ast.MatchStar) and inner.name == "yaml":
+                        other_yaml_bindings = True
+                        break
+                    elif hasattr(ast, "MatchMapping") and isinstance(inner, ast.MatchMapping) and inner.rest == "yaml":
+                        other_yaml_bindings = True
+                        break
+                if other_yaml_bindings:
+                    break
+            if not other_yaml_bindings:
+                for st in tree.body:
+                    if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and st.name == "yaml":
+                        other_yaml_bindings = True
+                        break
+            if not other_yaml_bindings:
+                for fd in func_defs:
+                    fd_params = {
+                        a.arg
+                        for a in (
+                            fd.args.posonlyargs
+                            + fd.args.args
+                            + fd.args.kwonlyargs
+                            + ([fd.args.vararg] if fd.args.vararg else [])
+                            + ([fd.args.kwarg] if fd.args.kwarg else [])
+                        )
+                    }
+                    if "yaml" in fd_params:
+                        other_yaml_bindings = True
+                        break
+                    for sub in _iter_func_body_nodes(fd.body):
+                        if isinstance(sub, ast.Global) and "yaml" in sub.names:
+                            other_yaml_bindings = True
+                            break
+                        if isinstance(sub, ast.Name) and sub.id == "yaml" and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                            other_yaml_bindings = True
+                            break
+                    if other_yaml_bindings:
+                        break
+            if not other_yaml_bindings:
+                yaml_top_ctor_safe = True
+
     yaml_module_aliases = set(explicit_pyyaml_aliases)
-    if "yaml" not in module_uncond_non_pyyaml:
+    if "yaml" not in module_uncond_non_pyyaml and not yaml_top_ctor_safe:
         yaml_module_aliases.add("yaml")
     # Collect same-file call sites relative to `except` spans with fixed-point transitive propagation
     # so 1-hop and multi-hop helpers exclusively invoked from `except` (e.g. `_handle_execution_error`
@@ -2484,14 +2598,94 @@ def _scan_one_python_file(
                 and not has_data_filter_guard
             ):
                 is_exact_tar = fn.value.id in tarfile_vars
-                # Check preceding 25 lines (comments stripped) for an explicit member path + link/type validation loop
+                # Distinguish `with zipfile.ZipFile(...) as f: f.extractall(...)` from a sibling function's
+                # `with tarfile.open(...) as f:` reusing the same variable name `f` (e.g. PyG data/extract.py).
+                is_local_zipfile_var = False
+                for _znode in ast.walk(tree):
+                    if isinstance(_znode, ast.With) and getattr(_znode, "lineno", 0) <= node.lineno <= getattr(_znode, "end_lineno", 0):
+                        for _zitem in _znode.items:
+                            if (
+                                isinstance(_zitem.optional_vars, ast.Name)
+                                and _zitem.optional_vars.id == fn.value.id
+                                and isinstance(_zitem.context_expr, ast.Call)
+                                and (
+                                    (isinstance(_zitem.context_expr.func, ast.Attribute) and _zitem.context_expr.func.attr == "ZipFile")
+                                    or (isinstance(_zitem.context_expr.func, ast.Name) and _zitem.context_expr.func.id == "ZipFile")
+                                )
+                            ):
+                                is_local_zipfile_var = True
+                                break
+                    if is_local_zipfile_var:
+                        break
+                if is_local_zipfile_var:
+                    continue
+                # Check preceding 25 lines (comments stripped) for an explicit member path + link/type validation loop,
+                # OR a unique undecorated same-file `members=_helper(...)` helper whose AST calls containment + member-type checks.
                 pre_window = "\n".join(code_lines[max(0, node.lineno - 26) : max(0, node.lineno - 1)])
+                helper_ast_valid = False
+                if not has_any_module_wildcard_import:
+                    for kw in node.keywords:
+                        if (
+                            kw.arg == "members"
+                            and isinstance(kw.value, ast.Call)
+                            and isinstance(kw.value.func, ast.Name)
+                        ):
+                            hname = kw.value.func.id
+                            matching_helpers = [
+                                st
+                                for st in tree.body
+                                if isinstance(st, ast.FunctionDef)
+                                and st.name == hname
+                                and not st.decorator_list
+                            ]
+                            helper_locally_shadowed = False
+                            for _fd in func_defs:
+                                if getattr(_fd, "lineno", 0) <= node.lineno <= getattr(_fd, "end_lineno", 0):
+                                    _params = {
+                                        a.arg
+                                        for a in (
+                                            _fd.args.posonlyargs
+                                            + _fd.args.args
+                                            + _fd.args.kwonlyargs
+                                            + ([_fd.args.vararg] if _fd.args.vararg else [])
+                                            + ([_fd.args.kwarg] if _fd.args.kwarg else [])
+                                        )
+                                    }
+                                    if hname in _params:
+                                        helper_locally_shadowed = True
+                                        break
+                                    for _sub in _iter_func_body_nodes(_fd.body):
+                                        if isinstance(_sub, ast.Name) and _sub.id == hname and isinstance(_sub.ctx, (ast.Store, ast.Del)):
+                                            helper_locally_shadowed = True
+                                            break
+                                        if isinstance(_sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and _sub.name == hname:
+                                            helper_locally_shadowed = True
+                                            break
+                                    if helper_locally_shadowed:
+                                        break
+                            if (
+                                len(matching_helpers) == 1
+                                and hname not in rebound_top_level_names
+                                and not helper_locally_shadowed
+                            ):
+                                hdef = matching_helpers[0]
+                                h_call_attrs = {
+                                    sub.func.attr
+                                    for sub in _iter_func_body_nodes(hdef.body)
+                                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)
+                                }
+                                if bool(h_call_attrs & {"is_relative_to", "commonpath"}) and bool(
+                                    h_call_attrs & {"isfile", "isreg", "issym", "islnk"}
+                                ):
+                                    helper_ast_valid = True
+                            break
                 raw_hand_guard = (
                     "TarSafe" in pre_window
                     or (
-                        ("is_absolute" in pre_window or "isabs" in pre_window or "commonpath" in pre_window or "_safe_" in pre_window)
+                        ("is_absolute" in pre_window or "isabs" in pre_window or "commonpath" in pre_window or "is_relative_to" in pre_window or "_safe_" in pre_window)
                         and ("isfile" in pre_window or "isreg" in pre_window or "issym" in pre_window or "islnk" in pre_window)
                     )
+                    or helper_ast_valid
                 )
                 has_hand_guard = raw_hand_guard and _guard_trusted("hand_tar_guard")
                 if not has_hand_guard and (
