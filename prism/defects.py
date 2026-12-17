@@ -1825,45 +1825,139 @@ def _scan_one_python_file(
 
         # 5. Double `os.close(fd)` in try/except (masks real exception with EBADF + FD-reuse race CWE-675)
         if isinstance(node, ast.Try):
+            def _is_os_close_call(call_node: ast.AST) -> str | None:
+                if (
+                    isinstance(call_node, ast.Call)
+                    and isinstance(call_node.func, ast.Attribute)
+                    and isinstance(call_node.func.value, ast.Name)
+                    and call_node.func.value.id == "os"
+                    and call_node.func.attr == "close"
+                    and len(call_node.args) == 1
+                    and isinstance(call_node.args[0], ast.Name)
+                ):
+                    return call_node.args[0].id
+                return None
+
+            def _is_int_lit(expr: ast.expr, expected: int) -> bool:
+                return isinstance(expr, ast.Constant) and type(expr.value) is int and expr.value == expected
+
+            def _is_neg1(expr: ast.expr) -> bool:
+                return (
+                    isinstance(expr, ast.UnaryOp)
+                    and isinstance(expr.op, ast.USub)
+                    and _is_int_lit(expr.operand, 1)
+                )
+
+            def _sentinel_assign_kind(stmt: ast.stmt, var_name: str) -> str | None:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == var_name
+                ):
+                    val = stmt.value
+                    if isinstance(val, ast.Constant) and val.value is None:
+                        return "none"
+                    if _is_neg1(val):
+                        return "neg"
+                return None
+
+            def _if_fd_guard(test: ast.expr) -> tuple[set[str], set[str]]:
+                g_none: set[str] = set()
+                g_neg: set[str] = set()
+                if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+                    for part in test.values:
+                        pn, pg = _if_fd_guard(part)
+                        g_none.update(pn)
+                        g_neg.update(pg)
+                    return g_none, g_neg
+                if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+                    lhs, op, rhs = test.left, test.ops[0], test.comparators[0]
+                    if isinstance(op, ast.IsNot):
+                        if isinstance(lhs, ast.Name) and isinstance(rhs, ast.Constant) and rhs.value is None:
+                            g_none.add(lhs.id)
+                        elif isinstance(rhs, ast.Name) and isinstance(lhs, ast.Constant) and lhs.value is None:
+                            g_none.add(rhs.id)
+                    elif isinstance(op, ast.GtE):
+                        if isinstance(lhs, ast.Name) and _is_int_lit(rhs, 0):
+                            g_neg.add(lhs.id)
+                    elif isinstance(op, ast.LtE):
+                        if isinstance(rhs, ast.Name) and _is_int_lit(lhs, 0):
+                            g_neg.add(rhs.id)
+                    elif isinstance(op, ast.NotEq):
+                        if isinstance(lhs, ast.Name) and _is_neg1(rhs):
+                            g_neg.add(lhs.id)
+                        elif isinstance(rhs, ast.Name) and _is_neg1(lhs):
+                            g_neg.add(rhs.id)
+                return g_none, g_neg
+
             inner_closed: set[str] = set()
+            cleared_after_close: dict[str, str] = {}
             for idx, st in enumerate(node.body):
                 # Skip `os.close(fd)` immediately followed by `return`/`break` (cannot reach subsequent statements)
                 next_exits = idx + 1 < len(node.body) and isinstance(node.body[idx + 1], (ast.Return, ast.Break))
                 if next_exits:
                     continue
-                if (
-                    isinstance(st, ast.Expr)
-                    and isinstance(st.value, ast.Call)
-                    and isinstance(st.value.func, ast.Attribute)
-                    and isinstance(st.value.func.value, ast.Name)
-                    and st.value.func.value.id == "os"
-                    and st.value.func.attr == "close"
-                    and len(st.value.args) == 1
-                    and isinstance(st.value.args[0], ast.Name)
-                ):
+                if isinstance(st, ast.Expr):
+                    fd_nm = _is_os_close_call(st.value)
                     # Only flag if there is another statement after os.close(fd) in the try body that can fail
-                    if idx + 1 < len(node.body):
-                        inner_closed.add(st.value.args[0].id)
-            if inner_closed:
+                    if fd_nm is not None and idx + 1 < len(node.body):
+                        skind = _sentinel_assign_kind(node.body[idx + 1], fd_nm)
+                        if skind is not None and fd_nm not in inner_closed:
+                            # If fd = None/-1 is followed by another statement, track sentinel kind for except guard check
+                            if idx + 2 < len(node.body):
+                                cleared_after_close[fd_nm] = skind
+                        else:
+                            inner_closed.add(fd_nm)
+                            cleared_after_close.pop(fd_nm, None)
+            if inner_closed or cleared_after_close:
                 for h in node.handlers:
-                    for sub in ast.walk(h):
-                        if (
-                            isinstance(sub, ast.Call)
-                            and isinstance(sub.func, ast.Attribute)
-                            and isinstance(sub.func.value, ast.Name)
-                            and sub.func.value.id == "os"
-                            and sub.func.attr == "close"
-                            and len(sub.args) == 1
-                            and isinstance(sub.args[0], ast.Name)
-                            and sub.args[0].id in inner_closed
-                        ):
-                            add(
-                                "double_os_close_in_except",
-                                "high",
-                                sub.lineno,
-                                f"`os.close({sub.args[0].id})` called both mid-try and in `except` handler (EBADF / CWE-675 FD-reuse risk)",
-                                "atomic_persistence_and_fds",
+                    # Disqualify any fd reassigned inside the except handler (e.g. `fd = saved` restoring closed fd)
+                    # or closed more than once inside the same handler.
+                    rebound_in_handler: set[str] = set()
+                    close_counts_in_handler: dict[str, int] = {}
+                    for hsub in ast.walk(h):
+                        if isinstance(hsub, ast.Name) and isinstance(hsub.ctx, ast.Store):
+                            rebound_in_handler.add(hsub.id)
+                        elif isinstance(hsub, ast.ExceptHandler) and hsub.name:
+                            rebound_in_handler.add(hsub.name)
+                        else:
+                            c_fd = _is_os_close_call(hsub)
+                            if c_fd is not None:
+                                close_counts_in_handler[c_fd] = close_counts_in_handler.get(c_fd, 0) + 1
+
+                    def _walk_except_for_close(cur_node: ast.AST, g_none: set[str], g_neg: set[str]) -> None:
+                        if isinstance(cur_node, ast.If):
+                            add_none, add_neg = _if_fd_guard(cur_node.test)
+                            for b in cur_node.body:
+                                _walk_except_for_close(b, g_none | add_none, g_neg | add_neg)
+                            for o in cur_node.orelse:
+                                _walk_except_for_close(o, g_none, g_neg)
+                            return
+                        fd_nm = _is_os_close_call(cur_node)
+                        if fd_nm is not None:
+                            is_guarded = (
+                                fd_nm not in inner_closed
+                                and fd_nm not in rebound_in_handler
+                                and close_counts_in_handler.get(fd_nm, 0) == 1
+                                and (
+                                    (cleared_after_close.get(fd_nm) == "none" and fd_nm in g_none)
+                                    or (cleared_after_close.get(fd_nm) == "neg" and fd_nm in g_neg)
+                                )
                             )
+                            if (fd_nm in inner_closed or fd_nm in cleared_after_close) and not is_guarded:
+                                add(
+                                    "double_os_close_in_except",
+                                    "high",
+                                    cur_node.lineno,
+                                    f"`os.close({fd_nm})` called both mid-try and in `except` handler (EBADF / CWE-675 FD-reuse risk)",
+                                    "atomic_persistence_and_fds",
+                                )
+                        for child in ast.iter_child_nodes(cur_node):
+                            _walk_except_for_close(child, g_none, g_neg)
+
+                    for hst in h.body:
+                        _walk_except_for_close(hst, set(), set())
 
         # 6. Mutating dict via `del d[k]` or `d.pop(k)` while iterating directly over `d`
         if isinstance(node, ast.For):

@@ -1317,6 +1317,130 @@ def test_bare_raise_after_provably_always_raising_helper_and_bypass_guards() -> 
     assert {h["file"] for h in hits} == set(unsafe_cases.keys())
 
 
+def test_double_os_close_allows_sentinel_reset_with_matching_except_guard() -> None:
+    """`os.close(fd); fd = None` paired with `if fd is not None: os.close(fd)` (e.g. vLLM tiering/io.py) is safe; unguarded/mismatched cases fail closed."""
+    clean_cases = {
+        "vllm_none_sentinel.py": (
+            "import os\nfrom contextlib import suppress\n"
+            "def store(tmp, dst):\n"
+            "    fd = None\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        fd = None\n"
+            "        os.replace(tmp, dst)\n"
+            "    except BaseException:\n"
+            "        if fd is not None:\n"
+            "            with suppress(OSError):\n"
+            "                os.close(fd)\n"
+            "        raise\n"
+        ),
+        "neg_one_sentinel.py": (
+            "import os\n"
+            "def store(tmp, dst):\n"
+            "    fd = -1\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        fd = -1\n"
+            "        os.replace(tmp, dst)\n"
+            "    except OSError:\n"
+            "        if fd >= 0:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "compound_and_guard.py": (
+            "import os\n"
+            "def store(tmp, dst, flag):\n"
+            "    fd = None\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        fd = None\n"
+            "        os.replace(tmp, dst)\n"
+            "    except OSError:\n"
+            "        if fd is not None and flag:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "double_os_close_in_except"] == []
+
+    unsafe_cases = {
+        "unguarded_except_after_reset.py": (
+            "import os\n"
+            "def bad(tmp, dst):\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        fd = None\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        os.close(fd)\n"
+            "        raise\n"
+        ),
+        "mismatched_sentinel_guard.py": (
+            "import os\n"
+            "def bad(tmp, dst):\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        fd = None\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if fd >= 0:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "no_reset_even_with_guard.py": (
+            "import os\n"
+            "def bad(tmp, dst):\n"
+            "    fd = None\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if fd is not None:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "fd_rebound_in_except.py": (
+            "import os\n"
+            "def bad(tmp, dst, saved):\n"
+            "    fd = None\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        fd = None\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        fd = saved\n"
+            "        if fd is not None:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "two_closes_in_guarded_except.py": (
+            "import os\n"
+            "def bad(tmp, dst):\n"
+            "    fd = None\n"
+            "    try:\n"
+            "        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY)\n"
+            "        os.close(fd)\n"
+            "        fd = None\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if fd is not None:\n"
+            "            os.close(fd)\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+    }
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "double_os_close_in_except"]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+
+
 
 
 
