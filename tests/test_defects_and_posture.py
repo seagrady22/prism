@@ -784,6 +784,33 @@ def test_bare_raise_allows_except_only_helpers_and_rmtree_onerror() -> None:
     assert hits[0]["line"] == 22
 
 
+def test_bare_raise_allows_transitive_except_only_helpers_and_rejects_mixed_callers() -> None:
+    """Multi-hop helpers invoked exclusively from `except` (e.g. CrewAI _handle -> _check) are safe; mixed callers fail."""
+    src = {
+        "agent/core.py": (
+            "def _check_err(e):\n"
+            "    if isinstance(e, ValueError):\n"
+            "        raise\n"
+            "def _handle_err(e):\n"
+            "    _check_err(e)\n"
+            "def _mixed_check(e):\n"
+            "    raise\n"
+            "def run():\n"
+            "    try:\n"
+            "        work()\n"
+            "    except Exception as e:\n"
+            "        _handle_err(e)\n"
+            "        _mixed_check(e)\n"
+            "def other_path(e):\n"
+            "    _mixed_check(e)\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(src) if f["scar_type"] == "bare_raise_outside_except"]
+    assert len(hits) == 1
+    assert hits[0]["line"] == 7
+
+
+
 
 
 

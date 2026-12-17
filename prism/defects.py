@@ -433,8 +433,6 @@ def _scan_one_python_file(
     module_assign_nodes: list[ast.Assign | ast.AnnAssign] = []
     module_unsafe_names: set[str] = set()
     module_func_def_names: set[str] = set()
-    call_sites_in_except: set[str] = set()
-    call_sites_outside_except: set[str] = set()
 
     def _is_safe_loader_value(v: ast.AST, safe_names: set[str], *, allow_ext_suffix: bool = False) -> bool:
         if isinstance(v, ast.Attribute):
@@ -723,10 +721,12 @@ def _scan_one_python_file(
     for mst in _collect_module_scope_stmts(tree.body):
         if isinstance(mst, (ast.Assign, ast.AnnAssign)):
             module_assign_nodes.append(mst)
-    # Collect same-file call sites relative to `except` spans so helpers exclusively invoked from `except`
-    # (e.g. `_handle_stale_cache_error`, `_recover_from_auth_error`) and `shutil.rmtree` `onerror`/`onexc`
-    # callbacks are not flagged for bare `raise`.
+    # Collect same-file call sites relative to `except` spans with fixed-point transitive propagation
+    # so 1-hop and multi-hop helpers exclusively invoked from `except` (e.g. `_handle_execution_error`
+    # -> `_check_execution_error`) and `shutil.rmtree` `onerror`/`onexc` callbacks are not flagged
+    # for bare `raise`, while helpers also called outside `except` remain flagged.
     rmtree_error_callbacks: set[str] = set()
+    call_site_lines_by_name: dict[str, set[int]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             for kw in node.keywords:
@@ -741,21 +741,33 @@ def _scan_one_python_file(
                 else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
             )
             if cname:
-                if node.lineno in except_lines:
-                    call_sites_in_except.add(cname)
-                else:
-                    call_sites_outside_except.add(cname)
+                call_site_lines_by_name.setdefault(cname, set()).add(node.lineno)
+    except_ctx_lines: set[int] = set(except_lines)
+    added_helper_ids: set[int] = set()
     for fdef in func_defs:
         arg_names = {a.arg for a in fdef.args.args + fdef.args.posonlyargs + fdef.args.kwonlyargs}
-        is_rmtree_onerror = "exc_info" in arg_names or fdef.name in rmtree_error_callbacks
-        is_except_only_helper = (
-            fdef.name in call_sites_in_except and fdef.name not in call_sites_outside_except
-        )
-        if is_rmtree_onerror or is_except_only_helper:
+        if "exc_info" in arg_names or fdef.name in rmtree_error_callbacks:
+            added_helper_ids.add(id(fdef))
             for sub in ast.walk(fdef):
                 ln = getattr(sub, "lineno", None)
                 if ln is not None:
                     except_helper_lines.add(ln)
+                    except_ctx_lines.add(ln)
+    changed_exc = True
+    while changed_exc:
+        changed_exc = False
+        for fdef in func_defs:
+            if id(fdef) in added_helper_ids:
+                continue
+            sites = call_site_lines_by_name.get(fdef.name)
+            if sites and sites.issubset(except_ctx_lines):
+                added_helper_ids.add(id(fdef))
+                changed_exc = True
+                for sub in ast.walk(fdef):
+                    ln = getattr(sub, "lineno", None)
+                    if ln is not None:
+                        except_helper_lines.add(ln)
+                        except_ctx_lines.add(ln)
     # Fixed-point propagation for subclasses of SafeLoader / BaseLoader.
     # Attribute bases (`yaml.Loader`) only match real PyYAML safe loaders (`base_safe_yaml_loaders`),
     # preventing `from yaml import SafeLoader as Loader; class Custom(yaml.Loader)` from passing.
