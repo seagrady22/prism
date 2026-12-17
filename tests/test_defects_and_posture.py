@@ -514,6 +514,13 @@ def test_unsafe_yaml_load_verifies_safe_loader_helper_functions_strictly() -> No
             "    from yaml import SafeLoader\n"
             "    return yaml.load(s, Loader=SafeLoader)\n"
         ),
+        "cfg/local_subclass_baseloader.py": (
+            "import yaml\n"
+            "def parse(s):\n"
+            "    class UniqueKeyLoader(yaml.BaseLoader):\n"
+            "        pass\n"
+            "    return yaml.load(s, Loader=UniqueKeyLoader)\n"
+        ),
     }
     assert [f for f in scan_python_defects(safe_helpers) if f["scar_type"] == "unsafe_yaml_load"] == []
 
@@ -623,6 +630,21 @@ def test_unsafe_yaml_load_verifies_safe_loader_helper_functions_strictly() -> No
             "from yaml import SafeLoader\n"
             "def SafeLoader(stream): return yaml.Loader(stream)\n"
             "def load_it(s): return yaml.load(s, Loader=SafeLoader)\n"
+        ),
+        "bad_local_mixed_subclass.py": (
+            "import yaml\n"
+            "def parse(s):\n"
+            "    class Mixin(yaml.BaseLoader, yaml.UnsafeLoader):\n"
+            "        pass\n"
+            "    return yaml.load(s, Loader=Mixin)\n"
+        ),
+        "bad_local_decorated_subclass.py": (
+            "import yaml\n"
+            "def parse(s):\n"
+            "    @evil\n"
+            "    class LocalSafe(yaml.BaseLoader):\n"
+            "        pass\n"
+            "    return yaml.load(s, Loader=LocalSafe)\n"
         ),
         "bad_local_shadow_safeloader.py": (
             "import yaml\n"

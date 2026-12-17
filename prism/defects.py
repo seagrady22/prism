@@ -595,8 +595,17 @@ def _scan_one_python_file(
         simple_assigns: list[tuple[list[str], ast.AST]] = []
         returns: list[ast.Return] = []
         for sub in _iter_func_body_nodes(fdef.body, yield_nested_defs=True):
-            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 unsafe_locals.add(sub.name)
+            elif isinstance(sub, ast.ClassDef):
+                if (
+                    sub.bases
+                    and not sub.decorator_list
+                    and all(_is_safe_loader_value(b, enclosing_safe - unsafe_locals) for b in sub.bases)
+                ):
+                    local_imported_safe.add(sub.name)
+                else:
+                    unsafe_locals.add(sub.name)
             elif isinstance(sub, ast.Return):
                 returns.append(sub)
             elif isinstance(sub, ast.Assign):
