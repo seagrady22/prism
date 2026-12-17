@@ -44,7 +44,9 @@ import re
 from typing import Any, Mapping, Sequence
 
 from prism.bands import SE_BIN_KEYS
+from prism.radiation import RadiationSpectrum, measure_event_radiation
 from prism.recursive import POLES_12, _score_unit_poles
+from prism.skeleton_types import split_source_lines
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -341,11 +343,14 @@ def measure_event_slew(ev: SkeletonEvent, source_text: str) -> dict[str, Any]:
     transients = branches + int(round(1.5 * guards)) + int(round(2.0 * mutations))
     slew_rate = round(transients / body_lines, 3)
     slot2_density = round(slot2_lines / body_lines, 3)
+    # Boundary radiation is length-independent: one gamma emitter in a 200-line
+    # function is never diluted by body_lines.
+    rad = measure_event_radiation(ev, source_text)
     nyquist_exceeded = (
         ev.kind in _CODE_KINDS
         and body_lines >= 4
         and ((slew_rate >= 0.30 and transients >= 3) or (mutations >= 2 and transients >= 4))
-    )
+    ) or (ev.kind in _CODE_KINDS and rad.gamma >= 1)
     return {
         "event_id": ev.event_id,
         "body_lines": body_lines,
@@ -358,7 +363,34 @@ def measure_event_slew(ev: SkeletonEvent, source_text: str) -> dict[str, Any]:
         "slot3_wobble": slot3_lines,
         "slot2_density": slot2_density,
         "nyquist_exceeded": nyquist_exceeded,
+        "beta_emitters": rad.beta,
+        "gamma_emitters": rad.gamma,
+        "radiation_tier": rad.tier,
+        "radiation_badges": list(rad.badges),
     }
+
+
+def _build_radiation_receipt(
+    items: Sequence[CompressedEvent],
+    rad_by_idx: Mapping[int, RadiationSpectrum],
+    *,
+    limit: int = 12,
+) -> list[dict[str, Any]]:
+    rows: list[tuple[int, int, str, dict[str, Any]]] = []
+    for idx, rad in rad_by_idx.items():
+        ce = items[idx]
+        if ce.mode == "full" or ce.event.kind not in _CODE_KINDS or not rad.emits_radiation:
+            continue
+        rows.append(
+            (
+                -rad.gamma,
+                -rad.beta,
+                ce.event.event_id,
+                {"event_id": ce.event.event_id, "mode": ce.mode, "tier": rad.tier, "badges": list(rad.badges)},
+            )
+        )
+    rows.sort(key=lambda r: (r[0], r[1], r[2]))
+    return [r[3] for r in rows[:limit]]
 
 
 def apply_anti_alias_oversample(
@@ -372,7 +404,13 @@ def apply_anti_alias_oversample(
 ) -> tuple[CompressedSkeleton, dict[str, Any]]:
     """Ch. 6 Anti-Aliasing Oversampling Filter: promote Nyquist-exceeding spans to prevent rework."""
     if not comp.events:
-        return comp, {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
+        return comp, {
+            "oversampled": 0,
+            "oversampled_ids": [],
+            "nyquist_hotspots": [],
+            "max_slew_rate": 0.0,
+            "radiation_receipt": [],
+        }
 
     events = [ce.event for ce in comp.events]
     rel = score_task_relevance(events, task, include_path_terms=True) if task.strip() else [0.0] * len(events)
@@ -380,11 +418,14 @@ def apply_anti_alias_oversample(
     slew_rows: list[tuple[int, dict[str, Any], float]] = []
     max_slew = 0.0
     hotspots: list[dict[str, Any]] = []
+    rad_by_idx: dict[int, RadiationSpectrum] = {}
+    lines_by_path: dict[str, tuple[str, ...]] = {p: split_source_lines(s) for p, s in sources_by_path.items()}
     for idx, ce in enumerate(comp.events):
         if ce.event.kind not in _CODE_KINDS:
             continue
         src = sources_by_path.get(ce.event.path, "")
         m = measure_event_slew(ce.event, src)
+        rad_by_idx[idx] = measure_event_radiation(ce.event, src, lines=lines_by_path.get(ce.event.path))
         if m["slew_rate"] > max_slew:
             max_slew = m["slew_rate"]
         if m["nyquist_exceeded"]:
@@ -398,6 +439,7 @@ def apply_anti_alias_oversample(
             "oversampled_ids": [],
             "nyquist_hotspots": [],
             "max_slew_rate": round(max_slew, 3),
+            "radiation_receipt": _build_radiation_receipt(comp.events, rad_by_idx),
         }
 
     # Rank candidates by combined relevance + slew curvature
@@ -410,15 +452,25 @@ def apply_anti_alias_oversample(
         if len(oversampled_ids) >= max_upgrades:
             break
         ce = items[idx]
-        if ce.reason == "synergy_duck" or ce.mode == "full":
+        rad = rad_by_idx.get(idx)
+        # Gamma emitters ducked to addr may surface as stub (never full) inside headroom.
+        gamma_duck = ce.reason == "synergy_duck" and ce.mode == "addr" and rad is not None and rad.gamma >= 1
+        if (ce.reason == "synergy_duck" and not gamma_duck) or ce.mode == "full":
             continue
         # Only oversample task-relevant or structurally adjacent spans when a task is set
-        in_scope = (not task.strip()) or (r_score > 0.0) or (ce.reason in ("reverb_1hop", "neighbor_guard", "synergy_fuse", "focus"))
+        in_scope = (
+            gamma_duck
+            or (not task.strip())
+            or (r_score > 0.0)
+            or (ce.reason in ("reverb_1hop", "neighbor_guard", "synergy_fuse", "focus"))
+        )
         if not in_scope:
             continue
 
         ev = ce.event
-        if ce.mode == "addr":
+        if gamma_duck:
+            new_mode, new_tok = "stub", ev.stub_tokens
+        elif ce.mode == "addr":
             # Promote addr -> full only if compact & directly relevant; else addr -> stub
             if ev.raw_tokens <= max_oversample_tokens and (r_score >= 0.25 or ce.reason in ("synergy_fuse", "focus")):
                 new_mode, new_tok = "full", ev.raw_tokens
@@ -451,6 +503,7 @@ def apply_anti_alias_oversample(
         "oversampled_ids": oversampled_ids,
         "nyquist_hotspots": hotspots[:6],
         "max_slew_rate": round(max_slew, 3),
+        "radiation_receipt": _build_radiation_receipt(items, rad_by_idx),
     }
 
 

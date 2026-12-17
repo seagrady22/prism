@@ -1005,7 +1005,7 @@ def _print_help() -> None:
         "  prism chem <paths>       2D Function Physics/Chemistry (Compute Atoms x Invariants + 3D binary Platonic geometry)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
-        "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat)\n"
+        "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
         "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"

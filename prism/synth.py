@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from prism.radiation import measure_event_radiation
 from prism.skeleton import (
     CompressedEvent,
     CompressedSkeleton,
@@ -471,7 +472,15 @@ def apply_reverb_halo(
     hop1_cands = [
         i
         for i, ce in enumerate(items)
-        if ce.event.event_id in hop1 and ce.mode == "addr" and ce.reason not in _blocked_reverb
+        if ce.event.event_id in hop1
+        and ce.mode == "addr"
+        and (
+            ce.reason not in _blocked_reverb
+            or (
+                ce.reason == "synergy_duck"
+                and measure_event_radiation(ce.event, skel_sources.get(ce.event.path, "")).gamma >= 1
+            )
+        )
     ]
     hop1_cands.sort(key=lambda i: (-items[i].event.novelty_crest, items[i].event.stub_tokens))
     for i in hop1_cands:

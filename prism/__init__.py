@@ -219,6 +219,27 @@ __all__ = [
     "check_refactor_conservation",
     "balance_flow",
     "solve_crossover_equilibrium",
+    "VALENCE_TRANSITION_MATRIX",
+    "ValenceProfile",
+    "analyze_valence_profile",
+    "classify_valence_transition",
+    "TransmutationEvent",
+    "TransmutationReport",
+    "check_transmutation_conservation",
+    "HalfLifeResult",
+    "decay_value",
+    "fit_half_life",
+    "solve_bateman_chain",
+    "CriticalityReport",
+    "compute_criticality",
+    "ShieldingBarrier",
+    "ShieldingReport",
+    "BARRIER_PRESETS",
+    "evaluate_shielding",
+    "RadiationSpectrum",
+    "strip_comments_and_strings",
+    "classify_boundary_radiation",
+    "measure_event_radiation",
     "PLATONIC_SOLID_SPECTRA",
     "TRANSPORT_12_CHANNELS",
     "match_platonic_solid",
@@ -399,6 +420,29 @@ _FUNC_CHEM_EXPORTS = frozenset({
     "check_refactor_conservation",
     "balance_flow",
     "solve_crossover_equilibrium",
+    "VALENCE_TRANSITION_MATRIX",
+    "ValenceProfile",
+    "analyze_valence_profile",
+    "classify_valence_transition",
+    "TransmutationEvent",
+    "TransmutationReport",
+    "check_transmutation_conservation",
+    "HalfLifeResult",
+    "decay_value",
+    "fit_half_life",
+    "solve_bateman_chain",
+    "CriticalityReport",
+    "compute_criticality",
+    "ShieldingBarrier",
+    "ShieldingReport",
+    "BARRIER_PRESETS",
+    "evaluate_shielding",
+})
+_RADIATION_EXPORTS = frozenset({
+    "RadiationSpectrum",
+    "strip_comments_and_strings",
+    "classify_boundary_radiation",
+    "measure_event_radiation",
 })
 _BINARY_XRAY_EXPORTS = frozenset({
     "PLATONIC_SOLID_SPECTRA",
@@ -456,6 +500,9 @@ def __getattr__(name: str):
     if name in _FUNC_CHEM_EXPORTS:
         from prism import func_chem
         return getattr(func_chem, name)
+    if name in _RADIATION_EXPORTS:
+        from prism import radiation
+        return getattr(radiation, name)
     if name in _BINARY_XRAY_EXPORTS:
         from prism import binary_xray
         return getattr(binary_xray, name)

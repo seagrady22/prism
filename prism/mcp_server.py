@@ -107,6 +107,7 @@ from prism.synth import (
     granular_cloud,
     phaser_order_events,
 )
+from prism.radiation import measure_event_radiation
 from prism.skeleton import (
     SUPPORTED_SKELETON_FILENAMES,
     SUPPORTED_SKELETON_SUFFIXES,
@@ -148,7 +149,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.6.2"
+SERVER_VERSION = "0.7.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -3106,6 +3107,7 @@ class PrismMCPServer:
         deess_info: dict[str, Any] = {"deessed_events": 0, "gated_events": 0, "tokens_saved": 0}
         unmask_info: dict[str, Any] = {"notched_events": 0, "colliding_bands": [], "tokens_unmasked": 0}
         aa_info: dict[str, Any] = {"oversampled": 0, "oversampled_ids": [], "nyquist_hotspots": [], "max_slew_rate": 0.0}
+        final_rad_receipt: list[dict[str, Any]] = []
         imd_info: dict[str, Any] = {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         demand_info: dict[str, Any] | None = None
@@ -3398,6 +3400,24 @@ class PrismMCPServer:
                         sidechain_active=comp.sidechain_active,
                     )
 
+            if not compact_response:
+                # Budget cuts and floor promotions can change the anti-alias receipt.
+                final_modes = dict.fromkeys(omitted_ids, "omitted")
+                final_modes.update((ce.event.event_id, ce.mode) for ce in comp.events)
+                emitters = []
+                for ev in skel_events:
+                    event_mode = final_modes.get(ev.event_id)
+                    if event_mode is None or event_mode == "full":
+                        continue
+                    rad = measure_event_radiation(ev, skel_sources.get(ev.path, ""))
+                    if rad.emits_radiation:
+                        emitters.append((ev.event_id, event_mode, rad))
+                emitters.sort(key=lambda item: (-item[2].gamma, -item[2].beta, item[0]))
+                final_rad_receipt = [
+                    {"event_id": eid, "mode": event_mode, "tier": rad.tier, "badges": list(rad.badges)}
+                    for eid, event_mode, rad in emitters[:8]
+                ]
+
             # [9] Ch. 4 All-Pass Phaser + Tracktion `nodeID` state delta + Audacity `FrameStats`
             comp = phaser_order_events(comp, anchor_path=anchor_p, fused_files=fused_p)
             if multi_file_bus_duck:
@@ -3579,6 +3599,64 @@ class PrismMCPServer:
         if blind_mode:
             result["blind"] = True
             result["blind_file_map"] = blind_file_map_pkt
+            # Scrub real file paths and symbol names from all packet metadata in blind mode!
+            _rev_blind = {real_p: alias for alias, real_p in (blind_file_map_pkt or {}).items()}
+            _ev_by_id = {ev.event_id: ev for ev in skel_events}
+
+            def _blind_eid(eid: str) -> str:
+                ev_obj = _ev_by_id.get(eid)
+                if ev_obj is not None:
+                    alias = _rev_blind.get(ev_obj.path, "@F?")
+                    return f"{alias}:L{ev_obj.start_line}-L{ev_obj.end_line}"
+                if "::" in eid:
+                    p_part, _ = eid.split("::", 1)
+                    return f"{_rev_blind.get(p_part, '@F?')}:L?"
+                return _rev_blind.get(eid, "@F?")
+
+            result["files"] = [_rev_blind.get(p, "@F?") for p in result["files"]]
+            result["omitted_event_ids"] = [_blind_eid(eid) for eid in result["omitted_event_ids"]]
+            if synergy_summary_pkt is not None:
+                synergy_summary_pkt = dict(synergy_summary_pkt)
+                if "anchor" in synergy_summary_pkt:
+                    synergy_summary_pkt["anchor"] = _rev_blind.get(str(synergy_summary_pkt["anchor"]), "@F?")
+                for _skey in ("fused_primes", "ducked_orthogonal", "neutral"):
+                    if isinstance(synergy_summary_pkt.get(_skey), list):
+                        synergy_summary_pkt[_skey] = [
+                            {**row, "file": _rev_blind.get(str(row["file"]), "@F?")} if isinstance(row, dict) and "file" in row else row
+                            for row in synergy_summary_pkt[_skey]
+                        ]
+            if sk_info and isinstance(sk_info.get("per_file_gr_db"), dict):
+                sk_info = dict(sk_info)
+                sk_info["per_file_gr_db"] = {
+                    _rev_blind.get(str(k), "@F?"): v for k, v in sk_info["per_file_gr_db"].items()
+                }
+            if final_rad_receipt:
+                final_rad_receipt = [
+                    {**row, "event_id": _blind_eid(str(row["event_id"]))}
+                    for row in final_rad_receipt
+                ]
+            if aa_info:
+                aa_info = dict(aa_info)
+                if "oversampled_ids" in aa_info:
+                    aa_info["oversampled_ids"] = [_blind_eid(str(x)) for x in aa_info["oversampled_ids"]]
+                if "nyquist_hotspots" in aa_info:
+                    aa_info["nyquist_hotspots"] = [
+                        {**h, "event_id": _blind_eid(str(h["event_id"]))}
+                        for h in aa_info["nyquist_hotspots"]
+                    ]
+                if "radiation_receipt" in aa_info:
+                    aa_info["radiation_receipt"] = [
+                        {**r, "event_id": _blind_eid(str(r["event_id"]))}
+                        for r in aa_info["radiation_receipt"]
+                    ]
+            if imd_info and imd_info.get("non_harmonic_pairs"):
+                imd_info = dict(imd_info)
+                imd_info["non_harmonic_pairs"] = [
+                    {**p, "a": _blind_eid(str(p["a"])), "b": _blind_eid(str(p["b"]))}
+                    for p in imd_info["non_harmonic_pairs"]
+                ]
+            if include_event_ids:
+                included_ids = [_blind_eid(eid) for eid in included_ids]
         if frame_stats is not None:
             result["frame_stats"] = frame_stats
         if token_ledger is not None:
@@ -3593,6 +3671,8 @@ class PrismMCPServer:
             result["demand"] = demand_info
         if gut_info is not None:
             result["gut_feeling"] = gut_info
+        if final_rad_receipt:
+            result["radiation_receipt"] = final_rad_receipt
         if node_delta_info is not None:
             result["node_delta"] = node_delta_info
         if "stop_brake_info" in locals() and stop_brake_info is not None and stop_brake_info.get("raw_brakes", 0) > 0:
@@ -3609,6 +3689,7 @@ class PrismMCPServer:
             or deess_info["gated_events"]
             or unmask_info["notched_events"]
             or aa_info["oversampled"]
+            or aa_info.get("radiation_receipt")
             or imd_info["non_harmonic_pairs"]
             or sk_info["active"]
         ):
@@ -3621,7 +3702,7 @@ class PrismMCPServer:
                 fx_meta["deesser_gate"] = deess_info
             if unmask_info["notched_events"]:
                 fx_meta["unmask"] = unmask_info
-            if aa_info["oversampled"] or aa_info["nyquist_hotspots"]:
+            if aa_info["oversampled"] or aa_info["nyquist_hotspots"] or aa_info.get("radiation_receipt"):
                 fx_meta["anti_alias"] = aa_info
             if imd_info["non_harmonic_pairs"]:
                 fx_meta["imd_crosstalk"] = imd_info

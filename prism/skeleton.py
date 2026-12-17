@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
+from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
     SkeletonEvent,
     _COMMON_STOP,
@@ -16864,12 +16865,25 @@ def compress_skeleton(
 # ------------------------------------------------------------------ rendering, hydration & KV-cache prefix
 
 
-def _render_entry(ce: CompressedEvent, sources_by_path: Mapping[str, str], position_independent: bool = False) -> str:
+def _render_entry(
+    ce: CompressedEvent,
+    sources_by_path: Mapping[str, str],
+    position_independent: bool = False,
+    radiation_badges: bool = False,
+    lines_by_path: Mapping[str, Sequence[str]] | None = None,
+) -> str:
     ev = ce.event
     if ce.mode == "full" and ev.path in sources_by_path:
-        body = "\n".join(split_source_lines(sources_by_path[ev.path])[ev.start_line - 1 : ev.end_line])
+        src_lines = lines_by_path[ev.path] if (lines_by_path is not None and ev.path in lines_by_path) else split_source_lines(sources_by_path[ev.path])
+        body = "\n".join(src_lines[ev.start_line - 1 : ev.end_line])
         return f"\n{_render_head(ev, 'full')}\n{body}"
-    return _render_head(ev, ce.mode, position_independent)
+    entry = _render_head(ev, ce.mode, position_independent)
+    if radiation_badges and ce.mode in ("stub", "addr") and ev.path in sources_by_path:
+        pre_lines = lines_by_path.get(ev.path) if lines_by_path is not None else None
+        rad = measure_event_radiation(ev, sources_by_path[ev.path], lines=pre_lines)
+        if rad.badges:
+            entry += " " + rad.format_badge()
+    return entry
 
 
 def collapse_elided_gap_runs(
@@ -16924,6 +16938,8 @@ def _render_collapsed_body(
     suppress_repeat_headers: bool,
     all_events_by_path: Mapping[str, Sequence[SkeletonEvent | CompressedEvent]] | None,
     position_independent: bool = False,
+    radiation_badges: bool = False,
+    lines_by_path: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """Body lines for the opt-in compact rendering (gap markers and/or one path header per file run)."""
     by_path: dict[str, list[CompressedEvent]] = {}
@@ -16955,10 +16971,22 @@ def _render_collapsed_body(
                     )
                     if lone is not None:
                         continue  # stays a plain `[addr]` line
-                markers.append((run[0], _gap_marker(run)))
+                marker_txt = _gap_marker(run)
+                gap_badges: list[str] = []
                 for e in plain.values():
-                    if e.event_id in present_addr and run[0] <= e.start_line and e.end_line <= run[1]:
-                        visible.discard(e.event_id)
+                    if run[0] <= e.start_line and e.end_line <= run[1]:
+                        if e.event_id in present_addr:
+                            visible.discard(e.event_id)
+                        if radiation_badges and p in sources_by_path:
+                            pre_l = lines_by_path.get(p) if lines_by_path is not None else None
+                            rad_e = measure_event_radiation(e, sources_by_path[p], lines=pre_l)
+                            for b in rad_e.badges:
+                                if b not in gap_badges:
+                                    gap_badges.append(b)
+                if gap_badges:
+                    gap_badges.sort(key=lambda b: (0 if b.startswith("γ:") else 1, b))
+                    marker_txt += " [" + " ".join(gap_badges[:4]) + "]"
+                markers.append((run[0], marker_txt))
             for start, marker in markers:
                 before = [e for e in kept_p if e.start_line <= start]
                 still_shown = [ce for ce in by_path.get(p, []) if ce.event.event_id in visible]
@@ -16992,7 +17020,7 @@ def _render_collapsed_body(
         if ev.path not in led:
             led.add(ev.path)
             out.extend(tag(m, ev.path) for m in lead.get(ev.path, ()))
-        entry = _render_entry(ce, sources_by_path, position_independent)
+        entry = _render_entry(ce, sources_by_path, position_independent, radiation_badges, lines_by_path)
         if suppress_repeat_headers and ev.event_id.startswith(ev.path) and len(ev.event_id) > len(ev.path):
             if position_independent and ce.mode in ("stub", "addr"):
                 entry = entry.replace(f"] {ev.event_id}", f"] {ev.event_id[len(ev.path):]}", 1)
@@ -17016,8 +17044,12 @@ def render_skeleton(
     position_independent: bool = False,
     blind: bool = False,
     blind_path_order: Sequence[str] | None = None,
+    radiation_badges: bool = False,
 ) -> str:
     """The skeleton as text. Its header gives the files' tokens and the tokens of this text.
+
+    `radiation_badges` appends boundary radiation badges to visible stub and addr lines
+    when source is available. Blind rendering ignores this option.
 
     `suppress_repeat_headers` (on by default): a `## path` line opens each contiguous run of
     entries of one file and the entries under it drop the repeated path (`::Class.method`
@@ -17046,6 +17078,11 @@ def render_skeleton(
             position_independent=position_independent,
             path_order=blind_path_order,
         ).text
+    lines_by_path: dict[str, tuple[str, ...]] = (
+        {p: split_source_lines(s) for p, s in sources_by_path.items()}
+        if (radiation_badges or any(ce.mode == "full" for ce in compressed.events))
+        else {}
+    )
     if collapse_gaps or suppress_repeat_headers:
         body = _render_collapsed_body(
             compressed,
@@ -17054,10 +17091,18 @@ def render_skeleton(
             suppress_repeat_headers=suppress_repeat_headers,
             all_events_by_path=all_events_by_path,
             position_independent=position_independent,
+            radiation_badges=radiation_badges,
+            lines_by_path=lines_by_path,
         )
     else:
-        body = "\n".join(_render_entry(ce, sources_by_path, position_independent) for ce in compressed.events)
+        body = "\n".join(
+            _render_entry(ce, sources_by_path, position_independent, radiation_badges, lines_by_path)
+            for ce in compressed.events
+        )
     paths = dict.fromkeys(ce.event.path for ce in compressed.events)
+    if collapse_gaps and all_events_by_path:
+        for p in all_events_by_path:
+            paths.setdefault(p, None)
     raw = sum(estimate_tokens(sources_by_path[p]) for p in paths if p in sources_by_path) or compressed.raw_total_tokens
     shown = estimate_tokens(body)
     text = ""
@@ -17371,6 +17416,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--key", action="append", default=[], help="An entry id to show in full while everything else shrinks (repeatable).")
     parser.add_argument("--focus", action="append", default=[], help="An entry id to show in full (repeatable).")
     parser.add_argument("--blind", action="store_true", help="Address-only alpha-normalized mode (strip user names & paths).")
+    parser.add_argument("--radiation", action="store_true", default=False, help="Show radiation badges on stub and addr lines.")
     parser.add_argument("--flat", action="store_true", help="Emit flat per-line paths instead of grouped `## path` file headers.")
     args = parser.parse_args(argv)
 
@@ -17385,7 +17431,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("No supported code or Markdown entries found.", file=sys.stderr)
         return 1
     comp = compress_skeleton(events, sidechain_key_ids=args.key, focus_ids=args.focus, task=args.task)
-    sys.stdout.write(render_skeleton(comp, sources, suppress_repeat_headers=not args.flat, blind=args.blind))
+    sys.stdout.write(render_skeleton(
+        comp, sources, suppress_repeat_headers=not args.flat, blind=args.blind, radiation_badges=args.radiation,
+    ))
     return 0
 
 

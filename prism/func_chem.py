@@ -26,13 +26,12 @@ Every function becomes a ``FunctionMolecule`` with:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
 from fractions import Fraction
-import io
 import math
 from pathlib import Path
 import re
-import tokenize
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 import zlib
 
 from prism.binary_xray import analyze_binary_functions
@@ -41,7 +40,13 @@ from prism.blind_prime import (
     alpha_normalize_source,
     analyze_name_prime_delta,
 )
+from prism.radiation import (
+    RadiationSpectrum,
+    classify_boundary_radiation,
+    strip_comments_and_strings,
+)
 from prism.skeleton import estimate_tokens, extract_skeleton
+from prism.skeleton_types import split_source_lines
 
 __all__ = [
     "COMPUTE_ATOMS",
@@ -70,6 +75,23 @@ __all__ = [
     "balance_flow",
     "CrossoverResult",
     "solve_crossover_equilibrium",
+    "VALENCE_TRANSITION_MATRIX",
+    "classify_valence_transition",
+    "ValenceProfile",
+    "analyze_valence_profile",
+    "TransmutationEvent",
+    "TransmutationReport",
+    "check_transmutation_conservation",
+    "HalfLifeResult",
+    "decay_value",
+    "fit_half_life",
+    "solve_bateman_chain",
+    "CriticalityReport",
+    "compute_criticality",
+    "ShieldingBarrier",
+    "ShieldingReport",
+    "BARRIER_PRESETS",
+    "evaluate_shielding",
 ]
 
 
@@ -257,6 +279,8 @@ class FunctionMolecule:
     purity_class: str
     conservation: dict[str, bool] = field(default_factory=dict)
     physics: dict[str, Any] | None = None
+    radiation: dict[str, Any] = field(default_factory=dict)
+    valence_profile: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -280,6 +304,8 @@ class FunctionMolecule:
             "purity_class": self.purity_class,
             "conservation": dict(self.conservation),
             "physics": self.physics,
+            "radiation": dict(self.radiation),
+            "valence_profile": dict(self.valence_profile),
         }
 
 
@@ -342,52 +368,6 @@ def classify_blind_valence(blind_sig: str) -> str:
             if "uint32_t" in p2 or "uint64_t" in p2 or "int" in p2:
                 return "BOUNDED_UNIVERSE"
     return "GENERAL_TRANSFORM"
-
-
-_C_LIKE_COMMENT_OR_STR_RX = re.compile(
-    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
-    re.DOTALL,
-)
-
-
-def _strip_comments_and_strings(body: str, path: str) -> str:
-    """Remove comments and string literals before matching Axis-A/Axis-B patterns."""
-    ext = Path(path).suffix.lower()
-    if ext in (".py", ".pyi"):
-        try:
-            out: list[str] = []
-            prev_end = (1, 0)
-            lines = body.splitlines(keepends=True)
-            for tok in tokenize.generate_tokens(io.StringIO(body).readline):
-                if tok.type in (tokenize.COMMENT, tokenize.STRING):
-                    # Preserve line count / spacing without keeping literal text
-                    srow, scol = tok.start
-                    erow, ecol = tok.end
-                    if srow > prev_end[0]:
-                        out.append("\n" * (srow - prev_end[0]))
-                    out.append(" " * max(1, (ecol - scol) if erow == srow else 1))
-                    if erow > srow:
-                        out.append("\n" * (erow - srow))
-                    prev_end = tok.end
-                elif tok.type != tokenize.ENDMARKER:
-                    srow, scol = tok.start
-                    if srow > prev_end[0]:
-                        out.append("\n" * (srow - prev_end[0]))
-                        out.append(" " * scol)
-                    elif scol > prev_end[1]:
-                        out.append(" " * (scol - prev_end[1]))
-                    out.append(tok.string)
-                    prev_end = tok.end
-            return "".join(out)
-        except (tokenize.TokenError, IndentationError):
-            # Fallback for partial/indented Python snippet
-            cleaned = re.sub(r"#[^\n]*", "", body)
-            return re.sub(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', '""', cleaned)
-    # C/C++/JS/TS/Rust/Go/Java: strip //, /*...*/, and string/char literals without stripping #pragma
-    def _repl(m: re.Match[str]) -> str:
-        txt = m.group(0)
-        return "\n" * txt.count("\n") if txt.startswith("/") else " "
-    return _C_LIKE_COMMENT_OR_STR_RX.sub(_repl, body)
 
 
 def _extract_atoms_and_order(body: str, specs: Sequence[ElementSpec]) -> tuple[tuple[str, ...], tuple[str, ...], int]:
@@ -475,7 +455,7 @@ def analyze_function_chemistry(
     binary_functions: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[FunctionMolecule]:
     """Analyze every callable function in ``source`` into its 2D FunctionMolecule."""
-    lines = source.splitlines()
+    lines = split_source_lines(source)
     events = extract_skeleton(source, path)
     molecules: list[FunctionMolecule] = []
 
@@ -496,7 +476,7 @@ def analyze_function_chemistry(
         blind_sig = alpha_normalize_signature(ev.signature, path=path, symbol_name=sym) if ev.signature else ""
         valence = classify_blind_valence(blind_sig)
 
-        scan_body = _strip_comments_and_strings(raw_body, path)
+        scan_body = strip_comments_and_strings(raw_body, path)
         c_atoms, bond_order, q_a = _extract_atoms_and_order(scan_body, COMPUTE_ATOMS)
         i_elems, _, q_b = _extract_atoms_and_order(scan_body, INVARIANT_ELEMENTS)
         # Re-check Za strictly: only claim Za if the function allocates no heap vectors/mallocs!
@@ -514,6 +494,8 @@ def analyze_function_chemistry(
         )
         purity = _classify_purity(raw_body, line_count, pd.phase_delta)
         phys = _match_binary_physics(short, sym, binary_functions)
+        rad = classify_boundary_radiation(raw_body, path)
+        vprof = _valence_profile_from(blind_sig, scan_body, rad, phys)
 
         molecules.append(
             FunctionMolecule(
@@ -541,6 +523,8 @@ def analyze_function_chemistry(
                 purity_class=purity,
                 conservation=cons,
                 physics=phys,
+                radiation=rad.to_dict(),
+                valence_profile=vprof.to_dict(),
             )
         )
     return molecules
@@ -979,8 +963,15 @@ def check_refactor_conservation(
         and before.valence != "UNKNOWN"
         and after.valence != "UNKNOWN"
     ):
+        transition = classify_valence_transition(before.valence, after.valence)
+        severity = "ERROR" if transition == "BREAKING_REDUCTION" else "WARN"
         issues.append(
-            ConservationIssue("ERROR", "valence_changed", sym, f"valence {before.valence} -> {after.valence}")
+            ConservationIssue(
+                severity,
+                "valence_changed",
+                sym,
+                f"valence {before.valence} -> {after.valence} ({transition})",
+            )
         )
 
     if dropped_atm or added_atm:
@@ -1165,3 +1156,897 @@ def solve_crossover_equilibrium(
         else:
             b = mid
     return CrossoverResult(converged, mid, ca_mid, d_mid, iterations, below, above)
+
+
+# ---------------------------------------------------------------------------
+# v0.7.0 primitives: valence transitions, transmutation, decay, criticality, shielding
+# ---------------------------------------------------------------------------
+
+_P = "COMPATIBLE_PROMOTION"
+_S = "STRAIN_SHIFT"
+_B = "BREAKING_REDUCTION"
+
+# Explicit (before, after) -> transition class. Any distinct, known pair NOT listed here is
+# treated as BREAKING_REDUCTION (fail-closed), so the matrix only whitelists softer shifts.
+VALENCE_TRANSITION_MATRIX: Mapping[tuple[str, str], str] = {
+    # Promotions: gain a tuning/extent parameter or generalize without changing the core contract
+    ("TOTAL_ENDOMORPHISM", "PARALLEL_ENGINE"): _P,
+    ("TOTAL_ENDOMORPHISM", "BOUNDED_UNIVERSE"): _P,
+    ("LEAF_PRIMITIVE", "GENERAL_TRANSFORM"): _P,
+    ("CATALYTIC_DISPATCH", "GENERAL_TRANSFORM"): _P,
+    # Strain shifts: callers must adapt, but the dataflow contract survives
+    ("PARALLEL_ENGINE", "BOUNDED_UNIVERSE"): _S,
+    ("BOUNDED_UNIVERSE", "PARALLEL_ENGINE"): _S,
+    ("PARALLEL_ENGINE", "TOTAL_ENDOMORPHISM"): _S,
+    ("BOUNDED_UNIVERSE", "TOTAL_ENDOMORPHISM"): _S,
+    ("CATALYTIC_DISPATCH", "SCALAR_REDUCTION"): _S,
+    ("SCALAR_REDUCTION", "CATALYTIC_DISPATCH"): _S,
+    ("GENERAL_TRANSFORM", "LEAF_PRIMITIVE"): _S,
+    ("GENERAL_TRANSFORM", "TOTAL_ENDOMORPHISM"): _S,
+    ("TOTAL_ENDOMORPHISM", "GENERAL_TRANSFORM"): _S,
+    # Explicit breaking reductions (documented; also the default for unlisted pairs)
+    ("TOTAL_ENDOMORPHISM", "GUARDED_REACTIVE"): _B,
+    ("GUARDED_REACTIVE", "TOTAL_ENDOMORPHISM"): _B,
+    ("SCALAR_REDUCTION", "TOTAL_ENDOMORPHISM"): _B,
+    ("GUARDED_REACTIVE", "SCALAR_REDUCTION"): _B,
+    ("SCALAR_REDUCTION", "GUARDED_REACTIVE"): _B,
+}
+
+
+def classify_valence_transition(before_v: str, after_v: str) -> str:
+    """Classify a valence shift: IDENTICAL | UNKNOWN | COMPATIBLE_PROMOTION | STRAIN_SHIFT | BREAKING_REDUCTION."""
+    b = (before_v or "").strip() or "UNKNOWN"
+    a = (after_v or "").strip() or "UNKNOWN"
+    if b == a:
+        return "IDENTICAL"
+    if b == "UNKNOWN" or a == "UNKNOWN":
+        return "UNKNOWN"
+    return VALENCE_TRANSITION_MATRIX.get((b, a), _B)
+
+
+# Body trait -> valence family it implies (secondary oxidation states)
+_VALENCE_TRAITS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    (
+        "GUARDED",
+        "GUARDED_REACTIVE",
+        re.compile(r"\breturn\s+(?:false|False|None|nullptr)\b|\braise\s+\w|\bthrow\b|\b-?(?:EPERM|EACCES|EINVAL)\b"),
+    ),
+    (
+        "REDUCING",
+        "SCALAR_REDUCTION",
+        re.compile(r"\b(?:sum|total|acc|count|cnt|best|result)\s*(?:\+=|\*=|\|=|\^=)"),
+    ),
+    (
+        "MUTATING",
+        "TOTAL_ENDOMORPHISM",
+        re.compile(r"\b[A-Za-z_]\w*\s*\[[^\]\n]+\]\s*(?:[-+*/|&^]?=)(?!=)"),
+    ),
+    (
+        "DISPATCHING",
+        "CATALYTIC_DISPATCH",
+        re.compile(r"\bswitch\s*\(|\bRegime::|^\s*match\s+[^\n]+:\s*$", re.MULTILINE),
+    ),
+    (
+        "PARALLEL",
+        "PARALLEL_ENGINE",
+        re.compile(r"\bstd::(?:thread|jthread|async)\b|\bthreading\.|\bfetch_add\b|\bhardware_concurrency\b|\bThreadPool"),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class ValenceProfile:
+    """Primary blind valence plus secondary body traits (transition-metal multi-valence)."""
+
+    primary_valence: str
+    purity: float
+    is_transition_metal: bool
+    traits: tuple[str, ...]
+    formal_charge: int
+    hidden_bonds: tuple[str, ...]
+    radiation_tier: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "primary_valence": self.primary_valence,
+            "purity": self.purity,
+            "is_transition_metal": self.is_transition_metal,
+            "traits": list(self.traits),
+            "formal_charge": self.formal_charge,
+            "hidden_bonds": list(self.hidden_bonds),
+            "radiation_tier": self.radiation_tier,
+        }
+
+
+def _split_top_level_params(param_str: str) -> list[str]:
+    """Split a parameter list on commas strictly at nesting depth 0 (preserving templates/generics)."""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in param_str:
+        if ch in "<([{" :
+            depth += 1
+            buf.append(ch)
+        elif ch in ">)]}":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            tok = "".join(buf).strip()
+            if tok:
+                parts.append(tok)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _formal_charge(blind_sig: str) -> int:
+    """Outputs minus inputs: return channel + mutable in/out params, minus all params."""
+    s = re.sub(r"\s+", " ", (blind_sig or "").strip())
+    m = re.search(r"^(.*?)\bf\d+\s*\((.*)\)(.*)$", s)
+    if not m:
+        return 0
+    prefix = m.group(1).strip()
+    raw_params = m.group(2)
+    suffix = m.group(3).strip()
+    params = [p for p in _split_top_level_params(raw_params) if p and p != "void"]
+
+    # Determine output count from trailing `-> Ret` (Python/Rust/TS) or C/C++ prefix return type
+    m_arrow = re.search(r"->\s*(.+?)(?:\s*:|\s*\{|$)", suffix)
+    if m_arrow:
+        ret_ann = m_arrow.group(1).strip()
+        outputs = 0 if ret_ann in ("None", "()", "void", "never") else 1
+    elif re.search(r"\b(?:def|fn|func|function)\b", prefix):
+        # Unannotated Python/JS/Rust function: cannot assume non-void output if no arrow -> 0 unless proven
+        outputs = 0
+    else:
+        outputs = 0 if (not prefix or (re.search(r"\bvoid\b", prefix) and "*" not in prefix)) else 1
+
+    is_py_sig = bool(re.search(r"\bdef\b", prefix))
+    is_rust_sig = bool(re.search(r"\bfn\b", prefix))
+    for p in params:
+        if re.search(r"\bconst\b", p):
+            continue
+        if is_py_sig:
+            # Python *args / **kwargs are variadic inputs, not C pointers
+            continue
+        if is_rust_sig:
+            # Rust &mut T is a mutable output; immutable &T is read-only
+            if "&mut" in p:
+                outputs += 1
+            continue
+        if "std::span<" in p or "std::vector<" in p or "*" in p or "&" in p:
+            outputs += 1
+    return outputs - len(params)
+
+
+def _valence_profile_from(
+    blind_sig: str,
+    scan_body: str,
+    rad: RadiationSpectrum,
+    physics: Mapping[str, Any] | None,
+) -> ValenceProfile:
+    primary = classify_blind_valence(blind_sig)
+    traits: list[str] = []
+    foreign: set[str] = set()
+    for trait, family, rx in _VALENCE_TRAITS:
+        if rx.search(scan_body or ""):
+            traits.append(trait)
+            if family != primary:
+                foreign.add(family)
+    hidden: list[str] = list(rad.badges)
+    if physics:
+        z = physics.get("z_layers") or {}
+        if isinstance(z, Mapping) and z.get("z3_ctrl_pc", 0) and "GUARDED" not in traits:
+            hidden.append("z3:ctrl_pc")
+    return ValenceProfile(
+        primary_valence=primary,
+        purity=round(1.0 / (1 + len(foreign)), 3),
+        is_transition_metal=len(foreign) >= 2,
+        traits=tuple(traits),
+        formal_charge=_formal_charge(blind_sig),
+        hidden_bonds=tuple(hidden),
+        radiation_tier=rad.tier,
+    )
+
+
+def analyze_valence_profile(
+    blind_sig: str,
+    body: str,
+    path: str = "",
+    physics: Mapping[str, Any] | None = None,
+) -> ValenceProfile:
+    """Profile primary + secondary valence states of a function from blind sig and body."""
+    rad = classify_boundary_radiation(body or "", path)
+    scan = strip_comments_and_strings(body or "", path)
+    return _valence_profile_from(blind_sig, scan, rad, physics)
+
+
+# --- Transmutation conservation (cross-function invariant migration) -------------------------
+
+
+@dataclass(frozen=True)
+class TransmutationEvent:
+    invariant: str
+    status: str  # CONSERVED_LOCAL | EMITTED_DAUGHTER | ANNIHILATED | COMPILER_ANNIHILATED
+    source_symbol: str
+    target_symbols: tuple[str, ...]
+    detail: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "invariant": self.invariant,
+            "status": self.status,
+            "source_symbol": self.source_symbol,
+            "target_symbols": list(self.target_symbols),
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True)
+class TransmutationReport:
+    ok: bool
+    conserved_local: tuple[str, ...]
+    emitted_daughters: tuple[str, ...]
+    annihilated: tuple[str, ...]
+    compiler_annihilated: tuple[str, ...]
+    events: tuple[TransmutationEvent, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "conserved_local": list(self.conserved_local),
+            "emitted_daughters": list(self.emitted_daughters),
+            "annihilated": list(self.annihilated),
+            "compiler_annihilated": list(self.compiler_annihilated),
+            "events": [e.to_dict() for e in self.events],
+        }
+
+
+def _reachable(
+    start_names: Iterable[str], call_edges: Mapping[str, Iterable[str]]
+) -> set[str]:
+    """Bidirectional call-graph reachability (callees AND callers) so hoisted guards stay bonded."""
+    bidir: dict[str, set[str]] = {}
+    for src, dsts in call_edges.items():
+        if not src:
+            continue
+        bidir.setdefault(src, set())
+        for d in dsts or ():
+            if not d:
+                continue
+            bidir[src].add(d)
+            bidir.setdefault(d, set()).add(src)
+    seen: set[str] = set()
+    stack = [n for n in start_names if n]
+    while stack:
+        cur = stack.pop()
+        for nxt in bidir.get(cur, ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
+
+def check_transmutation_conservation(
+    before_mols: Sequence[FunctionMolecule],
+    after_mols: Sequence[FunctionMolecule],
+    *,
+    call_edges: Mapping[str, Iterable[str]] | None = None,
+) -> TransmutationReport:
+    """Track every Axis-B invariant across a multi-function refactor.
+
+    Counterpart identity is keyed by ``(path, symbol)`` (falling back to unique ``symbol``
+    only when both sides are single-file refactors with unique names). When ``call_edges``
+    is supplied, migrated daughters must be bonded via caller/callee reachability.
+    Space 1 -> 3: flags ``COMPILER_ANNIHILATED`` only when compiled ``z_layers`` is measured
+    (present in ``physics``), ``z3_ctrl_pc == 0``, and no branchless select replaced it.
+    """
+    after_by_key: dict[tuple[str, str], FunctionMolecule] = {(m.path, m.symbol): m for m in after_mols}
+    before_paths = {m.path for m in before_mols}
+    after_paths = {m.path for m in after_mols}
+    single_file_refactor = len(before_paths) <= 1 and len(after_paths) <= 1
+    before_sym_counts: dict[str, int] = {}
+    after_sym_counts: dict[str, int] = {}
+    after_short_counts: dict[str, int] = {}
+    for m in before_mols:
+        before_sym_counts[m.symbol] = before_sym_counts.get(m.symbol, 0) + 1
+    for m in after_mols:
+        after_sym_counts[m.symbol] = after_sym_counts.get(m.symbol, 0) + 1
+        after_short_counts[m.short_name] = after_short_counts.get(m.short_name, 0) + 1
+    after_by_unique_sym = {m.symbol: m for m in after_mols if after_sym_counts[m.symbol] == 1}
+
+    events: list[TransmutationEvent] = []
+    conserved: list[str] = []
+    emitted: list[str] = []
+    annihilated: list[str] = []
+    compiler_annihilated: list[str] = []
+
+    for bm in before_mols:
+        counterpart = after_by_key.get((bm.path, bm.symbol))
+        if (
+            counterpart is None
+            and call_edges is None
+            and single_file_refactor
+            and before_sym_counts.get(bm.symbol) == 1
+        ):
+            counterpart = after_by_unique_sym.get(bm.symbol)
+        bonded: set[str] | None = None
+        if call_edges is not None:
+            starts = {bm.symbol, f"{bm.path}::{bm.symbol}"}
+            if before_sym_counts.get(bm.symbol) == 1:
+                starts.add(bm.short_name)
+            if counterpart is not None:
+                starts |= {counterpart.symbol, f"{counterpart.path}::{counterpart.symbol}"}
+            bonded = _reachable(starts, call_edges)
+        for inv in _by_prime(set(bm.invariant_elements)):
+            tag = f"{bm.symbol}:{inv}"
+            if counterpart is not None and inv in counterpart.invariant_elements:
+                conserved.append(tag)
+                events.append(TransmutationEvent(inv, "CONSERVED_LOCAL", bm.symbol, (counterpart.symbol,), "retained in place"))
+                continue
+            daughters = [
+                am for am in after_mols
+                if am is not counterpart and inv in am.invariant_elements
+            ]
+            if bonded is not None:
+                daughters = [
+                    am for am in daughters
+                    if (
+                        am.symbol in bonded
+                        or f"{am.path}::{am.symbol}" in bonded
+                        or (after_short_counts.get(am.short_name) == 1 and am.short_name in bonded)
+                    )
+                ]
+            if daughters:
+                targets = tuple(sorted({am.symbol for am in daughters}))
+                emitted.append(tag)
+                how = "bonded neighbor" if bonded is not None else "sibling symbol"
+                events.append(TransmutationEvent(inv, "EMITTED_DAUGHTER", bm.symbol, targets, f"migrated to {how}"))
+            else:
+                annihilated.append(tag)
+                why = "no bonded daughter carries it" if bonded is not None else "no after-symbol carries it"
+                events.append(TransmutationEvent(inv, "ANNIHILATED", bm.symbol, (), why))
+
+    for am in after_mols:
+        if "Fc" not in am.invariant_elements or not am.physics:
+            continue
+        insns = am.physics.get("instructions", 0) or 0
+        z = am.physics.get("z_layers")
+        if not isinstance(z, Mapping) or "z3_ctrl_pc" not in z:
+            continue  # Control-flow layer unmeasured: do not fabricate compiler annihilation
+        ctrl = z.get("z3_ctrl_pc", 0) or 0
+        ch = am.physics.get("channels") or {}
+        has_branchless_sel = isinstance(ch, Mapping) and (ch.get("branchless_sel", 0) or 0) > 0
+        if insns > 0 and not ctrl and not has_branchless_sel:
+            tag = f"{am.symbol}:Fc"
+            compiler_annihilated.append(tag)
+            events.append(
+                TransmutationEvent(
+                    "Fc", "COMPILER_ANNIHILATED", am.symbol, (am.physics.get("binary_symbol", ""),),
+                    f"source Fc but compiled body has {insns} insns and z3_ctrl_pc=0",
+                )
+            )
+
+    return TransmutationReport(
+        ok=not annihilated and not compiler_annihilated,
+        conserved_local=tuple(conserved),
+        emitted_daughters=tuple(emitted),
+        annihilated=tuple(annihilated),
+        compiler_annihilated=tuple(compiler_annihilated),
+        events=tuple(events),
+    )
+
+
+# --- Radioactive decay: half-life fitting & Bateman chains ------------------------------------
+
+
+@dataclass(frozen=True)
+class HalfLifeResult:
+    n0_fit: float
+    decay_constant: float
+    half_life: float | None
+    r_squared: float
+    samples_used: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "n0_fit": self.n0_fit,
+            "decay_constant": self.decay_constant,
+            "half_life": self.half_life,
+            "r_squared": self.r_squared,
+            "samples_used": self.samples_used,
+        }
+
+
+def _finite_real(x: Any) -> bool:
+    if isinstance(x, bool) or not isinstance(x, (int, float, Fraction)):
+        return False
+    try:
+        return math.isfinite(float(x))
+    except (OverflowError, ValueError):
+        return False
+
+
+def decay_value(n0: float, t: float, half_life: float) -> float:
+    """N(t) = N0 * 2^(-t / T_half). ``half_life=inf`` means stable (no decay).
+
+    Combines log2(|n0|) and -t/half_life before exponentiation so intermediate
+    overflow/underflow never corrupts a representable float64 result.
+    """
+    if not _finite_real(n0) or not _finite_real(t):
+        raise ValueError("n0 and t must be finite numbers")
+    if isinstance(half_life, bool) or not isinstance(half_life, (int, float, Fraction)):
+        raise ValueError("half_life must be > 0")
+    try:
+        hl = float(half_life)
+    except OverflowError:
+        hl = float("inf")
+    if math.isnan(hl) or hl <= 0.0:
+        raise ValueError("half_life must be > 0")
+    fn0 = float(n0)
+    if fn0 == 0.0 or math.isinf(hl):
+        return fn0
+    ft = float(t)
+    sign = -1.0 if fn0 < 0.0 else 1.0
+    log2_res = math.log2(abs(fn0)) - (ft / hl)
+    if not math.isfinite(log2_res):
+        if log2_res < 0:
+            return 0.0
+        raise ValueError("decay_value result overflows float64")
+    if log2_res < -1075.0:
+        return 0.0
+    if log2_res >= 1024.0:
+        raise ValueError("decay_value result overflows float64")
+    k = math.floor(log2_res)
+    return sign * math.ldexp(2.0 ** (log2_res - k), k)
+
+
+def fit_half_life(samples: Iterable[tuple[float, float]]) -> HalfLifeResult:
+    """Log-linear OLS fit ln N = ln N0 - lambda*t over finite (t, N>0) samples (needs >= 2, distinct t)."""
+    pts: list[tuple[float, float]] = []
+    for item in samples:
+        try:
+            t, n = item
+        except (TypeError, ValueError):
+            continue
+        if _finite_real(t) and _finite_real(n) and float(n) > 0:
+            pts.append((float(t), math.log(float(n))))
+    if len(pts) < 2:
+        raise ValueError("fit_half_life needs >= 2 finite samples with N > 0")
+    k = len(pts)
+    mt = sum(p[0] for p in pts) / k
+    my = sum(p[1] for p in pts) / k
+    # Normalize centered timestamps to [-1, 1] so extreme scales (1e200 or 1e-200) never overflow/underflow sxx
+    scale_t = max(abs(p[0] - mt) for p in pts)
+    if scale_t <= 0.0:
+        raise ValueError("fit_half_life needs at least two distinct t values")
+    us = [(p[0] - mt) / scale_t for p in pts]
+    sxx = sum(u * u for u in us)
+    if sxx <= 0.0:
+        raise ValueError("fit_half_life needs at least two distinct t values")
+    sxy = sum(u * (p[1] - my) for u, p in zip(us, pts))
+    slope_u = sxy / sxx
+    slope = slope_u / scale_t
+    intercept = my - slope * mt
+    ss_tot = sum((p[1] - my) ** 2 for p in pts)
+    ss_res = sum((p[1] - (my + slope_u * u)) ** 2 for u, p in zip(us, pts))
+    r2 = 1.0 if ss_tot <= 1e-300 else max(0.0, 1.0 - ss_res / ss_tot)
+    lam = -slope
+    if intercept > 709.78:
+        n0_fit = float("inf")
+    elif intercept < -745.0:
+        n0_fit = 0.0
+    else:
+        n0_fit = math.exp(intercept)
+    return HalfLifeResult(
+        n0_fit=n0_fit,
+        decay_constant=lam,
+        half_life=(math.log(2.0) / lam) if lam > 0 else None,
+        r_squared=r2,
+        samples_used=k,
+    )
+
+
+MAX_BATEMAN_CHAIN_LEN: int = 64
+
+
+def solve_bateman_chain(n0: float, decay_rates: Sequence[float], t: float) -> tuple[float, ...]:
+    """Exact stiff-proof Bateman chain populations N_i(t) for A0 -> A1 -> ... with rates lambda_i.
+
+    Computes N_k(t) = n0 * (prod_{m<k} lambda_m * t) * (-1)^k * f[x_0, ..., x_k] for f(x) = exp(-x)
+    using 80-digit stdlib ``Decimal`` divided differences with Hermite-Genocchi Taylor expansion
+    on near-equal clusters. Immune to stiff rate ratios (e.g. [1e18, 1, 0]), extreme exponents
+    (1e308), tiny chains (1e-4^6), and degenerate equal rates, conserving sum(N) == n0 when the
+    last rate is 0.
+    """
+    if not _finite_real(n0) or float(n0) < 0:
+        raise ValueError("n0 must be finite and >= 0")
+    if not _finite_real(t) or float(t) < 0:
+        raise ValueError("t must be finite and >= 0")
+    rates = list(decay_rates)
+    if not rates:
+        raise ValueError("decay_rates must be non-empty")
+    if len(rates) > MAX_BATEMAN_CHAIN_LEN:
+        raise ValueError(f"decay_rates length {len(rates)} exceeds cap {MAX_BATEMAN_CHAIN_LEN}")
+    for r in rates:
+        if not _finite_real(r) or float(r) < 0:
+            raise ValueError("decay_rates must be finite and >= 0")
+    n = len(rates)
+    fn0 = float(n0)
+    ft = float(t)
+    if ft == 0.0 or fn0 == 0.0:
+        return tuple([fn0] + [0.0] * (n - 1))
+
+    with localcontext() as ctx:
+        ctx.prec = 80
+        dt = Decimal(str(ft))
+        xs = [Decimal(str(float(r))) * dt for r in rates]
+        dn0 = Decimal(str(fn0))
+        exp_cutoff = Decimal("2000")
+        thresh = Decimal("1e-3")
+
+        def _exp_neg(z: Decimal) -> Decimal:
+            if z > exp_cutoff:
+                return Decimal(0)
+            return (-z).exp()
+
+        def _divdiff_neg_exp(pts: list[Decimal]) -> Decimal:
+            s = sorted(pts)
+            m = len(s)
+            tbl = [[Decimal(0)] * m for _ in range(m)]
+            for i in range(m):
+                tbl[i][i] = _exp_neg(s[i])
+            for d in range(1, m):
+                for i in range(m - d):
+                    j = i + d
+                    span = s[j] - s[i]
+                    if span > thresh:
+                        tbl[i][j] = (tbl[i][j - 1] - tbl[i + 1][j]) / span
+                    else:
+                        sbar = (s[i] + s[j]) / Decimal(2)
+                        deltas = [s[p] - sbar for p in range(i, j + 1)]
+                        h_poly = [Decimal(1)] * (d + 1)
+                        acc = Decimal(0)
+                        fact = Decimal(math.factorial(d))
+                        sign = Decimal(1)
+                        for r_ord in range(25):
+                            term = sign * h_poly[d] / fact
+                            acc += term
+                            if abs(term) < Decimal("1e-70"):
+                                break
+                            for p in range(d + 1):
+                                prev = h_poly[p - 1] if p > 0 else Decimal(0)
+                                h_poly[p] = prev + deltas[p] * h_poly[p]
+                            fact *= Decimal(d + r_ord + 1)
+                            sign = -sign
+                        tbl[i][j] = _exp_neg(sbar) * acc
+            return tbl[0][m - 1]
+
+        out: list[float] = []
+        prod = Decimal(1)
+        for k in range(n):
+            if k > 0:
+                prod *= xs[k - 1]
+            if prod == 0:
+                val = Decimal(0)
+            else:
+                val = dn0 * prod * _divdiff_neg_exp(xs[: k + 1])
+            fval = float(val)
+            out.append(0.0 if fval < 0.0 else fval)
+        return tuple(out)
+
+
+# --- Criticality of call graphs (k_eff = spectral radius) ------------------------------------
+
+
+@dataclass(frozen=True)
+class CriticalityReport:
+    k_eff: float
+    regime: str  # SUBCRITICAL | CRITICAL | SUPERCRITICAL
+    has_cycle: bool
+    hot_core: tuple[str, ...]
+    iterations: int
+    converged: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "k_eff": self.k_eff,
+            "regime": self.regime,
+            "has_cycle": self.has_cycle,
+            "hot_core": list(self.hot_core),
+            "iterations": self.iterations,
+            "converged": self.converged,
+        }
+
+
+def _criticality_regime(k: float) -> str:
+    if k < 0.95:
+        return "SUBCRITICAL"
+    if k <= 1.05:
+        return "CRITICAL"
+    return "SUPERCRITICAL"
+
+
+def _tarjan_sccs(n: int, adj_idx: Sequence[Sequence[int]]) -> list[list[int]]:
+    """Iterative Tarjan strongly connected components (safe on deep graphs without recursion limits)."""
+    index_counter = 0
+    indices = [-1] * n
+    lowlink = [0] * n
+    on_stack = [False] * n
+    stack: list[int] = []
+    sccs: list[list[int]] = []
+
+    for start in range(n):
+        if indices[start] != -1:
+            continue
+        call_stack: list[tuple[int, int]] = [(start, 0)]
+        indices[start] = lowlink[start] = index_counter
+        index_counter += 1
+        stack.append(start)
+        on_stack[start] = True
+
+        while call_stack:
+            v, nb_pos = call_stack[-1]
+            nbs = adj_idx[v]
+            if nb_pos < len(nbs):
+                call_stack[-1] = (v, nb_pos + 1)
+                w = nbs[nb_pos]
+                if indices[w] == -1:
+                    indices[w] = lowlink[w] = index_counter
+                    index_counter += 1
+                    stack.append(w)
+                    on_stack[w] = True
+                    call_stack.append((w, 0))
+                elif on_stack[w]:
+                    if indices[w] < lowlink[v]:
+                        lowlink[v] = indices[w]
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[v] < lowlink[parent]:
+                        lowlink[parent] = lowlink[v]
+                if lowlink[v] == indices[v]:
+                    comp: list[int] = []
+                    while True:
+                        w = stack.pop()
+                        on_stack[w] = False
+                        comp.append(w)
+                        if w == v:
+                            break
+                    sccs.append(comp)
+    return sccs
+
+
+def compute_criticality(
+    call_edges: Mapping[str, Iterable[str]],
+    weights: Mapping[Any, float] | None = None,
+    *,
+    damping: float = 1.0,
+    max_iter: int = 200,
+    tol: float = 1e-8,
+) -> CriticalityReport:
+    """Neutron-multiplication factor of a call graph: k_eff = rho(M) over cyclic SCCs.
+
+    Validates all weights upfront, filters zero-weight edges before cycle detection,
+    decomposes into Tarjan strongly connected components, and runs shifted power iteration
+    independently on each non-trivial SCC so DAG chains and sink nodes never distort k_eff
+    or ``hot_core``.
+    """
+    if not _finite_real(damping) or float(damping) < 0:
+        raise ValueError("damping must be finite and >= 0")
+    if not _finite_real(tol) or float(tol) <= 0:
+        raise ValueError("tol must be finite and > 0")
+    if isinstance(max_iter, bool) or not isinstance(max_iter, int) or max_iter < 1:
+        raise ValueError("max_iter must be an integer >= 1")
+
+    nodes_set: set[str] = set()
+    adj: dict[str, list[str]] = {}
+    for src, dsts in call_edges.items():
+        nodes_set.add(src)
+        lst = adj.setdefault(src, [])
+        for d in dsts or ():
+            nodes_set.add(d)
+            if d not in lst:
+                lst.append(d)
+    nodes = sorted(nodes_set)
+    idx = {n: i for i, n in enumerate(nodes)}
+    n = len(nodes)
+    fdamp = float(damping)
+
+    # Validate ALL weights upfront (even on DAGs!) and keep only positive weighted edges.
+    pos_edges_by_src: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    pos_adj_idx: list[list[int]] = [[] for _ in range(n)]
+    self_loops: set[int] = set()
+    for src, dsts in adj.items():
+        si = idx[src]
+        for d in dsts:
+            if weights is None:
+                raw_w: Any = 1.0
+            elif (src, d) in weights:
+                raw_w = weights[(src, d)]
+            elif src in weights:
+                raw_w = weights[src]
+            else:
+                raw_w = 1.0
+            if not _finite_real(raw_w) or float(raw_w) < 0:
+                raise ValueError(f"weight for {(src, d)!r} must be finite and >= 0")
+            w = float(raw_w) * fdamp
+            if w > 0.0:
+                di = idx[d]
+                pos_edges_by_src[si].append((di, w))
+                pos_adj_idx[si].append(di)
+                if si == di:
+                    self_loops.add(si)
+
+    sccs = _tarjan_sccs(n, pos_adj_idx)
+    cyclic_sccs = [c for c in sccs if len(c) > 1 or (len(c) == 1 and c[0] in self_loops)]
+    if not cyclic_sccs:
+        return CriticalityReport(0.0, "SUBCRITICAL", False, (), 0, True)
+
+    best_k = 0.0
+    total_iters = 0
+    all_converged = True
+    scc_results: list[tuple[float, list[tuple[float, str]]]] = []
+
+    for comp in cyclic_sccs:
+        m = len(comp)
+        loc = {g: i for i, g in enumerate(comp)}
+        comp_edges: list[tuple[int, int, float]] = []
+        col_sums = [0.0] * m
+        for g in comp:
+            li = loc[g]
+            for dst_g, w in pos_edges_by_src[g]:
+                lj = loc.get(dst_g)
+                if lj is not None:
+                    comp_edges.append((li, lj, w))
+                    col_sums[li] += w
+        if m == 1:
+            k_scc = comp_edges[0][2] if comp_edges else 0.0
+            scc_results.append((k_scc, [(1.0, nodes[comp[0]])]))
+            if k_scc > best_k:
+                best_k = k_scc
+            continue
+
+        sigma = max(1.0, max(col_sums, default=1.0))
+        x = [1.0 / m] * m
+        mu = 0.0
+        conv = False
+        it = 0
+        for it in range(1, max_iter + 1):
+            y = [sigma * v for v in x]
+            for s_i, d_i, w in comp_edges:
+                y[d_i] += w * x[s_i]
+            tot = sum(y)
+            if tot <= 0.0:
+                break
+            new_mu = tot
+            y = [v / tot for v in y]
+            delta = max(abs(a - b) for a, b in zip(x, y))
+            x = y
+            if abs(new_mu - mu) <= tol * max(1.0, new_mu) and delta <= tol:
+                mu = new_mu
+                conv = True
+                break
+            mu = new_mu
+        total_iters = max(total_iters, it)
+        if not conv:
+            all_converged = False
+        k_scc = max(0.0, mu - sigma)
+        if k_scc > best_k:
+            best_k = k_scc
+        ranked_c = [(x[i], nodes[comp[i]]) for i in range(m) if x[i] > tol]
+        scc_results.append((k_scc, ranked_c))
+
+    # Rank hot_core strictly from dominant cyclic SCC(s) — zero sink/DAG bias!
+    dominant_nodes: list[tuple[float, str]] = []
+    for k_scc, ranked_c in scc_results:
+        if k_scc >= best_k - max(1e-6, tol * 10):
+            dominant_nodes.extend(ranked_c)
+    dominant_nodes.sort(key=lambda p: (-p[0], p[1]))
+    hot = tuple(name for _, name in dominant_nodes[:6])
+    return CriticalityReport(best_k, _criticality_regime(best_k), True, hot, total_iters, all_converged)
+
+
+# --- Shielding (Beer-Lambert attenuation of boundary radiation) ------------------------------
+
+
+@dataclass(frozen=True)
+class ShieldingBarrier:
+    name: str
+    mu_alpha: float
+    mu_beta: float
+    mu_gamma: float
+    thickness: float = 1.0
+
+    def __post_init__(self) -> None:
+        for label in ("mu_alpha", "mu_beta", "mu_gamma", "thickness"):
+            v = getattr(self, label)
+            if not _finite_real(v) or float(v) < 0:
+                raise ValueError(f"{label} must be finite and >= 0")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "mu_alpha": self.mu_alpha,
+            "mu_beta": self.mu_beta,
+            "mu_gamma": self.mu_gamma,
+            "thickness": self.thickness,
+        }
+
+
+@dataclass(frozen=True)
+class ShieldingReport:
+    input_flux: float
+    residual_flux: float
+    attenuation_pct: float
+    hvl_needed: float
+    contained: bool
+    barrier_names: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "input_flux": self.input_flux,
+            "residual_flux": self.residual_flux,
+            "attenuation_pct": self.attenuation_pct,
+            "hvl_needed": self.hvl_needed,
+            "contained": self.contained,
+            "barrier_names": list(self.barrier_names),
+        }
+
+
+# Linear attenuation coefficients (per unit thickness): prose rules stop alpha but leak gamma;
+# kernel LSMs and air-gapped witnesses attenuate even penetrating privilege crossings.
+BARRIER_PRESETS: Mapping[str, ShieldingBarrier] = {
+    "prompt_rule": ShieldingBarrier("prompt_rule", 1.0, 0.2, 0.05),
+    "type_check": ShieldingBarrier("type_check", 2.0, 0.7, 0.1),
+    "ast_scanner": ShieldingBarrier("ast_scanner", 3.0, 1.5, 0.7),
+    "landlock_lsm": ShieldingBarrier("landlock_lsm", 4.0, 3.0, 2.5),
+    "vm_airgap_witness": ShieldingBarrier("vm_airgap_witness", 8.0, 6.0, 5.0),
+}
+
+
+def evaluate_shielding(
+    flux: RadiationSpectrum,
+    barriers: Sequence[ShieldingBarrier | str],
+    *,
+    containment_threshold: float = 0.1,
+) -> ShieldingReport:
+    """Exact Beer-Lambert stack over escaping boundary radiation (beta + gamma).
+
+    Local control-flow heat (alpha) does not escape the function boundary, so ``contained``
+    and ``hvl_needed`` evaluate strictly against escaping beta + gamma flux. Uses
+    ``log2(residual) - log2(threshold)`` to prevent overflow on tiny thresholds (e.g. 1e-310).
+    """
+    if not _finite_real(containment_threshold) or float(containment_threshold) <= 0:
+        raise ValueError("containment_threshold must be finite and > 0")
+    resolved: list[ShieldingBarrier] = []
+    for b in barriers:
+        if isinstance(b, str):
+            if b not in BARRIER_PRESETS:
+                raise ValueError(f"unknown barrier preset {b!r}")
+            resolved.append(BARRIER_PRESETS[b])
+        elif isinstance(b, ShieldingBarrier):
+            resolved.append(b)
+        else:
+            raise TypeError("barriers must be ShieldingBarrier instances or preset names")
+    tau_b = sum(b.mu_beta * b.thickness for b in resolved)
+    tau_g = sum(b.mu_gamma * b.thickness for b in resolved)
+    i_b, i_g = float(max(0, flux.beta)), float(max(0, flux.gamma))
+    input_flux = i_b + i_g
+    residual = i_b * math.exp(-tau_b) + i_g * math.exp(-tau_g)
+    thr = float(containment_threshold)
+    attenuation = 100.0 * (1.0 - residual / input_flux) if input_flux > 0 else 100.0
+    hvl = (math.log2(residual) - math.log2(thr)) if residual > thr else 0.0
+    return ShieldingReport(
+        input_flux=input_flux,
+        residual_flux=residual,
+        attenuation_pct=attenuation,
+        hvl_needed=hvl,
+        contained=residual <= thr,
+        barrier_names=tuple(b.name for b in resolved),
+    )

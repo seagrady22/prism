@@ -36,13 +36,22 @@ from prism.lambdaphone import focus_lambdaphones
 from prism.mcp_server import PrismMCPServer
 from prism.platonic_hz import analyze_source_fft
 from prism import (
+    BARRIER_PRESETS,
     ComputeQuantity,
     analyze_function_chemistry,
     analyze_narrative,
+    analyze_valence_profile,
     balance_flow,
     check_refactor_conservation,
+    check_transmutation_conservation,
+    classify_boundary_radiation,
+    compute_criticality,
+    decay_value,
+    evaluate_shielding,
+    fit_half_life,
     lift_transport_graph,
     match_platonic_solid,
+    solve_bateman_chain,
     solve_crossover_equilibrium,
 )
 
@@ -71,6 +80,12 @@ assert match_platonic_solid([0.0, 4/3, 4/3, 4/3])['nearest_platonic'] == 'tetrah
 assert lift_transport_graph([('ldr', 'x1, [x0]'), ('str', 'x1, [x2]')])['wire_charge_summary']['net_charge'] == 0.0
 assert analyze_function_chemistry(src, 'app/demo.py')
 assert analyze_narrative('Hello world.\\n\\n"Good morning," she said.', include_null=False).total_words > 0
+assert classify_boundary_radiation('def f(x): return eval(x)\\n', 'a.py').tier == 'gamma'
+assert abs(sum(solve_bateman_chain(10.0, [0.5, 0.5, 0.0], 2.0)) - 10.0) < 1e-9
+assert compute_criticality({'a': ['b'], 'b': ['a']}).regime == 'CRITICAL'
+assert evaluate_shielding(classify_boundary_radiation('eval(x)', 'a.py'), ['vm_airgap_witness']).contained is True
+assert fit_half_life([(0.0, 8.0), (1.0, 4.0)]).half_life is not None
+assert analyze_valence_profile('void f0(int v0)', 'return 1', 'a.cpp').primary_valence
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(
