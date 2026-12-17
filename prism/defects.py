@@ -1050,12 +1050,172 @@ def _scan_one_python_file(
         yaml_module_aliases.add("yaml")
     # Collect same-file call sites relative to `except` spans with fixed-point transitive propagation
     # so 1-hop and multi-hop helpers exclusively invoked from `except` (e.g. `_handle_execution_error`
-    # -> `_check_execution_error`) and `shutil.rmtree` `onerror`/`onexc` callbacks are not flagged
-    # for bare `raise`, while helpers also called outside `except` remain flagged.
+    # -> `_check_execution_error`), `shutil.rmtree` `onerror`/`onexc` callbacks, and stdlib
+    # `logging.Handler.handleError(self, record)` overrides (invoked from `Handler.emit`'s `except`)
+    # are not flagged for bare `raise`, while helpers also called outside `except` remain flagged.
+    _STDLIB_LOGGING_HANDLERS = frozenset(
+        {
+            "Handler",
+            "StreamHandler",
+            "FileHandler",
+            "NullHandler",
+            "WatchedFileHandler",
+            "BaseRotatingHandler",
+            "RotatingFileHandler",
+            "TimedRotatingFileHandler",
+            "SocketHandler",
+            "DatagramHandler",
+            "SysLogHandler",
+            "NTEventLogHandler",
+            "SMTPHandler",
+            "MemoryHandler",
+            "HTTPHandler",
+            "BufferingHandler",
+            "QueueHandler",
+        }
+    )
+    logging_mod_aliases: set[str] = set()
+    logging_handlers_aliases: set[str] = set()
+    # Map bound local class name -> original stdlib logging handler attr name (e.g. {"SH": "StreamHandler"})
+    logging_handler_classes: dict[str, str] = {}
+    logging_rebound_names: set[str] = set(module_rebound_yaml_names)
+    has_module_wildcard_import = False
+
+    def _collect_module_block_def_names(stmts: list[ast.stmt]) -> None:
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                logging_rebound_names.add(st.name)
+            elif isinstance(st, ast.If):
+                _collect_module_block_def_names(st.body)
+                _collect_module_block_def_names(st.orelse)
+            elif isinstance(st, _try_types):
+                _collect_module_block_def_names(st.body)
+                for h in st.handlers:
+                    _collect_module_block_def_names(h.body)
+                _collect_module_block_def_names(st.orelse)
+                _collect_module_block_def_names(st.finalbody)
+            elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
+                _collect_module_block_def_names(st.body)
+                orelse = getattr(st, "orelse", None)
+                if orelse:
+                    _collect_module_block_def_names(orelse)
+            elif hasattr(st, "cases"):
+                for mc in getattr(st, "cases", []):
+                    _collect_module_block_def_names(mc.body)
+
+    _collect_module_block_def_names(tree.body)
+
+    logging_mutated_attrs: set[str] = {attr for _, attr in monkeypatched_yaml_attrs}
+    for mst in _collect_module_scope_stmts(tree.body):
+        if isinstance(mst, ast.Import):
+            for alias in mst.names:
+                bound = alias.asname or alias.name.split(".", 1)[0]
+                if alias.name == "logging":
+                    logging_mod_aliases.add(bound)
+                elif alias.name == "logging.handlers":
+                    if alias.asname:
+                        logging_handlers_aliases.add(alias.asname)
+                    else:
+                        logging_mod_aliases.add("logging")
+                elif alias.name.startswith("logging.") and not alias.asname:
+                    logging_mod_aliases.add("logging")
+                else:
+                    logging_rebound_names.add(bound)
+        elif isinstance(mst, ast.ImportFrom):
+            if any(alias.name == "*" for alias in mst.names):
+                has_module_wildcard_import = True
+            elif mst.level == 0 and mst.module == "logging":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name == "handlers":
+                        logging_handlers_aliases.add(bound)
+                    elif alias.name in _STDLIB_LOGGING_HANDLERS:
+                        logging_handler_classes[bound] = alias.name
+                    else:
+                        logging_rebound_names.add(bound)
+            elif mst.level == 0 and mst.module == "logging.handlers":
+                for alias in mst.names:
+                    bound = alias.asname or alias.name
+                    if alias.name in _STDLIB_LOGGING_HANDLERS:
+                        logging_handler_classes[bound] = alias.name
+                    else:
+                        logging_rebound_names.add(bound)
+            else:
+                for alias in mst.names:
+                    logging_rebound_names.add(alias.asname or alias.name)
+        elif isinstance(mst, ast.Delete):
+            for dt in mst.targets:
+                for inner in ast.walk(dt):
+                    if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Del):
+                        logging_rebound_names.add(inner.id)
+                    elif isinstance(inner, ast.Attribute) and isinstance(inner.ctx, ast.Del):
+                        logging_mutated_attrs.add(inner.attr)
+    for node_mut in ast.walk(tree):
+        if isinstance(node_mut, ast.Attribute) and isinstance(node_mut.ctx, (ast.Store, ast.Del)):
+            logging_mutated_attrs.add(node_mut.attr)
+        elif (
+            isinstance(node_mut, ast.Call)
+            and isinstance(node_mut.func, ast.Name)
+            and node_mut.func.id in ("setattr", "delattr")
+            and len(node_mut.args) >= 2
+        ):
+            if isinstance(node_mut.args[1], ast.Constant) and isinstance(node_mut.args[1].value, str):
+                logging_mutated_attrs.add(node_mut.args[1].value)
+            elif isinstance(node_mut.args[0], ast.Name):
+                logging_rebound_names.add(node_mut.args[0].id)
+            elif isinstance(node_mut.args[0], ast.Attribute):
+                logging_mutated_attrs.add(node_mut.args[0].attr)
+
+    def _is_stdlib_logging_handler_base(base: ast.expr) -> bool:
+        if has_module_wildcard_import:
+            return False
+        if isinstance(base, ast.Name):
+            orig_attr = logging_handler_classes.get(base.id)
+            return (
+                orig_attr is not None
+                and base.id not in logging_rebound_names
+                and orig_attr not in logging_mutated_attrs
+            )
+        if isinstance(base, ast.Attribute) and base.attr in _STDLIB_LOGGING_HANDLERS:
+            if base.attr in logging_mutated_attrs:
+                return False
+            val = base.value
+            if isinstance(val, ast.Name):
+                return (
+                    val.id in (logging_mod_aliases | logging_handlers_aliases)
+                    and val.id not in logging_rebound_names
+                )
+            if (
+                isinstance(val, ast.Attribute)
+                and val.attr == "handlers"
+                and "handlers" not in logging_mutated_attrs
+                and isinstance(val.value, ast.Name)
+                and val.value.id in logging_mod_aliases
+                and val.value.id not in logging_rebound_names
+            ):
+                return True
+        return False
+
+    # Restrict to top-level ClassDefs so function-local or enclosing-class shadowing cannot spoof bases.
+    logging_handle_error_ids: set[int] = set()
+    for node_cls in tree.body:
+        if isinstance(node_cls, ast.ClassDef) and any(_is_stdlib_logging_handler_base(b) for b in node_cls.bases):
+            for cst in node_cls.body:
+                if (
+                    isinstance(cst, ast.FunctionDef)
+                    and cst.name == "handleError"
+                    and not cst.decorator_list
+                    and len(cst.args.posonlyargs) + len(cst.args.args) == 2
+                ):
+                    logging_handle_error_ids.add(id(cst))
+
     rmtree_error_callbacks: set[str] = set()
     call_site_lines_by_name: dict[str, set[int]] = {}
+    handle_error_ref_lines: set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
+        if isinstance(node, ast.Attribute) and node.attr == "handleError":
+            handle_error_ref_lines.add(node.lineno)
+        elif isinstance(node, ast.Call):
             for kw in node.keywords:
                 if kw.arg in ("onerror", "onexc"):
                     if isinstance(kw.value, ast.Name):
@@ -1071,9 +1231,32 @@ def _scan_one_python_file(
                 call_site_lines_by_name.setdefault(cname, set()).add(node.lineno)
     except_ctx_lines: set[int] = set(except_lines)
     added_helper_ids: set[int] = set()
+    all_handle_error_own_lines: set[int] = set()
+    handle_error_own_lines_by_id: dict[int, set[int]] = {}
+    for fdef in func_defs:
+        if id(fdef) in logging_handle_error_ids:
+            own_lns = {
+                ln
+                for sub in _iter_func_body_nodes(fdef.body)
+                if (ln := getattr(sub, "lineno", None)) is not None
+            }
+            handle_error_own_lines_by_id[id(fdef)] = own_lns
+            all_handle_error_own_lines.update(own_lns)
+    handle_error_external_lines = (
+        call_site_lines_by_name.get("handleError", set()) | handle_error_ref_lines
+    ) - all_handle_error_own_lines
     for fdef in func_defs:
         arg_names = {a.arg for a in fdef.args.args + fdef.args.posonlyargs + fdef.args.kwonlyargs}
-        if "exc_info" in arg_names or fdef.name in rmtree_error_callbacks:
+        is_logging_handle_error = (
+            id(fdef) in logging_handle_error_ids
+            and handle_error_external_lines.issubset(except_ctx_lines)
+        )
+        if is_logging_handle_error:
+            added_helper_ids.add(id(fdef))
+            for ln in handle_error_own_lines_by_id[id(fdef)]:
+                except_helper_lines.add(ln)
+                except_ctx_lines.add(ln)
+        elif "exc_info" in arg_names or fdef.name in rmtree_error_callbacks:
             added_helper_ids.add(id(fdef))
             for sub in ast.walk(fdef):
                 ln = getattr(sub, "lineno", None)

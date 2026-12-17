@@ -1440,6 +1440,161 @@ def test_double_os_close_allows_sentinel_reset_with_matching_except_guard() -> N
     assert {h["file"] for h in hits} == set(unsafe_cases.keys())
 
 
+def test_bare_raise_allows_stdlib_logging_handler_handle_error() -> None:
+    """`logging.Handler.handleError(self, record)` (e.g. Ray annotation.py) is clean; non-Handler or direct external callers fail closed."""
+    clean_cases = {
+        "ray_rotating_handler.py": (
+            "import logging\nimport logging.handlers\n"
+            "class _RaisingRotatingFileHandler(logging.handlers.RotatingFileHandler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "direct_import_handler.py": (
+            "from logging import StreamHandler\n"
+            "class StrictHandler(StreamHandler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "logging_config_sibling_import.py": (
+            "import logging\nimport logging.config\n"
+            "class StrictHandler(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "super_handle_error_then_raise.py": (
+            "import logging\n"
+            "class StrictHandler(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        super().handleError(record)\n"
+            "        raise\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "bare_raise_outside_except"] == []
+
+    unsafe_cases = {
+        "non_logging_class.py": (
+            "class Custom:\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "fake_handler_not_from_logging.py": (
+            "class Handler: pass\n"
+            "class Sub(Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "called_outside_except.py": (
+            "import logging\n"
+            "class StrictHandler(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+            "def trigger(h, rec):\n"
+            "    h.handleError(rec)\n"
+        ),
+        "reimport_shadow_handler.py": (
+            "from logging import Handler\n"
+            "from mylib import Handler\n"
+            "class Sub(Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "local_shadow_nested_handler.py": (
+            "from logging import Handler\n"
+            "def make(Handler):\n"
+            "    class Sub(Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "    return Sub\n"
+        ),
+        "nested_def_inside_handle_error.py": (
+            "import logging\n"
+            "class StrictHandler(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        def bad():\n"
+            "            raise\n"
+            "        return bad\n"
+        ),
+        "wildcard_import_shadow_handler.py": (
+            "from logging import Handler\n"
+            "from mylib import *\n"
+            "class Sub(Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "monkeypatched_logging_handler.py": (
+            "import logging\n"
+            "logging.Handler = object\n"
+            "class Sub(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "conditional_class_shadow_handler.py": (
+            "from logging import Handler\n"
+            "if True:\n"
+            "    class Handler:\n"
+            "        pass\n"
+            "class Sub(Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "setattr_monkeypatched_logging_handler.py": (
+            "import logging\n"
+            "setattr(logging, 'Handler', object)\n"
+            "class Sub(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "monkeypatch_before_from_import.py": (
+            "import logging\n"
+            "logging.StreamHandler = object\n"
+            "from logging import StreamHandler\n"
+            "class Sub(StreamHandler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "tuple_unpack_monkeypatch_handler.py": (
+            "import logging\n"
+            "logging.StreamHandler, x = object, 1\n"
+            "class Sub(logging.StreamHandler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "delattr_logging_handler.py": (
+            "import logging\n"
+            "delattr(logging, 'Handler')\n"
+            "class Sub(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "del_logging_handler.py": (
+            "import logging\n"
+            "del logging.Handler\n"
+            "class Sub(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "indirect_callback_handle_error.py": (
+            "import logging\n"
+            "class StrictHandler(logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+            "callback = StrictHandler().handleError\n"
+            "callback(None)\n"
+        ),
+        "dynamic_setattr_logging_handlers.py": (
+            "import logging.handlers\n"
+            "attr = 'RotatingFileHandler'\n"
+            "setattr(logging.handlers, attr, object)\n"
+            "class Sub(logging.handlers.RotatingFileHandler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+    }
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "bare_raise_outside_except"]
+    assert {h["file"] for h in hits} == set(unsafe_cases.keys())
+
+
+
 
 
 
