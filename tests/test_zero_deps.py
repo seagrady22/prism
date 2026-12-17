@@ -138,6 +138,26 @@ assert _mt.conserved_voices == ('a',) and _mt.drifting_voices == ('b',) and _mt.
 _leak = audit_resource_stoichiometry({'a.py': 'def f(p):\\n    fh = open(p)\\n    return fh\\n'})
 assert _leak.functions_with_ops == 1 and _leak.unbalanced_species == ('file_handle',)
 assert audit_resource_stoichiometry({'a.py': 'def f(p):\\n    fh = open(p)\\n    fh.close()\\n'}).unbalanced_species == ()
+from prism.psycho import (
+    allocate_psychoacoustic_budget,
+    analyze_loudness_dynamics,
+    analyze_psychoacoustic_masking,
+    compute_fisher_rao_distance,
+    schroeder_spreading_db,
+)
+assert schroeder_spreading_db(0.0) == 0.0
+assert schroeder_spreading_db(-2.0) < schroeder_spreading_db(2.0) < 0.0
+_bands = {'MODEL': 1000, 'CONTROLLER': 5, 'UNIT': 200}
+_mk = analyze_psychoacoustic_masking(_bands)
+assert _mk.active_band_count == 3 and _mk.masked_bands == ('CONTROLLER',) and _mk.min_smr_db < 0.0
+_fr = compute_fisher_rao_distance([1, 0], [0, 1])
+assert abs(_fr.fisher_rao_rad - 3.141592653589793) < 1e-9
+assert compute_fisher_rao_distance([1, 2], [2, 4]).fisher_rao_rad < 1e-9
+_ld = analyze_loudness_dynamics({'a': 100, 'b': 1, 'c': 1})
+assert _ld.symbol_count == 3 and _ld.crest_factor_db > 0.0
+assert analyze_loudness_dynamics({}).regime == 'EMPTY'
+_bg = allocate_psychoacoustic_budget(_bands, 300)
+assert _bg.allocated_total <= 300 and 'CONTROLLER' in _bg.rescued_bands and 0.0 <= _bg.spectral_fidelity <= 1.0
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

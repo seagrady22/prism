@@ -862,6 +862,7 @@ class TagTeamPlan:
     isomers: dict[str, Any] = field(default_factory=dict)
     kinetics: dict[str, Any] = field(default_factory=dict)
     stoich: dict[str, Any] = field(default_factory=dict)
+    psycho: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -892,6 +893,7 @@ class TagTeamPlan:
             "isomers": self.isomers,
             "kinetics": self.kinetics,
             "stoich": self.stoich,
+            "psycho": self.psycho,
             "workers": workers_out,
         }
         if self.lambdaphone_focus:
@@ -1585,7 +1587,7 @@ def render_worker_brief(
     slice + `CL_MEM_HOST_NO_ACCESS` raw-log rule).
     """
     dep_line = f" | depends_on={','.join(depends_on)}" if depends_on else ""
-    owned_s = ", ".join(owned_paths)
+    owned_s = ", ".join(p.replace("\r", "\\r").replace("\n", "\\n") for p in owned_paths)
     imd_line = f"\n# IMD GUARD: {imd_note}" if imd_note else ""
     return (
         f"# PRISM TAG-TEAM SHARED PREFIX (__constant | CL_MEM_READ_ONLY)\n"
@@ -2090,6 +2092,62 @@ def plan_tag_team(
             "leak_files": [],
         }
 
+    masked_paths: set[str] = set()
+    psycho_summary: dict[str, Any] = {
+        "status": "ok",
+        "active_band_count": 0,
+        "masked_bands": [],
+        "dominant_masker": None,
+        "min_smr_db": None,
+        "crest_factor_db": None,
+        "regime": None,
+    }
+    try:
+        from math import isfinite as _isfinite
+        from prism.psycho import analyze_loudness_dynamics, analyze_psychoacoustic_masking
+        from prism.skeleton_types import infer_se_band
+
+        band_by_path = {path: infer_se_band(path) for path in sources_by_canonical}
+        band_tokens: dict[str, int] = {}
+        for path, band in band_by_path.items():
+            band_tokens[band] = band_tokens.get(band, 0) + estimate_tokens(sources_by_canonical[path])
+
+        mask_err: str | None = None
+        try:
+            mask_rep = analyze_psychoacoustic_masking(band_tokens)
+            if not _isfinite(mask_rep.min_smr_db):
+                raise ValueError("non-finite min_smr_db")
+            psycho_summary["active_band_count"] = mask_rep.active_band_count
+            psycho_summary["masked_bands"] = list(mask_rep.masked_bands)
+            psycho_summary["dominant_masker"] = mask_rep.dominant_masker
+            psycho_summary["min_smr_db"] = mask_rep.min_smr_db
+            masked_paths = {path for path, band in band_by_path.items() if band in mask_rep.masked_bands}
+        except Exception as exc_m:
+            mask_err = type(exc_m).__name__
+
+        loud_err: str | None = None
+        try:
+            loud_rep = analyze_loudness_dynamics([ev.raw_tokens for ev in all_events])
+            if not _isfinite(loud_rep.crest_factor_db):
+                raise ValueError("non-finite crest_factor_db")
+            psycho_summary["crest_factor_db"] = loud_rep.crest_factor_db
+            psycho_summary["regime"] = loud_rep.regime
+        except Exception as exc_l:
+            loud_err = type(exc_l).__name__
+
+        if mask_err and loud_err:
+            psycho_summary["status"] = "error"
+            psycho_summary["error"] = mask_err
+        elif mask_err or loud_err:
+            psycho_summary["status"] = "partial"
+            psycho_summary["error"] = mask_err or loud_err
+    except Exception as exc:
+        psycho_summary = {
+            "status": "error",
+            "error": type(exc).__name__,
+            "crest_factor_db": None,
+        }
+
     topo_summary: dict[str, Any] = {
         "betti_0": topo.betti_0,
         "betti_1": topo.betti_1,
@@ -2184,6 +2242,9 @@ def plan_tag_team(
         ][:3]
         if owned_leaks:
             guards_extra.append(f"STOICH_LEAK(check resource release): {', '.join(owned_leaks)}")
+        owned_masked = [json.dumps(p) for p in wp.owned_paths if p in masked_paths]
+        if owned_masked:
+            guards_extra.append(f"MASKED_BAND(review quiet files): {', '.join(owned_masked[:3])}")
         if guards_extra:
             guard_line = "# BIO-GUARD: " + " | ".join(guards_extra) + "\n"
             head, sep, tail = wp.brief_text.rpartition("# TAG-TEAM HANDOFF")
@@ -2240,6 +2301,7 @@ def plan_tag_team(
         isomers=isomers_summary,
         kinetics=kinetics_summary,
         stoich=stoich_summary,
+        psycho=psycho_summary,
         lambdaphone_focus=lambdaphone_focus,
     )
 

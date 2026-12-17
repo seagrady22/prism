@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -314,6 +314,19 @@ __all__ = [
     "audit_resource_stoichiometry",
     "analyze_paths_stoich",
     "format_stoich_report",
+    "BARK_BAND_ORDER",
+    "BandMaskingState",
+    "MaskingReport",
+    "LoudnessReport",
+    "FisherRaoReport",
+    "PsychoBudgetReport",
+    "schroeder_spreading_db",
+    "analyze_psychoacoustic_masking",
+    "compute_fisher_rao_distance",
+    "analyze_loudness_dynamics",
+    "allocate_psychoacoustic_budget",
+    "analyze_paths_psycho",
+    "format_psycho_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -599,6 +612,22 @@ _STOICH_EXPORTS = frozenset({
     "format_stoich_report",
 })
 
+_PSYCHO_EXPORTS = frozenset({
+    "BARK_BAND_ORDER",
+    "BandMaskingState",
+    "MaskingReport",
+    "LoudnessReport",
+    "FisherRaoReport",
+    "PsychoBudgetReport",
+    "schroeder_spreading_db",
+    "analyze_psychoacoustic_masking",
+    "compute_fisher_rao_distance",
+    "analyze_loudness_dynamics",
+    "allocate_psychoacoustic_budget",
+    "analyze_paths_psycho",
+    "format_psycho_report",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
@@ -667,4 +696,7 @@ def __getattr__(name: str):
     if name in _STOICH_EXPORTS:
         from prism import stoich
         return getattr(stoich, name)
+    if name in _PSYCHO_EXPORTS:
+        from prism import psycho
+        return getattr(psycho, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

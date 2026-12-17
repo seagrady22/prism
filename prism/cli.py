@@ -989,7 +989,7 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
         parser.error("--max-rows must be >= 1")
     rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
     if args.json:
-        print(json.dumps(rep, indent=2))
+        print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_chemistry_report(rep, max_rows=args.max_rows))
     return 0
@@ -1016,7 +1016,7 @@ def _topology_main(argv: Sequence[str] | None = None) -> int:
         print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(rep, indent=2))
+        print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_topology_report(rep))
     return 0
@@ -1043,7 +1043,7 @@ def _thermo_main(argv: Sequence[str] | None = None) -> int:
         print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(rep, indent=2))
+        print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_thermo_report(rep))
     return 0
@@ -1073,7 +1073,7 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
         print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(rep, indent=2))
+        print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_isomer_report(rep))
     return 0
@@ -1109,7 +1109,7 @@ def _kinetics_main(argv: Sequence[str] | None = None) -> int:
         print(f"error: seed {args.seed.strip()!r} did not match any analyzed symbol", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(rep, indent=2))
+        print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_kinetics_report(rep))
     return 0
@@ -1136,9 +1136,36 @@ def _stoich_main(argv: Sequence[str] | None = None) -> int:
         print(f"error: failed to parse input path(s): {', '.join(rep['parse_errors'])}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(rep, indent=2))
+        print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_stoich_report(rep))
+    return 0
+
+
+def _psycho_main(argv: Sequence[str] | None = None) -> int:
+    from prism.psycho import analyze_paths_psycho, format_psycho_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism psycho",
+        description="Psychoacoustic Masking: Bark-band SMR masking, LUFS-style loudness/crest factor, and Fisher-Rao budget fidelity.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--budget", type=int, default=4000, help="Token budget for psychoacoustic allocation (>= 1).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.budget < 1:
+        parser.error("--budget must be >= 1")
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    rep = analyze_paths_psycho(args.paths, budget_tokens=args.budget)
+    if rep.get("unreadable_paths"):
+        print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rep, indent=2, allow_nan=False))
+    else:
+        print(format_psycho_report(rep))
     return 0
 
 
@@ -1155,6 +1182,7 @@ def _print_help() -> None:
         "  prism isomers <paths>    Structural Isomers (1-WL gauge clones, isomer families, chiral order; alias: symmetry, clones)\n"
         "  prism kinetics <paths>   Reaction Kinetics (catalysts, bottlenecks, containment, BIBO impulse; alias: blast, impulse)\n"
         "  prism stoich <paths>     Exact Stoichiometry (Q-nullspace conservation, acquire/release balance; alias: balance, conserve)\n"
+        "  prism psycho <paths>     Psychoacoustic Masking (Bark SMR masking, crest factor/LRA, Fisher-Rao budget; alias: masking, lufs)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1192,6 +1220,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _kinetics_main(rest)
     if cmd in ("stoich", "balance", "conserve"):
         return _stoich_main(rest)
+    if cmd in ("psycho", "masking", "lufs"):
+        return _psycho_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

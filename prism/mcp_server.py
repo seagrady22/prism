@@ -153,7 +153,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.12.0"
+SERVER_VERSION = "0.13.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -3181,6 +3181,7 @@ class PrismMCPServer:
         isomers_meta: dict[str, Any] | None = None
         kinetics_meta: dict[str, Any] | None = None
         stoich_meta: dict[str, Any] | None = None
+        psycho_meta: dict[str, Any] | None = None
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         demand_info: dict[str, Any] | None = None
         gut_info: dict[str, Any] | None = None
@@ -3561,6 +3562,32 @@ class PrismMCPServer:
                             }
                     except Exception:
                         stoich_meta = None
+                if files:
+                    try:
+                        from prism.psycho import (
+                            analyze_loudness_dynamics,
+                            analyze_psychoacoustic_masking,
+                            compute_fisher_rao_distance,  # noqa: F401  (imported for API parity; scalar fx only)
+                        )
+
+                        ps_band_tokens: dict[str, int] = {}
+                        for ps_lbl in files:
+                            ps_band = infer_se_band(event_labels[ps_lbl])
+                            ps_band_tokens[ps_band] = ps_band_tokens.get(ps_band, 0) + estimate_tokens(
+                                sources_by_canonical[ps_lbl]
+                            )
+                        ps_symbol_tokens = {ev.event_id: max(1, int(ev.raw_tokens or 0)) for ev in all_events}
+                        mask_rep = analyze_psychoacoustic_masking(ps_band_tokens)
+                        if mask_rep.active_band_count > 0:
+                            loud_rep = analyze_loudness_dynamics(ps_symbol_tokens)
+                            psycho_meta = {
+                                "masked_bands": len(mask_rep.masked_bands),
+                                "min_smr_db": mask_rep.min_smr_db,
+                                "crest_factor_db": loud_rep.crest_factor_db,
+                                "regime": loud_rep.regime,
+                            }
+                    except Exception:
+                        psycho_meta = None
             if multi_file_bus_duck:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
@@ -3876,6 +3903,7 @@ class PrismMCPServer:
                 and (not kinetics_meta["bibo_stable"] or kinetics_meta["top_catalyst_betweenness"] > 0.0)
             )
             or stoich_meta is not None
+            or psycho_meta is not None
         ):
             fx_meta: dict[str, Any] = {
                 "fm_signals": fm_signals,
@@ -3902,6 +3930,8 @@ class PrismMCPServer:
                 fx_meta["kinetics"] = kinetics_meta
             if stoich_meta is not None:
                 fx_meta["stoich"] = stoich_meta
+            if psycho_meta is not None:
+                fx_meta["psycho"] = psycho_meta
             result["fx"] = fx_meta
         if include_event_ids:
             result["event_ids"] = included_ids
