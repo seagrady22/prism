@@ -259,6 +259,21 @@ __all__ = [
     "order_for_min_group_delay",
     "analyze_paths_topology",
     "format_topology_report",
+    "InformationProfile",
+    "DivergenceReport",
+    "CrossLanguageCoupling",
+    "RateDistortionItem",
+    "RateDistortionPlan",
+    "GibbsRefactorReport",
+    "LandauerErasureReport",
+    "compute_information_profile",
+    "compute_js_divergence",
+    "compute_cross_language_mi",
+    "optimize_rate_distortion_budget",
+    "evaluate_gibbs_refactor",
+    "measure_landauer_erasure",
+    "analyze_paths_thermo",
+    "format_thermo_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -480,6 +495,23 @@ _HARMONICS_EXPORTS = frozenset({
     "analyze_paths_topology",
     "format_topology_report",
 })
+_THERMO_EXPORTS = frozenset({
+    "InformationProfile",
+    "DivergenceReport",
+    "CrossLanguageCoupling",
+    "RateDistortionItem",
+    "RateDistortionPlan",
+    "GibbsRefactorReport",
+    "LandauerErasureReport",
+    "compute_information_profile",
+    "compute_js_divergence",
+    "compute_cross_language_mi",
+    "optimize_rate_distortion_budget",
+    "evaluate_gibbs_refactor",
+    "measure_landauer_erasure",
+    "analyze_paths_thermo",
+    "format_thermo_report",
+})
 
 
 def __getattr__(name: str):
@@ -537,4 +569,7 @@ def __getattr__(name: str):
     if name in _HARMONICS_EXPORTS:
         from prism import harmonics
         return getattr(harmonics, name)
+    if name in _THERMO_EXPORTS:
+        from prism import thermo
+        return getattr(thermo, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

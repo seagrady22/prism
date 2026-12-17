@@ -858,6 +858,7 @@ class TagTeamPlan:
     evolutionary_ms: dict[str, Any] = field(default_factory=dict)
     lambdaphone_focus: dict[str, Any] = field(default_factory=dict)
     topology: dict[str, Any] = field(default_factory=dict)
+    thermo: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, include_briefs: bool = False) -> dict[str, Any]:
         workers_out = []
@@ -884,6 +885,7 @@ class TagTeamPlan:
             "hinge_contracts": self.hinge_contracts,
             "evolutionary_ms": self.evolutionary_ms,
             "topology": self.topology,
+            "thermo": self.thermo,
             "workers": workers_out,
         }
         if self.lambdaphone_focus:
@@ -1926,6 +1928,27 @@ def plan_tag_team(
         dst_canon = ev_to_canon.get(cg_evo.nodes[dst_i], cg_evo.nodes[dst_i])
         file_edges[src_canon].append(dst_canon)
     topo = analyze_graph_topology(file_edges)
+    from prism.thermo import compute_cross_language_mi, evaluate_gibbs_refactor
+
+    gibbs = evaluate_gibbs_refactor(file_edges, {wp.worker_id: wp.owned_paths for wp in worker_plans})
+    _NON_WIRE_EXTS = frozenset({".toml", ".json", ".yaml", ".yml", ".md", ".rst", ".txt", ".cfg", ".ini", ".lock"})
+    canon_sources = {
+        ev_to_canon.get(k, k): v
+        for k, v in sources_by_ev.items()
+        if Path(ev_to_canon.get(k, k)).suffix.lower() not in _NON_WIRE_EXTS
+    }
+    # Compute full cross-language candidate pool so same-worker pairs never starve cross-worker wire guards
+    cross_mi_all = compute_cross_language_mi(
+        canon_sources,
+        cross_language_only=True,
+        min_shared_tokens=3,
+        top_k=max(32, len(canon_sources) * 4),
+    )
+    thermo_summary = {
+        "gibbs": gibbs.to_dict(),
+        "cross_language_couplings": [c.to_dict() for c in cross_mi_all[:6]],
+    }
+
     topo_summary: dict[str, Any] = {
         "betti_0": topo.betti_0,
         "betti_1": topo.betti_1,
@@ -1944,6 +1967,22 @@ def plan_tag_team(
         call_fan_in=fan_in_map,
     )
     heme_set = {ev_to_canon.get(r["file"], r["file"]) for r in evo_ms.get("heme_core", ())}
+
+    owner_by_path = {p: wp.worker_id for wp in worker_plans for p in wp.owned_paths}
+    wires_by_worker: dict[str, dict[str, str]] = {}
+    for c in cross_mi_all:
+        owner_a = owner_by_path.get(c.file_a)
+        owner_b = owner_by_path.get(c.file_b)
+        if not owner_a or not owner_b or owner_a == owner_b:
+            continue
+        # Require BOTH meaningful shared information AND overlap (or very strong polyglot wire density)
+        if not ((c.shared_info_bits >= 8.0 and c.nmi >= 0.15) or (c.shared_info_bits >= 40.0 and c.nmi >= 0.08)):
+            continue
+        tokens = ",".join(c.shared_tokens[:2])
+        for owner, other in ((owner_a, c.file_b), (owner_b, c.file_a)):
+            per_owner = wires_by_worker.setdefault(owner, {})
+            if other not in per_owner:
+                per_owner[other] = f"WIRE_CONTRACT(cross-lang): {other}({tokens})"
 
     # Annotate worker briefs with any owned Heme-Core / Fiedler hinge / Topology cut-set seams
     hinge_by_file: dict[str, list[str]] = {}
@@ -1969,6 +2008,7 @@ def plan_tag_team(
         owned_bridges = list(dict.fromkeys(b for p in wp.owned_paths for b in bridge_by_file.get(p, ())))[:2]
         if owned_bridges:
             guards_extra.append(f"BRIDGE_SEAM(single-wire): {', '.join(owned_bridges)}")
+        guards_extra.extend(list(wires_by_worker.get(wp.worker_id, {}).values())[:2])
         if guards_extra:
             guard_line = "# BIO-GUARD: " + " | ".join(guards_extra) + "\n"
             head, sep, tail = wp.brief_text.rpartition("# TAG-TEAM HANDOFF")
@@ -2021,6 +2061,7 @@ def plan_tag_team(
             "outer_shell": evo_ms.get("outer_shell", [])[:8],
         },
         topology=topo_summary,
+        thermo=thermo_summary,
         lambdaphone_focus=lambdaphone_focus,
     )
 

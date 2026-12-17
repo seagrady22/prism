@@ -58,6 +58,12 @@ from prism import (
     compute_cheeger_cut,
     measure_group_delay,
     order_for_min_group_delay,
+    RateDistortionItem,
+    compute_cross_language_mi,
+    compute_information_profile,
+    compute_js_divergence,
+    evaluate_gibbs_refactor,
+    optimize_rate_distortion_budget,
 )
 
 src = 'def helper(x: int) -> int:\\n    return x + 1\\n\\ndef main():\\n    return helper(2)\\n'
@@ -96,6 +102,11 @@ assert compute_cheeger_cut({'a': ['b', 'c'], 'b': ['c'], 'c': ['d'], 'd': ['e', 
 assert analyze_waveguide_impedance({'a': ['b']}, {'a': 10.0, 'b': 15.0}).reflections[0].consonance_interval == 'fifth (3:2)'
 assert order_for_min_group_delay(['b', 'a'], {'a': ['b']}) == ['a', 'b']
 assert measure_group_delay(['a', 'b'], {'a': ['b']}).inversion_rate == 0.0
+assert compute_information_profile('alpha beta gamma delta').shannon_entropy_bits == 2.0
+assert compute_js_divergence('a b', 'c d').js_divergence_bits == 1.0
+assert compute_cross_language_mi({'a.py': 'LIVE_HEADER_LEN = 128; STATIC_CALL_HIJACKED = 1', 'b.rs': 'const LIVE_HEADER_LEN: usize = 128; const X: &str = "STATIC_CALL_HIJACKED";'}, cross_language_only=True)
+assert optimize_rate_distortion_budget([RateDistortionItem('e1', 5, 15, 50, 100.0)], 60).efficiency_rd == 1.0
+assert evaluate_gibbs_refactor({'a': ['b'], 'c': ['d']}, {'g1': ['a', 'b'], 'g2': ['c', 'd']}).spontaneous is True
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

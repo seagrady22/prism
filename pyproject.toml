@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prism-tokens"
-version = "0.8.0"
+version = "0.9.0"
 description = "Give your coding agent the whole repo without paying for the whole repo: 4-8x smaller code maps with 100% byte-exact source hydration on demand. Zero-dependency CLI and <1k-token MCP server with 8 core structural extractors and 1,246 lightweight extractors across 5,900 file suffixes."
 readme = "README.md"
 license = { file = "LICENSE" }

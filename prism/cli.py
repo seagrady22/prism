@@ -1022,6 +1022,33 @@ def _topology_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _thermo_main(argv: Sequence[str] | None = None) -> int:
+    from prism.thermo import analyze_paths_thermo, format_thermo_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism thermo",
+        description="Statistical Thermodynamics & Information Theory: Shannon entropy, JS divergence, cross-language MI, rate-distortion, Gibbs refactor energy, and Landauer erasure.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--top", type=int, default=10, help="Maximum entries per section to report (default: 10).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    if args.top < 1:
+        parser.error("--top must be >= 1")
+    rep = analyze_paths_thermo(args.paths, top_k=args.top)
+    if rep["files_analyzed"] == 0 and rep.get("unreadable_paths"):
+        print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        print(format_thermo_report(rep))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1031,6 +1058,7 @@ def _print_help() -> None:
         "  prism phase-delta <path> Audit Name-vs-Prime Phase Delta (lying/drifted names vs blind body; alias: drift)\n"
         "  prism chem <paths>       2D Function Physics/Chemistry (Compute Atoms x Invariants + 3D binary Platonic geometry)\n"
         "  prism topo <paths>       Harmonic Topology (Betti, cut-sets, Cheeger, waveguide, group delay; alias: harmonics)\n"
+        "  prism thermo <paths>     Info Thermodynamics (entropy, JS/MI, rate-distortion, Gibbs, Landauer; alias: entropy, gibbs)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1060,6 +1088,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _chem_main(rest)
     if cmd in ("topo", "topology", "harmonics"):
         return _topology_main(rest)
+    if cmd in ("thermo", "entropy", "gibbs"):
+        return _thermo_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

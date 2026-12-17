@@ -108,6 +108,7 @@ from prism.synth import (
     phaser_order_events,
 )
 from prism.harmonics import measure_group_delay
+from prism.thermo import measure_landauer_erasure
 from prism.radiation import measure_event_radiation
 from prism.skeleton import (
     SUPPORTED_SKELETON_FILENAMES,
@@ -150,7 +151,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.8.0"
+SERVER_VERSION = "0.9.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -3111,6 +3112,7 @@ class PrismMCPServer:
         final_rad_receipt: list[dict[str, Any]] = []
         imd_info: dict[str, Any] = {"imd_risk": 0.0, "severity": "none", "non_harmonic_pairs": []}
         gd_meta: dict[str, Any] | None = None
+        thermo_meta: dict[str, Any] | None = None
         sk_info: dict[str, Any] = {"active": False, "gain_reduction_db": 0.0, "demoted_events": 0, "parallel_boosted": 0}
         demand_info: dict[str, Any] | None = None
         gut_info: dict[str, Any] | None = None
@@ -3441,6 +3443,14 @@ class PrismMCPServer:
                     "inversion_rate": gd.inversion_rate,
                     "dispersion": gd.dispersion_score,
                 }
+            if not compact_response:
+                le = measure_landauer_erasure(skel_events, comp.events, skel_sources)
+                if le.total_events > 0:
+                    thermo_meta = {
+                        "retained_bits_pct": le.retained_bits_pct,
+                        "erasure_ratio": le.erasure_ratio,
+                        "mean_entropy_bits": le.mean_entropy_bits,
+                    }
             if multi_file_bus_duck:
                 active_evs = [ce.event for ce in comp.events if ce.mode in ("full", "stub")]
                 imd_info = measure_imd_crosstalk(active_evs, skel_sources)
@@ -3546,7 +3556,8 @@ class PrismMCPServer:
 
         # Final hard safety clip if a single huge pinned entry still pushed past budget
         max_body_chars = max(256, body_budget * 4)
-        if len(body.encode("utf-8")) > max_body_chars:
+        pre_clip_bytes = len(body.encode("utf-8"))
+        if pre_clip_bytes > max_body_chars:
             lines_clipped: list[str] = []
             used_bytes = 0
             for ln in body.splitlines():
@@ -3557,6 +3568,14 @@ class PrismMCPServer:
                 used_bytes += ln_b
             body = "\n".join(lines_clipped) + "\n... [clipped to budget]"
             truncated = True
+            if thermo_meta is not None and pre_clip_bytes > 0:
+                clip_frac = min(1.0, max(0.0, used_bytes / pre_clip_bytes))
+                adj_ret = round(thermo_meta["retained_bits_pct"] * clip_frac, 2)
+                thermo_meta = {
+                    "retained_bits_pct": adj_ret,
+                    "erasure_ratio": round(max(0.0, min(1.0, 1.0 - adj_ret / 100.0)), 4),
+                    "mean_entropy_bits": thermo_meta["mean_entropy_bits"],
+                }
 
         all_unparsed = bool(raw_total > 0 and not skel_events and not pt_text)
         # Settle exact packet token count in the explicit truncation/ratio footer
@@ -3740,6 +3759,7 @@ class PrismMCPServer:
             or imd_info["non_harmonic_pairs"]
             or sk_info["active"]
             or gd_meta is not None
+            or (thermo_meta is not None and thermo_meta["erasure_ratio"] > 0.0)
         ):
             fx_meta: dict[str, Any] = {
                 "fm_signals": fm_signals,
@@ -3758,6 +3778,8 @@ class PrismMCPServer:
                 fx_meta["soft_knee"] = sk_info
             if gd_meta is not None:
                 fx_meta["group_delay"] = gd_meta
+            if thermo_meta is not None:
+                fx_meta["thermo"] = thermo_meta
             result["fx"] = fx_meta
         if include_event_ids:
             result["event_ids"] = included_ids
