@@ -571,7 +571,7 @@ if (prism_dir / "binary_xray.py").exists():
         "print('OK')"
     )
     try:
-        r = subprocess.run([sys.executable, "-P", "-c", wasm_code, str(snap_root)], capture_output=True, text=True, timeout=0.8)
+        r = subprocess.run([sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-c", wasm_code, str(snap_root)], capture_output=True, text=True, timeout=0.8)
         wasm_ok = r.returncode == 0 and "OK" in r.stdout
     except subprocess.TimeoutExpired:
         wasm_ok = False
@@ -586,7 +586,7 @@ try:
     if hasattr(tt, "build_prism_mcp_config"):
         cfg = tt.build_prism_mcp_config(["/tmp"])
         args = cfg.get("mcpServers", {}).get("prism", {}).get("args", [])
-        mcp_p_ok = "-P" in args
+        mcp_p_ok = ("-P" in args) if sys.version_info >= (3, 11) else ("-m" in args and "prism.mcp_server" in args)
 except Exception:
     mcp_p_ok = False
 sec_probes["mcp_python_P_flag"] = mcp_p_ok
@@ -942,7 +942,7 @@ def evaluate_epoch(
         probe_path.write_text(_EPOCH_PROBE_SCRIPT, encoding="utf-8")
 
         proc = subprocess.run(
-            [sys.executable, "-P", str(probe_path), str(snap_dir), str(corpus_path)],
+            [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), str(probe_path), str(snap_dir), str(corpus_path)],
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
@@ -1537,7 +1537,7 @@ def build_epoch_prism_context(
         sp = tdp / "sources.json"
         sp.write_text(json.dumps(dict(target_sources)), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, "-P", "-c", script, str(snap), str(sp), task],
+            [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-c", script, str(snap), str(sp), task],
             capture_output=True,
             text=True,
             timeout=20,

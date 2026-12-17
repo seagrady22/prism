@@ -640,7 +640,7 @@ def build_haystack_context(
         sp = tdp / "sources.json"
         sp.write_text(json.dumps(target_sources), encoding="utf-8")
         proc = subprocess.run(
-            [sys.executable, "-P", "-c", script, str(snap), str(bench_repo), str(sp), task, "1" if use_lambdaphone else "0", str(top_k)],
+            [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-c", script, str(snap), str(bench_repo), str(sp), task, "1" if use_lambdaphone else "0", str(top_k)],
             capture_output=True,
             text=True,
             timeout=30,
