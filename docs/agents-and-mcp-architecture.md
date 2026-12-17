@@ -1,8 +1,10 @@
 # Architecture Between Agents and MCP
 
-> **Navigation:** [Docs Hub](README.md) · [How Prism Works](how-prism-works.md) · [Operator Runbook](running-and-working-with-prism.md) · [Math & Binning](binning-and-mathematics.md) · [ASCII Fluid Lab](ascii-fluid-generator.md) · [Why C++ & Benchmarks](cpp-and-benchmarks.md) · [Glossary](glossary.md) · [Roadmap](ROADMAP.md)
+> **Navigation:** [Docs Hub](README.md) · [How Prism Works](how-prism-works.md) · [Operator Runbook](running-and-working-with-prism.md) · [SPL Dual-Kernel Integration](SPL_INTEGRATION.md) · [Math & Binning](binning-and-mathematics.md) · [ASCII Fluid Lab](ascii-fluid-generator.md) · [Why C++ & Benchmarks](cpp-and-benchmarks.md) · [Glossary](glossary.md) · [Roadmap](ROADMAP.md)
 
 Prism sits **in front of** your LLM coding agents (Claude Code, Antigravity/Gemini, Codex, Cursor, or custom SDK workers) on the local CPU. Its job is to turn giant repositories, multi-turn transcripts, and multi-agent handoffs into **compact, verifiable, cache-stable packets** without locking you into a single model vendor or exposing an insecure local daemon.
+
+> **Execution Sandbox Companion:** When agents execute untrusted repositories, tests, or generated patches, Prism pairs with **[Sealed-Programmable Linux (`SPL`)](SPL_INTEGRATION.md)** (`prism-linux-test`) — airgapped dual-kernel ARM64 microVMs (`spl-linux` Kernel A + `#![no_std]` Rust `spl-witness` Kernel B + 9-page `Live Prism` physical DRAM checks + zero guest API keys) gated by default `--runner triad` (Gemini + Claude + GPT-6.3 Astra) reviews.
 
 This document explains how the layers fit together — clearly separating **what is shipped today** from **the planned native MCP transport (`LEARN-03` & `LEARN-12`)**.
 

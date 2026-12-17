@@ -15,6 +15,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://github.com/seagrady22/prism/blob/main/pyproject.toml)
 [![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py)
 [![MCP Schema](https://img.shields.io/badge/MCP%20Tools-7%20Tools%20%3C1k%20Tokens-6f42c1.svg)](https://github.com/seagrady22/prism/blob/main/prism/mcp_server.py)
+[![SPL Execution](https://img.shields.io/badge/Companion-SPL%20Dual--Kernel%20Sandbox-orange.svg)](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md)
 
 Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls.
 
@@ -155,6 +156,18 @@ python3 -m prism.replay --spec replay_spec.json --out-json results.json
 
 ---
 
+## Sealed Execution & Runtime Verification: Sealed-Programmable Linux (`SPL`)
+
+Prism compresses and scans code **before** an LLM sees it; our companion project **Sealed-Programmable Linux (`SPL`, `prism-linux-test`)** runs untrusted repos, tests, and multi-agent patches **after** — inside airgapped dual-kernel ARM64 microVMs with **zero API keys inside guest RAM**.
+
+- **Origin ("the real test of Prism"):** Built by compressing **54 pinned artifacts spanning 43 Linux flavors** (`1.92M -> 111.9k` lossless tokens, `17.18×`) over `prism-mcp`, falsifying 11 naive Kconfig gaps, and building one split-privilege flavor for `512 MiB–4 GiB` AI-agent microVMs.
+- **Two-Kernel Architecture:** **Kernel A (`spl-linux`, Linux `6.12.122` LTS)** enforces `MODULES=n`, a `security/policy_seal` LSM, `BPF-LSM` credential Stopband, allowlisted `sched_ext`, Landlock ABI v3, `-nic none`, and one-way `seal=1`; **Kernel B (`spl-witness`, `115 KiB` `#![no_std]` safe Rust)** sits outside Linux to verify policy chains and physical DRAM snapshots (**Live Prism `SPL-LIVE-V2`**: `9` pinned kernel `.text` pages / `36 KiB` across `BP1`, jittered `BP_MID_ASYNC`, and `BP2`).
+- **Triad + 6-Set Parallel Proof:** Runs `6` concurrent airgapped ARM64 HVF VMs in **`1.0–3.8 s` wall**, enforces **`7/7` kill-switch probes** (`43–62 ms` det+kill, `0.006–0.011 ms` secret-proxy revoke), logs every run to a SHA-256 hash-chained forensic ledger (`300+` verified entries), and pairs with Prism's default **`--runner triad`** (Gemini + Claude + GPT-6.3 Astra) to find, reproduce, fix, and airgap-verify real upstream OSS bugs (`hls4ml`, `geemap`, `mealie`, `skypilot`, `bentoml`, `sqlfluff`, `keras`, `pdm`) — and to fix Prism & SPL defects themselves *with* SPL.
+
+Full architecture, honest baseline trade-offs (`Image.fcbase` vs. `Image.spl`), 4-tier `AGENTS.md` design, and commands: **[`docs/SPL_INTEGRATION.md`](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md)**.
+
+---
+
 ## How Prism Works (Plain English)
 
 ```mermaid
@@ -205,7 +218,7 @@ Older whole-repo and cache-cost measurements are in [Why C++ & Benchmarks](https
 |---|---|---|
 | [`prism/`](https://github.com/seagrady22/prism/blob/main/prism/) | **None (Python 3.10+ stdlib only)** | Production core: `cli.py`, `skeleton.py` + `skeleton_types.py`, `blind_prime.py`, `bands.py`, `platonic_hz.py`, `dsp_fx.py`, `mcp_server.py`, `security_gate.py`, `defects.py`, `timelapse.py`, `eidophone.py`, `lambdaphone.py`, `autocomplete.py`, `llm_anatomy.py`, `adoption_planner.py`, `log_filter.py`, `binary_xray.py`, `hub.py`, `prompt_lint.py`, `watchdog.py`, `replay.py`. Enforced by [`tests/test_zero_deps.py`](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py). |
 | [`scripts/`](https://github.com/seagrady22/prism/blob/main/scripts/) | Optional (`pypdf` for PDF ingest) | Open-access corpus crawlers & reproducible benchmark runners (`llm_corpus_ingest.py`, `run_llm_anatomy_audit.py`, `oss_corpus_crawler.py`). |
-| [`docs/`](https://github.com/seagrady22/prism/blob/main/docs/) | — | [**Full Docs Hub (`docs/README.md`)**](https://github.com/seagrady22/prism/blob/main/docs/README.md): [Operator Runbook](https://github.com/seagrady22/prism/blob/main/docs/running-and-working-with-prism.md), [Math & Binning](https://github.com/seagrady22/prism/blob/main/docs/binning-and-mathematics.md), [Why C++ & Benchmarks](https://github.com/seagrady22/prism/blob/main/docs/cpp-and-benchmarks.md), [Hypotheses Ledger (`H-01`..`H-15`)](https://github.com/seagrady22/prism/blob/main/docs/hypotheses-ledger.md), [`DEFENSIVE_PRIMITIVES.md`](https://github.com/seagrady22/prism/blob/main/docs/DEFENSIVE_PRIMITIVES.md), [`LLM_TRIAD_AUDIT.md`](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md), [`open-prompt-and-trajectory-benchmarks.md`](https://github.com/seagrady22/prism/blob/main/docs/open-prompt-and-trajectory-benchmarks.md), [`how-prism-works.md`](https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md), [`ROADMAP.md`](https://github.com/seagrady22/prism/blob/main/docs/ROADMAP.md). |
+| [`docs/`](https://github.com/seagrady22/prism/blob/main/docs/) | — | [**Full Docs Hub (`docs/README.md`)**](https://github.com/seagrady22/prism/blob/main/docs/README.md): [**SPL Dual-Kernel Integration (`SPL_INTEGRATION.md`)**](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md), [Operator Runbook](https://github.com/seagrady22/prism/blob/main/docs/running-and-working-with-prism.md), [Math & Binning](https://github.com/seagrady22/prism/blob/main/docs/binning-and-mathematics.md), [Why C++ & Benchmarks](https://github.com/seagrady22/prism/blob/main/docs/cpp-and-benchmarks.md), [Hypotheses Ledger (`H-01`..`H-15`)](https://github.com/seagrady22/prism/blob/main/docs/hypotheses-ledger.md), [`DEFENSIVE_PRIMITIVES.md`](https://github.com/seagrady22/prism/blob/main/docs/DEFENSIVE_PRIMITIVES.md), [`LLM_TRIAD_AUDIT.md`](https://github.com/seagrady22/prism/blob/main/docs/LLM_TRIAD_AUDIT.md), [`open-prompt-and-trajectory-benchmarks.md`](https://github.com/seagrady22/prism/blob/main/docs/open-prompt-and-trajectory-benchmarks.md), [`how-prism-works.md`](https://github.com/seagrady22/prism/blob/main/docs/how-prism-works.md), [`ROADMAP.md`](https://github.com/seagrady22/prism/blob/main/docs/ROADMAP.md). |
 | [`lab/`](https://github.com/seagrady22/prism/blob/main/lab/) | Optional (`pip install -e ".[lab]"`) | Experimental NumPy / WordNet research sandbox: FFT spectroscopy, soft-saturation envelopes, rework-risk knob simulator, ASCII fluid visualizer, C++ 3-Space & 6-Domain studies, `libticket`, `libagreement` ([`lab/README.md`](https://github.com/seagrady22/prism/blob/main/lab/README.md)). |
 | [`notes/`](https://github.com/seagrady22/prism/blob/main/notes/) | — | Chronological engineering notes, honest negative results, and falsification experiments ([`notes/README.md`](https://github.com/seagrady22/prism/blob/main/notes/README.md)). |
 
