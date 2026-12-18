@@ -25,6 +25,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 import hashlib
 import importlib
+import io
 import json
 import math
 import os
@@ -4142,8 +4143,11 @@ def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
     holding one ended the server. ``errors`` is explicit because ``reconfigure`` resets it to ``strict``.
     """
     reconfigure = getattr(stream, "reconfigure", None)
-    if reconfigure is not None:
-        reconfigure(encoding="utf-8", errors=errors)
+    if reconfigure is not None and not getattr(stream, "closed", False):
+        try:
+            reconfigure(encoding="utf-8", errors=errors)
+        except (io.UnsupportedOperation, ValueError, OSError):
+            pass
     return stream
 
 
@@ -4155,13 +4159,25 @@ def serve_stdio(
 ) -> int:
     """Run the newline-delimited JSON-RPC 2.0 MCP server loop over stdio until EOF."""
     srv = server if server is not None else PrismMCPServer()
-    # A bad byte becomes a parse error and a lone surrogate a JSON escape: neither ends the session.
-    in_stream = stdin if stdin is not None else _utf8_stdio(sys.stdin, "replace")
-    out_stream = stdout if stdout is not None else _utf8_stdio(sys.stdout, "backslashreplace")
+    # Decode invalid UTF-8 bytes via surrogateescape so malformed frames (even inside JSON strings)
+    # are rejected with -32700 without stalling the stream or silently substituting U+FFFD.
+    in_stream = stdin if stdin is not None else _utf8_stdio(sys.stdin, "surrogateescape")
+    out_stream = stdout if stdout is not None else _utf8_stdio(sys.stdout, "strict")
+    _out_enc = (getattr(out_stream, "encoding", None) or "utf-8").lower().replace("_", "-")
+    _out_is_utf8 = _out_enc in ("utf-8", "utf8", "utf-8-sig")
 
     def _emit(payload: dict[str, Any]) -> bool:
         try:
-            out_stream.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n")
+            text = json.dumps(payload, separators=(",", ":"), ensure_ascii=not _out_is_utf8) + "\n"
+            if _out_is_utf8:
+                try:
+                    text.encode("utf-8")
+                except UnicodeEncodeError:
+                    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n"
+            try:
+                out_stream.write(text)
+            except UnicodeEncodeError:
+                out_stream.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n")
             out_stream.flush()
             return True
         except BrokenPipeError:
@@ -4183,6 +4199,15 @@ def serve_stdio(
 
         line = raw_line.strip()
         if not line:
+            continue
+
+        # Reject invalid raw UTF-8 wire bytes (decoded as surrogates by surrogateescape)
+        # before json.loads() so bad bytes inside JSON strings cannot be silently mutated.
+        try:
+            line.encode("utf-8")
+        except UnicodeEncodeError:
+            if not _emit(_jsonrpc_error(None, -32700, "Parse error: invalid UTF-8")):
+                break
             continue
 
         # Guard deeply nested JSON frames before json.loads() so iterative decoders (Python 3.15+)
