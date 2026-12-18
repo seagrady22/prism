@@ -52,6 +52,13 @@ codex mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"    # Co
 prism mcp-config --client cursor --root .                                   # Cursor: prints JSON for .cursor/mcp.json
 ```
 
+To share three folders with one Prism server, repeat `--root` for each folder you want it to read.
+The generator prints the configuration and leaves your settings unchanged. With no `--root`, it uses the current directory.
+
+```bash
+prism mcp-config --client codex --root ./app --root ./library --root "./test fixtures"
+```
+
 **What it saves after hydration**, on 8 of Prism's own Python modules:
 
 | Prompt tokens | Raw files | Prism | Net saving |

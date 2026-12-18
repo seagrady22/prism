@@ -482,32 +482,26 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
 
 
 def render_mcp_config(
-    root: str | Path = ".",
+    root: str | Path | Sequence[str | Path] = ".",
     *,
     client: str = "all",
     audit_log: str | Path | None = None,
 ) -> str:
-    """Render ready-to-paste MCP server setup snippets for popular coding agents."""
-    root_str = str(Path(root).resolve())
-    audit_str = str(Path(audit_log).expanduser()) if audit_log else ""
+    """Render client setup snippets for one workspace or an ordered list of workspaces."""
+    roots = [root] if isinstance(root, (str, os.PathLike)) else root
+    if not roots:
+        raise ValueError("Specify at least one workspace root")
     sibling_bin = Path(sys.executable).parent / "prism-mcp"
     prism_mcp_bin = str(sibling_bin) if sibling_bin.is_file() else shutil.which("prism-mcp")
-    audit_args = ["--audit-log", audit_str] if audit_str else []
-    audit_cli = f" --audit-log {shlex.quote(audit_str)}" if audit_str else ""
-    if prism_mcp_bin:
-        cmd = prism_mcp_bin
-        args = ["--root", root_str, *audit_args]
-        q_bin = shlex.quote(prism_mcp_bin)
-        q_root = shlex.quote(root_str)
-        claude_cmd = f"claude mcp add prism -- {q_bin} --root {q_root}{audit_cli}"
-        codex_cmd = f"codex mcp add prism -- {q_bin} --root {q_root}{audit_cli}"
-    else:
-        cmd = sys.executable
-        args = ["-m", "prism.mcp_server", "--root", root_str, *audit_args]
-        q_py = shlex.quote(sys.executable)
-        q_root = shlex.quote(root_str)
-        claude_cmd = f"claude mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}{audit_cli}"
-        codex_cmd = f"codex mcp add prism -- {q_py} -m prism.mcp_server --root {q_root}{audit_cli}"
+    cmd = prism_mcp_bin or sys.executable
+    args = [] if prism_mcp_bin else ["-m", "prism.mcp_server"]
+    for folder in roots:
+        args.extend(["--root", str(Path(folder).resolve())])
+    if audit_log:
+        args.extend(["--audit-log", str(Path(audit_log).expanduser())])
+    launch = shlex.join([cmd, *args])
+    claude_cmd = f"claude mcp add prism -- {launch}"
+    codex_cmd = f"codex mcp add prism -- {launch}"
 
     mcp_json = json.dumps(
         {"mcpServers": {"prism": {"command": cmd, "args": args}}},
@@ -583,7 +577,7 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
         prog="prism mcp-config",
         description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, and Antigravity.",
     )
-    ap.add_argument("--root", default=".", help="Workspace root directory (default: .)")
+    ap.add_argument("--root", action="append", help="Workspace root directory (repeatable, defaults to .)")
     ap.add_argument(
         "--client",
         choices=("all", "claude", "codex", "cursor", "antigravity", "json"),
@@ -595,7 +589,7 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
         help="Optional append-only SHA-256 hash-chained audit ledger path (e.g. .prism_hub/telemetry/mcp_audit.jsonl)",
     )
     args = ap.parse_args(list(argv))
-    print(render_mcp_config(args.root, client=args.client, audit_log=args.audit_log))
+    print(render_mcp_config(args.root or ".", client=args.client, audit_log=args.audit_log))
     return 0
 
 
