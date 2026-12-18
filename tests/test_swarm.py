@@ -740,3 +740,45 @@ def test_codex_auto_skip_git_repo_check_only_on_readonly_nongit_root(tmp_path: P
     assert "--skip-git-repo-check" not in ro_git_dry["runner_argv_preview"]["codex"]
 
 
+def test_build_relay_baton_live_worktree_fallback_without_changed_files(tmp_path: Path) -> None:
+    """When worker_done omits changed_files but carries a live worktree, build_relay_baton diffs it cleanly."""
+    import subprocess
+
+    wt = tmp_path / "wt_live"
+    wt.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=wt, check=True)
+    subprocess.run(["git", "config", "user.email", "t@t.local"], cwd=wt, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=wt, check=True)
+    (wt / "owned.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "owned.py"], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=wt, check=True)
+    (wt / "owned.py").write_text("x = 2\n", encoding="utf-8")
+
+    state_dir = tmp_path / "state_fallback"
+    state_dir.mkdir()
+    board = state_dir / "board.jsonl"
+    board.write_text(
+        json.dumps({"event": "plan", "run_id": "run-wt-fb", "workers": 1, "delay_lines": 1, "raw_tokens": 100, "brief_tokens": 40})
+        + "\n"
+        + json.dumps(
+            {
+                "event": "worker_done",
+                "run_id": "run-wt-fb",
+                "worker_id": "w1",
+                "ok": True,
+                "owned_paths": ["owned.py"],
+                "worktree": str(wt),
+                "summary_excerpt": "VERDICT: HOLDS",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    baton = build_relay_baton(state_dir)
+    assert baton["overlapping_writes"] == {}
+    assert baton["out_of_scope_writes"] == {}
+    assert baton["workers"][0]["worker_id"] == "w1"
+
+
+

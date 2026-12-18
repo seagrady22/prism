@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 import datetime
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -13,7 +14,7 @@ from prism._tag_team_runners import TagTeamPlan, TagTeamWorkerPlan
 from prism.dsp_fx import ambisonic_bformat_encode, build_repo_ir, measure_imd_crosstalk
 from prism.lambdaphone import build_git_cochange, focus_lambdaphones
 from prism.mcp_server import PrismMCPServer
-from prism.security_gate import _matches_deny_list
+from prism.security_gate import SecurityError, _matches_deny_list
 from prism.skeleton import estimate_tokens
 
 __all__ = [
