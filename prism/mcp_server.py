@@ -25,7 +25,6 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 import hashlib
 import importlib
-import io
 import json
 import math
 import os
@@ -38,6 +37,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
+from prism._safe_io import _utf8_output, _utf8_stdio
 from prism.audit_ledger import PrismAuditLedger
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -4136,21 +4136,6 @@ def _tool_text_response(payload: dict[str, Any], *, is_error: bool = False) -> d
 MAX_STDIO_LINE_BYTES = 4_000_000
 
 
-def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
-    """Make a standard stream speak UTF-8, as MCP requires.
-
-    Windows opens pipes in its ANSI code page, which has no arrow or warning sign, so a reply
-    holding one ended the server. ``errors`` is explicit because ``reconfigure`` resets it to ``strict``.
-    """
-    reconfigure = getattr(stream, "reconfigure", None)
-    if reconfigure is not None and not getattr(stream, "closed", False):
-        try:
-            reconfigure(encoding="utf-8", errors=errors)
-        except (io.UnsupportedOperation, ValueError, OSError):
-            pass
-    return stream
-
-
 def serve_stdio(
     server: PrismMCPServer | None = None,
     *,
@@ -4264,6 +4249,7 @@ def serve_stdio(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="prism-mcp",
         description="Zero-dependency Blue-Team-hardened Prism MCP stdio server.",

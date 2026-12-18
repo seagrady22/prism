@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _utf8_output
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
@@ -309,13 +310,13 @@ def build_prism_context_block(
 def _git_diff_stats(worktree: Path) -> tuple[str, tuple[str, ...], int, int]:
     diff_txt = subprocess.check_output(
         ["git", "-C", str(worktree), "diff", "--no-color"],
-        text=True,
+        encoding="utf-8",
         errors="replace",
     )
     # Include untracked files list for awareness
     untracked = subprocess.check_output(
         ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
-        text=True,
+        encoding="utf-8",
         errors="replace",
     ).splitlines()
     files: list[str] = []
@@ -368,7 +369,7 @@ def compute_patch_delta(
     try:
         gold_diff = subprocess.check_output(
             ["git", "-C", str(repo), "diff", "--no-color", base_commit, gold_commit],
-            text=True,
+            encoding="utf-8",
             errors="replace",
         )
     except subprocess.CalledProcessError:
@@ -435,6 +436,7 @@ def _evaluate_output_set(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
             timeout=180,
         )
         out = vr.stdout
@@ -478,7 +480,7 @@ def _gold_files(repo: Path, gold_commit: str) -> set[str]:
     try:
         out = subprocess.check_output(
             ["git", "-C", str(repo), "show", "--name-only", "--format=", gold_commit],
-            text=True,
+            encoding="utf-8",
             errors="replace",
         )
         return {ln.strip() for ln in out.splitlines() if ln.strip()}
@@ -1666,6 +1668,7 @@ def run_replay_arm(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                errors="replace",
                 timeout=180,
             )
             verify_rc = vr.returncode
@@ -1837,6 +1840,7 @@ def format_comparison_table(results: Sequence[ReplayResult]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Counterfactual Prompt-Token Replay & Live Debugger.")
     parser.add_argument("--spec", type=Path, required=True, help="JSON replay spec file (repo, base_commit, verify_cmd, arms).")
     parser.add_argument("--dry-run", action="store_true", help="Create worktrees, lint prompts, run verify_cmd without calling an LLM.")

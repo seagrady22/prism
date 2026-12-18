@@ -24,6 +24,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _utf8_output
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import assess_security_posture, scan_python_defects
 from prism.guard_tallies import GuardLedger
@@ -538,6 +539,7 @@ def render_mcp_config(
 
 
 def xray_main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     ap = argparse.ArgumentParser(
         prog="prism xray",
         description="Run a zero-dep 60-second token compression, dependency-cycle, and scar X-Ray.",
@@ -1528,6 +1530,7 @@ def _print_help() -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw or raw[0] in ("-h", "--help", "help"):
         _print_help()

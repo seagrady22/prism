@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _utf8_output
 from prism.skeleton import estimate_tokens
 
 __all__ = [
@@ -470,6 +471,7 @@ def analyze_trajectory(
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Rabbit-Hole Trajectory Watchdog.")
     parser.add_argument("trajectory_json", type=Path, help="JSON file holding a list of {role, content} messages (or {messages: [...] }).")
     parser.add_argument("--max-turns", type=int, default=30)

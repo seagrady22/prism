@@ -82,7 +82,7 @@ class SkeletonEvent:
 
 def estimate_tokens(text: str) -> int:
     """Estimated tokens of `text`: UTF-8 bytes / 4, at least 1."""
-    return max(1, round(len(text.encode("utf-8")) / 4.0))
+    return max(1, round(len(text.encode("utf-8", "replace")) / 4.0))
 
 
 _LINE_BREAK_RX = re.compile(r"\r\n|\n|\r")

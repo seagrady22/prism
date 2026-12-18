@@ -59,7 +59,7 @@ def _git_run(repo_dir: Path, args: Sequence[str], *, timeout: int = 60) -> str:
     proc = subprocess.run(
         ["git", "-C", str(repo_dir), *args],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         env=env,
         timeout=timeout,
         errors="replace",

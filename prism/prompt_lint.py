@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from prism._safe_io import _utf8_output, _utf8_stdio
 from prism.bio_primitives import audit_stop_brake_survival, score_diff_blast_radius
 from prism.dsp_fx import (
     _PROSE_BACKTICK_RX,
@@ -293,6 +294,7 @@ def format_lint_report(res: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Lint a prompt against the 4-part Signal-Dense Prompt Contract.")
     parser.add_argument("prompt", nargs="?", default="", help="Inline prompt text to lint.")
     parser.add_argument("--file", type=Path, help="Read prompt/story markdown from a file.")
@@ -309,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         text = args.file.read_text(encoding="utf-8", errors="replace")
         plabel = args.file.name
     elif args.stdin or (not args.prompt and not sys.stdin.isatty()):
-        text = sys.stdin.read()
+        text = _utf8_stdio(sys.stdin, "replace").read()
         plabel = "stdin.md"
     else:
         text = args.prompt

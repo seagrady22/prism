@@ -55,6 +55,7 @@ import time
 from typing import Any, Mapping, Protocol, Sequence
 
 
+from prism._safe_io import _utf8_output
 from prism._tag_team_baton import (
     _BOARD_LOCK,
     _GIT_WORKTREE_LOCK,
@@ -404,7 +405,8 @@ def run_tag_team(
                     wt_proc = subprocess.run(
                         ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(cand_wt), "HEAD"],
                         capture_output=True,
-                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         timeout=30,
                     )
             except Exception as exc:
@@ -494,7 +496,8 @@ def run_tag_team(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=cwd,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 start_new_session=True,
             )
             try:
@@ -692,6 +695,7 @@ run_swarm = run_tag_team
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="tag-team",
         description="Zero-dependency Prism Tag-Team CLI: coordinate Claude + Gemini + Codex (GPT-6.3 Astra) over prism-mcp with Ambisonics/VBAP + IMD isolation.",

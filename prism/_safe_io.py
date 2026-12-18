@@ -12,18 +12,44 @@ Security invariants:
     strictly bounded to ``max_bytes + 1`` bytes (eliminating TOCTOU FIFO-swap hangs and
     growing-file OOM bypasses).
   - Deduplicates by ``(st_dev, st_ino)`` on the open descriptor.
+
+Also home to the UTF-8 switch for the standard streams that every command starts with.
 """
 from __future__ import annotations
 
+import io
 import os
 from pathlib import Path
 import stat
-from typing import Iterable, Sequence
+import sys
+from typing import Iterable, Sequence, TextIO
 
 __all__ = ["DEFAULT_MAX_SOURCE_BYTES", "safe_read_regular_file", "safe_collect_source_files"]
 
 DEFAULT_MAX_SOURCE_BYTES: int = 16 * 1024 * 1024  # 16 MiB
 _READ_CHUNK_BYTES: int = 65536
+
+
+def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
+    """Make a standard stream speak UTF-8, whatever the platform opened it as.
+
+    Windows opens pipes in its ANSI code page, which has no arrow or warning sign, so writing one
+    raised ``UnicodeEncodeError``. ``errors`` is explicit because ``reconfigure`` resets it to ``strict``.
+    Switch stdin before its first read: Python refuses afterwards, and the stream stays as it was.
+    """
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is not None and not getattr(stream, "closed", False):
+        try:
+            reconfigure(encoding="utf-8", errors=errors)
+        except (io.UnsupportedOperation, ValueError, OSError):
+            pass
+    return stream
+
+
+def _utf8_output() -> None:
+    """Start of every command: print UTF-8, so piped output neither crashes nor depends on the machine."""
+    for stream in (sys.stdout, sys.stderr):
+        _utf8_stdio(stream, "backslashreplace")
 
 
 def safe_read_regular_file(

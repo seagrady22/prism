@@ -48,6 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _utf8_output, _utf8_stdio
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
     SkeletonEvent,
@@ -603,7 +604,8 @@ class NodeBroker:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=self.repo_root,
                 start_new_session=True,
             )
@@ -1046,6 +1048,7 @@ def _interactive_deck(port: int, token: str, *, state_dir: Path, tmux_session: s
         "| dispatch <ID> [--pane] [--dry-run] | duck <ID> <key_id> | answer <ASK|ID> <text> | quit"
     )
     print(f"Prism Hub Control Deck — {usage}")
+    _utf8_stdio(sys.stdin, "replace")
     while True:
         try:
             raw = input("prism> ").strip()
@@ -1088,7 +1091,7 @@ def _run_ag_sdk_stdin() -> int:
     except ImportError:
         print("ASK: google-antigravity SDK is not installed yet (`pip install google-antigravity`), or switch node to `--agent claude` / install `agy` CLI.")
         return 0
-    prompt = sys.stdin.read()
+    prompt = _utf8_stdio(sys.stdin, "replace").read()
 
     async def _go() -> None:
         cfg = LocalAgentConfig(
@@ -1107,6 +1110,7 @@ def _run_ag_sdk_stdin() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Hub — Local Node Broker & Hyper CLI for Claude + Antigravity.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
