@@ -190,6 +190,36 @@ assert _um.abundances['BFP'] < 1e-6 and _um.r_squared > 0.999999
 _tp = tag_source_fluorophores('def f(p):\\n    if p:\\n        return eval(p)\\n    return 0\\n', 'a.py')
 assert _tp.raw_epitope_counts['GFP'] == 1 and _tp.raw_epitope_counts['RFP'] == 1
 assert _tp.unmixed.r_squared > 0.999 and _tp.protein_fold.fold_class
+from prism.furnace import (
+    benchmark_contention_sort,
+    gorkov_acoustic_focus,
+    gorkov_contrast_factor,
+    parse_furnace_program,
+    run_furnace,
+    run_ratchet_sort,
+    run_zone_refine_sort,
+)
+assert gorkov_contrast_factor(1.0, 0.55, rho_0=1.0, beta_0=0.55) == 0.0
+assert gorkov_contrast_factor(2.0, 0.25, rho_0=1.0, beta_0=1.0) > 0.0 > gorkov_contrast_factor(0.5, 1.8, rho_0=1.0, beta_0=1.0)
+_gk = gorkov_acoustic_focus({'dense_bead': (2.2, 0.2), 'soft_bubble': (0.4, 1.5), 'neutral': (1.0, 0.55)}, freq_mode='2MHz')
+assert _gk.node_streams == ('dense_bead',) and _gk.antinode_streams == ('soft_bubble',) and _gk.separation_gap > 1.0
+assert len(parse_furnace_program('FOCUS(fundamental); PIN(0:2, 0.8); CLASH(all, 3, 8); RADIATE(wien); HARVEST(BIN_SORT); RATCHET(asc); SWEEP(4); QUENCH(0.5)')) == 8
+_seq = [3, -1, 3, 0, 2.5, -1, 2.5, 9, -4.25]
+for _dir in ('asc', 'desc'):
+    for _r in (run_ratchet_sort(_seq, direction=_dir), run_zone_refine_sort(_seq, direction=_dir, zone_width=4)):
+        assert _r.output_items == tuple(sorted(_seq, reverse=(_dir == 'desc')))
+        assert _r.is_sorted is True and _r.multiset_conserved is True and _r.final_inversions == 0
+_hot = run_furnace('PIN(0:2); CLASH(2:8, 5, 8); RADIATE(wien); RADIATE(pin)', [1, 2, 9, 4, 8, 3, 7, 5])
+_rw, _rp = _hot.radiation_events
+assert _hot.output_items[:2] == (1, 2) and _rw.is_dark is False and _rw.r_squared > 0.99999
+assert _rw.unmixed_abundances['GFP'] > 0.1 and _rw.unmixed_abundances['BFP'] < 1e-6
+assert _rp.is_dark is True and _rp.total_fluorescence == 0.0
+_dark = run_furnace('PIN(0:4); RADIATE(wien)', [4, 3, 2, 1]).radiation_events[0]
+assert _dark.is_dark is True and _dark.total_fluorescence == 0.0
+_gb = run_furnace('CLASH(all, 5, 8); HARVEST(BIN_SORT); RATCHET(asc); QUENCH(1.0)', [6, 5, 4, 3, 2, 1])
+assert _gb.is_sorted is True and _gb.gibbs_flipped is True and _gb.delta_g < 0.0
+_bn = benchmark_contention_sort(sizes=(16,))
+assert _bn.all_sorted is True and _bn.all_conserved is True
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

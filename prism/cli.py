@@ -1237,6 +1237,137 @@ def _fluor_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+_FURNACE_DEFAULT_ITEMS: tuple[int, ...] = (9, 2, 14, 7, 1, 12, 5, 16, 3, 11, 8, 15, 4, 10, 6, 13)
+
+
+def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratchet") -> int:
+    from prism import furnace as fz
+
+    parser = argparse.ArgumentParser(
+        prog="prism furnace",
+        description="Acoustic-Focused Thermodynamic Contention Furnace: Gor'kov acoustic focusing, Feynman-Smoluchowski ratchet sort, Pfann zone refining, Wien radiation telemetry, and Gibbs quench.",
+    )
+    parser.add_argument("paths", nargs="*", help="Optional source files or directories for Gor'kov acoustic focusing.")
+    parser.add_argument("--mode", choices=("ratchet", "zone-refine", "vm", "bench", "acousto"), default=default_mode, help=f"Furnace mode (default: {default_mode}).")
+    parser.add_argument("--bench", action="store_true", help="Benchmark ratchet & zone-refine against cold-gather baseline transport.")
+    parser.add_argument("--program", type=str, default=None, help="Inline Furnace DSL program source.")
+    parser.add_argument("--program-file", type=str, default=None, help="Path to a Furnace DSL program file.")
+    parser.add_argument("--items", type=str, default=None, help="Comma/space-separated finite numbers (default: deterministic 16-int tape).")
+    parser.add_argument("--direction", choices=("asc", "desc"), default="asc", help="Sort direction (default: asc).")
+    parser.add_argument("--zone-width", type=int, default=4, help="Pfann molten zone width (>= 2).")
+    parser.add_argument("--pulses", type=int, default=5, help="CLASH/ratchet pulses (>= 1 for sort/bench, >= 0 for VM).")
+    parser.add_argument("--steps", type=int, default=8, help="CLASH contention steps (>= 1).")
+    parser.add_argument("--quench-rate", type=float, default=0.5, help="Gibbs quench rate in (0, 1].")
+    parser.add_argument("--max-steps", type=int, default=2048, help="VM fuel limit (>= 1).")
+    parser.add_argument("--sizes", type=str, default="16,32,64", help="Comma-separated benchmark sizes (default: 16,32,64).")
+    parser.add_argument("--freq-mode", type=str, default="fundamental", help="Standing-wave mode (fundamental, mN, or frequency like 40khz).")
+    parser.add_argument("--task", type=str, default="", help="Task text steering Lambdaphone acoustic focus.")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.zone_width < 2:
+        parser.error("--zone-width must be >= 2")
+    if args.pulses < 0:
+        parser.error("--pulses must be >= 0")
+    if args.steps < 1:
+        parser.error("--steps must be >= 1")
+    if not math.isfinite(args.quench_rate) or not (0.0 < args.quench_rate <= 1.0):
+        parser.error("--quench-rate must be a finite number in (0, 1]")
+    if args.max_steps < 1:
+        parser.error("--max-steps must be >= 1")
+
+    if args.program is not None and args.program_file is not None:
+        parser.error("--program and --program-file are mutually exclusive")
+    if args.paths and (args.program is not None or args.program_file is not None or args.bench or args.items is not None):
+        parser.error("positional source paths cannot be combined with --program, --program-file, --bench, or --items")
+    if args.mode == "vm" and args.program is None and args.program_file is None:
+        parser.error("--mode vm requires --program or --program-file")
+
+    def _emit(rep: Any) -> int:
+        if args.json:
+            payload = rep if isinstance(rep, Mapping) else rep.to_dict()
+            print(json.dumps(payload, indent=2, allow_nan=False))
+        else:
+            print(fz.format_furnace_report(rep))
+        return 0
+
+    try:
+        if args.paths or (args.mode == "acousto" and args.program is None and args.program_file is None and not args.bench and args.items is None):
+            paths = list(args.paths) or ["."]
+            for raw_p in paths:
+                if not Path(raw_p).exists():
+                    parser.error(f"path not found: {raw_p}")
+            rep_a = fz.analyze_paths_focus(paths, freq_mode=args.freq_mode, task=args.task)
+            if rep_a.get("unreadable_paths"):
+                print(f"error: unreadable input path(s): {', '.join(rep_a['unreadable_paths'])}", file=sys.stderr)
+                return 1
+            return _emit(rep_a)
+
+        items: list[int | float] = list(_FURNACE_DEFAULT_ITEMS)
+        if args.items is not None:
+            items = []
+            for tok in args.items.replace(",", " ").split():
+                try:
+                    val: int | float = int(tok)
+                except ValueError:
+                    try:
+                        val = float(tok)
+                    except ValueError:
+                        parser.error(f"--items: non-numeric value {tok!r}")
+                    if not math.isfinite(val):
+                        parser.error(f"--items: non-finite value {tok!r}")
+                items.append(val)
+
+        if args.program is not None or args.program_file is not None:
+            source = args.program
+            if args.program_file is not None:
+                from prism._safe_io import safe_read_regular_file
+
+                text, _, err = safe_read_regular_file(Path(args.program_file), follow_symlink=True)
+                if text is None:
+                    print(f"error: cannot read program file {args.program_file}: {err or 'not a regular file'}", file=sys.stderr)
+                    return 1
+                source = text
+            return _emit(fz.run_furnace(source or "", items, max_steps=args.max_steps, direction=args.direction, task=args.task))
+
+        if args.bench or args.mode == "bench":
+            sizes: list[int] = []
+            for tok in args.sizes.replace(",", " ").split():
+                try:
+                    sizes.append(int(tok))
+                except ValueError:
+                    parser.error(f"--sizes: non-integer value {tok!r}")
+            if not sizes:
+                parser.error("--sizes must list at least one size")
+            return _emit(
+                fz.benchmark_contention_sort(
+                    items if args.items is not None else None,
+                    sizes=sizes,
+                    direction=args.direction,
+                    zone_width=args.zone_width,
+                    pulses=args.pulses,
+                    steps=args.steps,
+                    quench_rate=args.quench_rate,
+                    max_steps=args.max_steps,
+                )
+            )
+
+        common: dict[str, Any] = {
+            "direction": args.direction,
+            "pulses": args.pulses,
+            "steps": args.steps,
+            "quench_rate": args.quench_rate,
+            "freq_mode": args.freq_mode,
+            "max_steps": args.max_steps,
+        }
+        if args.mode == "zone-refine":
+            return _emit(fz.run_zone_refine_sort(items, zone_width=args.zone_width, **common))
+        return _emit(fz.run_ratchet_sort(items, **common))
+    except ValueError as exc:
+        parser.error(str(exc))
+    return 2
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1253,6 +1384,7 @@ def _print_help() -> None:
         "  prism psycho <paths>     Psychoacoustic Masking (Bark SMR masking, crest factor/LRA, Fisher-Rao budget; alias: masking, lufs)\n"
         "  prism field <paths>      Unified Resonance Field (Jacobi eigen-coherence, Kuramoto coupled hotspots; alias: resonance, unified)\n"
         "  prism fluor <paths>      Fluorescence Tagging & Cytometry (FRET, spillover NNLS unmix, protein fold; alias: tag, stain, cytometry)\n"
+        "  prism furnace [paths]    Contention Furnace (Gor'kov focus, ratchet/zone-refine sort, Wien, Gibbs; alias: ratchet, anneal, acousto)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1296,6 +1428,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _field_main(rest)
     if cmd in ("fluor", "tag", "stain", "cytometry"):
         return _fluor_main(rest)
+    if cmd in ("furnace", "ratchet", "anneal", "acousto"):
+        mode = {"acousto": "acousto", "anneal": "zone-refine"}.get(cmd, "ratchet")
+        return _furnace_main(rest, default_mode=mode)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

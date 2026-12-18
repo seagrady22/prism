@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -354,6 +354,27 @@ __all__ = [
     "identify_protein_fold",
     "analyze_paths_fluor",
     "format_fluor_report",
+    "FURNACE_OPCODES",
+    "HARVEST_MODES",
+    "RATCHET_DIRECTIONS",
+    "WIEN_B_NM_K",
+    "FurnaceInstruction",
+    "FocusedStream",
+    "AcousticFocusReport",
+    "RadiationTelemetry",
+    "FurnaceTraceStep",
+    "FurnaceResult",
+    "ContentionBenchmarkCase",
+    "ContentionBenchmarkReport",
+    "gorkov_contrast_factor",
+    "gorkov_acoustic_focus",
+    "parse_furnace_program",
+    "run_furnace",
+    "run_ratchet_sort",
+    "run_zone_refine_sort",
+    "benchmark_contention_sort",
+    "analyze_paths_focus",
+    "format_furnace_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -688,6 +709,30 @@ _FLUOR_EXPORTS = frozenset({
     "format_fluor_report",
 })
 
+_FURNACE_EXPORTS = frozenset({
+    "FURNACE_OPCODES",
+    "HARVEST_MODES",
+    "RATCHET_DIRECTIONS",
+    "WIEN_B_NM_K",
+    "FurnaceInstruction",
+    "FocusedStream",
+    "AcousticFocusReport",
+    "RadiationTelemetry",
+    "FurnaceTraceStep",
+    "FurnaceResult",
+    "ContentionBenchmarkCase",
+    "ContentionBenchmarkReport",
+    "gorkov_contrast_factor",
+    "gorkov_acoustic_focus",
+    "parse_furnace_program",
+    "run_furnace",
+    "run_ratchet_sort",
+    "run_zone_refine_sort",
+    "benchmark_contention_sort",
+    "analyze_paths_focus",
+    "format_furnace_report",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
@@ -765,4 +810,7 @@ def __getattr__(name: str):
     if name in _FLUOR_EXPORTS:
         from prism import fluor
         return getattr(fluor, name)
+    if name in _FURNACE_EXPORTS:
+        from prism import furnace
+        return getattr(furnace, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
