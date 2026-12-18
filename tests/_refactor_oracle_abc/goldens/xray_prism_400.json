@@ -1,0 +1,470 @@
+{
+  "manifest_sha256": "52ffa172d053eb29fdb20d3249a778eadf095b3a6a67c755b81bbf3728d5926f",
+  "max_files": 400,
+  "report": {
+    "architecture": {
+      "cycle_nodes": 0,
+      "dependency_cycles": 0,
+      "fiedler_value": 0.01202,
+      "lcc_size": 341,
+      "load_bearing_core": [
+        {
+          "degree": 1304,
+          "file": "prism/_lang_common.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 1304.0
+        },
+        {
+          "degree": 821,
+          "file": "prism/skeleton_types.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 821.0
+        },
+        {
+          "degree": 237,
+          "file": "prism/skeleton.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 3,
+          "spine_score": 177.75
+        },
+        {
+          "degree": 73,
+          "file": "prism/lang_tier12.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 73.0
+        },
+        {
+          "degree": 52,
+          "file": "prism/lang_tier9.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 52.0
+        }
+      ],
+      "natural_subsystems_k": 8,
+      "nodes": 356,
+      "tests": 78,
+      "top_cycles": [],
+      "untested_hubs": [
+        {
+          "degree": 46,
+          "detail": "Load-bearing module (46 static couplings) has 0 direct or transitive test coverage",
+          "file": "prism/lang_tier12.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 30,
+          "detail": "Load-bearing module (30 static couplings) has 0 direct or transitive test coverage",
+          "file": "prism/lang_tier13.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 7,
+          "detail": "Load-bearing module (7 static couplings) has 0 direct or transitive test coverage",
+          "file": "prism/lang_tier16.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 7,
+          "detail": "Load-bearing module (7 static couplings) has 0 direct or transitive test coverage",
+          "file": "prism/lang_tier17.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 7,
+          "detail": "Load-bearing module (7 static couplings) has 0 direct or transitive test coverage",
+          "file": "prism/lang_tier23.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 7,
+          "detail": "Load-bearing module (7 static couplings) has 0 direct or transitive test coverage",
+          "file": "prism/lang_tier34.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        }
+      ],
+      "untested_hubs_count": 10
+    },
+    "compression": {
+      "boilerplate_reducible_pct": 82.3,
+      "files_parsed": 400,
+      "hydration_lossless_pct": 100.0,
+      "multiband_ratio": 11.27,
+      "multiband_tokens": 184105,
+      "raw_tokens": 2075287,
+      "stub_ratio": 5.65,
+      "stub_tokens": 367082,
+      "top_languages": [
+        {
+          "files": 326,
+          "language": "python(.py)",
+          "raw_tokens": 1746179,
+          "stub_ratio": 5.37
+        },
+        {
+          "files": 53,
+          "language": "markdown(.md)",
+          "raw_tokens": 181215,
+          "stub_ratio": 5.37
+        },
+        {
+          "files": 10,
+          "language": ".svg",
+          "raw_tokens": 136068,
+          "stub_ratio": 32.87
+        },
+        {
+          "files": 1,
+          "language": ".obj",
+          "raw_tokens": 3235,
+          "stub_ratio": 4.83
+        },
+        {
+          "files": 2,
+          "language": "c/c++_header(.h/.hpp)",
+          "raw_tokens": 2674,
+          "stub_ratio": 1.96
+        },
+        {
+          "files": 2,
+          "language": ".patch",
+          "raw_tokens": 2634,
+          "stub_ratio": 7.3
+        }
+      ],
+      "total_events": 9291
+    },
+    "files_scanned": 400,
+    "guard_ledger": {
+      "active": false,
+      "disqualified_rules": [],
+      "events_recorded": 0,
+      "source": null,
+      "tallies_count": 0
+    },
+    "llm_audit_active": true,
+    "repo_name": "prism",
+    "scars": {
+      "ast_by_type": {
+        "tarfile_extractall_no_filter": 3
+      },
+      "ast_defect_scars": [
+        {
+          "detail": "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
+          "file": "lab/evolution_matrix.py",
+          "line": 1786,
+          "recipe_id": "safe_archive_and_paths",
+          "scar_type": "tarfile_extractall_no_filter",
+          "severity": "high",
+          "snippet": "tf.extractall(snap_dir)"
+        },
+        {
+          "detail": "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
+          "file": "lab/evolution_matrix.py",
+          "line": 2452,
+          "recipe_id": "safe_archive_and_paths",
+          "scar_type": "tarfile_extractall_no_filter",
+          "severity": "high",
+          "snippet": "tf.extractall(snap)"
+        },
+        {
+          "detail": "Unfiltered `tarfile.extractall()` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)",
+          "file": "lab/haystack_benchmark.py",
+          "line": 639,
+          "recipe_id": "safe_archive_and_paths",
+          "scar_type": "tarfile_extractall_no_filter",
+          "severity": "high",
+          "snippet": "tf.extractall(snap)"
+        }
+      ],
+      "critical": 0,
+      "dataset_by_type": {
+        "missing_benchmark_decontamination": 1
+      },
+      "dataset_pipeline_scars": [
+        {
+          "covered_benchmarks": [
+            "HumanEval",
+            "LiveCodeBench",
+            "SWE-bench"
+          ],
+          "detail": "Decontamination covers ['HumanEval', 'LiveCodeBench', 'SWE-bench'] but omits core benchmarks: MBPP, GSM8K, MMLU",
+          "file": "prism/_defects_calls.py",
+          "line": 1,
+          "missing_benchmarks": [
+            "MBPP",
+            "GSM8K",
+            "MMLU"
+          ],
+          "scar_type": "missing_benchmark_decontamination",
+          "severity": "high"
+        }
+      ],
+      "eval_by_type": {},
+      "eval_grader_scars": [],
+      "high": 4,
+      "non_atomic_writes": [],
+      "policy_scars": [],
+      "total": 4
+    },
+    "security_posture": {
+      "bnd_pct": 9.09,
+      "chromatic_pairs": {
+        "CONTROLLER/CONTRACT": {
+          "bnd_pct": 9.8,
+          "defects": 0,
+          "major_band": "CONTROLLER",
+          "major_files": 2,
+          "major_token_pct": 0.9,
+          "minor_band": "CONTRACT",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 1.14,
+          "status": "open_major_only"
+        },
+        "DOMAIN/ARCH": {
+          "bnd_pct": 13.3,
+          "defects": 0,
+          "major_band": "DOMAIN",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "ARCH",
+          "minor_files": 49,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 8.4,
+          "pressure_to_bnd_r": 0.36,
+          "status": "minor_only"
+        },
+        "INTEGRATION/UNIT": {
+          "bnd_pct": 0.0,
+          "defects": 0,
+          "major_band": "INTEGRATION",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "UNIT",
+          "minor_files": 18,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 2.1,
+          "pressure_to_bnd_r": 0.0,
+          "status": "minor_only"
+        },
+        "MODEL/TYPES": {
+          "bnd_pct": 8.6,
+          "defects": 4,
+          "major_band": "MODEL",
+          "major_files": 327,
+          "major_token_pct": 88.3,
+          "minor_band": "TYPES",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 1.58,
+          "status": "open_major_only"
+        },
+        "PROCESS/DEVOPS": {
+          "bnd_pct": 17.9,
+          "defects": 0,
+          "major_band": "PROCESS",
+          "major_files": 3,
+          "major_token_pct": 0.2,
+          "minor_band": "DEVOPS",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 0.41,
+          "status": "open_major_only"
+        },
+        "VIEW/INTERACTION": {
+          "bnd_pct": 14.1,
+          "defects": 0,
+          "major_band": "VIEW",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "INTERACTION",
+          "minor_files": 1,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 0.4,
+          "status": "minor_only"
+        }
+      },
+      "dependency_cycles": 0,
+      "elevated_risk_file_pct": 44.0,
+      "err_pct": 0.44,
+      "high_risk_file_pct": 33.5,
+      "hotspots": [
+        {
+          "band": "MODEL",
+          "bnd_pct": 0.1,
+          "file": "assets/logo/out_3d/prism-logo-3d-light.svg",
+          "is_trust_boundary": false,
+          "pressure_pct": 7.9,
+          "pressure_to_bnd_r": 7.495,
+          "risk_score": 1.0,
+          "semantic_tokens": 6127
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 0.1,
+          "file": "assets/logo/out_3d/prism-logo-3d-dark.svg",
+          "is_trust_boundary": false,
+          "pressure_pct": 7.8,
+          "pressure_to_bnd_r": 7.448,
+          "risk_score": 1.0,
+          "semantic_tokens": 6104
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 2.1,
+          "file": "lab/wheel_cache.c",
+          "is_trust_boundary": false,
+          "pressure_pct": 21.1,
+          "pressure_to_bnd_r": 6.912,
+          "risk_score": 1.0,
+          "semantic_tokens": 922
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 3.0,
+          "file": "native/src/prism_abi.cpp",
+          "is_trust_boundary": false,
+          "pressure_pct": 24.6,
+          "pressure_to_bnd_r": 6.191,
+          "risk_score": 1.0,
+          "semantic_tokens": 236
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 5.0,
+          "file": "prism/lang_polyglot_ext.py",
+          "is_trust_boundary": false,
+          "pressure_pct": 28.3,
+          "pressure_to_bnd_r": 4.701,
+          "risk_score": 1.0,
+          "semantic_tokens": 14266
+        }
+      ],
+      "major_band_pct": 89.4,
+      "mean_risk_score": 0.694,
+      "minor_band_pct": 10.6,
+      "ord_pct": 5.57,
+      "poles_12_pct": {
+        "BND": 9.09,
+        "END": 2.41,
+        "ENT": 53.59,
+        "ERR": 0.44,
+        "GEN": 1.28,
+        "LNK": 5.29,
+        "MAG": 11.26,
+        "ORD": 5.57,
+        "SEP": 6.16,
+        "SET": 3.7,
+        "TRN": 0.45,
+        "TRU": 0.73
+      },
+      "posture_grade": "F",
+      "posture_score": 16,
+      "pressure_pct": 14.14,
+      "pressure_to_bnd_r": 1.401,
+      "prod_files": 382,
+      "se_band_pcts": {
+        "ARCH": 8.4,
+        "CONTRACT": 0.0,
+        "CONTROLLER": 0.9,
+        "DEVOPS": 0.0,
+        "DOMAIN": 0.0,
+        "INTEGRATION": 0.0,
+        "INTERACTION": 0.0,
+        "MODEL": 88.3,
+        "PROCESS": 0.2,
+        "TYPES": 0.0,
+        "UNIT": 2.1,
+        "VIEW": 0.0
+      },
+      "shannon_entropy_h": 6.588,
+      "structural_integrity_grade": "F",
+      "structural_integrity_score": 5,
+      "tru_pct": 0.73,
+      "trust_boundary_bnd_pct": 11.07,
+      "trust_boundary_files": 92,
+      "trust_boundary_grade": "D",
+      "trust_boundary_hotspots": [
+        {
+          "band": "MODEL",
+          "bnd_pct": 1.3,
+          "file": "prism/lang_registry.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 9.7,
+          "pressure_to_bnd_r": 4.164,
+          "risk_score": 1.0,
+          "semantic_tokens": 14215
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 8.4,
+          "file": "prism/eidophone.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 18.2,
+          "pressure_to_bnd_r": 1.933,
+          "risk_score": 1.0,
+          "semantic_tokens": 10677
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 6.2,
+          "file": "prism/binary_xray.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 12.3,
+          "pressure_to_bnd_r": 1.703,
+          "risk_score": 0.934,
+          "semantic_tokens": 7820
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 8.8,
+          "file": "prism/_defects_calls.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 13.9,
+          "pressure_to_bnd_r": 1.416,
+          "risk_score": 0.917,
+          "semantic_tokens": 7202
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 8.4,
+          "file": "prism/driver_lang.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 14.6,
+          "pressure_to_bnd_r": 1.551,
+          "risk_score": 0.851,
+          "semantic_tokens": 5133
+        }
+      ],
+      "trust_boundary_r": 0.803,
+      "trust_boundary_score": 53,
+      "trust_boundary_tru_err_pct": 2.09,
+      "unit_band_pct": 2.1,
+      "white_light_grade": "F",
+      "white_light_score": 16
+    },
+    "target": "prism_root_400",
+    "yaml_benchmark_saturation": null
+  },
+  "volatile_untracked_tree": true
+}

@@ -1,0 +1,373 @@
+{
+  "manifest_sha256": "0586485baa94609aca7695592a52e6529af854d0f699f1f20c4993014c688b47",
+  "max_files": 200,
+  "report": {
+    "architecture": {
+      "cycle_nodes": 3,
+      "dependency_cycles": 1,
+      "fiedler_value": 0.38066,
+      "lcc_size": 18,
+      "load_bearing_core": [
+        {
+          "degree": 15,
+          "file": "include/fmt/format.h",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 15.0
+        },
+        {
+          "degree": 14,
+          "file": "src/fmt.cc",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 14.0
+        }
+      ],
+      "natural_subsystems_k": 6,
+      "nodes": 26,
+      "tests": 55,
+      "top_cycles": [
+        {
+          "files": [
+            "include/fmt/core.h",
+            "include/fmt/format-inl.h",
+            "include/fmt/format.h"
+          ],
+          "internal_edges": 4,
+          "size": 3,
+          "weakest_feedback_edge": {
+            "dst": "include/fmt/format.h",
+            "src": "include/fmt/core.h",
+            "weight": 1.0
+          }
+        }
+      ],
+      "untested_hubs": [
+        {
+          "degree": 14,
+          "detail": "Load-bearing module (14 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/fmt.cc",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        }
+      ],
+      "untested_hubs_count": 1
+    },
+    "compression": {
+      "boilerplate_reducible_pct": 62.1,
+      "files_parsed": 103,
+      "hydration_lossless_pct": 100.0,
+      "multiband_ratio": 4.1,
+      "multiband_tokens": 101365,
+      "raw_tokens": 415122,
+      "stub_ratio": 2.64,
+      "stub_tokens": 157279,
+      "top_languages": [
+        {
+          "files": 24,
+          "language": "c/c++_header(.h/.hpp)",
+          "raw_tokens": 179194,
+          "stub_ratio": 1.79
+        },
+        {
+          "files": 47,
+          "language": "cpp(.cpp)",
+          "raw_tokens": 114728,
+          "stub_ratio": 2.66
+        },
+        {
+          "files": 9,
+          "language": "markdown(.md)",
+          "raw_tokens": 81163,
+          "stub_ratio": 16.85
+        },
+        {
+          "files": 1,
+          "language": ".sublime-syntax",
+          "raw_tokens": 18081,
+          "stub_ratio": 5.03
+        },
+        {
+          "files": 5,
+          "language": "python(.py)",
+          "raw_tokens": 16713,
+          "stub_ratio": 4.46
+        },
+        {
+          "files": 1,
+          "language": ".svg",
+          "raw_tokens": 1088,
+          "stub_ratio": 29.41
+        }
+      ],
+      "total_events": 5136
+    },
+    "files_scanned": 103,
+    "guard_ledger": {
+      "active": false,
+      "disqualified_rules": [],
+      "events_recorded": 0,
+      "source": null,
+      "tallies_count": 0
+    },
+    "llm_audit_active": false,
+    "repo_name": "fmt",
+    "scars": {
+      "ast_by_type": {},
+      "ast_defect_scars": [],
+      "critical": 0,
+      "dataset_by_type": {},
+      "dataset_pipeline_scars": [],
+      "eval_by_type": {},
+      "eval_grader_scars": [],
+      "high": 0,
+      "non_atomic_writes": [],
+      "policy_scars": [],
+      "total": 0
+    },
+    "security_posture": {
+      "bnd_pct": 9.46,
+      "chromatic_pairs": {
+        "CONTROLLER/CONTRACT": {
+          "bnd_pct": 0.0,
+          "defects": 0,
+          "major_band": "CONTROLLER",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "CONTRACT",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 0.0,
+          "status": "dark"
+        },
+        "DOMAIN/ARCH": {
+          "bnd_pct": 8.7,
+          "defects": 0,
+          "major_band": "DOMAIN",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "ARCH",
+          "minor_files": 9,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 19.5,
+          "pressure_to_bnd_r": 0.19,
+          "status": "minor_only"
+        },
+        "INTEGRATION/UNIT": {
+          "bnd_pct": 0.0,
+          "defects": 0,
+          "major_band": "INTEGRATION",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "UNIT",
+          "minor_files": 54,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 29.7,
+          "pressure_to_bnd_r": 0.0,
+          "status": "minor_only"
+        },
+        "MODEL/TYPES": {
+          "bnd_pct": 9.8,
+          "defects": 0,
+          "major_band": "MODEL",
+          "major_files": 40,
+          "major_token_pct": 50.8,
+          "minor_band": "TYPES",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 0.9,
+          "status": "open_major_only"
+        },
+        "PROCESS/DEVOPS": {
+          "bnd_pct": 0.0,
+          "defects": 0,
+          "major_band": "PROCESS",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "DEVOPS",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 0.0,
+          "status": "dark"
+        },
+        "VIEW/INTERACTION": {
+          "bnd_pct": 0.0,
+          "defects": 0,
+          "major_band": "VIEW",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "INTERACTION",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 0.0,
+          "status": "dark"
+        }
+      },
+      "dependency_cycles": 1,
+      "elevated_risk_file_pct": 53.1,
+      "err_pct": 0.68,
+      "high_risk_file_pct": 14.3,
+      "hotspots": [
+        {
+          "band": "MODEL",
+          "bnd_pct": 3.7,
+          "file": "support/import-zmij.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 17.1,
+          "pressure_to_bnd_r": 3.638,
+          "risk_score": 1.0,
+          "semantic_tokens": 2245
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 5.5,
+          "file": "support/printable.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 13.5,
+          "pressure_to_bnd_r": 2.064,
+          "risk_score": 1.0,
+          "semantic_tokens": 704
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 4.6,
+          "file": "support/release.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 9.3,
+          "pressure_to_bnd_r": 1.679,
+          "risk_score": 1.0,
+          "semantic_tokens": 984
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 5.2,
+          "file": "include/fmt/fmt-c.h",
+          "is_trust_boundary": false,
+          "pressure_pct": 7.4,
+          "pressure_to_bnd_r": 1.192,
+          "risk_score": 0.794,
+          "semantic_tokens": 1055
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 5.2,
+          "file": "include/fmt/format-inl.h",
+          "is_trust_boundary": false,
+          "pressure_pct": 8.8,
+          "pressure_to_bnd_r": 1.421,
+          "risk_score": 0.78,
+          "semantic_tokens": 12904
+        }
+      ],
+      "major_band_pct": 50.8,
+      "mean_risk_score": 0.425,
+      "minor_band_pct": 49.2,
+      "ord_pct": 3.86,
+      "poles_12_pct": {
+        "BND": 9.46,
+        "END": 1.07,
+        "ENT": 65.83,
+        "ERR": 0.68,
+        "GEN": 1.88,
+        "LNK": 4.17,
+        "MAG": 8.88,
+        "ORD": 3.86,
+        "SEP": 2.27,
+        "SET": 0.78,
+        "TRN": 0.58,
+        "TRU": 0.55
+      },
+      "posture_grade": "C",
+      "posture_score": 71,
+      "pressure_pct": 7.2,
+      "pressure_to_bnd_r": 0.688,
+      "prod_files": 49,
+      "se_band_pcts": {
+        "ARCH": 19.5,
+        "CONTRACT": 0.0,
+        "CONTROLLER": 0.0,
+        "DEVOPS": 0.0,
+        "DOMAIN": 0.0,
+        "INTEGRATION": 0.0,
+        "INTERACTION": 0.0,
+        "MODEL": 50.8,
+        "PROCESS": 0.0,
+        "TYPES": 0.0,
+        "UNIT": 29.7,
+        "VIEW": 0.0
+      },
+      "shannon_entropy_h": 6.914,
+      "structural_integrity_grade": "A",
+      "structural_integrity_score": 90,
+      "tru_pct": 0.55,
+      "trust_boundary_bnd_pct": 8.54,
+      "trust_boundary_files": 13,
+      "trust_boundary_grade": "C",
+      "trust_boundary_hotspots": [
+        {
+          "band": "MODEL",
+          "bnd_pct": 3.7,
+          "file": "support/import-zmij.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 17.1,
+          "pressure_to_bnd_r": 3.638,
+          "risk_score": 1.0,
+          "semantic_tokens": 2245
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 5.5,
+          "file": "support/printable.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 13.5,
+          "pressure_to_bnd_r": 2.064,
+          "risk_score": 1.0,
+          "semantic_tokens": 704
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 4.6,
+          "file": "support/release.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 9.3,
+          "pressure_to_bnd_r": 1.679,
+          "risk_score": 1.0,
+          "semantic_tokens": 984
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 15.0,
+          "file": "support/python/mkdocstrings_handlers/cxx/__init__.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 12.4,
+          "pressure_to_bnd_r": 0.776,
+          "risk_score": 0.566,
+          "semantic_tokens": 1582
+        },
+        {
+          "band": "ARCH",
+          "bnd_pct": 11.1,
+          "file": "doc/api.md",
+          "is_trust_boundary": true,
+          "pressure_pct": 4.0,
+          "pressure_to_bnd_r": 0.334,
+          "risk_score": 0.323,
+          "semantic_tokens": 3600
+        }
+      ],
+      "trust_boundary_r": 0.328,
+      "trust_boundary_score": 66,
+      "trust_boundary_tru_err_pct": 0.8,
+      "unit_band_pct": 29.7,
+      "white_light_grade": "C",
+      "white_light_score": 71
+    },
+    "target": "oss_fmt_200",
+    "yaml_benchmark_saturation": null
+  }
+}

@@ -1,0 +1,545 @@
+{
+  "manifest_sha256": "2dfd6165e0ba9171e285817ed8c75d178054ba4949f6defe95b470c5d2914955",
+  "max_files": 200,
+  "report": {
+    "architecture": {
+      "cycle_nodes": 76,
+      "dependency_cycles": 8,
+      "fiedler_value": 0.36927,
+      "lcc_size": 71,
+      "load_bearing_core": [
+        {
+          "degree": 181,
+          "file": "src/pip/_vendor/rich/console.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 181.0
+        },
+        {
+          "degree": 59,
+          "file": "src/pip/_vendor/rich/text.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 59.0
+        },
+        {
+          "degree": 44,
+          "file": "src/pip/_vendor/rich/style.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 44.0
+        },
+        {
+          "degree": 37,
+          "file": "src/pip/_vendor/rich/table.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 37.0
+        },
+        {
+          "degree": 32,
+          "file": "src/pip/_vendor/rich/segment.py",
+          "hub_role": "core_module_hub",
+          "nodal_modes": 4,
+          "spine_score": 32.0
+        }
+      ],
+      "natural_subsystems_k": 2,
+      "nodes": 443,
+      "tests": 175,
+      "top_cycles": [
+        {
+          "files": [
+            "src/pip/_vendor/rich/__init__.py",
+            "src/pip/_vendor/rich/_log_render.py",
+            "src/pip/_vendor/rich/_wrap.py",
+            "src/pip/_vendor/rich/align.py",
+            "src/pip/_vendor/rich/ansi.py",
+            "src/pip/_vendor/rich/box.py",
+            "src/pip/_vendor/rich/color.py",
+            "src/pip/_vendor/rich/columns.py",
+            "src/pip/_vendor/rich/console.py",
+            "src/pip/_vendor/rich/constrain.py",
+            "src/pip/_vendor/rich/containers.py",
+            "src/pip/_vendor/rich/control.py",
+            "src/pip/_vendor/rich/default_styles.py",
+            "src/pip/_vendor/rich/emoji.py",
+            "src/pip/_vendor/rich/file_proxy.py",
+            "src/pip/_vendor/rich/highlighter.py",
+            "src/pip/_vendor/rich/jupyter.py",
+            "src/pip/_vendor/rich/live.py",
+            "src/pip/_vendor/rich/live_render.py",
+            "src/pip/_vendor/rich/markup.py",
+            "src/pip/_vendor/rich/measure.py",
+            "src/pip/_vendor/rich/padding.py",
+            "src/pip/_vendor/rich/pager.py",
+            "src/pip/_vendor/rich/panel.py",
+            "src/pip/_vendor/rich/pretty.py",
+            "src/pip/_vendor/rich/rule.py",
+            "src/pip/_vendor/rich/scope.py",
+            "src/pip/_vendor/rich/screen.py",
+            "src/pip/_vendor/rich/segment.py",
+            "src/pip/_vendor/rich/spinner.py",
+            "src/pip/_vendor/rich/status.py",
+            "src/pip/_vendor/rich/style.py",
+            "src/pip/_vendor/rich/styled.py",
+            "src/pip/_vendor/rich/syntax.py",
+            "src/pip/_vendor/rich/table.py",
+            "src/pip/_vendor/rich/text.py",
+            "src/pip/_vendor/rich/theme.py",
+            "src/pip/_vendor/rich/themes.py",
+            "src/pip/_vendor/rich/traceback.py"
+          ],
+          "internal_edges": 193,
+          "size": 39,
+          "weakest_feedback_edge": {
+            "dst": "src/pip/_vendor/rich/containers.py",
+            "src": "src/pip/_vendor/rich/_log_render.py",
+            "weight": 1.0
+          }
+        },
+        {
+          "files": [
+            "src/pip/_vendor/urllib3/_base_connection.py",
+            "src/pip/_vendor/urllib3/_request_methods.py",
+            "src/pip/_vendor/urllib3/connection.py",
+            "src/pip/_vendor/urllib3/connectionpool.py",
+            "src/pip/_vendor/urllib3/exceptions.py",
+            "src/pip/_vendor/urllib3/response.py",
+            "src/pip/_vendor/urllib3/util/__init__.py",
+            "src/pip/_vendor/urllib3/util/connection.py",
+            "src/pip/_vendor/urllib3/util/proxy.py",
+            "src/pip/_vendor/urllib3/util/request.py",
+            "src/pip/_vendor/urllib3/util/response.py",
+            "src/pip/_vendor/urllib3/util/retry.py",
+            "src/pip/_vendor/urllib3/util/ssl_.py",
+            "src/pip/_vendor/urllib3/util/ssl_match_hostname.py",
+            "src/pip/_vendor/urllib3/util/ssltransport.py",
+            "src/pip/_vendor/urllib3/util/timeout.py",
+            "src/pip/_vendor/urllib3/util/url.py"
+          ],
+          "internal_edges": 66,
+          "size": 17,
+          "weakest_feedback_edge": {
+            "dst": "src/pip/_vendor/urllib3/response.py",
+            "src": "src/pip/_vendor/urllib3/_base_connection.py",
+            "weight": 1.0
+          }
+        },
+        {
+          "files": [
+            "src/pip/_vendor/requests/_types.py",
+            "src/pip/_vendor/requests/adapters.py",
+            "src/pip/_vendor/requests/auth.py",
+            "src/pip/_vendor/requests/cookies.py",
+            "src/pip/_vendor/requests/exceptions.py",
+            "src/pip/_vendor/requests/hooks.py",
+            "src/pip/_vendor/requests/models.py",
+            "src/pip/_vendor/requests/utils.py"
+          ],
+          "internal_edges": 28,
+          "size": 8,
+          "weakest_feedback_edge": {
+            "dst": "src/pip/_vendor/requests/auth.py",
+            "src": "src/pip/_vendor/requests/_types.py",
+            "weight": 1.0
+          }
+        }
+      ],
+      "untested_hubs": [
+        {
+          "degree": 53,
+          "detail": "Load-bearing module (53 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/console.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 36,
+          "detail": "Load-bearing module (36 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/text.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 29,
+          "detail": "Load-bearing module (29 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/style.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 23,
+          "detail": "Load-bearing module (23 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/table.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 22,
+          "detail": "Load-bearing module (22 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/jupyter.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        },
+        {
+          "degree": 20,
+          "detail": "Load-bearing module (20 static couplings) has 0 direct or transitive test coverage",
+          "file": "src/pip/_vendor/rich/segment.py",
+          "hub_role": "core_module_hub",
+          "scar_type": "open_triad_untested_hub",
+          "severity": "high"
+        }
+      ],
+      "untested_hubs_count": 10
+    },
+    "compression": {
+      "boilerplate_reducible_pct": 75.1,
+      "files_parsed": 200,
+      "hydration_lossless_pct": 100.0,
+      "multiband_ratio": 5.98,
+      "multiband_tokens": 77604,
+      "raw_tokens": 464415,
+      "stub_ratio": 4.02,
+      "stub_tokens": 115528,
+      "top_languages": [
+        {
+          "files": 132,
+          "language": "python(.py)",
+          "raw_tokens": 388190,
+          "stub_ratio": 3.89
+        },
+        {
+          "files": 44,
+          "language": "markdown(.md)",
+          "raw_tokens": 70644,
+          "stub_ratio": 4.98
+        },
+        {
+          "files": 15,
+          "language": ".rst",
+          "raw_tokens": 3781,
+          "stub_ratio": 3.02
+        },
+        {
+          "files": 1,
+          "language": "ts/js",
+          "raw_tokens": 919,
+          "stub_ratio": 10.94
+        },
+        {
+          "files": 3,
+          "language": "yaml(.yaml/.yml)",
+          "raw_tokens": 849,
+          "stub_ratio": 7.02
+        },
+        {
+          "files": 2,
+          "language": ".cfg",
+          "raw_tokens": 13,
+          "stub_ratio": 0.28
+        }
+      ],
+      "total_events": 2686
+    },
+    "files_scanned": 200,
+    "guard_ledger": {
+      "active": false,
+      "disqualified_rules": [],
+      "events_recorded": 0,
+      "source": null,
+      "tallies_count": 0
+    },
+    "llm_audit_active": true,
+    "repo_name": "pip",
+    "scars": {
+      "ast_by_type": {},
+      "ast_defect_scars": [],
+      "critical": 0,
+      "dataset_by_type": {},
+      "dataset_pipeline_scars": [],
+      "eval_by_type": {},
+      "eval_grader_scars": [],
+      "high": 3,
+      "non_atomic_writes": [
+        {
+          "detail": "src/pip/_internal/commands/index.py::IndexCommand.add_options performs 3 write operations without an explicit transaction/FOR UPDATE boundary",
+          "event_id": "src/pip/_internal/commands/index.py::IndexCommand.add_options",
+          "file": "src/pip/_internal/commands/index.py",
+          "lines": "L45-L63",
+          "scar_type": "non_atomic_multi_write",
+          "severity": "high",
+          "write_calls": 3
+        },
+        {
+          "detail": "src/pip/_vendor/rich/panel.py::Panel.__rich_console__ performs 3 write operations without an explicit transaction/FOR UPDATE boundary",
+          "event_id": "src/pip/_vendor/rich/panel.py::Panel.__rich_console__",
+          "file": "src/pip/_vendor/rich/panel.py",
+          "lines": "L141-L275",
+          "scar_type": "non_atomic_multi_write",
+          "severity": "high",
+          "write_calls": 3
+        },
+        {
+          "detail": "noxfile.py::prepare_release performs 2 write operations without an explicit transaction/FOR UPDATE boundary",
+          "event_id": "noxfile.py::prepare_release",
+          "file": "noxfile.py",
+          "lines": "L371-L409",
+          "scar_type": "non_atomic_multi_write",
+          "severity": "high",
+          "write_calls": 2
+        }
+      ],
+      "policy_scars": [],
+      "total": 3
+    },
+    "security_posture": {
+      "bnd_pct": 9.84,
+      "chromatic_pairs": {
+        "CONTROLLER/CONTRACT": {
+          "bnd_pct": 13.1,
+          "defects": 1,
+          "major_band": "CONTROLLER",
+          "major_files": 13,
+          "major_token_pct": 4.4,
+          "minor_band": "CONTRACT",
+          "minor_files": 0,
+          "minor_share_of_pair_pct": 0.0,
+          "minor_token_pct": 0.0,
+          "pressure_to_bnd_r": 0.48,
+          "status": "open_major_only"
+        },
+        "DOMAIN/ARCH": {
+          "bnd_pct": 8.5,
+          "defects": 0,
+          "major_band": "DOMAIN",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "ARCH",
+          "minor_files": 29,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 8.3,
+          "pressure_to_bnd_r": 0.42,
+          "status": "minor_only"
+        },
+        "INTEGRATION/UNIT": {
+          "bnd_pct": 0.0,
+          "defects": 0,
+          "major_band": "INTEGRATION",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "UNIT",
+          "minor_files": 49,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 18.7,
+          "pressure_to_bnd_r": 0.0,
+          "status": "minor_only"
+        },
+        "MODEL/TYPES": {
+          "bnd_pct": 10.1,
+          "defects": 2,
+          "major_band": "MODEL",
+          "major_files": 87,
+          "major_token_pct": 55.8,
+          "minor_band": "TYPES",
+          "minor_files": 2,
+          "minor_share_of_pair_pct": 0.7,
+          "minor_token_pct": 0.4,
+          "pressure_to_bnd_r": 0.76,
+          "status": "closed"
+        },
+        "PROCESS/DEVOPS": {
+          "bnd_pct": 8.7,
+          "defects": 0,
+          "major_band": "PROCESS",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "DEVOPS",
+          "minor_files": 5,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 4.5,
+          "pressure_to_bnd_r": 0.37,
+          "status": "minor_only"
+        },
+        "VIEW/INTERACTION": {
+          "bnd_pct": 9.0,
+          "defects": 0,
+          "major_band": "VIEW",
+          "major_files": 0,
+          "major_token_pct": 0.0,
+          "minor_band": "INTERACTION",
+          "minor_files": 15,
+          "minor_share_of_pair_pct": 100.0,
+          "minor_token_pct": 8.0,
+          "pressure_to_bnd_r": 0.38,
+          "status": "minor_only"
+        }
+      },
+      "dependency_cycles": 8,
+      "elevated_risk_file_pct": 66.9,
+      "err_pct": 1.34,
+      "high_risk_file_pct": 7.3,
+      "hotspots": [
+        {
+          "band": "MODEL",
+          "bnd_pct": 0.0,
+          "file": "src/pip/_vendor/idna/uts46data.py",
+          "is_trust_boundary": false,
+          "pressure_pct": 11.6,
+          "pressure_to_bnd_r": 11.446,
+          "risk_score": 1.0,
+          "semantic_tokens": 20999
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 5.3,
+          "file": "src/pip/_vendor/urllib3/contrib/emscripten/emscripten_fetch_worker.js",
+          "is_trust_boundary": false,
+          "pressure_pct": 4.5,
+          "pressure_to_bnd_r": 0.716,
+          "risk_score": 0.884,
+          "semantic_tokens": 380
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 14.2,
+          "file": "src/pip/_vendor/tomli/_parser.py",
+          "is_trust_boundary": false,
+          "pressure_pct": 20.0,
+          "pressure_to_bnd_r": 1.32,
+          "risk_score": 0.864,
+          "semantic_tokens": 3004
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 4.1,
+          "file": "src/pip/_vendor/certifi/core.py",
+          "is_trust_boundary": false,
+          "pressure_pct": 5.8,
+          "pressure_to_bnd_r": 1.143,
+          "risk_score": 0.767,
+          "semantic_tokens": 464
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 9.2,
+          "file": "src/pip/_internal/models/search_scope.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 11.6,
+          "pressure_to_bnd_r": 1.138,
+          "risk_score": 0.764,
+          "semantic_tokens": 459
+        }
+      ],
+      "major_band_pct": 60.2,
+      "mean_risk_score": 0.468,
+      "minor_band_pct": 39.8,
+      "ord_pct": 1.55,
+      "poles_12_pct": {
+        "BND": 9.84,
+        "END": 2.59,
+        "ENT": 61.92,
+        "ERR": 1.34,
+        "GEN": 1.46,
+        "LNK": 5.85,
+        "MAG": 10.33,
+        "ORD": 1.55,
+        "SEP": 2.73,
+        "SET": 1.14,
+        "TRN": 0.5,
+        "TRU": 0.75
+      },
+      "posture_grade": "C",
+      "posture_score": 65,
+      "pressure_pct": 6.87,
+      "pressure_to_bnd_r": 0.634,
+      "prod_files": 151,
+      "se_band_pcts": {
+        "ARCH": 8.3,
+        "CONTRACT": 0.0,
+        "CONTROLLER": 4.4,
+        "DEVOPS": 4.5,
+        "DOMAIN": 0.0,
+        "INTEGRATION": 0.0,
+        "INTERACTION": 8.0,
+        "MODEL": 55.8,
+        "PROCESS": 0.0,
+        "TYPES": 0.4,
+        "UNIT": 18.7,
+        "VIEW": 0.0
+      },
+      "shannon_entropy_h": 6.546,
+      "structural_integrity_grade": "C",
+      "structural_integrity_score": 59,
+      "tru_pct": 0.75,
+      "trust_boundary_bnd_pct": 11.71,
+      "trust_boundary_files": 62,
+      "trust_boundary_grade": "A",
+      "trust_boundary_hotspots": [
+        {
+          "band": "MODEL",
+          "bnd_pct": 9.2,
+          "file": "src/pip/_internal/models/search_scope.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 11.6,
+          "pressure_to_bnd_r": 1.138,
+          "risk_score": 0.764,
+          "semantic_tokens": 459
+        },
+        {
+          "band": "ARCH",
+          "bnd_pct": 4.3,
+          "file": "src/pip/_vendor/idna/LICENSE.md",
+          "is_trust_boundary": true,
+          "pressure_pct": 6.0,
+          "pressure_to_bnd_r": 1.136,
+          "risk_score": 0.763,
+          "semantic_tokens": 232
+        },
+        {
+          "band": "ARCH",
+          "bnd_pct": 9.7,
+          "file": "src/pip/_internal/network/auth.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 11.8,
+          "pressure_to_bnd_r": 1.104,
+          "risk_score": 0.746,
+          "semantic_tokens": 2359
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 4.2,
+          "file": "tools/protected_pip.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 6.9,
+          "pressure_to_bnd_r": 1.315,
+          "risk_score": 0.722,
+          "semantic_tokens": 189
+        },
+        {
+          "band": "MODEL",
+          "bnd_pct": 10.4,
+          "file": "src/pip/_vendor/urllib3/util/connection.py",
+          "is_trust_boundary": true,
+          "pressure_pct": 9.9,
+          "pressure_to_bnd_r": 0.864,
+          "risk_score": 0.614,
+          "semantic_tokens": 537
+        }
+      ],
+      "trust_boundary_r": 0.456,
+      "trust_boundary_score": 87,
+      "trust_boundary_tru_err_pct": 2.0,
+      "unit_band_pct": 18.7,
+      "white_light_grade": "C",
+      "white_light_score": 65
+    },
+    "target": "oss_pip_200",
+    "yaml_benchmark_saturation": null
+  }
+}
