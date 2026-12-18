@@ -46,6 +46,8 @@ import re
 import textwrap
 from typing import Any, Iterable, Mapping, Sequence
 
+from prism._numeric import normalize_edges as _normalize_edges
+
 __all__ = [
     "COMMUTATOR_PAIRS",
     "WLSignature",
@@ -197,25 +199,6 @@ def _strip_comments_and_strings(text: str, *, path: str = "snippet.py") -> str:
         return '""' + ("\n" * nl_cnt)
 
     return rx.sub(_repl, text)
-
-
-def _normalize_edges(edges: Mapping[str, Iterable[str]]) -> dict[str, tuple[str, ...]]:
-    out: dict[str, tuple[str, ...]] = {}
-    for src, dsts in edges.items():
-        if not isinstance(src, str):
-            raise ValueError(f"edge key must be str, got {type(src).__name__}")
-        if dsts is None:
-            out[src] = ()
-            continue
-        if isinstance(dsts, (str, bytes, bytearray)):
-            raise ValueError(f"neighbors for {src!r} must be an iterable of str, not {type(dsts).__name__}")
-        mat: list[str] = []
-        for d in dsts:
-            if not isinstance(d, str):
-                raise ValueError(f"neighbor of {src!r} must be str, got {type(d).__name__}")
-            mat.append(d)
-        out[src] = tuple(mat)
-    return out
 
 
 # ---------------------------------------------------------------------------

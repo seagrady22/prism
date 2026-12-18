@@ -45,6 +45,7 @@ from prism.radiation import (
     classify_boundary_radiation,
     strip_comments_and_strings,
 )
+from prism._numeric import tarjan_sccs as _tarjan_sccs
 from prism.skeleton import estimate_tokens, extract_skeleton
 from prism.skeleton_types import split_source_lines
 
@@ -1769,57 +1770,6 @@ def _criticality_regime(k: float) -> str:
     if k <= 1.05:
         return "CRITICAL"
     return "SUPERCRITICAL"
-
-
-def _tarjan_sccs(n: int, adj_idx: Sequence[Sequence[int]]) -> list[list[int]]:
-    """Iterative Tarjan strongly connected components (safe on deep graphs without recursion limits)."""
-    index_counter = 0
-    indices = [-1] * n
-    lowlink = [0] * n
-    on_stack = [False] * n
-    stack: list[int] = []
-    sccs: list[list[int]] = []
-
-    for start in range(n):
-        if indices[start] != -1:
-            continue
-        call_stack: list[tuple[int, int]] = [(start, 0)]
-        indices[start] = lowlink[start] = index_counter
-        index_counter += 1
-        stack.append(start)
-        on_stack[start] = True
-
-        while call_stack:
-            v, nb_pos = call_stack[-1]
-            nbs = adj_idx[v]
-            if nb_pos < len(nbs):
-                call_stack[-1] = (v, nb_pos + 1)
-                w = nbs[nb_pos]
-                if indices[w] == -1:
-                    indices[w] = lowlink[w] = index_counter
-                    index_counter += 1
-                    stack.append(w)
-                    on_stack[w] = True
-                    call_stack.append((w, 0))
-                elif on_stack[w]:
-                    if indices[w] < lowlink[v]:
-                        lowlink[v] = indices[w]
-            else:
-                call_stack.pop()
-                if call_stack:
-                    parent = call_stack[-1][0]
-                    if lowlink[v] < lowlink[parent]:
-                        lowlink[parent] = lowlink[v]
-                if lowlink[v] == indices[v]:
-                    comp: list[int] = []
-                    while True:
-                        w = stack.pop()
-                        on_stack[w] = False
-                        comp.append(w)
-                        if w == v:
-                            break
-                    sccs.append(comp)
-    return sccs
 
 
 def compute_criticality(

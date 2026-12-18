@@ -39,6 +39,7 @@ import stat
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from prism._numeric import normalize_edges
 from prism.eidophone import _SKIP_DIRS, solve_laplacian_modes
 
 __all__ = [
@@ -207,22 +208,12 @@ class GroupDelayReport:
 
 def _normalize_edge_map(edges: Mapping[str, Iterable[str]]) -> dict[str, tuple[str, ...]]:
     """Materialize an adjacency mapping once (iterator-safe) and reject bare str/bytes values."""
-    out: dict[str, tuple[str, ...]] = {}
-    for src, dsts in edges.items():
-        if not isinstance(src, str):
-            raise ValueError(f"edge map key must be str, got {type(src).__name__}")
-        if dsts is None:
-            out[src] = ()
-            continue
-        if isinstance(dsts, (str, bytes, bytearray)):
-            raise ValueError(f"edge map neighbors for {src!r} must be an iterable of node names, not {type(dsts).__name__}")
-        mat: list[str] = []
-        for d in dsts:
-            if not isinstance(d, str):
-                raise ValueError(f"neighbor of {src!r} must be str, got {type(d).__name__}")
-            mat.append(d)
-        out[src] = tuple(mat)
-    return out
+    return normalize_edges(
+        edges,
+        key_label="edge map key",
+        neighbors_label="edge map neighbors",
+        item_label="node names",
+    )
 
 
 def _build_undirected(

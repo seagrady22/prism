@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from prism._numeric import shannon_entropy_counts
+
 __all__ = [
     "PLATONIC_SOLID_SPECTRA",
     "TRANSPORT_12_CHANNELS",
@@ -64,9 +66,7 @@ _COMMENT_RX = re.compile(r"\s*(?:;|##).*$")
 def _shannon_entropy(data: bytes) -> float:
     if not data:
         return 0.0
-    counts = collections.Counter(data)
-    n = len(data)
-    return -sum((c / n) * math.log2(c / n) for c in counts.values())
+    return shannon_entropy_counts(collections.Counter(data))
 
 
 def _zlib_ratio(data: bytes) -> float:

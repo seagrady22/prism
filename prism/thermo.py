@@ -44,6 +44,12 @@ import re
 from typing import Any, Iterable, Mapping, Sequence
 import zlib
 
+from prism._numeric import (
+    is_finite_nonneg as _finite_nonneg,
+    is_finite_pos as _finite_pos,
+    normalize_edges as _normalize_edges,
+)
+
 __all__ = [
     "InformationProfile",
     "DivergenceReport",
@@ -110,26 +116,6 @@ _THERMO_SKIP_DIRS: frozenset[str] = frozenset(
 )
 
 
-def _finite_nonneg(x: Any) -> bool:
-    if isinstance(x, bool) or not isinstance(x, (int, float)):
-        return False
-    try:
-        v = float(x)
-    except OverflowError:
-        return False
-    return math.isfinite(v) and v >= 0.0
-
-
-def _finite_pos(x: Any) -> bool:
-    if isinstance(x, bool) or not isinstance(x, (int, float)):
-        return False
-    try:
-        v = float(x)
-    except OverflowError:
-        return False
-    return math.isfinite(v) and v > 0.0
-
-
 def _lang_family(path_str: str) -> str:
     p = Path(path_str)
     ext = p.suffix.lower()
@@ -179,25 +165,6 @@ def _contract_tokens(text: str) -> Counter[str]:
         elif _is_contract_identifier(tok):
             counts[tok] += 1
     return counts
-
-
-def _normalize_edges(edges: Mapping[str, Iterable[str]]) -> dict[str, tuple[str, ...]]:
-    out: dict[str, tuple[str, ...]] = {}
-    for src, dsts in edges.items():
-        if not isinstance(src, str):
-            raise ValueError(f"edge key must be str, got {type(src).__name__}")
-        if dsts is None:
-            out[src] = ()
-            continue
-        if isinstance(dsts, (str, bytes, bytearray)):
-            raise ValueError(f"neighbors for {src!r} must be an iterable of str, not {type(dsts).__name__}")
-        mat: list[str] = []
-        for d in dsts:
-            if not isinstance(d, str):
-                raise ValueError(f"neighbor of {src!r} must be str, got {type(d).__name__}")
-            mat.append(d)
-        out[src] = tuple(mat)
-    return out
 
 
 # ---------------------------------------------------------------------------

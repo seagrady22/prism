@@ -42,6 +42,11 @@ import re
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
+from prism._numeric import (
+    require_finite_float as _finite_float,
+    require_finite_nonneg as _finite_nonneg,
+)
+
 __all__ = [
     "FLUOROPHORE_PANEL",
     "DETECTOR_CHANNELS_NM",
@@ -120,25 +125,6 @@ LASER_PRESETS_NM: Mapping[str, tuple[float, ...]] = MappingProxyType(
         "RFP": (584.0,),
     }
 )
-
-
-def _finite_float(val: Any, *, label: str = "value") -> float:
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise ValueError(f"{label} must be finite numeric, got {type(val).__name__}")
-    try:
-        fv = float(val)
-    except OverflowError as exc:
-        raise ValueError(f"{label} overflows float") from exc
-    if not math.isfinite(fv):
-        raise ValueError(f"{label} must be finite, got {val!r}")
-    return fv
-
-
-def _finite_nonneg(val: Any, *, label: str = "value") -> float:
-    fv = _finite_float(val, label=label)
-    if fv < 0.0:
-        raise ValueError(f"{label} must be >= 0, got {fv!r}")
-    return fv
 
 
 # ---------------------------------------------------------------------------

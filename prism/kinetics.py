@@ -41,6 +41,13 @@ from pathlib import Path
 import stat
 from typing import Any, Iterable, Mapping, Sequence
 
+from prism._numeric import (
+    is_finite_pos as _finite_pos,
+    normalize_edges as _normalize_edges,
+    tarjan_sccs as _tarjan_sccs_iterative,
+    try_finite_float as _finite_float,
+)
+
 __all__ = [
     "AbsorbingContainmentReport",
     "ImpulseResponseReport",
@@ -64,90 +71,6 @@ _KINETICS_SKIP_DIRS: frozenset[str] = frozenset(
         "target", "dist", "build", ".prism_hub", ".prism_tag_team",
     }
 )
-
-
-def _finite_float(x: Any) -> float | None:
-    if isinstance(x, bool) or not isinstance(x, (int, float)):
-        return None
-    try:
-        v = float(x)
-    except OverflowError:
-        return None
-    return v if math.isfinite(v) else None
-
-
-def _finite_pos(x: Any) -> bool:
-    v = _finite_float(x)
-    return v is not None and v > 0.0
-
-
-def _normalize_edges(edges: Mapping[str, Iterable[str]]) -> dict[str, tuple[str, ...]]:
-    out: dict[str, tuple[str, ...]] = {}
-    for src, dsts in edges.items():
-        if not isinstance(src, str):
-            raise ValueError(f"edge key must be str, got {type(src).__name__}")
-        if dsts is None:
-            out[src] = ()
-            continue
-        if isinstance(dsts, (str, bytes, bytearray)):
-            raise ValueError(f"neighbors for {src!r} must be an iterable of str, not {type(dsts).__name__}")
-        mat: list[str] = []
-        for d in dsts:
-            if not isinstance(d, str):
-                raise ValueError(f"neighbor of {src!r} must be str, got {type(d).__name__}")
-            mat.append(d)
-        out[src] = tuple(mat)
-    return out
-
-
-def _tarjan_sccs_iterative(n: int, adj: Sequence[Sequence[int]]) -> list[list[int]]:
-    """Iterative Tarjan SCC returning components in reverse topological order (sinks first)."""
-    index = 0
-    disc = [-1] * n
-    low = [0] * n
-    on_stack = [False] * n
-    t_stack: list[int] = []
-    sccs: list[list[int]] = []
-
-    for start in range(n):
-        if disc[start] != -1:
-            continue
-        call_stack: list[tuple[int, int]] = [(start, 0)]
-        disc[start] = low[start] = index
-        index += 1
-        t_stack.append(start)
-        on_stack[start] = True
-        while call_stack:
-            u, pos = call_stack[-1]
-            nbs = adj[u]
-            if pos < len(nbs):
-                call_stack[-1] = (u, pos + 1)
-                v = nbs[pos]
-                if disc[v] == -1:
-                    disc[v] = low[v] = index
-                    index += 1
-                    t_stack.append(v)
-                    on_stack[v] = True
-                    call_stack.append((v, 0))
-                elif on_stack[v]:
-                    if disc[v] < low[u]:
-                        low[u] = disc[v]
-            else:
-                call_stack.pop()
-                if call_stack:
-                    p = call_stack[-1][0]
-                    if low[u] < low[p]:
-                        low[p] = low[u]
-                if low[u] == disc[u]:
-                    comp: list[int] = []
-                    while True:
-                        w = t_stack.pop()
-                        on_stack[w] = False
-                        comp.append(w)
-                        if w == u:
-                            break
-                    sccs.append(comp)
-    return sccs
 
 
 # ---------------------------------------------------------------------------

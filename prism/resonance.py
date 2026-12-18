@@ -29,6 +29,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Sequence
 
+from prism._numeric import require_finite_float as _finite_float
+
 __all__ = [
     "FIELD_AXES",
     "JacobiEigenReport",
@@ -60,18 +62,6 @@ _RESONANCE_SKIP_DIRS: frozenset[str] = frozenset(
         "target", "dist", "build", ".prism_hub", ".prism_tag_team",
     }
 )
-
-
-def _finite_float(val: Any, *, label: str = "value") -> float:
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise ValueError(f"{label} must be finite numeric, got {type(val).__name__}")
-    try:
-        fv = float(val)
-    except OverflowError as exc:
-        raise ValueError(f"{label} overflows float") from exc
-    if not math.isfinite(fv):
-        raise ValueError(f"{label} must be finite, got {val!r}")
-    return fv
 
 
 def _finite_unit(val: Any, *, label: str = "value") -> float:

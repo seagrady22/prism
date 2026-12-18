@@ -13,6 +13,8 @@ import math
 import re
 from typing import Any, Mapping, Sequence
 
+from prism._numeric import shannon_entropy_counts
+
 __all__ = [
     "SE_MAJOR_MINOR_PAIRS",
     "SE_TWELVE_BINS",
@@ -218,11 +220,9 @@ _STDLIB_POLE_LEXICONS: tuple[tuple[str, frozenset[str]], ...] = (
 
 def _shannon_entropy(items: Sequence[str]) -> float:
     """Exact Shannon entropy in bits per symbol (0.0 for empty input)."""
-    n = len(items)
-    if n == 0:
+    if not items:
         return 0.0
-    counts = Counter(items)
-    return round(-sum((c / n) * math.log2(c / n) for c in counts.values()), 3)
+    return round(shannon_entropy_counts(Counter(items)), 3)
 
 
 def _stdlib_classify_pole(tok: str) -> str:

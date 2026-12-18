@@ -21,6 +21,7 @@ import re
 import threading
 from typing import Any, Mapping, Sequence
 
+from prism._numeric import shannon_entropy_counts
 from prism.bands import SE_BIN_KEYS, SE_MAJOR_MINOR_PAIRS
 from prism.skeleton import SkeletonEvent, estimate_tokens, infer_se_band
 
@@ -198,10 +199,7 @@ def classify_pole(tok: str) -> str:
 
 
 def _shannon_bits(counts: Counter[str]) -> float:
-    total = sum(counts.values())
-    if total <= 0:
-        return 0.0
-    h = -sum((c / total) * math.log2(c / total) for c in counts.values() if c > 0)
+    h = shannon_entropy_counts(counts)
     return 0.0 if abs(h) < 1e-12 else round(h, 3)
 
 

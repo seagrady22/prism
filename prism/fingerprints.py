@@ -43,6 +43,7 @@ from prism.driver_lang import (
     maneuver_from_tool_call,
     parse_maneuver,
 )
+from prism._numeric import shannon_entropy_counts as _shannon_bits
 from prism.eidophone import solve_laplacian_modes
 
 __all__ = [
@@ -141,13 +142,6 @@ def _mean(vals: Sequence[float | int]) -> float | None:
     if not vals:
         return None
     return round(sum(float(v) for v in vals) / len(vals), 3)
-
-
-def _shannon_bits(counts: Mapping[Any, int]) -> float:
-    tot = sum(v for v in counts.values() if v > 0)
-    if tot <= 0:
-        return 0.0
-    return -sum((c / tot) * math.log2(c / tot) for c in counts.values() if c > 0)
 
 
 def compute_sideband_entropy(maneuvers: Sequence[DriverManeuver]) -> dict[str, Any]:
