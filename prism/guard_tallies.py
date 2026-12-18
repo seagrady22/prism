@@ -108,6 +108,14 @@ PRISM_GUARD_RULES: dict[str, GuardRule] = {
         "prism.defects",
         "Suppresses unsafe_yaml_load on explicit inline `# noqa: S506` (never on yaml.unsafe_load)",
     ),
+    "redos_tailfree_guard": GuardRule(
+        "redos_tailfree_guard",
+        "scanner_guard",
+        "prism.defects",
+        "Drops redos_nested_quantifier for a provably linear tail-free pattern passed straight to an unanchored "
+        "re function, and lowers it to a low-severity latent finding for a private compiled constant only used "
+        "unanchored (applied after either scan engine; the engines' own single-atom guard is separate)",
+    ),
     "eval_robust_grader_guard": GuardRule(
         "eval_robust_grader_guard",
         "eval_guard",
@@ -484,6 +492,34 @@ def audit_prism_guard_rules() -> dict[str, Any]:
 
     bf_caught = any(s["scar_type"] == "brittle_regex_or_string_grader" for s in scan_eval_grader_scars(brittle_cfg))
     verdicts.append(EXACT if bf_caught else UNEXPLAINED)
+
+    # 7. `redos_tailfree_guard` — tail-free pattern used unanchored vs the same pattern with a tail / fullmatch
+    def _redos_severities(source: str) -> list[str]:
+        hits = scan_python_defects({"pkg/outline.py": source})
+        return [f["severity"] for f in hits if f["scar_type"] == "redos_nested_quantifier"]
+
+    marks_rx = "^\\s*(?:[-*]+\\s*)+"
+    direct_call = f"import re\ndef strip(text):\n    return re.sub(r'{marks_rx}', '', text)\n"
+    constant = "import re\n_MARKS = re.compile(r'{rx}')\ndef strip(text):\n    return _MARKS.{use}\n"
+
+    direct_silent = _redos_severities(direct_call) == []
+    ledger.record("redos_tailfree_guard", confirmed=direct_silent, sample_id="tailfree_direct_call")
+    verdicts.append(ledger.judge(exact=False, rules_fired=["redos_tailfree_guard"], record_confirms=direct_silent))
+
+    constant_latent = _redos_severities(constant.format(rx=marks_rx, use="sub('', text)")) == ["low"]
+    ledger.record("redos_tailfree_guard", confirmed=constant_latent, sample_id="tailfree_private_constant")
+    verdicts.append(ledger.judge(exact=False, rules_fired=["redos_tailfree_guard"], record_confirms=constant_latent))
+
+    for sample_id, source in (
+        ("failing_tail_appended", constant.format(rx=marks_rx + "$", use="sub('', text)")),
+        ("matched_with_fullmatch", constant.format(rx=marks_rx, use="fullmatch(text)")),
+    ):
+        still_high = _redos_severities(source) == ["high"]
+        if not still_high:
+            ledger.record("redos_tailfree_guard", confirmed=False, sample_id=sample_id, detail="guard hid an exponential ReDoS")
+        verdicts.append(
+            EXACT if still_high else ledger.judge(exact=False, rules_fired=["redos_tailfree_guard"], record_confirms=False)
+        )
 
     summary = readiness_summary(verdicts, ledger=ledger, bar_pct=BAR_PCT, min_graded=MIN_GRADED)
     return {

@@ -97,6 +97,7 @@ from prism._defects_regex import (
     _is_tailfree_single_atomic_group,
     _is_test_band,
     _is_unbounded_backtracking_quant,
+    _refine_tailfree_redos,
     _ruamel_yaml_ctor_safety,
     _split_top_level_branches,
     _tokenize_regex_branch,
@@ -379,7 +380,40 @@ def scan_python_defects(
     When `guard_ledger` (`prism.guard_tallies.GuardLedger`) is provided, any suppression
     rule marked disqualified (`contradicted > confirmed`) is refused so it cannot silence
     findings (fail-toward-visible-error invariant).
+
+    A `redos_nested_quantifier` finding whose pattern has nothing after the repeated group is
+    looked at again here, after either engine: dropped when the call itself is provably linear,
+    lowered to a low-severity "latent" finding when it is a private compiled constant only used
+    unanchored (`prism._defects_regex._refine_tailfree_redos`).
     """
+    scan = dict(guard_ledger=guard_ledger, _ast_cache=_ast_cache, _fused_ctx=_fused_ctx)
+    found = _scan_python_defects_engines(sources_by_path, max_findings=max_findings, not_read=not_read, **scan)
+    refined = _refine_tailfree_redos(found, sources_by_path, guard_ledger=guard_ledger, _ast_cache=_ast_cache)
+    if refined is found:
+        return found
+    # A dropped or lowered finding frees a place for one the engines cut off at `max_findings`. The
+    # list is exact once it holds `max_findings` findings that still rank above "low" (those keep
+    # their order, and everything else sorts after them), or once the engines did not cut it.
+    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    cap = max_findings
+    while len(found) >= cap and sum(sev_order.get(f["severity"], 9) < 3 for f in refined) < max_findings:
+        cap *= 4
+        found = _scan_python_defects_engines(sources_by_path, max_findings=cap, not_read=None, **scan)
+        refined = _refine_tailfree_redos(found, sources_by_path, guard_ledger=guard_ledger, _ast_cache=_ast_cache)
+    return sorted(refined, key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))[:max_findings]
+
+
+def _scan_python_defects_engines(
+    sources_by_path: Mapping[str, str],
+    *,
+    max_findings: int = 40,
+    guard_ledger: Any = None,
+    not_read: list[str] | None = None,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None,
+) -> list[dict[str, Any]]:
+    """What the engine that runs reports (native Stage 4, native Stage 3 tape, else pure Python),
+    sorted and cut to `max_findings`, before `scan_python_defects` refines it."""
     eligible = [
         (path, src)
         for path, src in sorted(sources_by_path.items())
