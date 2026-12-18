@@ -19,7 +19,7 @@ def _assert_disjoint_invariants(evs: tuple[SkeletonEvent, ...], total_lines: int
 
 
 def test_v5_version_and_27_language_suffixes() -> None:
-    assert SERVER_VERSION == "0.17.0"
+    assert SERVER_VERSION == "0.18.0"
     assert PARSER_CACHE_VERSION == "prism-skel-v403"
     for ext in (
         ".java", ".cs", ".kt", ".swift", ".php", ".rb", ".sh", ".f90", ".m", ".pl",

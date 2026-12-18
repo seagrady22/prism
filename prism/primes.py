@@ -2511,7 +2511,8 @@ _SKIP_DIRS: frozenset[str] = frozenset({
 
 
 def _collect_local_bindings(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """Collect parameter and locally bound names (excluding explicit ``global``/``nonlocal``)."""
+    """Collect parameter and locally bound names (excluding explicit ``global``/``nonlocal``,
+    imports, nested defs/classes, and comprehension-scoped targets)."""
     locals_set: set[str] = set()
     globals_set: set[str] = set()
     args = fn_node.args
@@ -2528,6 +2529,8 @@ def _collect_local_bindings(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> 
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             locals_set.add(node.name)
             continue
+        if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             globals_set.update(node.names)
             continue
@@ -2536,64 +2539,23 @@ def _collect_local_bindings(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> 
         elif isinstance(node, ast.ExceptHandler) and node.name:
             locals_set.add(node.name)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                locals_set.add(alias.asname or alias.name.split(".", 1)[0])
+            continue
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
     return locals_set - globals_set
 
 
 def _extract_python_units(path: str, source: str) -> tuple[list[dict[str, Any]], bool]:
-    """Extract functions & methods + source-ordered calls from a Python source file via ``ast``."""
+    """Extract functions & methods + AST nodes for forward-scoped call/import resolution."""
+    from prism.skeleton import _collect_py_block_imports
+
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
         return [], False
 
     lines = source.splitlines()
+    top_imp_nodes = _collect_py_block_imports(tree.body)
     units: list[dict[str, Any]] = []
-
-    def _collect_calls(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[str, str]]:
-        """Collect (qualifier, name) calls in exact source order, including closures, while
-        ignoring calls through shadowed local variable/parameter names."""
-        local_names = _collect_local_bindings(fn_node)
-        calls: list[tuple[str, str]] = []
-        # Explicit pre-order DFS carrying active local-binding scope for nested closures
-        stack: list[tuple[ast.AST, frozenset[str]]] = [
-            (child, frozenset(local_names))
-            for child in reversed(list(ast.iter_child_nodes(fn_node)))
-        ]
-        while stack:
-            node, scope_locals = stack.pop()
-            if isinstance(node, ast.ClassDef):
-                continue
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                nested_locals = scope_locals | _collect_local_bindings(node)
-                for child in reversed(list(ast.iter_child_nodes(node))):
-                    stack.append((child, nested_locals))
-                continue
-            if isinstance(node, ast.Lambda):
-                lam_args = set()
-                for a in list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs):
-                    lam_args.add(a.arg)
-                if node.args.vararg is not None:
-                    lam_args.add(node.args.vararg.arg)
-                if node.args.kwarg is not None:
-                    lam_args.add(node.args.kwarg.arg)
-                stack.append((node.body, scope_locals | lam_args))
-                continue
-            if isinstance(node, ast.Call):
-                fn = node.func
-                if isinstance(fn, ast.Name):
-                    if fn.id not in scope_locals:
-                        calls.append(("", fn.id))
-                elif isinstance(fn, ast.Attribute):
-                    if isinstance(fn.value, ast.Name):
-                        calls.append((fn.value.id, fn.attr))
-                    else:
-                        calls.append(("*", fn.attr))
-            for child in reversed(list(ast.iter_child_nodes(node))):
-                stack.append((child, scope_locals))
-        return calls
 
     def _visit(body: Sequence[ast.stmt], class_prefix: str = "") -> None:
         for node in body:
@@ -2616,7 +2578,9 @@ def _extract_python_units(path: str, source: str) -> tuple[list[dict[str, Any]],
                     "kind": "method" if class_prefix else "function",
                     "line_start": s_ln,
                     "line_end": e_ln,
-                    "raw_calls": _collect_calls(node),
+                    "raw_calls": (),
+                    "fn_node": node,
+                    "top_imp_nodes": top_imp_nodes,
                 })
             elif isinstance(node, ast.If):
                 _visit(node.body, class_prefix=class_prefix)
@@ -2726,40 +2690,312 @@ def analyze_sources_primes(
             stem = Path(path).stem
             by_module_top_fn.setdefault((stem, short), []).append(uid)
 
+    from prism.skeleton import (
+        _apply_py_import_node,
+        _attr_chain,
+        _extract_store_names,
+        _fn_param_names,
+    )
+
+    sorted_known_paths = sorted(sources.keys())
+    known_paths_set = set(sorted_known_paths)
+    top_imp_cache: dict[
+        str,
+        tuple[dict[str, str], dict[str, tuple[str, str]], dict[str, str], dict[str, str]],
+    ] = {}
+
+    def _resolve_py_fn_calls(
+        fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+        uid: str,
+        path: str,
+        cls: str,
+        top_mods: dict[str, str],
+        top_syms: dict[str, tuple[str, str]],
+        top_ext_mods: dict[str, str],
+        top_ext_syms: dict[str, str],
+    ) -> tuple[list[str], list[str]]:
+        """Walk a Python function & its closures in exact source evaluation order,
+        maintaining per-scope incremental imports, shadowing, and canonical external names."""
+        resolved_refs: list[str] = []
+        external_calls: list[str] = []
+
+        def _walk_fn_scope(
+            stmts: Sequence[ast.stmt],
+            cur_mods: dict[str, str],
+            cur_syms: dict[str, tuple[str, str]],
+            cur_ext_mods: dict[str, str],
+            cur_ext_syms: dict[str, str],
+            cur_locals: set[str],
+        ) -> None:
+            def _emit_call(cnode: ast.Call, sh: set[str]) -> None:
+                fn = cnode.func
+                if isinstance(fn, ast.Name):
+                    cname = fn.id
+                    if cname in sh:
+                        return
+                    if cname in cur_ext_syms:
+                        external_calls.append(cur_ext_syms[cname])
+                        return
+                    target: str | None = None
+                    if cname in cur_syms:
+                        t_path, orig = cur_syms[cname]
+                        target = by_path_qname.get((t_path, orig))
+                    if target is None:
+                        target = by_path_qname.get((path, cname))
+                    if target is None:
+                        same_f = by_path_top_fn.get((path, cname), [])
+                        if len(same_f) == 1:
+                            target = same_f[0]
+                        else:
+                            glob_m = by_global_top_fn.get(cname, [])
+                            if len(glob_m) == 1:
+                                target = glob_m[0]
+                    if target is not None and target != uid:
+                        resolved_refs.append(target)
+                    elif target is None:
+                        external_calls.append(cname)
+                elif isinstance(fn, ast.Attribute):
+                    chain = _attr_chain(fn)
+                    if not chain or len(chain) < 2:
+                        external_calls.append(fn.attr)
+                        return
+                    root_ident = chain[0]
+                    qual = ".".join(chain[:-1])
+                    cname = chain[-1]
+                    if root_ident in ("self", "cls") and len(chain) == 2 and cls:
+                        target = by_path_qname.get((path, f"{cls}.{cname}"))
+                        if target is not None and target != uid:
+                            resolved_refs.append(target)
+                        elif target is None:
+                            external_calls.append(f"{root_ident}.{cname}")
+                        return
+                    if root_ident in sh:
+                        external_calls.append(cname)
+                        return
+                    if qual in cur_ext_mods:
+                        external_calls.append(f"{cur_ext_mods[qual]}.{cname}")
+                        return
+                    if root_ident in cur_ext_mods and len(chain) > 2:
+                        rest = ".".join(chain[1:-1])
+                        external_calls.append(f"{cur_ext_mods[root_ident]}.{rest}.{cname}")
+                        return
+                    target = None
+                    if qual in cur_mods:
+                        t_path = cur_mods[qual]
+                        target = by_path_qname.get((t_path, cname))
+                    if target is None:
+                        mod_m = by_module_top_fn.get((qual, cname), [])
+                        if len(mod_m) == 1:
+                            target = mod_m[0]
+                        else:
+                            target = by_path_qname.get((path, f"{qual}.{cname}"))
+                    if target is not None and target != uid:
+                        resolved_refs.append(target)
+                    elif target is None:
+                        external_calls.append(f"{qual}.{cname}")
+
+            def _walk_expr(expr: ast.AST | None, sh: set[str]) -> None:
+                if expr is None:
+                    return
+                if isinstance(expr, ast.Lambda):
+                    _walk_expr(expr.body, sh | _fn_param_names(expr))
+                    return
+                if isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                    comp_sh = set(sh)
+                    for gen in expr.generators:
+                        _walk_expr(gen.iter, comp_sh)
+                        comp_sh |= _extract_store_names(gen.target)
+                        for if_cl in gen.ifs:
+                            _walk_expr(if_cl, comp_sh)
+                    if isinstance(expr, ast.DictComp):
+                        _walk_expr(expr.key, comp_sh)
+                        _walk_expr(expr.value, comp_sh)
+                    else:
+                        _walk_expr(expr.elt, comp_sh)
+                    return
+                if isinstance(expr, ast.NamedExpr):
+                    _walk_expr(expr.value, sh)
+                    sh.add(expr.target.id)
+                    return
+                if isinstance(expr, ast.Call):
+                    _emit_call(expr, sh)
+                    _walk_expr(expr.func, sh)
+                    for a in expr.args:
+                        _walk_expr(a, sh)
+                    for kw in expr.keywords:
+                        _walk_expr(kw.value, sh)
+                    return
+                if isinstance(expr, ast.Dict):
+                    # Exact Python left-to-right dict literal evaluation order: k0, v0, k1, v1, ...
+                    for k, v in zip(expr.keys, expr.values):
+                        _walk_expr(k, sh)
+                        _walk_expr(v, sh)
+                    return
+                for ch in ast.iter_child_nodes(expr):
+                    _walk_expr(ch, sh)
+
+            def _bind_local(names: set[str]) -> None:
+                for nm in names:
+                    cur_locals.add(nm)
+                    cur_mods.pop(nm, None)
+                    cur_syms.pop(nm, None)
+                    cur_ext_mods.pop(nm, None)
+                    cur_ext_syms.pop(nm, None)
+
+            def _walk_stmt_list(sl: Sequence[ast.stmt]) -> None:
+                for st in sl:
+                    if isinstance(st, (ast.Import, ast.ImportFrom)):
+                        _apply_py_import_node(
+                            st, path, sorted_known_paths, known_paths_set,
+                            cur_mods, cur_syms, cur_ext_mods, cur_ext_syms, cur_locals,
+                        )
+                    elif isinstance(st, ast.ClassDef):
+                        _bind_local({st.name})
+                    elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        _bind_local({st.name})
+                        # Walk closure in its own child scope so its imports never leak outward!
+                        nested_sh = set(cur_locals) | _collect_local_bindings(st)
+                        _walk_fn_scope(
+                            st.body,
+                            dict(cur_mods),
+                            dict(cur_syms),
+                            dict(cur_ext_mods),
+                            dict(cur_ext_syms),
+                            nested_sh,
+                        )
+                    elif isinstance(st, ast.Assign):
+                        _walk_expr(st.value, cur_locals)
+                        for tgt in st.targets:
+                            _bind_local(_extract_store_names(tgt))
+                    elif isinstance(st, ast.AnnAssign):
+                        _walk_expr(st.value, cur_locals)
+                        _bind_local(_extract_store_names(st.target))
+                    elif isinstance(st, ast.AugAssign):
+                        _walk_expr(st.value, cur_locals)
+                        _bind_local(_extract_store_names(st.target))
+                    elif isinstance(st, (ast.For, ast.AsyncFor)):
+                        _walk_expr(st.iter, cur_locals)
+                        _bind_local(_extract_store_names(st.target))
+                        _walk_stmt_list(st.body)
+                        _walk_stmt_list(st.orelse)
+                    elif isinstance(st, (ast.With, ast.AsyncWith)):
+                        for item in st.items:
+                            _walk_expr(item.context_expr, cur_locals)
+                            if item.optional_vars is not None:
+                                _bind_local(_extract_store_names(item.optional_vars))
+                        _walk_stmt_list(st.body)
+                    elif isinstance(st, ast.If):
+                        _walk_expr(st.test, cur_locals)
+                        if not st.orelse:
+                            _walk_stmt_list(st.body)
+                        else:
+                            b_mods, b_syms = dict(cur_mods), dict(cur_syms)
+                            b_em, b_es, b_loc = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_locals)
+                            e_mods, e_syms = dict(cur_mods), dict(cur_syms)
+                            e_em, e_es, e_loc = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_locals)
+                            _walk_fn_scope(st.body, b_mods, b_syms, b_em, b_es, b_loc)
+                            _walk_fn_scope(st.orelse, e_mods, e_syms, e_em, e_es, e_loc)
+                            cur_mods.clear(); cur_mods.update({**e_mods, **b_mods})
+                            cur_syms.clear(); cur_syms.update({**e_syms, **b_syms})
+                            cur_ext_mods.clear(); cur_ext_mods.update({**e_em, **b_em})
+                            cur_ext_syms.clear(); cur_ext_syms.update({**e_es, **b_es})
+                            cur_locals.clear(); cur_locals.update(b_loc & e_loc)
+                    elif isinstance(st, ast.While):
+                        _walk_expr(st.test, cur_locals)
+                        _walk_stmt_list(st.body)
+                        _walk_stmt_list(st.orelse)
+                    elif isinstance(st, ast.Try):
+                        b_mods, b_syms = dict(cur_mods), dict(cur_syms)
+                        b_em, b_es, b_loc = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_locals)
+                        _walk_fn_scope(st.body, b_mods, b_syms, b_em, b_es, b_loc)
+                        _walk_fn_scope(st.orelse, b_mods, b_syms, b_em, b_es, b_loc)
+                        merged_loc = set(b_loc)
+                        for h in st.handlers:
+                            h_mods, h_syms = dict(cur_mods), dict(cur_syms)
+                            h_em, h_es, h_loc = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_locals)
+                            if h.name:
+                                h_loc.add(h.name)
+                            _walk_fn_scope(h.body, h_mods, h_syms, h_em, h_es, h_loc)
+                            b_mods = {**h_mods, **b_mods}
+                            b_syms = {**h_syms, **b_syms}
+                            b_em = {**h_em, **b_em}
+                            b_es = {**h_es, **b_es}
+                            merged_loc &= h_loc
+                        cur_mods.clear(); cur_mods.update(b_mods)
+                        cur_syms.clear(); cur_syms.update(b_syms)
+                        cur_ext_mods.clear(); cur_ext_mods.update(b_em)
+                        cur_ext_syms.clear(); cur_ext_syms.update(b_es)
+                        cur_locals.clear(); cur_locals.update(merged_loc)
+                        _walk_stmt_list(st.finalbody)
+                    else:
+                        for ch in ast.iter_child_nodes(st):
+                            _walk_expr(ch, cur_locals)
+
+            _walk_stmt_list(stmts)
+
+        init_locals = _fn_param_names(fn_node)
+        _walk_fn_scope(
+            fn_node.body,
+            dict(top_mods),
+            dict(top_syms),
+            dict(top_ext_mods),
+            dict(top_ext_syms),
+            init_locals,
+        )
+        return resolved_refs, external_calls
+
     concepts: list[ConceptSpec] = []
     for u in raw_units:
         uid = u["unit_id"]
         path = u["path"]
         cls = u["class_prefix"]
-        resolved_refs: list[str] = []
-        external_calls: list[str] = []
-        for qual, cname in u["raw_calls"]:
-            target: str | None = None
-            if qual in ("self", "cls") and cls:
-                target = by_path_qname.get((path, f"{cls}.{cname}"))
-            elif qual == "":
-                target = by_path_qname.get((path, cname))
-                if target is None:
-                    same_f = by_path_top_fn.get((path, cname), [])
-                    if len(same_f) == 1:
-                        target = same_f[0]
+        fn_node = u.get("fn_node")
+        if fn_node is not None:
+            cached = top_imp_cache.get(path)
+            if cached is None:
+                t_mods: dict[str, str] = {}
+                t_syms: dict[str, tuple[str, str]] = {}
+                t_emods: dict[str, str] = {}
+                t_esyms: dict[str, str] = {}
+                for imp_nd in u.get("top_imp_nodes") or ():
+                    _apply_py_import_node(
+                        imp_nd, path, sorted_known_paths, known_paths_set,
+                        t_mods, t_syms, t_emods, t_esyms,
+                    )
+                cached = (t_mods, t_syms, t_emods, t_esyms)
+                top_imp_cache[path] = cached
+            resolved_refs, external_calls = _resolve_py_fn_calls(
+                fn_node, uid, path, cls, *cached
+            )
+        else:
+            resolved_refs = []
+            external_calls = []
+            for qual, cname in u["raw_calls"]:
+                target: str | None = None
+                if qual in ("self", "cls") and cls:
+                    target = by_path_qname.get((path, f"{cls}.{cname}"))
+                elif qual == "":
+                    target = by_path_qname.get((path, cname))
+                    if target is None:
+                        same_f = by_path_top_fn.get((path, cname), [])
+                        if len(same_f) == 1:
+                            target = same_f[0]
+                        else:
+                            glob_m = by_global_top_fn.get(cname, [])
+                            if len(glob_m) == 1:
+                                target = glob_m[0]
+                elif qual != "*":
+                    mod_m = by_module_top_fn.get((qual, cname), [])
+                    if len(mod_m) == 1:
+                        target = mod_m[0]
                     else:
-                        glob_m = by_global_top_fn.get(cname, [])
-                        if len(glob_m) == 1:
-                            target = glob_m[0]
-            elif qual != "*":
-                mod_m = by_module_top_fn.get((qual, cname), [])
-                if len(mod_m) == 1:
-                    target = mod_m[0]
-                else:
-                    target = by_path_qname.get((path, f"{qual}.{cname}"))
+                        target = by_path_qname.get((path, f"{qual}.{cname}"))
 
-            if target is not None and target != uid:
-                resolved_refs.append(target)
-            elif target is None:
-                # Preserve unresolved external call targets for blind-fingerprint discrimination
-                ext_tok = f"{qual}.{cname}" if qual and qual != "*" else cname
-                external_calls.append(ext_tok)
+                if target is not None and target != uid:
+                    resolved_refs.append(target)
+                elif target is None:
+                    ext_tok = f"{qual}.{cname}" if qual and qual != "*" else cname
+                    external_calls.append(ext_tok)
 
         fidx = file_indices[path]
         concepts.append(

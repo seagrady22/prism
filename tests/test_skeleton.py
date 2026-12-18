@@ -769,3 +769,225 @@ def test_ts_tsx_extractor_handles_destructured_typed_props_templates_and_imports
     assert "Today's room" in st_sp.source and "</p>" in st_sp.source
     (grp_sp,) = hydrate_spans(evs, {"ui/components/FuelContracts.tsx": TSX_COMPONENT}, [by_sym["Group"].event_id])
     assert "</section>" in grp_sp.source and "replace" in grp_sp.source
+
+
+def test_extract_call_edges_blocks_to_dict_fanout_and_cross_file_private_leakage():
+    from prism.skeleton import extract_call_edges
+
+    src_a = (
+        "__all__ = ['alpha']\n\n"
+        "class AlphaBox:\n"
+        "    def to_dict(self) -> dict:\n"
+        "        return {'k': 1}\n\n"
+        "def _private_check(x: int) -> int:\n"
+        "    return x + 1\n\n"
+        "def alpha(x: int) -> dict:\n"
+        "    box = AlphaBox()\n"
+        "    val = _private_check(x)\n"
+        "    return box.to_dict()\n"
+    )
+    src_b = (
+        "class BetaBox:\n"
+        "    def to_dict(self) -> dict:\n"
+        "        return {'b': 2}\n\n"
+        "def _private_check(x: int) -> int:\n"
+        "    return x * 2\n\n"
+        "def beta(x: int) -> int:\n"
+        "    return _private_check(x)\n"
+    )
+    sources = {"pkg/a.py": src_a, "pkg/b.py": src_b}
+    evs = extract_python_skeleton(src_a, "pkg/a.py") + extract_python_skeleton(src_b, "pkg/b.py")
+    edges = extract_call_edges(evs, sources, directed=True)
+
+    # alpha mentions AlphaBox -> links to AlphaBox.to_dict, NEVER BetaBox.to_dict or __all__!
+    alpha_out = set(edges.get("pkg/a.py::alpha", ()))
+    assert "pkg/a.py::AlphaBox.to_dict" in alpha_out
+    assert "pkg/b.py::BetaBox.to_dict" not in alpha_out
+    assert "pkg/a.py::__all__" not in alpha_out
+    # Private _private_check stays scoped to same file, never leaks across a.py <-> b.py!
+    assert "pkg/a.py::_private_check" in alpha_out
+    assert "pkg/b.py::_private_check" not in alpha_out
+    beta_out = set(edges.get("pkg/b.py::beta", ()))
+    assert "pkg/b.py::_private_check" in beta_out
+    assert "pkg/a.py::_private_check" not in beta_out
+
+
+def test_extract_call_edges_skeptic_regressions():
+    import time
+    from prism.skeleton import extract_call_edges
+
+    # 1) Same-class method priority: self.render() inside Box links Box.render, NOT module-level render()
+    src_cls = (
+        "def render() -> str:\n"
+        "    return 'global'\n\n"
+        "class Box:\n"
+        "    def render(self) -> str:\n"
+        "        return 'box'\n\n"
+        "    def go(self) -> str:\n"
+        "        return self.render()\n"
+    )
+    evs_cls = extract_skeleton(src_cls, "pkg/box.py")
+    edges_cls = extract_call_edges(evs_cls, {"pkg/box.py": src_cls}, directed=True)
+    go_out = set(edges_cls.get("pkg/box.py::Box.go", ()))
+    assert "pkg/box.py::Box.render" in go_out
+    assert "pkg/box.py::render" not in go_out
+
+    # 2) Same-named wrapper in another file does not shadow cross-file target with same name
+    js_a = "function load(x) {\n  return backend.load(x);\n}\n"
+    js_b = "function load(x) {\n  return x + 1;\n}\n"
+    evs_js = extract_skeleton(js_a, "web/a.js") + extract_skeleton(js_b, "web/backend.js")
+    edges_js = extract_call_edges(evs_js, {"web/a.js": js_a, "web/backend.js": js_b}, directed=True)
+    assert "web/backend.js::load" in edges_js.get("web/a.js::load", ())
+
+    # 3) Explicit external class Remote().render() links Remote.render, NOT unrelated sole local Local.render
+    src_loc = (
+        "class Local:\n"
+        "    def render(self) -> int:\n"
+        "        return 1\n\n"
+        "def caller() -> int:\n"
+        "    return Remote().render()\n"
+    )
+    src_rem = (
+        "class Remote:\n"
+        "    def render(self) -> int:\n"
+        "        return 2\n"
+    )
+    evs_rm = extract_skeleton(src_loc, "pkg/loc.py") + extract_skeleton(src_rem, "pkg/rem.py")
+    edges_rm = extract_call_edges(evs_rm, {"pkg/loc.py": src_loc, "pkg/rem.py": src_rem}, directed=True)
+    caller_out = set(edges_rm.get("pkg/loc.py::caller", ()))
+    assert "pkg/rem.py::Remote.render" in caller_out
+    assert "pkg/loc.py::Local.render" not in caller_out
+
+    # 4) Private helpers in pkg/__init__.py & 2-char io.py link when imported; __secret stays private
+    src_init = "def _pkg_helper() -> int:\n    return 7\n"
+    src_io = "def _io_read() -> int:\n    return 9\n"
+    src_priv = "def __secret() -> int:\n    return 42\n"
+    src_use = (
+        "from pkg import _pkg_helper\n"
+        "from io import _io_read\n\n"
+        "def run() -> int:\n"
+        "    return _pkg_helper() + _io_read() + __secret()\n"
+    )
+    p_srcs = {
+        "pkg/__init__.py": src_init,
+        "core/io.py": src_io,
+        "other/vault.py": src_priv,
+        "app/use.py": src_use,
+    }
+    p_evs = [e for p, s in p_srcs.items() for e in extract_skeleton(s, p)]
+    p_edges = extract_call_edges(p_evs, p_srcs, directed=True)
+    use_out = set(p_edges.get("app/use.py::run", ()))
+    assert "pkg/__init__.py::_pkg_helper" in use_out
+    assert "core/io.py::_io_read" in use_out
+    assert "other/vault.py::__secret" not in use_out
+
+    # 5) Comment-only `// hit();` and `/* hit(); */` in JS/C never fabricate edges
+    js_caller = "function main() {\n  // hit();\n  /* hit(); */\n  return 0;\n}\n"
+    js_target = "function hit() {\n  return 1;\n}\n"
+    evs_c = extract_skeleton(js_caller, "app/main.js") + extract_skeleton(js_target, "app/hit.js")
+    edges_c = extract_call_edges(evs_c, {"app/main.js": js_caller, "app/hit.js": js_target}, directed=True)
+    assert "app/hit.js::hit" not in edges_c.get("app/main.js::main", ())
+
+    # 6) O(N) scaling check on 400 files sharing method name `render` (no O(N^2) blowup)
+    many_srcs = {
+        f"mod/f{i}.py": (
+            f"class Box{i}:\n"
+            f"    def render(self) -> int:\n"
+            f"        return {i}\n\n"
+            f"    def go(self) -> int:\n"
+            f"        return self.render()\n"
+        )
+        for i in range(400)
+    }
+    many_evs = [e for p, s in many_srcs.items() for e in extract_skeleton(s, p)]
+    t0 = time.perf_counter()
+    many_edges = extract_call_edges(many_evs, many_srcs, directed=True)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0, f"expected linear-time extraction, took {elapsed:.2f}s"
+    assert many_edges.get("mod/f0.py::Box0.go") == ("mod/f0.py::Box0.render",)
+    assert many_edges.get("mod/f399.py::Box399.go") == ("mod/f399.py::Box399.render",)
+
+
+def test_extract_ast_seam_edges_v18_skeptic_regressions():
+    from prism.skeleton import extract_ast_seam_edges
+
+    # 1) Dotted param shadowing, method-scope isolation, class base isolation, sequential import rebinds,
+    #    local variable/lambda/comprehension shadowing, module-level If/Try imports, package __init__ precedence,
+    #    dual pkg/__init__.py symbol + pkg/hit.py submodule, and last-def shadowing!
+    sources = {
+        "a/__init__.py": "class Base:\n    pass\n\ndef hit():\n    return 'a_pkg'\n",
+        "a.py": "def hit():\n    return 'a_mod'\n",
+        "b.py": "class Base:\n    pass\n\ndef hit():\n    return 'b'\n",
+        "pkg/__init__.py": "def hit():\n    return 'pkg_init_hit'\n",
+        "pkg/hit.py": "def other():\n    return 'pkg_sub_other'\n",
+        "pkg/b.py": "def hit():\n    return 'pkg_b'\n",
+        "main.py": (
+            "import a\n"
+            "import pkg.b\n"
+            "from a import Base\n"
+            "from pkg import hit as pkg_hit\n"
+            "if True:\n"
+            "    from b import hit as cond_hit\n\n"
+            "def dotted_shadow(pkg):\n"
+            "    return pkg.b.hit()\n\n"
+            "def seq_rebind():\n"
+            "    import a as x\n"
+            "    v1 = x.hit()\n"
+            "    import b as x\n"
+            "    v2 = x.hit()\n"
+            "    return v1, v2\n\n"
+            "def last_wins_rebind():\n"
+            "    import a as x\n"
+            "    import b as x\n"
+            "    return x.hit()\n\n"
+            "def local_shadow():\n"
+            "    cond_hit = lambda: 0\n"
+            "    return cond_hit()\n\n"
+            "def use_cond_and_pkg():\n"
+            "    return cond_hit(), pkg_hit(), pkg_hit.other(), a.hit()\n\n"
+            "class C(Base):\n"
+            "    def f(self):\n"
+            "        from b import Base\n"
+            "        import a as x\n"
+            "        return x.hit()\n\n"
+            "    def g(self, x):\n"
+            "        return x.hit()\n\n"
+            "def dup():\n"
+            "    return a.hit()\n\n"
+            "def dup():\n"
+            "    return 1\n\n"
+            "def call_dup():\n"
+            "    return dup()\n\n"
+            "def cond_fallback(flag):\n"
+            "    if flag:\n"
+            "        from b import hit as opt_hit\n"
+            "    else:\n"
+            "        opt_hit = None\n"
+            "    return opt_hit()\n"
+        ),
+    }
+    evs = [e for p, s in sources.items() for e in extract_skeleton(s, p)]
+    out_e, _ = extract_ast_seam_edges(evs, sources)
+    dsts = lambda eid: {d for d, _ in out_e.get(eid, ())}
+
+    # Dotted param shadowing blocks pkg.b.hit()
+    assert "pkg/b.py::hit" not in dsts("main.py::dotted_shadow")
+    # Sequential rebind resolves BOTH a and b in order; double import resolves ONLY b
+    assert {"a/__init__.py::hit", "b.py::hit"} <= dsts("main.py::seq_rebind")
+    assert dsts("main.py::last_wins_rebind") == {"b.py::hit"}
+    # Local lambda assignment shadows module import
+    assert "b.py::hit" not in dsts("main.py::local_shadow")
+    # Module-level `if True:` import, package `__init__.py` precedence over `a.py`, and dual `pkg/__init__.py` + `pkg/hit.py`
+    u_dsts = dsts("main.py::use_cond_and_pkg")
+    assert {"b.py::hit", "pkg/__init__.py::hit", "pkg/hit.py::other", "a/__init__.py::hit"} <= u_dsts
+    assert "a.py::hit" not in u_dsts
+    # Class base resolves to `a/__init__.py::Base`, NOT method-local `b.py::Base`; `C.g(self, x)` is NOT polluted by `C.f`!
+    assert "a/__init__.py::Base" in dsts("main.py::C")
+    assert "b.py::Base" not in dsts("main.py::C")
+    assert "a/__init__.py::hit" not in dsts("main.py::C.g")
+    # Duplicate `def dup()` binds caller to the later `dup@L...`, NOT the superseded first one
+    dup_targets = dsts("main.py::call_dup")
+    assert any(t.startswith("main.py::dup@L") for t in dup_targets)
+    assert "main.py::dup" not in dup_targets
+    # Conditional `if flag: from b import hit else: hit = None` preserves import across branches!
+    assert "b.py::hit" in dsts("main.py::cond_fallback")

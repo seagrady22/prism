@@ -34,10 +34,11 @@ into ``prism.stoich``, ``prism.fluor``, ``prism.eidophone``, ``prism.lambdaphone
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
 import math
+from pathlib import Path
 import re
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
@@ -55,6 +56,11 @@ __all__ = [
     "FurnaceResult",
     "ContentionBenchmarkCase",
     "ContentionBenchmarkReport",
+    "WireframeNode",
+    "InflatedSpan",
+    "ResonantTwin",
+    "InflationReport",
+    "PrimeLobeIndex",
     "gorkov_contrast_factor",
     "gorkov_acoustic_focus",
     "parse_furnace_program",
@@ -63,6 +69,11 @@ __all__ = [
     "run_zone_refine_sort",
     "benchmark_contention_sort",
     "analyze_paths_focus",
+    "inflate_spans",
+    "build_prime_lobe_index",
+    "expand_lobe",
+    "find_resonant_twins",
+    "analyze_paths_lobe",
     "format_furnace_report",
 ]
 
@@ -2423,14 +2434,2095 @@ def analyze_paths_focus(
 
 
 # ---------------------------------------------------------------------------
-# 5. Human-Readable Report Formatter
+# 5. Wire-Frame-Gated Thermodynamic Context Inflation (Hydration -> Inflation)
+# ---------------------------------------------------------------------------
+
+_INFLATE_OBLIGATION_RX = re.compile(
+    r"\b(?:raise|except|assert|verify|validate|isfinite|OverflowError|ValueError|"
+    r"PermissionError|OSError|fstat|lstat|O_NOFOLLOW|O_NONBLOCK|eval|exec|system|"
+    r"lock|mutex|atomic|guard|sanitize|overflow|bounds|check|cap|limit|Fraction|fsum)\b"
+)
+_INFLATE_IO_SEAM_RX = re.compile(
+    r"\b(?:os\.open|os\.fstat|os\.lstat|os\.walk|O_NOFOLLOW|O_NONBLOCK|subprocess|"
+    r"unreadable_paths|safe_read_regular_file|safe_collect_source_files|open|socket|eval|exec)\b"
+)
+_INFLATE_FORMATTER_RX = re.compile(r"^(?:format_|render_|to_dict|__repr__|__str__)", re.IGNORECASE)
+_INFLATE_WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+
+
+@dataclass(frozen=True)
+class WireframeNode:
+    """Lightweight structural skeleton node on the crystal wire-frame mesh plane."""
+
+    event_id: str
+    path: str
+    start_line: int
+    end_line: int
+    hop: int
+    tokens: int
+    signature: str
+    state: str  # "PINNED" | "INFLATED_FULL" | "INFLATED_SLICE" | "MESH_ONLY" | "EJECTED_ANTINODE"
+    gorkov_phi: float
+    seam_tension: float
+    next_layer_seams: tuple[str, ...]
+    fluor_tags: tuple[str, ...]
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "path": self.path,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "hop": self.hop,
+            "tokens": self.tokens,
+            "signature": self.signature,
+            "state": self.state,
+            "gorkov_phi": self.gorkov_phi,
+            "seam_tension": self.seam_tension,
+            "next_layer_seams": list(self.next_layer_seams),
+            "fluor_tags": list(self.fluor_tags),
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class InflatedSpan:
+    """Byte-exact full or wire-frame-sliced code span emitted by `inflate_spans`."""
+
+    event_id: str
+    path: str
+    start_line: int
+    end_line: int
+    role: str  # "PIN_SEED" | "INFLATED_FULL" | "INFLATED_SLICE"
+    hop: int
+    tokens: int
+    is_slice: bool
+    line_ranges: tuple[tuple[int, int], ...]
+    text: str
+    gorkov_phi: float
+    seam_tension: float
+    fluor_tags: tuple[str, ...]
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "path": self.path,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "role": self.role,
+            "hop": self.hop,
+            "tokens": self.tokens,
+            "is_slice": self.is_slice,
+            "line_ranges": [[a, b] for a, b in self.line_ranges],
+            "text": self.text,
+            "gorkov_phi": self.gorkov_phi,
+            "seam_tension": self.seam_tension,
+            "fluor_tags": list(self.fluor_tags),
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class ResonantTwin:
+    """Structural twin sharing a rare-prime chord with the Core outside the direct call lobe."""
+
+    event_id: str
+    path: str
+    start_line: int
+    end_line: int
+    resonance_score: float
+    shared_primes: int
+    tokens: int
+    signature: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "path": self.path,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "resonance_score": self.resonance_score,
+            "shared_primes": self.shared_primes,
+            "tokens": self.tokens,
+            "signature": self.signature,
+        }
+
+
+@dataclass(frozen=True)
+class InflationReport:
+    """Result of wire-frame-gated thermodynamic inflation or bounded-plasma prime-lobe expansion."""
+
+    seed_ids: tuple[str, ...]
+    missing_seed_ids: tuple[str, ...]
+    inflated_ids: tuple[str, ...]
+    sliced_ids: tuple[str, ...]
+    mesh_only_ids: tuple[str, ...]
+    ejected_antinode_ids: tuple[str, ...]
+    spans: tuple[InflatedSpan, ...]
+    wireframe_mesh: tuple[WireframeNode, ...]
+    seed_tokens: int
+    delta_tokens: int
+    total_tokens: int
+    delta_budget_tokens: int
+    max_hops: int
+    steps_executed: int
+    max_steps: int
+    initial_tension: float
+    final_tension: float
+    delta_g_final: float
+    quench_reason: str
+    mode: str = "tension"
+    knob: float = 1.0
+    negative_space_ratio: float = 0.0
+    composites_admitted: int = 0
+    primes_admitted: int = 0
+    resonant_twins: tuple[ResonantTwin, ...] = ()
+
+    def render_text(self) -> str:
+        """Render verbatim inflated spans followed by the next-layer wire-frame mesh boundary."""
+        parts: list[str] = []
+        for sp in self.spans:
+            if sp.fluor_tags:
+                tag_s = f" fluor={','.join(sp.fluor_tags)}"
+            elif sp.role == "PIN_SEED":
+                tag_s = " DARK(PIN)"
+            else:
+                tag_s = " DARK"
+            rng_s = ",".join(f"L{a}-{b}" for a, b in sp.line_ranges)
+            parts.append(
+                f"### [{sp.role} hop={sp.hop}] {sp.event_id} ({rng_s}, {sp.tokens} tok{tag_s})\n{sp.text}"
+            )
+        mesh_tail = [w for w in self.wireframe_mesh if w.state in ("MESH_ONLY", "EJECTED_ANTINODE")]
+        if mesh_tail:
+            mesh_lines = ["### [WIREFRAME MESH BOUNDARY — next-layer skeleton plane]"]
+            for w in mesh_tail:
+                nxt = f" -> {', '.join(w.next_layer_seams[:3])}" if w.next_layer_seams else ""
+                mesh_lines.append(
+                    f"  [{w.state:16s} h{w.hop}] {w.event_id} ({w.tokens}t, Phi={w.gorkov_phi:+.2f}): {w.signature}{nxt}"
+                )
+            parts.append("\n".join(mesh_lines))
+        if self.resonant_twins:
+            res_lines = ["### [RARE-PRIME CHORD RESONANCE TWINS — zero direct call edge]"]
+            for tw in self.resonant_twins:
+                res_lines.append(
+                    f"  [RESONANCE cos={tw.resonance_score:.2f} shared={tw.shared_primes}] "
+                    f"{tw.event_id} ({tw.tokens}t): {tw.signature}"
+                )
+            parts.append("\n".join(res_lines))
+        return "\n\n".join(parts)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seed_ids": list(self.seed_ids),
+            "missing_seed_ids": list(self.missing_seed_ids),
+            "inflated_ids": list(self.inflated_ids),
+            "sliced_ids": list(self.sliced_ids),
+            "mesh_only_ids": list(self.mesh_only_ids),
+            "ejected_antinode_ids": list(self.ejected_antinode_ids),
+            "spans": [sp.to_dict() for sp in self.spans],
+            "wireframe_mesh": [w.to_dict() for w in self.wireframe_mesh],
+            "seed_tokens": self.seed_tokens,
+            "delta_tokens": self.delta_tokens,
+            "total_tokens": self.total_tokens,
+            "delta_budget_tokens": self.delta_budget_tokens,
+            "max_hops": self.max_hops,
+            "steps_executed": self.steps_executed,
+            "max_steps": self.max_steps,
+            "initial_tension": self.initial_tension,
+            "final_tension": self.final_tension,
+            "delta_g_final": self.delta_g_final,
+            "quench_reason": self.quench_reason,
+            "mode": self.mode,
+            "knob": self.knob,
+            "negative_space_ratio": self.negative_space_ratio,
+            "composites_admitted": self.composites_admitted,
+            "primes_admitted": self.primes_admitted,
+            "resonant_twins": [tw.to_dict() for tw in self.resonant_twins],
+        }
+
+
+_AT_LINE_RX = re.compile(r"@L\d+")
+_INFLATE_LANG_FAMILIES: Mapping[str, str] = MappingProxyType(
+    {
+        ".py": "python", ".pyi": "python", ".pyw": "python",
+        ".js": "js_ts", ".jsx": "js_ts", ".mjs": "js_ts", ".cjs": "js_ts",
+        ".ts": "js_ts", ".tsx": "js_ts", ".mts": "js_ts", ".cts": "js_ts",
+        ".c": "c_cpp", ".h": "c_cpp", ".cc": "c_cpp", ".cpp": "c_cpp", ".cxx": "c_cpp", ".hh": "c_cpp", ".hpp": "c_cpp",
+        ".rs": "rust", ".go": "go", ".java": "java", ".kt": "kotlin", ".swift": "swift", ".rb": "ruby", ".cs": "csharp",
+    }
+)
+
+
+def _inflate_short_name(ev: Any) -> str:
+    eid = str(ev.event_id)
+    if "::" in eid:
+        return _AT_LINE_RX.sub("", eid.rsplit("::", 1)[1])
+    return str(ev.name)
+
+
+def _inflate_lang_family(path: str) -> str:
+    ext = Path(path).suffix.lower()
+    return _INFLATE_LANG_FAMILIES.get(ext, ext)
+
+
+def _inflate_span_bounds(
+    ev: Any,
+    events_by_path: Mapping[str, Sequence[Any]],
+    total_lines: int,
+) -> tuple[int, int]:
+    start = max(1, int(ev.start_line))
+    end = max(start, int(ev.end_line))
+    if getattr(ev, "kind", "") == "class" or int(getattr(ev, "container_end_line", 0)) > end:
+        end = max(
+            [end, int(getattr(ev, "container_end_line", end))]
+            + [
+                int(m.end_line)
+                for m in events_by_path.get(ev.path, ())
+                if str(m.event_id).startswith(str(ev.event_id) + ".")
+            ]
+        )
+    return start, min(total_lines, end)
+
+
+def _join_raw_span_lines(raw_lines: Sequence[str]) -> str:
+    """Join lines from `str.splitlines(keepends=True)` preserving every internal LF/CRLF/CR ending verbatim
+    while stripping only the final line's trailing line break."""
+    if not raw_lines:
+        return ""
+    head = "".join(raw_lines[:-1])
+    last = raw_lines[-1]
+    if last.endswith("\r\n"):
+        last = last[:-2]
+    elif last.endswith(("\n", "\r")):
+        last = last[:-1]
+    return head + last
+
+
+def _build_ast_scoped_seam_edges(
+    events: Sequence[Any],
+    sources_by_path: Mapping[str, str],
+) -> tuple[dict[str, list[tuple[str, str]]], dict[str, list[tuple[str, str]]]]:
+    """Delegate to the shared cross-file AST-scoped seam resolver in `prism.skeleton` (0 cycles)."""
+    from prism.skeleton import extract_ast_seam_edges
+
+    return extract_ast_seam_edges(events, sources_by_path)
+
+
+def _slice_monolith_span(
+    body_lines: Sequence[str],
+    start_line: int,
+    *,
+    max_slice_tokens: int,
+    seam_names: Sequence[str],
+    task_terms: set[str],
+    newline: str = "\n",
+    comment_prefix: str = "#",
+    excluded_rel_lines: set[int] | None = None,
+    raw_body_lines: Sequence[str] | None = None,
+) -> tuple[str, tuple[tuple[int, int], ...], int]:
+    """Extract byte-exact signature + hot colliding sub-spans strictly within `max_slice_tokens`."""
+    from prism.skeleton import estimate_tokens
+
+    total = len(body_lines)
+    if total == 0:
+        return "", (), 0
+    excl = excluded_rel_lines or set()
+
+    # 1) Anchor actual declaration header (skip leading comments/decorators before finding signature end!)
+    decl_start = 0
+    for idx in range(min(total, 20)):
+        st_l = body_lines[idx].strip()
+        if not st_l or st_l.startswith(("#", "//", "/*", "*")):
+            continue
+        if st_l.startswith("@"):
+            continue
+        decl_start = idx
+        break
+    hdr_end = decl_start
+    for idx in range(decl_start, min(total, decl_start + 16)):
+        hdr_end = idx
+        stripped = body_lines[idx].strip()
+        if stripped.endswith((":", "{")):
+            break
+
+    # 2) Score body lines for seam/obligation/call/task collision hotness
+    seam_rx_parts = [re.escape(s) for s in seam_names if len(s) >= 3][:24]
+    seam_rx = re.compile(r"\b(?:" + "|".join(seam_rx_parts) + r")\b") if seam_rx_parts else None
+
+    line_scores: list[tuple[float, int]] = []
+    for idx in range(hdr_end + 1, total):
+        if idx in excl:
+            continue
+        ln = body_lines[idx]
+        s = ln.strip()
+        if not s or s.startswith(("#", "//")):
+            continue
+        score = 0.0
+        if _INFLATE_IO_SEAM_RX.search(ln):
+            score += 3.0
+        if _INFLATE_OBLIGATION_RX.search(ln):
+            score += 2.0
+        if seam_rx is not None and seam_rx.search(ln):
+            score += 2.2
+        if task_terms:
+            toks = {t.lower() for t in _INFLATE_WORD_RX.findall(ln)}
+            score += 2.5 * len(toks & task_terms)
+        if score == 0.0:
+            if s.startswith(("return ", "return\n")) or s == "return":
+                score = 0.6
+            elif s.startswith(("if ", "elif ", "for ", "while ", "match ", "try:")):
+                score = 0.35
+        if score > 0.0:
+            line_scores.append((score, idx))
+
+    line_scores.sort(key=lambda t: (-t[0], t[1]))
+
+    def _split_excl(a: int, b: int) -> list[tuple[int, int]]:
+        if not excl:
+            return [(a, b)]
+        segs: list[tuple[int, int]] = []
+        seg_s: int | None = None
+        for i in range(a, b + 1):
+            if i in excl:
+                if seg_s is not None:
+                    segs.append((seg_s, i - 1))
+                    seg_s = None
+            elif seg_s is None:
+                seg_s = i
+        if seg_s is not None:
+            segs.append((seg_s, b))
+        return segs
+
+    chosen_ranges: list[tuple[int, int]] = _split_excl(decl_start, hdr_end) or [(decl_start, hdr_end)]
+
+    def _merge(rngs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        if not rngs:
+            return []
+        srt = sorted(rngs)
+        merged = [srt[0]]
+        for a, b in srt[1:]:
+            pa, pb = merged[-1]
+            # Never bridge across explicitly excluded (already-admitted) lines
+            if a <= pb + 2 and not any(k in excl for k in range(pb + 1, a)):
+                merged[-1] = (pa, max(pb, b))
+            else:
+                merged.append((a, b))
+        return merged
+
+    def _render(rngs: list[tuple[int, int]]) -> tuple[str, int]:
+        if raw_body_lines is not None and len(raw_body_lines) == total:
+            seg_texts: list[str] = []
+            for idx_r, (a, b) in enumerate(rngs):
+                if idx_r > 0:
+                    gap = a - rngs[idx_r - 1][1] - 1
+                    if gap > 0:
+                        seg_texts.append(f"    {comment_prefix} ... [{gap} lines elided on wire-frame mesh] ...")
+                seg_texts.append(_join_raw_span_lines(raw_body_lines[a : b + 1]))
+            txt = newline.join(seg_texts)
+            return txt, estimate_tokens(txt)
+        chunks: list[str] = []
+        for idx_r, (a, b) in enumerate(rngs):
+            if idx_r > 0:
+                gap = a - rngs[idx_r - 1][1] - 1
+                if gap > 0:
+                    chunks.append(f"    {comment_prefix} ... [{gap} lines elided on wire-frame mesh] ...")
+            chunks.extend(body_lines[a : b + 1])
+        txt = newline.join(chunks)
+        return txt, estimate_tokens(txt)
+
+    cur_text, cur_toks = _render(chosen_ranges)
+    if cur_toks > max_slice_tokens:
+        chosen_ranges = [(decl_start, decl_start)]
+        cur_text, cur_toks = _render(chosen_ranges)
+    if cur_toks > max_slice_tokens:
+        # Hard-cap even an ultra-long single signature line (e.g. 100 params on 1 line) to <= max_slice_tokens!
+        max_chars = max(16, max_slice_tokens * 3)
+        trimmed = cur_text[:max_chars].rstrip()
+        while estimate_tokens(trimmed + " ..."):
+            if estimate_tokens(trimmed + " ...") <= max_slice_tokens or len(trimmed) <= 8:
+                break
+            trimmed = trimmed[: max(8, int(len(trimmed) * 0.8))].rstrip()
+        cur_text = trimmed + " ..."
+        cur_toks = estimate_tokens(cur_text)
+        if cur_toks > max_slice_tokens:
+            return "", (), 0
+        abs_ranges = ((start_line + decl_start, start_line + decl_start),)
+        return cur_text, abs_ranges, cur_toks
+
+    # Greedily add +/-2 line hot slices strictly within max_slice_tokens
+    for _score, idx in line_scores:
+        cand_a = max(0, idx - 1)
+        cand_b = min(total - 1, idx + 2)
+        add_segs = _split_excl(cand_a, cand_b)
+        if not add_segs:
+            continue
+        trial = _merge(chosen_ranges + add_segs)
+        t_txt, t_toks = _render(trial)
+        if t_toks <= max_slice_tokens:
+            chosen_ranges = trial
+            cur_text, cur_toks = t_txt, t_toks
+        if cur_toks >= max_slice_tokens - 16:
+            break
+
+    abs_ranges = tuple((start_line + a, start_line + b) for a, b in chosen_ranges)
+    return cur_text, abs_ranges, cur_toks
+
+
+def inflate_spans(
+    events: Sequence[Any],
+    sources_by_path: Mapping[str, str],
+    seed_ids: Sequence[str],
+    *,
+    delta_budget_tokens: int = 2400,
+    max_hops: int = 2,
+    max_steps: int = 16,
+    max_single_span_tokens: int = 1200,
+    max_slice_tokens: int = 550,
+    min_tension: float = 1.5,
+    task: str = "",
+    include_callers: bool = False,
+    mode: str = "tension",
+    knob: float = 0.5,
+    include_resonance: bool = False,
+    resonance_threshold: float = 0.35,
+    max_resonance: int = 5,
+) -> InflationReport:
+    """Wire-frame-gated thermodynamic context inflation (`mode="tension"`) or bounded-plasma
+    prime-lobe expansion (`mode="lobe"`, space/time `knob` in `[0.0, 1.0]`).
+
+    Starts from cold-pinned `seed_ids`, maps the next-layer structural wire-frame / Roche lobe
+    BEFORE expanding solid bodies, slices giant monolith callees (`> max_single_span_tokens`)
+    into byte-exact hot sub-spans, ejects compressible boilerplate to `ANTINODE` mesh stubs
+    via Gor'kov `FOCUS`, and halts cleanly on equilibrium or budget/step cap.
+    """
+    if mode not in ("tension", "lobe"):
+        raise ValueError(f"mode must be 'tension' or 'lobe', got {mode!r}")
+    if not isinstance(include_resonance, bool):
+        raise ValueError("include_resonance must be bool")
+    # Unconditionally validate shared parameters regardless of active mode/flags!
+    min_t = _finite_float(min_tension, label="min_tension")
+    if min_t < 0.0:
+        raise ValueError("min_tension must be >= 0")
+    knob_v = _finite_float(knob, label="knob")
+    if not (0.0 <= knob_v <= 1.0):
+        raise ValueError("knob must be a finite float in [0.0, 1.0]")
+    res_thr = _finite_float(resonance_threshold, label="resonance_threshold")
+    if not (0.0 < res_thr <= 1.0):
+        raise ValueError("resonance_threshold must be in (0, 1]")
+    max_res = _strict_int(max_resonance, label="max_resonance")
+    if max_res < 0 or max_res > 64:
+        raise ValueError("max_resonance must be in [0, 64]")
+
+    if mode == "lobe":
+        return expand_lobe(
+            events,
+            sources_by_path,
+            seed_ids,
+            delta_budget_tokens=delta_budget_tokens,
+            knob=knob_v,
+            max_hops=max_hops,
+            max_steps=max_steps,
+            max_single_span_tokens=max_single_span_tokens,
+            max_slice_tokens=max_slice_tokens,
+            task=task,
+            include_callers=include_callers,
+            include_resonance=include_resonance,
+            resonance_threshold=res_thr,
+            max_resonance=max_res,
+        )
+
+    from prism.fluor import tag_source_fluorophores
+    from prism.skeleton import estimate_tokens, split_source_lines
+    from prism.thermo import compute_information_profile
+
+    if isinstance(events, (str, bytes, bytearray)) or not isinstance(events, Sequence):
+        raise ValueError("events must be a sequence of SkeletonEvent objects")
+    if not isinstance(sources_by_path, Mapping):
+        raise ValueError("sources_by_path must be a mapping of path -> source text")
+    if isinstance(seed_ids, (str, bytes, bytearray)) or not isinstance(seed_ids, Sequence) or not seed_ids:
+        raise ValueError("seed_ids must be a non-empty sequence of event_id strings")
+    if any(not isinstance(s, str) or not s.strip() for s in seed_ids):
+        raise ValueError("seed_ids must contain only non-empty strings")
+
+    delta_budget = _strict_int(delta_budget_tokens, label="delta_budget_tokens")
+    if delta_budget < 0 or delta_budget > 1_000_000:
+        raise ValueError("delta_budget_tokens must be in [0, 1_000_000]")
+    hops_cap = _strict_int(max_hops, label="max_hops")
+    if hops_cap < 0 or hops_cap > 6:
+        raise ValueError("max_hops must be in [0, 6]")
+    steps_cap = _strict_int(max_steps, label="max_steps")
+    if steps_cap < 1 or steps_cap > 256:
+        raise ValueError("max_steps must be in [1, 256]")
+    single_cap = _strict_int(max_single_span_tokens, label="max_single_span_tokens")
+    if single_cap < 32:
+        raise ValueError("max_single_span_tokens must be >= 32")
+    slice_cap = _strict_int(max_slice_tokens, label="max_slice_tokens")
+    if slice_cap < 32:
+        raise ValueError("max_slice_tokens must be >= 32")
+    if not isinstance(task, str):
+        raise ValueError("task must be str")
+    if not isinstance(include_callers, bool):
+        raise ValueError("include_callers must be bool")
+
+    ev_by_id: dict[str, Any] = {e.event_id: e for e in events}
+    events_by_path: dict[str, list[Any]] = defaultdict(list)
+    suffix_matches: dict[str, list[Any]] = defaultdict(list)
+    for e in events:
+        events_by_path[e.path].append(e)
+        if e.event_id.startswith(e.path):
+            suf = e.event_id[len(e.path) :]
+            if suf:
+                suffix_matches[suf].append(e)
+
+    lines_by_path: dict[str, list[str]] = {
+        p: split_source_lines(src) for p, src in sources_by_path.items()
+    }
+    raw_lines_by_path: dict[str, list[str]] = {
+        p: src.splitlines(keepends=True) for p, src in sources_by_path.items()
+    }
+    newline_by_path: dict[str, str] = {
+        p: ("\r\n" if "\r\n" in src else "\n") for p, src in sources_by_path.items()
+    }
+    comment_prefix_by_path: dict[str, str] = {
+        p: ("#" if _inflate_lang_family(p) in ("python", "ruby") else "//")
+        for p in sources_by_path
+    }
+
+    # Resolve seed_ids (supports exact IDs and unambiguous ::suffix IDs just like hydrate_spans)
+    pinned_ids: list[str] = []
+    missing_seeds: list[str] = []
+    seen_seeds: set[str] = set()
+    for raw_sid in seed_ids:
+        ev = ev_by_id.get(raw_sid)
+        if ev is None and raw_sid in suffix_matches and len(suffix_matches[raw_sid]) == 1:
+            ev = suffix_matches[raw_sid][0]
+        if ev is None or ev.path not in lines_by_path:
+            missing_seeds.append(raw_sid)
+            continue
+        if ev.event_id not in seen_seeds:
+            seen_seeds.add(ev.event_id)
+            pinned_ids.append(ev.event_id)
+
+    if not pinned_ids:
+        raise ValueError(f"none of seed_ids resolved in events/sources_by_path: {list(seed_ids)!r}")
+
+    out_edges, in_edges = _build_ast_scoped_seam_edges(events, sources_by_path)
+    task_terms = {t.lower() for t in _INFLATE_WORD_RX.findall(task)} if task.strip() else set()
+
+    body_cache: dict[str, tuple[list[str], str, int, int, int]] = {}
+    parent_except_cache: dict[str, bool] = {}
+
+    def _get_span(eid: str) -> tuple[list[str], str, int, int, int]:
+        cached = body_cache.get(eid)
+        if cached is not None:
+            return cached
+        ev = ev_by_id[eid]
+        flines = lines_by_path.get(ev.path, [])
+        raw_flines = raw_lines_by_path.get(ev.path, [])
+        st, en = _inflate_span_bounds(ev, events_by_path, len(flines))
+        blines = flines[st - 1 : en]
+        raw_blines = raw_flines[st - 1 : en]
+        if raw_blines and len(raw_blines) == len(blines):
+            text = _join_raw_span_lines(raw_blines)
+        else:
+            nl = newline_by_path.get(ev.path, "\n")
+            text = nl.join(blines)
+        toks = estimate_tokens(text)
+        res = (blines, text, st, en, toks)
+        body_cache[eid] = res
+        return res
+
+    def _parent_has_except(pid: str) -> bool:
+        val = parent_except_cache.get(pid)
+        if val is None:
+            val = "except " in _get_span(pid)[1]
+            parent_except_cache[pid] = val
+        return val
+
+    # Track admitted full-span line intervals per file to prevent overlapping class/method double-charging
+    admitted_full_intervals: dict[str, list[tuple[int, int]]] = defaultdict(list)
+
+    def _mark_covered_children(path: str, ranges: Sequence[tuple[int, int]], hop: int) -> None:
+        """Any event strictly contained inside already-emitted line ranges is covered at 0 extra tokens."""
+        for a, b in ranges:
+            admitted_full_intervals[path].append((a, b))
+        for other in events_by_path.get(path, ()):
+            oid = other.event_id
+            if oid in admitted:
+                continue
+            _, _, ost, oen, _ = _get_span(oid)
+            if any(a <= ost and oen <= b for a, b in ranges):
+                admitted.add(oid)
+                hop_map[oid] = hop
+
+    def _overlapping_excluded_rel(path: str, st: int, en: int) -> set[int]:
+        """Return relative 0-based line indices in `[st, en]` already covered by admitted spans in `path`."""
+        excl: set[int] = set()
+        for a, b in admitted_full_intervals.get(path, ()):
+            ov_a = max(st, a)
+            ov_b = min(en, b)
+            if ov_a <= ov_b:
+                for abs_ln in range(ov_a, ov_b + 1):
+                    excl.add(abs_ln - st)
+        return excl
+
+    # 1. PIN(seed): freeze cold seed spans verbatim (deduplicating overlapping seeds like class + method!)
+    admitted: set[str] = set(pinned_ids)
+    hop_map: dict[str, int] = {sid: 0 for sid in pinned_ids}
+    spans_out: list[InflatedSpan] = []
+    mesh_by_id: dict[str, WireframeNode] = {}
+    seed_tokens = 0
+
+    seed_emit_order = sorted(
+        pinned_ids,
+        key=lambda sid: (
+            -(_get_span(sid)[3] - _get_span(sid)[2]),
+            pinned_ids.index(sid),
+        ),
+    )
+    for sid in seed_emit_order:
+        ev = ev_by_id[sid]
+        blines, text, st, en, toks = _get_span(sid)
+        nxt_seams = tuple(dict.fromkeys(cid for cid, _ in out_edges.get(sid, ()) if cid in ev_by_id))
+        excl_seed = _overlapping_excluded_rel(ev.path, st, en)
+        if blines and len(excl_seed) >= len(blines):
+            # Strictly contained inside an enclosing pinned seed (e.g. ::C and ::C.f): avoid duplicate text/tokens!
+            mesh_by_id[sid] = WireframeNode(
+                event_id=sid, path=ev.path, start_line=st, end_line=en,
+                hop=0, tokens=toks, signature=ev.signature, state="PINNED",
+                gorkov_phi=0.0, seam_tension=0.0, next_layer_seams=nxt_seams,
+                fluor_tags=(), reason="pinned_seed_covered",
+            )
+            continue
+        seed_tokens += toks
+        spans_out.append(
+            InflatedSpan(
+                event_id=sid,
+                path=ev.path,
+                start_line=st,
+                end_line=en,
+                role="PIN_SEED",
+                hop=0,
+                tokens=toks,
+                is_slice=False,
+                line_ranges=((st, en),),
+                text=text,
+                gorkov_phi=0.0,
+                seam_tension=0.0,
+                fluor_tags=(),
+                reason="pinned_seed",
+            )
+        )
+        mesh_by_id[sid] = WireframeNode(
+            event_id=sid,
+            path=ev.path,
+            start_line=st,
+            end_line=en,
+            hop=0,
+            tokens=toks,
+            signature=ev.signature,
+            state="PINNED",
+            gorkov_phi=0.0,
+            seam_tension=0.0,
+            next_layer_seams=nxt_seams,
+            fluor_tags=(),
+            reason="pinned_seed",
+        )
+        _mark_covered_children(ev.path, ((st, en),), 0)
+
+    # Cache intrinsic per-candidate scores so frontier loops don't recompute thermo/fluor profiles repeatedly
+    static_score_cache: dict[
+        str,
+        tuple[float, int, int, int, bool, bool, bool, bool, bool, bool, tuple[str, ...], float, float],
+    ] = {}
+
+    def _get_static_score(
+        cand_id: str,
+    ) -> tuple[float, int, int, int, bool, bool, bool, bool, bool, bool, tuple[str, ...], float, float]:
+        cached = static_score_cache.get(cand_id)
+        if cached is not None:
+            return cached
+        ev = ev_by_id[cand_id]
+        name = _inflate_short_name(ev)
+        blines, body, _st, _en, toks = _get_span(cand_id)
+        toks = max(1, toks)
+        non_empty_cnt = sum(1 for ln in blines if ln.strip() and not ln.strip().startswith("#"))
+
+        # FOCUS(gorkov): per-function stiffness vs compressible boilerplate/formatter/dataclass
+        prof = compute_information_profile(body)
+        n_obl = len(_INFLATE_OBLIGATION_RX.findall(body))
+        is_formatter = bool(_INFLATE_FORMATTER_RX.match(name))
+        is_dataclass_stub = (
+            ev.kind == "class"
+            and "@dataclass" in body
+            and "def " not in body.replace("def to_dict", "")
+        )
+        beta_p = max(0.08, 1.0 - float(prof.kolmogorov_ratio))
+        logic_boost = min(0.55, 0.08 * n_obl + (0.15 if non_empty_cnt >= 15 else 0.0))
+        rho_p = max(0.15, 0.45 + 1.05 * float(prof.surprise_density) + logic_boost)
+        if is_formatter or is_dataclass_stub:
+            beta_p = max(0.85, min(1.0, beta_p + 0.35))
+            rho_p = min(0.75, max(0.15, rho_p - 0.35))
+        phi = gorkov_contrast_factor(rho_p, beta_p, rho_0=1.0, beta_0=0.65)
+
+        has_io_seam = bool(_INFLATE_IO_SEAM_RX.search(body))
+        cand_has_raise = bool(re.search(r"\b(?:raise|fsum|OverflowError|ValueError|OSError)\b", body))
+        is_private_helper = name.startswith("_") and not name.startswith("__")
+        has_fraction = "Fraction" in body
+
+        # RADIATE: fluorophore epitopes on candidate
+        fp = tag_source_fluorophores(body, ev.path)
+        active_tags = tuple(
+            tag for tag in ("BFP", "CFP", "GFP", "YFP", "OFP", "RFP")
+            if fp.raw_epitope_counts.get(tag, 0) > 0
+        )
+        fluor_weight = (
+            0.35 * min(4, fp.raw_epitope_counts.get("BFP", 0))
+            + 0.45 * min(4, fp.raw_epitope_counts.get("YFP", 0))
+            + 0.55 * min(3, fp.raw_epitope_counts.get("RFP", 0))
+            + 0.20 * min(4, fp.raw_epitope_counts.get("GFP", 0))
+            + 0.25 * min(3, fp.raw_epitope_counts.get("CFP", 0))
+        )
+
+        task_bonus = 0.0
+        if task_terms:
+            cand_toks = {t.lower() for t in _INFLATE_WORD_RX.findall(name + " " + ev.signature)}
+            task_bonus = 1.2 * min(3, len(cand_toks & task_terms))
+
+        res = (
+            phi, toks, non_empty_cnt, n_obl, is_formatter, is_dataclass_stub,
+            has_io_seam, cand_has_raise, is_private_helper, has_fraction,
+            active_tags, fluor_weight, task_bonus,
+        )
+        static_score_cache[cand_id] = res
+        return res
+
+    def _score_candidate(
+        cand_id: str,
+        parents: Sequence[tuple[str, str]],
+        hop: int,
+    ) -> tuple[float, float, int, tuple[str, ...], tuple[str, ...], str]:
+        ev = ev_by_id[cand_id]
+        (
+            phi, toks, non_empty_cnt, n_obl, is_formatter, is_dataclass_stub,
+            has_io_seam, cand_has_raise, is_private_helper, has_fraction,
+            active_tags, fluor_weight, task_bonus,
+        ) = _get_static_score(cand_id)
+
+        # Next-layer wire-frame seams visible from this candidate (crystal mesh plane!)
+        nxt_seams = tuple(
+            dict.fromkeys(
+                cid for cid, _ in out_edges.get(cand_id, ()) if cid in ev_by_id and cid not in admitted
+            )
+        )
+
+        # CLASH: seam tension across parent <-> candidate boundary
+        cross_file = any(ev_by_id[pid].path != ev.path for pid, _ in parents)
+        parent_has_except = any(_parent_has_except(pid) for pid, _ in parents)
+        exception_seam = 1.5 if (parent_has_except and (cand_has_raise or has_io_seam)) else 0.0
+        io_bonus = 1.4 if has_io_seam else 0.0
+
+        # Distinguish private short scalar helpers (_finite_float) from public domain formulas (gorkov_contrast_factor)
+        if (
+            is_private_helper
+            and non_empty_cnt <= 12
+            and not cross_file
+            and not has_io_seam
+            and n_obl <= 3
+            and not has_fraction
+        ):
+            helper_scale = 0.25
+        else:
+            helper_scale = 1.0
+
+        # Wire-frame bridge bonus: if next-layer mesh connects to a cross-file seam, surface the bridge!
+        next_cross = any(ev_by_id[ns].path != ev.path for ns in nxt_seams)
+        bridge_bonus = 0.55 if (hop < hops_cap and next_cross) else 0.0
+
+        base_seam = (1.8 if cross_file else 1.0) * (1.0 + 0.35 * (len(parents) - 1))
+        seam_tension = (
+            (base_seam + exception_seam + io_bonus + fluor_weight + task_bonus + bridge_bonus)
+            * (0.78 ** (hop - 1))
+            * helper_scale
+        )
+        if is_formatter or is_dataclass_stub:
+            seam_tension *= 0.2
+
+        reason = ",".join(dict.fromkeys(r for _, r in parents))
+        if exception_seam > 0.0:
+            reason += "+exc_seam"
+        if has_io_seam:
+            reason += "+io_seam"
+        if cross_file:
+            reason += "+cross_file"
+        return phi, seam_tension, toks, active_tags, nxt_seams, reason
+
+    def _build_frontier() -> dict[str, list[tuple[str, str]]]:
+        fr: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for aid in sorted(admitted):
+            h = hop_map[aid]
+            if h >= hops_cap:
+                continue
+            for cid, rsn in out_edges.get(aid, ()):
+                if cid not in admitted and cid not in ejected_ids and cid in ev_by_id:
+                    fr[cid].append((aid, rsn))
+            if include_callers:
+                for cid, rsn in in_edges.get(aid, ()):
+                    if cid not in admitted and cid not in ejected_ids and cid in ev_by_id:
+                        fr[cid].append((aid, rsn))
+        return fr
+
+    delta_used = 0
+    ejected_ids: set[str] = set()  # Strictly intrinsic ANTINODEs (phi <= 0); below_pawl stays reconsiderable!
+    sliced_ids: list[str] = []
+    inflated_ids: list[str] = []
+    initial_tension = 0.0
+    final_tension = 0.0
+    delta_g = -1.0
+    quench_reason = "QUENCH_SELF_CONTAINED"
+    steps_executed = 0
+
+    # Iterative Wire-Frame-Gated Furnace Inflation Loop
+    while steps_executed < steps_cap:
+        steps_executed += 1
+
+        frontier = _build_frontier()
+        if not frontier:
+            final_tension = 0.0
+            delta_g = -1.0
+            quench_reason = "QUENCH_CLOSED_SEAMS" if (inflated_ids or sliced_ids) else "QUENCH_SELF_CONTAINED"
+            break
+
+        # Score frontier and populate the Wire-Frame Mesh Plane BEFORE inflating solid volume!
+        nodes: list[tuple[float, float, float, int, str, int, tuple[str, ...], tuple[str, ...], str]] = []
+        total_node_tension = 0.0
+
+        for cid, parents in sorted(frontier.items()):
+            hop = min(hop_map[pid] for pid, _ in parents) + 1
+            phi, tension, toks, tags, nxt_seams, rsn = _score_candidate(cid, parents, hop)
+            ev = ev_by_id[cid]
+            _, _, st, en, _ = _get_span(cid)
+
+            if phi <= 0.0:
+                ejected_ids.add(cid)
+                mesh_by_id[cid] = WireframeNode(
+                    event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                    tokens=toks, signature=ev.signature, state="EJECTED_ANTINODE",
+                    gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                    fluor_tags=tags, reason=f"antinode({rsn})",
+                )
+                continue
+
+            if tension < min_t:
+                # Keep out of `ejected_ids` so additional admitted parents can raise its tension later!
+                mesh_by_id[cid] = WireframeNode(
+                    event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                    tokens=toks, signature=ev.signature, state="MESH_ONLY",
+                    gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                    fluor_tags=tags, reason=f"below_pawl({rsn})",
+                )
+                continue
+
+            total_node_tension += tension
+            # Effective cost for utility ranking recognizes monolith slicing cap!
+            eff_toks = min(toks, slice_cap) if toks > single_cap else toks
+            util = tension / (1.0 + math.log2(max(2.0, eff_toks / 40.0)))
+            nodes.append((util, tension, phi, toks, cid, hop, tags, nxt_seams, rsn))
+            mesh_by_id[cid] = WireframeNode(
+                event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                tokens=toks, signature=ev.signature, state="MESH_ONLY",
+                gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                fluor_tags=tags, reason=rsn,
+            )
+
+        if steps_executed == 1:
+            initial_tension = total_node_tension
+        final_tension = total_node_tension
+
+        if not nodes:
+            delta_g = -max(0.5, 1.0 - (delta_used / max(1, delta_budget)) if delta_budget > 0 else 1.0)
+            quench_reason = "QUENCH_SELF_CONTAINED" if not (inflated_ids or sliced_ids) else "QUENCH_PAWL_CONVERGED"
+            break
+
+        if delta_budget == 0:
+            delta_g = -1.0
+            quench_reason = "QUENCH_BUDGET_CAP"
+            break
+
+        # RATCHET: pick highest utility-per-token NODE; monoliths (> single_cap or > remaining) get wire-frame sliced!
+        nodes.sort(key=lambda t: (-t[0], -t[1], t[4]))
+        admitted_this_step = False
+
+        for util, tension, phi, toks, cid, hop, tags, nxt_seams, rsn in nodes:
+            remaining = delta_budget - delta_used
+            if remaining <= 0:
+                break
+            ev = ev_by_id[cid]
+            blines, body, st, en, _ = _get_span(cid)
+            nl = newline_by_path.get(ev.path, "\n")
+            cp = comment_prefix_by_path.get(ev.path, "#")
+            excl_rel = _overlapping_excluded_rel(ev.path, st, en)
+
+            # If this span is empty, skip without admitting; if completely covered by an enclosing span, mark covered!
+            if not blines:
+                continue
+            if len(excl_rel) >= len(blines):
+                admitted.add(cid)
+                hop_map[cid] = hop
+                continue
+
+            if not excl_rel and toks <= single_cap and toks <= remaining:
+                # Full solid inflation inside the wire-frame plane
+                admitted.add(cid)
+                hop_map[cid] = hop
+                inflated_ids.append(cid)
+                delta_used += toks
+                spans_out.append(
+                    InflatedSpan(
+                        event_id=cid, path=ev.path, start_line=st, end_line=en,
+                        role="INFLATED_FULL", hop=hop, tokens=toks, is_slice=False,
+                        line_ranges=((st, en),), text=body, gorkov_phi=phi,
+                        seam_tension=tension, fluor_tags=tags, reason=rsn,
+                    )
+                )
+                mesh_by_id[cid] = WireframeNode(
+                    event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                    tokens=toks, signature=ev.signature, state="INFLATED_FULL",
+                    gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                    fluor_tags=tags, reason=rsn,
+                )
+                _mark_covered_children(ev.path, ((st, en),), hop)
+                admitted_this_step = True
+            else:
+                # Monolith, tight-budget, or partially overlapping parent -> Wire-Frame Hot Sub-Span Slicing!
+                target_slice_budget = min(remaining, slice_cap)
+                if target_slice_budget < 8:
+                    continue
+                seam_short = [_inflate_short_name(ev_by_id[ns]) for ns in nxt_seams if ns in ev_by_id]
+                raw_blines = raw_lines_by_path.get(ev.path, [])[st - 1 : en]
+                sl_text, sl_ranges, sl_toks = _slice_monolith_span(
+                    blines, st, max_slice_tokens=target_slice_budget,
+                    seam_names=seam_short, task_terms=task_terms,
+                    newline=nl, comment_prefix=cp, excluded_rel_lines=excl_rel,
+                    raw_body_lines=raw_blines,
+                )
+                if not sl_text or sl_toks <= 0 or sl_toks > target_slice_budget or sl_toks > remaining:
+                    continue
+                admitted.add(cid)
+                hop_map[cid] = hop
+                sliced_ids.append(cid)
+                delta_used += sl_toks
+                sl_reason = f"dedup_slice({rsn})" if excl_rel else f"monolith_slice({rsn})"
+                spans_out.append(
+                    InflatedSpan(
+                        event_id=cid, path=ev.path, start_line=st, end_line=en,
+                        role="INFLATED_SLICE", hop=hop, tokens=sl_toks, is_slice=True,
+                        line_ranges=sl_ranges, text=sl_text, gorkov_phi=phi,
+                        seam_tension=tension, fluor_tags=tags, reason=sl_reason,
+                    )
+                )
+                mesh_by_id[cid] = WireframeNode(
+                    event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                    tokens=toks, signature=ev.signature, state="INFLATED_SLICE",
+                    gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                    fluor_tags=tags, reason=sl_reason,
+                )
+                _mark_covered_children(ev.path, sl_ranges, hop)
+                admitted_this_step = True
+
+            if admitted_this_step:
+                # Attach next-layer (hop + 1) skeleton anchors onto the wire-frame mesh plane (never solid!)
+                if hop >= hops_cap:
+                    for ns in nxt_seams:
+                        if ns not in mesh_by_id and ns in ev_by_id:
+                            nev = ev_by_id[ns]
+                            _, _, nst, nen, ntok = _get_span(ns)
+                            mesh_by_id[ns] = WireframeNode(
+                                event_id=ns, path=nev.path, start_line=nst, end_line=nen,
+                                hop=hop + 1, tokens=ntok, signature=nev.signature,
+                                state="MESH_ONLY", gorkov_phi=0.0, seam_tension=0.0,
+                                next_layer_seams=(), fluor_tags=(), reason="next_layer_wireframe",
+                            )
+                budget_frac = delta_used / max(1, delta_budget)
+                rem_tension = max(0.0, total_node_tension - tension)
+                delta_g = rem_tension - 3.5 * budget_frac
+                if hop >= hops_cap and delta_g < 0.0 and rem_tension < min_t:
+                    final_tension = rem_tension
+                    quench_reason = "QUENCH_GIBBS_CONVERGED"
+                break
+
+        if not admitted_this_step:
+            delta_g = -(delta_used / max(1, delta_budget))
+            quench_reason = "QUENCH_BUDGET_CAP"
+            break
+        if quench_reason == "QUENCH_GIBBS_CONVERGED":
+            break
+    else:
+        # Verify whether the final step actually closed all remaining seams before labeling QUENCH_STEP_CAP!
+        post_frontier = _build_frontier()
+        if not post_frontier:
+            final_tension = 0.0
+            delta_g = -1.0
+            quench_reason = "QUENCH_CLOSED_SEAMS"
+        else:
+            rem_post_tension = 0.0
+            rem_eligible = 0
+            for cid, parents in sorted(post_frontier.items()):
+                hop = min(hop_map[pid] for pid, _ in parents) + 1
+                phi, tension, toks, tags, nxt_seams, rsn = _score_candidate(cid, parents, hop)
+                ev = ev_by_id[cid]
+                _, _, st, en, _ = _get_span(cid)
+                if phi <= 0.0:
+                    mesh_by_id[cid] = WireframeNode(
+                        event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                        tokens=toks, signature=ev.signature, state="EJECTED_ANTINODE",
+                        gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                        fluor_tags=tags, reason=f"antinode({rsn})",
+                    )
+                    continue
+                if tension < min_t:
+                    mesh_by_id[cid] = WireframeNode(
+                        event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                        tokens=toks, signature=ev.signature, state="MESH_ONLY",
+                        gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                        fluor_tags=tags, reason=f"below_pawl({rsn})",
+                    )
+                    continue
+                rem_eligible += 1
+                rem_post_tension += tension
+                mesh_by_id[cid] = WireframeNode(
+                    event_id=cid, path=ev.path, start_line=st, end_line=en, hop=hop,
+                    tokens=toks, signature=ev.signature, state="MESH_ONLY",
+                    gorkov_phi=phi, seam_tension=tension, next_layer_seams=nxt_seams,
+                    fluor_tags=tags, reason=rsn,
+                )
+            final_tension = rem_post_tension
+            if rem_eligible == 0:
+                delta_g = -1.0
+                quench_reason = "QUENCH_PAWL_CONVERGED"
+            else:
+                quench_reason = "QUENCH_STEP_CAP"
+
+    ordered_mesh = tuple(
+        sorted(mesh_by_id.values(), key=lambda w: (w.hop, w.state != "PINNED", -w.seam_tension, w.event_id))
+    )
+    mesh_only = tuple(w.event_id for w in ordered_mesh if w.state == "MESH_ONLY")
+    ejected_anti = tuple(w.event_id for w in ordered_mesh if w.state == "EJECTED_ANTINODE")
+    lobe_non_seed = sum(1 for w in ordered_mesh if w.state != "PINNED")
+    solid_n = len(inflated_ids) + len(sliced_ids)
+    neg_ratio = (
+        max(0.0, min(1.0, 1.0 - (solid_n / lobe_non_seed)))
+        if lobe_non_seed > 0
+        else 1.0
+    )
+    comp_cnt = sum(1 for sid_ad in (*inflated_ids, *sliced_ids) if out_edges.get(sid_ad))
+    prime_cnt = solid_n - comp_cnt
+    res_twins: tuple[ResonantTwin, ...] = ()
+    if include_resonance:
+        res_twins = build_prime_lobe_index(events, sources_by_path).find_resonant_twins(
+            pinned_ids,
+            min_cosine=res_thr,
+            max_results=max_res,
+            exclude_lobe_hops=max(1, hops_cap),
+        )
+
+    return InflationReport(
+        seed_ids=tuple(pinned_ids),
+        missing_seed_ids=tuple(missing_seeds),
+        inflated_ids=tuple(inflated_ids),
+        sliced_ids=tuple(sliced_ids),
+        mesh_only_ids=mesh_only,
+        ejected_antinode_ids=ejected_anti,
+        spans=tuple(spans_out),
+        wireframe_mesh=ordered_mesh,
+        seed_tokens=seed_tokens,
+        delta_tokens=delta_used,
+        total_tokens=seed_tokens + delta_used,
+        delta_budget_tokens=delta_budget,
+        max_hops=hops_cap,
+        steps_executed=steps_executed,
+        max_steps=steps_cap,
+        initial_tension=initial_tension,
+        final_tension=final_tension,
+        delta_g_final=delta_g,
+        quench_reason=quench_reason,
+        mode="tension",
+        knob=1.0,
+        negative_space_ratio=neg_ratio,
+        composites_admitted=comp_cnt,
+        primes_admitted=prime_cnt,
+        resonant_twins=res_twins,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 5b. Bounded-Plasma Prime-Lobe Index & Space/Time Spectrum Expansion (v0.18.0)
+# ---------------------------------------------------------------------------
+
+
+class PrimeLobeIndex:
+    """Pre-condensed spinning-core index combining cross-file AST seams, Gor'kov acoustic
+    stiffness (`Phi`), eigen-prime signatures, Aufbau shell layering, and rare-prime IDF
+    chord resonance.
+
+    Build ONCE per codebase snapshot via `build_prime_lobe_index(events, sources_by_path)`
+    and issue amortized sub-millisecond `expand_lobe(..., knob=...)` or `find_resonant_twins(...)`
+    queries across any seed set.
+    """
+
+    def __init__(self, events: Sequence[Any], sources_by_path: Mapping[str, str]) -> None:
+        from prism.skeleton import estimate_tokens, extract_ast_seam_edges, split_source_lines
+        from prism.thermo import compute_information_profile
+
+        if isinstance(events, (str, bytes, bytearray)) or not isinstance(events, Sequence):
+            raise ValueError("events must be a sequence of SkeletonEvent objects")
+        if not isinstance(sources_by_path, Mapping):
+            raise ValueError("sources_by_path must be a mapping of path -> source text")
+
+        self._ev_by_id: dict[str, Any] = {e.event_id: e for e in events}
+        self._events_by_path: dict[str, list[Any]] = defaultdict(list)
+        self._suffix_matches: dict[str, list[Any]] = defaultdict(list)
+        for e in events:
+            self._events_by_path[e.path].append(e)
+            if e.event_id.startswith(e.path):
+                suf = e.event_id[len(e.path) :]
+                if suf:
+                    self._suffix_matches[suf].append(e)
+
+        self._lines_by_path: dict[str, list[str]] = {
+            p: split_source_lines(src) for p, src in sources_by_path.items()
+        }
+        self._raw_lines_by_path: dict[str, list[str]] = {
+            p: src.splitlines(keepends=True) for p, src in sources_by_path.items()
+        }
+        self._newline_by_path: dict[str, str] = {
+            p: ("\r\n" if "\r\n" in src else "\n") for p, src in sources_by_path.items()
+        }
+        self._comment_prefix_by_path: dict[str, str] = {
+            p: ("#" if _inflate_lang_family(p) in ("python", "ruby") else "//")
+            for p in sources_by_path
+        }
+
+        self._out_edges, self._in_edges = extract_ast_seam_edges(events, sources_by_path)
+        self._out_reason: dict[tuple[str, str], str] = {}
+        for src_id, edges in self._out_edges.items():
+            for dst_id, rsn in edges:
+                self._out_reason.setdefault((src_id, dst_id), rsn)
+
+        self._span_cache: dict[str, tuple[list[str], str, int, int, int]] = {}
+        self._phi: dict[str, float] = {}
+        self._has_io_or_raise: dict[str, bool] = {}
+        self._is_tiny_priv_guard: dict[str, bool] = {}
+        self._self_prime_id: dict[str, int] = {}
+        self._df_prime: Counter[int] = Counter()
+
+        next_pid = 1
+        for ev in events:
+            eid = ev.event_id
+            flines = self._lines_by_path.get(ev.path, [])
+            raw_flines = self._raw_lines_by_path.get(ev.path, [])
+            st, en = _inflate_span_bounds(ev, self._events_by_path, len(flines))
+            blines = flines[st - 1 : en]
+            raw_blines = raw_flines[st - 1 : en]
+            if raw_blines and len(raw_blines) == len(blines):
+                body = _join_raw_span_lines(raw_blines)
+            else:
+                nl = self._newline_by_path.get(ev.path, "\n")
+                body = nl.join(blines)
+            toks = max(1, estimate_tokens(body)) if body else 0
+            self._span_cache[eid] = (blines, body, st, en, toks)
+
+            name = _inflate_short_name(ev)
+            non_empty = sum(1 for ln in blines if ln.strip() and not ln.strip().startswith("#"))
+            prof = compute_information_profile(body)
+            n_obl = len(_INFLATE_OBLIGATION_RX.findall(body))
+            is_fmt = bool(_INFLATE_FORMATTER_RX.match(name))
+            is_dto = (
+                getattr(ev, "kind", "") == "class"
+                and "@dataclass" in body
+                and "def " not in body.replace("def to_dict", "")
+            )
+            beta_p = max(0.08, 1.0 - float(prof.kolmogorov_ratio))
+            logic_boost = min(0.55, 0.08 * n_obl + (0.15 if non_empty >= 15 else 0.0))
+            rho_p = max(0.15, 0.45 + 1.05 * float(prof.surprise_density) + logic_boost)
+            if is_fmt or is_dto:
+                beta_p = max(0.85, min(1.0, beta_p + 0.35))
+                rho_p = min(0.75, max(0.15, rho_p - 0.35))
+            phi = gorkov_contrast_factor(rho_p, beta_p, rho_0=1.0, beta_0=0.65)
+            self._phi[eid] = phi
+
+            has_io = bool(_INFLATE_IO_SEAM_RX.search(body))
+            has_raise = bool(re.search(r"\b(?:raise|fsum|OverflowError|ValueError|OSError)\b", body))
+            self._has_io_or_raise[eid] = has_io or has_raise
+
+            is_priv = name.startswith("_") and not name.startswith("__")
+            tiny_priv = (
+                is_priv and non_empty <= 12 and not has_io and n_obl <= 3 and "Fraction" not in body
+            )
+            self._is_tiny_priv_guard[eid] = tiny_priv
+
+            if phi > 0.0 and not tiny_priv:
+                self._self_prime_id[eid] = next_pid
+                next_pid += 1
+            else:
+                self._self_prime_id[eid] = 0
+
+        # Direct stiff callees & callers + Depth-1 / Depth-2 cross-file prime patterns
+        self._stiff_callees: dict[str, tuple[str, ...]] = {}
+        self._stiff_callers: dict[str, tuple[str, ...]] = {}
+        self._is_composite: dict[str, bool] = {}
+        self._pattern_d1: dict[str, frozenset[int]] = {}
+        self._pattern_d2: dict[str, frozenset[int]] = {}
+
+        for eid in self._ev_by_id:
+            sc = tuple(
+                dict.fromkeys(
+                    d for d, _ in self._out_edges.get(eid, ())
+                    if d in self._ev_by_id and self._self_prime_id.get(d, 0) > 0
+                )
+            )
+            self._stiff_callees[eid] = sc
+            self._stiff_callers[eid] = tuple(
+                dict.fromkeys(
+                    s for s, _ in self._in_edges.get(eid, ())
+                    if s in self._ev_by_id and self._self_prime_id.get(s, 0) > 0
+                )
+            )
+            self._is_composite[eid] = len(sc) > 0
+            sp = self._self_prime_id[eid]
+            d1_atoms: set[int] = {sp} if sp > 0 else set()
+            for c1 in sc:
+                d1_atoms.add(self._self_prime_id[c1])
+            self._pattern_d1[eid] = frozenset(d1_atoms)
+
+        for eid in self._ev_by_id:
+            d2_atoms = set(self._pattern_d1[eid])
+            for c1 in self._stiff_callees[eid]:
+                d2_atoms |= self._pattern_d1[c1]
+            self._pattern_d2[eid] = frozenset(d2_atoms)
+            for pid in d2_atoms:
+                self._df_prime[pid] += 1
+
+        self._total_nodes = max(1, len(self._ev_by_id))
+        self._idf_cache: dict[int, float] = {
+            pid: math.log((self._total_nodes + 1.0) / (df + 1.0)) + 1.0
+            for pid, df in self._df_prime.items()
+        }
+        self._pattern_norm: dict[str, float] = {
+            eid: math.sqrt(sum(self._idf_cache.get(p, 1.0) ** 2 for p in pat))
+            for eid, pat in self._pattern_d2.items()
+        }
+
+    def stats(self) -> dict[str, Any]:
+        """Return JSON-safe summary metrics of the condensed Prime-Lobe Index."""
+        stiff_n = sum(1 for v in self._self_prime_id.values() if v > 0)
+        comp_n = sum(1 for eid, is_c in self._is_composite.items() if is_c and self._self_prime_id.get(eid, 0) > 0)
+        anti_n = sum(1 for phi in self._phi.values() if phi <= 0.0)
+        return {
+            "total_events": len(self._ev_by_id),
+            "total_files": len(self._lines_by_path),
+            "stiff_primes": stiff_n,
+            "stiff_composites": comp_n,
+            "stiff_leaves": max(0, stiff_n - comp_n),
+            "antinode_events": anti_n,
+        }
+
+    def _resolve_seeds(self, seed_ids: Sequence[str]) -> tuple[list[str], list[str]]:
+        if isinstance(seed_ids, (str, bytes, bytearray)) or not isinstance(seed_ids, Sequence) or not seed_ids:
+            raise ValueError("seed_ids must be a non-empty sequence of event_id strings")
+        if any(not isinstance(s, str) or not s.strip() for s in seed_ids):
+            raise ValueError("seed_ids must contain only non-empty strings")
+        pinned: list[str] = []
+        missing: list[str] = []
+        seen: set[str] = set()
+        for raw_sid in seed_ids:
+            ev = self._ev_by_id.get(raw_sid)
+            if ev is None and raw_sid in self._suffix_matches and len(self._suffix_matches[raw_sid]) == 1:
+                ev = self._suffix_matches[raw_sid][0]
+            if ev is None or ev.path not in self._lines_by_path:
+                missing.append(raw_sid)
+                continue
+            if ev.event_id not in seen:
+                seen.add(ev.event_id)
+                pinned.append(ev.event_id)
+        if not pinned:
+            raise ValueError(f"none of seed_ids resolved in events/sources_by_path: {list(seed_ids)!r}")
+        return pinned, missing
+
+    def find_resonant_twins(
+        self,
+        seed_ids: Sequence[str],
+        *,
+        min_cosine: float = 0.35,
+        max_results: int = 8,
+        exclude_lobe_hops: int = 2,
+    ) -> tuple[ResonantTwin, ...]:
+        """Project the Core's rare-prime chord across the codebase via IDF-weighted cosine
+        similarity to find distant structural twins with zero direct call edge."""
+        min_cos = _finite_float(min_cosine, label="min_cosine")
+        if not (0.0 < min_cos <= 1.0):
+            raise ValueError("min_cosine must be in (0, 1]")
+        max_res = _strict_int(max_results, label="max_results")
+        if max_res < 0 or max_res > 64:
+            raise ValueError("max_results must be in [0, 64]")
+        excl_hops = _strict_int(exclude_lobe_hops, label="exclude_lobe_hops")
+        if excl_hops < 0 or excl_hops > 6:
+            raise ValueError("exclude_lobe_hops must be in [0, 6]")
+
+        pinned, _ = self._resolve_seeds(seed_ids)
+        if max_res == 0:
+            return ()
+
+        core_pat: set[int] = set()
+        for sid in pinned:
+            core_pat |= self._pattern_d2.get(sid, frozenset())
+        if not core_pat:
+            return ()
+
+        # Exclude seeds, any nested members strictly inside a pinned seed's span, AND both
+        # outgoing callees (`_out_edges`) and incoming callers (`_in_edges`) within `exclude_lobe_hops`!
+        excluded: set[str] = set(pinned)
+        for sid in pinned:
+            sev = self._ev_by_id[sid]
+            _, _, sst, sen, _ = self._span_cache[sid]
+            for other in self._events_by_path.get(sev.path, ()):
+                oid = other.event_id
+                if oid in excluded:
+                    continue
+                _, _, ost, oen, _ = self._span_cache[oid]
+                if sst <= ost and oen <= sen:
+                    excluded.add(oid)
+
+        frontier = set(excluded)
+        for _ in range(excl_hops):
+            nxt: set[str] = set()
+            for cur in frontier:
+                for dst, _ in self._out_edges.get(cur, ()):
+                    if dst in self._ev_by_id and dst not in excluded:
+                        excluded.add(dst)
+                        nxt.add(dst)
+                for src, _ in self._in_edges.get(cur, ()):
+                    if src in self._ev_by_id and src not in excluded:
+                        excluded.add(src)
+                        nxt.add(src)
+            if not nxt:
+                break
+            frontier = nxt
+
+        core_norm = math.sqrt(sum(self._idf_cache.get(p, 1.0) ** 2 for p in core_pat))
+        if core_norm <= 0.0:
+            return ()
+
+        hits: list[ResonantTwin] = []
+        for eid, pat in sorted(self._pattern_d2.items()):
+            if eid in excluded or not pat or self._self_prime_id.get(eid, 0) == 0:
+                continue
+            inter = core_pat & pat
+            if not inter:
+                continue
+            enorm = self._pattern_norm.get(eid, 0.0)
+            if enorm <= 0.0:
+                continue
+            dot = sum(self._idf_cache.get(p, 1.0) ** 2 for p in inter)
+            cos = max(0.0, min(1.0, dot / (core_norm * enorm)))
+            if cos >= min_cos:
+                ev = self._ev_by_id[eid]
+                _, _, st, en, toks = self._span_cache[eid]
+                hits.append(
+                    ResonantTwin(
+                        event_id=eid,
+                        path=ev.path,
+                        start_line=st,
+                        end_line=en,
+                        resonance_score=round(cos, 6),
+                        shared_primes=len(inter),
+                        tokens=toks,
+                        signature=ev.signature,
+                    )
+                )
+        hits.sort(key=lambda t: (-t.resonance_score, -t.shared_primes, t.event_id))
+        return tuple(hits[:max_res])
+
+    def expand_lobe(
+        self,
+        seed_ids: Sequence[str],
+        *,
+        delta_budget_tokens: int = 2400,
+        knob: float = 0.5,
+        max_hops: int = 2,
+        max_steps: int = 16,
+        max_single_span_tokens: int = 1200,
+        max_slice_tokens: int = 550,
+        task: str = "",
+        include_callers: bool = False,
+        include_resonance: bool = False,
+        resonance_threshold: float = 0.35,
+        max_resonance: int = 5,
+    ) -> InflationReport:
+        """Grow the minimum sum of Primes & Composites from the spinning Core into its
+        ellipsoidal Roche Lobe, controlled by the space/time spectrum `knob` in `[0.0, 1.0]`:
+
+          - `knob = 0.0`: Space-constrained minimum Prime+Composite cover (maximum negative space).
+          - `knob = 0.5`: Balanced Aufbau shell order + thin cross-file `L1` wrapper fission.
+          - `knob = 1.0`: Max-recall full Depth-`max_hops` pattern fission inside the lobe.
+        """
+        delta_budget = _strict_int(delta_budget_tokens, label="delta_budget_tokens")
+        if delta_budget < 0 or delta_budget > 1_000_000:
+            raise ValueError("delta_budget_tokens must be in [0, 1_000_000]")
+        k = _finite_float(knob, label="knob")
+        if not (0.0 <= k <= 1.0):
+            raise ValueError("knob must be a finite float in [0.0, 1.0]")
+        hops_cap = _strict_int(max_hops, label="max_hops")
+        if hops_cap < 0 or hops_cap > 6:
+            raise ValueError("max_hops must be in [0, 6]")
+        steps_cap = _strict_int(max_steps, label="max_steps")
+        if steps_cap < 1 or steps_cap > 256:
+            raise ValueError("max_steps must be in [1, 256]")
+        single_cap = _strict_int(max_single_span_tokens, label="max_single_span_tokens")
+        if single_cap < 32:
+            raise ValueError("max_single_span_tokens must be >= 32")
+        slice_cap = _strict_int(max_slice_tokens, label="max_slice_tokens")
+        if slice_cap < 32:
+            raise ValueError("max_slice_tokens must be >= 32")
+        if not isinstance(task, str):
+            raise ValueError("task must be str")
+        if not isinstance(include_callers, bool):
+            raise ValueError("include_callers must be bool")
+        if not isinstance(include_resonance, bool):
+            raise ValueError("include_resonance must be bool")
+        res_thr = _finite_float(resonance_threshold, label="resonance_threshold")
+        if not (0.0 < res_thr <= 1.0):
+            raise ValueError("resonance_threshold must be in (0, 1]")
+        max_res = _strict_int(max_resonance, label="max_resonance")
+        if max_res < 0 or max_res > 64:
+            raise ValueError("max_resonance must be in [0, 64]")
+
+        pinned_ids, missing_seeds = self._resolve_seeds(seed_ids)
+        task_terms = {t.lower() for t in _INFLATE_WORD_RX.findall(task)} if task.strip() else set()
+        seed_paths = {self._ev_by_id[sid].path for sid in pinned_ids}
+
+        admitted: set[str] = set(pinned_ids)
+        hop_map: dict[str, int] = {sid: 0 for sid in pinned_ids}
+        spans_out: list[InflatedSpan] = []
+        mesh_by_id: dict[str, WireframeNode] = {}
+        admitted_full_intervals: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        seed_tokens = 0
+
+        def _mark_covered_children(path: str, ranges: Sequence[tuple[int, int]], hop: int) -> list[str]:
+            newly_covered: list[str] = []
+            for a, b in ranges:
+                admitted_full_intervals[path].append((a, b))
+            for other in self._events_by_path.get(path, ()):
+                oid = other.event_id
+                if oid in admitted:
+                    continue
+                oblines, _, ost, oen, _ = self._span_cache[oid]
+                if oblines and any(a <= ost and oen <= b for a, b in ranges):
+                    admitted.add(oid)
+                    hop_map[oid] = hop
+                    newly_covered.append(oid)
+            return newly_covered
+
+        def _overlapping_excluded_rel(path: str, st: int, en: int) -> set[int]:
+            excl: set[int] = set()
+            for a, b in admitted_full_intervals.get(path, ()):
+                ov_a = max(st, a)
+                ov_b = min(en, b)
+                if ov_a <= ov_b:
+                    for abs_ln in range(ov_a, ov_b + 1):
+                        excl.add(abs_ln - st)
+            return excl
+
+        # 1) PIN(Core): lock seeds as cold immutable crystal core (dedup overlapping seeds like ::C + ::C.f!)
+        seed_emit_order = sorted(
+            pinned_ids,
+            key=lambda sid: (
+                -(self._span_cache[sid][3] - self._span_cache[sid][2]),
+                pinned_ids.index(sid),
+            ),
+        )
+        for sid in seed_emit_order:
+            ev = self._ev_by_id[sid]
+            blines, text, st, en, toks = self._span_cache[sid]
+            nxt_seams = tuple(dict.fromkeys(cid for cid, _ in self._out_edges.get(sid, ()) if cid in self._ev_by_id))
+            excl_seed = _overlapping_excluded_rel(ev.path, st, en)
+            if blines and len(excl_seed) >= len(blines):
+                mesh_by_id[sid] = WireframeNode(
+                    event_id=sid, path=ev.path, start_line=st, end_line=en,
+                    hop=0, tokens=toks, signature=ev.signature, state="PINNED",
+                    gorkov_phi=0.0, seam_tension=0.0, next_layer_seams=nxt_seams,
+                    fluor_tags=(), reason="pinned_seed_covered",
+                )
+                continue
+            seed_tokens += toks
+            spans_out.append(
+                InflatedSpan(
+                    event_id=sid, path=ev.path, start_line=st, end_line=en,
+                    role="PIN_SEED", hop=0, tokens=toks, is_slice=False,
+                    line_ranges=((st, en),), text=text, gorkov_phi=0.0,
+                    seam_tension=0.0, fluor_tags=(), reason="pinned_seed",
+                )
+            )
+            mesh_by_id[sid] = WireframeNode(
+                event_id=sid, path=ev.path, start_line=st, end_line=en,
+                hop=0, tokens=toks, signature=ev.signature, state="PINNED",
+                gorkov_phi=0.0, seam_tension=0.0, next_layer_seams=nxt_seams,
+                fluor_tags=(), reason="pinned_seed",
+            )
+            _mark_covered_children(ev.path, ((st, en),), 0)
+
+        # 2) Build discrete ellipsoidal Roche Lobe shells 1..hops_cap from all covered core nodes
+        lobe_hop: dict[str, int] = {}
+        lobe_parent_reason: dict[str, str] = {}
+        raw_lobe_nodes: set[str] = set()
+        frontier_ids: list[str] = sorted(admitted)
+
+        for cur_hop in range(1, hops_cap + 1):
+            next_frontier: list[str] = []
+            for src_id in frontier_ids:
+                nbrs: list[tuple[str, str]] = list(self._out_edges.get(src_id, ()))
+                if include_callers:
+                    nbrs.extend(self._in_edges.get(src_id, ()))
+                for dst_id, rsn in nbrs:
+                    if dst_id not in self._ev_by_id or dst_id in admitted:
+                        continue
+                    raw_lobe_nodes.add(dst_id)
+                    if dst_id in lobe_hop:
+                        continue
+                    lobe_hop[dst_id] = cur_hop
+                    lobe_parent_reason[dst_id] = rsn
+                    ev = self._ev_by_id[dst_id]
+                    _, _, st, en, toks = self._span_cache[dst_id]
+                    phi = self._phi[dst_id]
+                    nxt_s = tuple(
+                        dict.fromkeys(
+                            c for c, _ in self._out_edges.get(dst_id, ())
+                            if c in self._ev_by_id and c not in admitted
+                        )
+                    )
+                    if phi <= 0.0:
+                        mesh_by_id[dst_id] = WireframeNode(
+                            event_id=dst_id, path=ev.path, start_line=st, end_line=en,
+                            hop=cur_hop, tokens=toks, signature=ev.signature,
+                            state="EJECTED_ANTINODE", gorkov_phi=phi, seam_tension=0.0,
+                            next_layer_seams=nxt_s, fluor_tags=(), reason=f"antinode({rsn})",
+                        )
+                    elif self._self_prime_id.get(dst_id, 0) == 0:
+                        mesh_by_id[dst_id] = WireframeNode(
+                            event_id=dst_id, path=ev.path, start_line=st, end_line=en,
+                            hop=cur_hop, tokens=toks, signature=ev.signature,
+                            state="MESH_ONLY", gorkov_phi=phi, seam_tension=0.0,
+                            next_layer_seams=nxt_s, fluor_tags=(), reason=f"negative_space_guard({rsn})",
+                        )
+                    else:
+                        mesh_by_id[dst_id] = WireframeNode(
+                            event_id=dst_id, path=ev.path, start_line=st, end_line=en,
+                            hop=cur_hop, tokens=toks, signature=ev.signature,
+                            state="MESH_ONLY", gorkov_phi=phi, seam_tension=0.0,
+                            next_layer_seams=nxt_s, fluor_tags=(), reason=rsn,
+                        )
+                        next_frontier.append(dst_id)
+            if not next_frontier:
+                break
+            frontier_ids = sorted(next_frontier)
+
+        # 3) Derive Core's open prime obligations according to space/time knob k in [0.0, 1.0]
+        #    k=0.0 -> Shell-1 direct stiff obligations (minimum Prime+Composite cover, max negative space)
+        #    k in (0, 0.8) -> Shell 1 + cross-file / I/O-seam outer shell obligations
+        #    k >= 0.8 -> Full stiff prime closure across shells 1..hops_cap
+        stiff_lobe: list[str] = sorted(
+            [nid for nid, h in lobe_hop.items() if self._self_prime_id.get(nid, 0) > 0],
+            key=lambda nid: (lobe_hop[nid], nid),
+        )
+        target_atoms: set[int] = set()
+        for nid in stiff_lobe:
+            h = lobe_hop[nid]
+            pid = self._self_prime_id[nid]
+            if h == 1:
+                target_atoms.add(pid)
+            elif k > 0.0:
+                is_cross = self._ev_by_id[nid].path not in seed_paths
+                if k >= 0.8 or is_cross or self._has_io_or_raise[nid]:
+                    target_atoms.add(pid)
+
+        res_twins: tuple[ResonantTwin, ...] = ()
+        if include_resonance:
+            res_twins = self.find_resonant_twins(
+                pinned_ids, min_cosine=res_thr, max_results=max_res, exclude_lobe_hops=max(1, hops_cap)
+            )
+
+        if not target_atoms:
+            ordered_mesh = tuple(
+                sorted(mesh_by_id.values(), key=lambda w: (w.hop, w.state != "PINNED", -w.seam_tension, w.event_id))
+            )
+            return InflationReport(
+                seed_ids=tuple(pinned_ids),
+                missing_seed_ids=tuple(missing_seeds),
+                inflated_ids=(),
+                sliced_ids=(),
+                mesh_only_ids=tuple(w.event_id for w in ordered_mesh if w.state == "MESH_ONLY"),
+                ejected_antinode_ids=tuple(w.event_id for w in ordered_mesh if w.state == "EJECTED_ANTINODE"),
+                spans=tuple(spans_out),
+                wireframe_mesh=ordered_mesh,
+                seed_tokens=seed_tokens,
+                delta_tokens=0,
+                total_tokens=seed_tokens,
+                delta_budget_tokens=delta_budget,
+                max_hops=hops_cap,
+                steps_executed=0,
+                max_steps=steps_cap,
+                initial_tension=0.0,
+                final_tension=0.0,
+                delta_g_final=-1.0,
+                quench_reason="EQUILIBRATE_SELF_CONTAINED",
+                mode="lobe",
+                knob=k,
+                negative_space_ratio=1.0,
+                composites_admitted=0,
+                primes_admitted=0,
+                resonant_twins=res_twins,
+            )
+
+        cands = [nid for nid in stiff_lobe if lobe_hop[nid] == 1 or k > 0.0]
+        cand_atoms: dict[str, set[int]] = {}
+        for cid in cands:
+            if k == 0.0:
+                cand_atoms[cid] = set(self._pattern_d1[cid]) & target_atoms
+            elif k < 0.8:
+                c_path = self._ev_by_id[cid].path
+                absorbed = {self._self_prime_id[cid]}
+                for sub in self._stiff_callees.get(cid, ()):
+                    if (
+                        self._ev_by_id[sub].path == c_path
+                        and not self._is_composite[sub]
+                        and not self._has_io_or_raise[sub]
+                    ):
+                        absorbed.add(self._self_prime_id[sub])
+                cand_atoms[cid] = absorbed & target_atoms
+            else:
+                cand_atoms[cid] = {self._self_prime_id[cid]} & target_atoms
+
+        # 4) Grow Minimum Sum of Primes + Composites in Aufbau shell order up to Roche Lobe
+        uncovered: set[int] = set(target_atoms)
+        initial_tension = float(len(uncovered))
+        inflated_ids: list[str] = []
+        sliced_ids: list[str] = []
+        delta_used = 0
+        composites_admitted = 0
+        primes_admitted = 0
+        steps_executed = 0
+        quench_reason = "QUENCH_BUDGET_CAP"
+
+        if delta_budget > 0:
+            while uncovered and steps_executed < steps_cap:
+                remaining = delta_budget - delta_used
+                if remaining <= 0:
+                    quench_reason = "QUENCH_BUDGET_CAP"
+                    break
+
+                best_choice: tuple[Any, str, set[int], float] | None = None
+                for cid in cands:
+                    if cid in admitted:
+                        continue
+                    cov = cand_atoms[cid] & uncovered
+                    if not cov:
+                        continue
+                    ev = self._ev_by_id[cid]
+                    blines, _body, st, en, toks = self._span_cache[cid]
+                    if not blines:
+                        continue
+                    excl_rel = _overlapping_excluded_rel(ev.path, st, en)
+                    if len(excl_rel) >= len(blines):
+                        # Already completely covered by an admitted enclosing span
+                        admitted.add(cid)
+                        hop_map[cid] = lobe_hop[cid]
+                        uncovered -= cov
+                        uncovered.discard(self._self_prime_id.get(cid, 0))
+                        if cid in mesh_by_id and mesh_by_id[cid].state == "MESH_ONLY":
+                            mw = mesh_by_id[cid]
+                            mesh_by_id[cid] = WireframeNode(
+                                event_id=mw.event_id, path=mw.path, start_line=mw.start_line,
+                                end_line=mw.end_line, hop=mw.hop, tokens=mw.tokens,
+                                signature=mw.signature, state="INFLATED_FULL",
+                                gorkov_phi=mw.gorkov_phi, seam_tension=mw.seam_tension,
+                                next_layer_seams=mw.next_layer_seams, fluor_tags=mw.fluor_tags,
+                                reason="covered_by_enclosing_span",
+                            )
+                        continue
+
+                    eff_cost = min(toks, slice_cap) if (excl_rel or toks > single_cap or toks > remaining) else toks
+                    if eff_cost > remaining:
+                        if remaining >= 8 and toks > remaining:
+                            eff_cost = min(remaining, slice_cap)
+                        else:
+                            continue
+
+                    h = lobe_hop[cid]
+                    is_cross = 1 if ev.path not in seed_paths else 0
+                    is_c = 1 if self._is_composite[cid] else 0
+                    phi = max(0.05, self._phi[cid])
+                    gain = len(cov)
+                    seam_w = 1.0 + 0.65 * is_cross + 0.45 * (1 if self._has_io_or_raise[cid] else 0)
+                    if task_terms:
+                        cand_words = {t.lower() for t in _INFLATE_WORD_RX.findall(_inflate_short_name(ev) + " " + ev.signature)}
+                        seam_w += 0.45 * min(3, len(cand_words & task_terms))
+                    shell_decay = 0.55 ** (h - 1)
+                    score = (gain * seam_w * shell_decay * (1.0 + 0.4 * phi)) / (
+                        1.0 + math.log2(max(2.0, eff_cost / 40.0))
+                    )
+                    if gain >= 2 and is_c:
+                        score *= 1.35
+                    # Aufbau order: close Shell h before fissioning Shell h+1
+                    rank_key = (-h, score, gain, is_c, -eff_cost, cid)
+                    if best_choice is None or rank_key > best_choice[0]:
+                        best_choice = (rank_key, cid, cov, score)
+
+                if not uncovered:
+                    quench_reason = "EQUILIBRATE_EXACT_COVER"
+                    break
+                if best_choice is None:
+                    quench_reason = "QUENCH_BUDGET_CAP"
+                    break
+
+                _rk, cid, cov, score = best_choice
+                ev = self._ev_by_id[cid]
+                blines, body, st, en, toks = self._span_cache[cid]
+                h = lobe_hop[cid]
+                phi = self._phi[cid]
+                rsn = lobe_parent_reason.get(cid, "lobe_seam")
+                nxt_seams = tuple(
+                    dict.fromkeys(
+                        c for c, _ in self._out_edges.get(cid, ())
+                        if c in self._ev_by_id and c not in admitted
+                    )
+                )
+                excl_rel = _overlapping_excluded_rel(ev.path, st, en)
+                nl = self._newline_by_path.get(ev.path, "\n")
+                cp = self._comment_prefix_by_path.get(ev.path, "#")
+                kind_tag = "composite" if self._is_composite[cid] else "prime"
+
+                admitted_ok = False
+                newly_covered: list[str] = []
+                if not excl_rel and toks <= single_cap and toks <= remaining:
+                    admitted.add(cid)
+                    hop_map[cid] = h
+                    inflated_ids.append(cid)
+                    delta_used += toks
+                    spans_out.append(
+                        InflatedSpan(
+                            event_id=cid, path=ev.path, start_line=st, end_line=en,
+                            role="INFLATED_FULL", hop=h, tokens=toks, is_slice=False,
+                            line_ranges=((st, en),), text=body, gorkov_phi=phi,
+                            seam_tension=round(score, 6), fluor_tags=(),
+                            reason=f"lobe_{kind_tag}({rsn})",
+                        )
+                    )
+                    mesh_by_id[cid] = WireframeNode(
+                        event_id=cid, path=ev.path, start_line=st, end_line=en,
+                        hop=h, tokens=toks, signature=ev.signature, state="INFLATED_FULL",
+                        gorkov_phi=phi, seam_tension=round(score, 6), next_layer_seams=nxt_seams,
+                        fluor_tags=(), reason=f"lobe_{kind_tag}({rsn})",
+                    )
+                    newly_covered = _mark_covered_children(ev.path, ((st, en),), h)
+                    admitted_ok = True
+                else:
+                    target_slice_budget = min(remaining, slice_cap)
+                    if target_slice_budget >= 8:
+                        seam_short = [_inflate_short_name(self._ev_by_id[ns]) for ns in nxt_seams if ns in self._ev_by_id]
+                        raw_blines = self._raw_lines_by_path.get(ev.path, [])[st - 1 : en]
+                        sl_text, sl_ranges, sl_toks = _slice_monolith_span(
+                            blines, st, max_slice_tokens=target_slice_budget,
+                            seam_names=seam_short, task_terms=task_terms,
+                            newline=nl, comment_prefix=cp, excluded_rel_lines=excl_rel,
+                            raw_body_lines=raw_blines,
+                        )
+                        if sl_text and 0 < sl_toks <= target_slice_budget and sl_toks <= remaining:
+                            admitted.add(cid)
+                            hop_map[cid] = h
+                            sliced_ids.append(cid)
+                            delta_used += sl_toks
+                            sl_lbl = "dedup_slice" if excl_rel else "lobe_slice"
+                            spans_out.append(
+                                InflatedSpan(
+                                    event_id=cid, path=ev.path, start_line=st, end_line=en,
+                                    role="INFLATED_SLICE", hop=h, tokens=sl_toks, is_slice=True,
+                                    line_ranges=sl_ranges, text=sl_text, gorkov_phi=phi,
+                                    seam_tension=round(score, 6), fluor_tags=(),
+                                    reason=f"{sl_lbl}_{kind_tag}({rsn})",
+                                )
+                            )
+                            mesh_by_id[cid] = WireframeNode(
+                                event_id=cid, path=ev.path, start_line=st, end_line=en,
+                                hop=h, tokens=toks, signature=ev.signature, state="INFLATED_SLICE",
+                                gorkov_phi=phi, seam_tension=round(score, 6), next_layer_seams=nxt_seams,
+                                fluor_tags=(), reason=f"{sl_lbl}_{kind_tag}({rsn})",
+                            )
+                            newly_covered = _mark_covered_children(ev.path, sl_ranges, h)
+                            admitted_ok = True
+
+                if not admitted_ok:
+                    # Candidate could not fit within remaining budget even after slicing; remove from candidates
+                    cands = [x for x in cands if x != cid]
+                    continue
+
+                steps_executed += 1
+                uncovered -= cov
+                # Clear obligations & mesh state for any child events fully covered inside this admitted span!
+                for oid in newly_covered:
+                    uncovered.discard(self._self_prime_id.get(oid, 0))
+                    if oid in cand_atoms:
+                        uncovered -= cand_atoms[oid]
+                    if oid in mesh_by_id and mesh_by_id[oid].state == "MESH_ONLY":
+                        mw = mesh_by_id[oid]
+                        mesh_by_id[oid] = WireframeNode(
+                            event_id=mw.event_id, path=mw.path, start_line=mw.start_line,
+                            end_line=mw.end_line, hop=mw.hop, tokens=mw.tokens,
+                            signature=mw.signature, state="INFLATED_FULL",
+                            gorkov_phi=mw.gorkov_phi, seam_tension=mw.seam_tension,
+                            next_layer_seams=mw.next_layer_seams, fluor_tags=mw.fluor_tags,
+                            reason="covered_by_enclosing_span",
+                        )
+                if self._is_composite[cid]:
+                    composites_admitted += 1
+                else:
+                    primes_admitted += 1
+
+                # Attach next-layer boundary anchors (hop + 1) strictly as MESH_ONLY (never solid!)
+                if h >= hops_cap:
+                    for ns in nxt_seams:
+                        if ns not in mesh_by_id and ns in self._ev_by_id:
+                            nev = self._ev_by_id[ns]
+                            _, _, nst, nen, ntok = self._span_cache[ns]
+                            mesh_by_id[ns] = WireframeNode(
+                                event_id=ns, path=nev.path, start_line=nst, end_line=nen,
+                                hop=h + 1, tokens=ntok, signature=nev.signature,
+                                state="MESH_ONLY", gorkov_phi=self._phi.get(ns, 0.0), seam_tension=0.0,
+                                next_layer_seams=(), fluor_tags=(), reason="next_layer_lobe_anchor",
+                            )
+            else:
+                quench_reason = "EQUILIBRATE_EXACT_COVER" if not uncovered else "QUENCH_STEP_CAP"
+
+        final_tension = float(len(uncovered))
+        if not uncovered:
+            quench_reason = "EQUILIBRATE_EXACT_COVER"
+            delta_g = -1.0
+        else:
+            delta_g = round(final_tension - 3.5 * (delta_used / max(1, delta_budget)), 6)
+
+        ordered_mesh = tuple(
+            sorted(mesh_by_id.values(), key=lambda w: (w.hop, w.state != "PINNED", -w.seam_tension, w.event_id))
+        )
+        covered_in_lobe = sum(1 for n in raw_lobe_nodes if n in admitted)
+        neg_ratio = (
+            max(0.0, min(1.0, 1.0 - (covered_in_lobe / len(raw_lobe_nodes))))
+            if raw_lobe_nodes
+            else 1.0
+        )
+
+        return InflationReport(
+            seed_ids=tuple(pinned_ids),
+            missing_seed_ids=tuple(missing_seeds),
+            inflated_ids=tuple(inflated_ids),
+            sliced_ids=tuple(sliced_ids),
+            mesh_only_ids=tuple(w.event_id for w in ordered_mesh if w.state == "MESH_ONLY"),
+            ejected_antinode_ids=tuple(w.event_id for w in ordered_mesh if w.state == "EJECTED_ANTINODE"),
+            spans=tuple(spans_out),
+            wireframe_mesh=ordered_mesh,
+            seed_tokens=seed_tokens,
+            delta_tokens=delta_used,
+            total_tokens=seed_tokens + delta_used,
+            delta_budget_tokens=delta_budget,
+            max_hops=hops_cap,
+            steps_executed=steps_executed,
+            max_steps=steps_cap,
+            initial_tension=initial_tension,
+            final_tension=final_tension,
+            delta_g_final=delta_g,
+            quench_reason=quench_reason,
+            mode="lobe",
+            knob=k,
+            negative_space_ratio=round(neg_ratio, 6),
+            composites_admitted=composites_admitted,
+            primes_admitted=primes_admitted,
+            resonant_twins=res_twins,
+        )
+
+
+def build_prime_lobe_index(
+    events: Sequence[Any],
+    sources_by_path: Mapping[str, str],
+) -> PrimeLobeIndex:
+    """Condense a codebase snapshot once into a reusable `PrimeLobeIndex`."""
+    return PrimeLobeIndex(events, sources_by_path)
+
+
+def expand_lobe(
+    events: Sequence[Any],
+    sources_by_path: Mapping[str, str],
+    seed_ids: Sequence[str],
+    *,
+    delta_budget_tokens: int = 2400,
+    knob: float = 0.5,
+    max_hops: int = 2,
+    max_steps: int = 16,
+    max_single_span_tokens: int = 1200,
+    max_slice_tokens: int = 550,
+    task: str = "",
+    include_callers: bool = False,
+    include_resonance: bool = False,
+    resonance_threshold: float = 0.35,
+    max_resonance: int = 5,
+) -> InflationReport:
+    """One-shot bounded-plasma prime-lobe expansion with space/time `knob` in `[0.0, 1.0]`."""
+    idx = build_prime_lobe_index(events, sources_by_path)
+    return idx.expand_lobe(
+        seed_ids,
+        delta_budget_tokens=delta_budget_tokens,
+        knob=knob,
+        max_hops=max_hops,
+        max_steps=max_steps,
+        max_single_span_tokens=max_single_span_tokens,
+        max_slice_tokens=max_slice_tokens,
+        task=task,
+        include_callers=include_callers,
+        include_resonance=include_resonance,
+        resonance_threshold=resonance_threshold,
+        max_resonance=max_resonance,
+    )
+
+
+def find_resonant_twins(
+    events: Sequence[Any],
+    sources_by_path: Mapping[str, str],
+    seed_ids: Sequence[str],
+    *,
+    min_cosine: float = 0.35,
+    max_results: int = 8,
+    exclude_lobe_hops: int = 2,
+) -> tuple[ResonantTwin, ...]:
+    """Find distant cross-file structural twins sharing rare-prime chords with `seed_ids`."""
+    idx = build_prime_lobe_index(events, sources_by_path)
+    return idx.find_resonant_twins(
+        seed_ids,
+        min_cosine=min_cosine,
+        max_results=max_results,
+        exclude_lobe_hops=exclude_lobe_hops,
+    )
+
+
+def analyze_paths_lobe(
+    paths: Sequence[str | Path],
+    seed_ids: Sequence[str],
+    *,
+    delta_budget_tokens: int = 2400,
+    knob: float = 0.5,
+    max_hops: int = 2,
+    max_steps: int = 16,
+    max_single_span_tokens: int = 1200,
+    max_slice_tokens: int = 550,
+    task: str = "",
+    include_callers: bool = False,
+    include_resonance: bool = False,
+    resonance_threshold: float = 0.35,
+    max_resonance: int = 5,
+) -> dict[str, Any]:
+    """Safely collect files from `paths` via atomic FD-pinned I/O, build a `PrimeLobeIndex`,
+    and run bounded-plasma lobe expansion for `seed_ids`."""
+    from prism._safe_io import safe_collect_source_files
+    from prism.skeleton import SUPPORTED_SKELETON_SUFFIXES, extract_skeleton
+
+    # Unconditionally validate arguments BEFORE touching filesystem (even if paths is empty!)
+    if isinstance(seed_ids, (str, bytes, bytearray)) or not isinstance(seed_ids, Sequence) or not seed_ids:
+        raise ValueError("seed_ids must be a non-empty sequence of event_id strings")
+    if any(not isinstance(s, str) or not s.strip() for s in seed_ids):
+        raise ValueError("seed_ids must contain only non-empty strings")
+    delta_budget = _strict_int(delta_budget_tokens, label="delta_budget_tokens")
+    if delta_budget < 0 or delta_budget > 1_000_000:
+        raise ValueError("delta_budget_tokens must be in [0, 1_000_000]")
+    k = _finite_float(knob, label="knob")
+    if not (0.0 <= k <= 1.0):
+        raise ValueError("knob must be a finite float in [0.0, 1.0]")
+    hops_cap = _strict_int(max_hops, label="max_hops")
+    if hops_cap < 0 or hops_cap > 6:
+        raise ValueError("max_hops must be in [0, 6]")
+    steps_cap = _strict_int(max_steps, label="max_steps")
+    if steps_cap < 1 or steps_cap > 256:
+        raise ValueError("max_steps must be in [1, 256]")
+    single_cap = _strict_int(max_single_span_tokens, label="max_single_span_tokens")
+    if single_cap < 32:
+        raise ValueError("max_single_span_tokens must be >= 32")
+    slice_cap = _strict_int(max_slice_tokens, label="max_slice_tokens")
+    if slice_cap < 32:
+        raise ValueError("max_slice_tokens must be >= 32")
+    if not isinstance(task, str):
+        raise ValueError("task must be str")
+    if not isinstance(include_callers, bool):
+        raise ValueError("include_callers must be bool")
+    if not isinstance(include_resonance, bool):
+        raise ValueError("include_resonance must be bool")
+    res_thr = _finite_float(resonance_threshold, label="resonance_threshold")
+    if not (0.0 < res_thr <= 1.0):
+        raise ValueError("resonance_threshold must be in (0, 1]")
+    max_res = _strict_int(max_resonance, label="max_resonance")
+    if max_res < 0 or max_res > 64:
+        raise ValueError("max_resonance must be in [0, 64]")
+
+    sources, unreadable = safe_collect_source_files(
+        paths,
+        skip_dirs=_FURNACE_SKIP_DIRS,
+        allowed_suffixes=SUPPORTED_SKELETON_SUFFIXES,
+    )
+    if not sources:
+        return {
+            "paths": [],
+            "unreadable_paths": list(unreadable),
+            "index_stats": {
+                "total_events": 0,
+                "total_files": 0,
+                "stiff_primes": 0,
+                "stiff_composites": 0,
+                "stiff_leaves": 0,
+                "antinode_events": 0,
+            },
+            "report": None,
+        }
+    events: list[Any] = []
+    for p in sorted(sources):
+        events.extend(extract_skeleton(sources[p], p))
+    idx = build_prime_lobe_index(events, sources)
+    rep = idx.expand_lobe(
+        seed_ids,
+        delta_budget_tokens=delta_budget_tokens,
+        knob=knob,
+        max_hops=max_hops,
+        max_steps=max_steps,
+        max_single_span_tokens=max_single_span_tokens,
+        max_slice_tokens=max_slice_tokens,
+        task=task,
+        include_callers=include_callers,
+        include_resonance=include_resonance,
+        resonance_threshold=resonance_threshold,
+        max_resonance=max_resonance,
+    )
+    return {
+        "paths": sorted(sources),
+        "unreadable_paths": list(unreadable),
+        "index_stats": idx.stats(),
+        "report": rep.to_dict(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6. Human-Readable Report Formatter
 # ---------------------------------------------------------------------------
 
 
 def format_furnace_report(
-    report: FurnaceResult | ContentionBenchmarkReport | AcousticFocusReport | Mapping[str, Any],
+    report: FurnaceResult | ContentionBenchmarkReport | AcousticFocusReport | InflationReport | Mapping[str, Any],
 ) -> str:
-    """Format a FurnaceResult, ContentionBenchmarkReport, or AcousticFocusReport as readable text."""
+    """Format a FurnaceResult, ContentionBenchmarkReport, AcousticFocusReport, or InflationReport as readable text."""
     if isinstance(report, FurnaceResult):
         d: Mapping[str, Any] = report.to_dict()
         kind = "furnace"
@@ -2440,10 +4532,19 @@ def format_furnace_report(
     elif isinstance(report, AcousticFocusReport):
         d = report.to_dict()
         kind = "focus"
+    elif isinstance(report, InflationReport):
+        d = report.to_dict()
+        kind = "inflate"
     elif isinstance(report, Mapping):
         d = report
         if "cases" in d:
             kind = "bench"
+        elif "report" in d and "index_stats" in d:
+            inner = d.get("report")
+            d = inner if isinstance(inner, Mapping) else {}
+            kind = "inflate"
+        elif "wireframe_mesh" in d or "quench_reason" in d:
+            kind = "inflate"
         elif "focus" in d and "output_items" not in d:
             inner = d.get("focus")
             d = inner if isinstance(inner, Mapping) else {}
@@ -2456,6 +4557,51 @@ def format_furnace_report(
         raise ValueError(f"unsupported report type: {type(report).__name__}")
 
     lines: list[str] = ["=== PRISM ACOUSTIC-FOCUSED THERMODYNAMIC CONTENTION FURNACE ==="]
+
+    if kind == "inflate":
+        if not d:
+            lines.append("No readable source files found for lobe expansion.")
+            return "\n".join(lines)
+        mode_s = str(d.get("mode", "tension"))
+        knob_v = float(d.get("knob", 1.0))
+        neg_pct = 100.0 * float(d.get("negative_space_ratio", 0.0))
+        lines.append(
+            f"Inflation Quench   : {d['quench_reason']}  mode={mode_s}(k={knob_v:.2f})  "
+            f"steps={d['steps_executed']}/{d['max_steps']}  hops<={d['max_hops']}  dG={d['delta_g_final']:+.3f}"
+        )
+        lines.append(
+            f"Token Envelope     : seed={d['seed_tokens']}  delta={d['delta_tokens']}/{d['delta_budget_tokens']}  "
+            f"total={d['total_tokens']}  negative_space={neg_pct:.1f}%"
+        )
+        lines.append(
+            f"Crystal Layers     : pinned={len(d['seed_ids'])}  full={len(d['inflated_ids'])}  "
+            f"sliced={len(d['sliced_ids'])}  basis={d.get('composites_admitted', 0)}C+{d.get('primes_admitted', 0)}P  "
+            f"mesh_only={len(d['mesh_only_ids'])}  ejected_antinode={len(d['ejected_antinode_ids'])}"
+        )
+        if d.get("missing_seed_ids"):
+            lines.append(f"Missing Seeds      : {', '.join(d['missing_seed_ids'])}")
+        for sp in d.get("spans", []):
+            if sp["role"] == "PIN_SEED":
+                continue
+            tags = ",".join(sp.get("fluor_tags") or ())
+            lines.append(
+                f"  [{sp['role']:14s} h{sp['hop']}] {sp['event_id']} ({sp['tokens']}t, "
+                f"Phi={sp['gorkov_phi']:+.2f}, T={sp['seam_tension']:.2f}, fluor={tags or 'DARK'})"
+            )
+        mesh_tail = [w for w in d.get("wireframe_mesh", []) if w["state"] in ("MESH_ONLY", "EJECTED_ANTINODE")]
+        if mesh_tail:
+            lines.append("Wire-Frame Mesh Boundary:")
+            for w in mesh_tail[:10]:
+                lines.append(f"  [{w['state']:16s} h{w['hop']}] {w['event_id']} ({w['tokens']}t, Phi={w['gorkov_phi']:+.2f})")
+        res_twins = d.get("resonant_twins") or ()
+        if res_twins:
+            lines.append("Rare-Prime Chord Resonance Twins:")
+            for tw in res_twins[:8]:
+                lines.append(
+                    f"  [RESONANCE cos={tw['resonance_score']:.2f} shared={tw['shared_primes']}] "
+                    f"{tw['event_id']} ({tw['tokens']}t)"
+                )
+        return "\n".join(lines)
 
     if kind == "focus":
         if not d:

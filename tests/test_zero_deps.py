@@ -247,6 +247,21 @@ assert (_p_cond >> 8) == 1 and molecule_contains(_pt2, _p_cond, _pt.primes[0].pr
 assert len(molecule_gcd(_pt2, _p_cond, _pt.composites[1].factors)) >= 1
 _pt3 = fission_prime(_pt, _pt.primes[0].prime, [(257, 1), (263, 1)])
 assert _pt.primes[0].prime in _pt3.fission_map and molecule_contains(_pt3, _pt3.composites[0].factors, 257) is True
+from prism import ONTOLOGY_MAP, extract_ast_seam_edges
+from prism.furnace import PrimeLobeIndex, build_prime_lobe_index, expand_lobe, find_resonant_twins
+assert 'lobe' in ONTOLOGY_MAP and 'expand' in ONTOLOGY_MAP
+_lsrcs = {
+    'pkg/core.py': 'from .lib import compute\\n\\ndef entry(x):\\n    return compute(x)\\n',
+    'pkg/lib.py': 'def compute(x):\\n    if x < 0:\\n        raise ValueError(x)\\n    return x * 2\\n',
+}
+_levs = extract_skeleton(_lsrcs['pkg/core.py'], 'pkg/core.py') + extract_skeleton(_lsrcs['pkg/lib.py'], 'pkg/lib.py')
+_out_seams, _ = extract_ast_seam_edges(_levs, _lsrcs)
+assert any(d == 'pkg/lib.py::compute' for d, _ in _out_seams['pkg/core.py::entry'])
+_idx = build_prime_lobe_index(_levs, _lsrcs)
+assert isinstance(_idx, PrimeLobeIndex) and _idx.stats()['stiff_primes'] >= 2
+_lrep = _idx.expand_lobe(['pkg/core.py::entry'], knob=0.5, delta_budget_tokens=400)
+assert 'pkg/lib.py::compute' in _lrep.inflated_ids and _lrep.quench_reason == 'EQUILIBRATE_EXACT_COVER'
+assert isinstance(find_resonant_twins(_levs, _lsrcs, ['pkg/core.py::entry']), tuple)
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

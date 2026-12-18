@@ -740,6 +740,14 @@ def validate_worktree_base(
     return resolved
 
 
+def build_gemini_argv(prompt: str | None = None) -> list[str]:
+    """Build argv for invoking the Gemini CLI runner."""
+    argv = ["gemini", "-p"]
+    if prompt is not None:
+        argv.append(str(prompt))
+    return argv
+
+
 def _resolve_runner_argv(
     runner: str,
     *,
@@ -771,7 +779,7 @@ def _resolve_runner_argv(
             max_budget_usd=max_budget_usd,
         )
     if runner == "gemini":
-        return ["gemini", "-p"]
+        return build_gemini_argv()
     if runner == "codex":
         return build_codex_argv(
             allowed_roots=allowed_roots,

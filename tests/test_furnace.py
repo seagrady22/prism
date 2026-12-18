@@ -574,3 +574,606 @@ def test_skeptic_p2_reservoirs_second_law_signed_zero_wavelength_and_cli_edges(
             cli_main(bad_cli)
         assert exc.value.code == 2
         capsys.readouterr()
+
+
+# ---------------------------------------------------------------------------
+# 8. Wire-Frame-Gated Thermodynamic Context Inflation (`inflate_spans`)
+# ---------------------------------------------------------------------------
+
+
+def test_inflate_spans_wireframe_mesh_monolith_slicing_and_quench() -> None:
+    from prism.furnace import InflatedSpan, InflationReport, WireframeNode, inflate_spans
+    from prism.skeleton import extract_skeleton
+
+    # Build a realistic 3-file mini-repo with:
+    # - CLI entry -> wrapper -> I/O boundary (2-hop seam)
+    # - Giant monolith callee (> max_single_span_tokens -> INFLATED_SLICE)
+    # - Formatter & dataclass decoys (-> EJECTED_ANTINODE)
+    # - Pure leaf function (-> QUENCH_SELF_CONTAINED at 1.00x)
+    # - Docstring mentioning unrelated `main()` (-> AST ignores docstring!)
+    cli_src = (
+        "from pkg import core as c\n"
+        "def run_cmd(path: str, data: list[int]):\n"
+        "    try:\n"
+        "        res = c.process_wrapper(path, data)\n"
+        "        return c.format_summary(res)\n"
+        "    except ValueError as exc:\n"
+        "        return str(exc)\n"
+    )
+    monolith_pad = "\n".join(f"    acc_{i} = (acc_{(i-1) if i else 0} ^ {i}) & 0xFF" for i in range(60))
+    core_src = (
+        "from dataclasses import dataclass\n"
+        "from pkg.io_layer import safe_load_file\n\n"
+        "@dataclass(frozen=True)\n"
+        "class SummaryBox:\n"
+        "    count: int\n"
+        "    def to_dict(self) -> dict:\n"
+        "        return {'count': self.count}\n\n"
+        "def format_summary(box: SummaryBox) -> str:\n"
+        "    return f'Summary: {box.count}\\n' + ('-' * 40)\n\n"
+        "def main() -> int:\n"
+        "    return 0\n\n"
+        "def process_wrapper(path: str, data: list[int]) -> SummaryBox:\n"
+        "    '''Wrapper doc: never calls main() at runtime.'''\n"
+        "    raw = safe_load_file(path)\n"
+        "    total = giant_kernel(data, len(raw))\n"
+        "    return SummaryBox(count=total)\n\n"
+        "def giant_kernel(data: list[int], salt: int) -> int:\n"
+        "    if not data:\n"
+        "        raise ValueError('empty data')\n"
+        "    acc_0 = salt\n"
+        + monolith_pad
+        + "\n    if acc_59 < 0:\n"
+        "        raise OverflowError('negative')\n"
+        "    return acc_59 + sum(data)\n\n"
+        "def pure_leaf(x: int, y: int) -> int:\n"
+        "    return (x * 3 + y * 7) ^ (x >> 1)\n"
+    )
+    io_src = (
+        "import os\n"
+        "def safe_load_file(path: str) -> str:\n"
+        "    fd = os.open(path, os.O_RDONLY)\n"
+        "    try:\n"
+        "        st = os.fstat(fd)\n"
+        "        if st.st_size > 1024:\n"
+        "            raise ValueError('too large')\n"
+        "        return os.read(fd, 1024).decode('utf-8')\n"
+        "    finally:\n"
+        "        os.close(fd)\n"
+    )
+    sources = {"pkg/cli.py": cli_src, "pkg/core.py": core_src, "pkg/io_layer.py": io_src}
+    events = [e for p, s in sources.items() for e in extract_skeleton(s, p)]
+
+    # 1) 2-hop inflation catches process_wrapper (hop 1), safe_load_file (hop 2), AND slices giant_kernel!
+    rep = inflate_spans(
+        events,
+        sources,
+        ["pkg/cli.py::run_cmd"],
+        delta_budget_tokens=900,
+        max_hops=2,
+        max_single_span_tokens=160,
+        max_slice_tokens=140,
+    )
+    assert isinstance(rep, InflationReport)
+    assert rep.delta_tokens <= rep.delta_budget_tokens
+    all_solid = set(rep.inflated_ids) | set(rep.sliced_ids)
+    assert "pkg/core.py::process_wrapper" in all_solid
+    assert "pkg/io_layer.py::safe_load_file" in all_solid
+    assert "pkg/core.py::giant_kernel" in rep.sliced_ids
+    # Formatter decoy ejected as ANTINODE; docstring `main()` never falsely inflated!
+    assert "pkg/core.py::format_summary" not in all_solid
+    assert "pkg/core.py::main" not in all_solid
+    assert "pkg/core.py::format_summary" in rep.ejected_antinode_ids
+
+    # Verify byte-exactness of monolith slice & strict JSON & report rendering
+    sl_span = next(sp for sp in rep.spans if sp.event_id == "pkg/core.py::giant_kernel")
+    assert isinstance(sl_span, InflatedSpan) and sl_span.is_slice is True
+    assert "raise ValueError('empty data')" in sl_span.text
+    assert sl_span.tokens <= 140
+    assert any(isinstance(w, WireframeNode) for w in rep.wireframe_mesh)
+    json.dumps(rep.to_dict(), allow_nan=False)
+    assert "WIREFRAME MESH BOUNDARY" in rep.render_text()
+    assert "Inflation Quench" in format_furnace_report(rep)
+
+    # 2) Pure self-contained leaf quenches immediately at 1.00x (0 delta tokens!)
+    rep_leaf = inflate_spans(events, sources, ["::pure_leaf"], delta_budget_tokens=800)
+    assert rep_leaf.seed_ids == ("pkg/core.py::pure_leaf",)
+    assert rep_leaf.delta_tokens == 0
+    assert rep_leaf.quench_reason == "QUENCH_SELF_CONTAINED"
+
+    # 3) Zero delta budget returns pinned seed + wireframe mesh without inflating solid bodies
+    rep_zero = inflate_spans(events, sources, ["pkg/cli.py::run_cmd"], delta_budget_tokens=0)
+    assert rep_zero.delta_tokens == 0
+    assert rep_zero.inflated_ids == () and rep_zero.sliced_ids == ()
+    assert rep_zero.quench_reason == "QUENCH_BUDGET_CAP"
+    assert len(rep_zero.wireframe_mesh) >= 2
+
+    # 4) Determinism, validation, and lazy exports
+    rep2 = inflate_spans(events, sources, ["pkg/cli.py::run_cmd"], delta_budget_tokens=900, max_hops=2, max_single_span_tokens=160, max_slice_tokens=140)
+    assert rep.to_dict() == rep2.to_dict()
+    for sym in ("WireframeNode", "InflatedSpan", "InflationReport", "inflate_spans"):
+        assert hasattr(prism, sym)
+    with pytest.raises(ValueError):
+        inflate_spans(events, sources, "pkg/cli.py::run_cmd")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        inflate_spans(events, sources, ["pkg/cli.py::does_not_exist"])
+    with pytest.raises(ValueError):
+        inflate_spans(events, sources, ["pkg/cli.py::run_cmd"], delta_budget_tokens=-1)
+    with pytest.raises(ValueError):
+        inflate_spans(events, sources, ["pkg/cli.py::run_cmd"], max_hops=9)
+
+
+def test_inflate_spans_skeptic_python_ast_and_scope_regressions():
+    from prism.furnace import inflate_spans
+    from prism.skeleton import extract_skeleton
+
+    # 1) async def (`async_func`), absolute paths, nested local import isolation, dotted imports,
+    #    parameter shadowing, stdlib shadowing guard, >8 decorators, and class seam expansion
+    src_a = (
+        "import json\n"
+        "import pkg.b\n"
+        "from . import b\n"
+        "from .worker import async_fetch, BaseEngine\n\n"
+        "def d1(f): return f\n"
+        "def d2(f): return f\n"
+        "def d3(f): return f\n"
+        "def d4(f): return f\n"
+        "def d5(f): return f\n"
+        "def d6(f): return f\n"
+        "def d7(f): return f\n"
+        "def d8(f): return f\n"
+        "def d9(f): return f\n\n"
+        "@d1\n@d2\n@d3\n@d4\n@d5\n@d6\n@d7\n@d8\n@d9\n"
+        "async def run_entry(shadowed_fn):\n"
+        "    def uncalled_inner():\n"
+        "        from . import c as b\n"
+        "        return b.hit()\n"
+        "    raw = json.dumps({'ok': True})\n"
+        "    x = shadowed_fn(raw)\n"
+        "    y = b.hit(x)\n"
+        "    z = pkg.b.dotted_hit(y)\n"
+        "    return await async_fetch(z)\n\n"
+        "def shadowed_fn(v):\n"
+        "    if not v:\n"
+        "        raise ValueError('bad')\n"
+        "    return v\n\n"
+        "class Service(BaseEngine):\n"
+        "    def execute(self, x):\n"
+        "        return self.helper(x)\n\n"
+        "    def helper(self, x):\n"
+        "        if x < 0:\n"
+        "            raise ValueError('neg')\n"
+        "        return b.hit(x)\n"
+    )
+    src_b = (
+        "def hit(x):\n"
+        "    if x is None:\n"
+        "        raise ValueError('missing b')\n"
+        "    return f'b:{x}'\n\n"
+        "def dotted_hit(x):\n"
+        "    if not x:\n"
+        "        raise ValueError('empty dotted')\n"
+        "    return f'dot:{x}'\n"
+    )
+    src_c = (
+        "def hit(x):\n"
+        "    raise RuntimeError('wrong c target')\n"
+    )
+    src_worker = (
+        "class BaseEngine:\n"
+        "    def validate_core(self, v):\n"
+        "        if v is None:\n"
+        "            raise ValueError('base')\n"
+        "        return v\n\n"
+        "async def async_fetch(v):\n"
+        "    if not v:\n"
+        "        raise OSError('fetch failed')\n"
+        "    return f'fetched:{v}'\n"
+    )
+    src_vendor_json = (
+        "def dumps(obj):\n"
+        "    raise ValueError('vendor json must not shadow stdlib')\n"
+    )
+    sources = {
+        "/abs/repo/pkg/a.py": src_a,
+        "/abs/repo/pkg/b.py": src_b,
+        "/abs/repo/pkg/c.py": src_c,
+        "/abs/repo/pkg/worker.py": src_worker,
+        "/abs/repo/vendor/json.py": src_vendor_json,
+    }
+    events = [e for p, s in sources.items() for e in extract_skeleton(s, p)]
+
+    rep = inflate_spans(events, sources, ["/abs/repo/pkg/a.py::run_entry"], delta_budget_tokens=1600, max_hops=1)
+    solid = set(rep.inflated_ids) | set(rep.sliced_ids)
+    # Real edges through absolute relative import, dotted import, >8 decorators, and async_func all inflate!
+    assert "/abs/repo/pkg/b.py::hit" in solid
+    assert "/abs/repo/pkg/b.py::dotted_hit" in solid
+    assert "/abs/repo/pkg/worker.py::async_fetch" in solid
+    # Nested uncalled import, shadowed param, and stdlib json shadowing are ALL blocked!
+    assert "/abs/repo/pkg/c.py::hit" not in solid
+    assert "/abs/repo/pkg/a.py::shadowed_fn" not in solid
+    assert "/abs/repo/vendor/json.py::dumps" not in solid
+
+    # 2) Class seed expands base_class + direct method seams without double-charging covered child methods
+    rep_cls = inflate_spans(events, sources, ["/abs/repo/pkg/a.py::Service"], delta_budget_tokens=1600, max_hops=1)
+    solid_cls = set(rep_cls.inflated_ids) | set(rep_cls.sliced_ids)
+    assert "/abs/repo/pkg/worker.py::BaseEngine" in solid_cls
+    assert "/abs/repo/pkg/b.py::hit" in solid_cls
+    # Service.helper is already inside Service (PIN_SEED) -> must NOT be re-emitted or double-charged!
+    assert "/abs/repo/pkg/a.py::Service.helper" not in solid_cls
+    assert "/abs/repo/pkg/a.py::Service.execute" not in solid_cls
+    assert sum(sp.tokens for sp in rep_cls.spans) == rep_cls.total_tokens
+
+    # 3) Reverse overlap: pinning Service.helper then inflating Service slices out already-admitted lines
+    src_rev = (
+        "class Box:\n"
+        "    def extra(self, x):\n"
+        "        if x < 0:\n"
+        "            raise ValueError('extra')\n"
+        "        return x + 1\n\n"
+        "    def child(self, x):\n"
+        "        if not x:\n"
+        "            raise ValueError('child')\n"
+        "        return Box().extra(x)\n"
+    )
+    evs_rev = extract_skeleton(src_rev, "pkg/rev.py")
+    rep_rev = inflate_spans(evs_rev, {"pkg/rev.py": src_rev}, ["pkg/rev.py::Box.child"], delta_budget_tokens=600, max_hops=1)
+    assert sum(sp.tokens for sp in rep_rev.spans) == rep_rev.total_tokens
+    child_sp = next(sp for sp in rep_rev.spans if sp.event_id == "pkg/rev.py::Box.child")
+    child_lines = set(range(child_sp.start_line, child_sp.end_line + 1))
+    for sp in rep_rev.spans:
+        if sp.event_id == "pkg/rev.py::Box":
+            box_lines = {ln for a, b in sp.line_ranges for ln in range(a, b + 1)}
+            assert box_lines.isdisjoint(child_lines), "parent class slice must not duplicate already-admitted child lines"
+
+
+def test_inflate_spans_skeptic_slice_polyglot_crlf_budget_quench_and_pawl():
+    from prism.furnace import inflate_spans
+    from prism.skeleton import extract_skeleton
+
+    # 1) 100-param single-line signature obeys strict `max_slice_tokens=48` cap AND leading `# Note:` comment
+    params = ", ".join(f"p{i}=0" for i in range(100))
+    src_huge_sig = (
+        "from . import target\n\n"
+        "def caller(x):\n"
+        "    return target.mega(" + ", ".join("x" for _ in range(5)) + ")\n"
+    )
+    src_target = (
+        "# Note: important boundary:\n"
+        f"def mega({params}):\n"
+        "    if p0 < 0:\n"
+        "        raise ValueError('negative')\n"
+        "    return p0 + p1\n"
+    )
+    s1 = {"p/a.py": src_huge_sig, "p/target.py": src_target}
+    e1 = [e for p, s in s1.items() for e in extract_skeleton(s, p)]
+    rep_sig = inflate_spans(
+        e1, s1, ["p/a.py::caller"],
+        delta_budget_tokens=200, max_hops=1, max_single_span_tokens=32, max_slice_tokens=48,
+    )
+    mega_sp = next(sp for sp in rep_sig.spans if sp.event_id == "p/target.py::mega")
+    assert mega_sp.is_slice is True
+    assert mega_sp.tokens <= 48
+    assert "def mega(" in mega_sp.text
+
+    # 2) Cross-language isolation: JS `run() -> hit()` must NEVER inflate Python `def hit()`
+    js_src = "function run() {\n  return hit();\n}\n"
+    py_src = "def hit():\n    raise ValueError('python only')\n"
+    s2 = {"web/app.js": js_src, "srv/mod.py": py_src}
+    e2 = [e for p, s in s2.items() for e in extract_skeleton(s, p)]
+    rep_lang = inflate_spans(e2, s2, ["web/app.js::run"], delta_budget_tokens=400, max_hops=1)
+    assert "srv/mod.py::hit" not in set(rep_lang.inflated_ids) | set(rep_lang.sliced_ids)
+    assert rep_lang.quench_reason == "QUENCH_SELF_CONTAINED"
+
+    # 3) Non-Python monolith slice uses `//` elision marker, NOT `#`
+    js_caller = "function entry(x) {\n  return computeKernel(x);\n}\n"
+    js_big = (
+        "function computeKernel(x) {\n"
+        "  if (x < 0) { throw new Error('neg'); }\n"
+        + "".join(f"  const v{i} = x + {i};\n" for i in range(45))
+        + "  if (x > 100) { throw new Error('overflow'); }\n"
+        + "  return x + v44;\n"
+        + "}\n"
+    )
+    s_js = {"web/entry.js": js_caller, "web/kernel.js": js_big}
+    e_js = [e for p, s in s_js.items() for e in extract_skeleton(s, p)]
+    rep_js = inflate_spans(
+        e_js, s_js, ["web/entry.js::entry"],
+        delta_budget_tokens=300, max_hops=1, max_single_span_tokens=64, max_slice_tokens=96,
+    )
+    k_sp = next(sp for sp in rep_js.spans if sp.event_id == "web/kernel.js::computeKernel")
+    assert k_sp.is_slice is True
+    assert "// ... [" in k_sp.text and "# ... [" not in k_sp.text
+
+    # 4) Small callee under tight budget (23 tokens) and small slice (cap 40) are NOT blocked by 24/48 floors
+    src_small_a = "from .b import tiny\n\ndef go(x):\n    return tiny(x)\n"
+    src_small_b = "def tiny(x):\n    if x < 0: raise ValueError(x)\n    return x\n"
+    s_sm = {"p/a.py": src_small_a, "p/b.py": src_small_b}
+    e_sm = [e for p, s in s_sm.items() for e in extract_skeleton(s, p)]
+    rep_sm = inflate_spans(e_sm, s_sm, ["p/a.py::go"], delta_budget_tokens=23, max_hops=1)
+    assert "p/b.py::tiny" in set(rep_sm.inflated_ids) | set(rep_sm.sliced_ids)
+    assert 0 < rep_sm.delta_tokens <= 23
+
+    # 5) CRLF byte-exactness in emitted full spans and slices
+    crlf_a = "from .b import check\r\n\r\ndef run(x):\r\n    return check(x)\r\n"
+    crlf_b = "def check(x):\r\n    if x < 0:\r\n        raise ValueError('bad')\r\n    return x * 2\r\n"
+    s_crlf = {"p/a.py": crlf_a, "p/b.py": crlf_b}
+    e_crlf = [e for p, s in s_crlf.items() for e in extract_skeleton(s, p)]
+    rep_crlf = inflate_spans(e_crlf, s_crlf, ["p/a.py::run"], delta_budget_tokens=400, max_hops=1)
+    for sp in rep_crlf.spans:
+        assert "\r\n" in sp.text
+        assert sp.text.replace("\r\n", "") == sp.text.replace("\r\n", "").replace("\n", "")
+
+    # 6) 2-function cycle with max_steps=1 quenches cleanly as QUENCH_CLOSED_SEAMS with final_tension==0
+    cyc_a = "from .b import fb\n\ndef fa(x):\n    if x <= 0:\n        raise ValueError('a')\n    return fb(x - 1)\n"
+    cyc_b = "from .a import fa\n\ndef fb(x):\n    if x <= 0:\n        raise ValueError('b')\n    return fa(x - 1)\n"
+    s_cyc = {"p/a.py": cyc_a, "p/b.py": cyc_b}
+    e_cyc = [e for p, s in s_cyc.items() for e in extract_skeleton(s, p)]
+    rep_cyc = inflate_spans(e_cyc, s_cyc, ["p/a.py::fa"], delta_budget_tokens=600, max_hops=2, max_steps=1)
+    assert "p/b.py::fb" in rep_cyc.inflated_ids
+    assert rep_cyc.quench_reason == "QUENCH_CLOSED_SEAMS"
+    assert rep_cyc.final_tension == 0.0
+
+    # 7) below_pawl candidate is reconsidered when a second admitted parent raises its tension above min_tension
+    src_pawl = (
+        "def seed(x):\n"
+        "    a = bridge(x)\n"
+        "    return shared_leaf(a)\n\n"
+        "def bridge(x):\n"
+        "    if x < 0:\n"
+        "        raise ValueError('bridge')\n"
+        "    if x > 10:\n"
+        "        raise OSError('cap')\n"
+        "    return shared_leaf(x + 1)\n\n"
+        "def shared_leaf(v):\n"
+        "    return v + 1 if v > 0 else -v\n"
+    )
+    e_pawl = extract_skeleton(src_pawl, "p/pawl.py")
+    # With min_tension=1.25: at step 1 shared_leaf has 1 local parent (tension ~1.0 < 1.25 -> below_pawl);
+    # after bridge is admitted, shared_leaf has 2 parents (tension ~1.35 >= 1.25 -> admitted!).
+    rep_pawl = inflate_spans(
+        e_pawl, {"p/pawl.py": src_pawl}, ["p/pawl.py::seed"],
+        delta_budget_tokens=800, max_hops=2, min_tension=1.25,
+    )
+    assert "p/pawl.py::bridge" in rep_pawl.inflated_ids
+    assert "p/pawl.py::shared_leaf" in rep_pawl.inflated_ids
+    # Non-seed dark spans render as `DARK`, NOT `DARK(PIN)`
+    rendered = rep_pawl.render_text()
+    assert "### [PIN_SEED hop=0]" in rendered and "DARK(PIN)" in rendered
+    assert "### [INFLATED_FULL hop=1] p/pawl.py::shared_leaf" in rendered
+    for line in rendered.splitlines():
+        if line.startswith("### [INFLATED_"):
+            assert "DARK(PIN)" not in line
+
+
+def test_prime_lobe_index_space_time_knob_resonance_and_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+    import os
+    import prism
+    from prism.cli import main as cli_main
+    from prism.furnace import (
+        PrimeLobeIndex,
+        ResonantTwin,
+        analyze_paths_lobe,
+        build_prime_lobe_index,
+        expand_lobe,
+        find_resonant_twins,
+        format_furnace_report,
+        inflate_spans,
+    )
+    from prism.skeleton import extract_skeleton
+
+    # Corpus with Core -> thin wrapper -> deep cross-file I/O seam + formatter decoy + pure leaf + distant resonant twin
+    src_entry = (
+        "from . import mid\n"
+        "from .fmt import format_out\n\n"
+        "def cli_entry(x):\n"
+        "    res = mid.bridge(x)\n"
+        "    return format_out(res)\n"
+    )
+    src_mid = (
+        "from .io_mod import safe_fetch\n"
+        "from .math_mod import kernel_a, kernel_b\n\n"
+        "def bridge(x):\n"
+        "    raw = safe_fetch(x)\n"
+        "    return kernel_a(raw) + kernel_b(raw)\n"
+    )
+    src_io = (
+        "def safe_fetch(p):\n"
+        "    if not p:\n"
+        "        raise OSError('empty path')\n"
+        "    return open(p).read()\n"
+    )
+    src_math = (
+        "def kernel_a(v):\n"
+        "    if not v:\n"
+        "        raise ValueError('a')\n"
+        "    return len(v) * 2\n\n"
+        "def kernel_b(v):\n"
+        "    if not v:\n"
+        "        raise ValueError('b')\n"
+        "    return len(v) + 7\n\n"
+        "def pure_leaf(n):\n"
+        "    return (n * n) + 1\n"
+    )
+    src_fmt = (
+        "def format_out(val):\n"
+        "    return f'RESULT: {val}'\n"
+    )
+    # Distant twin in another file calling the EXACT same rare-prime chord (safe_fetch, kernel_a, kernel_b)
+    # with ZERO direct call edge to/from cli_entry!
+    src_twin = (
+        "from .io_mod import safe_fetch\n"
+        "from .math_mod import kernel_a, kernel_b\n\n"
+        "def twin_pipeline(p):\n"
+        "    data = safe_fetch(p)\n"
+        "    return kernel_a(data) - kernel_b(data)\n"
+    )
+    sources = {
+        "pkg/entry.py": src_entry,
+        "pkg/mid.py": src_mid,
+        "pkg/io_mod.py": src_io,
+        "pkg/math_mod.py": src_math,
+        "pkg/fmt.py": src_fmt,
+        "pkg/twin.py": src_twin,
+    }
+    events = [e for p, s in sources.items() for e in extract_skeleton(s, p)]
+
+    idx = build_prime_lobe_index(events, sources)
+    assert isinstance(idx, PrimeLobeIndex)
+    st = idx.stats()
+    assert st["total_files"] == 6 and st["stiff_primes"] >= 6 and st["antinode_events"] >= 1
+
+    # 1) Space-constrained knob=0.0 stops at Shell-1 composite cover (bridge only, max negative space, 0 decoys)
+    rep0 = idx.expand_lobe(["pkg/entry.py::cli_entry"], delta_budget_tokens=1600, knob=0.0, max_hops=2)
+    assert rep0.mode == "lobe" and rep0.knob == 0.0
+    assert rep0.quench_reason == "EQUILIBRATE_EXACT_COVER"
+    assert set(rep0.inflated_ids) == {"pkg/mid.py::bridge"}
+    assert "pkg/fmt.py::format_out" in rep0.ejected_antinode_ids
+    assert rep0.negative_space_ratio >= 0.7
+    assert sum(sp.tokens for sp in rep0.spans) == rep0.total_tokens
+
+    # 2) Balanced knob=0.5 fissions thin cross-file wrapper bridge -> reveals io_mod::safe_fetch + math_mod kernels!
+    rep5 = idx.expand_lobe(
+        ["pkg/entry.py::cli_entry"], delta_budget_tokens=1600, knob=0.5, max_hops=2, include_resonance=True
+    )
+    solid5 = set(rep5.inflated_ids) | set(rep5.sliced_ids)
+    assert {"pkg/mid.py::bridge", "pkg/io_mod.py::safe_fetch", "pkg/math_mod.py::kernel_a", "pkg/math_mod.py::kernel_b"} <= solid5
+    assert "pkg/fmt.py::format_out" not in solid5
+    assert rep5.quench_reason == "EQUILIBRATE_EXACT_COVER"
+    assert rep5.delta_tokens >= rep0.delta_tokens
+    # Resonance twin detected across files with ZERO direct call edge!
+    assert any(isinstance(t, ResonantTwin) and t.event_id == "pkg/twin.py::twin_pipeline" for t in rep5.resonant_twins)
+    assert "RARE-PRIME CHORD RESONANCE TWINS" in rep5.render_text()
+    assert "Rare-Prime Chord Resonance Twins" in format_furnace_report(rep5)
+    json.dumps(rep5.to_dict(), allow_nan=False)
+
+    # 3) Pure self-contained leaf equilibrates immediately at 1.00x (0 delta tokens, 100% negative space)
+    rep_leaf = idx.expand_lobe(["::pure_leaf"], delta_budget_tokens=800, knob=0.5)
+    assert rep_leaf.delta_tokens == 0
+    assert rep_leaf.quench_reason == "EQUILIBRATE_SELF_CONTAINED"
+    assert rep_leaf.negative_space_ratio == 1.0
+
+    # 4) Parity across inflate_spans(mode="lobe"), expand_lobe, and find_resonant_twins + lazy exports
+    rep_via_inf = inflate_spans(
+        events, sources, ["pkg/entry.py::cli_entry"],
+        delta_budget_tokens=1600, mode="lobe", knob=0.5, max_hops=2, include_resonance=True,
+    )
+    rep_direct = expand_lobe(
+        events, sources, ["pkg/entry.py::cli_entry"],
+        delta_budget_tokens=1600, knob=0.5, max_hops=2, include_resonance=True,
+    )
+    assert rep_via_inf.to_dict() == rep_direct.to_dict() == rep5.to_dict()
+    twins = find_resonant_twins(events, sources, ["pkg/entry.py::cli_entry"], min_cosine=0.35)
+    assert any(t.event_id == "pkg/twin.py::twin_pipeline" for t in twins)
+    for sym in ("ONTOLOGY_MAP", "PrimeLobeIndex", "ResonantTwin", "build_prime_lobe_index", "expand_lobe", "find_resonant_twins", "analyze_paths_lobe", "extract_ast_seam_edges"):
+        assert hasattr(prism, sym)
+
+    # 5) Validation bounds
+    with pytest.raises(ValueError):
+        idx.expand_lobe(["pkg/entry.py::cli_entry"], knob=1.5)
+    with pytest.raises(ValueError):
+        idx.expand_lobe(["pkg/entry.py::cli_entry"], knob=float("nan"))
+    with pytest.raises(ValueError):
+        idx.expand_lobe(["pkg/entry.py::cli_entry"], knob=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        inflate_spans(events, sources, ["pkg/entry.py::cli_entry"], mode="bogus")
+
+    # 6) CLI `prism lobe` + `analyze_paths_lobe` + real POSIX FIFO fail-closed check
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir()
+    for rel, txt in sources.items():
+        (tmp_path / rel).write_text(txt, encoding="utf-8")
+    res_disk = analyze_paths_lobe([pkg_dir], ["::cli_entry"], knob=0.5, delta_budget_tokens=1600, include_resonance=True)
+    assert res_disk["report"]["quench_reason"] == "EQUILIBRATE_EXACT_COVER"
+    rc = cli_main(["lobe", str(pkg_dir), "--seed", "::cli_entry", "--knob", "0.5", "--resonance", "--json"])
+    assert rc == 0
+    cli_payload = json.loads(capsys.readouterr().out)
+    assert cli_payload["report"]["mode"] == "lobe"
+    assert any(t["event_id"].endswith("::twin_pipeline") for t in cli_payload["report"]["resonant_twins"])
+
+    if hasattr(os, "mkfifo"):
+        fifo_p = tmp_path / "trap.py"
+        os.mkfifo(fifo_p)
+        rc_fifo = cli_main(["lobe", str(fifo_p), "--seed", "::cli_entry"])
+        assert rc_fifo == 1
+        assert "trap.py" in capsys.readouterr().err
+
+
+def test_v18_skeptic_lobe_resonance_newlines_validation_and_cli_regressions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import prism
+    from prism.cli import main as cli_main
+    from prism.furnace import analyze_paths_lobe, build_prime_lobe_index, inflate_spans
+    from prism.skeleton import extract_skeleton
+
+    # 1) Covered children clear obligations (no false QUENCH_BUDGET_CAP / stale mesh_only / wrong neg_space!)
+    src_cov = "class C:\n    def f(self):\n        return a()\ndef a(): return 1\n"
+    idx_cov = build_prime_lobe_index(extract_skeleton(src_cov, "x.py"), {"x.py": src_cov})
+    r_cov = idx_cov.expand_lobe(["::a"], knob=1.0, include_callers=True, max_steps=1)
+    assert r_cov.quench_reason == "EQUILIBRATE_EXACT_COVER"
+    assert r_cov.final_tension == 0.0
+    assert r_cov.negative_space_ratio == 0.0
+    assert "x.py::C.f" not in r_cov.mesh_only_ids
+
+    # 2) Overlapping pinned class + method dedups seed spans without double-charging seed_tokens
+    src_dup = "class C:\n    def f(self):\n        return 42\n"
+    idx_dup = build_prime_lobe_index(extract_skeleton(src_dup, "x.py"), {"x.py": src_dup})
+    r_dup = idx_dup.expand_lobe(["::C", "::C.f"])
+    assert len(r_dup.spans) == 1
+    assert r_dup.spans[0].event_id == "x.py::C"
+    assert r_dup.seed_tokens == r_dup.spans[0].tokens == r_dup.total_tokens
+
+    # 3) Direct callers (`_in_edges`) and nested seed class members NEVER qualify as resonant twins!
+    src_res = (
+        "class SeedBox:\n"
+        "    def inner(self):\n"
+        "        return leaf()\n\n"
+        "def leaf():\n"
+        "    return 42\n\n"
+        "def caller_b():\n"
+        "    return leaf()\n\n"
+        "def caller_c():\n"
+        "    return leaf()\n"
+    )
+    idx_res = build_prime_lobe_index(extract_skeleton(src_res, "x.py"), {"x.py": src_res})
+    assert idx_res.find_resonant_twins(["::leaf"], min_cosine=0.05) == ()
+    assert all(t.event_id != "x.py::SeedBox.inner" for t in idx_res.find_resonant_twins(["::SeedBox"], min_cosine=0.05))
+
+    # 4) Mixed LF/CRLF files preserve exact byte-level line endings verbatim!
+    src_mix = "def a():\r\n    x = 1\n    return x\n"
+    idx_mix = build_prime_lobe_index(extract_skeleton(src_mix, "mix.py"), {"mix.py": src_mix})
+    assert idx_mix.expand_lobe(["::a"]).spans[0].text == "def a():\r\n    x = 1\n    return x"
+    assert inflate_spans(extract_skeleton(src_mix, "mix.py"), {"mix.py": src_mix}, ["::a"]).spans[0].text == "def a():\r\n    x = 1\n    return x"
+
+    # 5) Unconditional validation (even when resonance/lobe disabled or paths empty) + no MappingProxyType leak
+    assert not hasattr(prism, "MappingProxyType")
+    with pytest.raises(ValueError):
+        idx_dup.expand_lobe(["::C"], resonance_threshold=float("nan"))
+    with pytest.raises(ValueError):
+        idx_dup.expand_lobe(["::C"], max_resonance=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        inflate_spans(extract_skeleton(src_dup, "x.py"), {"x.py": src_dup}, ["::C"], mode="lobe", min_tension=float("nan"))
+    with pytest.raises(ValueError):
+        analyze_paths_lobe([], [], knob=float("nan"))
+
+    # 6) CLI rejects mode/seed conflict, empty comma seeds, and empty-source directory with non-zero exit
+    with pytest.raises(SystemExit) as ex1:
+        cli_main(["furnace", "--mode", "bench", "--seed", "::C"])
+    assert ex1.value.code == 2
+    with pytest.raises(SystemExit) as ex2:
+        cli_main(["furnace", "--seed=,", "--resonance"])
+    assert ex2.value.code == 2
+    empty_dir = tmp_path / "txt_only"
+    empty_dir.mkdir()
+    (empty_dir / "note.txt").write_text("hello", encoding="utf-8")
+    rc_empty = cli_main(["lobe", str(empty_dir), "--seed", "::a"])
+    assert rc_empty == 1
+    assert "no supported source files" in capsys.readouterr().err
+    # Help mentions `lobe` alias
+    rc_help = cli_main(["--help"])
+    assert rc_help == 0
+    assert "lobe" in capsys.readouterr().out

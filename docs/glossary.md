@@ -6,6 +6,27 @@ Every core term, mathematical symbol, mode, and architectural pattern used acros
 
 ---
 
+## Unified Stellar / Bounded-Plasma Ontology (Rosetta Stone)
+
+Prism's historical names (`skeleton`, `hydrate`, `inflate`, `wireframe`, `crystal`) remain the **frozen public/MCP ABI** for backward compatibility and `< 1,000`-token schema stability. Conceptually, all primitives map onto a single **Bounded Stellar Plasma + Prism Spectrograph** ontology (where `Prism` is the spectrograph reading the star's spectrum, and **pressure determines priority while discrete structure determines permission**):
+
+| Concept | Role in Bounded-Plasma Ontology | Existing ABI / Module Symbols (Unchanged) |
+|---|---|---|
+| **`axes`** | Zero-state coordinate frame (`0` mass, `0` tokens) | Empty corpus / origin frame |
+| **`core`** | Spinning, ultra-compressed degenerate nucleus of standalone primes & pinned seeds (`149.86×` lossless addressing via legend) | [`prism/primes.py`](../prism/primes.py) (`PrimePeriodicTable`, `SuspectPrime`), `PIN_SEED` in `inflate_spans` |
+| **`crystal`** | Cold, immutable white-dwarf remnant — byte-locked prefix that **cannot expand** | [`FrozenPrefixSession`](../prism/skeleton.py) (`prefix_sha256`, `prism_session`) |
+| **`condense` / `fuse`** | Gravitational collapse of raw nebula source into compact primes, composites & higher density shells (`H..Og`) | `extract_skeleton`, `prism_skeleton`, `analyze_sources_primes`, `condense_molecule`, `auto_condense` |
+| **`envelope`** | Ellipsoidal peripheral space outside the core where needed libraries & composites land on seam axes while ambient space stays **negative space** | Admitted non-seed spans (`INFLATED_FULL`, `INFLATED_SLICE`), composite molecules (`CompositeMolecule`) |
+| **`lobe`** *(Roche Lobe + `L1`)* | Hard discrete equipotential graph cut where outward growth **must stop**; only addressed `L1` seam bridges cross into neighboring stars | `wireframe_mesh`, `WireframeNode`, `next_layer_seams`, `extract_call_edges` |
+| **`expand`** | Controlled quantized-shell growth from `core` into `envelope` up to the `lobe` (space-constrained: minimum prime+composite basis; time-constrained: fast tension inflation) | `inflate_spans` ([`prism/furnace.py`](../prism/furnace.py)), `expand_to_floor` ([`prism/primes.py`](../prism/primes.py)) |
+| **`resolve`** | Strictly byte-exact verbatim source retrieval through an addressed `L1` seam (never elided) | `hydrate_spans`, `prism_hydrate` ([`prism/skeleton.py`](../prism/skeleton.py)) |
+| **`fission` / `fragment`** | Splitting heavy prime nuclei algebraically or slicing monolith spans into bounded hot sub-spans | `fission_prime` ([`prism/primes.py`](../prism/primes.py)), `_slice_monolith_span` ([`prism/furnace.py`](../prism/furnace.py)) |
+| **`eject`** *(stellar wind)* | Stripping compressible low-density boilerplate, DTOs, and formatters (`Phi <= 0`) to antinode ejecta | `EJECTED_ANTINODE`, `gorkov_acoustic_focus` ([`prism/furnace.py`](../prism/furnace.py)) |
+| **`equilibrate` vs `quench`** | Natural halt when all core seams/prime obligations close (`equilibrate`) vs forced stop at budget/step/hop caps (`quench`) | `QUENCH_SELF_CONTAINED`, `QUENCH_CLOSED_SEAMS`, `QUENCH_PAWL_CONVERGED`, `QUENCH_GIBBS_CONVERGED` vs `QUENCH_BUDGET_CAP`, `QUENCH_STEP_CAP` |
+| **`spectrum`** | Multi-band spectroscopy reading the star without cutting it open (12-band EQ, asteroseismic modes, 6-color fluorescence) | `prism_spectrum`, `prism/bands.py`, `prism/eidophone.py`, `prism/fluor.py`, `prism/resonance.py` |
+
+---
+
 ## Core Compression & Context Primitives
 
 - **1-Hop Call-Graph Guard (`extract_call_edges`)** — Automatic graph pass in [`prism/skeleton.py`](../prism/skeleton.py) that keeps immediate callers and callees of a sidechain-focused symbol visible at `[stub]` (instead of dropping them to `[addr]`), preventing broken-signature edits during heavy ducking.

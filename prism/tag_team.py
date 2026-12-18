@@ -119,6 +119,7 @@ from prism._tag_team_runners import (
     _resolve_triad_models,
     build_claude_argv,
     build_codex_argv,
+    build_gemini_argv,
     build_prism_codex_mcp_toml,
     build_prism_mcp_config,
     parse_claude_json_output,

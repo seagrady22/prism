@@ -619,3 +619,117 @@ def test_skeptic_python_ast_order_shadowing_external_calls_and_real_fifo(
         rc_fifo = cli_main(["primes", str(fifo_path)])
         assert rc_fifo == 1
         assert "trap.py" in capsys.readouterr().err
+
+
+def test_primes_resolves_cross_file_lazy_imports_and_dotted_modules() -> None:
+    """v0.18.0: lazy imports (`from pkg import lib as lb; lb.leaf()`) & dotted `import pkg.lib`
+    resolve cross-file into CompositeMolecules instead of being misclassified as leaf Primes."""
+    src_cli = (
+        "import pkg.extra\n\n"
+        "def run_cli(x):\n"
+        "    from pkg import lib as lb\n"
+        "    from pkg.io_mod import read_val as rv\n"
+        "    def nested_only_import():\n"
+        "        from pkg import decoy as lb\n"
+        "        return 0\n"
+        "    return lb.leaf(rv(x)) + pkg.extra.scale(x)\n"
+    )
+    src_lib = "def leaf(x):\n    if x < 0:\n        raise ValueError(x)\n    return x + 1\n"
+    src_io = "def read_val(x):\n    return int(x)\n"
+    src_extra = "def scale(x):\n    return x * 3\n"
+    src_decoy = "def leaf(x):\n    return -999\n"
+
+    tbl = analyze_sources_primes(
+        {
+            "pkg/cli.py": src_cli,
+            "pkg/lib.py": src_lib,
+            "pkg/io_mod.py": src_io,
+            "pkg/extra.py": src_extra,
+            "pkg/decoy.py": src_decoy,
+        },
+        density_mode="pack",
+        auto_condense=False,
+    )
+    # run_cli must be classified as a Composite referencing leaf, read_val, and scale (NOT a leaf Prime!)
+    prime_names = {sp.canonical_name for sp in tbl.primes}
+    assert "run_cli" not in prime_names
+    assert len(tbl.composites) == 1
+    comp = tbl.composites[0]
+    floor = expand_to_floor(tbl, comp.molecule_int)
+    assert len(floor) == 3
+    # Decoy leaf (from nested def import) must NOT leak into outer run_cli!
+    decoy_primes = [sp.prime for sp in tbl.primes if any(a.startswith("@F1:") for a in sp.addresses)]
+    for dp in decoy_primes:
+        assert dp not in floor
+
+
+def test_primes_v18_skeptic_import_scoping_external_guards_and_dict_order() -> None:
+    """v0.18.0 Astra skeptic regressions: nested closure import scoping, external/stdlib shadowing
+    over corpus imports, distinct external alias fingerprinting (`math` vs `cmath`), sequential
+    rebind order, comprehension scope isolation, module-level `try:` imports, and dict eval order."""
+    # 1) Nested closure `def g(): import b as m; m.hit()` + outer `m.hit()` -> [b, a],
+    #    sequential `import a as m; m.hit(); import b as m; m.hit()` -> [a, b],
+    #    `try: import a as tr` at module level, comprehension `[m.hit() for m in xs]`,
+    #    and dict `{a.hit(): b.hit(), d.hit(): 1}` -> order (a, b, d)!
+    srcs = {
+        "a.py": "def hit():\n    return 1\n\ndef sqrt(x):\n    return x\n",
+        "b.py": "def hit():\n    return 2\n",
+        "d.py": "def hit():\n    return 3\n",
+        "use.py": (
+            "try:\n"
+            "    import a as m\n"
+            "except ImportError:\n"
+            "    pass\n"
+            "import a, b, d\n\n"
+            "def nested_scope():\n"
+            "    def g():\n"
+            "        import b as m\n"
+            "        return m.hit()\n"
+            "    return m.hit()\n\n"
+            "def seq_rebind():\n"
+            "    import a as q\n"
+            "    x = q.hit()\n"
+            "    import b as q\n"
+            "    return x + q.hit()\n\n"
+            "def comp_no_escape(xs):\n"
+            "    first = m.hit()\n"
+            "    return first, [m.hit() for m in xs]\n\n"
+            "def dict_order():\n"
+            "    return {a.hit(): b.hit(), d.hit(): 1}\n\n"
+            "def ext_shadow_global():\n"
+            "    import math as m\n"
+            "    return m.sqrt(4)\n\n"
+            "def ext_from_stdlib():\n"
+            "    from math import sqrt\n"
+            "    return sqrt(4)\n"
+        ),
+    }
+    tbl = analyze_sources_primes(srcs, density_mode="pack", auto_condense=False)
+    p_map = {}
+    for sp in tbl.primes:
+        for addr in sp.addresses:
+            p_map[(addr.split(":")[0], sp.canonical_name)] = sp.prime
+    pa = p_map[("@F0", "hit")]
+    pb = p_map[("@F1", "hit")]
+    pd = p_map[("@F2", "hit")]
+    # Helper to find composite by function line in use.py (@F3)
+    use_lines = srcs["use.py"].splitlines()
+    def comp_for(fn_name: str):
+        ln = next(i + 1 for i, l in enumerate(use_lines) if l.startswith(f"def {fn_name}("))
+        return next((c for c in tbl.composites if c.address.startswith(f"@F3:L{ln}-")), None)
+
+    assert comp_for("nested_scope").chiral_order == (pb, pa)
+    assert comp_for("seq_rebind").chiral_order == (pa, pb)
+    assert comp_for("comp_no_escape").chiral_order == (pa,)
+    assert comp_for("dict_order").chiral_order == (pa, pb, pd)
+    # External stdlib imports must NEVER falsely bind corpus `a.py::sqrt`!
+    assert comp_for("ext_shadow_global") is None
+    assert comp_for("ext_from_stdlib") is None
+
+    # 2) `import math as lib` vs `import cmath as lib` emit distinct canonical external calls -> 2 distinct primes!
+    s_ext = {
+        "m1.py": "import math as lib\n\ndef f(x):\n    return lib.sqrt(x)\n",
+        "m2.py": "import cmath as lib\n\ndef f(x):\n    return lib.sqrt(x)\n",
+    }
+    t_ext = analyze_sources_primes(s_ext, density_mode="pack", auto_condense=False)
+    assert len(t_ext.primes) == 2 and t_ext.benchmark.dedup_collapsed_count == 0

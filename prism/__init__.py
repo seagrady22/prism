@@ -8,7 +8,27 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.17.0"
+__version__ = "0.18.0"
+
+from types import MappingProxyType as _MappingProxyType
+
+ONTOLOGY_MAP = _MappingProxyType(
+    {
+        "axes": ("empty_frame",),
+        "core": ("PrimePeriodicTable", "SuspectPrime", "PrimeLobeIndex"),
+        "crystal": ("FrozenPrefixSession",),
+        "condense": ("extract_skeleton", "analyze_sources_primes", "condense_molecule"),
+        "envelope": ("InflatedSpan", "CompositeMolecule"),
+        "lobe": ("WireframeNode", "extract_ast_seam_edges", "extract_call_edges"),
+        "expand": ("expand_lobe", "inflate_spans", "expand_to_floor"),
+        "resolve": ("hydrate_spans",),
+        "fission": ("fission_prime",),
+        "eject": ("gorkov_acoustic_focus",),
+        "resonate": ("find_resonant_twins",),
+        "equilibrate": ("EQUILIBRATE_SELF_CONTAINED", "EQUILIBRATE_EXACT_COVER"),
+        "quench": ("QUENCH_BUDGET_CAP", "QUENCH_STEP_CAP"),
+    }
+)
 
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -31,6 +51,7 @@ from prism.skeleton import (
     assign_relative_tiers,
     compress_skeleton,
     estimate_tokens,
+    extract_ast_seam_edges,
     extract_call_edges,
     extract_cpp_skeleton,
     extract_file_skeleton,
@@ -46,6 +67,7 @@ from prism.skeleton import (
 )
 
 __all__ = [
+    "ONTOLOGY_MAP",
     "SE_MAJOR_MINOR_PAIRS",
     "SE_TWELVE_BINS",
     "SE_BIN_KEYS",
@@ -71,6 +93,7 @@ __all__ = [
     "extract_rust_skeleton",
     "extract_sql_skeleton",
     "extract_cpp_skeleton",
+    "extract_ast_seam_edges",
     "extract_call_edges",
     "assign_relative_tiers",
     "compress_skeleton",
@@ -366,6 +389,11 @@ __all__ = [
     "FurnaceResult",
     "ContentionBenchmarkCase",
     "ContentionBenchmarkReport",
+    "WireframeNode",
+    "InflatedSpan",
+    "ResonantTwin",
+    "InflationReport",
+    "PrimeLobeIndex",
     "gorkov_contrast_factor",
     "gorkov_acoustic_focus",
     "parse_furnace_program",
@@ -374,6 +402,11 @@ __all__ = [
     "run_zone_refine_sort",
     "benchmark_contention_sort",
     "analyze_paths_focus",
+    "inflate_spans",
+    "build_prime_lobe_index",
+    "expand_lobe",
+    "find_resonant_twins",
+    "analyze_paths_lobe",
     "format_furnace_report",
     "MAX_DENSITY_FIELD",
     "MAX_EXPONENT",
@@ -761,6 +794,11 @@ _FURNACE_EXPORTS = frozenset({
     "FurnaceResult",
     "ContentionBenchmarkCase",
     "ContentionBenchmarkReport",
+    "WireframeNode",
+    "InflatedSpan",
+    "ResonantTwin",
+    "InflationReport",
+    "PrimeLobeIndex",
     "gorkov_contrast_factor",
     "gorkov_acoustic_focus",
     "parse_furnace_program",
@@ -769,6 +807,11 @@ _FURNACE_EXPORTS = frozenset({
     "run_zone_refine_sort",
     "benchmark_contention_sort",
     "analyze_paths_focus",
+    "inflate_spans",
+    "build_prime_lobe_index",
+    "expand_lobe",
+    "find_resonant_twins",
+    "analyze_paths_lobe",
     "format_furnace_report",
 })
 _PRIMES_EXPORTS = frozenset({

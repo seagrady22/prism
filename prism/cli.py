@@ -1247,8 +1247,14 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
         prog="prism furnace",
         description="Acoustic-Focused Thermodynamic Contention Furnace: Gor'kov acoustic focusing, Feynman-Smoluchowski ratchet sort, Pfann zone refining, Wien radiation telemetry, and Gibbs quench.",
     )
-    parser.add_argument("paths", nargs="*", help="Optional source files or directories for Gor'kov acoustic focusing.")
-    parser.add_argument("--mode", choices=("ratchet", "zone-refine", "vm", "bench", "acousto"), default=default_mode, help=f"Furnace mode (default: {default_mode}).")
+    parser.add_argument("paths", nargs="*", help="Optional source files or directories for Gor'kov acoustic focusing or prime-lobe expansion.")
+    parser.add_argument("--mode", choices=("ratchet", "zone-refine", "vm", "bench", "acousto", "lobe"), default=None, help=f"Furnace mode (default: {default_mode}).")
+    parser.add_argument("--seed", action="append", default=None, help="Seed event_id(s) for --mode lobe expansion (repeatable or comma-separated).")
+    parser.add_argument("--knob", type=float, default=0.5, help="Space/time lobe knob in [0.0, 1.0] (0=min cover/max negative space, 0.5=balanced Aufbau, 1=max fission).")
+    parser.add_argument("--budget", type=int, default=2400, help="Delta token budget for --mode lobe (>= 0).")
+    parser.add_argument("--max-hops", type=int, default=2, help="Max Roche lobe shell hops for --mode lobe (0..6).")
+    parser.add_argument("--include-callers", action="store_true", help="Include incoming stiff caller seams in --mode lobe.")
+    parser.add_argument("--resonance", action="store_true", help="Include cross-file rare-prime chord resonance twins in --mode lobe.")
     parser.add_argument("--bench", action="store_true", help="Benchmark ratchet & zone-refine against cold-gather baseline transport.")
     parser.add_argument("--program", type=str, default=None, help="Inline Furnace DSL program source.")
     parser.add_argument("--program-file", type=str, default=None, help="Path to a Furnace DSL program file.")
@@ -1276,12 +1282,40 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
     if args.max_steps < 1:
         parser.error("--max-steps must be >= 1")
 
+    explicit_mode = args.mode
+    mode = explicit_mode or default_mode
+
     if args.program is not None and args.program_file is not None:
         parser.error("--program and --program-file are mutually exclusive")
     if args.paths and (args.program is not None or args.program_file is not None or args.bench or args.items is not None):
         parser.error("positional source paths cannot be combined with --program, --program-file, --bench, or --items")
-    if args.mode == "vm" and args.program is None and args.program_file is None:
+    if mode == "vm" and args.program is None and args.program_file is None:
         parser.error("--mode vm requires --program or --program-file")
+
+    parsed_seeds: list[str] = []
+    if args.seed is not None:
+        for raw_s in args.seed:
+            for piece in raw_s.split(","):
+                piece = piece.strip()
+                if piece:
+                    parsed_seeds.append(piece)
+        if not parsed_seeds:
+            parser.error("--seed must provide at least one non-empty event_id")
+    if parsed_seeds and explicit_mode is not None and explicit_mode != "lobe":
+        parser.error(f"--seed cannot be combined with --mode {explicit_mode}")
+    if mode == "lobe" and not parsed_seeds:
+        parser.error("--mode lobe requires at least one --seed <event_id>")
+    if parsed_seeds and (args.program is not None or args.program_file is not None or args.bench or args.items is not None):
+        parser.error("--seed cannot be combined with --program, --program-file, --bench, or --items")
+
+    run_lobe = (mode == "lobe") or bool(parsed_seeds)
+    if run_lobe:
+        if not math.isfinite(args.knob) or not (0.0 <= args.knob <= 1.0):
+            parser.error("--knob must be a finite number in [0.0, 1.0]")
+        if args.budget < 0 or args.budget > 1_000_000:
+            parser.error("--budget must be in [0, 1000000]")
+        if args.max_hops < 0 or args.max_hops > 6:
+            parser.error("--max-hops must be in [0, 6]")
 
     def _emit(rep: Any) -> int:
         if args.json:
@@ -1292,7 +1326,33 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
         return 0
 
     try:
-        if args.paths or (args.mode == "acousto" and args.program is None and args.program_file is None and not args.bench and args.items is None):
+        if run_lobe:
+            paths = list(args.paths) or ["."]
+            for raw_p in paths:
+                if not Path(raw_p).exists():
+                    parser.error(f"path not found: {raw_p}")
+            rep_l = fz.analyze_paths_lobe(
+                paths,
+                parsed_seeds,
+                delta_budget_tokens=args.budget,
+                knob=args.knob,
+                max_hops=args.max_hops,
+                task=args.task,
+                include_callers=args.include_callers,
+                include_resonance=args.resonance,
+            )
+            if rep_l.get("unreadable_paths"):
+                print(f"error: unreadable input path(s): {', '.join(rep_l['unreadable_paths'])}", file=sys.stderr)
+                return 1
+            if rep_l.get("report") is None:
+                print("error: no supported source files found for lobe expansion", file=sys.stderr)
+                return 1
+            missing = rep_l["report"].get("missing_seed_ids") or []
+            if missing:
+                print(f"warning: unresolved seed_id(s): {', '.join(missing)}", file=sys.stderr)
+            return _emit(rep_l)
+
+        if args.paths or (mode == "acousto" and args.program is None and args.program_file is None and not args.bench and args.items is None):
             paths = list(args.paths) or ["."]
             for raw_p in paths:
                 if not Path(raw_p).exists():
@@ -1330,7 +1390,7 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
                 source = text
             return _emit(fz.run_furnace(source or "", items, max_steps=args.max_steps, direction=args.direction, task=args.task))
 
-        if args.bench or args.mode == "bench":
+        if args.bench or mode == "bench":
             sizes: list[int] = []
             for tok in args.sizes.replace(",", " ").split():
                 try:
@@ -1360,7 +1420,7 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
             "freq_mode": args.freq_mode,
             "max_steps": args.max_steps,
         }
-        if args.mode == "zone-refine":
+        if mode == "zone-refine":
             return _emit(fz.run_zone_refine_sort(items, zone_width=args.zone_width, **common))
         return _emit(fz.run_ratchet_sort(items, **common))
     except ValueError as exc:
@@ -1453,7 +1513,7 @@ def _print_help() -> None:
         "  prism psycho <paths>     Psychoacoustic Masking (Bark SMR masking, crest factor/LRA, Fisher-Rao budget; alias: masking, lufs)\n"
         "  prism field <paths>      Unified Resonance Field (Jacobi eigen-coherence, Kuramoto coupled hotspots; alias: resonance, unified)\n"
         "  prism fluor <paths>      Fluorescence Tagging & Cytometry (FRET, spillover NNLS unmix, protein fold; alias: tag, stain, cytometry)\n"
-        "  prism furnace [paths]    Contention Furnace (Gor'kov focus, ratchet/zone-refine sort, Wien, Gibbs; alias: ratchet, anneal, acousto)\n"
+        "  prism furnace [paths]    Contention Furnace (Gor'kov focus, prime-lobe expand, ratchet/zone-refine; alias: ratchet, anneal, acousto, lobe)\n"
         "  prism primes [paths]     Density-Paged Suspect Primes & Periodic Atomic Table compression (alias: periodic, atoms, suspect)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
@@ -1498,8 +1558,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _field_main(rest)
     if cmd in ("fluor", "tag", "stain", "cytometry"):
         return _fluor_main(rest)
-    if cmd in ("furnace", "ratchet", "anneal", "acousto"):
-        mode = {"acousto": "acousto", "anneal": "zone-refine"}.get(cmd, "ratchet")
+    if cmd in ("furnace", "ratchet", "anneal", "acousto", "lobe"):
+        mode = {"acousto": "acousto", "anneal": "zone-refine", "lobe": "lobe"}.get(cmd, "ratchet")
         return _furnace_main(rest, default_mode=mode)
     if cmd in ("primes", "periodic", "atoms", "suspect"):
         return _primes_main(rest)

@@ -33,10 +33,11 @@ import hashlib
 import math
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
-from pathlib import Path
-from typing import Iterator, Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
+from typing import Any, Iterator, Mapping, Sequence
 
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
@@ -357,6 +358,88 @@ _CALL_EDGE_DECL_RX = re.compile(
 )
 
 
+_FILE_IDENT_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
+_PATH_PART_SPLIT_RX = re.compile(r"[-.]+")
+
+
+def _strip_line_comments_for_edges(
+    line: str, is_py: bool, in_block_comment: bool = False
+) -> tuple[str, bool]:
+    """Strip `#` (Python) or `//` / `/* ... */` (C-like) comments outside string literals."""
+    if is_py:
+        s = line.lstrip()
+        if not s or s.startswith("#"):
+            return "", False
+        out: list[str] = []
+        quote: str | None = None
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if quote is not None:
+                out.append(ch)
+                if ch == "\\" and i + 1 < n:
+                    out.append(line[i + 1])
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "#":
+                break
+            out.append(ch)
+            i += 1
+        return "".join(out), False
+
+    out = []
+    i = 0
+    n = len(line)
+    quote = None
+    in_blk = in_block_comment
+    while i < n:
+        if in_blk:
+            end_blk = line.find("*/", i)
+            if end_blk == -1:
+                return "".join(out), True
+            in_blk = False
+            out.append(" ")
+            i = end_blk + 2
+            continue
+        ch = line[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = line[i + 1]
+            if nxt == "/":
+                break
+            if nxt == "*":
+                in_blk = True
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out), in_blk
+
+
 def extract_call_edges(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -370,25 +453,76 @@ def extract_call_edges(
     caller -> callee reference edges (``ev.event_id -> referenced_target``) for causal
     group-delay ordering and acoustic waveguide polarity.
     """
-    sym_to_ids: dict[str, list[str]] = {}
+    # O(1)-indexed lookup buckets keep extraction strictly linear O(N) even when thousands
+    # of classes across files share a method name (e.g. `to_dict`, `render`, `hit`).
+    sym_nonmethods: dict[str, list[tuple[str, str, bool]]] = {}
+    sym_by_path_nonmethod: dict[tuple[str, str], list[tuple[str, str, bool]]] = {}
+    sym_methods_all: dict[str, list[tuple[str, str, str, bool]]] = {}
+    sym_by_path_cls: dict[tuple[str, str, str], list[tuple[str, str, str, bool]]] = {}
+    sym_by_path_methods: dict[tuple[str, str], list[tuple[str, str, str, bool]]] = {}
+    sym_by_cls_leaf: dict[tuple[str, str], list[tuple[str, str, str, bool]]] = {}
+    all_syms: set[str] = set()
+
     for ev in events:
         if "::" not in ev.event_id or ev.kind in ("doc", "imports", "block"):
             continue
         raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
         short_sym = raw_sym.rsplit(".", 1)[-1]
+        owner_cls = raw_sym.rsplit(".", 1)[0] if "." in raw_sym else ""
+        # Treat Python single-underscore AND name-mangled `__x` (non-dunder) as private
+        is_private = short_sym.startswith("_") and not (
+            short_sym.startswith("__") and short_sym.endswith("__")
+        )
         for sym in {raw_sym, short_sym}:
             if len(sym) >= 3 and sym not in (
-                "imports", "__doc__", "__main__", "__file__", "__init__",
+                "imports", "__all__", "__doc__", "__main__", "__file__", "__init__",
                 "extern_c", "anonymous_namespace", "_fields", "static_assert", "using",
             ):
-                sym_to_ids.setdefault(sym, []).append(ev.event_id)
+                all_syms.add(sym)
+                if owner_cls and sym == short_sym:
+                    m_entry = (ev.event_id, ev.path, owner_cls, is_private)
+                    sym_methods_all.setdefault(sym, []).append(m_entry)
+                    sym_by_path_cls.setdefault((sym, ev.path, owner_cls), []).append(m_entry)
+                    sym_by_path_methods.setdefault((sym, ev.path), []).append(m_entry)
+                    cls_leaf = owner_cls.rsplit(".", 1)[-1]
+                    sym_by_cls_leaf.setdefault((sym, cls_leaf), []).append(m_entry)
+                    if owner_cls != cls_leaf:
+                        sym_by_cls_leaf.setdefault((sym, owner_cls), []).append(m_entry)
+                else:
+                    nm_entry = (ev.event_id, ev.path, is_private)
+                    sym_nonmethods.setdefault(sym, []).append(nm_entry)
+                    sym_by_path_nonmethod.setdefault((sym, ev.path), []).append(nm_entry)
 
-    if not sym_to_ids:
+    if not all_syms:
         return {}
 
     lines_by_path: dict[str, list[str]] = {
         path: split_source_lines(src) for path, src in sources_by_path.items() if src
     }
+    file_idents_by_path: dict[str, set[str]] = {
+        path: set(_FILE_IDENT_RX.findall(src)) for path, src in sources_by_path.items() if src
+    }
+    # Derive importable module reference keys (supports pkg/__init__.py, pkg/index.ts, io.py, date-utils.ts)
+    mod_keys_by_path: dict[str, tuple[str, ...]] = {}
+    for path in sources_by_path:
+        p_obj = Path(path.replace("\\", "/"))
+        stem = p_obj.stem
+        keys: list[str] = []
+        if stem in ("__init__", "index", "mod") and p_obj.parent.name:
+            keys.append(p_obj.parent.name)
+        elif stem:
+            keys.append(stem)
+            for part in _PATH_PART_SPLIT_RX.split(stem):
+                if len(part) >= 2 and part not in keys:
+                    keys.append(part)
+        mod_keys_by_path[path] = tuple(keys)
+
+    def _private_allowed(t_path: str, ev_path: str, caller_file_idents: set[str]) -> bool:
+        if t_path == ev_path:
+            return True
+        keys = mod_keys_by_path.get(t_path, ())
+        return bool(keys) and any(k in caller_file_idents for k in keys)
+
     adj: dict[str, set[str]] = {ev.event_id: set() for ev in events}
     for ev in events:
         file_lines = lines_by_path.get(ev.path)
@@ -396,28 +530,718 @@ def extract_call_edges(
             continue
         own_raw = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0] if "::" in ev.event_id else ""
         own_short = own_raw.rsplit(".", 1)[-1]
+        if own_short == "__all__" or own_raw.startswith("__all__"):
+            continue
+        own_cls = own_raw.rsplit(".", 1)[0] if "." in own_raw else ""
         own_syms = {s for s in (own_raw, own_short) if s}
         ev_lines = file_lines[ev.start_line - 1 : ev.end_line]
-        # Strip own declared symbol from its declaration line(s) so two unrelated `def main()`
-        # functions across different files never fabricate a phantom call edge to each other.
+        is_py_ev = ev.path.lower().endswith((".py", ".pyi", ".pyw"))
+        # Strip own declared symbol from its declaration line(s) and strip comments so
+        # two unrelated `def main()` functions or `// hit();` comments never fabricate call edges.
         tokens: set[str] = set()
+        in_blk = False
         for ln in ev_lines:
-            ln_toks = set(_WORD_RX.findall(ln))
+            code_ln, in_blk = _strip_line_comments_for_edges(ln, is_py_ev, in_blk)
+            if not code_ln:
+                continue
+            ln_toks = set(_WORD_RX.findall(code_ln))
             if own_short and own_short in ln_toks:
-                m_decl = _CALL_EDGE_DECL_RX.match(ln)
+                m_decl = _CALL_EDGE_DECL_RX.match(code_ln)
                 if m_decl is not None and m_decl.group(1) == own_short:
                     ln_toks -= own_syms
             tokens |= ln_toks
+        caller_file_idents = file_idents_by_path.get(ev.path, set())
+
         for tok in tokens:
-            targets = sym_to_ids.get(tok)
-            if not targets:
+            if tok not in all_syms:
                 continue
-            for tid in targets:
-                if tid != ev.event_id:
+
+            # 1) Same-class method resolution FIRST (so `def run()` never shadows `self.run()` inside `Foo`)
+            matched_same_cls = False
+            if own_cls:
+                cls_hits = [
+                    m for m in sym_by_path_cls.get((tok, ev.path, own_cls), ())
+                    if m[0] != ev.event_id
+                ]
+                if cls_hits:
+                    matched_same_cls = True
+                    for tid, _tp, _tc, _tpriv in cls_hits:
+                        adj[ev.event_id].add(tid)
+                        if not directed:
+                            adj[tid].add(ev.event_id)
+
+            # 2) Non-method targets (same-file defs excluding self shadow cross-file defs)
+            if not matched_same_cls:
+                same_nm = [
+                    t for t in sym_by_path_nonmethod.get((tok, ev.path), ())
+                    if t[0] != ev.event_id
+                ]
+                nm_cands = same_nm if same_nm else sym_nonmethods.get(tok, ())
+                for tid, t_path, t_priv in nm_cands:
+                    if tid == ev.event_id:
+                        continue
+                    if t_priv and not _private_allowed(t_path, ev.path, caller_file_idents):
+                        continue
                     adj[ev.event_id].add(tid)
                     if not directed:
                         adj[tid].add(ev.event_id)
+
+            # 3) Method targets via O(1) class-indexed lookup (strictly O(N), zero O(N^2) scans!)
+            all_meth = sym_methods_all.get(tok)
+            if not all_meth:
+                continue
+            if len(all_meth) == 1:
+                tid, t_path, _tc, t_priv = all_meth[0]
+                if tid != ev.event_id and (not t_priv or _private_allowed(t_path, ev.path, caller_file_idents)):
+                    adj[ev.event_id].add(tid)
+                    if not directed:
+                        adj[tid].add(ev.event_id)
+                continue
+
+            # Multiple classes define method `tok`: resolve ONLY via explicitly referenced classes
+            # (or same-file unique method when no external class defining `tok` is mentioned).
+            explicit_hits: list[tuple[str, str, str, bool]] = []
+            for t_word in tokens:
+                hits = sym_by_cls_leaf.get((tok, t_word))
+                if hits:
+                    explicit_hits.extend(hits)
+            if explicit_hits:
+                for tid, t_path, _tc, t_priv in explicit_hits:
+                    if tid == ev.event_id:
+                        continue
+                    if t_priv and not _private_allowed(t_path, ev.path, caller_file_idents):
+                        continue
+                    adj[ev.event_id].add(tid)
+                    if not directed:
+                        adj[tid].add(ev.event_id)
+            elif not matched_same_cls:
+                local_meth = [
+                    m for m in sym_by_path_methods.get((tok, ev.path), ())
+                    if m[0] != ev.event_id
+                ]
+                if len(local_meth) == 1:
+                    tid, t_path, _tc, t_priv = local_meth[0]
+                    if not t_priv or _private_allowed(t_path, ev.path, caller_file_idents):
+                        adj[ev.event_id].add(tid)
+                        if not directed:
+                            adj[tid].add(ev.event_id)
+
     return {k: tuple(sorted(v)) for k, v in adj.items() if v}
+
+
+_AT_LINE_RX = re.compile(r"@L\d+")
+_SEAM_LANG_FAMILIES: Mapping[str, str] = MappingProxyType(
+    {
+        ".py": "python", ".pyi": "python", ".pyw": "python",
+        ".js": "js_ts", ".jsx": "js_ts", ".mjs": "js_ts", ".cjs": "js_ts",
+        ".ts": "js_ts", ".tsx": "js_ts", ".mts": "js_ts", ".cts": "js_ts",
+        ".c": "c_cpp", ".h": "c_cpp", ".cc": "c_cpp", ".cpp": "c_cpp", ".cxx": "c_cpp", ".hh": "c_cpp", ".hpp": "c_cpp",
+        ".rs": "rust", ".go": "go", ".java": "java", ".kt": "kotlin", ".swift": "swift", ".rb": "ruby", ".cs": "csharp",
+    }
+)
+
+
+def _seam_short_name(ev: Any) -> str:
+    eid = str(ev.event_id)
+    if "::" in eid:
+        return _AT_LINE_RX.sub("", eid.rsplit("::", 1)[1])
+    return str(ev.name)
+
+
+def _seam_lang_family(path: str) -> str:
+    ext = Path(path).suffix.lower()
+    return _SEAM_LANG_FAMILIES.get(ext, ext)
+
+
+def _resolve_py_rel_module(caller_path: str, module: str | None, level: int) -> str:
+    """Resolve a Python import module name (relative or absolute) cleanly for both relative and absolute paths."""
+    mod = module or ""
+    if level <= 0:
+        return mod.replace(".", "/")
+    parent = PurePosixPath(caller_path.replace("\\", "/")).parent
+    up = max(0, level - 1)
+    for _ in range(up):
+        parent = parent.parent
+    if mod:
+        target = parent.joinpath(*mod.split("."))
+    else:
+        target = parent
+    s = target.as_posix()
+    return "" if s == "." else s
+
+
+def _match_py_corpus_path(
+    rel_prefix: str,
+    sorted_known_paths: Sequence[str],
+    known_paths_set: set[str],
+    *,
+    is_relative: bool = False,
+    top_root: str = "",
+) -> str | None:
+    """Resolve a module prefix against corpus paths with Python package (`__init__.py`) precedence."""
+    if not rel_prefix:
+        return None
+    # Python gives packages (`pkg/__init__.py`) precedence over sibling module files (`pkg.py`)!
+    cand_init = rel_prefix + "/__init__.py"
+    if cand_init in known_paths_set:
+        return cand_init
+    cand_py = rel_prefix + ".py"
+    if cand_py in known_paths_set:
+        return cand_py
+    # Only fall back to suffix matching when non-stdlib (prevents `import json` matching `vendor/json.py`)
+    if not is_relative and top_root and top_root in sys.stdlib_module_names:
+        return None
+    if cand_py.startswith("/"):
+        return None
+    for kp in sorted_known_paths:
+        if kp.endswith("/" + cand_init) or kp == cand_init:
+            return kp
+    for kp in sorted_known_paths:
+        if kp.endswith("/" + cand_py) or kp == cand_py:
+            return kp
+    return None
+
+
+def _apply_py_import_node(
+    nd: ast.Import | ast.ImportFrom,
+    caller_path: str,
+    sorted_known_paths: Sequence[str],
+    known_paths_set: set[str],
+    mod_aliases: dict[str, str],
+    sym_aliases: dict[str, tuple[str, str]],
+    ext_mods: dict[str, str],
+    ext_syms: dict[str, str],
+    shadowed: set[str] | None = None,
+) -> None:
+    """Apply a single Python Import/ImportFrom statement in forward execution order."""
+    if isinstance(nd, ast.Import):
+        for alias in nd.names:
+            top_root = alias.name.split(".", 1)[0]
+            local_key = alias.asname if alias.asname else alias.name
+            bound_root = alias.asname if alias.asname else top_root
+            if shadowed is not None:
+                shadowed.discard(bound_root)
+                shadowed.discard(local_key)
+            matched = _match_py_corpus_path(
+                alias.name.replace(".", "/"),
+                sorted_known_paths,
+                known_paths_set,
+                is_relative=False,
+                top_root=top_root,
+            )
+            mod_aliases.pop(local_key, None)
+            sym_aliases.pop(local_key, None)
+            ext_mods.pop(local_key, None)
+            ext_syms.pop(local_key, None)
+            if matched:
+                mod_aliases[local_key] = matched
+            else:
+                ext_mods[local_key] = alias.name
+    elif isinstance(nd, ast.ImportFrom):
+        is_rel = nd.level > 0
+        top_root = (nd.module or "").split(".", 1)[0] if not is_rel else ""
+        prefix = _resolve_py_rel_module(caller_path, nd.module, nd.level)
+        mod_path = _match_py_corpus_path(
+            prefix, sorted_known_paths, known_paths_set, is_relative=is_rel, top_root=top_root
+        )
+        ext_base = nd.module or ("." * nd.level)
+        for alias in nd.names:
+            if alias.name == "*":
+                continue
+            local_name = alias.asname or alias.name
+            if shadowed is not None:
+                shadowed.discard(local_name)
+            mod_aliases.pop(local_name, None)
+            sym_aliases.pop(local_name, None)
+            ext_mods.pop(local_name, None)
+            ext_syms.pop(local_name, None)
+            sub_prefix = f"{prefix}/{alias.name}" if prefix else alias.name
+            sub_root = top_root or alias.name
+            sub_mod = _match_py_corpus_path(
+                sub_prefix, sorted_known_paths, known_paths_set, is_relative=is_rel, top_root=sub_root
+            )
+            if sub_mod:
+                mod_aliases[local_name] = sub_mod
+            if mod_path:
+                # Keep symbol alias too when `pkg/__init__.py` defines `hit` alongside `pkg/hit.py`!
+                sym_aliases[local_name] = (mod_path, alias.name)
+            if not sub_mod and not mod_path:
+                ext_target = f"{ext_base}.{alias.name}" if ext_base and not ext_base.endswith(".") else f"{ext_base}{alias.name}"
+                ext_syms[local_name] = ext_target
+                ext_mods[local_name] = ext_target
+
+
+def _collect_py_block_imports(stmts: Sequence[ast.stmt]) -> list[ast.Import | ast.ImportFrom]:
+    """Collect module/class-level Import/ImportFrom nodes in forward order across If/Try/With blocks,
+    never descending into FunctionDef, AsyncFunctionDef, or ClassDef."""
+    out: list[ast.Import | ast.ImportFrom] = []
+    stk: list[ast.stmt] = list(reversed(stmts))
+    while stk:
+        st = stk.pop()
+        if isinstance(st, (ast.Import, ast.ImportFrom)):
+            out.append(st)
+        elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        elif isinstance(st, ast.If):
+            stk.extend(reversed(st.orelse))
+            stk.extend(reversed(st.body))
+        elif isinstance(st, ast.Try):
+            stk.extend(reversed(st.finalbody))
+            stk.extend(reversed(st.orelse))
+            for h in reversed(st.handlers):
+                stk.extend(reversed(h.body))
+            stk.extend(reversed(st.body))
+        elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
+            stk.extend(reversed(st.body))
+            if hasattr(st, "orelse") and st.orelse:
+                stk.extend(reversed(st.orelse))
+    return out
+
+
+def _extract_py_imports_from_nodes(
+    nodes: Sequence[ast.AST],
+    caller_path: str,
+    sorted_known_paths: Sequence[str],
+    known_paths_set: set[str],
+) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """Collect module aliases (including dotted `import pkg.b`) and imported symbol aliases deterministically."""
+    mod_aliases: dict[str, str] = {}
+    sym_aliases: dict[str, tuple[str, str]] = {}
+    ext_mods: dict[str, str] = {}
+    ext_syms: dict[str, str] = {}
+    for nd in nodes:
+        if isinstance(nd, (ast.Import, ast.ImportFrom)):
+            _apply_py_import_node(
+                nd, caller_path, sorted_known_paths, known_paths_set,
+                mod_aliases, sym_aliases, ext_mods, ext_syms,
+            )
+    return mod_aliases, sym_aliases
+
+
+def _attr_chain(node: ast.AST) -> list[str] | None:
+    """Extract dotted identifier chain `[a, b, c]` from `a.b.c`, or None if non-identifier receiver."""
+    parts: list[str] = []
+    cur = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        parts.reverse()
+        return parts
+    return None
+
+
+def _fn_param_names(fn_node: ast.AST) -> set[str]:
+    if not isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return set()
+    args = fn_node.args
+    names = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
+    return names
+
+
+def _extract_store_names(target: ast.AST) -> set[str]:
+    """Extract all identifier names bound by an assignment / comprehension / with target."""
+    out: set[str] = set()
+    stk: list[ast.AST] = [target]
+    while stk:
+        nd = stk.pop()
+        if isinstance(nd, ast.Name):
+            out.add(nd.id)
+        elif isinstance(nd, (ast.Tuple, ast.List)):
+            stk.extend(nd.elts)
+        elif isinstance(nd, ast.Starred):
+            stk.append(nd.value)
+    return out
+
+
+def extract_ast_seam_edges(
+    events: Sequence[SkeletonEvent],
+    sources_by_path: Mapping[str, str],
+) -> tuple[dict[str, list[tuple[str, str]]], dict[str, list[tuple[str, str]]]]:
+    """Build exact forward-scoped AST call edges for Python files (supporting `async_func`,
+    `class`, dotted `import a.b`, lazy local imports, sequential rebinds, absolute paths,
+    package precedence, method-scope isolation, and parameter/local/lambda/comprehension
+    shadowing) and same-language-family fallback via hardened `extract_call_edges` for
+    non-Python files. Returns `(out_edges, in_edges)`."""
+    sorted_known_paths = sorted(sources_by_path.keys())
+    known_paths_set = set(sorted_known_paths)
+    by_path_name: dict[tuple[str, str], str] = {}
+    py_events_by_path: dict[str, list[SkeletonEvent]] = defaultdict(list)
+    non_py_events: list[SkeletonEvent] = []
+    ev_by_id: dict[str, SkeletonEvent] = {e.event_id: e for e in events}
+
+    callable_kinds = frozenset({"func", "async_func", "function", "method", "async_method", "class"})
+
+    # Bind last definition in ascending line order (matches Python's runtime module binding!)
+    for ev in sorted(events, key=lambda e: (e.path, e.start_line, e.event_id)):
+        if ev.kind in callable_kinds:
+            by_path_name[(ev.path, _seam_short_name(ev))] = ev.event_id
+        if Path(ev.path).suffix.lower() in (".py", ".pyi"):
+            py_events_by_path[ev.path].append(ev)
+        else:
+            non_py_events.append(ev)
+
+    out_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    in_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
+
+    def _add_edge(src_id: str, dst_id: str, reason: str, seen: set[str]) -> None:
+        if dst_id == src_id or dst_id in seen:
+            return
+        seen.add(dst_id)
+        out_edges[src_id].append((dst_id, reason))
+        in_edges[dst_id].append((src_id, f"caller:{src_id.rsplit('::', 1)[-1]}"))
+
+    # 1) Exact AST parse ONCE per Python file
+    fallback_py_events: list[SkeletonEvent] = []
+    for path, p_evs in sorted(py_events_by_path.items()):
+        src = sources_by_path.get(path, "")
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, RecursionError, ValueError, MemoryError):
+            fallback_py_events.extend(p_evs)
+            continue
+
+        top_mods: dict[str, str] = {}
+        top_syms: dict[str, tuple[str, str]] = {}
+        top_ext_mods: dict[str, str] = {}
+        top_ext_syms: dict[str, str] = {}
+        for imp_nd in _collect_py_block_imports(tree.body):
+            _apply_py_import_node(
+                imp_nd, path, sorted_known_paths, known_paths_set,
+                top_mods, top_syms, top_ext_mods, top_ext_syms,
+            )
+
+        # Index all AST FunctionDef / AsyncFunctionDef / ClassDef by (lineno, qname, owner_cls, node)
+        ast_defs: list[tuple[int, str, str, ast.AST]] = []
+        stk: list[tuple[str, ast.AST]] = [("", tree)]
+        while stk:
+            cls_prefix, cur = stk.pop()
+            for child in ast.iter_child_nodes(cur):
+                if isinstance(child, ast.ClassDef):
+                    next_p = f"{cls_prefix}.{child.name}" if cls_prefix else child.name
+                    ast_defs.append((child.lineno, next_p, cls_prefix, child))
+                    stk.append((next_p, child))
+                elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qname = f"{cls_prefix}.{child.name}" if cls_prefix else child.name
+                    ast_defs.append((child.lineno, qname, cls_prefix, child))
+                    stk.append((qname, child))
+
+        def _walk_scope_stmts(
+            stmts: Sequence[ast.stmt],
+            *,
+            src_id: str,
+            cls_target: str,
+            cur_mods: dict[str, str],
+            cur_syms: dict[str, tuple[str, str]],
+            cur_ext_mods: dict[str, str],
+            cur_ext_syms: dict[str, str],
+            cur_shadowed: set[str],
+            seen: set[str],
+        ) -> None:
+            """Walk statements in forward source order, updating imports & local shadows incrementally."""
+
+            def _resolve_call(
+                cnode: ast.Call,
+                sh: set[str],
+            ) -> None:
+                fn = cnode.func
+                if isinstance(fn, ast.Name):
+                    fname = fn.id
+                    if fname in sh or fname in cur_ext_syms:
+                        return
+                    if fname in cur_syms:
+                        t_path, orig = cur_syms[fname]
+                        tid = by_path_name.get((t_path, orig))
+                        if tid:
+                            _add_edge(src_id, tid, f"import_call:{orig}", seen)
+                    else:
+                        tid = by_path_name.get((path, fname))
+                        if tid:
+                            _add_edge(src_id, tid, f"local_call:{fname}", seen)
+                elif isinstance(fn, ast.Attribute):
+                    chain = _attr_chain(fn)
+                    if not chain or len(chain) < 2:
+                        return
+                    root_ident = chain[0]
+                    if root_ident in sh and root_ident not in ("self", "cls"):
+                        return
+                    mod_key = ".".join(chain[:-1])
+                    attr = chain[-1]
+                    if mod_key in cur_ext_mods:
+                        return
+                    if mod_key in cur_mods:
+                        t_path = cur_mods[mod_key]
+                        tid = by_path_name.get((t_path, attr))
+                        if tid:
+                            _add_edge(src_id, tid, f"mod_call:{mod_key}.{attr}", seen)
+                    elif len(chain) == 2 and root_ident in ("self", "cls") and cls_target:
+                        tid = by_path_name.get((path, f"{cls_target}.{attr}"))
+                        if tid:
+                            _add_edge(src_id, tid, f"self_call:{attr}", seen)
+
+            def _walk_expr(expr: ast.AST | None, sh: set[str]) -> None:
+                if expr is None:
+                    return
+                if isinstance(expr, ast.Lambda):
+                    _walk_expr(expr.body, sh | _fn_param_names(expr))
+                    return
+                if isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                    comp_sh = set(sh)
+                    for gen in expr.generators:
+                        _walk_expr(gen.iter, comp_sh)
+                        comp_sh |= _extract_store_names(gen.target)
+                        for if_cl in gen.ifs:
+                            _walk_expr(if_cl, comp_sh)
+                    if isinstance(expr, ast.DictComp):
+                        _walk_expr(expr.key, comp_sh)
+                        _walk_expr(expr.value, comp_sh)
+                    else:
+                        _walk_expr(expr.elt, comp_sh)
+                    return
+                if isinstance(expr, ast.NamedExpr):
+                    _walk_expr(expr.value, sh)
+                    sh.add(expr.target.id)
+                    return
+                if isinstance(expr, ast.Call):
+                    _resolve_call(expr, sh)
+                    _walk_expr(expr.func, sh)
+                    for a in expr.args:
+                        _walk_expr(a, sh)
+                    for kw in expr.keywords:
+                        _walk_expr(kw.value, sh)
+                    return
+                if isinstance(expr, ast.Dict):
+                    for k, v in zip(expr.keys, expr.values):
+                        _walk_expr(k, sh)
+                        _walk_expr(v, sh)
+                    return
+                for ch in ast.iter_child_nodes(expr):
+                    _walk_expr(ch, sh)
+
+            def _shadow_names(names: set[str]) -> None:
+                for nm in names:
+                    cur_shadowed.add(nm)
+                    cur_mods.pop(nm, None)
+                    cur_syms.pop(nm, None)
+                    cur_ext_mods.pop(nm, None)
+                    cur_ext_syms.pop(nm, None)
+
+            def _walk_stmt_list(sl: Sequence[ast.stmt]) -> None:
+                for st in sl:
+                    if isinstance(st, (ast.Import, ast.ImportFrom)):
+                        _apply_py_import_node(
+                            st, path, sorted_known_paths, known_paths_set,
+                            cur_mods, cur_syms, cur_ext_mods, cur_ext_syms, cur_shadowed,
+                        )
+                    elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        # Nested def/class name shadows outer bindings; never leak nested body imports!
+                        _shadow_names({st.name})
+                    elif isinstance(st, ast.Assign):
+                        _walk_expr(st.value, cur_shadowed)
+                        for tgt in st.targets:
+                            _shadow_names(_extract_store_names(tgt))
+                    elif isinstance(st, ast.AnnAssign):
+                        _walk_expr(st.value, cur_shadowed)
+                        _shadow_names(_extract_store_names(st.target))
+                    elif isinstance(st, ast.AugAssign):
+                        _walk_expr(st.value, cur_shadowed)
+                        _shadow_names(_extract_store_names(st.target))
+                    elif isinstance(st, (ast.For, ast.AsyncFor)):
+                        _walk_expr(st.iter, cur_shadowed)
+                        _shadow_names(_extract_store_names(st.target))
+                        _walk_stmt_list(st.body)
+                        _walk_stmt_list(st.orelse)
+                    elif isinstance(st, (ast.With, ast.AsyncWith)):
+                        for item in st.items:
+                            _walk_expr(item.context_expr, cur_shadowed)
+                            if item.optional_vars is not None:
+                                _shadow_names(_extract_store_names(item.optional_vars))
+                        _walk_stmt_list(st.body)
+                    elif isinstance(st, ast.If):
+                        _walk_expr(st.test, cur_shadowed)
+                        if not st.orelse:
+                            _walk_stmt_list(st.body)
+                        else:
+                            b_mods, b_syms = dict(cur_mods), dict(cur_syms)
+                            b_em, b_es, b_sh = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_shadowed)
+                            e_mods, e_syms = dict(cur_mods), dict(cur_syms)
+                            e_em, e_es, e_sh = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_shadowed)
+                            _walk_scope_stmts(
+                                st.body, src_id=src_id, cls_target=cls_target,
+                                cur_mods=b_mods, cur_syms=b_syms, cur_ext_mods=b_em,
+                                cur_ext_syms=b_es, cur_shadowed=b_sh, seen=seen,
+                            )
+                            _walk_scope_stmts(
+                                st.orelse, src_id=src_id, cls_target=cls_target,
+                                cur_mods=e_mods, cur_syms=e_syms, cur_ext_mods=e_em,
+                                cur_ext_syms=e_es, cur_shadowed=e_sh, seen=seen,
+                            )
+                            # Merge branches: preserve imports bound in either branch; only shadow if shadowed in both!
+                            cur_mods.clear(); cur_mods.update({**e_mods, **b_mods})
+                            cur_syms.clear(); cur_syms.update({**e_syms, **b_syms})
+                            cur_ext_mods.clear(); cur_ext_mods.update({**e_em, **b_em})
+                            cur_ext_syms.clear(); cur_ext_syms.update({**e_es, **b_es})
+                            cur_shadowed.clear(); cur_shadowed.update(b_sh & e_sh)
+                    elif isinstance(st, ast.While):
+                        _walk_expr(st.test, cur_shadowed)
+                        _walk_stmt_list(st.body)
+                        _walk_stmt_list(st.orelse)
+                    elif isinstance(st, ast.Try):
+                        b_mods, b_syms = dict(cur_mods), dict(cur_syms)
+                        b_em, b_es, b_sh = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_shadowed)
+                        _walk_scope_stmts(
+                            st.body, src_id=src_id, cls_target=cls_target,
+                            cur_mods=b_mods, cur_syms=b_syms, cur_ext_mods=b_em,
+                            cur_ext_syms=b_es, cur_shadowed=b_sh, seen=seen,
+                        )
+                        _walk_scope_stmts(
+                            st.orelse, src_id=src_id, cls_target=cls_target,
+                            cur_mods=b_mods, cur_syms=b_syms, cur_ext_mods=b_em,
+                            cur_ext_syms=b_es, cur_shadowed=b_sh, seen=seen,
+                        )
+                        merged_sh = set(b_sh)
+                        for h in st.handlers:
+                            h_mods, h_syms = dict(cur_mods), dict(cur_syms)
+                            h_em, h_es, h_sh = dict(cur_ext_mods), dict(cur_ext_syms), set(cur_shadowed)
+                            if h.name:
+                                h_sh.add(h.name)
+                            _walk_scope_stmts(
+                                h.body, src_id=src_id, cls_target=cls_target,
+                                cur_mods=h_mods, cur_syms=h_syms, cur_ext_mods=h_em,
+                                cur_ext_syms=h_es, cur_shadowed=h_sh, seen=seen,
+                            )
+                            b_mods = {**h_mods, **b_mods}
+                            b_syms = {**h_syms, **b_syms}
+                            b_em = {**h_em, **b_em}
+                            b_es = {**h_es, **b_es}
+                            merged_sh &= h_sh
+                        cur_mods.clear(); cur_mods.update(b_mods)
+                        cur_syms.clear(); cur_syms.update(b_syms)
+                        cur_ext_mods.clear(); cur_ext_mods.update(b_em)
+                        cur_ext_syms.clear(); cur_ext_syms.update(b_es)
+                        cur_shadowed.clear(); cur_shadowed.update(merged_sh)
+                        _walk_stmt_list(st.finalbody)
+                    else:
+                        for ch in ast.iter_child_nodes(st):
+                            _walk_expr(ch, cur_shadowed)
+
+            _walk_stmt_list(stmts)
+
+        for ev in p_evs:
+            if ev.kind not in callable_kinds:
+                continue
+            ev_short = _seam_short_name(ev)
+            ev_leaf = ev_short.rsplit(".", 1)[-1]
+            # Match AST def across full [ev.start_line, ev.end_line] (handles arbitrary decorator counts!)
+            matched_node: tuple[str, ast.AST] | None = None
+            for ln, qname, owner_cls, node in ast_defs:
+                if ev.start_line <= ln <= ev.end_line and (qname == ev_short or qname.rsplit(".", 1)[-1] == ev_leaf):
+                    if (ev.kind == "class") == isinstance(node, ast.ClassDef):
+                        matched_node = (owner_cls, node)
+                        break
+            if matched_node is None:
+                continue
+            owner_cls, def_node = matched_node
+            is_class_ev = isinstance(def_node, ast.ClassDef)
+            seen: set[str] = set()
+
+            if is_class_ev:
+                # 1) Resolve base classes strictly in module scope (NEVER polluted by method-body imports!)
+                for base in def_node.bases:
+                    chain = _attr_chain(base)
+                    if chain and len(chain) == 1:
+                        bname = chain[0]
+                        if bname in top_ext_syms:
+                            continue
+                        if bname in top_syms:
+                            t_path, orig = top_syms[bname]
+                            tid = by_path_name.get((t_path, orig))
+                            if tid:
+                                _add_edge(ev.event_id, tid, f"base_class:{orig}", seen)
+                        else:
+                            tid = by_path_name.get((path, bname))
+                            if tid:
+                                _add_edge(ev.event_id, tid, f"base_class:{bname}", seen)
+                    elif chain and len(chain) >= 2:
+                        bmod_key = ".".join(chain[:-1])
+                        battr = chain[-1]
+                        if bmod_key in top_mods:
+                            t_path = top_mods[bmod_key]
+                            tid = by_path_name.get((t_path, battr))
+                            if tid:
+                                _add_edge(ev.event_id, tid, f"base_class:{bmod_key}.{battr}", seen)
+
+                # 2) Walk class-body statements, then EACH direct method in its OWN isolated scope!
+                cls_mods = dict(top_mods)
+                cls_syms = dict(top_syms)
+                cls_ext_mods = dict(top_ext_mods)
+                cls_ext_syms = dict(top_ext_syms)
+                cls_non_method_stmts = [
+                    s for s in def_node.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
+                _walk_scope_stmts(
+                    cls_non_method_stmts,
+                    src_id=ev.event_id,
+                    cls_target=ev_short,
+                    cur_mods=cls_mods,
+                    cur_syms=cls_syms,
+                    cur_ext_mods=cls_ext_mods,
+                    cur_ext_syms=cls_ext_syms,
+                    cur_shadowed=set(),
+                    seen=seen,
+                )
+                for m_node in def_node.body:
+                    if isinstance(m_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        _walk_scope_stmts(
+                            m_node.body,
+                            src_id=ev.event_id,
+                            cls_target=ev_short,
+                            cur_mods=dict(top_mods),
+                            cur_syms=dict(top_syms),
+                            cur_ext_mods=dict(top_ext_mods),
+                            cur_ext_syms=dict(top_ext_syms),
+                            cur_shadowed=_fn_param_names(m_node),
+                            seen=seen,
+                        )
+            else:
+                assert isinstance(def_node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                _walk_scope_stmts(
+                    def_node.body,
+                    src_id=ev.event_id,
+                    cls_target=owner_cls,
+                    cur_mods=dict(top_mods),
+                    cur_syms=dict(top_syms),
+                    cur_ext_mods=dict(top_ext_mods),
+                    cur_ext_syms=dict(top_ext_syms),
+                    cur_shadowed=_fn_param_names(def_node),
+                    seen=seen,
+                )
+
+    # 2) Non-Python or unparseable files fall back to hardened `extract_call_edges` scoped by language family!
+    fb_events = non_py_events + fallback_py_events
+    if fb_events:
+        fb_edges = extract_call_edges(events, sources_by_path, directed=True)
+        fb_ids = {e.event_id for e in fb_events}
+        for src_id in sorted(fb_ids):
+            src_ev = ev_by_id.get(src_id)
+            if src_ev is None:
+                continue
+            src_fam = _seam_lang_family(src_ev.path)
+            seen_fb: set[str] = {d for d, _ in out_edges.get(src_id, ())}
+            for dst_id in fb_edges.get(src_id, ()):
+                dst_ev = ev_by_id.get(dst_id)
+                if dst_ev is None:
+                    continue
+                if _seam_lang_family(dst_ev.path) != src_fam:
+                    continue
+                _add_edge(src_id, dst_id, "ref_call", seen_fb)
+
+    return out_edges, in_edges
 
 
 # ------------------------------------------------------------------ ranking and compression
