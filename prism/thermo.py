@@ -38,6 +38,7 @@ from collections import Counter
 from dataclasses import dataclass
 import math
 import os
+import stat
 from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
@@ -1142,6 +1143,9 @@ def measure_landauer_erasure(
 # ---------------------------------------------------------------------------
 
 
+_MAX_THERMO_FILE_BYTES = 16 * 1024 * 1024  # 16 MiB cap prevents OOM on giant blobs
+
+
 def analyze_paths_thermo(
     paths: Sequence[str | Path],
     *,
@@ -1157,52 +1161,17 @@ def analyze_paths_thermo(
         extract_skeleton,
     )
 
-    sources: dict[str, str] = {}
+    from prism._safe_io import safe_collect_source_files
+
+    sources, unreadable_paths = safe_collect_source_files(
+        paths,
+        skip_dirs=_THERMO_SKIP_DIRS,
+        allowed_suffixes=SUPPORTED_SKELETON_SUFFIXES,
+        allowed_filenames=SUPPORTED_SKELETON_FILENAMES,
+    )
     all_events = []
-    seen_files: set[Path] = set()
-    unreadable_paths: list[str] = []
-
-    def _walk_err(err: OSError) -> None:
-        bad_p = getattr(err, "filename", None)
-        unreadable_paths.append(str(bad_p) if bad_p else str(err))
-
-    for raw_p in paths:
-        p = Path(raw_p)
-        targets: list[Path] = []
-        if p.is_file():
-            targets.append(p)
-        elif p.is_dir():
-            for root_dir, dirnames, filenames in os.walk(p, followlinks=False, onerror=_walk_err):
-                dirnames[:] = sorted(
-                    d for d in dirnames if d not in _THERMO_SKIP_DIRS and not d.startswith(".")
-                )
-                for fn in sorted(filenames):
-                    fp = Path(root_dir) / fn
-                    if not fp.is_symlink() and (
-                        fp.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES
-                        or fn in SUPPORTED_SKELETON_FILENAMES
-                    ):
-                        targets.append(fp)
-        else:
-            unreadable_paths.append(str(raw_p))
-
-        for fp in targets:
-            try:
-                resolved = fp.resolve()
-            except OSError:
-                unreadable_paths.append(str(fp))
-                continue
-            if resolved in seen_files:
-                continue
-            seen_files.add(resolved)
-            rel = str(fp)
-            try:
-                src = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                unreadable_paths.append(rel)
-                continue
-            sources[rel] = src
-            all_events.extend(extract_skeleton(src, rel))
+    for rel, src in sources.items():
+        all_events.extend(extract_skeleton(src, rel))
 
     per_file_profiles: list[dict[str, Any]] = []
     for rel in sorted(sources.keys()):

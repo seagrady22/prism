@@ -281,7 +281,7 @@ def test_detect_isomers_mcp_blind_safe_tag_team_and_cli(
         cli_main(["isomers", str(tmp_path / "missing.py")])
     assert exc.value.code == 2
 
-    with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+    with patch("os.open", side_effect=PermissionError("denied")):
         rc_err = cli_main(["isomers", str(fa)])
     assert rc_err == 1
     assert "unreadable" in capsys.readouterr().err.lower()

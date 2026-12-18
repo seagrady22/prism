@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 import math
 import os
+import stat
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
@@ -1014,58 +1015,23 @@ def audit_resource_stoichiometry(
 # ---------------------------------------------------------------------------
 
 
+_MAX_STOICH_FILE_BYTES = 16 * 1024 * 1024  # 16 MiB cap prevents OOM on giant blobs
+
+
 def analyze_paths_stoich(
     paths: Sequence[str | Path],
 ) -> dict[str, Any]:
     """End-to-end exact rational stoichiometry & resource conservation audit over files/dirs."""
     from prism.skeleton import SUPPORTED_SKELETON_FILENAMES, SUPPORTED_SKELETON_SUFFIXES
 
-    sources: dict[str, str] = {}
-    seen_files: set[Path] = set()
-    unreadable_paths: list[str] = []
+    from prism._safe_io import safe_collect_source_files
 
-    def _walk_err(err: OSError) -> None:
-        bad_p = getattr(err, "filename", None)
-        unreadable_paths.append(str(bad_p) if bad_p else str(err))
-
-    for raw_p in paths:
-        p = Path(raw_p)
-        targets: list[Path] = []
-        if p.is_file():
-            targets.append(p)
-        elif p.is_dir():
-            for root_dir, dirnames, filenames in os.walk(p, followlinks=False, onerror=_walk_err):
-                dirnames[:] = sorted(
-                    d for d in dirnames if d not in _STOICH_SKIP_DIRS and not d.startswith(".")
-                )
-                for fn in sorted(filenames):
-                    fp = Path(root_dir) / fn
-                    if not fp.is_symlink() and (
-                        fp.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES
-                        or fp.suffix.lower() in _PY_EXTS
-                        or fp.suffix.lower() in _POLY_EXTS
-                        or fn in SUPPORTED_SKELETON_FILENAMES
-                    ):
-                        targets.append(fp)
-        else:
-            unreadable_paths.append(str(raw_p))
-
-        for fp in targets:
-            try:
-                resolved = fp.resolve()
-            except OSError:
-                unreadable_paths.append(str(fp))
-                continue
-            if resolved in seen_files:
-                continue
-            seen_files.add(resolved)
-            rel = str(fp)
-            try:
-                src = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                unreadable_paths.append(rel)
-                continue
-            sources[rel] = src
+    sources, unreadable_paths = safe_collect_source_files(
+        paths,
+        skip_dirs=_STOICH_SKIP_DIRS,
+        allowed_suffixes=SUPPORTED_SKELETON_SUFFIXES | _PY_EXTS | _POLY_EXTS,
+        allowed_filenames=SUPPORTED_SKELETON_FILENAMES,
+    )
 
     audit = audit_resource_stoichiometry(sources)
     return {

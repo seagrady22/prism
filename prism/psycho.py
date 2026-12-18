@@ -735,81 +735,24 @@ def analyze_paths_psycho(
         infer_se_band,
     )
 
+    from prism._safe_io import safe_collect_source_files
+
+    sources, unreadable_paths = safe_collect_source_files(
+        paths,
+        skip_dirs=_PSYCHO_SKIP_DIRS,
+        allowed_suffixes=SUPPORTED_SKELETON_SUFFIXES,
+        allowed_filenames=SUPPORTED_SKELETON_FILENAMES,
+    )
     band_tokens: dict[str, int] = {}
     symbol_tokens: dict[str, int] = {}
-    seen_files: set[Path] = set()
-    unreadable_paths: list[str] = []
-    files_analyzed = 0
-
-    def _walk_err(err: OSError) -> None:
-        bad_p = getattr(err, "filename", None)
-        unreadable_paths.append(str(bad_p) if bad_p else str(err))
-
-    for raw_p in paths:
-        p = Path(raw_p)
-        targets: list[Path] = []
-        try:
-            st_root = p.lstat()
-        except OSError:
-            unreadable_paths.append(str(raw_p))
-            continue
-        if stat.S_ISREG(st_root.st_mode):
-            targets.append(p)
-        elif stat.S_ISDIR(st_root.st_mode):
-            for root_dir, dirnames, filenames in os.walk(p, followlinks=False, onerror=_walk_err):
-                dirnames[:] = sorted(
-                    d for d in dirnames if d not in _PSYCHO_SKIP_DIRS and not d.startswith(".")
-                )
-                for fn in sorted(filenames):
-                    fp = Path(root_dir) / fn
-                    if not (
-                        fp.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES
-                        or fn in SUPPORTED_SKELETON_FILENAMES
-                    ):
-                        continue
-                    try:
-                        st_f = fp.lstat()
-                    except OSError:
-                        unreadable_paths.append(str(fp))
-                        continue
-                    # Strictly skip symlinks, FIFOs/named pipes, sockets, and devices!
-                    if not stat.S_ISREG(st_f.st_mode):
-                        continue
-                    if st_f.st_size > _MAX_PSYCHO_FILE_BYTES:
-                        unreadable_paths.append(f"{fp} (exceeds {_MAX_PSYCHO_FILE_BYTES} B cap)")
-                        continue
-                    targets.append(fp)
-        else:
-            unreadable_paths.append(str(raw_p))
-
-        for fp in targets:
-            try:
-                st_t = fp.lstat()
-                if not stat.S_ISREG(st_t.st_mode):
-                    continue
-                if st_t.st_size > _MAX_PSYCHO_FILE_BYTES:
-                    unreadable_paths.append(f"{fp} (exceeds {_MAX_PSYCHO_FILE_BYTES} B cap)")
-                    continue
-                resolved = fp.resolve()
-            except OSError:
-                unreadable_paths.append(str(fp))
-                continue
-            if resolved in seen_files:
-                continue
-            seen_files.add(resolved)
-            rel = str(fp)
-            try:
-                src = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                unreadable_paths.append(rel)
-                continue
-            files_analyzed += 1
-            band = infer_se_band(rel)
-            ftok = estimate_tokens(src)
-            band_tokens[band] = band_tokens.get(band, 0) + ftok
-            for ev in extract_skeleton(src, rel):
-                etok = max(1, int(getattr(ev, "raw_tokens", 0) or estimate_tokens(getattr(ev, "signature", ""))))
-                symbol_tokens[ev.event_id] = etok
+    files_analyzed = len(sources)
+    for rel, src in sources.items():
+        band = infer_se_band(rel)
+        ftok = estimate_tokens(src)
+        band_tokens[band] = band_tokens.get(band, 0) + ftok
+        for ev in extract_skeleton(src, rel):
+            etok = max(1, int(getattr(ev, "raw_tokens", 0) or estimate_tokens(getattr(ev, "signature", ""))))
+            symbol_tokens[ev.event_id] = etok
 
     mask_rep = analyze_psychoacoustic_masking(band_tokens)
     loud_rep = analyze_loudness_dynamics(symbol_tokens)

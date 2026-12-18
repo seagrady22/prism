@@ -345,7 +345,7 @@ def test_tag_team_thermo_gibbs_wire_contracts_and_cli(
         cli_main(["thermo", str(tmp_path / "missing.py")])
     assert exc.value.code == 2
 
-    with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+    with patch("os.open", side_effect=PermissionError("denied")):
         rc_err = cli_main(["thermo", str(tmp_path / "host.py")])
     assert rc_err == 1
     assert "unreadable" in capsys.readouterr().err.lower()

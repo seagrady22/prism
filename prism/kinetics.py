@@ -38,6 +38,7 @@ from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
+import stat
 from typing import Any, Iterable, Mapping, Sequence
 
 __all__ = [
@@ -53,6 +54,8 @@ __all__ = [
     "analyze_paths_kinetics",
     "format_kinetics_report",
 ]
+
+_MAX_KINETICS_FILE_BYTES = 16 * 1024 * 1024
 
 _KINETICS_SKIP_DIRS: frozenset[str] = frozenset(
     {
@@ -572,25 +575,25 @@ def _scc_spectral_radius(
 
     # Shift M' = M + I so periodic irreducible nonnegative matrices become strictly primitive!
     # Eigenvalue shifts by +1.0 -> subtract 1.0 at the end -> exact Perron root!
+    # Fail closed to upper Collatz-Wielandt bound hi_r - 1.0 if not converged within 512 iters.
     x = [1.0 / k] * k
-    rho_raw = 0.0
-    for _ in range(96):
+    lo_r = 1.0
+    hi_r = 1.0
+    converged = False
+    for _ in range(512):
         y = [x[i] + math.fsum(w * x[j] for j, w in sub[i]) for i in range(k)]
         ratios = [y[i] / x[i] for i in range(k) if x[i] > 0.0]
         lo_r = min(ratios)
         hi_r = max(ratios)
-        rho_raw = 0.5 * (lo_r + hi_r) - 1.0
         norm_y = math.fsum(y)
         if norm_y <= 0.0 or not math.isfinite(norm_y):
             return 0.0
         x = [v / norm_y for v in y]
         if (hi_r - lo_r) <= 1e-11 * max(1.0, hi_r):
+            converged = True
             break
-    try:
-        res = gain * max(0.0, rho_raw)
-    except OverflowError:
-        return float("inf")
-    return res
+    rho_raw = (0.5 * (lo_r + hi_r) - 1.0) if converged else (hi_r - 1.0)
+    return gain * max(0.0, rho_raw)
 
 
 def compute_impulse_response(
@@ -721,22 +724,25 @@ def compute_impulse_response(
 
         if step_overflow:
             envelope.append(1e300)
-            peak_gain = max(peak_gain, 1e300)
-            peak_hop = t
+            if 1e300 > peak_gain:
+                peak_gain = 1e300
+                peak_hop = t
             break
 
         try:
             energy = math.fsum(nx)
         except OverflowError:
             envelope.append(1e300)
-            peak_gain = max(peak_gain, 1e300)
-            peak_hop = t
+            if 1e300 > peak_gain:
+                peak_gain = 1e300
+                peak_hop = t
             break
 
         if not math.isfinite(energy):
             envelope.append(1e300)
-            peak_gain = max(peak_gain, 1e300)
-            peak_hop = t
+            if 1e300 > peak_gain:
+                peak_gain = 1e300
+                peak_hop = t
             break
 
         envelope.append(energy)
@@ -1030,52 +1036,17 @@ def analyze_paths_kinetics(
         extract_skeleton,
     )
 
-    sources: dict[str, str] = {}
+    from prism._safe_io import safe_collect_source_files
+
+    sources, unreadable_paths = safe_collect_source_files(
+        paths,
+        skip_dirs=_KINETICS_SKIP_DIRS,
+        allowed_suffixes=SUPPORTED_SKELETON_SUFFIXES,
+        allowed_filenames=SUPPORTED_SKELETON_FILENAMES,
+    )
     all_events = []
-    seen_files: set[Path] = set()
-    unreadable_paths: list[str] = []
-
-    def _walk_err(err: OSError) -> None:
-        bad_p = getattr(err, "filename", None)
-        unreadable_paths.append(str(bad_p) if bad_p else str(err))
-
-    for raw_p in paths:
-        p = Path(raw_p)
-        targets: list[Path] = []
-        if p.is_file():
-            targets.append(p)
-        elif p.is_dir():
-            for root_dir, dirnames, filenames in os.walk(p, followlinks=False, onerror=_walk_err):
-                dirnames[:] = sorted(
-                    d for d in dirnames if d not in _KINETICS_SKIP_DIRS and not d.startswith(".")
-                )
-                for fn in sorted(filenames):
-                    fp = Path(root_dir) / fn
-                    if not fp.is_symlink() and (
-                        fp.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES
-                        or fn in SUPPORTED_SKELETON_FILENAMES
-                    ):
-                        targets.append(fp)
-        else:
-            unreadable_paths.append(str(raw_p))
-
-        for fp in targets:
-            try:
-                resolved = fp.resolve()
-            except OSError:
-                unreadable_paths.append(str(fp))
-                continue
-            if resolved in seen_files:
-                continue
-            seen_files.add(resolved)
-            rel = str(fp)
-            try:
-                src = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                unreadable_paths.append(rel)
-                continue
-            sources[rel] = src
-            all_events.extend(extract_skeleton(src, rel))
+    for rel, src in sources.items():
+        all_events.extend(extract_skeleton(src, rel))
 
     edges = extract_call_edges(all_events, sources, directed=True)
     ev_ids = [ev.event_id for ev in all_events]
@@ -1111,7 +1082,7 @@ def analyze_paths_kinetics(
     cont = analyze_absorbing_containment(full_edges, damping=min(0.95, gain), compute_probs=False)
 
     return {
-        "ok": True,
+        "ok": len(unreadable_paths) == 0,
         "files_analyzed": len(sources),
         "symbols_analyzed": len(ev_ids),
         "unreadable_paths": unreadable_paths,

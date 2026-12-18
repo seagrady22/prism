@@ -1,0 +1,149 @@
+"""Shared atomic, FIFO-safe, bounded-size source file collector for Prism analyzers.
+
+Pure Python standard library (zero imports from ``prism`` -> guaranteed 0 dependency cycles).
+Security invariants:
+  - Rejects scalar ``str``/``bytes`` ``paths`` (prevents accidental ``os.walk("/")``!) and
+    empty or NUL-containing path strings.
+  - Top-level paths explicitly passed by the caller follow symlinks (e.g. ``~/proj`` or
+    ``link.py`` -> ``real.py``) via ``stat()`` while strictly rejecting FIFOs/sockets/devices.
+  - Entries discovered during ``os.walk(..., followlinks=False)`` are opened with
+    ``O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC``; ``os.fstat(fd)`` verifies
+    ``stat.S_ISREG`` and ``st_size <= max_bytes`` on the open descriptor, and reads are
+    strictly bounded to ``max_bytes + 1`` bytes (eliminating TOCTOU FIFO-swap hangs and
+    growing-file OOM bypasses).
+  - Deduplicates by ``(st_dev, st_ino)`` on the open descriptor.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import stat
+from typing import Iterable, Sequence
+
+__all__ = ["DEFAULT_MAX_SOURCE_BYTES", "safe_read_regular_file", "safe_collect_source_files"]
+
+DEFAULT_MAX_SOURCE_BYTES: int = 16 * 1024 * 1024  # 16 MiB
+_READ_CHUNK_BYTES: int = 65536
+
+
+def safe_read_regular_file(
+    fp: Path,
+    *,
+    max_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
+    follow_symlink: bool = False,
+) -> tuple[str | None, tuple[int, int] | None, str | None]:
+    """Atomically open ``fp`` via ``os.open`` + ``os.fstat(fd)`` and read at most ``max_bytes``.
+
+    Returns ``(text, (dev, ino), error_reason)``. On skip (non-regular entry when walking),
+    returns ``(None, None, None)``. On error or cap violation, returns ``(None, None, reason)``.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    if not follow_symlink:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(os.fspath(fp), flags)
+    except (OSError, ValueError) as exc:
+        return None, None, f"{fp} ({type(exc).__name__})"
+
+    try:
+        st_fd = os.fstat(fd)
+        if not stat.S_ISREG(st_fd.st_mode):
+            return None, None, f"{fp} (not a regular file)"
+        if st_fd.st_size > max_bytes:
+            return None, None, f"{fp} (exceeds {max_bytes} B cap)"
+
+        buf = bytearray()
+        limit = max_bytes + 1
+        while len(buf) < limit:
+            want = min(_READ_CHUNK_BYTES, limit - len(buf))
+            chunk = os.read(fd, want)
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > max_bytes:
+            return None, None, f"{fp} (exceeds {max_bytes} B cap)"
+        return buf.decode("utf-8", errors="replace"), (st_fd.st_dev, st_fd.st_ino), None
+    except (OSError, ValueError) as exc:
+        return None, None, f"{fp} ({type(exc).__name__})"
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def safe_collect_source_files(
+    paths: Sequence[str | Path],
+    *,
+    skip_dirs: frozenset[str],
+    allowed_suffixes: frozenset[str] | set[str],
+    allowed_filenames: frozenset[str] | set[str] = frozenset(),
+    max_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
+) -> tuple[dict[str, str], list[str]]:
+    """Safely collect regular UTF-8 source files from ``paths`` into ``(sources, unreadable_paths)``."""
+    if isinstance(paths, (str, bytes, bytearray)):
+        raise ValueError("paths must be a sequence of path strings/Path objects, not a bare str/bytes")
+
+    sources: dict[str, str] = {}
+    unreadable_paths: list[str] = []
+    seen_inodes: set[tuple[int, int]] = set()
+
+    def _walk_err(err: OSError) -> None:
+        bad_p = getattr(err, "filename", None)
+        unreadable_paths.append(str(bad_p) if bad_p else str(err))
+
+    for raw_p in paths:
+        if isinstance(raw_p, (bytes, bytearray)):
+            unreadable_paths.append(repr(raw_p))
+            continue
+        raw_s = os.fspath(raw_p) if isinstance(raw_p, Path) else raw_p
+        if not isinstance(raw_s, str) or not raw_s.strip() or "\x00" in raw_s:
+            unreadable_paths.append(repr(raw_p))
+            continue
+        p = Path(raw_s)
+
+        # Top-level explicit paths follow symlinks via stat() so `~/proj` or `link.py` works cleanly,
+        # while still strictly rejecting FIFOs, sockets, and devices!
+        try:
+            st_root = p.stat()
+        except (OSError, ValueError):
+            unreadable_paths.append(str(raw_p))
+            continue
+
+        if stat.S_ISREG(st_root.st_mode):
+            text, inode_key, err = safe_read_regular_file(p, max_bytes=max_bytes, follow_symlink=True)
+            if err is not None:
+                unreadable_paths.append(err)
+            elif text is not None and inode_key is not None and inode_key not in seen_inodes:
+                seen_inodes.add(inode_key)
+                sources[str(p)] = text
+        elif stat.S_ISDIR(st_root.st_mode):
+            for root_dir, dirnames, filenames in os.walk(p, followlinks=False, onerror=_walk_err):
+                dirnames[:] = sorted(
+                    d for d in dirnames if d not in skip_dirs and not d.startswith(".")
+                )
+                for fn in sorted(filenames):
+                    fp = Path(root_dir) / fn
+                    if not (
+                        fp.suffix.lower() in allowed_suffixes
+                        or fn in allowed_filenames
+                    ):
+                        continue
+                    try:
+                        st_l = fp.lstat()
+                    except (OSError, ValueError):
+                        unreadable_paths.append(str(fp))
+                        continue
+                    # Walked entries: silently skip symlinks, FIFOs, sockets, and devices
+                    if not stat.S_ISREG(st_l.st_mode):
+                        continue
+                    text, inode_key, err = safe_read_regular_file(fp, max_bytes=max_bytes, follow_symlink=False)
+                    if err is not None:
+                        unreadable_paths.append(err)
+                    elif text is not None and inode_key is not None and inode_key not in seen_inodes:
+                        seen_inodes.add(inode_key)
+                        sources[str(fp)] = text
+        else:
+            unreadable_paths.append(f"{raw_p} (not a regular file or directory)")
+
+    return sources, unreadable_paths

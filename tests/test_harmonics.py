@@ -558,7 +558,7 @@ def test_skeptic_regressions_blind_leaks_nested_git_and_unreadable_cli(
     # P2: Unreadable file returns exit code 1 in `prism topo`
     bad_f = tmp_path / "locked.py"
     bad_f.write_text("def x(): pass\n", encoding="utf-8")
-    with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+    with patch("os.open", side_effect=PermissionError("denied")):
         rc_err = cli_main(["topo", str(bad_f)])
     assert rc_err == 1
     assert "unreadable" in capsys.readouterr().err.lower()

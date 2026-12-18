@@ -1102,7 +1102,7 @@ def _kinetics_main(argv: Sequence[str] | None = None) -> int:
     if args.top < 1:
         parser.error("--top must be >= 1")
     rep = analyze_paths_kinetics(args.paths, seed=args.seed, gain=args.gain, top_k=args.top)
-    if rep["files_analyzed"] == 0 and rep.get("unreadable_paths"):
+    if rep.get("unreadable_paths"):
         print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
         return 1
     if args.seed.strip() and not rep.get("seed_matched", True):
@@ -1169,6 +1169,39 @@ def _psycho_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _field_main(argv: Sequence[str] | None = None) -> int:
+    from prism.resonance import analyze_paths_resonance, format_resonance_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism field",
+        description="Unified Resonance Field: fuse all six scientific axes into a coherence Gram matrix, Jacobi eigen-coherence, and Kuramoto coupled hotspots.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--top-k", type=int, default=12, help="Number of coupled hotspots to report (>= 1).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.top_k < 1:
+        parser.error("--top-k must be >= 1")
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    rep = analyze_paths_resonance(args.paths, top_k=args.top_k)
+    if rep.get("unreadable_paths"):
+        print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
+        return 1
+    if rep.get("field_errors"):
+        err_s = ", ".join(f"{k}={v}" for k, v in sorted(rep["field_errors"].items()))
+        print(f"error: resonance field analyzer failure(s): {err_s}", file=sys.stderr)
+        if args.json:
+            print(json.dumps(rep, indent=2, allow_nan=False))
+        return 1
+    if args.json:
+        print(json.dumps(rep, indent=2, allow_nan=False))
+    else:
+        print(format_resonance_report(rep))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1183,6 +1216,7 @@ def _print_help() -> None:
         "  prism kinetics <paths>   Reaction Kinetics (catalysts, bottlenecks, containment, BIBO impulse; alias: blast, impulse)\n"
         "  prism stoich <paths>     Exact Stoichiometry (Q-nullspace conservation, acquire/release balance; alias: balance, conserve)\n"
         "  prism psycho <paths>     Psychoacoustic Masking (Bark SMR masking, crest factor/LRA, Fisher-Rao budget; alias: masking, lufs)\n"
+        "  prism field <paths>      Unified Resonance Field (Jacobi eigen-coherence, Kuramoto coupled hotspots; alias: resonance, unified)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1222,6 +1256,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _stoich_main(rest)
     if cmd in ("psycho", "masking", "lufs"):
         return _psycho_main(rest)
+    if cmd in ("field", "resonance", "unified"):
+        return _field_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

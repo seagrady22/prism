@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -327,6 +327,16 @@ __all__ = [
     "allocate_psychoacoustic_budget",
     "analyze_paths_psycho",
     "format_psycho_report",
+    "FIELD_AXES",
+    "JacobiEigenReport",
+    "KuramotoReport",
+    "CoupledHotspot",
+    "ResonanceReport",
+    "jacobi_symmetric_eigen",
+    "compute_kuramoto_order",
+    "analyze_coupled_resonance",
+    "analyze_paths_resonance",
+    "format_resonance_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -628,6 +638,19 @@ _PSYCHO_EXPORTS = frozenset({
     "format_psycho_report",
 })
 
+_RESONANCE_EXPORTS = frozenset({
+    "FIELD_AXES",
+    "JacobiEigenReport",
+    "KuramotoReport",
+    "CoupledHotspot",
+    "ResonanceReport",
+    "jacobi_symmetric_eigen",
+    "compute_kuramoto_order",
+    "analyze_coupled_resonance",
+    "analyze_paths_resonance",
+    "format_resonance_report",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
@@ -699,4 +722,7 @@ def __getattr__(name: str):
     if name in _PSYCHO_EXPORTS:
         from prism import psycho
         return getattr(psycho, name)
+    if name in _RESONANCE_EXPORTS:
+        from prism import resonance
+        return getattr(resonance, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

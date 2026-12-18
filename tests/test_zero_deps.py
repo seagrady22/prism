@@ -158,6 +158,20 @@ assert _ld.symbol_count == 3 and _ld.crest_factor_db > 0.0
 assert analyze_loudness_dynamics({}).regime == 'EMPTY'
 _bg = allocate_psychoacoustic_budget(_bands, 300)
 assert _bg.allocated_total <= 300 and 'CONTROLLER' in _bg.rescued_bands and 0.0 <= _bg.spectral_fidelity <= 1.0
+from prism.resonance import (
+    FIELD_AXES,
+    analyze_coupled_resonance,
+    compute_kuramoto_order,
+    jacobi_symmetric_eigen,
+)
+_eg = jacobi_symmetric_eigen([[2, 1], [1, 2]])
+assert _eg.converged is True and abs(_eg.eigenvalues[0] - 3.0) < 1e-9 and abs(_eg.eigenvalues[1] - 1.0) < 1e-9
+assert abs(_eg.dominant_fraction - 0.75) < 1e-9
+assert compute_kuramoto_order([0.0, 0.0, 0.0]).regime == 'PHASE_LOCKED'
+assert compute_kuramoto_order([0.0, 3.141592653589793]).order_r < 1e-9
+_rs = analyze_coupled_resonance({'a.py': {ax: 1.0 for ax in FIELD_AXES}, 'b.py': {ax: 0.0 for ax in FIELD_AXES}})
+assert _rs.file_count == 2 and _rs.coupled_hotspot_count == 1 and _rs.hotspots[0].path == 'a.py'
+assert _rs.eigen.dimension == len(FIELD_AXES) and _rs.eigen.converged is True
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(
