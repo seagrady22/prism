@@ -234,3 +234,15 @@ Math is only useful if it changes what you do on Tuesday afternoon. Here is **wh
 | `2-4` / `4-8` octave ringing in a spec doc | Markdown formatting noise drowning invariants | Rewrite core invariants in crisp typed contracts or LaTeX `\begin{definition}` / `\begin{theorem}` |
 | Compiled binary shows `P4 > 200×` (e.g., Cython) | Compiler emitted repetitive dynamic-dispatch boilerplate | Ratchet static types (`cdef` / C++20 `enum`/`span`) or move to native C++20 |
 | `prefix_intact == False` on Turn 2 | Context was re-sorted/re-rendered, busting KV cache | Switch to `FrozenPrefixSession.append_delta()` so Turn 1 stays byte-locked |
+
+---
+
+## Part III — Density-Paged Suspect Primes & Periodic Atomic Table (`v0.17.0`)
+
+**Source:** [`prism/primes.py`](../prism/primes.py) · **Full formal writeup:** [`docs/WHITEPAPER.md`](WHITEPAPER.md)
+
+Every standalone indivisible concept (*Suspect Prime* — leaf function, cyclic SCC nucleus, equation variable, or dense kernel) is ordered by operational density $\rho$ and assigned a globally coprime 2-byte prime $P = (D \ll 8) \mid L$ mapped bijectively onto the IUPAC Periodic Table via $Z = \pi(P)$:
+
+- **Exact 8-bit Xenon Closure:** Field `D = 0` (`0..255`) contains exactly $\pi(256) = 54$ primes (`2..251`), closing Period 5 at **Xenon (`Xe`, $Z = 54$)**. Field `D = 1` (`256..511`, `43` primes) maps to `Cs..Bk`, Field `D = 2` (`512..767`, `38` primes) completes Period 7 (`Cf..Og` at `P = 647`) plus bijective base-10 IUPAC superheavies (`Uue` = 119+), and `D = 0..255` provides **6,542 globally coprime primes** (`2..65,521`).
+- **Additive Molar Mass & Unlabeled Composites:** Composites carry **zero string labels**, compressing directly into prime products $M = \prod_i P_i^{a_i}$ and strictly bijective canonical IUPAC formulas (`3084 ↔ H2HeCs`) with additive molar mass $\log_2 M = \sum_i a_i \log_2 P_i$ and source-ordered `chiral_order`.
+- **Log-Octave Density Shells & Renormalization:** `--mode jump` assigns density shell $D(u) = \lfloor (\ln \rho(u) - \ln \rho_{\text{base}})/\ln 4 + 10^{-12} \rfloor$; `condense_molecule` / `auto_condense` promotes reused multi-atom clusters UP into higher fields via exact multiset subtraction, while `fission_prime` splits primes DOWN with iterative `expand_to_floor` preserving exact `gcd`/`lcm` across mixed density fields.

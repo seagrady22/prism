@@ -1,6 +1,6 @@
 # Note 05 — Primes, Smallest Rationals & Semantic Numbers
 
-*Date: 2026-12-08 · Code: `lab/rationals.py` · Tests: `lab/tests/test_rationals.py`.*
+*Date: 2026-12-08 · Lab Prototype: `lab/rationals.py` · Tests: `lab/tests/test_rationals.py` · **Production Core (`v0.17.0`):** graduated into [`prism/primes.py`](../prism/primes.py) (Density-Paged Suspect Primes & IUPAC Periodic Atomic Table; full writeup in [`docs/WHITEPAPER.md`](../docs/WHITEPAPER.md)).*
 
 ## 1. Decimal Magnitude vs. Prime Semantics
 
