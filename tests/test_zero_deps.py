@@ -220,6 +220,33 @@ _gb = run_furnace('CLASH(all, 5, 8); HARVEST(BIN_SORT); RATCHET(asc); QUENCH(1.0
 assert _gb.is_sorted is True and _gb.gibbs_flipped is True and _gb.delta_g < 0.0
 _bn = benchmark_contention_sort(sizes=(16,))
 assert _bn.all_sorted is True and _bn.all_conserved is True
+from prism.primes import (
+    FIELD0_PRIME_COUNT,
+    PERIODIC_ELEMENTS,
+    build_periodic_prime_table,
+    condense_molecule,
+    encode_periodic_formula,
+    extract_equation_concepts,
+    fission_prime,
+    molecule_contains,
+    molecule_gcd,
+    parse_density_addr,
+    parse_periodic_formula,
+    prime_to_element,
+    primes_in_field,
+)
+assert len(PERIODIC_ELEMENTS) == 118 and FIELD0_PRIME_COUNT == 54
+assert len(primes_in_field(0)) == 54 and prime_to_element(251).symbol == 'Xe'
+assert prime_to_element(257).symbol == 'Cs' and prime_to_element(647).symbol == 'Og'
+assert parse_density_addr('1:1') == 257 and parse_periodic_formula(encode_periodic_formula(3084)) == ((2, 2), (3, 1), (257, 1))
+_eqs = extract_equation_concepts(['F = m * a', 'E = m * c^2', 'W = F * d'])
+_pt = build_periodic_prime_table(_eqs, density_mode='pack')
+assert len(_pt.primes) == 4 and len(_pt.composites) == 3 and _pt.benchmark.roundtrip_verified is True
+_pt2, _p_cond = condense_molecule(_pt, _pt.composites[0].factors, target_field=1)
+assert (_p_cond >> 8) == 1 and molecule_contains(_pt2, _p_cond, _pt.primes[0].prime) is True
+assert len(molecule_gcd(_pt2, _p_cond, _pt.composites[1].factors)) >= 1
+_pt3 = fission_prime(_pt, _pt.primes[0].prime, [(257, 1), (263, 1)])
+assert _pt.primes[0].prime in _pt3.fission_map and molecule_contains(_pt3, _pt3.composites[0].factors, 257) is True
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

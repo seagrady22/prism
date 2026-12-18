@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -375,6 +375,45 @@ __all__ = [
     "benchmark_contention_sort",
     "analyze_paths_focus",
     "format_furnace_report",
+    "MAX_DENSITY_FIELD",
+    "MAX_EXPONENT",
+    "MAX_MOLECULE_BITS",
+    "FIELD0_PRIME_COUNT",
+    "PERIODIC_ELEMENTS",
+    "PeriodicElement",
+    "ConceptSpec",
+    "SuspectPrime",
+    "CompositeMolecule",
+    "CompressionBenchmark",
+    "PrimePeriodicTable",
+    "is_prime",
+    "primes_in_field",
+    "prime_to_field_slot",
+    "field_slot_to_prime",
+    "format_density_addr",
+    "parse_density_addr",
+    "prime_index",
+    "nth_prime",
+    "atomic_element",
+    "prime_to_element",
+    "element_to_prime",
+    "encode_periodic_formula",
+    "parse_periodic_formula",
+    "factorize_molecule",
+    "factors_to_int",
+    "molar_mass_bits",
+    "extract_equation_concepts",
+    "build_periodic_prime_table",
+    "expand_to_floor",
+    "condense_molecule",
+    "fission_prime",
+    "molecule_gcd",
+    "molecule_lcm",
+    "molecule_contains",
+    "benchmark_prime_compression",
+    "analyze_sources_primes",
+    "analyze_paths_primes",
+    "format_prime_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -732,6 +771,47 @@ _FURNACE_EXPORTS = frozenset({
     "analyze_paths_focus",
     "format_furnace_report",
 })
+_PRIMES_EXPORTS = frozenset({
+    "MAX_DENSITY_FIELD",
+    "MAX_EXPONENT",
+    "MAX_MOLECULE_BITS",
+    "FIELD0_PRIME_COUNT",
+    "PERIODIC_ELEMENTS",
+    "PeriodicElement",
+    "ConceptSpec",
+    "SuspectPrime",
+    "CompositeMolecule",
+    "CompressionBenchmark",
+    "PrimePeriodicTable",
+    "is_prime",
+    "primes_in_field",
+    "prime_to_field_slot",
+    "field_slot_to_prime",
+    "format_density_addr",
+    "parse_density_addr",
+    "prime_index",
+    "nth_prime",
+    "atomic_element",
+    "prime_to_element",
+    "element_to_prime",
+    "encode_periodic_formula",
+    "parse_periodic_formula",
+    "factorize_molecule",
+    "factors_to_int",
+    "molar_mass_bits",
+    "extract_equation_concepts",
+    "build_periodic_prime_table",
+    "expand_to_floor",
+    "condense_molecule",
+    "fission_prime",
+    "molecule_gcd",
+    "molecule_lcm",
+    "molecule_contains",
+    "benchmark_prime_compression",
+    "analyze_sources_primes",
+    "analyze_paths_primes",
+    "format_prime_report",
+})
 
 
 def __getattr__(name: str):
@@ -813,4 +893,7 @@ def __getattr__(name: str):
     if name in _FURNACE_EXPORTS:
         from prism import furnace
         return getattr(furnace, name)
+    if name in _PRIMES_EXPORTS:
+        from prism import primes
+        return getattr(primes, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

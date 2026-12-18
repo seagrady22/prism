@@ -1368,6 +1368,75 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
     return 2
 
 
+def _primes_main(argv: Sequence[str] | None = None) -> int:
+    from prism import primes as pr
+
+    parser = argparse.ArgumentParser(
+        prog="prism primes",
+        description=(
+            "Density-Paged Suspect Prime Engine & Periodic Atomic Table Compression: "
+            "map standalone indivisible concepts to 2-byte density-paged primes P=(D<<8)|L "
+            "and IUPAC Periodic Table elements (D=0 -> H..Xe, 54 primes) while compressing "
+            "composites into unlabeled prime products & formulas."
+        ),
+    )
+    parser.add_argument("paths", nargs="*", help="Source files or directories to compress into a Periodic Prime Table.")
+    parser.add_argument("--mode", choices=("jump", "pack"), default="jump", help="Density allocation mode: jump (mass octaves) or pack (tight 8-bit first).")
+    parser.add_argument("--no-condense", action="store_true", help="Disable automatic higher-density condensation of reused composite hubs.")
+    parser.add_argument("--equations", type=str, default=None, help="Semicolon-separated equations or standalone concepts (e.g. 'F=m*a; E=m*c^2; W=F*d').")
+    parser.add_argument("--top", type=int, default=24, help="Max Suspect Primes to display in text report (>= 0).")
+    parser.add_argument("--composites", type=int, default=12, help="Max unlabeled composites to sample in text report (>= 0).")
+    parser.add_argument("--legend", action="store_true", help="Print only the compact standalone Prime Legend + unlabeled composite stream.")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.top < 0:
+        parser.error("--top must be >= 0")
+    if args.composites < 0:
+        parser.error("--composites must be >= 0")
+    if args.equations is not None and args.paths:
+        parser.error("positional source paths cannot be combined with --equations")
+
+    try:
+        if args.equations is not None:
+            eq_items = [s.strip() for s in args.equations.split(";") if s.strip()]
+            if not eq_items:
+                parser.error("--equations must contain at least one equation or concept")
+            concepts = pr.extract_equation_concepts(eq_items)
+            table = pr.build_periodic_prime_table(
+                concepts,
+                density_mode=args.mode,
+                auto_condense=not args.no_condense,
+            )
+        else:
+            paths = list(args.paths) or ["."]
+            for raw_p in paths:
+                if not Path(raw_p).exists():
+                    parser.error(f"path not found: {raw_p}")
+            table = pr.analyze_paths_primes(
+                paths,
+                density_mode=args.mode,
+                auto_condense=not args.no_condense,
+            )
+            if table.unreadable_paths:
+                print(f"error: unreadable input path(s): {', '.join(table.unreadable_paths)}", file=sys.stderr)
+                return 1
+    except ValueError as exc:
+        parser.error(str(exc))
+        return 2
+
+    if args.json:
+        print(json.dumps(table.to_dict(), indent=2, allow_nan=False))
+    elif args.legend:
+        print(table.render_compact_legend())
+        if table.composites:
+            print("---")
+            print(table.render_composite_stream(use_formula=True))
+    else:
+        print(pr.format_prime_report(table, top_n=args.top, show_composites=args.composites))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1385,6 +1454,7 @@ def _print_help() -> None:
         "  prism field <paths>      Unified Resonance Field (Jacobi eigen-coherence, Kuramoto coupled hotspots; alias: resonance, unified)\n"
         "  prism fluor <paths>      Fluorescence Tagging & Cytometry (FRET, spillover NNLS unmix, protein fold; alias: tag, stain, cytometry)\n"
         "  prism furnace [paths]    Contention Furnace (Gor'kov focus, ratchet/zone-refine sort, Wien, Gibbs; alias: ratchet, anneal, acousto)\n"
+        "  prism primes [paths]     Density-Paged Suspect Primes & Periodic Atomic Table compression (alias: periodic, atoms, suspect)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1431,6 +1501,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if cmd in ("furnace", "ratchet", "anneal", "acousto"):
         mode = {"acousto": "acousto", "anneal": "zone-refine"}.get(cmd, "ratchet")
         return _furnace_main(rest, default_mode=mode)
+    if cmd in ("primes", "periodic", "atoms", "suspect"):
+        return _primes_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):
