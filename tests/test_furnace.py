@@ -1177,3 +1177,180 @@ def test_v18_skeptic_lobe_resonance_newlines_validation_and_cli_regressions(
     rc_help = cli_main(["--help"])
     assert rc_help == 0
     assert "lobe" in capsys.readouterr().out
+
+
+def test_v0181_slicer_antinode_and_partial_seed_overlap_regressions():
+    """v0.18.1 regressions from Opus + Astra Skeptic Audits:
+    1) `_slice_monolith_span` never re-emits an excluded declaration header line (e.g. excl={0})
+       and returns empty when all lines are excluded.
+    2) Truncated single-line signature slice returns empty `line_ranges=()` so it never falsely
+       claims full line coverage, while `render_text()` renders `(truncated)` cleanly.
+    3) An `EJECTED_ANTINODE` child enclosed inside an inflated parent span transitions to
+       `INFLATED_FULL` (`covered_by_enclosing_span`) and disappears from `ejected_antinode_ids`
+       in both `inflate_spans(mode='tension')` and `PrimeLobeIndex.expand_lobe(mode='lobe')`.
+    4) Partially overlapping pinned seeds `[1, 3]` and `[3, 5]` never emit duplicate line 3
+       in either `tension` or `lobe` mode and preserve exact raw line endings.
+    """
+    from prism.furnace import _slice_monolith_span, build_prime_lobe_index, inflate_spans
+    from prism.skeleton import extract_skeleton
+    from prism.skeleton_types import SkeletonEvent
+
+    # 1) Excluded header line 0 must NEVER be reintroduced by fallback
+    sl_txt, sl_rng, sl_tok = _slice_monolith_span(
+        ["def f():", "    return 1"],
+        1,
+        max_slice_tokens=48,
+        seam_names=[],
+        task_terms=set(),
+        excluded_rel_lines={0},
+    )
+    assert "def f():" not in sl_txt
+    assert "return 1" in sl_txt
+    assert sl_rng == ((2, 2),)
+    assert sl_tok > 0
+    # All lines excluded -> empty slice
+    assert _slice_monolith_span(
+        ["def f():", "    return 1"],
+        1,
+        max_slice_tokens=48,
+        seam_names=[],
+        task_terms=set(),
+        excluded_rel_lines={0, 1},
+    ) == ("", (), 0)
+    # Tight token cap when line 0 is excluded still anchors on non-excluded line, never line 0
+    long_body = "    return " + " + ".join(f"v{i}" for i in range(120))
+    sl_t2, sl_r2, sl_k2 = _slice_monolith_span(
+        ["def f():", long_body],
+        1,
+        max_slice_tokens=32,
+        seam_names=[],
+        task_terms=set(),
+        excluded_rel_lines={0},
+    )
+    assert "def f():" not in sl_t2
+    assert sl_r2 == ()
+    assert 0 < sl_k2 <= 32
+
+    # 2) 250-parameter single-line declaration truncated to 32 tokens claims zero complete lines covered
+    huge_params = ", ".join(f"p{i}=0" for i in range(250))
+    sl_tr_txt, sl_tr_rng, sl_tr_tok = _slice_monolith_span(
+        [f"def mega({huge_params}):", "    return p0"],
+        10,
+        max_slice_tokens=32,
+        seam_names=[],
+        task_terms=set(),
+    )
+    assert sl_tr_txt.startswith("def mega(") and sl_tr_txt.endswith(" ...")
+    assert sl_tr_rng == ()
+    assert 0 < sl_tr_tok <= 32
+    # Decorated truncated function renders full span range `L2-6(truncated)`, never misclaiming decorator L2 alone
+    src_tr_a = "from . import b\ndef go(x):\n    return b.mega(x)\n"
+    src_tr_b = (
+        "def dec(fn):\n    return fn\n\n"
+        "@dec\n"
+        f"def mega({huge_params}):\n"
+        "    if p0 < 0:\n"
+        "        raise ValueError('neg')\n"
+        "    return p0\n"
+    )
+    evs_tr = extract_skeleton(src_tr_a, "p/a.py") + extract_skeleton(src_tr_b, "p/b.py")
+    rep_tr = inflate_spans(
+        evs_tr, {"p/a.py": src_tr_a, "p/b.py": src_tr_b}, ["p/a.py::go"],
+        delta_budget_tokens=200, max_hops=1, max_single_span_tokens=32, max_slice_tokens=32,
+    )
+    mega_sp = next(sp for sp in rep_tr.spans if sp.event_id == "p/b.py::mega")
+    assert mega_sp.line_ranges == ()
+    assert f"L{mega_sp.start_line}-{mega_sp.end_line}(truncated)" in rep_tr.render_text()
+    # Blank-line fallback skips blank lines to pick a non-blank body line when header is excluded
+    sl_nb_txt, sl_nb_rng, sl_nb_tok = _slice_monolith_span(
+        ["def f():", "", "    x = 1"],
+        1,
+        max_slice_tokens=48,
+        seam_names=[],
+        task_terms=set(),
+        excluded_rel_lines={0},
+    )
+    assert "x = 1" in sl_nb_txt and sl_nb_rng == ((3, 3),) and sl_nb_tok > 0
+
+    # 3) Non-vacuous EJECTED_ANTINODE transition + Opus P1 (covered child never re-added as MESH_ONLY)
+    src_ej = (
+        "class OuterEngine:\n"
+        "    def run(self, x, y, z):\n"
+        "        if x < 0 or y < 0:\n"
+        "            raise ValueError(f'bad {x},{y}')\n"
+        "        acc = (x * 17 ^ y * 31) + (z << 2)\n"
+        "        for k in range(1, 9):\n"
+        "            acc = (acc * k + x - y) % 997\n"
+        "            if acc == 0:\n"
+        "                raise RuntimeError('degenerate')\n"
+        "        return self.format_report(acc)\n"
+        "    def format_report(self, val):\n"
+        "        return '" + ("z" * 240) + "' + str(val)\n\n"
+        "def entry_fn(x):\n"
+        "    e = OuterEngine()\n"
+        "    return e.run(x, 2, 3)\n"
+    )
+    evs_ej = extract_skeleton(src_ej, "ej.py")
+    # Baseline with tiny budget (delta_budget=1): format_report MUST appear in ejected_antinode_ids!
+    for base_mode in ("tension", "lobe"):
+        rep_ej_base = inflate_spans(
+            evs_ej, {"ej.py": src_ej}, ["ej.py::entry_fn", "ej.py::OuterEngine.run"],
+            mode=base_mode, knob=1.0, delta_budget_tokens=1, max_hops=1,
+        )
+        assert "ej.py::OuterEngine.format_summary" not in rep_ej_base.ejected_antinode_ids
+        assert "ej.py::OuterEngine.format_report" in rep_ej_base.ejected_antinode_ids
+    for mode_name in ("tension", "lobe"):
+        rep_ej = inflate_spans(
+            evs_ej, {"ej.py": src_ej}, ["ej.py::entry_fn", "ej.py::OuterEngine.run"],
+            mode=mode_name, knob=1.0, delta_budget_tokens=1200, max_hops=1,
+        )
+        assert "ej.py::OuterEngine" in set(rep_ej.inflated_ids) | set(rep_ej.sliced_ids)
+        assert "ej.py::OuterEngine.format_report" not in rep_ej.ejected_antinode_ids
+        assert "ej.py::OuterEngine.format_report" not in rep_ej.mesh_only_ids
+        child_node = next(
+            (w for w in rep_ej.wireframe_mesh if w.event_id == "ej.py::OuterEngine.format_report"),
+            None,
+        )
+        assert child_node is not None, f"{mode_name}: child must exist in mesh to prove state transition"
+        assert child_node.state == "INFLATED_FULL"
+        assert child_node.reason == "covered_by_enclosing_span"
+        # Opus P1: when OuterEngine is inflated FULL at max_hops=1, its enclosed self-called child
+        # (`format_report`) MUST NOT be re-added as a hop-2 MESH_ONLY next-layer anchor!
+        rep_p1 = inflate_spans(
+            evs_ej, {"ej.py": src_ej}, ["ej.py::entry_fn"],
+            mode=mode_name, knob=1.0, delta_budget_tokens=1200, max_hops=1,
+        )
+        assert "ej.py::OuterEngine" in rep_p1.inflated_ids
+        assert "ej.py::OuterEngine.format_report" not in rep_p1.mesh_only_ids
+        assert "ej.py::OuterEngine.format_report" not in rep_p1.ejected_antinode_ids
+
+    # 4) Partially overlapping pinned seeds [1, 3] and [3, 5] never duplicate line 3 (CRLF preserved)
+    src_ov = "line1 = 1\r\nline2 = 2\r\nline3 = 3\r\nline4 = 4\r\nline5 = 5\r\n"
+    ev1 = SkeletonEvent(
+        event_id="ov.py::s1", path="ov.py", start_line=1, end_line=3,
+        kind="func", band="core", signature="def s1():",
+        raw_tokens=12, stub_tokens=4, addr_tokens=4, novelty_crest=0.5, section_progress=0.2,
+    )
+    ev2 = SkeletonEvent(
+        event_id="ov.py::s2", path="ov.py", start_line=3, end_line=5,
+        kind="func", band="core", signature="def s2():",
+        raw_tokens=12, stub_tokens=4, addr_tokens=4, novelty_crest=0.5, section_progress=0.8,
+    )
+    for mode_name in ("tension", "lobe"):
+        rep_ov = inflate_spans(
+            [ev1, ev2], {"ov.py": src_ov}, ["ov.py::s1", "ov.py::s2"],
+            mode=mode_name, delta_budget_tokens=200, max_hops=1,
+        )
+        seen_lines: set[int] = set()
+        for sp in rep_ov.spans:
+            sp_lines = {ln for a, b in sp.line_ranges for ln in range(a, b + 1)}
+            assert seen_lines.isdisjoint(sp_lines), f"{mode_name} duplicated lines {seen_lines & sp_lines}"
+            seen_lines |= sp_lines
+        assert seen_lines == {1, 2, 3, 4, 5}
+        assert sum(sp.tokens for sp in rep_ov.spans) == rep_ov.seed_tokens == rep_ov.total_tokens
+        s2_sp = next(sp for sp in rep_ov.spans if sp.event_id == "ov.py::s2")
+        assert s2_sp.is_slice is True
+        assert s2_sp.line_ranges == ((4, 5),)
+        assert "line3" not in s2_sp.text
+        assert "\r\n" in s2_sp.text
+

@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.18.0"
+__version__ = "0.18.1"
 
 from types import MappingProxyType as _MappingProxyType
 

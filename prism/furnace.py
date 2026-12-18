@@ -2590,7 +2590,11 @@ class InflationReport:
                 tag_s = " DARK(PIN)"
             else:
                 tag_s = " DARK"
-            rng_s = ",".join(f"L{a}-{b}" for a, b in sp.line_ranges)
+            rng_s = (
+                ",".join(f"L{a}-{b}" for a, b in sp.line_ranges)
+                if sp.line_ranges
+                else f"L{sp.start_line}-{sp.end_line}(truncated)"
+            )
             parts.append(
                 f"### [{sp.role} hop={sp.hop}] {sp.event_id} ({rng_s}, {sp.tokens} tok{tag_s})\n{sp.text}"
             )
@@ -2795,7 +2799,17 @@ def _slice_monolith_span(
             segs.append((seg_s, b))
         return segs
 
-    chosen_ranges: list[tuple[int, int]] = _split_excl(decl_start, hdr_end) or [(decl_start, hdr_end)]
+    chosen_ranges: list[tuple[int, int]] = _split_excl(decl_start, hdr_end)
+    if not chosen_ranges:
+        if line_scores:
+            chosen_ranges = [(line_scores[0][1], line_scores[0][1])]
+        else:
+            first_avail = next((i for i in range(total) if i not in excl and body_lines[i].strip()), None)
+            if first_avail is None:
+                first_avail = next((i for i in range(total) if i not in excl), None)
+            if first_avail is None:
+                return "", (), 0
+            chosen_ranges = [(first_avail, first_avail)]
 
     def _merge(rngs: list[tuple[int, int]]) -> list[tuple[int, int]]:
         if not rngs:
@@ -2834,7 +2848,8 @@ def _slice_monolith_span(
 
     cur_text, cur_toks = _render(chosen_ranges)
     if cur_toks > max_slice_tokens:
-        chosen_ranges = [(decl_start, decl_start)]
+        anchor_idx = chosen_ranges[0][0]
+        chosen_ranges = [(anchor_idx, anchor_idx)]
         cur_text, cur_toks = _render(chosen_ranges)
     if cur_toks > max_slice_tokens:
         # Hard-cap even an ultra-long single signature line (e.g. 100 params on 1 line) to <= max_slice_tokens!
@@ -2848,8 +2863,8 @@ def _slice_monolith_span(
         cur_toks = estimate_tokens(cur_text)
         if cur_toks > max_slice_tokens:
             return "", (), 0
-        abs_ranges = ((start_line + decl_start, start_line + decl_start),)
-        return cur_text, abs_ranges, cur_toks
+        # Character-truncated single line emits zero complete verbatim lines; do not mark full line covered!
+        return cur_text, (), cur_toks
 
     # Greedily add +/-2 line hot slices strictly within max_slice_tokens
     for _score, idx in line_scores:
@@ -2868,6 +2883,49 @@ def _slice_monolith_span(
 
     abs_ranges = tuple((start_line + a, start_line + b) for a, b in chosen_ranges)
     return cur_text, abs_ranges, cur_toks
+
+
+def _dedup_partial_seed_span(
+    body_lines: Sequence[str],
+    raw_body_lines: Sequence[str] | None,
+    start_line: int,
+    excl_rel: set[int],
+    *,
+    newline: str = "\n",
+    comment_prefix: str = "#",
+) -> tuple[str, tuple[tuple[int, int], ...], int]:
+    """Emit only non-excluded line ranges of a partially overlapping pinned seed."""
+    from prism.skeleton import estimate_tokens
+
+    total = len(body_lines)
+    segs: list[tuple[int, int]] = []
+    seg_s: int | None = None
+    for i in range(total):
+        if i in excl_rel:
+            if seg_s is not None:
+                segs.append((seg_s, i - 1))
+                seg_s = None
+        elif seg_s is None:
+            seg_s = i
+    if seg_s is not None:
+        segs.append((seg_s, total - 1))
+    if not segs:
+        return "", (), 0
+
+    use_raw = raw_body_lines is not None and len(raw_body_lines) == total
+    parts: list[str] = []
+    for idx_r, (a, b) in enumerate(segs):
+        if idx_r > 0:
+            gap = a - segs[idx_r - 1][1] - 1
+            if gap > 0:
+                parts.append(f"    {comment_prefix} ... [{gap} lines elided on wire-frame mesh] ...")
+        if use_raw:
+            parts.append(_join_raw_span_lines(raw_body_lines[a : b + 1]))  # type: ignore[index]
+        else:
+            parts.append(newline.join(body_lines[a : b + 1]))
+    txt = newline.join(parts)
+    abs_ranges = tuple((start_line + a, start_line + b) for a, b in segs)
+    return txt, abs_ranges, estimate_tokens(txt)
 
 
 def inflate_spans(
@@ -3046,16 +3104,28 @@ def inflate_spans(
 
     def _mark_covered_children(path: str, ranges: Sequence[tuple[int, int]], hop: int) -> None:
         """Any event strictly contained inside already-emitted line ranges is covered at 0 extra tokens."""
+        if not ranges:
+            return
         for a, b in ranges:
             admitted_full_intervals[path].append((a, b))
         for other in events_by_path.get(path, ()):
             oid = other.event_id
             if oid in admitted:
                 continue
-            _, _, ost, oen, _ = _get_span(oid)
-            if any(a <= ost and oen <= b for a, b in ranges):
+            oblines, _, ost, oen, _ = _get_span(oid)
+            if oblines and len(_overlapping_excluded_rel(path, ost, oen)) >= len(oblines):
                 admitted.add(oid)
                 hop_map[oid] = hop
+                if oid in mesh_by_id and mesh_by_id[oid].state in ("MESH_ONLY", "EJECTED_ANTINODE"):
+                    mw = mesh_by_id[oid]
+                    mesh_by_id[oid] = WireframeNode(
+                        event_id=mw.event_id, path=mw.path, start_line=mw.start_line,
+                        end_line=mw.end_line, hop=mw.hop, tokens=mw.tokens,
+                        signature=mw.signature, state="INFLATED_FULL",
+                        gorkov_phi=mw.gorkov_phi, seam_tension=mw.seam_tension,
+                        next_layer_seams=mw.next_layer_seams, fluor_tags=mw.fluor_tags,
+                        reason="covered_by_enclosing_span",
+                    )
 
     def _overlapping_excluded_rel(path: str, st: int, en: int) -> set[int]:
         """Return relative 0-based line indices in `[st, en]` already covered by admitted spans in `path`."""
@@ -3095,6 +3165,30 @@ def inflate_spans(
                 gorkov_phi=0.0, seam_tension=0.0, next_layer_seams=nxt_seams,
                 fluor_tags=(), reason="pinned_seed_covered",
             )
+            continue
+        if blines and excl_seed:
+            raw_blines = raw_lines_by_path.get(ev.path, [])[st - 1 : en]
+            nl = newline_by_path.get(ev.path, "\n")
+            cp = comment_prefix_by_path.get(ev.path, "#")
+            d_text, d_ranges, d_toks = _dedup_partial_seed_span(
+                blines, raw_blines, st, excl_seed, newline=nl, comment_prefix=cp
+            )
+            seed_tokens += d_toks
+            spans_out.append(
+                InflatedSpan(
+                    event_id=sid, path=ev.path, start_line=st, end_line=en,
+                    role="PIN_SEED", hop=0, tokens=d_toks, is_slice=True,
+                    line_ranges=d_ranges, text=d_text, gorkov_phi=0.0,
+                    seam_tension=0.0, fluor_tags=(), reason="pinned_seed_dedup",
+                )
+            )
+            mesh_by_id[sid] = WireframeNode(
+                event_id=sid, path=ev.path, start_line=st, end_line=en,
+                hop=0, tokens=toks, signature=ev.signature, state="PINNED",
+                gorkov_phi=0.0, seam_tension=0.0, next_layer_seams=nxt_seams,
+                fluor_tags=(), reason="pinned_seed_dedup",
+            )
+            _mark_covered_children(ev.path, d_ranges, 0)
             continue
         seed_tokens += toks
         spans_out.append(
@@ -3436,7 +3530,7 @@ def inflate_spans(
                 # Attach next-layer (hop + 1) skeleton anchors onto the wire-frame mesh plane (never solid!)
                 if hop >= hops_cap:
                     for ns in nxt_seams:
-                        if ns not in mesh_by_id and ns in ev_by_id:
+                        if ns not in mesh_by_id and ns not in admitted and ns in ev_by_id:
                             nev = ev_by_id[ns]
                             _, _, nst, nen, ntok = _get_span(ns)
                             mesh_by_id[ns] = WireframeNode(
@@ -3911,6 +4005,8 @@ class PrimeLobeIndex:
         seed_tokens = 0
 
         def _mark_covered_children(path: str, ranges: Sequence[tuple[int, int]], hop: int) -> list[str]:
+            if not ranges:
+                return []
             newly_covered: list[str] = []
             for a, b in ranges:
                 admitted_full_intervals[path].append((a, b))
@@ -3919,7 +4015,7 @@ class PrimeLobeIndex:
                 if oid in admitted:
                     continue
                 oblines, _, ost, oen, _ = self._span_cache[oid]
-                if oblines and any(a <= ost and oen <= b for a, b in ranges):
+                if oblines and len(_overlapping_excluded_rel(path, ost, oen)) >= len(oblines):
                     admitted.add(oid)
                     hop_map[oid] = hop
                     newly_covered.append(oid)
@@ -3955,6 +4051,30 @@ class PrimeLobeIndex:
                     gorkov_phi=0.0, seam_tension=0.0, next_layer_seams=nxt_seams,
                     fluor_tags=(), reason="pinned_seed_covered",
                 )
+                continue
+            if blines and excl_seed:
+                raw_blines = self._raw_lines_by_path.get(ev.path, [])[st - 1 : en]
+                nl = self._newline_by_path.get(ev.path, "\n")
+                cp = self._comment_prefix_by_path.get(ev.path, "#")
+                d_text, d_ranges, d_toks = _dedup_partial_seed_span(
+                    blines, raw_blines, st, excl_seed, newline=nl, comment_prefix=cp
+                )
+                seed_tokens += d_toks
+                spans_out.append(
+                    InflatedSpan(
+                        event_id=sid, path=ev.path, start_line=st, end_line=en,
+                        role="PIN_SEED", hop=0, tokens=d_toks, is_slice=True,
+                        line_ranges=d_ranges, text=d_text, gorkov_phi=0.0,
+                        seam_tension=0.0, fluor_tags=(), reason="pinned_seed_dedup",
+                    )
+                )
+                mesh_by_id[sid] = WireframeNode(
+                    event_id=sid, path=ev.path, start_line=st, end_line=en,
+                    hop=0, tokens=toks, signature=ev.signature, state="PINNED",
+                    gorkov_phi=0.0, seam_tension=0.0, next_layer_seams=nxt_seams,
+                    fluor_tags=(), reason="pinned_seed_dedup",
+                )
+                _mark_covered_children(ev.path, d_ranges, 0)
                 continue
             seed_tokens += toks
             spans_out.append(
@@ -4140,7 +4260,7 @@ class PrimeLobeIndex:
                         hop_map[cid] = lobe_hop[cid]
                         uncovered -= cov
                         uncovered.discard(self._self_prime_id.get(cid, 0))
-                        if cid in mesh_by_id and mesh_by_id[cid].state == "MESH_ONLY":
+                        if cid in mesh_by_id and mesh_by_id[cid].state in ("MESH_ONLY", "EJECTED_ANTINODE"):
                             mw = mesh_by_id[cid]
                             mesh_by_id[cid] = WireframeNode(
                                 event_id=mw.event_id, path=mw.path, start_line=mw.start_line,
@@ -4274,7 +4394,7 @@ class PrimeLobeIndex:
                     uncovered.discard(self._self_prime_id.get(oid, 0))
                     if oid in cand_atoms:
                         uncovered -= cand_atoms[oid]
-                    if oid in mesh_by_id and mesh_by_id[oid].state == "MESH_ONLY":
+                    if oid in mesh_by_id and mesh_by_id[oid].state in ("MESH_ONLY", "EJECTED_ANTINODE"):
                         mw = mesh_by_id[oid]
                         mesh_by_id[oid] = WireframeNode(
                             event_id=mw.event_id, path=mw.path, start_line=mw.start_line,
@@ -4292,7 +4412,7 @@ class PrimeLobeIndex:
                 # Attach next-layer boundary anchors (hop + 1) strictly as MESH_ONLY (never solid!)
                 if h >= hops_cap:
                     for ns in nxt_seams:
-                        if ns not in mesh_by_id and ns in self._ev_by_id:
+                        if ns not in mesh_by_id and ns not in admitted and ns in self._ev_by_id:
                             nev = self._ev_by_id[ns]
                             _, _, nst, nen, ntok = self._span_cache[ns]
                             mesh_by_id[ns] = WireframeNode(
