@@ -1,0 +1,3 @@
+include docs/lossless-packing.md
+include docs/release-0.19.0.md
+include scripts/check_lossless.py
