@@ -36,7 +36,8 @@ inline int bsearch_word_band(ByteSpan w) noexcept {
     return -1;
 }
 
-// Lowercase UTF-8 with exact `_RE_ICASE_NONASCII_TRANS` (İ/ı -> i, ſ -> s) + Latin-1 folding.
+// Lowercase UTF-8 with `_RE_ICASE_NONASCII_TRANS` (İ/ı -> i, ſ -> s) plus common Unicode case folds.
+// See `prism::ds::fold_py_llm_char` for exact supported code-point blocks.
 inline bool fold_utf8(ByteSpan src, Buf<uint8_t>& out, size_t max_codepoints = 0) noexcept {
     out.clear();
     if (!out.reserve(src.len + 4u)) return false;
@@ -46,12 +47,12 @@ inline bool fold_utf8(ByteSpan src, Buf<uint8_t>& out, size_t max_codepoints = 0
         if (max_codepoints > 0 && cps >= max_codepoints) break;
         const uint8_t b = src.ptr[pos];
         if (b < 0x80u) {
-            out.push(prism::ds::ascii_lower(b));
+            if (!out.push(prism::ds::ascii_lower(b))) return false;
             ++pos;
         } else {
             uint32_t cp = prism::ds::utf8_next(src.ptr, src.len, pos);
             uint32_t fc = prism::ds::fold_py_llm_char(cp);
-            prism::ds::utf8_append(out, fc);
+            if (!prism::ds::utf8_append(out, fc)) return false;
         }
         ++cps;
     }
@@ -592,13 +593,30 @@ inline PrismStatus infer_llm_band_one(
         if (scores[idx] > best) best = scores[idx];
     }
     if (best == 0) {
-        // Trim + lowercase vertex_hint
-        size_t s = 0, e = vertex_hint.len;
-        while (s < e && prism::ds::is_py_space(vertex_hint.ptr[s])) ++s;
-        while (e > s && prism::ds::is_py_space(vertex_hint.ptr[e - 1])) --e;
+        // UTF-8 code-point aware trim + fold for vertex_hint (matches Python `.strip().lower()`).
         Buf<uint8_t> vh;
-        if (!fold_utf8(ByteSpan{vertex_hint.ptr + s, e - s}, vh)) return PRISM_ERR_NOMEM;
-        ByteSpan vhs{vh.data, vh.len};
+        if (!fold_utf8(vertex_hint, vh)) return PRISM_ERR_NOMEM;
+        size_t s = 0;
+        while (s < vh.len) {
+            size_t next = s;
+            uint32_t cp = (vh.data[s] < 0x80u) ? (next = s + 1, vh.data[s])
+                                               : prism::ds::utf8_next(vh.data, vh.len, next);
+            if (prism::ds::is_py_space(cp)) s = next;
+            else break;
+        }
+        size_t e = vh.len;
+        while (e > s) {
+            size_t st = e - 1;
+            if (vh.data[st] >= 0x80u) {
+                while (st > s && (vh.data[st] & 0xC0u) == 0x80u) --st;
+            }
+            size_t tmp = st;
+            uint32_t cp = (vh.data[st] < 0x80u) ? (tmp = st + 1, vh.data[st])
+                                                : prism::ds::utf8_next(vh.data, e, tmp);
+            if (tmp == e && prism::ds::is_py_space(cp)) e = st;
+            else break;
+        }
+        ByteSpan vhs{vh.data + s, e - s};
         if (vhs == prism::ds::cspan("eval")) { *out_band_id = PRISM_BAND_INTEGRATION; return PRISM_OK; }
         if (vhs == prism::ds::cspan("dataset")) { *out_band_id = PRISM_BAND_CONTROLLER; return PRISM_OK; }
         *out_band_id = PRISM_BAND_MODEL;

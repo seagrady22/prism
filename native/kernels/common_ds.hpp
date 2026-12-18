@@ -48,10 +48,12 @@ struct ByteSpan {
         return prism::rt::mem_cmp(ptr, o.ptr, len) == 0;
     }
     bool starts_with(const char* s, size_t slen) const noexcept {
-        return len >= slen && prism::rt::mem_cmp(ptr, s, slen) == 0;
+        if (slen == 0) return true;
+        return ptr && len >= slen && prism::rt::mem_cmp(ptr, s, slen) == 0;
     }
     bool ends_with(const char* s, size_t slen) const noexcept {
-        return len >= slen && prism::rt::mem_cmp(ptr + len - slen, s, slen) == 0;
+        if (slen == 0) return true;
+        return ptr && len >= slen && prism::rt::mem_cmp(ptr + len - slen, s, slen) == 0;
     }
     bool contains(const char* s, size_t slen) const noexcept {
         if (slen == 0) return true;
@@ -153,7 +155,7 @@ struct Buf {
     }
 
     bool push(const T& v) noexcept {
-        if (len == cap && !reserve(cap ? cap * 2u : 16u)) return false;
+        if (len == cap && !reserve(len + 1u)) return false;
         data[len++] = v;
         return true;
     }
@@ -195,6 +197,8 @@ struct SpanMap {
 
     bool init(size_t initial_pow2 = 64u) noexcept {
         reset();
+        constexpr size_t kMaxCap = (size_t(1) << (sizeof(size_t) * 8u - 1u));
+        if (initial_pow2 > kMaxCap || initial_pow2 > (size_t(-1) / sizeof(Entry))) return false;
         size_t c = 16u;
         while (c < initial_pow2) c *= 2u;
         if (c > (size_t(-1) / sizeof(Entry))) return false;
@@ -332,25 +336,25 @@ inline size_t utf8_codepoint_len(const uint8_t* p, size_t n) noexcept {
     return cp;
 }
 
-inline void utf8_append(Buf<uint8_t>& out, uint32_t cp) noexcept {
+inline bool utf8_append(Buf<uint8_t>& out, uint32_t cp) noexcept {
     if (cp < 0x80u) {
-        out.push(static_cast<uint8_t>(cp));
+        return out.push(static_cast<uint8_t>(cp));
     } else if (cp < 0x800u) {
-        out.push(static_cast<uint8_t>(0xC0u | (cp >> 6)));
-        out.push(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+        return out.push(static_cast<uint8_t>(0xC0u | (cp >> 6))) &&
+               out.push(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
     } else if (cp < 0x10000u) {
-        out.push(static_cast<uint8_t>(0xE0u | (cp >> 12)));
-        out.push(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+        return out.push(static_cast<uint8_t>(0xE0u | (cp >> 12))) &&
+               out.push(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu))) &&
+               out.push(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
     } else {
-        out.push(static_cast<uint8_t>(0xF0u | (cp >> 18)));
-        out.push(static_cast<uint8_t>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+        return out.push(static_cast<uint8_t>(0xF0u | (cp >> 18))) &&
+               out.push(static_cast<uint8_t>(0x80u | ((cp >> 12) & 0x3Fu))) &&
+               out.push(static_cast<uint8_t>(0x80u | ((cp >> 6) & 0x3Fu))) &&
+               out.push(static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
     }
 }
 
-// Exact Python 3 re `\s` whitespace set (29 Unicode chars + 0x1C-0x1F).
+// Exact Python 3 re `\s` whitespace set (29 Unicode chars, including 0x1C-0x1F).
 inline bool is_py_space(uint32_t cp) noexcept {
     if (cp <= 0x20u) {
         return cp == 0x20u || (cp >= 0x09u && cp <= 0x0Du) || (cp >= 0x1Cu && cp <= 0x1Fu);
@@ -362,30 +366,55 @@ inline bool is_py_space(uint32_t cp) noexcept {
     return cp >= 0x2000u && cp <= 0x200Au;
 }
 
-// Python re.IGNORECASE fold for ASCII + Turkish İ/ı + long-s ſ + Latin-1 uppercase.
+// Compact case-fold matching Python `text.translate({İ:i, ı:i, ſ:s}).lower()` for
+// ASCII, Latin-1, Latin Extended-A, Turkish İ/ı, long-s ſ, Kelvin/Angstrom/Ohm, sharp S, and fullwidth A-Z.
+// NOTE: Not a full Unicode 16 UCD table (libc-only 108 KB WASM budget); rare scripts outside these
+// blocks pass through unchanged.
 inline uint32_t fold_py_llm_char(uint32_t cp) noexcept {
     if (cp >= 'A' && cp <= 'Z') return cp + 32u;
     if (cp == 0x0130u || cp == 0x0131u) return 'i'; // İ, ı
     if (cp == 0x017Fu) return 's';                  // ſ
+    if (cp == 0x212Au) return 'k';                  // Kelvin sign K -> k
+    if (cp == 0x212Bu) return 0x00E5u;              // Angstrom -> å
+    if (cp == 0x2126u) return 0x03C9u;              // Ohm -> ω
+    if (cp == 0x1E9Eu) return 0x00DFu;              // Capital sharp S -> ß
+    if (cp >= 0xFF21u && cp <= 0xFF3Au) return cp + 0x20u; // Fullwidth Ａ-Ｚ
     if ((cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu)) {
         return cp + 32u;
     }
+    if (cp >= 0x0100u && cp <= 0x012Eu && (cp & 1u) == 0u) return cp + 1u;
+    if (cp >= 0x0132u && cp <= 0x0136u && (cp & 1u) == 0u) return cp + 1u;
+    if (cp >= 0x0139u && cp <= 0x0147u && (cp & 1u) == 1u) return cp + 1u;
+    if (cp >= 0x014Au && cp <= 0x0176u && (cp & 1u) == 0u) return cp + 1u;
+    if (cp == 0x0178u) return 0x00FFu;
+    if (cp >= 0x0179u && cp <= 0x017Du && (cp & 1u) == 1u) return cp + 1u;
     return cp;
 }
 
-// Approximate Python `\w` for word-boundary checks (exact for ASCII + Latin-1/Ext + CJK).
+// Lightweight Unicode `\w` approximation for libc-only builds: exact for ASCII,
+// handles Latin-1 fractions (¼½¾), combining marks (U+0300-036F), math/arrows/box-drawing
+// (U+2190-2BFF), emoji (U+1F000+), and CJK word chars (U+3005-3007, 3021-3029, 3031-3035, 3038-303C).
 inline bool is_py_word_cp(uint32_t cp) noexcept {
     if (cp < 0x80u) return is_ascii_word(static_cast<uint8_t>(cp));
     if (is_py_space(cp)) return false;
-    // Latin-1 punctuation range
-    if (cp <= 0xBFu) return cp == 0xAAu || cp == 0xB5u || cp == 0xBAu || cp == 0xB2u || cp == 0xB3u || cp == 0xB9u;
+    if (cp <= 0xBFu) {
+        return cp == 0xAAu || cp == 0xB2u || cp == 0xB3u || cp == 0xB5u || cp == 0xB9u ||
+               cp == 0xBAu || (cp >= 0xBCu && cp <= 0xBEu);
+    }
     if (cp == 0xD7u || cp == 0xF7u) return false;
-    if (cp >= 0x2000u && cp <= 0x206Fu) return false; // general punctuation
-    if (cp >= 0x3000u && cp <= 0x303Fu) return false; // CJK punctuation
+    if (cp >= 0x0300u && cp <= 0x036Fu) return false; // combining diacritical marks
+    if (cp >= 0x2000u && cp <= 0x2BFFu) return false; // general punctuation, arrows, math, box drawing
+    if (cp >= 0x3000u && cp <= 0x303Fu) {
+        return (cp >= 0x3005u && cp <= 0x3007u) ||
+               (cp >= 0x3021u && cp <= 0x3029u) ||
+               (cp >= 0x3031u && cp <= 0x3035u) ||
+               (cp >= 0x3038u && cp <= 0x303Cu);
+    }
     if (cp >= 0xFF00u && cp <= 0xFF0Fu) return false;
     if (cp >= 0xFF1Au && cp <= 0xFF20u) return false;
     if (cp >= 0xFF3Bu && cp <= 0xFF40u) return false;
     if (cp >= 0xFF5Bu && cp <= 0xFF65u) return false;
+    if (cp >= 0x1F000u && cp <= 0x1FAFFu) return false; // emoji & pictographs
     return true;
 }
 

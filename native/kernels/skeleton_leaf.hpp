@@ -16,8 +16,10 @@ using prism::ds::SpanMap;
 
 inline uint32_t estimate_tokens_bytes(ByteSpan src) noexcept {
     const double nbytes = static_cast<double>(src.len);
-    const int64_t r = static_cast<int64_t>(prism::rt::round_even_d(nbytes / 4.0));
-    return r <= 1 ? 1u : static_cast<uint32_t>(r);
+    const double rd = prism::rt::round_even_d(nbytes / 4.0);
+    if (rd <= 1.0) return 1u;
+    if (rd >= static_cast<double>(UINT32_MAX)) return UINT32_MAX;
+    return static_cast<uint32_t>(rd);
 }
 
 // Strict CRLF / LF / CR splitting matching split_source_lines(text, keepends=False).

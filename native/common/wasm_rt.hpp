@@ -304,11 +304,14 @@ inline void* wasm_alloc(size_t size) noexcept {
 
     if (st.cur + total < st.cur) return nullptr;
     if (st.cur + total > st.end) {
-        size_t need = (st.cur + total) - st.end;
-        size_t grow_pages = (need + 65535u) / 65536u;
-        if (grow_pages > 16384u) return nullptr; // hard 1 GiB cap
-        size_t prev_pages = __builtin_wasm_memory_grow(0, grow_pages);
-        if (prev_pages == size_t(-1)) return nullptr;
+        constexpr size_t kMaxPages = 16384u; // hard 1 GiB total linear memory cap (matches --max-memory)
+        const size_t cur_pages = __builtin_wasm_memory_size(0);
+        if (cur_pages >= kMaxPages) return nullptr;
+        const size_t need = (st.cur + total) - st.end;
+        const size_t grow_pages = (need + 65535u) / 65536u;
+        if (grow_pages > kMaxPages - cur_pages) return nullptr;
+        const size_t prev_pages = __builtin_wasm_memory_grow(0, grow_pages);
+        if (prev_pages == size_t(-1) || prev_pages + grow_pages > kMaxPages) return nullptr;
         st.end = (prev_pages + grow_pages) * 65536u;
     }
     uint8_t* raw = reinterpret_cast<uint8_t*>(st.cur);

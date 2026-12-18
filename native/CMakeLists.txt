@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(PRISM_NATIVE_COMMON_FLAGS
     -Wall -Wextra -Wpedantic -Werror
     -fno-exceptions -fno-rtti
@@ -21,14 +25,20 @@ if(PRISM_ENABLE_KERNELS)
 endif()
 
 add_library(prism_native SHARED ${PRISM_SOURCES})
-target_include_directories(prism_native PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/common
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/kernels
+target_include_directories(prism_native
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernels
 )
 target_compile_options(prism_native PRIVATE ${PRISM_NATIVE_COMMON_FLAGS})
 target_compile_definitions(prism_native PRIVATE ${PRISM_DEFS})
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_link_options(prism_native PRIVATE -nostdlib++)
+endif()
 if(NOT APPLE AND NOT WIN32)
+    target_link_options(prism_native PRIVATE -Wl,-z,defs)
     target_link_libraries(prism_native PRIVATE m)
 endif()
 
@@ -38,6 +48,6 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_abi.cpp)
         ${CMAKE_CURRENT_SOURCE_DIR}/common
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
-    target_compile_options(test_native_abi PRIVATE -Wall -Wextra -Werror)
+    target_compile_options(test_native_abi PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_link_libraries(test_native_abi PRIVATE prism_native)
 endif()

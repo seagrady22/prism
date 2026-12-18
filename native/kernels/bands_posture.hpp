@@ -419,6 +419,7 @@ inline PrismStatus assess_security_posture(
     if (!out) return PRISM_ERR_INVALID_ARG;
     if (out->struct_size < sizeof(PrismPostureResult)) return PRISM_ERR_ABI_MISMATCH;
     if (file_count > 0 && (!paths || !srcs)) return PRISM_ERR_INVALID_ARG;
+    if (file_count > static_cast<size_t>(UINT32_MAX)) return PRISM_ERR_OVERFLOW;
 
     // Sort file indices by path bytes (matches Python sorted(sources_by_path.items())).
     Buf<uint32_t> order;

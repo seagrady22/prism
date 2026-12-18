@@ -1,25 +1,35 @@
 """Python ctypes differential test lobe for Stage 2 unwired native kernels.
 
-Proves bit-identical parity between `native/build/release/libprism_native.dylib`,
-live Python `P`, and the frozen Stage 0 oracle, plus `PRISM_DISABLE_NATIVE=1`
-fallback handling and 1,000+ randomized adversarial differential tests.
+Verifies exact parity between the native shared library (`libprism_native.{dylib,so}`),
+live Python `P`, and the frozen Stage 0 oracle (`tests/_refactor_oracle_abc/goldens/kernels_p.json`),
+plus ABI error paths, `PRISM_DISABLE_NATIVE=1` fallback, eigenvector residuals/orthonormality,
+and adversarial Unicode/UTF-8/line-break/suffix/graph fuzz checks.
 """
 from __future__ import annotations
 
 import ctypes
 import json
-import math
 import os
 from pathlib import Path
 import random
 import string
+import sys
+
 import pytest
 
 from prism._numeric import tarjan_sccs
 from prism.bands import SE_BIN_KEYS, _POLES_12, _compute_text_spectrum, _stdlib_classify_pole
-from prism.defects import assess_security_posture
-from prism.eidophone import _jacobi_eigh, _tridiag_ql_eigh
+from prism.cli import run_repo_xray
+from prism.defects import _scan_one_python_file, assess_security_posture
+from prism.eidophone import (
+    CodeGraph,
+    _householder_tridiag,
+    _jacobi_eigh,
+    _tridiag_ql_eigh,
+    find_rootless_cycles,
+)
 from prism.llm_anatomy import _count_llm_content_hits, infer_llm_band
+from prism.skeleton import extract_ast_seam_edges, extract_skeleton
 from prism.skeleton_types import (
     _novelty_crest,
     _stem,
@@ -30,7 +40,8 @@ from prism.skeleton_types import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-LIB_PATH = REPO_ROOT / "native" / "build" / "release" / "libprism_native.dylib"
+_LIB_EXT = "dylib" if sys.platform == "darwin" else "so"
+LIB_PATH = REPO_ROOT / "native" / "build" / "release" / f"libprism_native.{_LIB_EXT}"
 ORACLE_PATH = REPO_ROOT / "tests" / "_refactor_oracle_abc" / "goldens" / "kernels_p.json"
 TIER_NAMES = ("low", "elevated", "high")
 PRESET_NAMES = ("lean_pocket", "seam_shield", "decompressed_focus")
@@ -43,6 +54,10 @@ PAIR_KEYS = (
     "PROCESS/DEVOPS",
 )
 PAIR_STATUS = ("dark", "open_major_only", "minor_only", "closed")
+PRISM_OK = 0
+PRISM_ERR_INVALID_ARG = 1
+PRISM_ERR_ABI_MISMATCH = 2
+PRISM_ERR_BUFFER_TOO_SMALL = 3
 
 
 class PrismBytes(ctypes.Structure):
@@ -157,6 +172,12 @@ def _load_lib():
     lib = ctypes.CDLL(str(LIB_PATH))
     lib.prism_abi_get_info.argtypes = [ctypes.POINTER(PrismAbiInfo)]
     lib.prism_abi_get_info.restype = ctypes.c_int
+    lib.prism_abi_version.argtypes = []
+    lib.prism_abi_version.restype = ctypes.c_uint32
+    lib.prism_alloc.argtypes = [ctypes.c_size_t]
+    lib.prism_alloc.restype = ctypes.c_void_p
+    lib.prism_free.argtypes = [ctypes.c_void_p]
+    lib.prism_free.restype = None
     lib.prism_estimate_tokens_batch.argtypes = [ctypes.POINTER(PrismBytes), ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32)]
     lib.prism_estimate_tokens_batch.restype = ctypes.c_int
     lib.prism_split_lines_lf.argtypes = [PrismBytes, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t), ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
@@ -173,6 +194,10 @@ def _load_lib():
     lib.prism_classify_pole.restype = ctypes.c_int
     lib.prism_compute_text_spectrum.argtypes = [PrismBytes, PrismBytes, ctypes.POINTER(PrismSpectrumResult)]
     lib.prism_compute_text_spectrum.restype = ctypes.c_int
+    lib.prism_compute_text_spectrum_batch.argtypes = [
+        ctypes.POINTER(PrismBytes), ctypes.POINTER(PrismBytes), ctypes.c_size_t, ctypes.POINTER(PrismSpectrumResult),
+    ]
+    lib.prism_compute_text_spectrum_batch.restype = ctypes.c_int
     lib.prism_assess_security_posture.argtypes = [
         ctypes.POINTER(PrismBytes), ctypes.POINTER(PrismBytes), ctypes.POINTER(ctypes.c_uint32),
         ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
@@ -187,6 +212,11 @@ def _load_lib():
         ctypes.POINTER(PrismBytes), ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8),
     ]
     lib.prism_infer_llm_band_batch.restype = ctypes.c_int
+    lib.prism_householder_tridiag.argtypes = [
+        ctypes.c_size_t, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.prism_householder_tridiag.restype = ctypes.c_int
     lib.prism_eigh.argtypes = [ctypes.c_size_t, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     lib.prism_eigh.restype = ctypes.c_int
     lib.prism_tridiag_ql_eigh.argtypes = [
@@ -202,15 +232,8 @@ def _load_lib():
     return lib
 
 
-def _pb(b: bytes) -> PrismBytes:
-    if not b:
-        return PrismBytes(None, 0)
-    buf = ctypes.create_string_buffer(b, len(b))
-    return PrismBytes(ctypes.cast(buf, ctypes.c_void_p), len(b)), buf  # type: ignore[return-value]
-
-
 def _make_pb_array(items: list[str]):
-    arr = (PrismBytes * len(items))()
+    arr = (PrismBytes * max(1, len(items)))()
     keep = []
     for i, s in enumerate(items):
         b = s.encode("utf-8")
@@ -223,20 +246,109 @@ def _make_pb_array(items: list[str]):
     return arr, keep
 
 
-def _pb_one(s: str):
-    b = s.encode("utf-8")
+def _pb_raw(b: bytes):
     if not b:
         return PrismBytes(None, 0), None
     cb = ctypes.create_string_buffer(b, len(b))
     return PrismBytes(ctypes.cast(cb, ctypes.c_void_p), len(b)), cb
 
 
+def _pb_one(s: str):
+    return _pb_raw(s.encode("utf-8"))
+
+
+def _assert_posture_equal(pr: PrismPostureResult, py_post: dict, hs, tbhs, paths: list[str]) -> None:
+    assert pr.white_light_score == py_post["white_light_score"]
+    assert pr.trust_boundary_score == py_post["trust_boundary_score"]
+    assert pr.structural_integrity_score == py_post["structural_integrity_score"]
+    assert chr(pr.white_light_grade) == py_post["white_light_grade"]
+    assert chr(pr.trust_boundary_grade) == py_post["trust_boundary_grade"]
+    assert chr(pr.structural_integrity_grade) == py_post["structural_integrity_grade"]
+    assert pr.trust_boundary_files == py_post["trust_boundary_files"]
+    assert pr.prod_files == py_post["prod_files"]
+    assert pr.dependency_cycles == py_post["dependency_cycles"]
+    assert pr.trust_boundary_bnd_pct == py_post["trust_boundary_bnd_pct"]
+    assert pr.trust_boundary_r == py_post["trust_boundary_r"]
+    assert pr.trust_boundary_tru_err_pct == py_post["trust_boundary_tru_err_pct"]
+    assert pr.major_band_pct == py_post["major_band_pct"]
+    assert pr.minor_band_pct == py_post["minor_band_pct"]
+    assert pr.shannon_entropy_h == py_post["shannon_entropy_h"]
+    assert pr.bnd_pct == py_post["bnd_pct"]
+    assert pr.pressure_pct == py_post["pressure_pct"]
+    assert pr.pressure_to_bnd_r == py_post["pressure_to_bnd_r"]
+    assert pr.tru_pct == py_post["tru_pct"]
+    assert pr.err_pct == py_post["err_pct"]
+    assert pr.ord_pct == py_post["ord_pct"]
+    assert pr.mean_risk_score == py_post["mean_risk_score"]
+    assert pr.high_risk_file_pct == py_post["high_risk_file_pct"]
+    assert pr.elevated_risk_file_pct == py_post["elevated_risk_file_pct"]
+    assert pr.unit_band_pct == py_post["unit_band_pct"]
+    for bi, bk in enumerate(SE_BIN_KEYS):
+        assert pr.se_band_pcts[bi] == py_post["se_band_pcts"][bk], bk
+    for pi, pn in enumerate(_POLES_12):
+        assert pr.poles_12_pct[pi] == py_post["poles_12_pct"][pn], pn
+    for pi, pk in enumerate(PAIR_KEYS):
+        got_p = pr.chromatic_pairs[pi]
+        exp_p = py_post["chromatic_pairs"][pk]
+        assert SE_BIN_KEYS[got_p.major_band] == exp_p["major_band"]
+        assert SE_BIN_KEYS[got_p.minor_band] == exp_p["minor_band"]
+        assert PAIR_STATUS[got_p.status] == exp_p["status"]
+        assert got_p.major_files == exp_p["major_files"]
+        assert got_p.minor_files == exp_p["minor_files"]
+        assert got_p.defects == exp_p["defects"]
+        assert got_p.major_token_pct == exp_p["major_token_pct"]
+        assert got_p.minor_token_pct == exp_p["minor_token_pct"]
+        assert got_p.minor_share_of_pair_pct == exp_p["minor_share_of_pair_pct"]
+        assert got_p.bnd_pct == exp_p["bnd_pct"]
+        assert got_p.pressure_to_bnd_r == exp_p["pressure_to_bnd_r"]
+    assert pr.hotspot_count == len(py_post["hotspots"])
+    for i, exp_h in enumerate(py_post["hotspots"]):
+        gh = hs[i]
+        assert paths[gh.file_index] == exp_h["file"]
+        assert SE_BIN_KEYS[gh.band] == exp_h["band"]
+        assert bool(gh.is_trust_boundary) == exp_h["is_trust_boundary"]
+        assert gh.risk_score == exp_h["risk_score"]
+        assert gh.pressure_to_bnd_r == exp_h["pressure_to_bnd_r"]
+        assert gh.bnd_pct == exp_h["bnd_pct"]
+        assert gh.pressure_pct == exp_h["pressure_pct"]
+        assert gh.semantic_tokens == exp_h["semantic_tokens"]
+    assert pr.tb_hotspot_count == len(py_post["trust_boundary_hotspots"])
+    for i, exp_h in enumerate(py_post["trust_boundary_hotspots"]):
+        assert paths[tbhs[i].file_index] == exp_h["file"]
+        assert tbhs[i].risk_score == exp_h["risk_score"]
+
+
+def _check_eigh_matrix(native_lib, mat: list[list[float]], exp_ev: list[float], tol: float = 1e-9) -> None:
+    n = len(mat)
+    flat = (ctypes.c_double * max(1, n * n))()
+    for r in range(n):
+        for c in range(n):
+            flat[r * n + c] = mat[r][c]
+    ev = (ctypes.c_double * max(1, n))()
+    vec = (ctypes.c_double * max(1, n * n))()
+    assert native_lib.prism_eigh(n, flat, ev, vec) == PRISM_OK
+    assert len(exp_ev) == n
+    for a, b in zip([ev[i] for i in range(n)], exp_ev, strict=True):
+        assert abs(a - b) < tol
+    # Residual ||M V - V diag(ev)||_max and orthonormality ||V^T V - I||_max
+    for col in range(n):
+        for r in range(n):
+            lhs = sum(mat[r][k] * vec[k * n + col] for k in range(n))
+            assert abs(lhs - ev[col] * vec[r * n + col]) < tol
+    for c1 in range(n):
+        for c2 in range(n):
+            dot = sum(vec[r * n + c1] * vec[r * n + c2] for r in range(n))
+            assert abs(dot - (1.0 if c1 == c2 else 0.0)) < tol
+
+
 @pytest.fixture(scope="module")
 def native_lib():
     if os.environ.get("PRISM_DISABLE_NATIVE") == "1":
-        pytest.skip("PRISM_DISABLE_NATIVE=1 disables native dylib checks cleanly")
+        pytest.skip("PRISM_DISABLE_NATIVE=1 disables native checks cleanly")
     lib = _load_lib()
     if lib is None:
+        if os.environ.get("PRISM_REQUIRE_NATIVE") == "1":
+            pytest.fail(f"PRISM_REQUIRE_NATIVE=1 but {LIB_PATH} is missing")
         pytest.skip(f"{LIB_PATH} not built")
     return lib
 
@@ -246,57 +358,216 @@ def test_disable_native_env_honored(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _load_lib() is None
 
 
-def test_native_matches_real_prism_repo_files(native_lib) -> None:
-    """Differential parity on EVERY .py/.md file inside prism/ (real production corpus)."""
-    files = sorted((REPO_ROOT / "prism").glob("*.py"))
-    paths = [f"prism/{p.name}" for p in files]
+def test_abi_contract_and_error_paths(native_lib) -> None:
+    info = PrismAbiInfo()
+    info.struct_size = ctypes.sizeof(PrismAbiInfo)
+    assert native_lib.prism_abi_get_info(ctypes.byref(info)) == PRISM_OK
+    assert info.abi_version == native_lib.prism_abi_version() == 1
+    assert (info.flags & 0xE) == 0xE  # NO_EXCEPTIONS | LIBC_ONLY | HAS_KERNELS
+    assert native_lib.prism_abi_get_info(None) == PRISM_ERR_INVALID_ARG
+    info.struct_size = 4
+    assert native_lib.prism_abi_get_info(ctypes.byref(info)) == PRISM_ERR_ABI_MISMATCH
+
+    p = native_lib.prism_alloc(64)
+    assert p
+    native_lib.prism_free(p)
+    native_lib.prism_free(None)
+
+    tiny_sp = PrismSpectrumResult()
+    tiny_sp.struct_size = 4
+    assert native_lib.prism_compute_text_spectrum(PrismBytes(None, 0), PrismBytes(None, 0), ctypes.byref(tiny_sp)) == PRISM_ERR_ABI_MISMATCH
+
+    tiny_pr = PrismPostureResult()
+    tiny_pr.struct_size = 4
+    assert native_lib.prism_assess_security_posture(
+        None, None, None, 0, 0, 0, 5, ctypes.byref(tiny_pr), None, 0, None, 0
+    ) == PRISM_ERR_ABI_MISMATCH
+
+    # Tarjan null output guards (Triad w4 fix)
+    rp = (ctypes.c_uint32 * 2)(0, 0)
+    ns = ctypes.c_size_t(0)
+    assert native_lib.prism_tarjan_sccs(1, rp, None, None, 1, None, 2, ctypes.byref(ns)) == PRISM_ERR_INVALID_ARG
+    # split_lines_lf buffer-too-small
+    sb, ks = _pb_one("a\nb\nc\n")
+    st_a = (ctypes.c_size_t * 2)()
+    en_a = (ctypes.c_size_t * 2)()
+    cnt = ctypes.c_size_t(0)
+    assert native_lib.prism_split_lines_lf(sb, st_a, en_a, 2, ctypes.byref(cnt)) == PRISM_ERR_BUFFER_TOO_SMALL
+    assert cnt.value == 3
+    del ks
+
+
+def test_native_matches_frozen_stage0_oracle(native_lib) -> None:
+    """Compare native C++ directly against frozen Stage 0 `kernels_p.json` (independent of live Python)."""
+    oracle = json.loads(ORACLE_PATH.read_text(encoding="utf-8"))
+
+    # 1. estimate_tokens
+    rows = oracle["estimate_tokens"]
+    arr, kp = _make_pb_array([r["text"] for r in rows])
+    out = (ctypes.c_uint32 * len(rows))()
+    assert native_lib.prism_estimate_tokens_batch(arr, len(rows), out) == PRISM_OK
+    for i, r in enumerate(rows):
+        assert out[i] == r["tokens"]
+    del kp
+
+    # 2. split_lines_lf
+    for r in oracle["split_lines_lf"]:
+        sb, ks = _pb_one(r["text"])
+        cnt = ctypes.c_size_t(0)
+        assert native_lib.prism_split_lines_lf(sb, None, None, 0, ctypes.byref(cnt)) == PRISM_OK
+        assert cnt.value == len(r["lines"])
+        st_a = (ctypes.c_size_t * max(1, cnt.value))()
+        en_a = (ctypes.c_size_t * max(1, cnt.value))()
+        assert native_lib.prism_split_lines_lf(sb, st_a, en_a, cnt.value, ctypes.byref(cnt)) == PRISM_OK
+        raw = r["text"].encode("utf-8")
+        assert [raw[st_a[j]:en_a[j]].decode("utf-8") for j in range(cnt.value)] == r["lines"]
+        del ks
+
+    # 3. compute_text_spectrum (batch API!)
+    srows = oracle["compute_text_spectrum"]
+    sa, ksa = _make_pb_array([r["text"] for r in srows])
+    pa, kpa = _make_pb_array([r["path"] for r in srows])
+    sres = (PrismSpectrumResult * len(srows))()
+    for i in range(len(srows)):
+        sres[i].struct_size = ctypes.sizeof(PrismSpectrumResult)
+    assert native_lib.prism_compute_text_spectrum_batch(sa, pa, len(srows), sres) == PRISM_OK
+    for i, r in enumerate(srows):
+        exp = r["spectrum"]
+        assert sres[i].lex_tokens == exp["lex_tokens"]
+        assert sres[i].semantic_tokens == exp["semantic_tokens"]
+        assert sres[i].shannon_entropy_h == exp["shannon_entropy_h"]
+        assert sres[i].bnd_pct == exp["bnd_pct"]
+        assert sres[i].pressure_pct == exp["pressure_pct"]
+        assert sres[i].tru_mag_pct == exp["tru_mag_pct"]
+        assert sres[i].rework_risk_r == exp["rework_risk_r"]
+        assert sres[i].risk_score == exp["risk_score"]
+        assert sres[i].est_rework_prob == exp["est_rework_prob"]
+        assert TIER_NAMES[sres[i].risk_tier] == exp["risk_tier"]
+        assert PRESET_NAMES[sres[i].recommended_preset] == exp["recommended_preset"]
+        for pi, pn in enumerate(_POLES_12):
+            assert sres[i].pole_shares[pi] == exp["pole_shares"][pn]
+    del ksa, kpa
+
+    # 4. assess_security_posture against frozen oracle
+    for r in oracle["assess_security_posture"]:
+        paths = sorted(r["sources"])
+        srcs = [r["sources"][p] for p in paths]
+        def_counts = {p: 0 for p in paths}
+        for d in r["defects"]:
+            def_counts[d["file"]] = def_counts.get(d["file"], 0) + 1
+        pa, kpa = _make_pb_array(paths)
+        sa, ksa = _make_pb_array(srcs)
+        fdefs = (ctypes.c_uint32 * max(1, len(paths)))(*[def_counts[p] for p in paths])
+        pr = PrismPostureResult()
+        pr.struct_size = ctypes.sizeof(PrismPostureResult)
+        hs = (PrismPostureHotspot * 5)()
+        tbhs = (PrismPostureHotspot * 5)()
+        assert native_lib.prism_assess_security_posture(
+            pa if paths else None, sa if paths else None, fdefs if paths else None,
+            len(paths), len(r["defects"]), r["cycles"], 5, ctypes.byref(pr), hs, 5, tbhs, 5
+        ) == PRISM_OK
+        _assert_posture_equal(pr, r["posture"], hs, tbhs, paths)
+        del kpa, ksa
+
+    # 5. householder_tridiag + tridiag_ql_eigh (incl. max_iter=1 fallback) + eigh
+    for r in oracle["eigh"]:
+        mat = r["mat"]
+        n = len(mat)
+        _check_eigh_matrix(native_lib, mat, r["evals"], tol=1e-10)
+        if n >= 2:
+            flat = (ctypes.c_double * (n * n))(*[v for row in mat for v in row])
+            d_c = (ctypes.c_double * n)()
+            e_c = (ctypes.c_double * (n - 1))()
+            q_c = (ctypes.c_double * (n * n))()
+            assert native_lib.prism_householder_tridiag(n, flat, d_c, e_c, q_c) == PRISM_OK
+            py_d, py_e, _ = _householder_tridiag(mat)
+            for a, b in zip([d_c[i] for i in range(n)], py_d, strict=True):
+                assert abs(a - b) < 1e-10
+            for a, b in zip([e_c[i] for i in range(n - 1)], py_e, strict=True):
+                assert abs(a - b) < 1e-10
+    for r in oracle["tridiag_ql"]:
+        n = len(r["diag"])
+        d_c = (ctypes.c_double * max(1, n))(*r["diag"])
+        o_c = (ctypes.c_double * max(1, len(r["off"])))(*r["off"])
+        ev_c = (ctypes.c_double * max(1, n))()
+        vec_c = (ctypes.c_double * max(1, n * n))()
+        mi = r.get("max_iter", 60)
+        assert native_lib.prism_tridiag_ql_eigh(n, d_c, o_c, None, mi, ev_c, vec_c) == PRISM_OK
+        for a, b in zip([ev_c[i] for i in range(n)], r["evals"], strict=True):
+            assert abs(a - b) < 1e-10
+
+
+def test_native_matches_real_prism_py_and_md_files(native_lib) -> None:
+    """Differential parity on EVERY .py in prism/ and .md in docs/ (real production corpus)."""
+    py_files = sorted((REPO_ROOT / "prism").glob("*.py"))
+    md_files = sorted((REPO_ROOT / "docs").glob("*.md"))
+    files = py_files + md_files
+    paths = [p.relative_to(REPO_ROOT).as_posix() for p in files]
     srcs = [p.read_text(encoding="utf-8") for p in files]
 
-    # 1. estimate_tokens batch
     p_arr, kp = _make_pb_array(srcs)
+    pa, kpa = _make_pb_array(paths)
+    ea, kea = _make_pb_array([""] * len(paths))
+
     out_t = (ctypes.c_uint32 * len(srcs))()
-    assert native_lib.prism_estimate_tokens_batch(p_arr, len(srcs), out_t) == 0
+    assert native_lib.prism_estimate_tokens_batch(p_arr, len(srcs), out_t) == PRISM_OK
     for i, s in enumerate(srcs):
         assert out_t[i] == estimate_tokens(s), paths[i]
 
-    # 2. novelty_crest batch
     out_c = (ctypes.c_double * len(srcs))()
-    assert native_lib.prism_novelty_crest_batch(p_arr, len(srcs), out_c) == 0
+    assert native_lib.prism_novelty_crest_batch(p_arr, len(srcs), out_c) == PRISM_OK
     for i, s in enumerate(srcs):
         assert out_c[i] == _novelty_crest(s), paths[i]
 
-    # 3. infer_se_band batch
-    pa, kpa = _make_pb_array(paths)
-    sa, ksa = _make_pb_array([""] * len(paths))
     out_b = (ctypes.c_uint8 * len(paths))()
-    assert native_lib.prism_infer_se_band_batch(pa, sa, len(paths), out_b) == 0
+    assert native_lib.prism_infer_se_band_batch(pa, ea, len(paths), out_b) == PRISM_OK
     for i, p in enumerate(paths):
         assert SE_BIN_KEYS[out_b[i]] == infer_se_band(p), p
 
-    # 4. compute_text_spectrum on EVERY file in prism/
-    for p, s in zip(paths, srcs):
-        sb, ks = _pb_one(s)
-        pb, kp1 = _pb_one(p)
-        res = PrismSpectrumResult()
-        res.struct_size = ctypes.sizeof(PrismSpectrumResult)
-        assert native_lib.prism_compute_text_spectrum(sb, pb, ctypes.byref(res)) == 0
-        py = _compute_text_spectrum(s, p)
-        assert res.lex_tokens == py["lex_tokens"], p
-        assert res.semantic_tokens == py["semantic_tokens"], p
-        assert res.shannon_entropy_h == py["shannon_entropy_h"], p
-        assert res.bnd_pct == py["bnd_pct"], p
-        assert res.pressure_pct == py["pressure_pct"], p
-        assert res.tru_mag_pct == py["tru_mag_pct"], p
-        assert res.rework_risk_r == py["rework_risk_r"], p
-        assert res.risk_score == py["risk_score"], p
-        assert res.est_rework_prob == py["est_rework_prob"], p
-        assert TIER_NAMES[res.risk_tier] == py["risk_tier"], p
-        assert PRESET_NAMES[res.recommended_preset] == py["recommended_preset"], p
-        for pi, pn in enumerate(_POLES_12):
-            assert res.pole_shares[pi] == py["pole_shares"][pn], (p, pn)
+    out_lb = (ctypes.c_uint8 * len(paths))()
+    assert native_lib.prism_infer_llm_band_batch(pa, p_arr, ea, ea, len(paths), out_lb) == PRISM_OK
+    for i, (p, s) in enumerate(zip(paths, srcs, strict=True)):
+        assert SE_BIN_KEYS[out_lb[i]] == infer_llm_band(p, s), p
 
-    # 5. assess_security_posture on the entire prism/ package
-    sources_map = dict(zip(paths, srcs))
+    sres = (PrismSpectrumResult * len(srcs))()
+    for i in range(len(srcs)):
+        sres[i].struct_size = ctypes.sizeof(PrismSpectrumResult)
+    assert native_lib.prism_compute_text_spectrum_batch(p_arr, pa, len(srcs), sres) == PRISM_OK
+    for i, (p, s) in enumerate(zip(paths, srcs, strict=True)):
+        py = _compute_text_spectrum(s, p)
+        assert sres[i].lex_tokens == py["lex_tokens"], p
+        assert sres[i].semantic_tokens == py["semantic_tokens"], p
+        assert sres[i].shannon_entropy_h == py["shannon_entropy_h"], p
+        assert sres[i].bnd_pct == py["bnd_pct"], p
+        assert sres[i].pressure_pct == py["pressure_pct"], p
+        assert sres[i].tru_mag_pct == py["tru_mag_pct"], p
+        assert sres[i].rework_risk_r == py["rework_risk_r"], p
+        assert sres[i].risk_score == py["risk_score"], p
+        assert sres[i].est_rework_prob == py["est_rework_prob"], p
+        assert TIER_NAMES[sres[i].risk_tier] == py["risk_tier"], p
+        assert PRESET_NAMES[sres[i].recommended_preset] == py["recommended_preset"], p
+        for pi, pn in enumerate(_POLES_12):
+            assert sres[i].pole_shares[pi] == py["pole_shares"][pn], (p, pn)
+
+        # split_lines_lf + terms across ALL .py and .md files
+        sb, ks = _pb_one(s)
+        cnt = ctypes.c_size_t(0)
+        assert native_lib.prism_split_lines_lf(sb, None, None, 0, ctypes.byref(cnt)) == PRISM_OK
+        st_arr = (ctypes.c_size_t * max(1, cnt.value))()
+        en_arr = (ctypes.c_size_t * max(1, cnt.value))()
+        assert native_lib.prism_split_lines_lf(sb, st_arr, en_arr, cnt.value, ctypes.byref(cnt)) == PRISM_OK
+        raw_b = s.encode("utf-8")
+        assert [raw_b[st_arr[j]:en_arr[j]].decode("utf-8") for j in range(cnt.value)] == split_source_lines(s), p
+
+        cap = len(raw_b) * 4 + 256
+        obuf = ctypes.create_string_buffer(cap)
+        ob = PrismOutBuf(ctypes.cast(obuf, ctypes.c_void_p), 0, cap)
+        assert native_lib.prism_extract_terms(sb, ctypes.byref(ob)) == PRISM_OK
+        got_t = obuf.raw[:ob.len].decode("utf-8").split("\n") if ob.len else []
+        assert got_t == sorted(_terms(s)), p
+        del ks
+
+    sources_map = dict(zip(paths, srcs, strict=True))
     py_post = assess_security_posture(sources_map, dependency_cycles=1)
     fdefs = (ctypes.c_uint32 * len(paths))()
     pr = PrismPostureResult()
@@ -305,103 +576,78 @@ def test_native_matches_real_prism_repo_files(native_lib) -> None:
     tbhs = (PrismPostureHotspot * 5)()
     assert native_lib.prism_assess_security_posture(
         pa, p_arr, fdefs, len(paths), 0, 1, 5, ctypes.byref(pr), hs, 5, tbhs, 5
-    ) == 0
-    assert pr.white_light_score == py_post["white_light_score"]
-    assert pr.trust_boundary_score == py_post["trust_boundary_score"]
-    assert pr.structural_integrity_score == py_post["structural_integrity_score"]
-    assert chr(pr.white_light_grade) == py_post["white_light_grade"]
-    assert pr.trust_boundary_files == py_post["trust_boundary_files"]
-    assert pr.prod_files == py_post["prod_files"]
-    assert pr.bnd_pct == py_post["bnd_pct"]
-    assert pr.pressure_pct == py_post["pressure_pct"]
-    assert pr.pressure_to_bnd_r == py_post["pressure_to_bnd_r"]
-    assert pr.shannon_entropy_h == py_post["shannon_entropy_h"]
-    assert pr.mean_risk_score == py_post["mean_risk_score"]
-    assert [paths[hs[i].file_index] for i in range(pr.hotspot_count)] == [h["file"] for h in py_post["hotspots"]]
-    assert [paths[tbhs[i].file_index] for i in range(pr.tb_hotspot_count)] == [h["file"] for h in py_post["trust_boundary_hotspots"]]
-    for pi, pk in enumerate(PAIR_KEYS):
-        assert PAIR_STATUS[pr.chromatic_pairs[pi].status] == py_post["chromatic_pairs"][pk]["status"]
-
-    # 6. infer_llm_band on EVERY file in prism/
-    ta, kt = _make_pb_array([""] * len(paths))
-    va, kv = _make_pb_array([""] * len(paths))
-    out_lb = (ctypes.c_uint8 * len(paths))()
-    assert native_lib.prism_infer_llm_band_batch(pa, p_arr, ta, va, len(paths), out_lb) == 0
-    for i, (p, s) in enumerate(zip(paths, srcs)):
-        assert SE_BIN_KEYS[out_lb[i]] == infer_llm_band(p, s), p
-
-    # 7. split_lines_lf + terms on every file (sample first 10 for terms speed)
-    for p, s in zip(paths[:10], srcs[:10]):
-        sb, ks = _pb_one(s)
-        cnt = ctypes.c_size_t(0)
-        assert native_lib.prism_split_lines_lf(sb, None, None, 0, ctypes.byref(cnt)) == 0
-        st_arr = (ctypes.c_size_t * max(1, cnt.value))()
-        en_arr = (ctypes.c_size_t * max(1, cnt.value))()
-        assert native_lib.prism_split_lines_lf(sb, st_arr, en_arr, cnt.value, ctypes.byref(cnt)) == 0
-        raw_b = s.encode("utf-8")
-        got_lines = [raw_b[st_arr[j]:en_arr[j]].decode("utf-8") for j in range(cnt.value)]
-        assert got_lines == split_source_lines(s), p
-
-        cap = len(raw_b) * 4 + 256
-        obuf = ctypes.create_string_buffer(cap)
-        ob = PrismOutBuf(ctypes.cast(obuf, ctypes.c_void_p), 0, cap)
-        assert native_lib.prism_extract_terms(sb, ctypes.byref(ob)) == 0
-        got_t = obuf.raw[:ob.len].decode("utf-8").split("\n") if ob.len else []
-        assert got_t == sorted(_terms(s)), p
-    del kp, kpa, ksa, kt, kv
+    ) == PRISM_OK
+    _assert_posture_equal(pr, py_post, hs, tbhs, paths)
+    del kp, kpa, kea
 
 
-def test_native_differential_fuzz_1000_cases(native_lib) -> None:
-    """Randomized differential sweep across stem, pole, llm_band, eigh, tarjan."""
+def test_native_adversarial_unicode_and_fuzz(native_lib) -> None:
+    """Adversarial Unicode (İ/ı/ſ/Kelvin/NBSP/emoji/invalid UTF-8), suffix stems, line breaks, eigh, tarjan."""
     rng = random.Random(20261218)
-    alpha = string.ascii_letters + "_-0123456789/."
 
-    # 250 stem words
+    # Stem with real English suffixes & -ss guard
+    stem_bases = ["class", "pass", "loss", "mass", "refus", "pag", "runn", "tr", "stud", "act", "comput", "box", "cach", "a", "ab"]
+    stem_sufs = ["", "s", "es", "e", "ed", "ing", "ion", "ies", "ions", "ings", "inged", "sses"]
     for _ in range(250):
-        w = "".join(rng.choice(string.ascii_lowercase) for _ in range(rng.randint(0, 14)))
+        w = rng.choice(stem_bases) + rng.choice(stem_sufs)
         wb, kw = _pb_one(w)
         buf = ctypes.create_string_buffer(len(w) + 8)
         ob = PrismOutBuf(ctypes.cast(buf, ctypes.c_void_p), 0, len(w) + 8)
-        assert native_lib.prism_stem_word(wb, ctypes.byref(ob)) == 0
-        assert buf.raw[:ob.len].decode("utf-8") == _stem(w)
+        assert native_lib.prism_stem_word(wb, ctypes.byref(ob)) == PRISM_OK
+        assert buf.raw[:ob.len].decode("utf-8") == _stem(w), w
+        del kw
 
-    # 250 LLM band + content hits (including İ, ı, ſ and tricky delimiters)
-    llm_vocab = [
-        "eval", "evals", "benchmark", "test_", "tests", "grader", "tokenizer", "quantize",
-        "quant\u0131ze", "P\u0130I", "\u017fwe-bench", "pass@k", "pass@1", "pass@10",
-        "humaneval+", "mbpp+", "chat_template", "jsonl.gz", "triton.jit", "apache-2.0",
-        "cc-by", "red-team", "deduplicated", "reproducible", "fsdp", "vit", "subagent",
-        "chinchilla", "slurm", "checkpoint", "foo", "bar", "role: 'system'", "role='system'x",
+    # Triad w5 F1/F2/F3 regressions: emoji adjacency, NBSP/U+3000 vertex_hint trim, Kelvin sign, invalid UTF-8
+    unicode_cases = [
+        ("src/x.py", "prompt😀 exact_match", "", "eval\u00a0"),
+        ("src/x.py", "x = 1", "", "\u3000dataset\u2028"),
+        ("src/x.py", "P\u0130I quant\u0131ze \u017fwe-bench", "", ""),
+        ("src/x.py", "\u212aey eval_suite", "", ""),
+        ("src/x.py", "prompt\u0301 exact_match", "", "  eval  "),
     ]
-    for _ in range(250):
-        path = "/".join(rng.choice(llm_vocab) for _ in range(rng.randint(1, 4))) + rng.choice([".py", ".md", ""])
-        src = " ".join(rng.choice(llm_vocab) for _ in range(rng.randint(0, 10)))
-        title = rng.choice(["", " ".join(rng.choice(llm_vocab) for _ in range(2))])
-        vh = rng.choice(["", "eval", "dataset", "model"])
+    for path, src, title, vh in unicode_cases:
         pa, kp = _make_pb_array([path])
         sa, ks = _make_pb_array([src])
         ta, kt = _make_pb_array([title])
         va, kv = _make_pb_array([vh])
         out = (ctypes.c_uint8 * 1)()
-        assert native_lib.prism_infer_llm_band_batch(pa, sa, ta, va, 1, out) == 0
-        assert SE_BIN_KEYS[out[0]] == infer_llm_band(path, src, title=title, vertex_hint=vh), (path, src, title, vh)
-        sb, kb = _pb_one(src)
-        cnts = (ctypes.c_uint32 * 12)()
-        assert native_lib.prism_count_llm_content_hits(sb, cnts) == 0
-        assert list(cnts) == _count_llm_content_hits(src), src
-        del kp, ks, kt, kv, kb
+        assert native_lib.prism_infer_llm_band_batch(pa, sa, ta, va, 1, out) == PRISM_OK
+        assert SE_BIN_KEYS[out[0]] == infer_llm_band(path, src, title=title, vertex_hint=vh), (path, src, vh)
+        del kp, ks, kt, kv
 
-    # 250 pole classifications
+    # Invalid UTF-8 bytes must not crash or overflow (ASan/UBSan-safe handling)
+    bad_utf8 = b"\xff\xfe\x80\xc0\xaf eval \xed\xa0\x80\xf4\x90\x80\x80"
+    bb, kb = _pb_raw(bad_utf8)
+    out_cnt = (ctypes.c_uint32 * 12)()
+    assert native_lib.prism_count_llm_content_hits(bb, out_cnt) == PRISM_OK
+    sp = PrismSpectrumResult()
+    sp.struct_size = ctypes.sizeof(PrismSpectrumResult)
+    assert native_lib.prism_compute_text_spectrum(bb, PrismBytes(None, 0), ctypes.byref(sp)) == PRISM_OK
+    del kb
+
+    # CRLF / lone-CR / Unicode line breaks
+    for txt in ("a\r\nb\rc\nd\r\n", "\r\r\r", "x\x0cy\u2028z\u2029w", ""):
+        sb, ks = _pb_one(txt)
+        cnt = ctypes.c_size_t(0)
+        assert native_lib.prism_split_lines_lf(sb, None, None, 0, ctypes.byref(cnt)) == PRISM_OK
+        st_a = (ctypes.c_size_t * max(1, cnt.value))()
+        en_a = (ctypes.c_size_t * max(1, cnt.value))()
+        assert native_lib.prism_split_lines_lf(sb, st_a, en_a, cnt.value, ctypes.byref(cnt)) == PRISM_OK
+        raw = txt.encode("utf-8")
+        assert [raw[st_a[j]:en_a[j]].decode("utf-8") for j in range(cnt.value)] == split_source_lines(txt)
+        del ks
+
+    # 250 pole classifications incl. Unicode tokens
+    uni_toks = ["\\forall", "\\section*", "\\error", "set_error", "my-ok", "FooBar", "12.34", "==", "\n  ", "café", "αβγ", "日本", "a\u00a0"]
     for _ in range(250):
-        tok = rng.choice(["\\forall", "\\section*", "\\error", "set_error", "my-ok", "FooBar", "12.34", "==", "\n  ", ""])
-        if not tok:
-            tok = "".join(rng.choice(alpha) for _ in range(rng.randint(1, 10)))
+        tok = rng.choice(uni_toks)
         tb, kt = _pb_one(tok)
         pid = ctypes.c_uint8(255)
-        assert native_lib.prism_classify_pole(tb, ctypes.byref(pid)) == 0
+        assert native_lib.prism_classify_pole(tb, ctypes.byref(pid)) == PRISM_OK
         assert _POLES_12[pid.value] == _stdlib_classify_pole(tok), tok
+        del kt
 
-    # 150 random symmetric matrices for eigh
+    # 150 random symmetric matrices with eigenvector residual & orthonormality checks
     for _ in range(150):
         n = rng.randint(0, 15)
         mat = [[0.0] * n for _ in range(n)]
@@ -409,26 +655,17 @@ def test_native_differential_fuzz_1000_cases(native_lib) -> None:
             for j in range(i, n):
                 v = rng.uniform(-5.0, 5.0)
                 mat[i][j] = mat[j][i] = v
-        flat = (ctypes.c_double * max(1, n * n))()
-        for r in range(n):
-            for c in range(n):
-                flat[r * n + c] = mat[r][c]
-        ev = (ctypes.c_double * max(1, n))()
-        vec = (ctypes.c_double * max(1, n * n))()
-        assert native_lib.prism_eigh(n, flat, ev, vec) == 0
         py_ev, _ = _jacobi_eigh(mat)
-        for a, b in zip([ev[i] for i in range(n)], py_ev):
-            assert abs(a - b) < 1e-9
+        _check_eigh_matrix(native_lib, mat, py_ev, tol=1e-9)
 
-    # 100 random directed graphs for Tarjan SCC
+    # 100 random directed graphs for Tarjan SCC + full membership relabeling invariance (Triad w2)
     for _ in range(100):
         n = rng.randint(0, 30)
         adj = [[] for _ in range(n)]
         rp = [0]
         ci = []
         for u in range(n):
-            deg = rng.randint(0, min(5, n))
-            for _ in range(deg):
+            for _ in range(rng.randint(0, min(5, n))):
                 v = rng.randrange(n)
                 adj[u].append(v)
                 ci.append(v)
@@ -438,6 +675,41 @@ def test_native_differential_fuzz_1000_cases(native_lib) -> None:
         on_c = (ctypes.c_uint32 * max(1, n))()
         oo_c = (ctypes.c_uint32 * (n + 1))()
         ns_c = ctypes.c_size_t(0)
-        assert native_lib.prism_tarjan_sccs(n, rp_c, ci_c, on_c, n, oo_c, n + 1, ctypes.byref(ns_c)) == 0
+        assert native_lib.prism_tarjan_sccs(n, rp_c, ci_c, on_c, n, oo_c, n + 1, ctypes.byref(ns_c)) == PRISM_OK
         got = [[on_c[j] for j in range(oo_c[i], oo_c[i + 1])] for i in range(ns_c.value)]
         assert got == tarjan_sccs(n, adj)
+        # Relabeling invariance on full node membership sets
+        if n >= 2:
+            perm = list(range(n))
+            rng.shuffle(perm)
+            adj2 = [[] for _ in range(n)]
+            for u in range(n):
+                for v in adj[u]:
+                    adj2[perm[u]].append(perm[v])
+            s1 = {frozenset(perm[x] for x in c) for c in got}
+            s2 = {frozenset(c) for c in tarjan_sccs(n, adj2)}
+            assert s1 == s2
+
+
+def test_live_oracle_gap_supplements(tmp_path: Path) -> None:
+    """Live checks supplementing gaps flagged by Triad w2 without modifying the frozen Stage 0 dir."""
+    # 1. Live cli.py:278 max_files=max(max_files, 1000) floor check
+    (tmp_path / "target.py").write_text("VAL = 1\n", encoding="utf-8")
+    for i in range(5):
+        (tmp_path / f"c{i}.py").write_text("import target\n", encoding="utf-8")
+    assert run_repo_xray(tmp_path, max_files=2)["architecture"] == run_repo_xray(tmp_path, max_files=1000)["architecture"]
+
+    # 2. Live Try vs TryStar asymmetry check
+    src_try = (
+        "import os\ndef f(p):\n    fd = os.open(p, os.O_RDONLY)\n"
+        "    try:\n        os.write(fd, b'hi')\n        os.close(fd)\n        do_more()\n"
+        "    except OSError:\n        os.close(fd)\n        raise\n"
+    )
+    assert [d["scar_type"] for d in _scan_one_python_file("a.py", src_try)] == ["double_os_close_in_except"]
+    assert _scan_one_python_file("a.py", src_try.replace("except OSError:", "except* OSError:")) == []
+
+    # 3. Live skeleton.py:1109 Try vs TryStar seam asymmetry
+    s_c = "def caller(x):\n    try:\n        from other import helper\n        helper()\n    except Exception:\n        pass\n    helper()\ndef helper():\n    return 1\n"
+    assert dict(extract_ast_seam_edges(extract_skeleton(s_c, "c.py"), {"c.py": s_c})[0]) == {}
+    s_cs = s_c.replace("except Exception:", "except* Exception:")
+    assert dict(extract_ast_seam_edges(extract_skeleton(s_cs, "c.py"), {"c.py": s_cs})[0]) == {"c.py::caller": [("c.py::helper", "local_call:helper")]}

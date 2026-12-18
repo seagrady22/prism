@@ -382,17 +382,18 @@ inline PrismStatus tarjan_sccs(
         if (out_scc_offsets && offsets_cap >= 1) out_scc_offsets[0] = 0u;
         return PRISM_OK;
     }
-    if (!row_ptr) return PRISM_ERR_INVALID_ARG;
+    if (!row_ptr || !out_nodes || !out_scc_offsets) return PRISM_ERR_INVALID_ARG;
+    if (n > 2147483647u) return PRISM_ERR_OVERFLOW;
     if (nodes_cap < n || offsets_cap < n + 1) {
         *out_num_sccs = n;
         return PRISM_ERR_BUFFER_TOO_SMALL;
     }
 
-    const uint32_t total_edges = row_ptr[n];
-    if (total_edges > 0 && !col_idx) return PRISM_ERR_INVALID_ARG;
     for (size_t i = 0; i < n; ++i) {
         if (row_ptr[i] > row_ptr[i + 1]) return PRISM_ERR_INVALID_ARG;
     }
+    const uint32_t total_edges = row_ptr[n];
+    if (total_edges > 0 && !col_idx) return PRISM_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < total_edges; ++i) {
         if (col_idx[i] >= n) return PRISM_ERR_INVALID_ARG;
     }

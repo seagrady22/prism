@@ -6,8 +6,9 @@ BUILD="$ROOT/build"
 mkdir -p "$BUILD"/{release,asan,tsan,wasm}
 
 CXX="${CXX:-clang++}"
-WASM_CXX="/opt/homebrew/opt/emscripten/libexec/llvm/bin/clang++"
-WASM_LD="/opt/homebrew/opt/emscripten/libexec/llvm/bin/wasm-ld"
+WASM_CXX="${WASM_CXX:-/opt/homebrew/opt/emscripten/libexec/llvm/bin/clang++}"
+WASM_LD="${WASM_LD:-/opt/homebrew/opt/emscripten/libexec/llvm/bin/wasm-ld}"
+REQUIRE_WASM="${PRISM_REQUIRE_WASM:-0}"
 
 KERNEL_MODE="${PRISM_BUILD_KERNELS:-0}"
 SRCS=("$ROOT/src/prism_abi.cpp")
@@ -26,7 +27,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
   MATH_LIBS=()
 else
   EXT="so"
-  SHARED_FLAGS=(-shared)
+  SHARED_FLAGS=(-shared -Wl,-z,defs)
   MATH_LIBS=(-lm)
 fi
 
@@ -50,10 +51,19 @@ if [ -x "$WASM_CXX" ] && [ -x "$WASM_LD" ]; then
       "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} -c "$src" -o "$obj"
     WASM_OBJS+=("$obj")
   done
-  "$WASM_LD" --no-entry --export-dynamic --strip-all --lto-O3 --initial-memory=1048576 \
+  "$WASM_LD" --no-entry --export-dynamic --strip-all \
+    --stack-first -z stack-size=1048576 \
+    --initial-memory=2097152 --max-memory=1073741824 \
     "${WASM_OBJS[@]}" -o "$BUILD/wasm/prism_native.wasm"
+  if command -v node >/dev/null 2>&1; then
+    node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const imp=WebAssembly.Module.imports(m);if(imp.length!==0){console.error("WASM imports must be empty:",imp);process.exit(1);}' "$BUILD/wasm/prism_native.wasm"
+  fi
   ls -lh "$BUILD/wasm/prism_native.wasm"
 else
+  if [ "$REQUIRE_WASM" = "1" ]; then
+    echo "ERROR: PRISM_REQUIRE_WASM=1 but WASM toolchain not found ($WASM_CXX / $WASM_LD)" >&2
+    exit 1
+  fi
   echo "SKIP: emscripten LLVM clang++/wasm-ld not found" >&2
 fi
 

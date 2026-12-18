@@ -2,7 +2,10 @@
  *
  * Rules:
  *   - No C++ headers, no exceptions, no RTTI, no std::span across this seam.
- *   - Every batch/result struct carries `struct_size` as its first field.
+ *   - Every top-level versioned ABI struct (`PrismAbiInfo`, `PrismSpectrumResult`,
+ *     `PrismPostureResult`) carries `struct_size` as its first field.
+ *     Embedded fixed sub-structs (`PrismChromaticPairResult`, `PrismPostureHotspot`)
+ *     are versioned via their enclosing `PrismPostureResult`.
  *   - Caller-allocated buffers avoid heap crossings on hot paths.
  */
 #ifndef PRISM_NATIVE_INCLUDE_KERNELS_H
