@@ -488,6 +488,47 @@ void run_regression_checks() {
                 assert(std::isinf(ev[2]) && ev[2] > 0.0);
             }
         }
+        // Subnormal + huge block scaling regression (kDown must not flush e[l] to 0.0 -> 0/0 NaN).
+        {
+            auto check_subnormal_case = [](const std::vector<double>& d,
+                                           const std::vector<double>& e,
+                                           const std::vector<double>& exp_ev,
+                                           const char* label) {
+                const size_t n = d.size();
+                std::vector<double> ev(n, 0.0), V(n * n, 0.0);
+                assert(prism_tridiag_ql_eigh(n, d.data(), e.data(), nullptr, 60, ev.data(), V.data()) == PRISM_OK);
+                for (size_t i = 0; i < n; ++i) {
+                    assert(std::isfinite(ev[i]));
+                    assert(!std::isnan(ev[i]));
+                    const double tol = std::fabs(exp_ev[i]) > 1.0 ? std::fabs(exp_ev[i]) * 1e-12 : 0.0;
+                    assert_near(ev[i], exp_ev[i], tol, label);
+                }
+                for (size_t i = 0; i < n; ++i) {
+                    for (size_t j = 0; j < n; ++j) {
+                        double dot = 0.0;
+                        for (size_t r = 0; r < n; ++r) {
+                            assert(std::isfinite(V[r * n + i]));
+                            dot += V[r * n + i] * V[r * n + j];
+                        }
+                        assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, label);
+                    }
+                }
+            };
+            const double sub = 5e-324;
+            const double dmax = std::numeric_limits<double>::max();
+            check_subnormal_case({sub, 0.0, 0.0}, {sub, 1e301}, {-1e301, sub, 1e301}, "sub_5e324_0_0");
+            check_subnormal_case({sub, sub, 0.0}, {sub, 1e301}, {-1e301, sub, 1e301}, "sub_5e324_5e324_0");
+            check_subnormal_case({0.0, sub, 0.0}, {sub, 1e301}, {-1e301, 0.0, 1e301}, "sub_0_5e324_0");
+            check_subnormal_case({sub, 0.0, 0.0}, {-sub, -1e301}, {-1e301, sub, 1e301}, "sub_neg_off");
+            check_subnormal_case({1e-320, 0.0, 0.0}, {sub, 1e301}, {-1e301, 1e-320, 1e301}, "sub_1e320_0_0");
+            check_subnormal_case({sub, 0.0, 0.0}, {6e-322, 1e301}, {-1e301, sub, 1e301}, "sub_6e322_flush");
+            check_subnormal_case({sub, 0.0, 0.0}, {1e-321, 1e301}, {-1e301, 0.0, 1e301}, "sub_1e321_noflush");
+            check_subnormal_case({sub, 0.0, 0.0}, {sub, dmax}, {-dmax, sub, dmax}, "sub_dblmax");
+            check_subnormal_case({sub, sub, 0.0, 0.0}, {sub, 1e-322, 1e301}, {-1e301, 0.0, 2.0 * sub, 1e301}, "sub_pair_left");
+            check_subnormal_case({0.0, 0.0, sub, sub}, {1e301, 1e-322, sub}, {-1e301, 0.0, 2.0 * sub, 1e301}, "sub_pair_right");
+            check_subnormal_case({0.0, 0.0, sub, sub, 0.0, 0.0}, {1e301, 1e-322, sub, 1e-322, 1e301}, {-1e301, -1e301, 0.0, 2.0 * sub, 1e301, 1e301}, "sub_island_mid");
+            check_subnormal_case({0.0, 0.0, 0.0, 0.0}, {1e301, sub, 1e301}, {-1e301, -1e301, 1e301, 1e301}, "sub_between_huge");
+        }
     }
 
     // 2. IEEE-754 hypot_d edge cases (host std::hypot branch; WASM branch verified in test_wasm_smoke.mjs).

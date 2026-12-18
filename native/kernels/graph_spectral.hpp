@@ -283,6 +283,34 @@ inline PrismStatus tridiag_ql_eigh(
                     }
                 }
                 if (finite_block && block_max > kBlockScaleThreshold) {
+                    // Split off any off-diagonal that would flush to 0 under kDown before scaling,
+                    // keeping subnormal subblocks intact and avoiding 0/0 in the initial QL shift.
+                    size_t big_pos = l;
+                    for (size_t i = l; i <= m; ++i) {
+                        if (prism::rt::fabs_d(d[i]) > kBlockScaleThreshold ||
+                            (i < m && prism::rt::fabs_d(e[i]) > kBlockScaleThreshold)) {
+                            big_pos = i;
+                            break;
+                        }
+                    }
+                    bool has_flush = false;
+                    size_t split = m;
+                    for (size_t i = l; i < m; ++i) {
+                        if (e[i] != 0.0 && e[i] * kDown == 0.0) {
+                            if (i < big_pos) {
+                                has_flush = true;
+                                split = i; // largest flushing index left of big_pos
+                            } else if (!has_flush) {
+                                has_flush = true;
+                                split = i; // smallest flushing index at/right of big_pos
+                                break;
+                            }
+                        }
+                    }
+                    if (has_flush) {
+                        e[split] = 0.0;
+                        continue;
+                    }
                     for (size_t i = l; i <= m; ++i) {
                         d[i] *= kDown;
                         if (i < m) e[i] *= kDown;

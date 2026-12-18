@@ -329,6 +329,51 @@ for (const row of oracle.eigh) {
     assert.equal(evMax[1], Infinity);
     ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
   }
+  {
+    // Subnormal + huge block scaling regression (kDown must not flush e[l] to 0.0 -> 0/0 NaN)
+    const sub = 5e-324;
+    const dmax = Number.MAX_VALUE;
+    const cases = [
+      { d: [sub, 0.0, 0.0], e: [sub, 1e301], exp: [-1e301, sub, 1e301] },
+      { d: [sub, sub, 0.0], e: [sub, 1e301], exp: [-1e301, sub, 1e301] },
+      { d: [0.0, sub, 0.0], e: [sub, 1e301], exp: [-1e301, 0.0, 1e301] },
+      { d: [sub, 0.0, 0.0], e: [-sub, -1e301], exp: [-1e301, sub, 1e301] },
+      { d: [1e-320, 0.0, 0.0], e: [sub, 1e301], exp: [-1e301, 1e-320, 1e301] },
+      { d: [sub, 0.0, 0.0], e: [6e-322, 1e301], exp: [-1e301, sub, 1e301] },
+      { d: [sub, 0.0, 0.0], e: [1e-321, 1e301], exp: [-1e301, 0.0, 1e301] },
+      { d: [sub, 0.0, 0.0], e: [sub, dmax], exp: [-dmax, sub, dmax] },
+      { d: [sub, sub, 0.0, 0.0], e: [sub, 1e-322, 1e301], exp: [-1e301, 0.0, 2.0 * sub, 1e301] },
+      { d: [0.0, 0.0, sub, sub], e: [1e301, 1e-322, sub], exp: [-1e301, 0.0, 2.0 * sub, 1e301] },
+      { d: [0.0, 0.0, sub, sub, 0.0, 0.0], e: [1e301, 1e-322, sub, 1e-322, 1e301], exp: [-1e301, -1e301, 0.0, 2.0 * sub, 1e301, 1e301] },
+      { d: [0.0, 0.0, 0.0, 0.0], e: [1e301, sub, 1e301], exp: [-1e301, -1e301, 1e301, 1e301] },
+    ];
+    for (const tc of cases) {
+      const n = tc.d.length;
+      const dp = ex.prism_alloc(n * 8), ep = ex.prism_alloc((n - 1) * 8);
+      const evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+      new Float64Array(ex.memory.buffer, dp, n).set(tc.d);
+      new Float64Array(ex.memory.buffer, ep, n - 1).set(tc.e);
+      assert.equal(ex.prism_tridiag_ql_eigh(n, dp, ep, 0, 60, evp, vp), 0);
+      const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+      const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+      for (let i = 0; i < n; i++) {
+        assert.ok(Number.isFinite(ev[i]), `non-finite ev[${i}]=${ev[i]} for d=${tc.d} e=${tc.e}`);
+        const tol = Math.abs(tc.exp[i]) > 1 ? Math.abs(tc.exp[i]) * 1e-12 : 0;
+        assert.ok(Math.abs(ev[i] - tc.exp[i]) <= tol, `ev[${i}]=${ev[i]} vs ${tc.exp[i]} for d=${tc.d} e=${tc.e}`);
+      }
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          let dot = 0;
+          for (let r = 0; r < n; r++) {
+            assert.ok(Number.isFinite(V[r * n + i]));
+            dot += V[r * n + i] * V[r * n + j];
+          }
+          assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `V not orthonormal at (${i},${j}): ${dot}`);
+        }
+      }
+      ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
+    }
+  }
 
   // assess_security_posture duplicate-path stability + uint32_t defect overflow (PRISM_ERR_OVERFLOW = 5)
   {
