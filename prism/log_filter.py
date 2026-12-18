@@ -5,6 +5,9 @@ ANSI escapes, carriage-return bars, repeated compiler warnings, and verbose
 git diff context) by 10x-40x while losslessly preserving every failure,
 assertion diff, compiler error, sanitizer stack frame, and final summary.
 
+A log still over budget is clipped in the middle. The lines that say what failed
+are kept first, and the clip marker counts any that did not fit.
+
 Usable both via the `prism_log` MCP tool and directly as a shell pipe:
 
     pytest -q 2>&1 | python3 -m prism.log_filter --max-tokens 1200
@@ -39,6 +42,12 @@ _FAILURE_SIGNAL_RE = re.compile(
     r"===+ ERRORS ===+|===+ short test summary info ===+)|"
     r"\b(?:\w*Exception|\w*Error|Traceback|Segmentation fault|Abort trap)\b)",
     re.IGNORECASE,
+)
+# The lines that say what failed, as opposed to the detail around them.
+_FAILED_LINE_RE = re.compile(
+    r"^(?:--- )?(?:FAILED|FAIL|ERROR|FATAL)(?::|[ \t]\S)|"  # pytest's summary, unittest, Go, "ERROR: ..."
+    r"^[\s=]*(?:\d+ \w+, )*[1-9]\d* (?:failed|errors?)\b|"  # pytest's final count
+    r":\d+(?::\d+)?:\s*(?:fatal\s+)?error:"  # compilers
 )
 _PRECOMMIT_PASS_RE = re.compile(r"^.+\.{4,}(?:Passed|Skipped|\(no files to check\)Skipped)\s*$")
 _GIT_PROGRESS_RE = re.compile(r"^(?:Enumerating|Counting|Compressing|Writing|Unpacking|Resolving)\s+(?:objects|deltas):")
@@ -195,37 +204,56 @@ def _compress_bash(lines: list[str]) -> tuple[list[str], int]:
     return _collapse_repeats(kept), dropped
 
 
-def _clip_to_budget(lines: list[str], max_tokens: int) -> tuple[str, bool]:
+def _clip_to_budget(lines: list[str], max_tokens: int, kind: str = "bash") -> tuple[str, bool]:
     text = "\n".join(lines)
     if estimate_tokens(text) <= max_tokens:
         return text, False
-    # Prioritize head (errors start here) and tail (final summary/verdict) under strict char cap
-    max_chars = max(256, max_tokens * 4 - 80)
-    head_budget = int(max_chars * 0.55)
-    tail_budget = max_chars - head_budget
+    failed = [] if kind == "diff" else [i for i, ln in enumerate(lines) if _FAILED_LINE_RE.search(ln)]
+    max_chars = max(256, max_tokens * 4 - (112 if failed else 80))  # what is left over is the marker's
+    kept: dict[int, str] = {}
 
-    head_lines: list[str] = []
-    used = 0
-    for ln in lines:
-        need = len(ln) + 1
-        if used + need > head_budget:
-            break
-        head_lines.append(ln)
-        used += need
+    # What failed goes first, in at most half the room, so a clipped log never reads as a cleaner run
+    # than it was. Bottom up, because the verdict is at the bottom, whatever was printed after it.
+    room = max_chars // 2
+    width = max(120, room // max(1, len(failed)) - 5)
+    for i in reversed(failed):
+        ln = lines[i] if len(lines[i]) <= width else lines[i][: width - 3] + "..."
+        need = len(ln) + 5  # its newline, plus a "..." line when the lines before it are clipped
+        if need <= room:
+            kept[i] = ln
+            room -= need
 
-    tail_lines: list[str] = []
-    used_t = 0
-    for ln in reversed(lines[len(head_lines) :]):
-        need = len(ln) + 1
-        if used_t + need > tail_budget:
-            break
-        tail_lines.append(ln)
-        used_t += need
-    tail_lines.reverse()
+    # Then the head (errors start here) and the tail (final summary/verdict) under a strict char cap
+    room = max_chars - sum(len(ln) + 5 for ln in kept.values())
+    head_budget = int(room * 0.55)
+    tail_budget = room - head_budget
+    head_end = 0
+    for i, ln in enumerate(lines):
+        if i not in kept:
+            if len(ln) + 1 > head_budget:
+                break
+            kept[i] = ln
+            head_budget -= len(ln) + 1
+        head_end = i + 1
+    for i in range(len(lines) - 1, head_end - 1, -1):
+        if i not in kept:
+            if len(lines[i]) + 1 > tail_budget:
+                break
+            kept[i] = lines[i]
+            tail_budget -= len(lines[i]) + 1
 
-    omitted = max(0, len(lines) - len(head_lines) - len(tail_lines))
-    marker = f"... [prism_log clipped {omitted} middle line(s) to fit {max_tokens} tok budget] ..."
-    parts = head_lines + ([marker] if omitted > 0 else []) + tail_lines
+    lost = sum(i not in kept for i in failed)
+    note = f", {lost} of them failures," if lost else ""
+    gap = f"... [prism_log clipped {len(lines) - len(kept)} middle line(s){note} to fit {max_tokens} tok budget] ..."
+    parts: list[str] = []
+    prev = -1
+    for i in [*sorted(kept), len(lines)]:
+        if i > prev + 1:
+            parts.append(gap)
+            gap = "..."
+        if i < len(lines):
+            parts.append(kept[i])
+        prev = i
     return "\n".join(parts), True
 
 
@@ -276,7 +304,7 @@ def compress_log(
     else:
         kept, dropped = _compress_bash(lines)
 
-    compressed_text, clipped = _clip_to_budget(kept, max_tokens)
+    compressed_text, clipped = _clip_to_budget(kept, max_tokens, resolved_kind)
     comp_tokens = estimate_tokens(compressed_text)
     ratio = round(raw_tokens / max(1, comp_tokens), 2) if raw_tokens else 1.0
     savings_pct = round(100.0 * (1.0 - comp_tokens / max(1, raw_tokens)), 1) if raw_tokens else 0.0
