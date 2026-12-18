@@ -1,0 +1,18 @@
+# Prism 0.19.0
+
+Prism MCP can now pack identifiers and complete text in the same batch. An agent can recover small files and files without reliable names, even after restarting the server.
+
+## Try it
+
+Call `prism_skeleton` with `{"paths":["items.py","notes.md"],"pack":"lossless"}`. Pass the returned `packed_ids` string and a canonical `path` to `prism_hydrate`. For paths listed under `fallback_files`, the response returns the retained text. For indexed paths, it lists names. Add `event_ids` to fetch a named span.
+
+- `fast` and `dense` keep only names, paths and hashes. `lossless` can include full decoded source text. Treat packets as private.
+- The normal skeleton remains the default. Existing P1 identifier packets remain readable. A stale digest, altered text or ambiguous named selection fails explicitly.
+- Keep original sources available. Reconnect running clients to load the updated tool schema. Large responses retain their existing limits.
+- No runtime dependency was added.
+
+## Measurement
+
+A local benchmark on 1,430,868 distinct files reduced the bulk map and fallback payload from 29,043,588 to 23,369,064 Prism-estimated tokens. Sharing name lists across files and repacking fallback pieces saved 19.54%. The o200k_base tokenizer measured a 19.53% reduction for the same standard representation. These are bulk results. An individual MCP call can have a different ratio.
+
+See [the design and benchmark](lossless-packing.md) for protocol details and the separate tokenizer-specific experiment. From a source checkout, run `python3 scripts/check_lossless.py` to exercise the codec without using private data.

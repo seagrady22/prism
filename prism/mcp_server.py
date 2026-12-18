@@ -98,6 +98,7 @@ from prism.llm_anatomy import (
     scan_dataset_pipeline_scars,
     scan_eval_grader_scars,
 )
+from prism.id_codec import pack_files, pack_ids, unpack_files
 from prism.log_filter import compress_log
 from prism.recursive import analyze_additive_duality, analyze_batch_synergy, recursive_prism
 from prism.synth import (
@@ -154,7 +155,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.18.1"
+SERVER_VERSION = "0.19.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {
@@ -170,7 +171,11 @@ SERVER_INSTRUCTIONS = (
     "(<=400 tok raw passthrough; multi-file batches engage shared-bus ducking), "
     "fetch exact spans/lines/constants with prism_hydrate before editing, hold "
     "KV-cache prefixes with prism_session, compress test/build output with prism_log, "
-    "and inspect compiled .wasm/.dylib/.so/.o files with prism_binary."
+    "and inspect compiled .wasm/.dylib/.so/.o files with prism_binary. "
+    "For reversible identifiers use prism_skeleton(pack='dense'), then prism_hydrate "
+    "with path and packed_ids to list names or add event_ids for exact spans. "
+    "Opt-in pack='lossless' includes source for small, unnamed or ambiguous files. "
+    "Use path and packed_ids on fallback_files to recover the exact text or request lines."
 )
 
 # ---------------------------------------------------------------------------
@@ -1007,6 +1012,76 @@ class _SessionRecord:
     envelope_state: dict[str, Any] = field(default_factory=dict)
 
 
+# Packed identifiers are scoped to canonical paths even when event labels are
+# shorter, e.g. the same relative path in two allowed repositories.
+def _packed_names(events: Sequence[SkeletonEvent]) -> tuple[str, ...]:
+    names = tuple(e.event_id.removeprefix(e.path) for e in events)
+    if not names or any(not name for name in names) or len(set(names)) != len(names):
+        raise ValueError("Empty or ambiguous identifier set. Use a regular skeleton and line ranges.")
+    return names
+
+
+def _packed_records(packet: str) -> dict[str, tuple[str, tuple[str, ...] | str]]:
+    if not isinstance(packet, str) or len(packet) > 4 * MAX_BUDGET_TOKENS + 2:
+        raise ValueError("Invalid or oversized packed_ids")
+    return unpack_files(packet, max_files=MAX_FILES_PER_CALL)
+
+
+def _packed_value(events: Sequence[SkeletonEvent], text: str, floor: int | None) -> tuple[str, ...] | str:
+    if floor is None:
+        return _packed_names(events)
+    if estimate_tokens(text) <= floor:
+        return text
+    try:
+        names = _packed_names(events)
+    except ValueError:
+        return text
+    if any("\n" in name for name in names) or sum(len(k.encode()) + 1 for k in names) >= len(text.encode()):
+        return text
+    return names
+
+
+def _fallback_span(path: str, text: str, allow_large: bool) -> dict[str, Any]:
+    """Retain exact line endings and the final newline, even for an empty file."""
+    tokens = estimate_tokens(text)
+    if text:
+        breaks = text.count("\n") + text.count("\r") - text.count("\r\n")
+        start_line = 1
+        lines = breaks + int(not text.endswith(("\n", "\r")))
+    else:
+        start_line = 0
+        lines = 0
+    span = {
+        "path": path, "event_id": path + "#source", "tokens": tokens,
+        "start_line": start_line, "end_line": lines,
+    }
+    result = {"ok": True, "path": path, "fallback": True, "missing_ids": [], "partial": False}
+    if tokens > LARGE_CONTAINER_TOKENS and not allow_large:
+        return {
+            **result, "spans": [], "total_tokens": 0,
+            "guarded_containers": [{**span, "hint": "Request lines or use allow_large=true."}],
+        }
+    return {**result, "spans": [{**span, "source": text}], "total_tokens": tokens}
+
+
+def _packed_selection(
+    names: tuple[str, ...], events: Sequence[SkeletonEvent], requested: Sequence[str],
+) -> list[str]:
+    """Only exact names or 1-based ordinals. Never autocorrect a packed lookup."""
+    if len(requested) > 32:
+        raise ValueError("Request at most 32 packed IDs at a time")
+    exact = {name: e.event_id for name, e in zip(names, events)}
+    selected: list[str] = []
+    for key in requested:
+        if key in exact:
+            selected.append(exact[key])
+        elif re.fullmatch(r"@[1-9][0-9]{0,8}", key) and int(key[1:]) <= len(events):
+            selected.append(events[int(key[1:]) - 1].event_id)
+        else:
+            raise ValueError("Unknown packed identifier or ordinal")
+    return list(dict.fromkeys(selected))
+
+
 class PrismMCPServer:
     """Blue-Team-hardened MCP server holding root confinement and LRU-bounded sessions."""
 
@@ -1674,6 +1749,39 @@ class PrismMCPServer:
             fingerprints,
         ) = self._load_paths_detailed(raw_paths)
 
+        if "pack" in arguments:
+            packing = arguments["pack"]
+            if packing not in ("fast", "dense", "lossless"):
+                raise ValueError("'pack' must be 'fast', 'dense' or 'lossless'")
+            if task or raw_keys or band_gains or packet_mode != "skeleton" or include_event_ids or blind_mode:
+                raise ValueError("Packed mode indexes every name. Omit task, filters and blind mode.")
+            # Only the explicit lossless mode can put source text into a packet.
+            floor = passthrough_floor if packing == "lossless" else None
+            records = {
+                fp.label: (fp.sha256, _packed_value(
+                    events_by_canonical[fp.label], sources_by_canonical[fp.label], floor
+                ))
+                for fp in fingerprints
+            }
+            if packing == "lossless":
+                packet = pack_files((p, digest, value) for p, (digest, value) in records.items())
+            else:
+                packet = pack_ids(
+                    ((p, (digest, *names)) for p, (digest, names) in records.items()),
+                    dense=packing == "dense",
+                )
+            tokens = estimate_tokens(packet)
+            if tokens > max_tokens:
+                raise ValueError(f"Packed IDs need {tokens} tokens. Raise max_tokens or split the batch.")
+            if _packed_records(packet) != records:
+                raise ValueError("Packed file round trip failed")
+            fallbacks = [p for p, (_, value) in records.items() if isinstance(value, str)]
+            return {
+                "ok": True, "mode": "packed_ids", "files": files, "packed_ids": packet,
+                "counts": [0 if p in fallbacks else len(records[p][1]) for p in files], "tokens": tokens,
+                **({"fallback_files": fallbacks} if packing == "lossless" else {}),
+            }
+
         # Granular Cloud Synthesis mode: cross-file +/-window micro-grains under max_tokens
         if packet_mode == "granular":
             gc = granular_cloud(sources_by_ev, task, window=window, budget_tokens=max_tokens, blind=blind_mode)
@@ -1997,7 +2105,10 @@ class PrismMCPServer:
         if not isinstance(include_constants, bool):
             raise ValueError("'include_constants' must be a boolean.")
 
-        if not raw_ids and not raw_lines and not include_constants:
+        packed = "packed_ids" in arguments
+        if packed and ((raw_ids and raw_lines) or include_constants):
+            raise ValueError("Use packed_ids with exact event_ids or fallback lines")
+        if not packed and not raw_ids and not raw_lines and not include_constants:
             raise ValueError("Provide at least one of 'event_ids', 'lines', or 'include_constants=true'.")
 
         allow_large = arguments.get("allow_large", False)
@@ -2019,7 +2130,32 @@ class PrismMCPServer:
         ambiguous_ids: dict[str, list[str]] = {}
         auto_corrected: dict[str, str] = {}
         neg_cache_hits: list[str] = []
-        if raw_ids:
+        if packed:
+            # The caller's explicit path has already passed the ordinary root,
+            # suffix and size checks. Never open a path decoded from a packet.
+            record = _packed_records(arguments["packed_ids"]).get(label)
+            if record is None or record[0] != fp.sha256:
+                raise ValueError("Packed path or source digest changed. Repack the file.")
+            value = record[1]
+            if isinstance(value, str):
+                # CRC protects transport integrity, not authenticity. Verify
+                # against the allowed source before returning any client text.
+                if value != text:
+                    raise ValueError("Packed fallback does not match the source")
+                if not raw_lines and not raw_ids:
+                    return _fallback_span(label, value, allow_large)
+                if raw_ids:
+                    resolved_ids = _packed_selection(_packed_names(events), events, raw_ids)
+            else:
+                if raw_lines:
+                    raise ValueError("Packed line ranges require a fallback file")
+                names = _packed_names(events)
+                if names != value:
+                    raise ValueError("Packed identifier list changed. Repack the file.")
+                if not raw_ids:
+                    return {"ok": True, "path": label, "event_ids": list(names)}
+                resolved_ids = _packed_selection(names, events, raw_ids)
+        elif raw_ids:
             # FreeBSD/OpenMatrix negative-lookup short-circuit for previously proved misses
             ids_to_lookup: list[str] = []
             for rid in raw_ids:
@@ -3981,11 +4117,12 @@ _SESSION_ANNOTATIONS: dict[str, Any] = {
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "prism_skeleton",
-        "description": "Skeleton (30+ langs); <=400t raw; blind.",
+        "description": "Skeleton or packed_ids.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "paths": {"type": "array", "items": {"type": "string"}},
+                "pack": {"type": "string", "enum": ["fast", "dense", "lossless"]},
                 "task": {"type": "string"},
                 "sidechain_key_ids": {"type": "array", "items": {"type": "string"}},
                 "band_gains": {"type": "object", "additionalProperties": {"type": "number"}},
@@ -4000,12 +4137,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_hydrate",
-        "description": "Exact source by event_ids, lines, or constants.",
+        "description": "Exact spans or list packed_ids.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
                 "event_ids": {"type": "array", "items": {"type": "string"}},
+                "packed_ids": {"type": "string"},
                 "lines": {"type": "array", "items": {"type": "string"}},
                 "include_constants": {"type": "boolean"},
                 "allow_large": {"type": "boolean"},
@@ -4017,7 +4155,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_session",
-        "description": "Frozen-prefix session (start|delta|status|close).",
+        "description": "Frozen-prefix session.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4074,7 +4212,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "prism_log",
-        "description": "Compress pytest/compiler/diff/bash logs 10-40x.",
+        "description": "Compress build and test logs.",
         "inputSchema": {
             "type": "object",
             "properties": {

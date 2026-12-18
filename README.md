@@ -107,6 +107,33 @@ All 7 tool schemas fit under 1,000 tokens, and [CI](https://github.com/seagrady2
 | `prism_log` | Shorter `pytest`, compiler, `git diff`, and bash logs that keep the errors |
 | `prism_binary` | Inspection of `.wasm`, `.dylib`, `.so`, and `.o` files |
 
+### Lossless fallback for mixed files
+
+[See the codec design, measured results and reproduction steps](https://github.com/seagrady22/prism/blob/main/docs/lossless-packing.md).
+
+Use `prism_skeleton` with `{"paths":["app.py","notes.md"],"pack":"lossless"}` to combine ordinary identifiers and complete fallback text. The normal skeleton remains the default. The existing `fast` and `dense` modes still carry identifiers only.
+
+- Each path in `fallback_files` has a complete copy of its decoded text inside `packed_ids`. Treat this string as private. Compression does not provide encryption.
+- Fallback applies to files at or below `passthrough_below_tokens` (default 400), files with missing or ambiguous identifiers, and files where a name list would be as large as the text. Set the threshold to 0 to disable the small-file rule.
+- Pass `path` and `packed_ids` to `prism_hydrate`. An indexed file returns the ordered identifiers. A fallback file returns its exact text in `spans[0].source`, including the final newline and original line endings. For a large fallback, specify `lines` or `allow_large: true`. A unique name or ordinal remains selectable with `event_ids`.
+- The server verifies the allowed path, source digest and decoded contents before returning text. Keep the originals. The budget, file limits and blind-mode restrictions apply to all packed modes.
+
+The stdlib functions `prism.id_codec.pack_fallback(pieces, optimize=True)` and `unpack_fallback(packet)` round-trip ordered strings, including empty strings. Length framing avoids reserved delimiters. `pack_files` and `unpack_files` handle mixed packets with per-path hashes. The new PF format is opt-in and the previous P1 packets remain readable.
+
+### Reversible identifiers
+
+Set `pack` on `prism_skeleton` to get a portable identifier index. The normal skeleton remains the default. The identifier-only modes index every name in each file, including small files. Omit task filters, band settings and blind mode. If the packet exceeds `max_tokens`, split the batch or raise the budget. Prism refuses partial packets.
+
+1. Call `prism_skeleton` with `{"paths":["app.py","lib.py"],"pack":"dense"}` and keep the returned `packed_ids` string.
+2. Pass that string and `"path":"app.py"` to `prism_hydrate` to list that file's identifiers. Use the canonical path from `files`.
+3. Add `"event_ids":["::main"]` to fetch an exact name or `"event_ids":["@1"]` to fetch the first entry. Request at most 32 entries. For raw lines or constants use the usual unpacked call.
+
+`fast` shares path and name prefixes, encodes numeric sequences and repeated lists, then tries DEFLATE. `dense` also tries LZMA on larger blocks. Prism chooses a representation by UTF-8 size including Base85 for compressed bytes. Model token counts depend on the tokenizer. The packet contains names, paths and source hashes. Treat it as private. Original files are required.
+
+Hydration checks the allowed path, SHA-256 of the source bytes and ordered identifiers again. Changed sources, duplicate names and unknown selectors fail explicitly. The server never opens a path from the packet or autocorrects packed selectors. Packets work across server restarts.
+
+For local indexes, `prism.id_codec.pack_ids(records, dense=True)` and `unpack_ids(packet)` round-trip ordered pairs of paths and identifier tuples. `decode_records(text)` reads the earlier text format. The MCP layer prepends each file's SHA-256 to its identifier tuple. Local archives can keep hashes in a separate manifest.
+
 Cursor, Antigravity, Windsurf, and Claude Desktop use this JSON:
 
 ```json
