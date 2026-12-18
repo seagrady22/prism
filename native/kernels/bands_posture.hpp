@@ -72,7 +72,12 @@ inline uint8_t classify_pole(ByteSpan tok) noexcept {
         return PRISM_POLE_BND;
     }
     if (c0 == '\n') return PRISM_POLE_BND;
-    if (prism::ds::is_ascii_digit(c0)) return PRISM_POLE_MAG;
+    if (c0 < 0x80u) {
+        if (prism::ds::is_ascii_digit(c0)) return PRISM_POLE_MAG;
+    } else {
+        size_t p0 = 0;
+        if (prism::ds::is_py_isdigit_cp(prism::ds::utf8_next(tok.ptr, tok.len, p0))) return PRISM_POLE_MAG;
+    }
     constexpr size_t kPunctN = sizeof(prism::bands_data::kPunctPole) / sizeof(prism::bands_data::kPunctPole[0]);
     if (auto* pe = bsearch_str_table(prism::bands_data::kPunctPole, kPunctN, tok)) {
         return pe->pole;
@@ -160,10 +165,38 @@ inline PrismStatus compute_text_spectrum(ByteSpan src, ByteSpan path, PrismSpect
             emit = true;
         } else if (prism::ds::is_ascii_digit(b)) {
             tend = i + 1;
-            while (tend < src.len && prism::ds::is_ascii_digit(src.ptr[tend])) ++tend;
-            if (tend + 1 < src.len && src.ptr[tend] == '.' && prism::ds::is_ascii_digit(src.ptr[tend + 1])) {
-                ++tend;
-                while (tend < src.len && prism::ds::is_ascii_digit(src.ptr[tend])) ++tend;
+            while (tend < src.len) {
+                if (src.ptr[tend] < 0x80u) {
+                    if (prism::ds::is_ascii_digit(src.ptr[tend])) ++tend;
+                    else break;
+                } else {
+                    size_t tmp = tend;
+                    if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(src.ptr, src.len, tmp))) tend = tmp;
+                    else break;
+                }
+            }
+            if (tend + 1 < src.len && src.ptr[tend] == '.') {
+                size_t dp = tend + 1;
+                bool has_dig = false;
+                if (src.ptr[dp] < 0x80u) {
+                    if (prism::ds::is_ascii_digit(src.ptr[dp])) { has_dig = true; ++dp; }
+                } else {
+                    size_t tmp = dp;
+                    if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(src.ptr, src.len, tmp))) { has_dig = true; dp = tmp; }
+                }
+                if (has_dig) {
+                    tend = dp;
+                    while (tend < src.len) {
+                        if (src.ptr[tend] < 0x80u) {
+                            if (prism::ds::is_ascii_digit(src.ptr[tend])) ++tend;
+                            else break;
+                        } else {
+                            size_t tmp = tend;
+                            if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(src.ptr, src.len, tmp))) tend = tmp;
+                            else break;
+                        }
+                    }
+                }
             }
             emit = true;
         } else if (b == '\\') {
@@ -198,9 +231,47 @@ inline PrismStatus compute_text_spectrum(ByteSpan src, ByteSpan path, PrismSpect
         } else {
             size_t next = i;
             uint32_t cp = prism::ds::utf8_next(src.ptr, src.len, next);
-            tend = next;
-            if (!prism::ds::is_py_space(cp)) {
+            if (prism::ds::is_py_decimal_cp(cp)) {
+                tend = next;
+                while (tend < src.len) {
+                    if (src.ptr[tend] < 0x80u) {
+                        if (prism::ds::is_ascii_digit(src.ptr[tend])) ++tend;
+                        else break;
+                    } else {
+                        size_t tmp = tend;
+                        if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(src.ptr, src.len, tmp))) tend = tmp;
+                        else break;
+                    }
+                }
+                if (tend + 1 < src.len && src.ptr[tend] == '.') {
+                    size_t dp = tend + 1;
+                    bool has_dig = false;
+                    if (src.ptr[dp] < 0x80u) {
+                        if (prism::ds::is_ascii_digit(src.ptr[dp])) { has_dig = true; ++dp; }
+                    } else {
+                        size_t tmp = dp;
+                        if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(src.ptr, src.len, tmp))) { has_dig = true; dp = tmp; }
+                    }
+                    if (has_dig) {
+                        tend = dp;
+                        while (tend < src.len) {
+                            if (src.ptr[tend] < 0x80u) {
+                                if (prism::ds::is_ascii_digit(src.ptr[tend])) ++tend;
+                                else break;
+                            } else {
+                                size_t tmp = tend;
+                                if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(src.ptr, src.len, tmp))) tend = tmp;
+                                else break;
+                            }
+                        }
+                    }
+                }
                 emit = true;
+            } else {
+                tend = next;
+                if (!prism::ds::is_py_space(cp)) {
+                    emit = true;
+                }
             }
         }
 
@@ -238,6 +309,11 @@ inline PrismStatus compute_text_spectrum(ByteSpan src, ByteSpan path, PrismSpect
             is_sem = true;
         } else if (c0 == '\\' && tok.len >= 3) {
             is_sem = true;
+        } else if (c0 >= 0x80u) {
+            size_t p0 = 0;
+            if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(tok.ptr, tok.len, p0))) {
+                is_sem = true;
+            }
         }
         if (!is_sem) continue;
         if (c0 == '\\' && is_latex_layout_tok(tok)) continue;
@@ -420,6 +496,10 @@ inline PrismStatus assess_security_posture(
     if (out->struct_size < sizeof(PrismPostureResult)) return PRISM_ERR_ABI_MISMATCH;
     if (file_count > 0 && (!paths || !srcs)) return PRISM_ERR_INVALID_ARG;
     if (file_count > static_cast<size_t>(UINT32_MAX)) return PRISM_ERR_OVERFLOW;
+    for (size_t i = 0; i < file_count; ++i) {
+        if (paths[i].len > 0 && !paths[i].ptr) return PRISM_ERR_INVALID_ARG;
+        if (srcs[i].len > 0 && !srcs[i].ptr) return PRISM_ERR_INVALID_ARG;
+    }
 
     // Sort file indices by path bytes (matches Python sorted(sources_by_path.items())).
     Buf<uint32_t> order;

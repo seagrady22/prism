@@ -593,9 +593,21 @@ inline PrismStatus infer_llm_band_one(
         if (scores[idx] > best) best = scores[idx];
     }
     if (best == 0) {
-        // UTF-8 code-point aware trim + fold for vertex_hint (matches Python `.strip().lower()`).
+        // UTF-8 code-point aware trim + plain lowercase (NO _RE_ICASE_NONASCII_TRANS;
+        // matches Python `vertex_hint.strip().lower() in ("eval", "dataset")`).
         Buf<uint8_t> vh;
-        if (!fold_utf8(vertex_hint, vh)) return PRISM_ERR_NOMEM;
+        if (!vh.reserve(vertex_hint.len + 4u)) return PRISM_ERR_NOMEM;
+        size_t pos = 0;
+        while (pos < vertex_hint.len) {
+            const uint8_t b = vertex_hint.ptr[pos];
+            if (b < 0x80u) {
+                if (!vh.push(prism::ds::ascii_lower(b))) return PRISM_ERR_NOMEM;
+                ++pos;
+            } else {
+                uint32_t cp = prism::ds::utf8_next(vertex_hint.ptr, vertex_hint.len, pos);
+                if (!prism::ds::utf8_append(vh, cp)) return PRISM_ERR_NOMEM;
+            }
+        }
         size_t s = 0;
         while (s < vh.len) {
             size_t next = s;

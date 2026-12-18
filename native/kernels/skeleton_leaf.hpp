@@ -262,6 +262,10 @@ inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
                         slot = (slot + 1u) & mask;
                     }
                     if (!found) {
+                        if (wlen > static_cast<size_t>(UINT32_MAX) ||
+                            arena.len > static_cast<size_t>(UINT32_MAX) - wlen) {
+                            prism::rt::free_bytes(table); *ok = false; return 0.0;
+                        }
                         const uint32_t off = static_cast<uint32_t>(arena.len);
                         if (!arena.reserve(arena.len + wlen)) {
                             prism::rt::free_bytes(table); *ok = false; return 0.0;
@@ -297,13 +301,47 @@ inline PrismStatus extract_terms(ByteSpan src, PrismOutBuf* out) noexcept {
     }
     if (!src.ptr) return PRISM_ERR_INVALID_ARG;
 
-    SpanMap<uint8_t> seen_idents;
-    SpanMap<uint8_t> seen_terms;
-    if (!seen_idents.init(64u) || !seen_terms.init(64u)) return PRISM_ERR_NOMEM;
+    if (src.len > (static_cast<size_t>(-1) - 64u) / 2u) return PRISM_ERR_OVERFLOW;
 
-    // Backing arena for lowercased stemmed terms so SpanMap pointers remain stable.
+    SpanMap<uint8_t> seen_idents;
+    if (!seen_idents.init(64u)) return PRISM_ERR_NOMEM;
+
+    // Backing arena for lowercased stemmed terms. Offset-based hash table keeps entries
+    // immune to arena reallocation (never stores raw pointers into `arena.data`).
     Buf<uint8_t> arena;
     if (!arena.reserve(src.len * 2u + 64u)) return PRISM_ERR_NOMEM;
+    struct TermSlot { uint64_t hash; size_t off; size_t len; uint8_t used; };
+    size_t t_cap = 64u;
+    size_t t_mask = t_cap - 1u;
+    size_t t_count = 0u;
+    TermSlot* t_table = static_cast<TermSlot*>(prism::rt::alloc_bytes(t_cap * sizeof(TermSlot)));
+    if (!t_table) return PRISM_ERR_NOMEM;
+    prism::rt::mem_set(t_table, 0, t_cap * sizeof(TermSlot));
+    struct FreeTable {
+        TermSlot*& p;
+        ~FreeTable() noexcept { if (p) prism::rt::free_bytes(p); }
+    } t_guard{t_table};
+
+    auto grow_terms = [&]() noexcept -> bool {
+        size_t ncap = t_cap * 2u;
+        if (ncap <= t_cap || ncap > (static_cast<size_t>(-1) / sizeof(TermSlot))) return false;
+        TermSlot* nt = static_cast<TermSlot*>(prism::rt::alloc_bytes(ncap * sizeof(TermSlot)));
+        if (!nt) return false;
+        prism::rt::mem_set(nt, 0, ncap * sizeof(TermSlot));
+        size_t nmask = ncap - 1u;
+        for (size_t s = 0; s < t_cap; ++s) {
+            if (!t_table[s].used) continue;
+            size_t slot = static_cast<size_t>(t_table[s].hash) & nmask;
+            while (nt[slot].used) slot = (slot + 1u) & nmask;
+            nt[slot] = t_table[s];
+        }
+        prism::rt::free_bytes(t_table);
+        t_table = nt;
+        t_cap = ncap;
+        t_mask = nmask;
+        return true;
+    };
+
     struct Slice { size_t off; size_t len; };
     Buf<Slice> term_slices;
     Buf<uint8_t> tmp;
@@ -321,15 +359,27 @@ inline PrismStatus extract_terms(ByteSpan src, PrismOutBuf* out) noexcept {
 
         size_t st_len = 0;
         const size_t base_off = arena.len;
+        if (base_off > static_cast<size_t>(-1) - (len + 4u)) return false;
         if (!arena.reserve(base_off + len + 4u)) return false;
         if (!stem_word_buf(lw, arena.data + base_off, len + 4u, &st_len)) return false;
-        if (!seen_terms.find(arena.data + base_off, st_len)) {
-            bool ins = false;
-            if (!seen_terms.upsert(arena.data + base_off, st_len, &ins)) return false;
-            arena.len = base_off + st_len;
-            if (!term_slices.push(Slice{base_off, st_len})) return false;
+        const uint64_t h = prism::ds::fnv1a_bytes(arena.data + base_off, st_len);
+        size_t slot = static_cast<size_t>(h) & t_mask;
+        while (t_table[slot].used) {
+            if (t_table[slot].hash == h && t_table[slot].len == st_len &&
+                (st_len == 0 || prism::rt::mem_cmp(arena.data + t_table[slot].off, arena.data + base_off, st_len) == 0)) {
+                return true;
+            }
+            slot = (slot + 1u) & t_mask;
         }
-        return true;
+        if ((t_count + 1u) * 10u >= t_cap * 7u) {
+            if (!grow_terms()) return false;
+            slot = static_cast<size_t>(h) & t_mask;
+            while (t_table[slot].used) slot = (slot + 1u) & t_mask;
+        }
+        t_table[slot] = TermSlot{h, base_off, st_len, 1u};
+        ++t_count;
+        arena.len = base_off + st_len;
+        return term_slices.push(Slice{base_off, st_len});
     };
 
     size_t i = 0;
@@ -482,12 +532,19 @@ inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept
         span_in(name, kTestNames) ||
         name.starts_with("test_", 5) ||
         name.ends_with("_test.py", 8) ||
-        name.ends_with(".test.ts", 8) ||
-        name.ends_with(".spec.ts", 8) ||
-        name.ends_with(".test.tsx", 9) ||
-        name.ends_with(".spec.tsx", 9) ||
-        name.ends_with("_test.go", 8) ||
         name.ends_with("_test.rs", 8) ||
+        name.ends_with("_test.cpp", 9) ||
+        name.ends_with("_test.cc", 8) ||
+        name.ends_with("_test.h", 7) ||
+        name.ends_with("_test.hpp", 9) ||
+        name.ends_with(".test.ts", 8) ||
+        name.ends_with(".test.tsx", 9) ||
+        name.ends_with(".test.js", 8) ||
+        name.ends_with(".test.mjs", 9) ||
+        name.ends_with(".spec.ts", 8) ||
+        name.ends_with(".spec.tsx", 9) ||
+        name.ends_with(".spec.js", 8) ||
+        name.ends_with(".spec.mjs", 9) ||
         dirs_intersect(dirs, kTestDirs);
     if (is_test) {
         static constexpr const char* kInt[] = {"e2e", "smoke", "integration"};

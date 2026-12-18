@@ -126,7 +126,7 @@ for (const row of oracle.eigh) {
   ex.prism_free(mPtr); ex.prism_free(evPtr); ex.prism_free(vecPtr);
 }
 
-// 6. tarjan_sccs (overlapping_8)
+// 6. tarjan_sccs (overlapping_8) + malformed row_ptr[0] != 0
 {
   const row = oracle.tarjan.find(r => r.name === "overlapping_8");
   const n = row.n;
@@ -148,8 +148,155 @@ for (const row of oracle.eigh) {
     for (let j = a; j < b; j++) got.push(dv.getUint32(onPtr + j * 4, true));
     assert.deepEqual(got, row.sccs[i]);
   }
+  dv.setUint32(rpPtr, 5, true);
+  assert.equal(ex.prism_tarjan_sccs(n, rpPtr, ciPtr, onPtr, n, ooPtr, n + 1, nsPtr), 1); // PRISM_ERR_INVALID_ARG
   ex.prism_free(rpPtr); ex.prism_free(ciPtr); ex.prism_free(onPtr); ex.prism_free(ooPtr); ex.prism_free(nsPtr);
 }
 
+// 7. assess_security_posture (wasm32 696B struct + hotspots + chromatic pairs + null element guard)
+{
+  const row = oracle.assess_security_posture.find(r => Object.keys(r.sources).length >= 2) || oracle.assess_security_posture[0];
+  const paths = Object.keys(row.sources).sort();
+  const srcs = paths.map(p => row.sources[p]);
+  const defCounts = Object.fromEntries(paths.map(p => [p, 0]));
+  for (const df of row.defects) defCounts[df.file] = (defCounts[df.file] || 0) + 1;
+  const pBufs = paths.map(allocBytes);
+  const sBufs = srcs.map(allocBytes);
+  const pArr = ex.prism_alloc(paths.length * 8);
+  const sArr = ex.prism_alloc(srcs.length * 8);
+  const fDefs = ex.prism_alloc(paths.length * 4);
+  const outSize = 696;
+  const outPtr = ex.prism_alloc(outSize);
+  const hsPtr = ex.prism_alloc(5 * 48);
+  const tbHsPtr = ex.prism_alloc(5 * 48);
+  const dv = new DataView(ex.memory.buffer);
+  pBufs.forEach((b, i) => { dv.setUint32(pArr + i * 8, b.ptr, true); dv.setUint32(pArr + i * 8 + 4, b.len, true); });
+  sBufs.forEach((b, i) => { dv.setUint32(sArr + i * 8, b.ptr, true); dv.setUint32(sArr + i * 8 + 4, b.len, true); });
+  paths.forEach((p, i) => dv.setUint32(fDefs + i * 4, defCounts[p], true));
+  dv.setUint32(outPtr, outSize, true);
+  assert.equal(ex.prism_assess_security_posture(pArr, sArr, fDefs, paths.length, row.defects.length, row.cycles, 5, outPtr, hsPtr, 5, tbHsPtr, 5), 0);
+  const dv2 = new DataView(ex.memory.buffer);
+  assert.equal(dv2.getInt32(outPtr + 4, true), row.posture.white_light_score);
+  assert.equal(dv2.getInt32(outPtr + 8, true), row.posture.trust_boundary_score);
+  assert.equal(dv2.getInt32(outPtr + 12, true), row.posture.structural_integrity_score);
+  assert.equal(dv2.getUint32(outPtr + 32, true), row.posture.hotspots.length);
+  assert.equal(dv2.getFloat64(outPtr + 64, true), row.posture.major_band_pct);
+  assert.equal(dv2.getFloat64(outPtr + 72, true), row.posture.minor_band_pct);
+  assert.equal(dv2.getFloat64(outPtr + 80, true), row.posture.shannon_entropy_h);
+  assert.equal(dv2.getFloat64(outPtr + 160, true), row.posture.unit_band_pct);
+  // Null element guard (must return PRISM_ERR_INVALID_ARG, never trap)
+  dv2.setUint32(pArr, 0, true); dv2.setUint32(pArr + 4, 5, true);
+  assert.equal(ex.prism_assess_security_posture(pArr, sArr, fDefs, paths.length, 0, 0, 5, outPtr, hsPtr, 5, tbHsPtr, 5), 1);
+  pBufs.forEach(freeBytes); sBufs.forEach(freeBytes);
+  ex.prism_free(pArr); ex.prism_free(sArr); ex.prism_free(fDefs); ex.prism_free(outPtr); ex.prism_free(hsPtr); ex.prism_free(tbHsPtr);
+}
+
+// 8. split_lines_lf, stem_word, extract_terms, infer_se_band, classify_pole, householder_tridiag, tridiag_ql_eigh
+{
+  const lb = allocBytes("a\r\nb\rc\x0cd\u2028e\n");
+  const args = ex.prism_alloc(8);
+  const cntPtr = ex.prism_alloc(4);
+  new DataView(ex.memory.buffer).setUint32(args, lb.ptr, true);
+  new DataView(ex.memory.buffer).setUint32(args + 4, lb.len, true);
+  assert.equal(ex.prism_split_lines_lf(args, 0, 0, 0, cntPtr), 0);
+  const cnt = new DataView(ex.memory.buffer).getUint32(cntPtr, true);
+  assert.equal(cnt, 3);
+  const stPtr = ex.prism_alloc(cnt * 4), enPtr = ex.prism_alloc(cnt * 4);
+  assert.equal(ex.prism_split_lines_lf(args, stPtr, enPtr, cnt, cntPtr), 0);
+  const dv = new DataView(ex.memory.buffer);
+  const lines = [];
+  for (let i = 0; i < cnt; i++) {
+    lines.push(dec.decode(new Uint8Array(ex.memory.buffer, dv.getUint32(stPtr + i * 4, true) + lb.ptr, dv.getUint32(enPtr + i * 4, true) - dv.getUint32(stPtr + i * 4, true))));
+  }
+  assert.deepEqual(lines, ["a", "b", "c\x0cd\u2028e"]);
+  freeBytes(lb); ex.prism_free(args); ex.prism_free(cntPtr); ex.prism_free(stPtr); ex.prism_free(enPtr);
+
+  // stem_word
+  const wb = allocBytes("refuses"), wa = ex.prism_alloc(8), outB = ex.prism_alloc(64), ob = ex.prism_alloc(12);
+  const dw = new DataView(ex.memory.buffer);
+  dw.setUint32(wa, wb.ptr, true); dw.setUint32(wa + 4, wb.len, true);
+  dw.setUint32(ob, outB, true); dw.setUint32(ob + 4, 0, true); dw.setUint32(ob + 8, 64, true);
+  assert.equal(ex.prism_stem_word(wa, ob), 0);
+  assert.equal(dec.decode(new Uint8Array(ex.memory.buffer, outB, new DataView(ex.memory.buffer).getUint32(ob + 4, true))), "refu");
+  freeBytes(wb); ex.prism_free(wa); ex.prism_free(outB); ex.prism_free(ob);
+
+  // extract_terms
+  const tb = allocBytes("getFoo_barBaz"), ta = ex.prism_alloc(8), toBuf = ex.prism_alloc(128), tob = ex.prism_alloc(12);
+  const dt = new DataView(ex.memory.buffer);
+  dt.setUint32(ta, tb.ptr, true); dt.setUint32(ta + 4, tb.len, true);
+  dt.setUint32(tob, toBuf, true); dt.setUint32(tob + 4, 0, true); dt.setUint32(tob + 8, 128, true);
+  assert.equal(ex.prism_extract_terms(ta, tob), 0);
+  const tStr = dec.decode(new Uint8Array(ex.memory.buffer, toBuf, new DataView(ex.memory.buffer).getUint32(tob + 4, true)));
+  assert.deepEqual(tStr.split("\n"), ["bar", "baz", "foo", "getfoo_barbaz"]);
+  freeBytes(tb); ex.prism_free(ta); ex.prism_free(toBuf); ex.prism_free(tob);
+
+  // infer_se_band regression (_test.cc, .test.js, _test.go)
+  const paths = ["a_test.cc", "a.test.js", "a_test.go"];
+  const expBands = ["UNIT", "UNIT", "MODEL"];
+  const pbs = paths.map(allocBytes);
+  const pArr = ex.prism_alloc(paths.length * 8), eArr = ex.prism_alloc(paths.length * 8), oArr = ex.prism_alloc(paths.length);
+  const dp = new DataView(ex.memory.buffer);
+  pbs.forEach((b, i) => { dp.setUint32(pArr + i * 8, b.ptr, true); dp.setUint32(pArr + i * 8 + 4, b.len, true); dp.setUint32(eArr + i * 8, 0, true); dp.setUint32(eArr + i * 8 + 4, 0, true); });
+  assert.equal(ex.prism_infer_se_band_batch(pArr, eArr, paths.length, oArr), 0);
+  paths.forEach((_, i) => assert.equal(BANDS[new Uint8Array(ex.memory.buffer)[oArr + i]], expBands[i]));
+  pbs.forEach(freeBytes); ex.prism_free(pArr); ex.prism_free(eArr); ex.prism_free(oArr);
+
+  // classify_pole regression (Myanmar digit '၀', '²', '①')
+  for (const ch of ["၀", "²", "①"]) {
+    const cb = allocBytes(ch), ca = ex.prism_alloc(8), po = ex.prism_alloc(1);
+    const dc = new DataView(ex.memory.buffer);
+    dc.setUint32(ca, cb.ptr, true); dc.setUint32(ca + 4, cb.len, true);
+    assert.equal(ex.prism_classify_pole(ca, po), 0);
+    assert.equal(POLES[new Uint8Array(ex.memory.buffer)[po]], "MAG");
+    freeBytes(cb); ex.prism_free(ca); ex.prism_free(po);
+  }
+
+  // infer_llm_band regressions (BOM + vertex_hint long-s)
+  {
+    const sb = allocBytes("ppo\ufeffeval_suite"), sa = ex.prism_alloc(8), cnts = ex.prism_alloc(48);
+    new DataView(ex.memory.buffer).setUint32(sa, sb.ptr, true);
+    new DataView(ex.memory.buffer).setUint32(sa + 4, sb.len, true);
+    assert.equal(ex.prism_count_llm_content_hits(sa, cnts), 0);
+    const cdv = new DataView(ex.memory.buffer);
+    assert.equal(cdv.getUint32(cnts + 4, true), 1);  // INTEGRATION (eval_suite)
+    assert.equal(cdv.getUint32(cnts + 12, true), 1); // MODEL (ppo)
+    freeBytes(sb); ex.prism_free(sa); ex.prism_free(cnts);
+
+    const pb = allocBytes("a/x.py"), vb = allocBytes("data\u017fet"), p4 = ex.prism_alloc(32), o1 = ex.prism_alloc(1);
+    const dv = new DataView(ex.memory.buffer);
+    [{ ptr: pb.ptr, len: pb.len }, { ptr: 0, len: 0 }, { ptr: 0, len: 0 }, { ptr: vb.ptr, len: vb.len }]
+      .forEach((b, i) => { dv.setUint32(p4 + i * 8, b.ptr, true); dv.setUint32(p4 + i * 8 + 4, b.len, true); });
+    assert.equal(ex.prism_infer_llm_band_batch(p4, p4 + 8, p4 + 16, p4 + 24, 1, o1), 0);
+    assert.equal(BANDS[new Uint8Array(ex.memory.buffer)[o1]], "MODEL");
+    freeBytes(pb); freeBytes(vb); ex.prism_free(p4); ex.prism_free(o1);
+  }
+
+  // householder_tridiag + tridiag_ql_eigh direct smoke
+  {
+    const n = 4;
+    const mat = [4, 1, -2, 2, 1, 2, 0, 1, -2, 0, 3, -2, 2, 1, -2, -1];
+    const mp = ex.prism_alloc(n * n * 8), dp = ex.prism_alloc(n * 8), ep = ex.prism_alloc((n - 1) * 8);
+    const qp = ex.prism_alloc(n * n * 8), evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+    new Float64Array(ex.memory.buffer, mp, n * n).set(mat);
+    assert.equal(ex.prism_householder_tridiag(n, mp, dp, ep, qp), 0);
+    assert.equal(ex.prism_tridiag_ql_eigh(n, dp, ep, qp, 60, evp, vp), 0);
+    const evDirect = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+    assert.equal(ex.prism_eigh(n, mp, evp, vp), 0);
+    const evFull = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+    for (let i = 0; i < n; i++) assert.ok(Math.abs(evDirect[i] - evFull[i]) < 1e-10);
+    ex.prism_free(mp); ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(qp); ex.prism_free(evp); ex.prism_free(vp);
+  }
+
+  // Arena reset + freelist reuse check
+  ex.prism_wasm_reset_arena();
+  const a1 = ex.prism_alloc(128);
+  ex.prism_free(a1);
+  const a2 = ex.prism_alloc(128);
+  assert.equal(a1, a2, "freelist must reuse freed same-size block");
+  ex.prism_wasm_reset_arena();
+  const a3 = ex.prism_alloc(128);
+  assert.equal(a3, a1, "arena reset must rewind to __heap_base");
+}
+
 ex.prism_wasm_reset_arena();
-console.log(`test_wasm_smoke: PASS (${wasmBytes.length} bytes, 0 imports, all oracle groups verified in Node ${process.version})`);
+console.log(`test_wasm_smoke: PASS (${wasmBytes.length} bytes, 0 imports, all oracle + extended exports verified in Node ${process.version})`);

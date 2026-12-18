@@ -10,6 +10,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 set(PRISM_NATIVE_COMMON_FLAGS
+    -ffp-contract=off
     -Wall -Wextra -Wpedantic -Werror
     -fno-exceptions -fno-rtti
     -fvisibility=hidden

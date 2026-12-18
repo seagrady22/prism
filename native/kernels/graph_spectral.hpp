@@ -389,6 +389,7 @@ inline PrismStatus tarjan_sccs(
         return PRISM_ERR_BUFFER_TOO_SMALL;
     }
 
+    if (row_ptr[0] != 0u) return PRISM_ERR_INVALID_ARG;
     for (size_t i = 0; i < n; ++i) {
         if (row_ptr[i] > row_ptr[i + 1]) return PRISM_ERR_INVALID_ARG;
     }

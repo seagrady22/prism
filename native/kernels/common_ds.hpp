@@ -8,6 +8,7 @@
 #  include <span>
 #endif
 
+#include "unicode_tables.hpp"
 #include "wasm_rt.hpp"
 
 namespace prism::ds {
@@ -57,7 +58,7 @@ struct ByteSpan {
     }
     bool contains(const char* s, size_t slen) const noexcept {
         if (slen == 0) return true;
-        if (slen > len) return false;
+        if (!ptr || slen > len) return false;
         const uint8_t first = static_cast<uint8_t>(s[0]);
         for (size_t i = 0; i <= len - slen; ++i) {
             if (ptr[i] == first && prism::rt::mem_cmp(ptr + i, s, slen) == 0) return true;
@@ -391,31 +392,25 @@ inline uint32_t fold_py_llm_char(uint32_t cp) noexcept {
     return cp;
 }
 
-// Lightweight Unicode `\w` approximation for libc-only builds: exact for ASCII,
-// handles Latin-1 fractions (¼½¾), combining marks (U+0300-036F), math/arrows/box-drawing
-// (U+2190-2BFF), emoji (U+1F000+), and CJK word chars (U+3005-3007, 3021-3029, 3031-3035, 3038-303C).
+// Exact Python 3.15 Unicode `\w` via sorted interval table (779 intervals, 0 mismatches over 0..0x10FFFF).
 inline bool is_py_word_cp(uint32_t cp) noexcept {
     if (cp < 0x80u) return is_ascii_word(static_cast<uint8_t>(cp));
-    if (is_py_space(cp)) return false;
-    if (cp <= 0xBFu) {
-        return cp == 0xAAu || cp == 0xB2u || cp == 0xB3u || cp == 0xB5u || cp == 0xB9u ||
-               cp == 0xBAu || (cp >= 0xBCu && cp <= 0xBEu);
-    }
-    if (cp == 0xD7u || cp == 0xF7u) return false;
-    if (cp >= 0x0300u && cp <= 0x036Fu) return false; // combining diacritical marks
-    if (cp >= 0x2000u && cp <= 0x2BFFu) return false; // general punctuation, arrows, math, box drawing
-    if (cp >= 0x3000u && cp <= 0x303Fu) {
-        return (cp >= 0x3005u && cp <= 0x3007u) ||
-               (cp >= 0x3021u && cp <= 0x3029u) ||
-               (cp >= 0x3031u && cp <= 0x3035u) ||
-               (cp >= 0x3038u && cp <= 0x303Cu);
-    }
-    if (cp >= 0xFF00u && cp <= 0xFF0Fu) return false;
-    if (cp >= 0xFF1Au && cp <= 0xFF20u) return false;
-    if (cp >= 0xFF3Bu && cp <= 0xFF40u) return false;
-    if (cp >= 0xFF5Bu && cp <= 0xFF65u) return false;
-    if (cp >= 0x1F000u && cp <= 0x1FAFFu) return false; // emoji & pictographs
-    return true;
+    constexpr size_t kN = sizeof(prism::unicode_data::kPyWordRanges) / sizeof(prism::unicode_data::kPyWordRanges[0]);
+    return prism::unicode_data::cp_in_ranges(prism::unicode_data::kPyWordRanges, kN, cp);
+}
+
+// Exact Python 3.15 Unicode `\d` (re decimal digits, 72 intervals).
+inline bool is_py_decimal_cp(uint32_t cp) noexcept {
+    if (cp < 0x80u) return is_ascii_digit(static_cast<uint8_t>(cp));
+    constexpr size_t kN = sizeof(prism::unicode_data::kPyDecimalRanges) / sizeof(prism::unicode_data::kPyDecimalRanges[0]);
+    return prism::unicode_data::cp_in_ranges(prism::unicode_data::kPyDecimalRanges, kN, cp);
+}
+
+// Exact Python 3.15 `str.isdigit()` (91 intervals).
+inline bool is_py_isdigit_cp(uint32_t cp) noexcept {
+    if (cp < 0x80u) return is_ascii_digit(static_cast<uint8_t>(cp));
+    constexpr size_t kN = sizeof(prism::unicode_data::kPyIsDigitRanges) / sizeof(prism::unicode_data::kPyIsDigitRanges[0]);
+    return prism::unicode_data::cp_in_ranges(prism::unicode_data::kPyIsDigitRanges, kN, cp);
 }
 
 // Simple iterative insertion/heap-sort helper (no <algorithm> dependency needed for WASM).

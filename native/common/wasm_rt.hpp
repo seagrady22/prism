@@ -170,6 +170,12 @@ inline double bits_to_double(uint64_t u) noexcept {
 // High-precision IEEE-754 log2(x) for x > 0 (error < 1e-15 across normal & subnormal range).
 inline double log2_d(double x) noexcept {
 #if defined(__wasm__)
+    if (!(x == x)) {
+        return x; // NaN
+    }
+    if (x == __builtin_inf()) {
+        return x;
+    }
     if (x <= 0.0) {
         return x == 0.0 ? -__builtin_inf() : __builtin_nan("");
     }
@@ -188,10 +194,14 @@ inline double log2_d(double x) noexcept {
         m *= 0.5;
         exp += 1;
     }
-    // ln(m) = 2 * atanh(z) = 2*z*(1 + z^2/3 + z^4/5 + z^6/7 + z^8/9 + z^10/11 + z^12/13)
+    // ln(m) = 2 * atanh(z) = 2*z*sum_{k=0}^{10} z^(2k)/(2k+1); remainder < 2e-17 at |z| <= 0.1716.
     const double z = (m - 1.0) / (m + 1.0);
     const double z2 = z * z;
-    double poly = 1.0 / 13.0;
+    double poly = 1.0 / 21.0;
+    poly = poly * z2 + 1.0 / 19.0;
+    poly = poly * z2 + 1.0 / 17.0;
+    poly = poly * z2 + 1.0 / 15.0;
+    poly = poly * z2 + 1.0 / 13.0;
     poly = poly * z2 + 1.0 / 11.0;
     poly = poly * z2 + 1.0 / 9.0;
     poly = poly * z2 + 1.0 / 7.0;

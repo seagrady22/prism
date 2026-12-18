@@ -361,6 +361,12 @@ void run_error_checks() {
     uint32_t dummy_c[2] = {0, 0}, dummy_n[2] = {0, 0}, dummy_o[3] = {0, 0, 0};
     size_t ns = 0;
     assert(prism_tarjan_sccs(1, bad_rp, dummy_c, dummy_n, 2, dummy_o, 3, &ns) == PRISM_ERR_INVALID_ARG);
+    uint32_t nonzero_rp[2] = {1, 1};
+    assert(prism_tarjan_sccs(1, nonzero_rp, dummy_c, dummy_n, 2, dummy_o, 3, &ns) == PRISM_ERR_INVALID_ARG);
+    PrismBytes bad_el[1] = {PrismBytes{nullptr, 4}};
+    PrismPostureResult pr_ok{};
+    pr_ok.struct_size = sizeof(pr_ok);
+    assert(prism_assess_security_posture(bad_el, bad_el, nullptr, 1, 0, 0, 5, &pr_ok, nullptr, 0, nullptr, 0) == PRISM_ERR_INVALID_ARG);
 }
 
 } // namespace

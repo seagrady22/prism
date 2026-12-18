@@ -713,3 +713,116 @@ def test_live_oracle_gap_supplements(tmp_path: Path) -> None:
     assert dict(extract_ast_seam_edges(extract_skeleton(s_c, "c.py"), {"c.py": s_c})[0]) == {}
     s_cs = s_c.replace("except Exception:", "except* Exception:")
     assert dict(extract_ast_seam_edges(extract_skeleton(s_cs, "c.py"), {"c.py": s_cs})[0]) == {"c.py::caller": [("c.py::helper", "local_call:helper")]}
+
+
+def test_native_review_regressions(native_lib) -> None:
+    """Regressions for bugs found during skeptical review (suffixes, Unicode tables, FMA, null-ptr, CSR)."""
+    # 1. infer_se_band: exact 14 test suffixes + _test.go negative check
+    se_paths = [
+        "a_test.py", "a_test.rs", "a_test.cpp", "a_test.cc", "a_test.h", "a_test.hpp",
+        "a.test.ts", "a.test.tsx", "a.test.js", "a.test.mjs",
+        "a.spec.ts", "a.spec.tsx", "a.spec.js", "a.spec.mjs",
+        "a_test.go",
+    ]
+    pa, kp = _make_pb_array(se_paths)
+    ea, ke = _make_pb_array([""] * len(se_paths))
+    out_b = (ctypes.c_uint8 * len(se_paths))()
+    assert native_lib.prism_infer_se_band_batch(pa, ea, len(se_paths), out_b) == PRISM_OK
+    for i, p in enumerate(se_paths):
+        assert SE_BIN_KEYS[out_b[i]] == infer_se_band(p), p
+    del kp, ke
+
+    # 2. assess_security_posture: C++/JS test posture parity + per-element null pointer guard
+    for sources in (
+        {"a_test.cc": "TEST(X, Y) { EXPECT_EQ(1, 1); }\n" * 5, "a.cc": "int f() { return 1; }\n" * 10},
+        {"a.test.js": "test('x', () => expect(1).toBe(1));\n" * 5, "a.js": "export const f = () => 1;\n" * 10},
+        {"a_test.go": "func TestX(t *testing.T) {}\n" * 5, "a.go": "func f() int { return 1 }\n" * 10},
+    ):
+        paths = sorted(sources)
+        srcs = [sources[p] for p in paths]
+        pa, kp = _make_pb_array(paths)
+        sa, ks = _make_pb_array(srcs)
+        fd = (ctypes.c_uint32 * len(paths))()
+        pr = PrismPostureResult()
+        pr.struct_size = ctypes.sizeof(PrismPostureResult)
+        hs = (PrismPostureHotspot * 5)()
+        tbhs = (PrismPostureHotspot * 5)()
+        assert native_lib.prism_assess_security_posture(
+            pa, sa, fd, len(paths), 0, 0, 5, ctypes.byref(pr), hs, 5, tbhs, 5
+        ) == PRISM_OK
+        _assert_posture_equal(pr, assess_security_posture(sources), hs, tbhs, paths)
+        del kp, ks
+
+    bad_pa = (PrismBytes * 2)(PrismBytes(None, 5), PrismBytes(None, 5))
+    bad_sa = (PrismBytes * 2)(PrismBytes(None, 5), PrismBytes(None, 5))
+    pr_null = PrismPostureResult()
+    pr_null.struct_size = ctypes.sizeof(PrismPostureResult)
+    assert native_lib.prism_assess_security_posture(
+        bad_pa, bad_sa, None, 2, 0, 0, 5, ctypes.byref(pr_null), None, 0, None, 0
+    ) == PRISM_ERR_INVALID_ARG
+
+    # 3. tarjan_sccs: reject row_ptr[0] != 0
+    rp_bad = (ctypes.c_uint32 * 3)(5, 5, 5)
+    ci_bad = (ctypes.c_uint32 * 5)(0, 0, 0, 0, 0)
+    on = (ctypes.c_uint32 * 2)()
+    oo = (ctypes.c_uint32 * 3)()
+    ns = ctypes.c_size_t(0)
+    assert native_lib.prism_tarjan_sccs(2, rp_bad, ci_bad, on, 2, oo, 3, ctypes.byref(ns)) == PRISM_ERR_INVALID_ARG
+
+    # 4. novelty_crest: FMA boundary regression (matches pip corpus 0.2966 and 0.7437)
+    # Build exact n=2000, uniq=615, long=553 -> 0.2966 (not 0.2967 under ARM64 FMA!)
+    long_uniq = [f"longword_{i:03d}" for i in range(553)]
+    short_uniq = [f"s{i:02d}" for i in range(62)]
+    fma_txt = " ".join(long_uniq + short_uniq + ["s00"] * (2000 - 615))
+    sb, ks = _pb_one(fma_txt)
+    nc_out = (ctypes.c_double * 1)()
+    assert native_lib.prism_novelty_crest_batch(ctypes.byref(sb), 1, nc_out) == PRISM_OK
+    assert nc_out[0] == _novelty_crest(fma_txt) == 0.2966
+    del ks
+    fma_txt2 = " ".join([f"longword{i}" for i in range(4)] + ["aaa", "bbb", "ccc", "ccc"])
+    sb2, ks2 = _pb_one(fma_txt2)
+    assert native_lib.prism_novelty_crest_batch(ctypes.byref(sb2), 1, nc_out) == PRISM_OK
+    assert nc_out[0] == _novelty_crest(fma_txt2) == 0.7437
+    del ks2
+
+    # 5. compute_text_spectrum & classify_pole: Unicode decimal digits (\d) and str.isdigit()
+    for txt in ("x = ၀\n", "၀၀.၁၂ + ٢ + β\n", "a = ² + ①\n"):
+        sb, ks = _pb_one(txt)
+        pb, kp = _pb_one("a.py")
+        sp = PrismSpectrumResult()
+        sp.struct_size = ctypes.sizeof(PrismSpectrumResult)
+        assert native_lib.prism_compute_text_spectrum(sb, pb, ctypes.byref(sp)) == PRISM_OK
+        py = _compute_text_spectrum(txt, "a.py")
+        assert sp.lex_tokens == py["lex_tokens"]
+        assert sp.semantic_tokens == py["semantic_tokens"]
+        assert sp.shannon_entropy_h == py["shannon_entropy_h"]
+        for pi, pn in enumerate(_POLES_12):
+            assert sp.pole_shares[pi] == py["pole_shares"][pn], (txt, pn)
+        del ks, kp
+    for tok in ("၀", "٢", "²", "①"):
+        tb, kt = _pb_one(tok)
+        pid = ctypes.c_uint8(255)
+        assert native_lib.prism_classify_pole(tb, ctypes.byref(pid)) == PRISM_OK
+        assert _POLES_12[pid.value] == _stdlib_classify_pole(tok)
+        del kt
+
+    # 6. LLM content hits: exact Unicode \w (incl. BOM U+FEFF) + vertex_hint plain lowercase
+    for s in (
+        "ppo\ufeffeval_suite", "ppo\u0903eval_suite", "ppo\u02d8eval_suite",
+        "ppo\u2160eval_suite", "ppo\u2460eval_suite", "ppo\u309b", "ppo\u0387",
+        "ppo\u037e", "ppo\u104b", "ppo\u1361", "ppo\u169b", "ppo\u2e2e",
+        "ppo\ua92e", "ppo\ufe50", "ppo\ufe63", "ppo\U00010100",
+    ):
+        sb, ks = _pb_one(s)
+        out_c = (ctypes.c_uint32 * 12)()
+        assert native_lib.prism_count_llm_content_hits(sb, out_c) == PRISM_OK
+        assert list(out_c) == list(_count_llm_content_hits(s)), repr(s)
+        del ks
+
+    pa, kp = _make_pb_array(["a/x.py"])
+    ea, ke = _make_pb_array([""])
+    va, kv = _make_pb_array(["data\u017fet"])
+    out_lb = (ctypes.c_uint8 * 1)()
+    assert native_lib.prism_infer_llm_band_batch(pa, ea, ea, va, 1, out_lb) == PRISM_OK
+    assert SE_BIN_KEYS[out_lb[0]] == infer_llm_band("a/x.py", "", vertex_hint="data\u017fet") == "MODEL"
+    del kp, ke, kv
