@@ -40,6 +40,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import _utf8_output, _utf8_stdio
 from prism.eidophone import (
     blind_laplacian_poles,
     find_fiedler_hinge_scissors,
@@ -709,7 +710,8 @@ def compute_git_evolutionary_ms(
         rev_proc = subprocess.run(
             ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "--count", "HEAD"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
@@ -724,7 +726,8 @@ def compute_git_evolutionary_ms(
             rev_list = subprocess.run(
                 ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "HEAD"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout_s,
                 check=False,
             )
@@ -742,7 +745,8 @@ def compute_git_evolutionary_ms(
         proc = subprocess.run(
             log_cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
@@ -751,7 +755,9 @@ def compute_git_evolutionary_ms(
             fallback_cmd = ["git", "-C", str(root), "log", f"-n{max(1, int(max_commits))}", "--numstat", "--format=COMMIT:%H"]
             if len(norm_paths) <= 48:
                 fallback_cmd.extend(["--", *norm_paths])
-            proc = subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+            proc = subprocess.run(
+                fallback_cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False
+            )
 
         if proc.returncode == 0:
             git_ok = True
@@ -1091,6 +1097,7 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     ap = argparse.ArgumentParser(prog="python3 -m prism.bio_primitives", description="Bio-inspired Prism diagnostics.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -1110,7 +1117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         txt = Path(args.file).read_text(encoding="utf-8", errors="replace")
         print(json.dumps(blind_laplacian_poles(txt), indent=2, ensure_ascii=False))
     elif args.cmd == "diff-blast":
-        txt = Path(args.file).read_text(encoding="utf-8", errors="replace") if args.file else sys.stdin.read()
+        txt = Path(args.file).read_text(encoding="utf-8", errors="replace") if args.file else _utf8_stdio(sys.stdin, "replace").read()
         print(json.dumps(score_diff_blast_radius(txt), indent=2))
     elif args.cmd == "git-evo":
         print(json.dumps(compute_git_evolutionary_ms(args.repo, args.paths, max_commits=args.commits), indent=2))
