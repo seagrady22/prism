@@ -39,6 +39,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
+from prism._safe_io import _utf8_output
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
@@ -1956,6 +1957,7 @@ def _walk(path: Path) -> Iterator[Path]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="python -m prism",
         description="Print a token skeleton of code and Markdown files: one line per entry, with its line range.",

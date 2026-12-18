@@ -1033,7 +1033,8 @@ def analyze_modal_mismatch(
             ["git", "log", f"-n{max_commits}", "--name-only", "--pretty=format:===COMMIT==="],
             cwd=str(root_p),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
     except (OSError, subprocess.SubprocessError):

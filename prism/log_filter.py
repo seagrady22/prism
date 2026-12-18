@@ -19,6 +19,7 @@ import re
 import sys
 from typing import Any
 
+from prism._safe_io import _utf8_output, _utf8_stdio
 from prism.skeleton import estimate_tokens
 
 __all__ = ["compress_log", "detect_log_kind", "main"]
@@ -218,16 +219,16 @@ def _compress_bash(lines: list[str]) -> tuple[list[str], int]:
 
 
 def _utf8_len(text: str) -> int:
-    return len(text.encode("utf-8"))
+    return len(text.encode("utf-8", "replace"))  # a byte that was not UTF-8 counts as one
 
 
 def _truncate_utf8_right(text: str, max_bytes: int) -> str:
     if max_bytes <= 0:
         return ""
-    raw = text.encode("utf-8")
+    raw = text.encode("utf-8", "replace")
     if len(raw) <= max_bytes:
         return text
-    return raw[:max_bytes].decode("utf-8", errors="ignore")
+    return text[: len(raw[:max_bytes].decode("utf-8", errors="ignore"))]
 
 
 def _truncate_failure_line(line: str, max_bytes: int, match: re.Match[str]) -> str:
@@ -244,7 +245,7 @@ def _truncate_failure_line(line: str, max_bytes: int, match: re.Match[str]) -> s
         if sep >= 0 and _utf8_len(line[sep : match.start()]) <= prefix_budget:
             start = sep
         else:
-            lead = line[: match.start()].encode("utf-8")
+            lead = line[: match.start()].encode("utf-8", "replace")
             tail_lead = lead[-prefix_budget:].decode("utf-8", errors="ignore") if prefix_budget else ""
             start = match.start() - len(tail_lead)
         trimmed = "..." + line[start:]
@@ -392,6 +393,7 @@ def compress_log(
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(
         prog="python3 -m prism.log_filter",
         description="Compress noisy pytest/compiler/bash stdout on a pipe before LLM ingestion.",
@@ -401,7 +403,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stats", action="store_true", help="Append compression ratio footer line.")
     args = parser.parse_args(argv)
 
-    raw = sys.stdin.read()
+    # A log need not be UTF-8. With the same handler on both ends, any other byte passes through unchanged.
+    raw = _utf8_stdio(sys.stdin, "surrogateescape").read()
+    _utf8_stdio(sys.stdout, "surrogateescape")
     res = compress_log(raw, kind=args.kind, max_tokens=args.max_tokens)
     if res["output"]:
         sys.stdout.write(res["output"] + "\n")

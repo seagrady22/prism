@@ -114,7 +114,8 @@ class WorktreeTransactionScope:
             p = subprocess.run(
                 ["git", "-C", str(self.worktree_path), "rev-parse", "HEAD"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
             )
             if p.returncode == 0:
@@ -131,13 +132,15 @@ class WorktreeTransactionScope:
         r1 = subprocess.run(
             ["git", "-C", str(self.worktree_path), "reset", "--hard", target],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
         r2 = subprocess.run(
             ["git", "-C", str(self.worktree_path), "clean", "-fd"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
         self.rolled_back = r1.returncode == 0 and r2.returncode == 0
