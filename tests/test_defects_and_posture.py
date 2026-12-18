@@ -2641,6 +2641,15 @@ def test_tarfile_pep706_extraction_filter_attribute_guard() -> None:
             "        if count:\n"
             "            t.extractall(dest)\n"
         ),
+        "scanpy_for_iter_tarfile_extract.py": (
+            "import tarfile\n"
+            "def extract_tar(src, dest):\n"
+            "    with tarfile.open(src) as f:\n"
+            "        f.extraction_filter = tarfile.data_filter\n"
+            "        for el in f:\n"
+            "            if not (dest / el.name).exists():\n"
+            "                f.extract(el, dest)\n"
+        ),
     }
     safe_hits = [
         f
@@ -3321,6 +3330,99 @@ def test_tarfile_pep706_extraction_filter_attribute_guard() -> None:
             "    t2.extract('a.txt', dest)\n",
             6,
         ),
+        "for_iter_loop_resets_filter.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n"
+            "            tf.extraction_filter = None\n",
+            6,
+        ),
+        "for_iter_with_handle_escape.py": (
+            "import tarfile\n"
+            "def f(src, dest, helper):\n"
+            "    with tarfile.open(src) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        helper(tf)\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            7,
+        ),
+        "for_iter_rebinds_new_tarfile.py": (
+            "import tarfile\n"
+            "def f(src, src2, dest):\n"
+            "    with tarfile.open(src) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf = tarfile.open(src2)\n"
+            "            tf.extract(el, dest)\n",
+            7,
+        ),
+        "for_iter_custom_tarinfo_callback.py": (
+            "import tarfile\n"
+            "def f(src, dest, EvilTarInfo):\n"
+            "    with tarfile.open(src, tarinfo=EvilTarInfo) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            6,
+        ),
+        "for_iter_opaque_kwargs_tar_open.py": (
+            "import tarfile\n"
+            "def f(src, dest, opts):\n"
+            "    with tarfile.open(src, **opts) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            6,
+        ),
+        "for_iter_fileobj_kwarg.py": (
+            "import tarfile\n"
+            "def f(fp, dest):\n"
+            "    with tarfile.open(fileobj=fp) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            6,
+        ),
+        "for_iter_three_positional_args.py": (
+            "import tarfile\n"
+            "def f(src, fp, dest):\n"
+            "    with tarfile.open(src, 'r', fp) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            6,
+        ),
+        "for_iter_starred_args.py": (
+            "import tarfile\n"
+            "def f(args, dest):\n"
+            "    with tarfile.open(*args) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            6,
+        ),
+        "for_iter_tarinfo_class_mutation.py": (
+            "import tarfile\n"
+            "tarfile.TarFile.tarinfo = EvilTarInfo\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as tf:\n"
+            "        tf.extraction_filter = tarfile.data_filter\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            7,
+        ),
+        "for_iter_without_filter.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as tf:\n"
+            "        for el in tf:\n"
+            "            tf.extract(el, dest)\n",
+            5,
+        ),
     }
     unsafe_sources = {k: v[0] for k, v in unsafe_cases.items()}
     expected_pairs = {(k, v[1]) for k, v in unsafe_cases.items()}
@@ -3378,6 +3480,658 @@ def test_mutate_dict_during_iteration_ignores_parameterized_keys() -> None:
     }
     hits = [f for f in scan_python_defects(buggy) if f["scar_type"] == "mutate_dict_during_iteration"]
     assert {(h["file"], h["line"]) for h in hits} == {("dict_views.py", 3), ("dict_views.py", 6)}
+
+
+def test_realpath_wraps_abspath_or_normpath_and_zipfile_nul_truncation() -> None:
+    """Lessons from flet-dev/flet#7204 + Astra adversarial scoping probes."""
+    buggy = {
+        "paths.py": (
+            "import os\n"
+            "import os.path as op\n"
+            "from os.path import abspath, normpath, realpath\n"
+            "from pathlib import Path\n"
+            "def f(p):\n"
+            "    a = os.path.realpath(os.path.abspath(p))\n"
+            "    b = os.path.realpath(os.path.normpath(p))\n"
+            "    c = realpath(abspath(p))\n"
+            "    d = Path(os.path.abspath(p)).resolve()\n"
+            "    e = op.realpath(op.abspath(p))\n"
+            "    return a, b, c, d, e\n"
+            "class C:\n"
+            "    op = object()\n"
+            "    def m(self, p):\n"
+            "        return op.realpath(op.abspath(p))\n"
+            "if True:\n"
+            "    def cond_f(p):\n"
+            "        return realpath(abspath(p))\n"
+        ),
+        "zip_check.py": (
+            "import zipfile\n"
+            "def check_a(path, raw, flag):\n"
+            "    with zipfile.ZipFile(path) as zf:\n"
+            "        for name in zf.namelist():\n"
+            "            if raw:\n"
+            "                name = raw\n"
+            "                if flag:\n"
+            "                    continue\n"
+            "                else:\n"
+            "                    break\n"
+            "            if '\\x00' in name:\n"
+            "                raise ValueError('nul')\n"
+            "            name = name.strip()\n"
+            "def check_b(zf: zipfile.ZipFile):\n"
+            "    for info in zf.infolist():\n"
+            "        if '\\x00' in info.filename:\n"
+            "            raise ValueError('nul')\n"
+            "def check_enum_and_any(path):\n"
+            "    with zipfile.ZipFile(path) as zf:\n"
+            "        for _, name in enumerate(zf.namelist()):\n"
+            "            for _ in ():\n"
+            "                pass\n"
+            "            else:\n"
+            "                if '\\x00' in name:\n"
+            "                    raise ValueError('nul')\n"
+            "        if any('\\x00' in n for n in zf.namelist()):\n"
+            "            raise ValueError('nul')\n"
+            "        _ = [v for n in zf.namelist() for v in ('\\x00' in n,)]\n"
+        ),
+    }
+    hits = scan_python_defects(buggy, max_findings=50)
+    rp_hits = {(h["file"], h["line"]) for h in hits if h["scar_type"] == "realpath_wraps_abspath_or_normpath"}
+    assert rp_hits == {
+        ("paths.py", 6),
+        ("paths.py", 7),
+        ("paths.py", 8),
+        ("paths.py", 9),
+        ("paths.py", 10),
+        ("paths.py", 15),
+        ("paths.py", 18),
+    }
+    zip_hits = {(h["file"], h["line"]) for h in hits if h["scar_type"] == "zipfile_nul_check_on_truncated_filename"}
+    assert zip_hits == {
+        ("zip_check.py", 11),
+        ("zip_check.py", 16),
+        ("zip_check.py", 24),
+        ("zip_check.py", 26),
+        ("zip_check.py", 28),
+    }
+
+    clean = {
+        "safe_paths.py": (
+            "import os\n"
+            "import os.path as op\n"
+            "from os.path import abspath, realpath\n"
+            "from pathlib import Path\n"
+            "def ok(p):\n"
+            "    return os.path.realpath(p), os.path.abspath(os.path.realpath(p)), Path(p).resolve()\n"
+            "def custom_path_param(path, p):\n"
+            "    return path.realpath(path.abspath(p))\n"
+            "def shadowed_imports(os, realpath, Path, p):\n"
+            "    return os.path.realpath(os.path.abspath(p)), realpath(abspath(p)), Path(abspath(p)).resolve()\n"
+            "def locally_rebound(p):\n"
+            "    realpath = lambda x: x\n"
+            "    return realpath(abspath(p))\n"
+            "def for_loop_shadow(paths, p):\n"
+            "    for op in paths:\n"
+            "        op.realpath(op.abspath(p))\n"
+            "def comp_shadow(plugins, p):\n"
+            "    return [op.realpath(op.abspath(p)) for op in plugins]\n"
+            "def match_shadow(raw, p):\n"
+            "    match raw:\n"
+            "        case op:\n"
+            "            return op.realpath(op.abspath(p))\n"
+        ),
+        "safe_zip.py": (
+            "import zipfile\n"
+            "class Catalog:\n"
+            "    def namelist(self): return ['a']\n"
+            "def check_ok(path, raw):\n"
+            "    with zipfile.ZipFile(path) as zf:\n"
+            "        for info in zf.infolist():\n"
+            "            if '\\x00' in info.orig_filename:\n"
+            "                raise ValueError('nul')\n"
+            "        for name in zf.namelist():\n"
+            "            name = name + '_raw'\n"
+            "            if '\\x00' in name:\n"
+            "                raise ValueError('nul')\n"
+            "        for n in zf.namelist():\n"
+            "            _ = any('\\x00' in n for n in raw)\n"
+            "            _ = (lambda n: '\\x00' in n)(raw)\n"
+            "            match raw:\n"
+            "                case n if '\\x00' in n:\n"
+            "                    pass\n"
+            "            try:\n"
+            "                pass\n"
+            "            except Exception:\n"
+            "                pass\n"
+            "            else:\n"
+            "                n = raw\n"
+            "            if '\\x00' in n:\n"
+            "                raise ValueError('nul')\n"
+            "        for n in zf.namelist():\n"
+            "            try:\n"
+            "                n = raw\n"
+            "                raise ValueError\n"
+            "            except ValueError:\n"
+            "                if '\\x00' in n:\n"
+            "                    raise ValueError('nul')\n"
+            "            else:\n"
+            "                if '\\x00' in n:\n"
+            "                    raise ValueError('nul')\n"
+            "            finally:\n"
+            "                if '\\x00' in n:\n"
+            "                    pass\n"
+            "        for n in zf.namelist():\n"
+            "            try:\n"
+            "                if raw:\n"
+            "                    n = raw\n"
+            "                    continue\n"
+            "            finally:\n"
+            "                if '\\x00' in n:\n"
+            "                    pass\n"
+            "        for n in zf.namelist():\n"
+            "            try:\n"
+            "                pass\n"
+            "            except ValueError:\n"
+            "                pass\n"
+            "            else:\n"
+            "                n = raw\n"
+            "            finally:\n"
+            "                if '\\x00' in n:\n"
+            "                    raise ValueError('nul')\n"
+            "        for n in zf.namelist():\n"
+            "            try:\n"
+            "                pass\n"
+            "            except ValueError:\n"
+            "                n = raw\n"
+            "                continue\n"
+            "            finally:\n"
+            "                n = raw\n"
+            "            if '\\x00' in n:\n"
+            "                raise ValueError('nul')\n"
+            "        for n in zf.namelist():\n"
+            "            try:\n"
+            "                raise ValueError\n"
+            "            except ((n := raw) and ValueError):\n"
+            "                pass\n"
+            "            finally:\n"
+            "                if '\\x00' in n:\n"
+            "                    raise ValueError('nul')\n"
+            "        if any('\\x00' in n for n in zf.namelist() for n in raw):\n"
+            "            raise ValueError('nul')\n"
+            "        return [n for n in zf.namelist() if n.endswith('.py')]\n"
+            "def check_unrelated_catalog(cat: Catalog):\n"
+            "    for name in cat.namelist():\n"
+            "        if '\\x00' in name:\n"
+            "            raise ValueError('nul')\n"
+            "def check_rebound_annotated_zip(z: zipfile.ZipFile, catalogs):\n"
+            "    for z in catalogs:\n"
+            "        for n in z.namelist():\n"
+            "            if '\\x00' in n:\n"
+            "                raise ValueError('nul')\n"
+        ),
+        "non_zip.py": (
+            "def f(obj):\n"
+            "    for name in obj.namelist():\n"
+            "        if '\\x00' in name:\n"
+            "            raise ValueError('nul')\n"
+        ),
+        "dunder_file_bootstrap.py": (
+            "import os.path, sys\n"
+            "from pathlib import Path\n"
+            "if not getattr(sys, 'frozen', False):\n"
+            "    p1 = os.path.realpath(os.path.abspath(__file__))\n"
+            "    p2 = Path(os.path.normpath(__file__)).resolve()\n"
+            "class CleanClassLambdaAndComp:\n"
+            "    fn = lambda: os.path.realpath(os.path.abspath(__file__))\n"
+            "    vals = [os.path.realpath(os.path.abspath(__file__)) for _ in (1,)]\n"
+        ),
+    }
+    clean_hits = [
+        h
+        for h in scan_python_defects(clean, max_findings=50)
+        if h["scar_type"] in ("realpath_wraps_abspath_or_normpath", "zipfile_nul_check_on_truncated_filename")
+    ]
+    assert clean_hits == [], f"Unexpected false positives: {clean_hits}"
+
+    tainted_dunder_file = {
+        "param_shadow.py": (
+            "import os\n"
+            "def f(__file__):\n"
+            "    return os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "global_mutate.py": (
+            "import os\n"
+            "def set_f(p):\n"
+            "    global __file__\n"
+            "    __file__ = p\n"
+            "def read_f():\n"
+            "    return os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "globals_dict_mutate.py": (
+            "import os\n"
+            "def f(k, p):\n"
+            "    g = globals()\n"
+            "    g[k] = p\n"
+            "    return os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "locals_kw_update.py": (
+            "import os\n"
+            "locals().update(__file__=value)\n"
+            "p = os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "exec_mutate.py": (
+            "import os\n"
+            "exec('__file__ = value')\n"
+            "p = os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "sys_modules_setattr.py": (
+            "import os, sys\n"
+            "m = sys.modules[__name__]\n"
+            "setattr(m, k, p)\n"
+            "out = os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "star_import.py": (
+            "import os\n"
+            "from helper import *\n"
+            "out = os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "starred_getattr.py": (
+            "import os\n"
+            "def f(pair):\n"
+            "    g = getattr(*pair, 'frozen')\n"
+            "    return os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "operator_attrgetter.py": (
+            "import operator, os\n"
+            "def f(fn):\n"
+            "    g = operator.attrgetter('__globals__')(fn)\n"
+            "    return os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "mock_patch_object.py": (
+            "import os\n"
+            "from unittest.mock import patch\n"
+            "def f(mod, k, p):\n"
+            "    with patch.object(mod, k, p):\n"
+            "        return os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "dunder_getattribute.py": (
+            "import os\n"
+            "def f(k, p):\n"
+            "    f.__getattribute__('__globals__')[k] = p\n"
+            "    return os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "match_class_globals.py": (
+            "import os\n"
+            "def f(): pass\n"
+            "match f:\n"
+            "    case object(__globals__=g):\n"
+            "        g.update(overrides)\n"
+            "out = os.path.realpath(os.path.abspath(__file__))\n"
+        ),
+        "metaclass_prepare.py": (
+            "import os\n"
+            "class C(metaclass=Meta):\n"
+            "    out = os.path.realpath(os.path.abspath(__file__))\n"
+            "    @dec(os.path.realpath(os.path.abspath(__file__)))\n"
+            "    def f(self, p=os.path.realpath(os.path.abspath(__file__))):\n"
+            "        return p\n"
+            "    xs = [y for y in (os.path.realpath(os.path.abspath(__file__)),)]\n"
+        ),
+        "class_shadow_non_enclosing.py": (
+            "import os\n"
+            "class C:\n"
+            "    os = None\n"
+            "    f = lambda p: os.path.realpath(os.path.abspath(p))\n"
+            "    xs = [os.path.realpath(os.path.abspath(p)) for p in ps]\n"
+        ),
+        "joined_untrusted.py": (
+            "import os\n"
+            "def f(user):\n"
+            "    return os.path.realpath(os.path.abspath(os.path.join(__file__, user)))\n"
+        ),
+    }
+    tainted_hits = {
+        (h["file"], h["line"])
+        for h in scan_python_defects(tainted_dunder_file, max_findings=50)
+        if h["scar_type"] == "realpath_wraps_abspath_or_normpath"
+    }
+    assert tainted_hits == {
+        ("param_shadow.py", 3),
+        ("global_mutate.py", 6),
+        ("globals_dict_mutate.py", 5),
+        ("locals_kw_update.py", 3),
+        ("exec_mutate.py", 3),
+        ("sys_modules_setattr.py", 4),
+        ("star_import.py", 3),
+        ("starred_getattr.py", 4),
+        ("operator_attrgetter.py", 4),
+        ("mock_patch_object.py", 5),
+        ("dunder_getattribute.py", 4),
+        ("match_class_globals.py", 6),
+        ("metaclass_prepare.py", 3),
+        ("metaclass_prepare.py", 4),
+        ("metaclass_prepare.py", 5),
+        ("metaclass_prepare.py", 7),
+        ("class_shadow_non_enclosing.py", 4),
+        ("class_shadow_non_enclosing.py", 5),
+        ("joined_untrusted.py", 3),
+    }
+
+
+def test_double_os_close_recognizes_boolean_closed_flag() -> None:
+    """Lesson from crewAIInc/crewAI token_manager.py + Astra adversarial probes."""
+    clean = {
+        "token_manager.py": (
+            "import os, tempfile\n"
+            "def atomic_write(d, data, dst):\n"
+            "    fd, tmp = tempfile.mkstemp(dir=d)\n"
+            "    fd_closed = False\n"
+            "    try:\n"
+            "        os.write(fd, data)\n"
+            "        os.close(fd)\n"
+            "        fd_closed = True\n"
+            "        os.chmod(tmp, 0o600)\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if not fd_closed:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "init_in_try_and_else_guard.py": (
+            "import os, tempfile\n"
+            "def atomic_write(d, data, dst):\n"
+            "    fd, tmp = tempfile.mkstemp(dir=d)\n"
+            "    try:\n"
+            "        fd_closed = False\n"
+            "        os.write(fd, data)\n"
+            "        os.close(fd)\n"
+            "        fd_closed = True\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if fd_closed:\n"
+            "            pass\n"
+            "        else:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "fd_open_flag.py": (
+            "import os, tempfile\n"
+            "def atomic_write(d, data, dst):\n"
+            "    fd, tmp = tempfile.mkstemp(dir=d)\n"
+            "    fd_open = True\n"
+            "    try:\n"
+            "        os.write(fd, data)\n"
+            "        os.close(fd)\n"
+            "        fd_open = False\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if fd_open:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+    }
+    assert [h for h in scan_python_defects(clean) if h["scar_type"] == "double_os_close_in_except"] == []
+
+    buggy = {
+        "inverted_flag.py": (
+            "import os, tempfile\n"
+            "def atomic_write(d, data, dst):\n"
+            "    fd, tmp = tempfile.mkstemp(dir=d)\n"
+            "    fd_closed = False\n"
+            "    try:\n"
+            "        os.write(fd, data)\n"
+            "        os.close(fd)\n"
+            "        fd_closed = True\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if fd_closed:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "match_reset_flag.py": (
+            "import os, tempfile\n"
+            "def atomic_write(d, data, dst):\n"
+            "    fd, tmp = tempfile.mkstemp(dir=d)\n"
+            "    closed = False\n"
+            "    try:\n"
+            "        os.close(fd)\n"
+            "        closed = True\n"
+            "        match False:\n"
+            "            case closed:\n"
+            "                pass\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if not closed:\n"
+            "            os.close(fd)\n"
+            "        raise\n"
+        ),
+        "close_in_if_cond.py": (
+            "import os, tempfile\n"
+            "def atomic_write(d, data, dst):\n"
+            "    fd, tmp = tempfile.mkstemp(dir=d)\n"
+            "    closed = False\n"
+            "    try:\n"
+            "        os.close(fd)\n"
+            "        closed = True\n"
+            "        os.replace(tmp, dst)\n"
+            "    except Exception:\n"
+            "        if os.close(fd) or not closed:\n"
+            "            pass\n"
+            "        raise\n"
+        ),
+    }
+    hits = [h for h in scan_python_defects(buggy) if h["scar_type"] == "double_os_close_in_except"]
+    assert {(h["file"], h["line"]) for h in hits} == {
+        ("inverted_flag.py", 12),
+        ("match_reset_flag.py", 14),
+        ("close_in_if_cond.py", 10),
+    }
+
+
+def test_bare_raise_allows_nested_stdlib_callback_classes() -> None:
+    """Nested stdlib logging.Handler / socketserver.BaseServer subclasses (e.g. celery QueueHandler)
+    are recognized when unshadowed, while outer-class/function/header shadowing fails closed."""
+    clean_cases = {
+        "celery_nested_queue_handler.py": (
+            "import logging\n"
+            "class TestWorkController:\n"
+            "    class QueueHandler(logging.handlers.QueueHandler):\n"
+            "        def handleError(self, record):\n"
+            "            if logging.raiseExceptions:\n"
+            "                raise\n"
+        ),
+        "nested_in_factory_func.py": (
+            "import logging\n"
+            "def make_handler():\n"
+            "    class StrictHandler(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "    return StrictHandler\n"
+        ),
+        "conditional_module_server.py": (
+            "import socketserver\n"
+            "if True:\n"
+            "    class CustomServer(socketserver.TCPServer):\n"
+            "        def handle_error(self, request, client_address):\n"
+            "            raise\n"
+        ),
+        "outer_method_local_does_not_shadow_nested_class.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    def __init__(self):\n"
+            "        logging = object()\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+        ),
+        "outer_class_body_does_not_shadow_inner_method_nested_class.py": (
+            "from logging import Handler\n"
+            "class Outer:\n"
+            "    Handler = object\n"
+            "    def make(self):\n"
+            "        class Sub(Handler):\n"
+            "            def handleError(self, record):\n"
+            "                raise\n"
+            "        return Sub\n"
+        ),
+    }
+    assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "bare_raise_outside_except"] == []
+
+    unsafe_cases = {
+        "outer_class_body_shadows_logging.py": (
+            "import logging\n"
+            "class Fake:\n"
+            "    Handler = object\n"
+            "class Outer:\n"
+            "    logging = Fake\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+        ),
+        "outer_class_nested_class_shadows_logging.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    class logging:\n"
+            "        Handler = object\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+        ),
+        "enclosing_func_rebinds_handler.py": (
+            "from logging import Handler\n"
+            "def make():\n"
+            "    if True:\n"
+            "        Handler = object\n"
+            "    class Sub(Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "    return Sub\n"
+        ),
+        "sibling_func_default_walrus_shadows.py": (
+            "from logging import Handler\n"
+            "def f(x=(Handler := object)):\n"
+            "    return x\n"
+            "class Sub(Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "class_base_walrus_shadows.py": (
+            "import logging\n"
+            "class Fake:\n"
+            "    Handler = object\n"
+            "class Sub((logging := Fake), logging.Handler):\n"
+            "    def handleError(self, record):\n"
+            "        raise\n"
+        ),
+        "nested_class_alias_handle_error.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "        cb = handleError\n"
+        ),
+        "nested_def_inside_nested_handle_error.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            def bad():\n"
+            "                raise\n"
+            "            return bad\n"
+        ),
+        "lambda_default_walrus_shadows.py": (
+            "from logging import Handler\n"
+            "def outer():\n"
+            "    def f(x=lambda y=(Handler := object): 0):\n"
+            "        return x\n"
+            "    class Sub(Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "    return Sub\n"
+        ),
+        "match_class_escapes_handle_error.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "def run(x):\n"
+            "    match x:\n"
+            "        case Outer.Sub(handleError=cb):\n"
+            "            cb(None)\n"
+        ),
+        "getattr_escapes_handle_error.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "getattr(Outer.Sub(), 'handleError')(None)\n"
+        ),
+        "methodcaller_escapes_handle_error.py": (
+            "import logging, operator\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "operator.methodcaller('handleError', None)(Outer.Sub())\n"
+        ),
+        "dotted_attrgetter_escapes_handle_error.py": (
+            "import logging, operator\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "operator.attrgetter('Sub.handleError')(Outer)(Outer.Sub(), None)\n"
+        ),
+        "generator_handle_error.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record):\n"
+            "            yield 1\n"
+            "            raise\n"
+        ),
+        "required_kwonly_handle_error.py": (
+            "import logging\n"
+            "class Outer:\n"
+            "    class Sub(logging.Handler):\n"
+            "        def handleError(self, record, *, extra):\n"
+            "            raise\n"
+        ),
+    }
+    expected_unsafe = {
+        ("outer_class_body_shadows_logging.py", 8),
+        ("outer_class_nested_class_shadows_logging.py", 7),
+        ("enclosing_func_rebinds_handler.py", 7),
+        ("sibling_func_default_walrus_shadows.py", 6),
+        ("class_base_walrus_shadows.py", 6),
+        ("nested_class_alias_handle_error.py", 5),
+        ("nested_def_inside_nested_handle_error.py", 6),
+        ("lambda_default_walrus_shadows.py", 7),
+        ("match_class_escapes_handle_error.py", 5),
+        ("getattr_escapes_handle_error.py", 5),
+        ("methodcaller_escapes_handle_error.py", 5),
+        ("dotted_attrgetter_escapes_handle_error.py", 5),
+        ("generator_handle_error.py", 6),
+        ("required_kwonly_handle_error.py", 5),
+    }
+    if sys.version_info >= (3, 12):
+        unsafe_cases["type_alias_shadows_handler.py"] = (
+            "from logging import Handler\n"
+            "def outer():\n"
+            "    type Handler = object\n"
+            "    class Sub(Handler):\n"
+            "        def handleError(self, record):\n"
+            "            raise\n"
+            "    return Sub\n"
+        )
+        expected_unsafe.add(("type_alias_shadows_handler.py", 6))
+    hits = [f for f in scan_python_defects(unsafe_cases) if f["scar_type"] == "bare_raise_outside_except"]
+    assert {(h["file"], h["line"]) for h in hits} == expected_unsafe
+
 
 
 

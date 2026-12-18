@@ -13,6 +13,7 @@ Designed for a 60-second "AHA" onboarding experience on any local repository:
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter
 import json
 import math
@@ -251,16 +252,22 @@ def run_repo_xray(
     active_ledger, ledger_meta = _resolve_guard_ledger(root, guard_ledger)
 
     sources = _collect_xray_sources(root, max_files=max_files)
-    compression = measure_compression_density(sources, hydrate_sample_n=12)
+    ast_cache: dict[str, ast.Module | None] = {}
 
-    # Structural & security scars
+    # Structural & security scars — extract skeletons once and share read-only ASTs across passes
     events_by_path = {
-        p: extract_llm_skeleton(src, p, reclassify_bands=False)
+        p: extract_llm_skeleton(src, p, reclassify_bands=False, _ast_cache=ast_cache)
         for p, src in sources.items()
     }
+    compression = measure_compression_density(
+        sources,
+        hydrate_sample_n=12,
+        raw_events_by_path=events_by_path,
+        _ast_cache=ast_cache,
+    )
     non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
-    policy_scars = scan_policy_scars(sources, max_findings=10)
-    ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger)
+    policy_scars = scan_policy_scars(sources, max_findings=10, _ast_cache=ast_cache)
+    ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger, _ast_cache=ast_cache)
 
     # Dependency graph spectral audit (for directories)
     spectral: dict[str, Any] | None = None
@@ -271,6 +278,8 @@ def run_repo_xray(
             max_files=max(max_files, 1000),
             min_degree=min_degree,
             max_open_triads=10,
+            _sources_cache=sources,
+            _ast_cache=ast_cache,
         )
 
     llm_active = bool(include_llm) if include_llm is not None else _detect_llm_repo(root, sources)
@@ -278,8 +287,8 @@ def run_repo_xray(
     dataset_scars: list[dict[str, Any]] = []
     yaml_saturation: dict[str, Any] | None = None
     if llm_active:
-        eval_scars = scan_eval_grader_scars(sources, max_findings=25, guard_ledger=active_ledger)
-        dataset_scars = scan_dataset_pipeline_scars(sources, max_findings=25)
+        eval_scars = scan_eval_grader_scars(sources, max_findings=25, guard_ledger=active_ledger, _ast_cache=ast_cache)
+        dataset_scars = scan_dataset_pipeline_scars(sources, max_findings=25, _ast_cache=ast_cache)
         if root.is_dir():
             tdir = _find_yaml_tasks_dir(root)
             if tdir is not None:

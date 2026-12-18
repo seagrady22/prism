@@ -96,11 +96,21 @@ def _scan_one_python_file(
     src: str,
     *,
     guard_ledger: Any = None,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
 ) -> list[dict[str, Any]]:
-    try:
-        tree = ast.parse(src, filename=path)
-    except SyntaxError:
-        return []
+    if _ast_cache is not None and path in _ast_cache:
+        tree = _ast_cache[path]
+        if tree is None:
+            return []
+    else:
+        try:
+            tree = ast.parse(src, filename=path)
+        except (SyntaxError, ValueError):
+            if _ast_cache is not None:
+                _ast_cache[path] = None
+            return []
+        if _ast_cache is not None:
+            _ast_cache[path] = tree
     flow = _PythonFlowState(path, src, tree, guard_ledger=guard_ledger)
     flow.run_prescan()
     return emit_ast_defects(flow)
@@ -111,6 +121,7 @@ def scan_python_defects(
     *,
     max_findings: int = 40,
     guard_ledger: Any = None,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 deterministic Python AST defect & security-boundary scar scanner.
 
@@ -122,7 +133,7 @@ def scan_python_defects(
     for path, src in sorted(sources_by_path.items()):
         if not path.endswith(".py") or _is_test_band(path):
             continue
-        out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger))
+        out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache))
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
     return out[:max_findings]

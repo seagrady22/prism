@@ -28,6 +28,7 @@ import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import math
+import os
 import pathlib
 import re
 import subprocess
@@ -229,22 +230,33 @@ def _iter_repo_files(
     bases = [root / s for s in include_subdirs] if include_subdirs else [root]
     found: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
+    skip_dirs = _SKIP_DIRS
+    exts = _SUPPORTED_GRAPH_EXTS
     for base in bases:
         if not base.exists():
             continue
-        for fp in base.rglob("*"):
-            if not fp.is_file() or fp.is_symlink():
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in skip_dirs and not d.startswith(".")
+            ]
+            dp = pathlib.Path(dirpath)
+            rel_dir_parts = dp.relative_to(root).parts
+            if any(pt in skip_dirs or pt.startswith(".") for pt in rel_dir_parts):
+                dirnames[:] = []
                 continue
-            rel_parts = fp.relative_to(root).parts
-            if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):
-                continue
-            if fp.suffix.lower() not in _SUPPORTED_GRAPH_EXTS:
-                continue
-            res = fp.resolve()
-            if res in seen:
-                continue
-            seen.add(res)
-            found.append(fp)
+            for fname in filenames:
+                dot = fname.rfind(".")
+                if dot <= 0 or fname[dot:].lower() not in exts:
+                    continue
+                fp = dp / fname
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                res = fp.resolve()
+                if res in seen:
+                    continue
+                seen.add(res)
+                found.append(fp)
     found.sort(key=lambda p: p.relative_to(root).as_posix())
     return found[:max_files]
 
@@ -257,33 +269,527 @@ def _py_mod_name(rel_posix: str) -> str:
     return ".".join(parts)
 
 
-def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
-    """Return `(base_mod, (sub_candidates...))` tuples so `from pkg import submod` links
-    directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`."""
+def _extract_py_imports_from_tree(tree: ast.Module, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Walk only compound statement blocks of `tree` (never expressions) for `Import`/`ImportFrom`."""
+    cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
+    out: list[tuple[str, tuple[str, ...]]] = []
+    stack: list[list[ast.stmt]] = [tree.body]
+    _Import = ast.Import
+    _ImportFrom = ast.ImportFrom
+    while stack:
+        stmts = stack.pop()
+        for node in stmts:
+            nt = type(node)
+            if nt is _Import:
+                for alias in node.names:
+                    if alias.name:
+                        out.append((alias.name, ()))
+            elif nt is _ImportFrom:
+                base = node.module or ""
+                if node.level > 0:
+                    pkg = cur_parts[: -node.level] if node.level <= len(cur_parts) else []
+                    base = ".".join(pkg + ([base] if base else []))
+                if base:
+                    subs = tuple(
+                        f"{base}.{alias.name}"
+                        for alias in node.names
+                        if alias.name and alias.name != "*"
+                    )
+                    out.append((base, subs))
+            else:
+                body = getattr(node, "body", None)
+                if isinstance(body, list):
+                    stack.append(body)
+                    orelse = getattr(node, "orelse", None)
+                    if orelse:
+                        stack.append(orelse)
+                    handlers = getattr(node, "handlers", None)
+                    if handlers:
+                        for h in handlers:
+                            if h.body:
+                                stack.append(h.body)
+                    finalbody = getattr(node, "finalbody", None)
+                    if finalbody:
+                        stack.append(finalbody)
+                else:
+                    cases = getattr(node, "cases", None)
+                    if cases:
+                        for mc in cases:
+                            if mc.body:
+                                stack.append(mc.body)
+    return out
+
+
+def _extract_py_imports_ast(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
     try:
         tree = ast.parse(txt)
     except (SyntaxError, ValueError):
         return []
-    cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
-    out: list[tuple[str, tuple[str, ...]]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name:
-                    out.append((alias.name, ()))
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level > 0:
-                pkg = cur_parts[: -node.level] if node.level <= len(cur_parts) else []
-                base = ".".join(pkg + ([base] if base else []))
-            if base:
-                subs = tuple(
-                    f"{base}.{alias.name}"
-                    for alias in node.names
-                    if alias.name and alias.name != "*"
-                )
-                out.append((base, subs))
-    return out
+    return _extract_py_imports_from_tree(tree, rel_posix)
+
+
+def _has_odd_backslashes(s: str, pos: int) -> bool:
+    c = 0
+    j = pos - 1
+    while j >= 0 and s[j] == "\\":
+        c += 1
+        j -= 1
+    return (c & 1) == 1
+
+
+def _has_unbalanced_ft_string(s: str, q_start: int, q_end: int, qlen: int) -> bool:
+    """Detect Python 3.12+ nested same-quote / ambiguous f/t-strings so we fail closed to `ast.parse`."""
+    p0 = q_start - 1
+    p1 = q_start - 2
+    pref = ""
+    if p0 >= 0 and s[p0] in "rRbBuUfFtT":
+        pref = s[p0].lower()
+        if p1 >= 0 and s[p1] in "rRbBuUfFtT":
+            pref = s[p1].lower() + pref
+            if p1 - 1 >= 0 and (s[p1 - 1].isalnum() or s[p1 - 1] == "_"):
+                return False
+        elif p0 - 1 >= 0 and (s[p0 - 1].isalnum() or s[p0 - 1] == "_"):
+            return False
+    if "f" not in pref and "t" not in pref:
+        return False
+    body = s[q_start + qlen : q_end - qlen]
+    if "{" not in body and "}" not in body:
+        return False
+    nb = len(body)
+    k = 0
+    depth = 0
+    gdepth = 0
+    in_spec = False
+    while k < nb:
+        ch = body[k]
+        if depth == 0:
+            if ch == "{":
+                if k + 1 < nb and body[k + 1] == "{":
+                    k += 2
+                    continue
+                depth = 1
+                gdepth = 0
+                in_spec = False
+            elif ch == "}":
+                if k + 1 < nb and body[k + 1] == "}":
+                    k += 2
+                    continue
+                return True
+        elif in_spec:
+            if ch == "}":
+                depth = 0
+                in_spec = False
+            elif ch == "{" or ch == "\\":
+                return True
+        else:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0 and gdepth != 0:
+                    return True
+            elif ch == "(" or ch == "[":
+                gdepth += 1
+            elif ch == ")" or ch == "]":
+                if gdepth == 0:
+                    return True
+                gdepth -= 1
+            elif ch == ":" and depth == 1 and gdepth == 0:
+                in_spec = True
+            elif ch == "#":
+                return True
+            elif ch == "'" or ch == '"':
+                if body[k : k + 3] == ch * 3:
+                    return True
+                if (k > 0 and body[k - 1] in "fFtT") or (
+                    k > 1 and body[k - 2] in "fFtT" and body[k - 1] in "rR"
+                ):
+                    return True
+                j = k + 1
+                closed = False
+                while j < nb:
+                    cj = body[j]
+                    if cj == "\\":
+                        j += 2
+                        continue
+                    if cj == "\n":
+                        return True
+                    if cj == ch:
+                        closed = True
+                        j += 1
+                        break
+                    j += 1
+                if not closed:
+                    return True
+                k = j
+                continue
+        k += 1
+    return depth != 0
+
+
+def _backtrack_line_start(txt: str, pos: int, floor: int) -> int | None:
+    """Locate logical line start `<= pos`, backing up over explicit `\\` continuations (never `#` comments).
+
+    Returns `None` when a `\\`-ending predecessor contains `#` after non-whitespace so the caller
+    fails closed to `ast.parse` rather than misclassifying inline comments vs `#` inside strings.
+    """
+    ls = txt.rfind("\n", 0, pos) + 1
+    while ls > floor and ls > 1:
+        prev_ls = txt.rfind("\n", 0, ls - 1) + 1
+        prev_line = txt[prev_ls : ls - 1].rstrip("\r")
+        if prev_line.endswith("\\") and not _has_odd_backslashes(prev_line, len(prev_line) - 1):
+            if prev_line.lstrip(" \t").startswith("#"):
+                # A `# ...\` line may live inside a continued string if the line before it also ended with `\`.
+                if prev_ls > floor and prev_ls > 1:
+                    pp_ls = txt.rfind("\n", 0, prev_ls - 1) + 1
+                    pp_line = txt[pp_ls : prev_ls - 1].rstrip("\r")
+                    if pp_line.endswith("\\") and not _has_odd_backslashes(pp_line, len(pp_line) - 1):
+                        return None
+                break
+            if "#" in prev_line:
+                return None
+            ls = prev_ls
+        else:
+            break
+    return floor if ls < floor else ls
+
+
+def _find_py_triple_spans(txt: str) -> list[tuple[int, int]] | None:
+    """Locate disjoint `(start, end)` byte offsets of code-level triple-quoted strings, or None to fallback."""
+    n = len(txt)
+    p_dq = txt.find('"""')
+    p_sq = txt.find("'''")
+    if p_dq == -1 and p_sq == -1:
+        return []
+    spans: list[tuple[int, int]] = []
+    scan_pos = 0
+    while True:
+        if p_dq != -1 and p_dq < scan_pos:
+            p_dq = txt.find('"""', scan_pos)
+        if p_sq != -1 and p_sq < scan_pos:
+            p_sq = txt.find("'''", scan_pos)
+        if p_dq == -1 and p_sq == -1:
+            break
+        if p_dq == -1:
+            qpos = p_sq
+        elif p_sq == -1:
+            qpos = p_dq
+        else:
+            qpos = p_dq if p_dq < p_sq else p_sq
+
+        floor = spans[-1][1] if spans else 0
+        ls = _backtrack_line_start(txt, qpos, floor)
+        if ls is None:
+            return None
+
+        i = ls
+        opened_delim: str | None = None
+        opened_at = -1
+        bdepth = 0
+        gdepth = 0
+        had_unmatched_rbrace = False
+        had_colon = False
+        le = txt.find("\n", qpos)
+        if le == -1:
+            le = n
+        while i <= qpos and i < le:
+            ch = txt[i]
+            if ch == "#":
+                if had_unmatched_rbrace or (had_colon and "}" in txt[i:le]):
+                    return None
+                scan_pos = le + 1
+                break
+            if ch == "{":
+                bdepth += 1
+            elif ch == "}":
+                if bdepth == 0:
+                    had_unmatched_rbrace = True
+                else:
+                    bdepth -= 1
+            elif ch == "(" or ch == "[":
+                gdepth += 1
+            elif ch == ")" or ch == "]":
+                if gdepth > 0:
+                    gdepth -= 1
+            elif ch == ":" and bdepth == 0 and gdepth == 0:
+                had_colon = True
+            elif ch == '"' or ch == "'":
+                if had_unmatched_rbrace:
+                    return None
+                if txt[i : i + 3] == ch * 3:
+                    if had_colon:
+                        return None
+                    opened_delim = ch * 3
+                    opened_at = i
+                    break
+                qch = ch
+                j = i + 1
+                closed = False
+                while j < n:
+                    cj = txt[j]
+                    if cj == "\\":
+                        j += 2
+                        continue
+                    if cj == "\n":
+                        return None
+                    if cj == qch:
+                        closed = True
+                        j += 1
+                        break
+                    j += 1
+                if not closed or _has_unbalanced_ft_string(txt, i, j, 1):
+                    return None
+                if had_colon and "}" in txt[i:j]:
+                    return None
+                i = j
+                if i > qpos:
+                    scan_pos = i
+                    break
+                continue
+            i += 1
+        else:
+            scan_pos = qpos + 3
+
+        if opened_delim is not None:
+            search_from = opened_at + 3
+            end_at = -1
+            while search_from < n:
+                cand = txt.find(opened_delim, search_from)
+                if cand == -1:
+                    return None
+                if _has_odd_backslashes(txt, cand):
+                    search_from = cand + 1
+                    continue
+                end_at = cand + 3
+                break
+            if end_at == -1 or _has_unbalanced_ft_string(txt, opened_at, end_at, 3):
+                return None
+            spans.append((opened_at, end_at))
+            scan_pos = end_at
+    return spans
+
+
+_PY_IMPORT_AST_MAX_CHARS: int = 260_000
+
+
+def _extract_py_imports_fast(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Fast lexical Python import scanner for oversized (> 260,000 char) valid-Python modules.
+
+    Uses a C-speed `str.find` + string/comment/triple-quote lexical scanner to isolate import
+    clauses before parsing only those clauses with `ast.parse`, failing closed to `[]` on NUL
+    bytes and to full-file `_extract_py_imports_ast` on BOM, lone CR/form-feed, top-level
+    indentation errors, leading-backslash first lines, ambiguous/nested f/t-strings, or
+    import-clause syntax errors. Does not syntax-check non-import statements; callers requiring
+    full-file syntax validation up to 260,000 chars should call `_extract_py_imports`.
+    """
+    if "import" not in txt or "\x00" in txt:
+        return []
+    if (
+        txt.startswith("\ufeff")
+        or "\x0c" in txt
+        or ("\r" in txt and txt.count("\r") != txt.count("\r\n"))
+    ):
+        return _extract_py_imports_ast(txt, rel_posix)
+
+    n = len(txt)
+    pos0 = 0
+    while pos0 < n:
+        nl0 = txt.find("\n", pos0)
+        end0 = n if nl0 == -1 else nl0
+        ln0 = txt[pos0:end0].rstrip("\r")
+        stripped0 = ln0.lstrip(" \t")
+        if stripped0 and not stripped0.startswith("#"):
+            if ln0 != stripped0 or stripped0.startswith("\\"):
+                return _extract_py_imports_ast(txt, rel_posix)
+            break
+        pos0 = end0 + 1
+
+    imp_positions: list[int] = []
+    idx = txt.find("import")
+    while idx != -1:
+        before_ok = idx == 0 or not (txt[idx - 1].isalnum() or txt[idx - 1] == "_")
+        after = idx + 6
+        after_ok = after == n or not (txt[after].isalnum() or txt[after] == "_")
+        if before_ok and after_ok:
+            imp_positions.append(idx)
+        idx = txt.find("import", after)
+    if not imp_positions:
+        return []
+
+    spans = _find_py_triple_spans(txt)
+    if spans is None:
+        return _extract_py_imports_ast(txt, rel_posix)
+
+    clauses: list[str] = []
+    span_idx = 0
+    n_spans = len(spans)
+    last_consumed_end = 0
+
+    for idx in imp_positions:
+        if idx < last_consumed_end:
+            continue
+        while span_idx < n_spans and spans[span_idx][1] <= idx:
+            span_idx += 1
+        if span_idx < n_spans and spans[span_idx][0] <= idx < spans[span_idx][1]:
+            continue
+
+        floor = spans[span_idx - 1][1] if span_idx > 0 else 0
+        if last_consumed_end > floor:
+            floor = last_consumed_end
+        ls = _backtrack_line_start(txt, idx, floor)
+        if ls is None:
+            return _extract_py_imports_ast(txt, rel_posix)
+
+        i = ls
+        stmt_start = ls
+        bdepth = 0
+        had_unmatched_rbrace = False
+        in_comment_or_str = False
+        while i < idx:
+            ch = txt[i]
+            if ch == "#":
+                if had_unmatched_rbrace or (stmt_start > ls and "}" in txt[i:idx]):
+                    return _extract_py_imports_ast(txt, rel_posix)
+                in_comment_or_str = True
+                break
+            if ch == "{":
+                bdepth += 1
+            elif ch == "}":
+                if bdepth == 0:
+                    had_unmatched_rbrace = True
+                else:
+                    bdepth -= 1
+            elif ch == '"' or ch == "'":
+                if had_unmatched_rbrace:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                if txt[i : i + 3] == ch * 3:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                qch = ch
+                j = i + 1
+                closed = False
+                while j < n:
+                    cj = txt[j]
+                    if cj == "\\":
+                        j += 2
+                        continue
+                    if cj == "\n":
+                        return _extract_py_imports_ast(txt, rel_posix)
+                    if cj == qch:
+                        closed = True
+                        j += 1
+                        break
+                    j += 1
+                if not closed or _has_unbalanced_ft_string(txt, i, j, 1):
+                    return _extract_py_imports_ast(txt, rel_posix)
+                if stmt_start > ls and "}" in txt[i:j]:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                if j > idx:
+                    in_comment_or_str = True
+                    break
+                i = j
+                continue
+            elif ch == ";" or ch == ":":
+                stmt_start = i + 1
+            i += 1
+        if in_comment_or_str:
+            continue
+
+        k = stmt_start
+        while k < idx:
+            ck = txt[k]
+            if ck == " " or ck == "\t":
+                k += 1
+            elif ck == "\\":
+                if k + 1 < idx and txt[k + 1] == "\n":
+                    k += 2
+                elif k + 2 < idx and txt[k + 1] == "\r" and txt[k + 2] == "\n":
+                    k += 3
+                else:
+                    break
+            else:
+                break
+        prefix = txt[k:idx]
+        if prefix == "":
+            if stmt_start > ls:
+                return _extract_py_imports_ast(txt, rel_posix)
+            clause_start = idx
+        elif prefix.startswith("from") and len(prefix) > 4 and prefix[4] in " \t.\\\r\n":
+            if stmt_start > ls:
+                return _extract_py_imports_ast(txt, rel_posix)
+            clause_start = k
+        else:
+            continue
+
+        p = idx + 6
+        depth = 0
+        chunk_parts: list[str] = [txt[clause_start:p]]
+        while p < n:
+            ch = txt[p]
+            if ch == "(":
+                depth += 1
+                chunk_parts.append(ch)
+                p += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    return _extract_py_imports_ast(txt, rel_posix)
+                chunk_parts.append(ch)
+                p += 1
+            elif ch == "#":
+                nl = txt.find("\n", p)
+                p = n if nl == -1 else nl
+                if depth == 0:
+                    break
+            elif ch == "\\" and p + 1 < n and txt[p + 1] in "\r\n":
+                if txt[p + 1] == "\r" and p + 2 < n and txt[p + 2] == "\n":
+                    chunk_parts.append("\\\n")
+                    p += 3
+                else:
+                    chunk_parts.append("\\\n")
+                    p += 2
+            elif ch == "\n":
+                if depth == 0:
+                    break
+                chunk_parts.append("\n")
+                p += 1
+            elif ch == ";" and depth == 0:
+                break
+            elif ch == '"' or ch == "'":
+                return _extract_py_imports_ast(txt, rel_posix)
+            else:
+                chunk_parts.append(ch)
+                p += 1
+        if depth != 0:
+            return _extract_py_imports_ast(txt, rel_posix)
+        last_consumed_end = p
+        clauses.append("".join(chunk_parts).strip())
+
+    if not clauses:
+        return []
+    snippet = "\n".join(clauses)
+    try:
+        tree = ast.parse(snippet)
+    except (SyntaxError, ValueError):
+        return _extract_py_imports_ast(txt, rel_posix)
+    return _extract_py_imports_from_tree(tree, rel_posix)
+
+
+def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Return `(base_mod, (sub_candidates...))` tuples so `from pkg import submod` links
+    directly to `pkg/submod.py` without creating artificial star edges to `pkg/__init__.py`.
+
+    Uses full-file `ast.parse` (`_extract_py_imports_ast`) for all files with
+    `len(txt) <= _PY_IMPORT_AST_MAX_CHARS` (260,000 chars, strictly covering `run_repo_xray`'s
+    260,000-byte `_ast_cache` ceiling since UTF-8 char length <= byte length) so broken,
+    Python 2, and template `.py` files fail closed to `[]` identically inside and outside
+    `_ast_cache`. Delegates strictly oversized files (`len(txt) > 260_000`) to
+    `_extract_py_imports_fast`.
+    """
+    if "import" not in txt:
+        return []
+    if len(txt) <= _PY_IMPORT_AST_MAX_CHARS:
+        return _extract_py_imports_ast(txt, rel_posix)
+    return _extract_py_imports_fast(txt, rel_posix)
 
 
 def _resolve_py_target(target: str, mod_to_idx: Mapping[str, int]) -> int | None:
@@ -314,6 +820,8 @@ def build_code_graph(
     include_subdirs: Sequence[str] | None = None,
     test_subdirs: Sequence[str] | None = None,
     max_files: int = 2000,
+    _sources_cache: Mapping[str, str] | None = None,
+    _ast_cache: Mapping[str, ast.Module | None] | None = None,
 ) -> CodeGraph:
     """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust."""
     root_p = pathlib.Path(root).resolve()
@@ -374,16 +882,21 @@ def build_code_graph(
 
     def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
-        if self_idx is not None and self_idx in swift_sources_cache:
-            txt = swift_sources_cache[self_idx]
-        else:
-            try:
-                txt = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                return hits
         suf = fp.suffix.lower()
         if suf == ".py":
-            for base, subs in _extract_py_imports(txt, rel):
+            if _ast_cache is not None and rel in _ast_cache:
+                cached_tree = _ast_cache[rel]
+                py_imps = _extract_py_imports_from_tree(cached_tree, rel) if cached_tree is not None else []
+            else:
+                if _sources_cache is not None and rel in _sources_cache:
+                    txt = _sources_cache[rel]
+                else:
+                    try:
+                        txt = fp.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        return hits
+                py_imps = _extract_py_imports(txt, rel)
+            for base, subs in py_imps:
                 if not subs:
                     j = _resolve_py_target(base, mod_to_idx)
                     if j is not None and j != self_idx:
@@ -396,7 +909,18 @@ def build_code_graph(
                         j = _resolve_py_target(base, mod_to_idx)
                     if j is not None and j != self_idx:
                         hits[j] += 1
-        elif suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
+            return hits
+
+        if self_idx is not None and self_idx in swift_sources_cache:
+            txt = swift_sources_cache[self_idx]
+        elif _sources_cache is not None and rel in _sources_cache:
+            txt = _sources_cache[rel]
+        else:
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return hits
+        if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"):
             for raw_imp in _extract_js_runtime_imports(txt):
                 j = _resolve_rel_js(fp, raw_imp, by_res)
                 if j is not None and j != self_idx:
@@ -512,8 +1036,8 @@ def build_code_graph(
 # =============================================================================
 
 
-def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1e-10) -> tuple[list[float], list[list[float]]]:
-    """Symmetric eigendecomposition (eigenvalues ascending, eigenvectors as columns) in pure Python."""
+def _jacobi_eigh_dense(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1e-10) -> tuple[list[float], list[list[float]]]:
+    """Direct cyclic Jacobi symmetric eigensolver (used for tiny matrices and defensive fallback)."""
     n = len(mat)
     if n == 0:
         return [], []
@@ -569,7 +1093,208 @@ def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1
     return evals, evecs
 
 
+def _householder_tridiag(mat: list[list[float]]) -> tuple[list[float], list[float], list[list[float]]]:
+    """EISPACK `tred2`: reduce real symmetric n x n matrix to tridiagonal `(d, e, Q_cols)`."""
+    n = len(mat)
+    Q = [row[:] for row in mat]
+    d = [0.0] * n
+    e = [0.0] * n
+    for i in range(n - 1, 0, -1):
+        l = i - 1
+        h = 0.0
+        scale = 0.0
+        qi = Q[i]
+        if l > 0:
+            for k in range(i):
+                scale += abs(qi[k])
+            if scale == 0.0:
+                e[i] = qi[l]
+            else:
+                inv_scale = 1.0 / scale
+                for k in range(i):
+                    qi[k] *= inv_scale
+                    h += qi[k] * qi[k]
+                f = qi[l]
+                g = -math.sqrt(h) if f >= 0.0 else math.sqrt(h)
+                e[i] = scale * g
+                h -= f * g
+                qi[l] = f - g
+                f = 0.0
+                for j in range(i):
+                    Q[j][i] = qi[j] / h
+                    g = 0.0
+                    qj = Q[j]
+                    for k in range(j + 1):
+                        g += qj[k] * qi[k]
+                    for k in range(j + 1, i):
+                        g += Q[k][j] * qi[k]
+                    e[j] = g / h
+                    f += e[j] * qi[j]
+                hh = f / (h + h)
+                for j in range(i):
+                    f = qi[j]
+                    g = e[j] - hh * f
+                    e[j] = g
+                    qj = Q[j]
+                    for k in range(j + 1):
+                        qj[k] -= f * e[k] + g * qi[k]
+        else:
+            e[i] = qi[l]
+        d[i] = h
+
+    d[0] = 0.0
+    e[0] = 0.0
+    for i in range(n):
+        if d[i] != 0.0:
+            qi = Q[i]
+            for j in range(i):
+                g = 0.0
+                for k in range(i):
+                    g += qi[k] * Q[k][j]
+                for k in range(i):
+                    Q[k][j] -= g * Q[k][i]
+        d[i] = Q[i][i]
+        Q[i][i] = 1.0
+        for j in range(i):
+            Q[i][j] = 0.0
+            Q[j][i] = 0.0
+    # Return Q as column lists for cache-friendly Givens rotations in `_tridiag_ql_eigh`
+    Q_cols = [[Q[r][c] for r in range(n)] for c in range(n)]
+    return d, e[1:], Q_cols
+
+
+def _tridiag_ql_eigh(
+    diag: Sequence[float],
+    offdiag: Sequence[float],
+    Q_cols: list[list[float]] | None = None,
+    *,
+    max_iter: int = 60,
+) -> tuple[list[float], list[list[float]]]:
+    """Symmetric tridiagonal eigensolver via EISPACK Implicit QL with Wilkinson shifts (`tql2`).
+
+    Returns `(eigenvalues_ascending, eigenvectors_as_columns)` in pure Python stdlib.
+    """
+    n = len(diag)
+    if n == 0:
+        return [], []
+    if n == 1:
+        return [float(diag[0])], ([[Q_cols[0][0]]] if Q_cols is not None else [[1.0]])
+
+    d = [float(x) for x in diag]
+    e = [float(offdiag[i]) if i < len(offdiag) else 0.0 for i in range(n - 1)] + [0.0]
+    if Q_cols is None:
+        Zt = [[1.0 if r == c else 0.0 for r in range(n)] for c in range(n)]
+    else:
+        Zt = [col[:] for col in Q_cols]
+
+    eps = 2.220446049250313e-16
+    hypot = math.hypot
+    copysign = math.copysign
+
+    for l in range(n):
+        iters = 0
+        while True:
+            m = l
+            while m < n - 1:
+                dd = abs(d[m]) + abs(d[m + 1])
+                if abs(e[m]) <= eps * dd or (dd == 0.0 and abs(e[m]) <= 1e-300):
+                    e[m] = 0.0
+                    break
+                m += 1
+            if m == l:
+                break
+            iters += 1
+            if iters > max_iter:
+                T = [[0.0] * n for _ in range(n)]
+                for i in range(n):
+                    T[i][i] = d[i]
+                    if i < n - 1:
+                        T[i][i + 1] = e[i]
+                        T[i + 1][i] = e[i]
+                ev, Q_fb = _jacobi_eigh_dense(T)
+                out_Z = [[0.0] * n for _ in range(n)]
+                for r in range(n):
+                    orow = out_Z[r]
+                    for k in range(n):
+                        zk = Zt[k][r]
+                        if zk:
+                            qk = Q_fb[k]
+                            for c_idx in range(n):
+                                orow[c_idx] += zk * qk[c_idx]
+                return ev, out_Z
+
+            g = (d[l + 1] - d[l]) / (2.0 * e[l])
+            r = hypot(g, 1.0)
+            g = d[m] - d[l] + e[l] / (g + copysign(r, g))
+            s = 1.0
+            c = 1.0
+            p = 0.0
+            deflated_early = False
+            for i in range(m - 1, l - 1, -1):
+                f = s * e[i]
+                b = c * e[i]
+                if f == 0.0 and g == 0.0:
+                    e[i + 1] = 0.0
+                    d[i + 1] -= p
+                    e[m] = 0.0
+                    deflated_early = True
+                    break
+                if abs(f) >= abs(g):
+                    c = g / f
+                    r = hypot(c, 1.0)
+                    e[i + 1] = f * r
+                    s = 1.0 / r
+                    c *= s
+                else:
+                    s = f / g
+                    r = hypot(s, 1.0)
+                    e[i + 1] = g * r
+                    c = 1.0 / r
+                    s *= c
+                g = d[i + 1] - p
+                r = (d[i] - g) * s + 2.0 * c * b
+                p = s * r
+                d[i + 1] = g + p
+                g = c * r - b
+                col_i = Zt[i]
+                col_i1 = Zt[i + 1]
+                for k in range(n):
+                    z_i = col_i[k]
+                    t = col_i1[k]
+                    if z_i or t:
+                        col_i1[k] = s * z_i + c * t
+                        col_i[k] = c * z_i - s * t
+            if deflated_early:
+                continue
+            d[l] -= p
+            e[l] = g
+            e[m] = 0.0
+
+    order = sorted(range(n), key=lambda i: d[i])
+    evals = [d[i] for i in order]
+    evecs = [[Zt[i][r] for i in order] for r in range(n)]
+    return evals, evecs
+
+
+def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1e-10) -> tuple[list[float], list[list[float]]]:
+    """Symmetric eigendecomposition (eigenvalues ascending, eigenvectors as columns) in pure Python.
+
+    Uses Householder tridiagonalization (`tred2`) + Implicit QL (`tql2`) for n >= 6 and direct
+    cyclic Jacobi for tiny matrices (n < 6).
+    """
+    n = len(mat)
+    if n < 6:
+        return _jacobi_eigh_dense(mat, max_sweeps=max_sweeps, tol=tol)
+    d, e, Q_cols = _householder_tridiag(mat)
+    return _tridiag_ql_eigh(d, e, Q_cols)
+
+
+_SUMPROD = getattr(math, "sumprod", None)
+
+
 def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    if _SUMPROD is not None:
+        return _SUMPROD(a, b)
     return math.fsum(x * y for x, y in zip(a, b))
 
 
@@ -689,14 +1414,7 @@ def solve_laplacian_modes(
         q = [x / beta for x in w]
 
     m = len(Q)
-    T = [[0.0] * m for _ in range(m)]
-    for i in range(m):
-        T[i][i] = alphas[i]
-        if i < len(betas):
-            T[i][i + 1] = betas[i]
-            T[i + 1][i] = betas[i]
-
-    mu_all, Y = _jacobi_eigh(T)
+    mu_all, Y = _tridiag_ql_eigh(alphas, betas)
     # Largest mu values sit at the END of ascending `mu_all`
     evals = []
     psis = []

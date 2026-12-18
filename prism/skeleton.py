@@ -303,7 +303,13 @@ def _statement_events(
     return events
 
 
-def extract_python_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+def extract_python_skeleton(
+    source: str,
+    path: str,
+    *,
+    band: str | None = None,
+    tree: ast.Module | None = None,
+) -> tuple[SkeletonEvent, ...]:
     """One entry per top-level statement of a Python file, plus one per method of each class.
 
     A file that does not parse becomes a single `path::__file__` entry covering all of it.
@@ -311,13 +317,14 @@ def extract_python_skeleton(source: str, path: str, *, band: str | None = None) 
     lines = _split_lines_lf(source)
     if not lines:
         return ()
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError) as exc:
-        msg = getattr(exc, "msg", None) or str(exc)
-        lineno = getattr(exc, "lineno", None)
-        sig = f"(not parsed: {msg} at line {lineno})" if lineno else f"(not parsed: {msg})"
-        return (_make_event(path, f"{path}::__file__", "file", 1, len(lines), sig, lines, band),)
+    if tree is None:
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError) as exc:
+            msg = getattr(exc, "msg", None) or str(exc)
+            lineno = getattr(exc, "lineno", None)
+            sig = f"(not parsed: {msg} at line {lineno})" if lineno else f"(not parsed: {msg})"
+            return (_make_event(path, f"{path}::__file__", "file", 1, len(lines), sig, lines, band),)
     evs = tuple(_statement_events(tree.body, path, lines, band))
     if not evs:
         nonblank = [idx for idx, ln in enumerate(lines) if ln.strip()]
@@ -336,7 +343,13 @@ for _export_name, (_mod_name, _fn_name) in LANG_WRAPPERS.items():
 del _export_name, _mod_name, _fn_name
 
 
-def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+def extract_skeleton(
+    source: str,
+    path: str,
+    *,
+    band: str | None = None,
+    tree: ast.Module | None = None,
+) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
     if source.startswith("\ufeff"):
         source = source.lstrip("\ufeff")
@@ -346,6 +359,8 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
     fn = _MOD_GLOBALS.get(fn_name)
     if fn is None:
         return ()
+    if tree is not None and fn is extract_python_skeleton:
+        return extract_python_skeleton(source, path, band=band, tree=tree)
     return fn(source, path, band=band)
 
 

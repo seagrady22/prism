@@ -23,6 +23,7 @@ from collections import Counter
 import math
 import pathlib
 import re
+import unicodedata
 from typing import Any, Mapping, Sequence
 
 from prism.demand_cache import evaluate_gut_feeling
@@ -467,6 +468,11 @@ def scan_open_decisions(
     return findings
 
 
+_DB_WRITE_NEEDLES: tuple[str, ...] = ("insert", "update", "delete", "upsert")
+_FS_UNLINK_NEEDLES: tuple[str, ...] = ("unlink", "remove", "rmtree")
+_RE_ICASE_NONASCII_TRANS = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
+
+
 def scan_non_atomic_writes(
     sources_by_path: Mapping[str, str],
     events_by_path: Mapping[str, Sequence[SkeletonEvent]],
@@ -481,33 +487,45 @@ def scan_non_atomic_writes(
         src = sources_by_path.get(path, "")
         if not src:
             continue
+        src_low = src.lower() if src.isascii() else src.translate(_RE_ICASE_NONASCII_TRANS).lower()
+        has_write_kw = any(k in src_low for k in _DB_WRITE_NEEDLES)
+        has_unlink_kw = any(k in src_low for k in _FS_UNLINK_NEEDLES)
+        if not has_write_kw and not has_unlink_kw:
+            continue
+        has_commit_kw = "commit" in src_low
         lines = src.splitlines()
         for ev in evs:
             if ev.kind not in ("func", "async_func", "method"):
                 continue
             # Exclude the declaration header line so `fn insert_offer(...) { INSERT INTO ... }` counts as 1 write, not 2!
             body = "\n".join(lines[ev.start_line : ev.end_line])
-            writes = _DB_WRITE_CALL_RX.findall(body)
-            non_temp_unlinks = [m.group(0) for m in _FS_UNLINK_RX.finditer(body) if not _TEMP_UNLINK_RX.search(m.group(0))]
-            has_db_commit = bool(_DB_COMMIT_RX.search(body))
-            if non_temp_unlinks and (writes or has_db_commit):
-                # DB transactions/commits cannot roll back a filesystem unlink across stores
-                findings.append(
-                    {
-                        "scar_type": "non_atomic_multi_write",
-                        "severity": "high",
-                        "file": path,
-                        "event_id": ev.event_id,
-                        "lines": f"L{ev.start_line}-L{ev.end_line}",
-                        "write_calls": len(non_temp_unlinks) + max(len(writes), 1 if has_db_commit else 0),
-                        "classification": "cross_store_unlink_db_commit",
-                        "detail": (
-                            f"{ev.event_id} combines filesystem unlink with DB write/commit "
-                            "across separate stores without two-phase compensation"
-                        ),
-                    }
-                )
-            elif len(writes) >= 2 and not _TX_GUARD_RX.search(body):
+            writes = _DB_WRITE_CALL_RX.findall(body) if has_write_kw else []
+            non_temp_unlinks = (
+                [m.group(0) for m in _FS_UNLINK_RX.finditer(body) if not _TEMP_UNLINK_RX.search(m.group(0))]
+                if has_unlink_kw
+                else []
+            )
+            if non_temp_unlinks:
+                has_db_commit = bool(_DB_COMMIT_RX.search(body)) if has_commit_kw else False
+                if writes or has_db_commit:
+                    # DB transactions/commits cannot roll back a filesystem unlink across stores
+                    findings.append(
+                        {
+                            "scar_type": "non_atomic_multi_write",
+                            "severity": "high",
+                            "file": path,
+                            "event_id": ev.event_id,
+                            "lines": f"L{ev.start_line}-L{ev.end_line}",
+                            "write_calls": len(non_temp_unlinks) + max(len(writes), 1 if has_db_commit else 0),
+                            "classification": "cross_store_unlink_db_commit",
+                            "detail": (
+                                f"{ev.event_id} combines filesystem unlink with DB write/commit "
+                                "across separate stores without two-phase compensation"
+                            ),
+                        }
+                    )
+                    continue
+            if len(writes) >= 2 and not _TX_GUARD_RX.search(body):
                 findings.append(
                     {
                         "scar_type": "non_atomic_multi_write",
@@ -529,12 +547,26 @@ def scan_non_atomic_writes(
 _JS_TS_SUFFIXES: frozenset[str] = frozenset({".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx"})
 
 
-def _scan_python_policy_deny_list_ast(src: str) -> tuple[int, str] | None:
+def _has_deny_list_symbol_hint(src: str) -> bool:
+    """Fast sound pre-check (PEP 3131 NFKC-safe for non-ASCII Python identifiers)."""
+    if src.isascii():
+        return bool(_DENY_LIST_DEF_RX.search(src))
+    return bool(_DENY_LIST_DEF_RX.search(unicodedata.normalize("NFKC", src)))
+
+
+def _scan_python_policy_deny_list_ast(
+    src: str,
+    *,
+    tree: ast.Module | None = None,
+) -> tuple[int, str] | None:
     """AST-verified deny-list detector for Python files (eliminates string/comment/multiline-str FPs)."""
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
+    if not _has_deny_list_symbol_hint(src):
         return None
+    if tree is None:
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError):
+            return None
     for node in ast.walk(tree):
         # 1) Assignment of a real collection or compiled regex to a DENY/BLOCKED/FORBIDDEN/BLACKLIST symbol
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -567,6 +599,7 @@ def scan_policy_scars(
     sources_by_path: Mapping[str, str],
     *,
     max_findings: int = 15,
+    _ast_cache: dict[str, ast.Module | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Semantic Scar Scanner: hybrid AST (Python) + polyglot regex (JS/TS/Go/Rust/C++) security scars."""
     findings: list[dict[str, Any]] = []
@@ -581,7 +614,21 @@ def scan_policy_scars(
         if not _ALLOW_LIST_ENFORCE_RX.search(src):
             m_deny_hit: tuple[int, str] | None = None
             if suffix == ".py":
-                m_deny_hit = _scan_python_policy_deny_list_ast(src)
+                if _has_deny_list_symbol_hint(src):
+                    cached_tree: ast.Module | None = None
+                    if _ast_cache is not None and path in _ast_cache:
+                        cached_tree = _ast_cache[path]
+                        if cached_tree is not None:
+                            m_deny_hit = _scan_python_policy_deny_list_ast(src, tree=cached_tree)
+                    else:
+                        try:
+                            parsed = ast.parse(src)
+                        except (SyntaxError, ValueError):
+                            parsed = None
+                        if _ast_cache is not None:
+                            _ast_cache[path] = parsed
+                        if parsed is not None:
+                            m_deny_hit = _scan_python_policy_deny_list_ast(src, tree=parsed)
             else:
                 for idx, ln in enumerate(lines, start=1):
                     m_sym = _DENY_LIST_DEF_RX.search(ln)
@@ -602,17 +649,18 @@ def scan_policy_scars(
                     }
                 )
         # 2. Trailing-slash bypass on `$`-anchored git remote pattern (polyglot)
-        for idx, ln in enumerate(lines, start=1):
-            if _ANCHORED_REMOTE_RX.search(ln):
-                findings.append(
-                    {
-                        "scar_type": "anchored_remote_trailing_slash",
-                        "severity": "medium",
-                        "file": path,
-                        "line": idx,
-                        "detail": "Anchored git remote regex ending with (\\.git)?$ misses trailing '/' URLs",
-                    }
-                )
+        if ".git" in src:
+            for idx, ln in enumerate(lines, start=1):
+                if _ANCHORED_REMOTE_RX.search(ln):
+                    findings.append(
+                        {
+                            "scar_type": "anchored_remote_trailing_slash",
+                            "severity": "medium",
+                            "file": path,
+                            "line": idx,
+                            "detail": "Anchored git remote regex ending with (\\.git)?$ misses trailing '/' URLs",
+                        }
+                    )
         # 3. Node HTTP `req.on('data'` reader rejecting oversize payloads without halting stream (JS/TS only)
         if suffix in _JS_TS_SUFFIXES and _ON_DATA_RX.search(src) and "too large" in src.lower() and not _STREAM_HALT_RX.search(src):
             m_d = _ON_DATA_RX.search(src)
@@ -635,10 +683,19 @@ def scan_open_triads(
     include_subdirs: Sequence[str] | None = None,
     min_degree: int = 4,
     max_findings: int = 12,
+    graph: Any = None,
+    _sources_cache: Mapping[str, str] | None = None,
+    _ast_cache: Mapping[str, ast.Module | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Open-Triad Scanner: flag load-bearing production modules (`degree >= min_degree`)
     that have ZERO direct or transitive test coverage (missing the `Test` vertex of their triad)."""
-    graph = build_code_graph(root, include_subdirs=include_subdirs)
+    if graph is None:
+        graph = build_code_graph(
+            root,
+            include_subdirs=include_subdirs,
+            _sources_cache=_sources_cache,
+            _ast_cache=_ast_cache,
+        )
     if not graph.test_nodes:
         return []
     fwd: dict[int, list[int]] = {}

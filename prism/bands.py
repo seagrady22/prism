@@ -136,17 +136,63 @@ def multiband_compress_bands(
 # ---------------------------------------------------------------------------
 
 _TOK_RX = re.compile(
-    r"\n[ \t]*"
-    r"|==|!=|<=|>=|->|:=|\*\*|//"
-    r"|[A-Za-z_][A-Za-z0-9_]*"
+    r"[A-Za-z_][A-Za-z0-9_]*"
+    r"|\n[ \t]*"
     r"|\d+(?:\.\d+)?"
+    r"|\\[A-Za-z]{2,}\*?"
+    r"|==|!=|<=|>=|->|:=|\*\*|//"
     r"|[^\sA-Za-z0-9_]"
 )
-_SEMANTIC_TOK_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$|^\d+(?:\.\d+)?$")
+_SEMANTIC_TOK_RX = re.compile(r"^(?:\\[A-Za-z]{2,}\*?|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?)$")
+_PART_SPLIT_RX = re.compile(r"[_-]+")
 _POLES_12: tuple[str, ...] = (
     "ENT", "SET", "BND", "GEN", "TRN", "END", "LNK", "SEP", "ORD", "MAG", "TRU", "ERR",
 )
 _FRONTEND_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".css", ".html")
+
+#: Pure LaTeX layout/formatting commands treated as structural carrier (not semantic payload).
+_LATEX_LAYOUT_CMDS = frozenset({
+    "\\begin", "\\end", "\\documentclass", "\\usepackage", "\\section", "\\section*",
+    "\\subsection", "\\subsection*", "\\subsubsection", "\\subsubsection*", "\\part",
+    "\\chapter", "\\title", "\\author", "\\date", "\\maketitle", "\\textbf", "\\textit",
+    "\\texttt", "\\emph", "\\text", "\\mathrm", "\\mathbf", "\\mathit", "\\mathsf",
+    "\\left", "\\right", "\\big", "\\Big", "\\bigg", "\\Bigg", "\\quad", "\\qquad",
+    "\\item", "\\label", "\\ref", "\\eqref", "\\cite", "\\newline", "\\hline",
+    "\\centering", "\\caption", "\\noindent", "\\vspace", "\\hspace", "\\par",
+})
+
+#: Semantic LaTeX math, logic, set-theory & lambda-calculus commands mapped onto Prism's 12 poles.
+_LATEX_POLE_MAP: dict[str, str] = {
+    "\\forall": "BND", "\\exists": "BND", "\\in": "BND", "\\subseteq": "BND",
+    "\\subset": "BND", "\\supseteq": "BND", "\\supset": "BND", "\\le": "BND",
+    "\\leq": "BND", "\\ge": "BND", "\\geq": "BND", "\\max": "BND", "\\min": "BND",
+    "\\sup": "BND", "\\inf": "BND", "\\lim": "BND", "\\domain": "BND", "\\quant": "BND",
+    "\\spec": "BND", "\\bound": "BND", "\\type": "BND", "\\Pi": "BND", "\\Sigma": "BND",
+    "\\emptyset": "SET", "\\varnothing": "SET", "\\cup": "SET", "\\cap": "SET",
+    "\\bigcup": "SET", "\\bigcap": "SET", "\\times": "SET", "\\mathbb": "SET",
+    "\\mathcal": "SET", "\\vec": "SET", "\\matrix": "SET", "\\pmatrix": "SET",
+    "\\neg": "SEP", "\\lnot": "SEP", "\\neq": "SEP", "\\ne": "SEP", "\\notin": "SEP",
+    "\\notsubseteq": "SEP", "\\setminus": "SEP", "\\lor": "SEP", "\\vee": "SEP",
+    "\\oplus": "SEP", "\\mid": "SEP",
+    "\\land": "LNK", "\\wedge": "LNK", "\\circ": "LNK", "\\cdot": "LNK",
+    "\\otimes": "LNK", "\\iff": "LNK", "\\leftrightarrow": "LNK", "\\Leftrightarrow": "LNK",
+    "\\sim": "LNK", "\\target": "LNK",
+    "\\lambda": "TRN", "\\to": "TRN", "\\rightarrow": "TRN", "\\longrightarrow": "TRN",
+    "\\mapsto": "TRN", "\\longmapsto": "TRN", "\\implies": "TRN", "\\Rightarrow": "TRN",
+    "\\frac": "TRN", "\\partial": "TRN", "\\nabla": "TRN", "\\int": "TRN",
+    "\\top": "TRU", "\\equiv": "TRU", "\\vdash": "TRU", "\\models": "TRU",
+    "\\qed": "TRU", "\\therefore": "TRU", "\\because": "TRU", "\\cong": "TRU",
+    "\\approx": "TRU", "\\propto": "TRU", "\\verdict": "TRU", "\\probe": "TRU",
+    "\\bot": "ERR", "\\infty": "ERR", "\\nvdash": "ERR", "\\fault": "ERR",
+    "\\contradiction": "ERR",
+    "\\sum": "MAG", "\\prod": "MAG", "\\norm": "MAG", "\\abs": "MAG",
+    "\\log": "MAG", "\\ln": "MAG", "\\exp": "MAG", "\\sqrt": "MAG",
+    "\\pm": "MAG", "\\mp": "MAG",
+    "\\round": "ORD", "\\seq": "ORD", "\\prec": "ORD", "\\succ": "ORD",
+    "\\preceq": "ORD", "\\succeq": "ORD", "\\cdots": "ORD", "\\ldots": "ORD", "\\dots": "ORD",
+    "\\halt": "END", "\\stop": "END", "\\cancel": "END", "\\zero": "END",
+    "\\def": "GEN", "\\newcommand": "GEN", "\\DeclareMathOperator": "GEN",
+}
 
 _STDLIB_ANOMALY_WORDS = frozenset({
     "error", "err", "fatal", "panic", "fail", "failed", "failure", "oom",
@@ -218,6 +264,25 @@ _STDLIB_POLE_LEXICONS: tuple[tuple[str, frozenset[str]], ...] = (
 )
 
 
+_STDLIB_WORD_RANK_POLE: dict[str, tuple[int, str]] = {}
+for _rank, (_pole, _vocab) in enumerate(_STDLIB_POLE_LEXICONS):
+    for _w in _vocab:
+        if _w not in _STDLIB_WORD_RANK_POLE:
+            _STDLIB_WORD_RANK_POLE[_w] = (_rank, _pole)
+
+_STDLIB_PUNCT_POLE: dict[str, str] = {
+    "{": "SET", "}": "SET", "[": "SET", "]": "SET",
+    "(": "BND", ")": "BND", ":": "BND", "'": "BND", '"': "BND", "`": "BND", "\\": "BND",
+    ",": "SEP", ";": "SEP", "!=": "SEP", "<": "SEP", ">": "SEP", "<=": "SEP", ">=": "SEP",
+    ".": "LNK", "==": "LNK", "@": "LNK",
+    "+": "GEN", "+=": "GEN",
+    "-": "END", "-=": "END",
+    "=": "TRN", "->": "TRN", ":=": "TRN", "*": "TRN", "/": "TRN", "//": "TRN",
+    "**": "TRN", "%": "TRN", "|": "TRN", "&": "TRN", "^": "TRN", "~": "TRN",
+    "!": "ERR",
+}
+
+
 def _shannon_entropy(items: Sequence[str]) -> float:
     """Exact Shannon entropy in bits per symbol (0.0 for empty input)."""
     if not items:
@@ -226,36 +291,42 @@ def _shannon_entropy(items: Sequence[str]) -> float:
 
 
 def _stdlib_classify_pole(tok: str) -> str:
-    if tok.startswith("\n"):
+    c0 = tok[0]
+    if c0 == "\\":
+        if len(tok) == 1:
+            return "BND"
+        mapped = _LATEX_POLE_MAP.get(tok) or _LATEX_POLE_MAP.get(tok.rstrip("*").lower())
+        if mapped:
+            return mapped
+        if tok in _LATEX_LAYOUT_CMDS or tok.rstrip("*") in _LATEX_LAYOUT_CMDS:
+            return "BND"
+        stem = tok.lstrip("\\").rstrip("*").lower()
+        if stem in _STDLIB_ANOMALY_WORDS:
+            return "ERR"
         return "BND"
-    if tok[0].isdigit():
+    if c0 == "\n":
+        return "BND"
+    if c0.isdigit():
         return "MAG"
-    if tok in ("{", "}", "[", "]"):
-        return "SET"
-    if tok in ("(", ")", ":", "'", '"', "`", "\\"):
-        return "BND"
-    if tok in (",", ";", "!=", "<", ">", "<=", ">="):
-        return "SEP"
-    if tok in (".", "==", "@"):
-        return "LNK"
-    if tok in ("+", "+="):
-        return "GEN"
-    if tok in ("-", "-="):
-        return "END"
-    if tok in ("=", "->", ":=", "*", "/", "//", "**", "%", "|", "&", "^", "~"):
-        return "TRN"
-    if tok == "!":
-        return "ERR"
+    punct = _STDLIB_PUNCT_POLE.get(tok)
+    if punct is not None:
+        return punct
 
     low = tok.lower()
-    parts = [p for p in re.split(r"[_-]+", low) if p]
-    for pole, vocab in _STDLIB_POLE_LEXICONS:
-        if low in vocab:
-            return pole
-    for pole, vocab in _STDLIB_POLE_LEXICONS:
-        if any(p in vocab for p in parts):
-            return pole
-    if len(tok) >= 2 and tok[0].isupper() and any(c.islower() for c in tok[1:]):
+    hit = _STDLIB_WORD_RANK_POLE.get(low)
+    if hit is not None:
+        return hit[1]
+    if "_" in low or "-" in low:
+        best_rank = 99
+        best_pole = ""
+        for p in _PART_SPLIT_RX.split(low):
+            if p:
+                phit = _STDLIB_WORD_RANK_POLE.get(p)
+                if phit is not None and phit[0] < best_rank:
+                    best_rank, best_pole = phit
+        if best_pole:
+            return best_pole
+    if len(tok) >= 2 and c0.isupper() and any(c.islower() for c in tok[1:]):
         return "BND"
     return "ENT"
 
@@ -263,9 +334,22 @@ def _stdlib_classify_pole(tok: str) -> str:
 def _stdlib_assess_spectrum(text: str, path: str) -> dict[str, Any]:
     """Pure-stdlib 12-pole spectroscopy with exact parity to ``lab.spectrum.assess_rework_risk``."""
     toks = _TOK_RX.findall(text)
-    sem_toks = [t for t in toks if _SEMANTIC_TOK_RX.match(t)]
-    n = len(sem_toks)
-    h_bits = _shannon_entropy(toks)
+    tok_counts = Counter(toks)
+    h_bits = round(shannon_entropy_counts(tok_counts), 3) if tok_counts else 0.0
+
+    bc: dict[str, int] = {}
+    n = 0
+    sem_match = _SEMANTIC_TOK_RX.match
+    layout_cmds = _LATEX_LAYOUT_CMDS
+    classify = _stdlib_classify_pole
+    for tok, cnt in tok_counts.items():
+        if sem_match(tok):
+            if tok[0] == "\\" and (tok in layout_cmds or tok.rstrip("*") in layout_cmds):
+                continue
+            n += cnt
+            pole = classify(tok)
+            bc[pole] = bc.get(pole, 0) + cnt
+
     if n == 0:
         return {
             "engine": "prism.stdlib",
@@ -283,7 +367,6 @@ def _stdlib_assess_spectrum(text: str, path: str) -> dict[str, Any]:
             "pole_shares": {p: 0.0 for p in _POLES_12},
         }
 
-    bc = Counter(_stdlib_classify_pole(t) for t in sem_toks)
     shares = {p: round(bc.get(p, 0) / n, 4) for p in _POLES_12}
     bnd = shares["BND"]
     pressure = shares["SEP"] + shares["ORD"] + shares["END"]
@@ -319,7 +402,7 @@ def _stdlib_assess_spectrum(text: str, path: str) -> dict[str, Any]:
         "semantic_tokens": n,
         "shannon_entropy_h": h_bits,
         "bnd_pct": round(bnd * 100.0, 1),
-        "pressure_pct": round(pressure * 100.0, 1),
+        "pressure_pct": round(round(pressure, 4) * 100.0, 1),
         "tru_mag_pct": round(mag_tru * 100.0, 1),
         "rework_risk_r": ratio,
         "risk_score": risk_score,
@@ -331,26 +414,5 @@ def _stdlib_assess_spectrum(text: str, path: str) -> dict[str, Any]:
 
 
 def _compute_text_spectrum(text: str, path: str) -> dict[str, Any]:
-    """Delegate cleanly to ``lab.spectrum`` when importable; otherwise run the pure-stdlib engine."""
-    try:
-        lab_spec = importlib.import_module("lab.spectrum")
-    except Exception:
-        return _stdlib_assess_spectrum(text, path)
-
-    toks = lab_spec.tokenize(text)
-    rr = lab_spec.assess_rework_risk(text, path=path)
-    return {
-        "engine": "lab.spectrum",
-        "lex_tokens": len(toks),
-        "semantic_tokens": rr.semantic_tokens,
-        "shannon_entropy_h": _shannon_entropy(toks),
-        "bnd_pct": round(rr.bnd_share * 100.0, 1),
-        "pressure_pct": round(rr.pressure_share * 100.0, 1),
-        "tru_mag_pct": round(rr.mag_tru_share * 100.0, 1),
-        "rework_risk_r": rr.rework_ratio,
-        "risk_score": rr.risk_score,
-        "risk_tier": rr.risk_tier,
-        "est_rework_prob": rr.est_rework_prob,
-        "recommended_preset": rr.recommended_preset,
-        "pole_shares": dict(rr.pole_shares),
-    }
+    """Run the canonical single-pass pure-stdlib 12-pole spectrum engine (exact parity with ``lab.spectrum``)."""
+    return _stdlib_assess_spectrum(text, path)
