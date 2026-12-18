@@ -695,6 +695,105 @@ void run_regression_checks() {
                     }
                 }
             }
+            // Pre-scaled QL block fallback must also pass tol * kDown into jacobi_eigh_dense
+            // (hits default max_iter=60 in both prism_tridiag_ql_eigh and prism_eigh(6), plus sn=65 double-scaling).
+            {
+                auto check_ql_tol = [](const std::vector<double>& d,
+                                       const std::vector<double>& e,
+                                       int32_t max_iter,
+                                       const std::vector<double>& exp_ev,
+                                       const std::vector<double>& tols,
+                                       const char* label) {
+                    const size_t n = d.size();
+                    std::vector<double> ev(n, 0.0), V(n * n, 0.0);
+                    assert(prism_tridiag_ql_eigh(n, d.data(), e.data(), nullptr, max_iter, ev.data(), V.data()) == PRISM_OK);
+                    for (size_t i = 0; i < n; ++i) {
+                        assert(std::isfinite(ev[i]));
+                        assert_near(ev[i], exp_ev[i], tols[i], label);
+                    }
+                    for (size_t i = 0; i < n; ++i) {
+                        for (size_t j = 0; j < n; ++j) {
+                            double dot = 0.0;
+                            for (size_t r = 0; r < n; ++r) {
+                                assert(std::isfinite(V[r * n + i]));
+                                dot += V[r * n + i] * V[r * n + j];
+                            }
+                            assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, label);
+                        }
+                    }
+                };
+                check_ql_tol(
+                    {1e303, 0.0, 0.0, 0.0}, {1e303, 1e-9, 1e-9}, 60,
+                    {-6.180339887498948e302, -1e-9, 1e-9, 1.618033988749895e303},
+                    {1e291, 1e-22, 1e-22, 1e291}, "ql_block_scaled_tol_mi60_1e303");
+                check_ql_tol(
+                    {1e303, 0.0, 0.0, 0.0}, {1e292, 1e-10, 1e-10}, 60,
+                    {-1e281, -1e-10, 1e-10, 1e303},
+                    {1e269, 1e-23, 1e-23, 1e291}, "ql_block_scaled_tol_mi60_1e292");
+                check_ql_tol(
+                    {1e308, 0.0, 0.0, 0.0}, {1e296, 1e-9, 1e-9}, 60,
+                    {-1e284, -1e-9, 1e-9, 1e308},
+                    {1e272, 1e-22, 1e-22, 1e296}, "ql_block_scaled_tol_mi60_1e308");
+                check_ql_tol(
+                    {1e301, 0.0, 0.0, 0.0}, {1e301, 1e-10, 1e-10}, 60,
+                    {-6.180339887498948e300, -1e-10, 1e-10, 1.618033988749895e301},
+                    {1e289, 1e-23, 1e-23, 1e289}, "ql_block_scaled_tol_mi60_1e301");
+                check_ql_tol(
+                    {1e303, 0.0, 0.0, 0.0}, {1e292, 1e-9, 1e-9}, 1,
+                    {-1e281, -1e-9, 1e-9, 1e303},
+                    {1e269, 1e-22, 1e-22, 1e291}, "ql_block_scaled_tol_mi1");
+                // sn=65 double-scaling path (kDown=1/256 then jacobi scale_down=1/16384).
+                {
+                    constexpr size_t kN65 = 65;
+                    std::vector<double> d65(kN65, 0.0), e65(kN65 - 1, 1e-12), ev65(kN65, 0.0), V65(kN65 * kN65, 0.0);
+                    d65[0] = 1e303;
+                    e65[0] = 1e292;
+                    e65[kN65 - 2] = 1e-9;
+                    assert(prism_tridiag_ql_eigh(kN65, d65.data(), e65.data(), nullptr, 1, ev65.data(), V65.data()) == PRISM_OK);
+                    assert_near(ev65[0], -1e281, 1e269, "ql_block_scaled_n65_ev0");
+                    assert_near(ev65[1], -1e-9, 1e-14, "ql_block_scaled_n65_ev1");
+                    assert_near(ev65[kN65 - 2], 1e-9, 1e-14, "ql_block_scaled_n65_ev63");
+                    assert_near(ev65[kN65 - 1], 1e303, 1e291, "ql_block_scaled_n65_ev64");
+                    for (size_t i = 0; i < kN65; ++i) assert(std::isfinite(ev65[i]));
+                    for (size_t i = 0; i < kN65; ++i) {
+                        for (size_t j = 0; j < kN65; ++j) {
+                            double dot = 0.0;
+                            for (size_t r = 0; r < kN65; ++r) {
+                                assert(std::isfinite(V65[r * kN65 + i]));
+                                dot += V65[r * kN65 + i] * V65[r * kN65 + j];
+                            }
+                            assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, "ql_block_scaled_n65_ortho");
+                        }
+                    }
+                }
+                // Full prism_eigh(6) default path hitting block_scaled fallback at max_iter=60.
+                {
+                    constexpr size_t kN6 = 6;
+                    double mat6[kN6 * kN6] = {};
+                    mat6[0] = 1e303;
+                    mat6[0 * kN6 + 1] = mat6[1 * kN6 + 0] = 1e303;
+                    mat6[1 * kN6 + 2] = mat6[2 * kN6 + 1] = 1e-9;
+                    mat6[2 * kN6 + 3] = mat6[3 * kN6 + 2] = 1e-9;
+                    double ev6[kN6] = {}, V6[kN6 * kN6] = {};
+                    assert(prism_eigh(kN6, mat6, ev6, V6) == PRISM_OK);
+                    const double exp6[kN6] = {-6.180339887498948e302, -1e-9, 0.0, 0.0, 1e-9, 1.618033988749895e303};
+                    const double tol6[kN6] = {1e291, 1e-22, 1e-22, 1e-22, 1e-22, 1e291};
+                    for (size_t i = 0; i < kN6; ++i) {
+                        assert(std::isfinite(ev6[i]));
+                        assert_near(ev6[i], exp6[i], tol6[i], "eigh_n6_block_scaled_tol");
+                    }
+                    for (size_t i = 0; i < kN6; ++i) {
+                        for (size_t j = 0; j < kN6; ++j) {
+                            double dot = 0.0;
+                            for (size_t r = 0; r < kN6; ++r) {
+                                assert(std::isfinite(V6[r * kN6 + i]));
+                                dot += V6[r * kN6 + i] * V6[r * kN6 + j];
+                            }
+                            assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, "eigh_n6_block_scaled_tol_ortho");
+                        }
+                    }
+                }
+            }
         }
     }
 

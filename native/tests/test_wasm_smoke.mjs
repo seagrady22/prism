@@ -494,6 +494,109 @@ for (const row of oracle.eigh) {
       }
       ex.prism_free(mp); ex.prism_free(evp); ex.prism_free(vp);
     }
+    // Pre-scaled QL block fallback must also pass tol * kDown into jacobi_eigh_dense.
+    {
+      const checkQlTol = (d, e, mi, exp, tols, label) => {
+        const n = d.length;
+        const dp = ex.prism_alloc(n * 8), ep = ex.prism_alloc((n - 1) * 8);
+        const evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+        new Float64Array(ex.memory.buffer, dp, n).set(d);
+        new Float64Array(ex.memory.buffer, ep, n - 1).set(e);
+        assert.equal(ex.prism_tridiag_ql_eigh(n, dp, ep, 0, mi, evp, vp), 0);
+        const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+        const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+        for (let i = 0; i < n; i++) {
+          assert.ok(Number.isFinite(ev[i]), `${label} non-finite ev[${i}]=${ev[i]}`);
+          assert.ok(Math.abs(ev[i] - exp[i]) <= tols[i], `${label} ev[${i}]=${ev[i]} vs ${exp[i]}`);
+        }
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            let dot = 0;
+            for (let r = 0; r < n; r++) {
+              assert.ok(Number.isFinite(V[r * n + i]));
+              dot += V[r * n + i] * V[r * n + j];
+            }
+            assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `${label} V not orthonormal at (${i},${j}): ${dot}`);
+          }
+        }
+        ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
+      };
+      checkQlTol([1e303, 0, 0, 0], [1e303, 1e-9, 1e-9], 60,
+        [-6.180339887498948e302, -1e-9, 1e-9, 1.618033988749895e303],
+        [1e291, 1e-22, 1e-22, 1e291], "ql_block_scaled_tol_mi60_1e303");
+      checkQlTol([1e303, 0, 0, 0], [1e292, 1e-10, 1e-10], 60,
+        [-1e281, -1e-10, 1e-10, 1e303],
+        [1e269, 1e-23, 1e-23, 1e291], "ql_block_scaled_tol_mi60_1e292");
+      checkQlTol([1e308, 0, 0, 0], [1e296, 1e-9, 1e-9], 60,
+        [-1e284, -1e-9, 1e-9, 1e308],
+        [1e272, 1e-22, 1e-22, 1e296], "ql_block_scaled_tol_mi60_1e308");
+      checkQlTol([1e301, 0, 0, 0], [1e301, 1e-10, 1e-10], 60,
+        [-6.180339887498948e300, -1e-10, 1e-10, 1.618033988749895e301],
+        [1e289, 1e-23, 1e-23, 1e289], "ql_block_scaled_tol_mi60_1e301");
+      checkQlTol([1e303, 0, 0, 0], [1e292, 1e-9, 1e-9], 1,
+        [-1e281, -1e-9, 1e-9, 1e303],
+        [1e269, 1e-22, 1e-22, 1e291], "ql_block_scaled_tol_mi1");
+      // sn=65 double-scaling path (kDown=1/256 then jacobi scale_down=1/16384).
+      {
+        const n = 65;
+        const d = new Array(n).fill(0.0); d[0] = 1e303;
+        const e = new Array(n - 1).fill(1e-12); e[0] = 1e292; e[n - 2] = 1e-9;
+        const dp = ex.prism_alloc(n * 8), ep = ex.prism_alloc((n - 1) * 8);
+        const evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+        new Float64Array(ex.memory.buffer, dp, n).set(d);
+        new Float64Array(ex.memory.buffer, ep, n - 1).set(e);
+        assert.equal(ex.prism_tridiag_ql_eigh(n, dp, ep, 0, 1, evp, vp), 0);
+        const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+        const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+        for (let i = 0; i < n; i++) assert.ok(Number.isFinite(ev[i]));
+        assert.ok(Math.abs(ev[0] + 1e281) <= 1e269, `ql_n65 ev[0]=${ev[0]}`);
+        assert.ok(Math.abs(ev[1] + 1e-9) <= 1e-14, `ql_n65 ev[1]=${ev[1]}`);
+        assert.ok(Math.abs(ev[n - 2] - 1e-9) <= 1e-14, `ql_n65 ev[63]=${ev[n - 2]}`);
+        assert.ok(Math.abs(ev[n - 1] - 1e303) <= 1e291, `ql_n65 ev[64]=${ev[n - 1]}`);
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            let dot = 0;
+            for (let r = 0; r < n; r++) {
+              assert.ok(Number.isFinite(V[r * n + i]));
+              dot += V[r * n + i] * V[r * n + j];
+            }
+            assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `ql_n65 V not orthonormal at (${i},${j}): ${dot}`);
+          }
+        }
+        ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
+      }
+      // Full prism_eigh(6) default path hitting block_scaled fallback at max_iter=60.
+      {
+        const n = 6;
+        const mat = new Float64Array(n * n);
+        mat[0] = 1e303;
+        mat[0 * n + 1] = mat[1 * n + 0] = 1e303;
+        mat[1 * n + 2] = mat[2 * n + 1] = 1e-9;
+        mat[2 * n + 3] = mat[3 * n + 2] = 1e-9;
+        const mp = ex.prism_alloc(n * n * 8), evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+        new Float64Array(ex.memory.buffer, mp, n * n).set(mat);
+        assert.equal(ex.prism_eigh(n, mp, evp, vp), 0);
+        const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+        const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+        const exp = [-6.180339887498948e302, -1e-9, 0.0, 0.0, 1e-9, 1.618033988749895e303];
+        const tols = [1e291, 1e-22, 1e-22, 1e-22, 1e-22, 1e291];
+        for (let i = 0; i < n; i++) {
+          assert.ok(Number.isFinite(ev[i]));
+          assert.ok(Math.abs(ev[i] - exp[i]) <= tols[i], `eigh6_bs ev[${i}]=${ev[i]} vs ${exp[i]}`);
+        }
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            let dot = 0;
+            for (let r = 0; r < n; r++) {
+              assert.ok(Number.isFinite(V[r * n + i]));
+              dot += V[r * n + i] * V[r * n + j];
+            }
+            assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `eigh6_bs V not orthonormal at (${i},${j}): ${dot}`);
+          }
+        }
+        ex.prism_free(mp); ex.prism_free(evp); ex.prism_free(vp);
+      }
+    }
   }
 
   // assess_security_posture duplicate-path stability + uint32_t defect overflow (PRISM_ERR_OVERFLOW = 5)

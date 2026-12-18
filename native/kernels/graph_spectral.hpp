@@ -360,7 +360,7 @@ inline PrismStatus tridiag_ql_eigh(
                             T_sub[(j + 1) * sn + j] = e[l + j];
                         }
                     }
-                    PrismStatus st = jacobi_eigh_dense(sn, T_sub.data, sub_ev.data, Q_sub.data);
+                    PrismStatus st = jacobi_eigh_dense(sn, T_sub.data, sub_ev.data, Q_sub.data, 80, block_scaled ? (1e-10 * kDown) : 1e-10);
                     if (st != PRISM_OK) return st;
                     for (size_t j = 0; j < sn; ++j) {
                         double* dst = Z_new.data + j * n;
