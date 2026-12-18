@@ -102,7 +102,7 @@ def test_server_stateless_exact_lookups_and_staleness(tmp_path: Path, mode):
 def test_bound_to_selected_path_and_current_names(tmp_path: Path):
     text = "def visible():\n    return 1\n"
     for n in ("a.py", "b.py"):
-        (tmp_path / n).write_text(text)
+        (tmp_path / n).write_bytes(text.encode("utf-8"))
     srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
     packet = srv.tool_prism_skeleton({"paths": ["a.py"], "pack": "dense"})["packed_ids"]
     with pytest.raises(ValueError, match="path"):
@@ -220,7 +220,8 @@ def test_lossless_roundtrip_on_new_server_and_line_ranges(tmp_path: Path):
     assert (span["source"], span["end_line"]) == (src, 3)
     line = server.tool_prism_hydrate(dict(args, lines=["2"]))["spans"][0]
     assert line["source"] == "    return 'π'\r\n"
-    assert server.tool_prism_hydrate(dict(args, path="empty.py"))["spans"][0]["source"] == ""
+    empty_span = server.tool_prism_hydrate(dict(args, path="empty.py"))["spans"][0]
+    assert (empty_span["source"], empty_span["start_line"], empty_span["end_line"]) == ("", 0, 0)
     assert server.tool_prism_hydrate(dict(args, event_ids=["::example"]))["spans"]
     other = dict(args, path="b.py")
     assert server.tool_prism_hydrate(other)["event_ids"] == ["::shared"]
@@ -236,7 +237,7 @@ def test_lossless_roundtrip_on_new_server_and_line_ranges(tmp_path: Path):
 
 def test_duplicate_id_falls_back_only_when_requested(tmp_path: Path, monkeypatch):
     src = "def f(): return 123\n"
-    (tmp_path / "a.py").write_text(src)
+    (tmp_path / "a.py").write_bytes(src.encode("utf-8"))
     server = PrismMCPServer(allowed_roots=[str(tmp_path)])
     event = server._extract_cached_events(src, "a.py")[0]
     monkeypatch.setattr(server, "_extract_cached_events", lambda *args: (event, event))
@@ -270,3 +271,25 @@ def test_fallback_validates_against_source_and_keeps_guards(tmp_path: Path):
         srv.tool_prism_hydrate(dict(args, path="../other.py"))
     with pytest.raises(ValueError):
         srv.tool_prism_skeleton({"paths": ["empty.py"], "pack": "lossless", "blind": True})
+
+
+def test_codec_no_deprecation_warnings_and_streaming_limit():
+    import tracemalloc
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        packet = pack_ids([("src/alpha.py", ("fn_alpha", "fn_alphanumeric"))])
+        assert list(unpack_ids(packet)) == [("src/alpha.py", ("fn_alpha", "fn_alphanumeric"))]
+
+    many_lines = "@a\n" + ("ab\n" * 200_000)
+    many_records = "\x1e".join(["@a\nx\n"] * 200_000)
+    for payload in (many_lines, many_records):
+        tracemalloc.start()
+        try:
+            with pytest.raises(ValueError):
+                list(decode_records(payload, max_ids=1))
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 2 << 20

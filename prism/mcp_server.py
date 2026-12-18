@@ -1044,11 +1044,16 @@ def _packed_value(events: Sequence[SkeletonEvent], text: str, floor: int | None)
 def _fallback_span(path: str, text: str, allow_large: bool) -> dict[str, Any]:
     """Retain exact line endings and the final newline, even for an empty file."""
     tokens = estimate_tokens(text)
-    breaks = text.count("\n") + text.count("\r") - text.count("\r\n")
-    lines = breaks + int(not text.endswith(("\n", "\r")))
+    if text:
+        breaks = text.count("\n") + text.count("\r") - text.count("\r\n")
+        start_line = 1
+        lines = breaks + int(not text.endswith(("\n", "\r")))
+    else:
+        start_line = 0
+        lines = 0
     span = {
         "path": path, "event_id": path + "#source", "tokens": tokens,
-        "start_line": 1, "end_line": lines,
+        "start_line": start_line, "end_line": lines,
     }
     result = {"ok": True, "path": path, "fallback": True, "missing_ids": [], "partial": False}
     if tokens > LARGE_CONTAINER_TOKENS and not allow_large:

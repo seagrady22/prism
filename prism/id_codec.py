@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import binascii
 import lzma
-import os
 import re
 import zlib
 from collections.abc import Iterable, Iterator, Sequence
@@ -29,11 +28,31 @@ def _suffix(name: str) -> tuple[str, int] | None:
     return name[:match.start()], int(match[1])
 
 
+def _common_prefix_len(left: str, right: str, start: int = 0) -> int:
+    limit = min(len(left), len(right))
+    for i in range(start, limit):
+        if left[i] != right[i]:
+            return i
+    return limit
+
+
+def _iter_split(text: str, sep: str, stop: int | None = None) -> Iterator[str]:
+    limit = len(text) if stop is None else stop
+    pos = 0
+    while True:
+        idx = text.find(sep, pos, limit)
+        if idx < 0:
+            yield text[pos:limit]
+            return
+        yield text[pos:idx]
+        pos = idx + len(sep)
+
+
 def _front(previous: str, value: str, *, escape: bool = False) -> str:
     literal = "=" + value if escape and value.startswith(("=", "^", "~")) else value
     if len(previous) < 4 or len(value) < 4 or previous[:4] != value[:4]:
         return literal
-    size = len(os.path.commonprefix((previous, value)))
+    size = _common_prefix_len(previous, value, 4)
     short = f"^{size},{value[size:]}"
     return short if len(short) < len(literal) else literal
 
@@ -111,7 +130,7 @@ def decode_records(text: str, *, max_bytes: int = MAX_EXPANDED_BYTES,
     lists: list[tuple[tuple[str, ...], int]] = []
     if not text:
         return
-    for raw in text.split(_SEPARATOR):
+    for raw in _iter_split(text, _SEPARATOR):
         row = raw.replace(_ESCAPE + "r", _SEPARATOR).replace(_ESCAPE + "e", _ESCAPE)
         header, sep, body = row.partition("\n")
         if not header or not sep or not body.endswith("\n"):
@@ -120,6 +139,8 @@ def decode_records(text: str, *, max_bytes: int = MAX_EXPANDED_BYTES,
         if not path:
             raise ValueError("Missing identifier path")
         max_bytes -= len(path.encode()) + 1
+        if max_bytes < 0:
+            raise ValueError("Expanded identifier limit exceeded")
         if tag == "*":
             ref = _number(body[:-1])
             if ref >= len(lists):
@@ -130,7 +151,7 @@ def decode_records(text: str, *, max_bytes: int = MAX_EXPANDED_BYTES,
         elif tag in ("!", "@"):
             names: list[str] = []
             start = max_bytes
-            for line in body[:-1].split("\n"):
+            for line in _iter_split(body, "\n", len(body) - 1):
                 count, step, name = 1, 0, line
                 if tag == "!":
                     if line.startswith("~"):
