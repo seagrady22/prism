@@ -16,9 +16,15 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.lang_script_sci import _make_unique, _sig_from_line
-from prism.lang_tier12 import _find_open_brace_or_semi, _mk
+from prism.lang_tier12 import _find_open_brace_or_semi
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    attach_prefix_doc_skip_blank as _attach_prefix_doc,
+    fallback_doc_event_single as _fallback_doc_event,
+    make_unique as _make_unique,
+    mk as _mk,
+    sig_from_line as _sig_from_line,
+)
 
 __all__ = [
     "extract_vimscript_skeleton",
@@ -27,33 +33,6 @@ __all__ = [
     "extract_automake_skeleton",
     "extract_usda_skeleton",
 ]
-
-
-def _fallback_doc_event(
-    lines: Sequence[str], path: str, band: str, unique, kind: str = "doc"
-) -> tuple[SkeletonEvent, ...]:
-    n = len(lines)
-    for ln in lines:
-        s = ln.strip()
-        if s:
-            return (_mk(lines, path, 0, n - 1, kind, unique("file_doc", 1), band, _sig_from_line(s)),)
-    return ()
-
-
-def _attach_prefix_doc(lines: Sequence[str], idx: int, floor: int, prefixes: tuple[str, ...]) -> int:
-    cur = idx
-    k = idx - 1
-    while k >= floor:
-        s = lines[k].strip()
-        if not s:
-            k -= 1
-            continue
-        if any(s.startswith(p) for p in prefixes):
-            cur = k
-            k -= 1
-            continue
-        break
-    return cur
 
 
 def _attach_c_and_slash_doc(lines: Sequence[str], idx: int, floor: int) -> int:

@@ -16,10 +16,15 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.lang_script_sci import _make_unique, _sig_from_line
 from prism.lang_tier9 import _mask_c_like_lines
-from prism.lang_tier12 import _find_open_brace_or_semi, _mk
+from prism.lang_tier12 import _find_open_brace_or_semi
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    fallback_doc_event_single as _fallback_doc_event,
+    make_unique as _make_unique,
+    mk as _mk,
+    sig_from_line as _sig_from_line,
+)
 
 __all__ = [
     "extract_sas_skeleton",
@@ -28,17 +33,6 @@ __all__ = [
     "extract_ninja_skeleton",
     "extract_povray_skeleton",
 ]
-
-
-def _fallback_doc_event(
-    lines: Sequence[str], path: str, band: str, unique, kind: str = "doc"
-) -> tuple[SkeletonEvent, ...]:
-    n = len(lines)
-    for ln in lines:
-        s = ln.strip()
-        if s:
-            return (_mk(lines, path, 0, n - 1, kind, unique("file_doc", 1), band, _sig_from_line(s)),)
-    return ()
 
 
 def _attach_c_or_prefix(lines: Sequence[str], idx: int, floor: int, prefixes: tuple[str, ...]) -> int:

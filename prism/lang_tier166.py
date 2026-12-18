@@ -14,8 +14,16 @@ import os
 import re
 from typing import List, Tuple
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    apply_band as _apply_band,
+    clean_ident_colon as _clean_ident,
+    dedup_id as _dedup_id,
+    emit_chunks as _emit_chunks,
+    finalize_disjoint_compact as _finalize_disjoint,
+    make_ev as _make_ev,
+    mk as _mk,
+)
 
 __all__ = [
     "extract_natvis_idc_yaral_re_dbg_skeleton",
@@ -32,65 +40,6 @@ TIER166_SUFFIXES = (
     ".icd", ".fom", ".omd", ".uorb", ".pdx",
     ".xasm", ".meep", ".mpb",
 )
-
-
-def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None = None) -> SkeletonEvent:
-    sig_clean = " ".join(sig.strip().split())[:110] or f"{eid} L{s}-{e}"
-    eff_band = band or infer_se_band(path)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, eff_band, sig_clean)
-
-
-def _dedup_id(base: str, seen: dict[str, int]) -> str:
-    n = seen.get(base, 0) + 1
-    seen[base] = n
-    return base if n == 1 else f"{base}#{n}"
-
-
-def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix: str, seen: dict[str, int], max_chunk: int = 120, band: str | None = None) -> List[SkeletonEvent]:
-    out: List[SkeletonEvent] = []
-    cur = s
-    while cur <= e:
-        end = min(e, cur + max_chunk - 1)
-        cs, ce = cur, end
-        while cs <= ce and not lines[cs - 1].strip():
-            cs += 1
-        while ce >= cs and not lines[ce - 1].strip():
-            ce -= 1
-        if cs <= ce:
-            out.append(_make_ev(lines, path, kind, _dedup_id(f"{prefix}:L{cs}", seen), cs, ce, lines[cs - 1].strip(), band=band))
-        cur = end + 1
-    return out
-
-
-def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent], fallback: str, band: str | None = None) -> List[SkeletonEvent]:
-    n = len(lines)
-    if not n:
-        return []
-    seen: dict[str, int] = {}
-    if not events:
-        return _emit_chunks(lines, path, 1, n, "module", fallback, seen, band=band)
-    events.sort(key=lambda ev: (ev.start_line, ev.end_line))
-    out: List[SkeletonEvent] = []
-    prev_end = 0
-    for ev in events:
-        s = max(ev.start_line, prev_end + 1)
-        e = min(ev.end_line, n)
-        if s > e:
-            continue
-        if s > prev_end + 1:
-            out.extend(_emit_chunks(lines, path, prev_end + 1, s - 1, "const", f"{fallback}_gap", seen))
-        if s != ev.start_line or e != ev.end_line:
-            ev = _make_ev(lines, path, ev.kind, ev.event_id, s, e, ev.signature)
-        out.append(ev)
-        prev_end = e
-    if prev_end < n:
-        out.extend(_emit_chunks(lines, path, prev_end + 1, n, "const", f"{fallback}_tail", seen))
-    return out
-
-
-def _clean_ident(raw: str, default: str = "item") -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_.:-]+", "_", raw.strip()).strip("_")
-    return cleaned[:56] if cleaned else default
 
 
 def _build_from_anchors(
@@ -122,12 +71,6 @@ def _build_from_anchors(
             events.append(_make_ev(lines, path, kind, _dedup_id(eid, seen), s, s + max_chunk - 1, sig))
             events.extend(_emit_chunks(lines, path, s + max_chunk, e, "const", f"{eid}_cont", seen, max_chunk))
     return _finalize_disjoint(path, lines, events, fallback, band=band)
-
-
-def _apply_band(events: List[SkeletonEvent], band: str | None) -> tuple[SkeletonEvent, ...]:
-    if not band:
-        return tuple(events)
-    return tuple(ev for ev in events if ev.band == band)
 
 
 # --- #812: Visual Studio Natvis, IDA Pro IDC, WinDbg/Rizin & YARA-L ---

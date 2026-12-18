@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import os
 import re
-import unicodedata
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    chunk_fallback_part as _chunk_fallback,
+    emit_anchored as _emit_anchored,
+    make_ev as _make_ev,
+    mk as _mk,
+    slug as _slug,
+)
 
 __all__ = [
     "TERA_ASKAMA_DJHTML_SUFFIXES",
@@ -46,80 +51,6 @@ RSCRIPT_RPRES_SUFFIXES: frozenset[str] = frozenset({
 XBEL_SAMI_SUFFIXES: frozenset[str] = frozenset({
     ".xbel", ".sami",
 })
-
-
-def _slug(raw: str, default: str = "item") -> str:
-    norm = unicodedata.normalize("NFKD", raw.strip()).encode("ascii", "ignore").decode("ascii")
-    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", norm).strip("_.-")
-    return s[:64] or default
-
-
-def _make_ev(lines: list[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None) -> SkeletonEvent:
-    sig_clean = " ".join(sig.strip().split())[:110] or f"{eid} L{s}-{e}"
-    ev_band = band or infer_se_band(path)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, ev_band, sig_clean)
-
-
-def _chunk_fallback(lines: list[str], path: str, pfx: str, band: str | None, max_chunk: int = 160) -> tuple[SkeletonEvent, ...]:
-    n = len(lines)
-    if n == 0:
-        return ()
-    evs: list[SkeletonEvent] = []
-    cur, idx = 1, 1
-    while cur <= n:
-        end = min(n, cur + max_chunk - 1)
-        sig = next((lines[k - 1] for k in range(cur, end + 1) if lines[k - 1].strip()), f"{pfx} part {idx}")
-        evs.append(_make_ev(lines, path, "block", f"{pfx}:part_{idx}", cur, end, sig, band))
-        cur, idx = end + 1, idx + 1
-    return tuple(evs)
-
-
-def _emit_anchored(
-    lines: list[str],
-    path: str,
-    pfx: str,
-    band: str | None,
-    anchors: list[tuple[int, str, str, str]],
-) -> tuple[SkeletonEvent, ...]:
-    if not anchors:
-        return _chunk_fallback(lines, path, pfx, band)
-    n = len(lines)
-    evs: list[SkeletonEvent] = []
-    seen: dict[str, int] = {}
-
-    def _uniq(base: str) -> str:
-        c = seen.get(base, 0) + 1
-        seen[base] = c
-        return base if c == 1 else f"{base}_{c}"
-
-    if anchors[0][0] > 1:
-        end_h = anchors[0][0] - 1
-        while end_h > 1 and not lines[end_h - 1].strip():
-            end_h -= 1
-        if any(lines[k - 1].strip() for k in range(1, end_h + 1)):
-            sub, part = 1, 1
-            while sub <= end_h:
-                sub_e = min(end_h, sub + 240 - 1)
-                sig = next((lines[k - 1] for k in range(sub, sub_e + 1) if lines[k - 1].strip()), f"{pfx} header")
-                eid = _uniq(f"{pfx}:header" if part == 1 else f"{pfx}:header_p{part}")
-                evs.append(_make_ev(lines, path, "imports" if part == 1 else "block", eid, sub, sub_e, sig, band))
-                sub, part = sub_e + 1, part + 1
-
-    for i, (start, kind, name, sig) in enumerate(anchors):
-        end = (anchors[i + 1][0] - 1) if (i + 1 < len(anchors)) else n
-        while end > start and not lines[end - 1].strip():
-            end -= 1
-        if end - start + 1 > 420:
-            sub, part = start, 1
-            while sub <= end:
-                sub_e = min(end, sub + 240 - 1)
-                eid = _uniq(f"{pfx}:{name}" if part == 1 else f"{pfx}:{name}_p{part}")
-                ssig = sig if part == 1 else next((lines[k - 1] for k in range(sub, sub_e + 1) if lines[k - 1].strip()), sig)
-                evs.append(_make_ev(lines, path, kind if part == 1 else "block", eid, sub, sub_e, ssig, band))
-                sub, part = sub_e + 1, part + 1
-        else:
-            evs.append(_make_ev(lines, path, kind, _uniq(f"{pfx}:{name}"), start, end, sig, band))
-    return tuple(evs)
 
 
 # ---------------------------------------------------------------------------

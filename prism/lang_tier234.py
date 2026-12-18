@@ -9,10 +9,16 @@ from __future__ import annotations
 
 import os
 import re
-import unicodedata
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    anchors_to_events_cont as _anchors_to_events,
+    append_anchor_stride as _append_anchor,
+    chunk_fallback_line as _chunk_fallback,
+    make_ev as _make_ev,
+    mk as _mk,
+    slug as _slug,
+)
 
 __all__ = [
     "LDJSON_STRUCT_LOG_SUFFIXES",
@@ -46,85 +52,6 @@ MOL_ELEC_SIM_DECK_SUFFIXES: frozenset[str] = frozenset({
 LSYS_PACKRAT_TRACKER_SUFFIXES: frozenset[str] = frozenset({
     ".lindenmayer", ".packrat", ".famitracker", ".magefile", ".whitespace",
 })
-
-
-def _slug(raw: str, default: str = "item") -> str:
-    norm = unicodedata.normalize("NFKD", raw.strip()).encode("ascii", "ignore").decode("ascii")
-    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", norm).strip("_.-")
-    return s[:64] or default
-
-
-def _make_ev(lines: list[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None) -> SkeletonEvent:
-    sig_clean = " ".join(sig.strip().split())[:110] or f"{eid} L{s}-{e}"
-    ev_band = band or infer_se_band(path)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, ev_band, sig_clean)
-
-
-def _chunk_fallback(lines: list[str], path: str, prefix: str, band: str | None, chunk: int = 120) -> tuple[SkeletonEvent, ...]:
-    n = len(lines)
-    if n == 0:
-        return ()
-    out: list[SkeletonEvent] = []
-    cur = 1
-    while cur <= n:
-        end = min(n, cur + chunk - 1)
-        sig = next((lines[k - 1].strip() for k in range(cur, end + 1) if lines[k - 1].strip()), f"{prefix} L{cur}-{end}")
-        out.append(_make_ev(lines, path, "block", f"{prefix}:chunk_L{cur}", cur, end, sig, band))
-        cur = end + 1
-    return tuple(out)
-
-
-def _anchors_to_events(
-    lines: list[str],
-    path: str,
-    prefix: str,
-    anchors: list[tuple[int, str, str, str]],
-    band: str | None,
-    *,
-    max_span: int = 160,
-) -> tuple[SkeletonEvent, ...]:
-    n = len(lines)
-    if n == 0:
-        return ()
-    if not anchors:
-        return _chunk_fallback(lines, path, prefix, band)
-    out: list[SkeletonEvent] = []
-    seen: dict[str, int] = {}
-    if anchors[0][0] > 1:
-        hsig = next((lines[k - 1].strip() for k in range(1, anchors[0][0]) if lines[k - 1].strip()), f"{prefix} header")
-        out.append(_make_ev(lines, path, "block", f"{prefix}:header", 1, anchors[0][0] - 1, hsig, band))
-    for idx, (s, kind, name, sig) in enumerate(anchors):
-        e = (anchors[idx + 1][0] - 1) if idx + 1 < len(anchors) else n
-        if e < s:
-            continue
-        cur = s
-        part = 0
-        while cur <= e:
-            ce = min(e, cur + max_span - 1)
-            base_id = f"{prefix}:{name}" if part == 0 else f"{prefix}:{name}_L{cur}"
-            cnt = seen.get(base_id, 0)
-            seen[base_id] = cnt + 1
-            eid = base_id if cnt == 0 else f"{base_id}_{cnt + 1}"
-            psig = sig if part == 0 else f"{sig} (cont L{cur})"
-            out.append(_make_ev(lines, path, kind, eid, cur, ce, psig, band))
-            cur = ce + 1
-            part += 1
-    return tuple(out)
-
-
-def _append_anchor(
-    anchors: list[tuple[int, str, str, str]],
-    line_no: int,
-    kind: str,
-    name: str,
-    sig: str,
-    *,
-    cap: int = 45,
-    stride: int = 120,
-) -> None:
-    if len(anchors) >= cap and (line_no - anchors[-1][0]) < stride:
-        return
-    anchors.append((line_no, kind, name, sig))
 
 
 _LDJ_LOG_RX = re.compile(

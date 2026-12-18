@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import os
 import re
-import unicodedata
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    make_ev as _make_ev,
+    mk as _mk,
+    slug as _slug,
+)
 
 __all__ = [
     "COCOON_WSDD_FACES_XML_SUFFIXES",
@@ -49,18 +52,6 @@ SYNTH_PATCH_QPJ_GIS_SUFFIXES: frozenset[str] = frozenset({
     ".synth", ".rack", ".fms", ".tfi", ".sunvox", ".vstpreset", ".fxp",
     ".qpj", ".epsg", ".tm2", ".lyr", ".cpg", ".o5m",
 })
-
-
-def _slug(raw: str, default: str = "item") -> str:
-    norm = unicodedata.normalize("NFKD", raw.strip()).encode("ascii", "ignore").decode("ascii")
-    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", norm).strip("_.-")
-    return s[:64] or default
-
-
-def _make_ev(lines: list[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None) -> SkeletonEvent:
-    sig_clean = " ".join(sig.strip().split())[:110] or f"{eid} L{s}-{e}"
-    ev_band = band or infer_se_band(path)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, ev_band, sig_clean)
 
 
 def _chunk_fallback(lines: list[str], path: str, pfx: str, band: str | None, max_chunk: int = 160) -> tuple[SkeletonEvent, ...]:

@@ -8,8 +8,15 @@ from __future__ import annotations
 import re
 from typing import List, Tuple
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    anchors_to_events_filled as _anchors_to_events,
+    dedup_id as _dedup_id,
+    emit_chunks as _emit_chunks,
+    finalize_disjoint_filled as _finalize_disjoint,
+    make_ev as _make_ev,
+    mk as _mk,
+)
 
 __all__ = [
     "extract_zeek_bird_routing_skeleton",
@@ -26,87 +33,6 @@ TIER110_SUFFIXES = (
     ".graphml", ".gexf", ".pajek", ".tgf", ".ncol", ".sif",
     ".pvs", ".acl2", ".mizar", ".miz", ".lf", ".twelf", ".hal",
 )
-
-
-def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None = None) -> SkeletonEvent:
-    sig_clean = " ".join(sig.strip().split())[:110] or f"{eid} L{s}-{e}"
-    eff_band = band or infer_se_band(path)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, eff_band, sig_clean)
-
-
-def _dedup_id(base: str, seen: dict[str, int]) -> str:
-    n = seen.get(base, 0) + 1
-    seen[base] = n
-    return base if n == 1 else f"{base}#{n}"
-
-
-def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix: str, seen: dict[str, int], max_chunk: int = 120, band: str | None = None) -> List[SkeletonEvent]:
-    out: List[SkeletonEvent] = []
-    cur = s
-    while cur <= e:
-        end = min(e, cur + max_chunk - 1)
-        cs, ce = cur, end
-        while cs <= ce and not lines[cs - 1].strip():
-            cs += 1
-        while ce >= cs and not lines[ce - 1].strip():
-            ce -= 1
-        if cs <= ce:
-            out.append(_make_ev(lines, path, kind, _dedup_id(f"{prefix}:L{cs}", seen), cs, ce, lines[cs - 1].strip(), band=band))
-        cur = end + 1
-    return out
-
-
-def _finalize_disjoint(path: str, lines: List[str], events: List[SkeletonEvent], fallback: str, band: str | None = None) -> List[SkeletonEvent]:
-    n = len(lines)
-    if n == 0:
-        return []
-    events.sort(key=lambda ev: (ev.start_line, ev.end_line))
-    clean: List[SkeletonEvent] = []
-    last_end = 0
-    for ev in events:
-        s = max(ev.start_line, last_end + 1)
-        if s > n:
-            continue
-        e = min(ev.end_line, n)
-        if e < s:
-            continue
-        sig = ev.signature.strip() or next((lines[k - 1].strip() for k in range(s, e + 1) if lines[k - 1].strip()), "")
-        if not sig:
-            continue
-        clean.append(_make_ev(lines, path, ev.kind, ev.event_id.split("::", 1)[-1], s, e, sig, band=band or ev.band))
-        last_end = e
-    seen: dict[str, int] = {}
-    for ev in clean:
-        k = ev.event_id.split("::", 1)[-1]
-        seen[k] = seen.get(k, 0) + 1
-    if not clean:
-        return _emit_chunks(lines, path, 1, n, "doc", fallback, seen, band=band)
-    filled: List[SkeletonEvent] = []
-    cursor = 1
-    for ev in clean:
-        if ev.start_line - cursor >= 6:
-            if sum(1 for k in range(cursor, ev.start_line) if lines[k - 1].strip()) >= 2:
-                filled.extend(_emit_chunks(lines, path, cursor, ev.start_line - 1, "doc", fallback, seen, band=band))
-        filled.append(ev)
-        cursor = ev.end_line + 1
-    if n - cursor + 1 >= 4 and sum(1 for k in range(cursor, n + 1) if lines[k - 1].strip()) >= 1:
-        filled.extend(_emit_chunks(lines, path, cursor, n, "doc", fallback, seen, band=band))
-    return filled
-
-
-def _anchors_to_events(path: str, lines: List[str], anchors: List[Tuple[int, str, str, str]], fallback: str, band: str | None = None) -> List[SkeletonEvent]:
-    n = len(lines)
-    events: List[SkeletonEvent] = []
-    seen: dict[str, int] = {}
-    for k, (s, kind, base, sig) in enumerate(anchors):
-        e = (anchors[k + 1][0] - 1) if k + 1 < len(anchors) else n
-        while e > s and not lines[e - 1].strip():
-            e -= 1
-        if e - s + 1 > 140:
-            events.extend(_emit_chunks(lines, path, s, e, kind, base, seen, 120, band=band))
-        else:
-            events.append(_make_ev(lines, path, kind, _dedup_id(base, seen), s, e, sig, band=band))
-    return _finalize_disjoint(path, lines, events, fallback, band=band)
 
 
 # 1. Zeek/Bro NSM & Routing Configs (.zeek, .bro, .bird, .frr, .ipf, .unbound, .acl)

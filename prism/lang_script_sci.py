@@ -17,6 +17,11 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
+from prism._lang_common import (
+    ev as _ev,
+    make_unique as _make_unique,
+    sig_from_line as _sig_from_line,
+)
 from prism.skeleton_types import SkeletonEvent, _clip, _make_event, infer_se_band, split_source_lines
 
 __all__ = [
@@ -27,42 +32,6 @@ __all__ = [
     "extract_matlab_skeleton",
     "extract_perl_skeleton",
 ]
-
-
-def _make_unique():
-    seen: dict[str, int] = {}
-
-    def _u(name: str, line_no: int) -> str:
-        c = seen.get(name, 0)
-        seen[name] = c + 1
-        return name if c == 0 else f"{name}@{line_no}"
-
-    return _u
-
-
-def _ev(
-    path: str,
-    sym: str,
-    kind: str,
-    start: int,
-    end: int,
-    sig: str,
-    lines: Sequence[str],
-    band: str | None,
-    *,
-    container_end_line: int = 0,
-) -> SkeletonEvent:
-    return _make_event(
-        path,
-        f"{path}::{sym}",
-        kind,
-        start,
-        end,
-        sig,
-        lines,
-        band,
-        container_end_line=container_end_line,
-    )
 
 
 def _attach_leading_comments(
@@ -100,10 +69,6 @@ def _attach_leading_comments(
             continue
         break
     return cur
-
-
-def _sig_from_line(line: str) -> str:
-    return _clip(re.sub(r"\s+", " ", line.strip()))
 
 
 # =============================================================================

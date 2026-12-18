@@ -8,8 +8,12 @@ from __future__ import annotations
 import re
 from typing import List, Tuple
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    dedup_id as _dedup_id,
+    make_ev_raw as _make_ev,
+    mk as _mk,
+)
 
 __all__ = [
     "extract_abc_mei_musicxml_skeleton",
@@ -18,18 +22,6 @@ __all__ = [
     "extract_jags_mata_codon_coco_skeleton",
     "extract_nq_trig_xproc_ion_skeleton",
 ]
-
-
-def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None = None) -> SkeletonEvent:
-    sig_clean = " ".join(sig.strip().split())[:110]
-    eff_band = band or infer_se_band(path)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, eff_band, sig_clean)
-
-
-def _dedup_id(base: str, seen: dict[str, int]) -> str:
-    n = seen.get(base, 0) + 1
-    seen[base] = n
-    return base if n == 1 else f"{base}#{n}"
 
 
 def _emit_chunks(lines: List[str], path: str, s: int, e: int, kind: str, prefix: str, seen: dict[str, int], max_chunk: int = 120, band: str | None = None) -> List[SkeletonEvent]:

@@ -17,9 +17,14 @@ import re
 from dataclasses import replace
 from typing import Sequence
 
-from prism.lang_script_sci import _attach_leading_comments, _make_unique, _sig_from_line
-from prism.lang_tier12 import _find_matching_brace, _mk
+from prism.lang_script_sci import _attach_leading_comments
+from prism.lang_tier12 import _find_matching_brace
 from prism.skeleton_types import SkeletonEvent, get_core_extractor, infer_se_band, split_source_lines
+from prism._lang_common import (
+    make_unique as _make_unique,
+    mk as _mk,
+    sig_from_line as _sig_from_line,
+)
 
 __all__ = [
     "extract_awk_skeleton",

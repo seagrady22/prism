@@ -12,9 +12,15 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.lang_script_sci import _make_unique, _sig_from_line
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    attach_prefix_doc_strict as _attach_prefix_doc,
+    emit_chunked as _emit_chunked,
+    fallback_doc_event_chunked as _fallback_doc_event,
+    make_unique as _make_unique,
+    mk as _mk,
+    sig_from_line as _sig_from_line,
+)
 
 __all__ = [
     "extract_aspx_skeleton",
@@ -23,57 +29,6 @@ __all__ = [
     "extract_win_inf_skeleton",
     "extract_sfd_bdf_skeleton",
 ]
-
-
-def _emit_chunked(
-    events: list[SkeletonEvent],
-    lines: Sequence[str],
-    path: str,
-    st: int,
-    en: int,
-    kind: str,
-    base_lbl: str,
-    band: str,
-    sig: str,
-    unique,
-) -> None:
-    if en - st + 1 <= 180:
-        events.append(_mk(lines, path, st, en, kind, unique(base_lbl, st + 1), band, sig))
-        return
-    cur, part = st, 1
-    while cur <= en:
-        ce = min(en, cur + 139)
-        csig = sig if part == 1 else _sig_from_line(lines[cur].strip() or base_lbl)
-        events.append(_mk(lines, path, cur, ce, kind, unique(f"{base_lbl}_p{part}", cur + 1), band, csig))
-        cur = ce + 1
-        part += 1
-
-
-def _fallback_doc_event(
-    lines: Sequence[str], path: str, band: str, unique, kind: str = "doc"
-) -> tuple[SkeletonEvent, ...]:
-    n = len(lines)
-    events: list[SkeletonEvent] = []
-    if n:
-        sig = next((ln.strip() for ln in lines if ln.strip()), "")
-        if sig:
-            _emit_chunked(events, lines, path, 0, n - 1, kind, "file_doc", band, _sig_from_line(sig), unique)
-    return tuple(events)
-
-
-def _attach_prefix_doc(lines: Sequence[str], idx: int, floor: int, prefixes: tuple[str, ...]) -> int:
-    st = idx
-    k = idx - 1
-    while k >= floor:
-        s = lines[k].strip()
-        if not s:
-            break
-        if any(s.startswith(p) for p in prefixes):
-            st = k
-            k -= 1
-            continue
-        break
-    return st
 
 
 # =============================================================================

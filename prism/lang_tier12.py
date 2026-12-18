@@ -16,7 +16,8 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
+from prism._lang_common import ev as _ev, make_unique as _make_unique, mk as _mk, sig_from_line as _sig_from_line
+from prism.lang_script_sci import _attach_leading_comments
 from prism.lang_tier9 import _attach_c_doc, _mask_c_like_lines
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 
@@ -28,21 +29,6 @@ __all__ = [
     "extract_nix_skeleton",
     "extract_hcl_skeleton",
 ]
-
-
-def _mk(
-    lines: Sequence[str],
-    path: str,
-    st0: int,
-    en0: int,
-    kind: str,
-    sym: str,
-    band: str | None,
-    sig: str,
-    *,
-    container_end_line: int = 0,
-) -> SkeletonEvent:
-    return _ev(path, sym, kind, st0 + 1, en0 + 1, sig, lines, band, container_end_line=container_end_line)
 
 
 def _find_matching_brace(masked: Sequence[str], start_idx: int, limit_idx: int) -> tuple[int, int]:

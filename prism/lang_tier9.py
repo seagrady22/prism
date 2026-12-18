@@ -17,8 +17,13 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from prism.lang_script_sci import _attach_leading_comments, _ev, _make_unique, _sig_from_line
+from prism.lang_script_sci import _attach_leading_comments
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    ev as _ev,
+    make_unique as _make_unique,
+    sig_from_line as _sig_from_line,
+)
 
 __all__ = [
     "extract_solidity_skeleton",

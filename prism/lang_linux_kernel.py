@@ -13,8 +13,8 @@ from __future__ import annotations
 import re
 from typing import List, Tuple
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import dedup_id as _dedup_id, mk as _mk
 
 __all__ = [
     "extract_kconfig_skeleton",
@@ -43,12 +43,6 @@ def _make_ev(lines: List[str], path: str, kind: str, eid: str, s: int, e: int, s
     sig_clean = " ".join(sig.strip().split())[:110]
     band = band_override or infer_se_band(path)
     return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, band, sig_clean)
-
-
-def _dedup_id(base: str, seen: dict[str, int]) -> str:
-    n = seen.get(base, 0) + 1
-    seen[base] = n
-    return base if n == 1 else f"{base}#{n}"
 
 
 def _emit_chunks(

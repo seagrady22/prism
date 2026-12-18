@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import os
 import re
-import unicodedata
 
-from prism.lang_tier12 import _mk
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
+from prism._lang_common import (
+    chunk_fallback_part as _chunk_fallback,
+    make_ev as _make_ev,
+    mk as _mk,
+    slug as _slug,
+)
 
 __all__ = [
     "MINIPROGRAM_WXML_WXSS_SUFFIXES",
@@ -48,32 +52,6 @@ AKOMA_RULEML_DXL_IXBRL_SUFFIXES: frozenset[str] = frozenset({
 KAREL_PLCOPEN_VELOCITY_SUFFIXES: frozenset[str] = frozenset({
     ".kl", ".tc6", ".udt", ".fb", ".sfc", ".vcstool", ".eco", ".ect", ".etajs", ".velocity",
 })
-
-
-def _slug(raw: str, default: str = "item") -> str:
-    norm = unicodedata.normalize("NFKD", raw.strip()).encode("ascii", "ignore").decode("ascii")
-    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", norm).strip("_.-")
-    return s[:64] or default
-
-
-def _make_ev(lines: list[str], path: str, kind: str, eid: str, s: int, e: int, sig: str, band: str | None) -> SkeletonEvent:
-    sig_clean = " ".join(sig.strip().split())[:110] or f"{eid} L{s}-{e}"
-    ev_band = band or infer_se_band(path)
-    return _mk(lines, path, s - 1, max(s, e) - 1, kind, eid, ev_band, sig_clean)
-
-
-def _chunk_fallback(lines: list[str], path: str, pfx: str, band: str | None, max_chunk: int = 160) -> tuple[SkeletonEvent, ...]:
-    n = len(lines)
-    if n == 0:
-        return ()
-    evs: list[SkeletonEvent] = []
-    cur, idx = 1, 1
-    while cur <= n:
-        end = min(n, cur + max_chunk - 1)
-        sig = next((lines[k - 1] for k in range(cur, end + 1) if lines[k - 1].strip()), f"{pfx} part {idx}")
-        evs.append(_make_ev(lines, path, "block", f"{pfx}:part_{idx}", cur, end, sig, band))
-        cur, idx = end + 1, idx + 1
-    return tuple(evs)
 
 
 def _emit_anchored(
