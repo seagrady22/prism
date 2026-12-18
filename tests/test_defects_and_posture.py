@@ -3352,6 +3352,34 @@ def test_tarfile_pep706_extraction_filter_attribute_guard() -> None:
     assert "[guard disqualified: data_filter_guard]" in disq_hits[0]["detail"]
 
 
+def test_mutate_dict_during_iteration_ignores_parameterized_keys() -> None:
+    """`db.keys('glob/*')` (PickleShareDB / Redis) takes arguments and returns a list, not a dict view."""
+    clean = {
+        "storemagic.py": (
+            "def reset_store(db):\n"
+            "    for k in db.keys('autorestore/*'):\n"
+            "        del db[k]\n"
+            "def reset_redis(r):\n"
+            "    for k in r.keys(pattern='cache:*'):\n"
+            "        del r[k]\n"
+        )
+    }
+    assert [f for f in scan_python_defects(clean) if f["scar_type"] == "mutate_dict_during_iteration"] == []
+
+    buggy = {
+        "dict_views.py": (
+            "def f(d):\n"
+            "    for k in d.keys():\n"
+            "        del d[k]\n"
+            "def g(d):\n"
+            "    for k in d:\n"
+            "        del d[k]\n"
+        )
+    }
+    hits = [f for f in scan_python_defects(buggy) if f["scar_type"] == "mutate_dict_during_iteration"]
+    assert {(h["file"], h["line"]) for h in hits} == {("dict_views.py", 3), ("dict_views.py", 6)}
+
+
 
 
 

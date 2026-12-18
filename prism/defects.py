@@ -4063,6 +4063,8 @@ def _scan_one_python_file(
                 and isinstance(node.iter.func, ast.Attribute)
                 and node.iter.func.attr in ("keys", "items", "values")
                 and isinstance(node.iter.func.value, ast.Name)
+                and not node.iter.args
+                and not node.iter.keywords
             ):
                 iter_name = node.iter.func.value.id
             if iter_name is not None:
