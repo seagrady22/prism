@@ -528,6 +528,147 @@ void run_regression_checks() {
             check_subnormal_case({0.0, 0.0, sub, sub}, {1e301, 1e-322, sub}, {-1e301, 0.0, 2.0 * sub, 1e301}, "sub_pair_right");
             check_subnormal_case({0.0, 0.0, sub, sub, 0.0, 0.0}, {1e301, 1e-322, sub, 1e-322, 1e301}, {-1e301, -1e301, 0.0, 2.0 * sub, 1e301, 1e301}, "sub_island_mid");
             check_subnormal_case({0.0, 0.0, 0.0, 0.0}, {1e301, sub, 1e301}, {-1e301, -1e301, 1e301, 1e301}, "sub_between_huge");
+            // Non-null Q_cols (Householder reflection) with subnormal + huge block scaling.
+            {
+                const double d[3] = {sub, 0.0, 0.0};
+                const double e[2] = {sub, 1e301};
+                const double u[3] = {1.0, -2.0, 3.0};
+                double q_cols[9] = {};
+                for (size_t c = 0; c < 3; ++c) {
+                    for (size_t r = 0; r < 3; ++r) {
+                        q_cols[c * 3 + r] = ((r == c) ? 1.0 : 0.0) - 2.0 * u[r] * u[c] / 14.0;
+                    }
+                }
+                double ev[3] = {}, V[9] = {};
+                assert(prism_tridiag_ql_eigh(3, d, e, q_cols, 60, ev, V) == PRISM_OK);
+                assert_near(ev[0], -1e301, 1e289, "sub_qcols_ev0");
+                assert_near(ev[1], sub, 0.0, "sub_qcols_ev1");
+                assert_near(ev[2], 1e301, 1e289, "sub_qcols_ev2");
+                for (size_t i = 0; i < 3; ++i) {
+                    for (size_t j = 0; j < 3; ++j) {
+                        double dot = 0.0;
+                        for (size_t r = 0; r < 3; ++r) {
+                            assert(std::isfinite(V[r * 3 + i]));
+                            dot += V[r * 3 + i] * V[r * 3 + j];
+                        }
+                        assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, "sub_qcols_ortho");
+                    }
+                }
+            }
+            // Scaled Jacobi fallback (QL hits max_iter when s=f/g underflows to 0.0).
+            {
+                auto check_normwise_case = [](const std::vector<double>& d,
+                                              const std::vector<double>& e,
+                                              const std::vector<double>& exp_ev,
+                                              double norm_tol,
+                                              const char* label) {
+                    const size_t n = d.size();
+                    std::vector<double> ev(n, 0.0), V(n * n, 0.0);
+                    assert(prism_tridiag_ql_eigh(n, d.data(), e.data(), nullptr, 60, ev.data(), V.data()) == PRISM_OK);
+                    for (size_t i = 0; i < n; ++i) {
+                        assert(std::isfinite(ev[i]));
+                        assert_near(ev[i], exp_ev[i], norm_tol, label);
+                    }
+                    for (size_t i = 0; i < n; ++i) {
+                        for (size_t j = 0; j < n; ++j) {
+                            double dot = 0.0;
+                            for (size_t r = 0; r < n; ++r) {
+                                assert(std::isfinite(V[r * n + i]));
+                                dot += V[r * n + i] * V[r * n + j];
+                            }
+                            assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, label);
+                        }
+                    }
+                };
+                check_normwise_case(
+                    {1e308, 0.0, -1e308, 0.0, 0.0},
+                    {1e307, 1e308, 1e307, 1e-50},
+                    {-1.6235449477036254e308, -9.997980815643938e303, 0.0, 6.044696635906865e307, 1.0191752639210953e308},
+                    1e308 * 1e-12, "ql_fallback_finite_1e308_a");
+                check_normwise_case(
+                    {-1.2e308, 0.0, 1.2e308, 0.0, 0.0},
+                    {1e300, 1e308, 1e300, 1e-200},
+                    {-1.2e308, -5.661903789690602e307, 0.0, 0.0, 1.7661903789690602e308},
+                    1.2e308 * 1e-12, "ql_fallback_finite_1e308_b");
+            }
+            // Extreme ±DBL_MAX fallback cases: zero NaNs and orthonormal V (true > DBL_MAX evals become ±inf).
+            {
+                auto check_no_nan_ortho = [](const std::vector<double>& d,
+                                             const std::vector<double>& e,
+                                             int32_t max_iter,
+                                             const char* label) {
+                    const size_t n = d.size();
+                    std::vector<double> ev(n, 0.0), V(n * n, 0.0);
+                    assert(prism_tridiag_ql_eigh(n, d.data(), e.data(), nullptr, max_iter, ev.data(), V.data()) == PRISM_OK);
+                    for (size_t i = 0; i < n; ++i) assert(!std::isnan(ev[i]));
+                    for (size_t i = 0; i < n; ++i) {
+                        for (size_t j = 0; j < n; ++j) {
+                            double dot = 0.0;
+                            for (size_t r = 0; r < n; ++r) {
+                                assert(std::isfinite(V[r * n + i]));
+                                dot += V[r * n + i] * V[r * n + j];
+                            }
+                            assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, label);
+                        }
+                    }
+                };
+                check_no_nan_ortho(
+                    {-dmax, 1e-320, 1e300, -dmax, -1e-300, -sub},
+                    {1e301, dmax, 1e308, -dmax, 1e-300},
+                    60, "ql_fallback_dblmax_p1");
+                check_no_nan_ortho(
+                    {6e-322, 0.0, dmax, 1e-308, 1e-300, -dmax},
+                    {1e301, -dmax, dmax, 1e-308, sub},
+                    60, "ql_fallback_dblmax_p2");
+                check_no_nan_ortho(
+                    {1e307, 1e-301, 1e-300, -1e301, -0.0, 1e-301, -0.0, -sub, 1e-320, 1e-16},
+                    {1e-306, 1e-306, -1e308, dmax, 1e307, 1e-310, 2.2250738585072014e-308, 2.2250738585072014e-308, sub},
+                    60, "ql_fallback_dblmax_d0");
+                check_no_nan_ortho({1e308, -1e308, 0.0}, {1e308, 1e-200}, 1, "ql_fallback_mi1");
+                // Earlier converged block overflows to ±inf; subsequent block with ±DBL_MAX must stay isolated & NaN-free.
+                check_no_nan_ortho(
+                    {1e-299, -dmax, sub, 1.000001e300, 1e-306, 1e-299, 1e-323, 1e-322, -sub, 0.0, 1e308, -1e308, 1e-321, 1e-310, dmax, -1e301},
+                    {-1e307, 1e-321, 1e307, 1e-301, 1e308, -sub, 1e-299, -sub, 1e300, 1e-322, 1.0, 1e308, sub, 1e-299, -1e308},
+                    1, "ql_fallback_inf_poison_1");
+                check_no_nan_ortho(
+                    {-1e307, 1e-300, 2.2250738585072014e-308, 6.37e-322, dmax, sub, 1e-300, 2.2250738585072014e-308, -1e300, 1e300, -dmax, 6.37e-322, -1e308, dmax, 1e-322, 1e-322},
+                    {6.37e-322, 1e308, 1e-321, 1e307, sub, 1e-300, 2.2250738585072014e-308, 1e-321, 1e-301, -1e308, 1e-323, 1e-323, -dmax, 1.0, -0.0},
+                    1, "ql_fallback_inf_poison_2");
+            }
+            // Full prism_eigh (n=6 -> householder_tridiag + tridiag_ql_eigh) on subnormal + 1e301.
+            {
+                const size_t n = 6;
+                const double d[6] = {sub, 0.0, 0.0, sub, sub, 0.0};
+                const double e[5] = {sub, 1e301, 1e-322, sub, 1e301};
+                double mat[36] = {};
+                for (size_t i = 0; i < n; ++i) {
+                    mat[i * n + i] = d[i];
+                    if (i + 1 < n) {
+                        mat[i * n + i + 1] = e[i];
+                        mat[(i + 1) * n + i] = e[i];
+                    }
+                }
+                double ev[6] = {}, V[36] = {};
+                assert(prism_eigh(n, mat, ev, V) == PRISM_OK);
+                for (size_t i = 0; i < n; ++i) assert(std::isfinite(ev[i]));
+                for (size_t i = 0; i < n; ++i) {
+                    for (size_t j = 0; j < n; ++j) {
+                        double dot = 0.0;
+                        for (size_t r = 0; r < n; ++r) {
+                            assert(std::isfinite(V[r * n + i]));
+                            dot += V[r * n + i] * V[r * n + j];
+                        }
+                        assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, "eigh_n6_sub_huge");
+                    }
+                }
+                assert_near(ev[0], -1e301, 1e289, "eigh_n6_ev0");
+                assert_near(ev[1], -1e301, 1e289, "eigh_n6_ev1");
+                // Subnormal Householder quantization shifts the tiny eigenvalue by ~2e-323 (<< eps * 1e301).
+                assert_near(ev[2], 0.0, 1e-320, "eigh_n6_ev2");
+                assert_near(ev[3], sub, 1e-320, "eigh_n6_ev3");
+                assert_near(ev[4], 1e301, 1e289, "eigh_n6_ev4");
+                assert_near(ev[5], 1e301, 1e289, "eigh_n6_ev5");
+            }
         }
     }
 

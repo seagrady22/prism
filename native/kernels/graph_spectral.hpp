@@ -36,6 +36,22 @@ inline PrismStatus jacobi_eigh_dense(
     prism::rt::mem_copy(A.data, mat_rowmajor, nn * sizeof(double));
     for (size_t i = 0; i < n; ++i) V[i * n + i] = 1.0;
 
+    static constexpr double kScaleThreshold = 1e300;
+    static constexpr double kDblMax = 1.7976931348623157e308;
+    const double scale_down = (n <= 64u) ? (1.0 / 256.0) : (1.0 / 16384.0); // exact power-of-2
+    const double scale_up = (n <= 64u) ? 256.0 : 16384.0;
+    double max_abs = 0.0;
+    bool finite_mat = true;
+    for (size_t i = 0; i < nn; ++i) {
+        const double av = prism::rt::fabs_d(A[i]);
+        if (!(av <= kDblMax)) { finite_mat = false; break; }
+        if (av > max_abs) max_abs = av;
+    }
+    const bool scaled = finite_mat && max_abs > kScaleThreshold;
+    if (scaled) {
+        for (size_t i = 0; i < nn; ++i) A[i] *= scale_down;
+    }
+
     for (int sw = 0; sw < max_sweeps; ++sw) {
         double max_off = 0.0;
         for (size_t p = 0; p + 1 < n; ++p) {
@@ -90,7 +106,10 @@ inline PrismStatus jacobi_eigh_dense(
         double vb = A[b * n + b];
         return va < vb || (va == vb && a < b);
     });
-    for (size_t i = 0; i < n; ++i) out_evals[i] = A[order[i] * n + order[i]];
+    for (size_t i = 0; i < n; ++i) {
+        const double val = A[order[i] * n + order[i]];
+        out_evals[i] = scaled ? (val * scale_up) : val;
+    }
     for (size_t r = 0; r < n; ++r) {
         for (size_t i = 0; i < n; ++i) {
             out_evecs_rowmajor[r * n + i] = V[r * n + order[i]];
@@ -130,9 +149,8 @@ inline PrismStatus householder_tridiag(
             if (scale == 0.0) {
                 e_full[i] = qi[l];
             } else {
-                const double inv_scale = 1.0 / scale;
                 for (size_t k = 0; k < i; ++k) {
-                    qi[k] *= inv_scale;
+                    qi[k] /= scale;
                     h += qi[k] * qi[k];
                 }
                 double f = qi[l];
@@ -321,6 +339,48 @@ inline PrismStatus tridiag_ql_eigh(
             }
             ++iters;
             if (iters > max_iter) {
+                const bool block_scaled = (has_scaled && l <= scaled_hi && e[scaled_hi] == 0.0);
+                const size_t block_hi = block_scaled ? scaled_hi : m;
+                const bool decoupled = (l == 0 || e[l - 1] == 0.0) && e[block_hi] == 0.0;
+                if (decoupled) {
+                    // Solve only the decoupled block [l..block_hi] (keeping it scaled when
+                    // block_scaled is true) so already-converged ±inf eigenvalues outside this
+                    // block cannot poison jacobi_eigh_dense's overflow-scaling check.
+                    const size_t sn = block_hi - l + 1;
+                    Buf<double> T_sub, sub_ev, Q_sub, Z_new;
+                    if (!T_sub.resize_zero(sn * sn) || !sub_ev.resize_zero(sn) ||
+                        !Q_sub.resize_zero(sn * sn) || !Z_new.resize_zero(sn * n)) {
+                        return PRISM_ERR_NOMEM;
+                    }
+                    for (size_t j = 0; j < sn; ++j) {
+                        T_sub[j * sn + j] = d[l + j];
+                        if (j + 1 < sn) {
+                            T_sub[j * sn + j + 1] = e[l + j];
+                            T_sub[(j + 1) * sn + j] = e[l + j];
+                        }
+                    }
+                    PrismStatus st = jacobi_eigh_dense(sn, T_sub.data, sub_ev.data, Q_sub.data);
+                    if (st != PRISM_OK) return st;
+                    for (size_t j = 0; j < sn; ++j) {
+                        double* dst = Z_new.data + j * n;
+                        for (size_t r = 0; r < n; ++r) dst[r] = 0.0;
+                        for (size_t k = 0; k < sn; ++k) {
+                            const double qkj = Q_sub[k * sn + j];
+                            if (qkj != 0.0) {
+                                const double* zk = Zt.data + (l + k) * n;
+                                for (size_t r = 0; r < n; ++r) dst[r] += zk[r] * qkj;
+                            }
+                        }
+                    }
+                    prism::rt::mem_copy(Zt.data + l * n, Z_new.data, sn * n * sizeof(double));
+                    for (size_t j = 0; j < sn; ++j) {
+                        d[l + j] = block_scaled ? (sub_ev[j] * kUp) : sub_ev[j];
+                        if (j + 1 < sn) e[l + j] = 0.0;
+                    }
+                    if (block_scaled) has_scaled = false;
+                    l = block_hi;
+                    break;
+                }
                 if (has_scaled && l <= scaled_hi) {
                     for (size_t i = l; i <= scaled_hi; ++i) {
                         d[i] *= kUp;

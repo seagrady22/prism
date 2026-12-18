@@ -373,6 +373,100 @@ for (const row of oracle.eigh) {
       }
       ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
     }
+    // Normwise-accurate scaled Jacobi fallback cases
+    const normCases = [
+      { d: [1e308, 0.0, -1e308, 0.0, 0.0], e: [1e307, 1e308, 1e307, 1e-50], exp: [-1.6235449477036254e308, -9.997980815643938e303, 0.0, 6.044696635906865e307, 1.0191752639210953e308], tol: 1e308 * 1e-12 },
+      { d: [-1.2e308, 0.0, 1.2e308, 0.0, 0.0], e: [1e300, 1e308, 1e300, 1e-200], exp: [-1.2e308, -5.661903789690602e307, 0.0, 0.0, 1.7661903789690602e308], tol: 1.2e308 * 1e-12 },
+    ];
+    for (const tc of normCases) {
+      const n = tc.d.length;
+      const dp = ex.prism_alloc(n * 8), ep = ex.prism_alloc((n - 1) * 8);
+      const evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+      new Float64Array(ex.memory.buffer, dp, n).set(tc.d);
+      new Float64Array(ex.memory.buffer, ep, n - 1).set(tc.e);
+      assert.equal(ex.prism_tridiag_ql_eigh(n, dp, ep, 0, 60, evp, vp), 0);
+      const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+      const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+      for (let i = 0; i < n; i++) {
+        assert.ok(Number.isFinite(ev[i]), `non-finite normCase ev[${i}]=${ev[i]}`);
+        assert.ok(Math.abs(ev[i] - tc.exp[i]) <= tc.tol, `normCase ev[${i}]=${ev[i]} vs ${tc.exp[i]}`);
+      }
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          let dot = 0;
+          for (let r = 0; r < n; r++) {
+            assert.ok(Number.isFinite(V[r * n + i]));
+            dot += V[r * n + i] * V[r * n + j];
+          }
+          assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `V not orthonormal at (${i},${j}): ${dot}`);
+        }
+      }
+      ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
+    }
+    // Extreme ±DBL_MAX scaled fallback cases (zero NaNs, orthonormal V)
+    const fbCases = [
+      { d: [-dmax, 1e-320, 1e300, -dmax, -1e-300, -sub], e: [1e301, dmax, 1e308, -dmax, 1e-300], mi: 60 },
+      { d: [6e-322, 0.0, dmax, 1e-308, 1e-300, -dmax], e: [1e301, -dmax, dmax, 1e-308, sub], mi: 60 },
+      { d: [1e307, 1e-301, 1e-300, -1e301, -0.0, 1e-301, -0.0, -sub, 1e-320, 1e-16], e: [1e-306, 1e-306, -1e308, dmax, 1e307, 1e-310, 2.2250738585072014e-308, 2.2250738585072014e-308, sub], mi: 60 },
+      { d: [1e308, -1e308, 0.0], e: [1e308, 1e-200], mi: 1 },
+      { d: [1e-299, -dmax, sub, 1.000001e300, 1e-306, 1e-299, 1e-323, 1e-322, -sub, 0.0, 1e308, -1e308, 1e-321, 1e-310, dmax, -1e301], e: [-1e307, 1e-321, 1e307, 1e-301, 1e308, -sub, 1e-299, -sub, 1e300, 1e-322, 1.0, 1e308, sub, 1e-299, -1e308], mi: 1 },
+      { d: [-1e307, 1e-300, 2.2250738585072014e-308, 6.37e-322, dmax, sub, 1e-300, 2.2250738585072014e-308, -1e300, 1e300, -dmax, 6.37e-322, -1e308, dmax, 1e-322, 1e-322], e: [6.37e-322, 1e308, 1e-321, 1e307, sub, 1e-300, 2.2250738585072014e-308, 1e-321, 1e-301, -1e308, 1e-323, 1e-323, -dmax, 1.0, -0.0], mi: 1 },
+    ];
+    for (const tc of fbCases) {
+      const n = tc.d.length;
+      const dp = ex.prism_alloc(n * 8), ep = ex.prism_alloc((n - 1) * 8);
+      const evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+      new Float64Array(ex.memory.buffer, dp, n).set(tc.d);
+      new Float64Array(ex.memory.buffer, ep, n - 1).set(tc.e);
+      assert.equal(ex.prism_tridiag_ql_eigh(n, dp, ep, 0, tc.mi, evp, vp), 0);
+      const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+      const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+      for (let i = 0; i < n; i++) assert.ok(!Number.isNaN(ev[i]), `NaN ev[${i}] for fbCase`);
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          let dot = 0;
+          for (let r = 0; r < n; r++) {
+            assert.ok(Number.isFinite(V[r * n + i]));
+            dot += V[r * n + i] * V[r * n + j];
+          }
+          assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `V not orthonormal at (${i},${j}): ${dot}`);
+        }
+      }
+      ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
+    }
+    // Full prism_eigh (n=6 -> householder_tridiag + tridiag_ql_eigh) on subnormal + 1e301
+    {
+      const n = 6;
+      const d = [sub, 0.0, 0.0, sub, sub, 0.0];
+      const e = [sub, 1e301, 1e-322, sub, 1e301];
+      const mat = new Float64Array(n * n);
+      for (let i = 0; i < n; i++) {
+        mat[i * n + i] = d[i];
+        if (i + 1 < n) { mat[i * n + i + 1] = e[i]; mat[(i + 1) * n + i] = e[i]; }
+      }
+      const mp = ex.prism_alloc(n * n * 8), evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+      new Float64Array(ex.memory.buffer, mp, n * n).set(mat);
+      assert.equal(ex.prism_eigh(n, mp, evp, vp), 0);
+      const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+      const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+      const exp = [-1e301, -1e301, 0.0, sub, 1e301, 1e301];
+      for (let i = 0; i < n; i++) {
+        assert.ok(Number.isFinite(ev[i]), `non-finite eigh6 ev[${i}]=${ev[i]}`);
+        const tol = Math.abs(exp[i]) > 1 ? Math.abs(exp[i]) * 1e-12 : 1e-320;
+        assert.ok(Math.abs(ev[i] - exp[i]) <= tol, `eigh6 ev[${i}]=${ev[i]} vs ${exp[i]}`);
+      }
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          let dot = 0;
+          for (let r = 0; r < n; r++) {
+            assert.ok(Number.isFinite(V[r * n + i]));
+            dot += V[r * n + i] * V[r * n + j];
+          }
+          assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `eigh6 V not orthonormal at (${i},${j}): ${dot}`);
+        }
+      }
+      ex.prism_free(mp); ex.prism_free(evp); ex.prism_free(vp);
+    }
   }
 
   // assess_security_posture duplicate-path stability + uint32_t defect overflow (PRISM_ERR_OVERFLOW = 5)
