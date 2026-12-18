@@ -126,7 +126,8 @@ def start_broker_process(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         cwd=str(repo_root.resolve()),
     )
@@ -372,7 +373,8 @@ def _resolve_tmux_pane(session: str, agent: str) -> str:
         return fallback
     proc = subprocess.run(
         ["tmux", "list-panes", "-t", session, "-F", "#{pane_id}\t#{pane_title}"],
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         timeout=10,
     )
@@ -598,6 +600,7 @@ class NodeBroker:
         with self._lock:
             node.status = "running"
 
+        worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
         try:
             proc_p = subprocess.Popen(
                 argv,
@@ -606,6 +609,7 @@ class NodeBroker:
                 stderr=subprocess.PIPE,
                 encoding="utf-8",
                 errors="replace",
+                env=worker_env,
                 cwd=self.repo_root,
                 start_new_session=True,
             )

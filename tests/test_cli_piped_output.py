@@ -391,3 +391,99 @@ def test_tag_team_makes_a_worktree_whatever_the_last_commit_is_called(repo: tupl
 
     assert (code, err) == (0, "")
     assert len(list((tmp_path / "trees").glob("*/pay.py"))) == 1
+
+
+def test_replay_injects_utf8_files_losslessly(repo: tuple[Path, str, str], tmp_path: Path) -> None:
+    """Injected git-show files must keep exact UTF-8 bytes even when the host locale is not UTF-8."""
+    root, _, _ = repo
+    expected_bytes = "MSG = 'Hours → pay · café ❌'\n".encode("utf-8")
+    subprocess.run(["git", "-C", str(root), "config", "core.autocrlf", "false"], check=True, capture_output=True)
+    (root / "held_out.py").write_bytes(expected_bytes)
+    subprocess.run(
+        ["git", "-C", str(root), "add", "held_out.py"], check=True, capture_output=True
+    )
+    subprocess.run(
+        [
+            "git", "-C", str(root),
+            "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", "Add held-out utf8 file",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], encoding="utf-8").strip()
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    check_py = tmp_path / "check_bytes.py"
+    check_py.write_text(
+        "from pathlib import Path\n"
+        f"assert Path('held_out.py').read_bytes() == {expected_bytes!r}\n"
+        "print('1 passed')\n",
+        encoding="utf-8",
+    )
+    script = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from prism.replay import OutputSetSpec, _evaluate_output_set\n"
+        f"spec = OutputSetSpec(name='O0', verify_cmd='\"' + sys.executable + '\" \"{check_py.as_posix()}\"', "
+        f"commit={commit!r}, inject_files=('held_out.py',))\n"
+        f"res = _evaluate_output_set(Path({str(root)!r}), Path({str(wt)!r}), spec, os.environ)\n"
+        "assert res['passed'], res\n"
+        "print('INJECT_OK')\n"
+    )
+
+    code, out, err = _spawn(tmp_path, "-c", script)
+
+    assert (code, err) == (0, "")
+    assert "INJECT_OK" in out
+
+
+def test_eidophone_reads_utf8_git_history(repo: tuple[Path, str, str]) -> None:
+    """`analyze_modal_mismatch` must decode raw UTF-8 filenames from `git log --name-only`."""
+    root, _, _ = repo
+    script = (
+        "import json\n"
+        "from types import SimpleNamespace\n"
+        "from prism.eidophone import analyze_modal_mismatch\n"
+        "g = SimpleNamespace(nodes=['pay.py', '\\u00c1ngel.py'], undirected_adj=[[], []])\n"
+        "res = analyze_modal_mismatch('.', g, min_cochanges=1)\n"
+        "print(json.dumps({'commits': res['commits_scanned'], 'err': res.get('error')}))\n"
+    )
+
+    code, out, err = _spawn(root, "-c", script)
+
+    assert (code, err) == (0, "")
+    data = json.loads(out)
+    assert data["err"] is None and data["commits"] >= 1
+
+
+def test_worker_text_stdio_matches_parent_utf8_pipe(tmp_path: Path) -> None:
+    """A plain text-mode Python worker must agree on UTF-8 with hub and tag_team pipes."""
+    (tmp_path / "pay.py").write_text('def pay(hours):\n    """Hours → pay."""\n    return hours\n', encoding="utf-8")
+    (tmp_path / "text_worker.py").write_text(
+        "import sys\n"
+        "brief = sys.stdin.read()\n"
+        "heard = 'whole' if 'Hours → pay' in brief else 'garbled'\n"
+        "print(f'text {heard} café → ✓')\n",
+        encoding="utf-8",
+    )
+    expected = "text whole café → ✓"
+
+    dispatch = (
+        "import sys\nfrom pathlib import Path\nfrom prism.hub import NodeBroker\n"
+        "broker = NodeBroker(Path('.'), state_dir=Path('hub_state'))\n"
+        "broker.add_node('N1', 'Hours \\u2192 pay')\n"
+        "print(ascii(broker.dispatch_node('N1', cmd_override=[sys.executable, 'text_worker.py'], timeout=20)['found']))\n"
+    )
+    code, out, err = _spawn(tmp_path, "-c", dispatch)
+    assert (code, err) == (0, "")
+    assert out.strip() == ascii(expected)
+
+    worker = f'"{Path(sys.executable).as_posix()}" "{(tmp_path / "text_worker.py").as_posix()}"'
+    code2, _, err2 = _spawn(
+        tmp_path, "-m", "prism.tag_team", "run", "--root", ".", "--paths", "pay.py", "--task", "Check pay",
+        "--runner", "cmd", "--cmd-template", worker, "--exec", "--timeout", "20", "--state-dir", "tt_state",
+    )
+    assert (code2, err2) == (0, "")
+    (log,) = (tmp_path / "tt_state").rglob("*.raw.log")
+    assert log.read_text(encoding="utf-8").strip() == expected

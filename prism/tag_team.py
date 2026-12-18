@@ -399,7 +399,13 @@ def run_tag_team(
                     wt_root.mkdir(parents=True, exist_ok=True)
                     cand_wt = wt_root / f"{plan.run_id}-{w.worker_id}"
                     branch = f"tag-team/{plan.run_id}/{w.worker_id}"
-                    sha_p = subprocess.run(["git", "-C", plan.root, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+                    sha_p = subprocess.run(
+                        ["git", "-C", plan.root, "rev-parse", "HEAD"],
+                        capture_output=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=10,
+                    )
                     if sha_p.returncode == 0:
                         base_sha = sha_p.stdout.strip()
                     wt_proc = subprocess.run(
@@ -489,6 +495,7 @@ def run_tag_team(
         (base_state / f"{w.worker_id}.brief.md").write_text(w.brief_text, encoding="utf-8")
         _append_board(board_path, {"ts": time.time(), "event": "worker_start", "worker_id": w.worker_id, "runner": w_runner, "cwd": cwd})
 
+        worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
         try:
             proc = subprocess.Popen(
                 worker_argv,
@@ -496,6 +503,7 @@ def run_tag_team(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=cwd,
+                env=worker_env,
                 encoding="utf-8",
                 errors="replace",
                 start_new_session=True,

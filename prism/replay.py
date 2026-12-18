@@ -422,11 +422,9 @@ def _evaluate_output_set(
                 backups[out_p] = out_p.read_bytes() if out_p.exists() else None
                 content = subprocess.check_output(
                     ["git", "-C", str(repo), "show", f"{spec.commit}:{tfp}"],
-                    text=True,
-                    errors="replace",
                 )
                 out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(content, encoding="utf-8")
+                out_p.write_bytes(content)
 
         vr = subprocess.run(
             spec.verify_cmd,
@@ -510,7 +508,8 @@ def _materialize_hermetic_snapshot(
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         try:
             with tarfile.open(tar_path, "r") as tf:
@@ -994,7 +993,7 @@ def _worktree_has_diff(wt_dir: Path) -> bool:
     try:
         out = subprocess.check_output(
             ["git", "-C", str(wt_dir), "status", "--porcelain"],
-            text=True,
+            encoding="utf-8",
             errors="replace",
         )
         return bool(out.strip())
@@ -1014,7 +1013,7 @@ def _build_stage2_reset_prompt(
     """Build a fresh-context Stage-2 continuation prompt from Stage 1's State-Packet Reset + optional Prism map."""
     try:
         diff_stat = subprocess.check_output(
-            ["git", "-C", str(wt_dir), "diff", "--stat"], text=True, errors="replace"
+            ["git", "-C", str(wt_dir), "diff", "--stat"], encoding="utf-8", errors="replace"
         ).strip()
     except subprocess.CalledProcessError:
         diff_stat = ""
@@ -1620,12 +1619,10 @@ def run_replay_arm(
             for tfp in gold_test_files:
                 content = subprocess.check_output(
                     ["git", "-C", str(repo), "show", f"{gold_commit}:{tfp}"],
-                    text=True,
-                    errors="replace",
                 )
                 out_p = wt_dir / tfp
                 out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(content, encoding="utf-8")
+                out_p.write_bytes(content)
 
         # Gold commit file overlap
         gold_j: float | None = None

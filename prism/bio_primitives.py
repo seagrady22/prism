@@ -710,7 +710,8 @@ def compute_git_evolutionary_ms(
         rev_proc = subprocess.run(
             ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "--count", "HEAD"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
@@ -725,7 +726,8 @@ def compute_git_evolutionary_ms(
             rev_list = subprocess.run(
                 ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "HEAD"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout_s,
                 check=False,
             )
