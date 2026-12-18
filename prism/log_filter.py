@@ -5,6 +5,9 @@ ANSI escapes, carriage-return bars, repeated compiler warnings, and verbose
 git diff context) by 10x-40x while losslessly preserving every failure,
 assertion diff, compiler error, sanitizer stack frame, and final summary.
 
+A log still over budget is clipped in the middle. The lines that say what failed
+are kept first, and the clip marker counts any that did not fit.
+
 Usable both via the `prism_log` MCP tool and directly as a shell pipe:
 
     pytest -q 2>&1 | python3 -m prism.log_filter --max-tokens 1200
@@ -39,6 +42,13 @@ _FAILURE_SIGNAL_RE = re.compile(
     r"===+ ERRORS ===+|===+ short test summary info ===+)|"
     r"\b(?:\w*Exception|\w*Error|Traceback|Segmentation fault|Abort trap)\b)",
     re.IGNORECASE,
+)
+# The lines that say what failed, as opposed to the detail around them.
+_FAILED_LINE_RE = re.compile(
+    r"^(?:--- )?(?:FAILED|FAIL|ERROR|FATAL)(?::|[ \t]\S)|"  # pytest's summary, unittest, Go, "ERROR: ..."
+    r"^(?:[^\s:]|:(?!:))+::\S+[ \t]+(?:FAILED|ERROR)\b|"  # pytest -v test result lines
+    r"^[\s=]*(?:\d+ \w+, )*[1-9]\d* (?:failed|errors?)\b|"  # pytest's final count
+    r":\d+(?::\d+)?:\s*(?:fatal\s+)?error:"  # compilers
 )
 _PRECOMMIT_PASS_RE = re.compile(r"^.+\.{4,}(?:Passed|Skipped|\(no files to check\)Skipped)\s*$")
 _GIT_PROGRESS_RE = re.compile(r"^(?:Enumerating|Counting|Compressing|Writing|Unpacking|Resolving)\s+(?:objects|deltas):")
@@ -112,6 +122,9 @@ def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
             in_failure_section = True
             kept.append(ln)
             continue
+        if _FAILED_LINE_RE.search(ln):
+            kept.append(ln)
+            continue
         if _PYTEST_DOTS_RE.match(stripped) or _PYTEST_PASS_LINE_RE.match(stripped):
             dropped += 1
             continue
@@ -139,7 +152,7 @@ def _compress_compiler(lines: list[str]) -> tuple[list[str], int]:
         if not stripped:
             dropped += 1
             continue
-        if _COMPILER_ERR_RE.search(ln) or _FAILURE_SIGNAL_RE.search(ln):
+        if _COMPILER_ERR_RE.search(ln) or _FAILURE_SIGNAL_RE.search(ln) or _FAILED_LINE_RE.search(ln):
             if "warning:" in ln.lower() and "error:" not in ln.lower():
                 seen_warnings[stripped] = seen_warnings.get(stripped, 0) + 1
                 if seen_warnings[stripped] > 2:
@@ -184,48 +197,126 @@ def _compress_bash(lines: list[str]) -> tuple[list[str], int]:
         if not stripped:
             dropped += 1
             continue
+        if _FAILED_LINE_RE.search(ln):
+            kept.append(ln)
+            continue
         if _GIT_PROGRESS_RE.match(stripped) or _PRECOMMIT_PASS_RE.match(stripped) or _PYTEST_DOTS_RE.match(stripped):
             dropped += 1
             continue
         # Keep head (first 12), tail (last 20), and every error/warning/summary line in between
-        if idx < 12 or idx >= n - 20 or _FAILURE_SIGNAL_RE.search(ln) or _COMPILER_ERR_RE.search(ln) or _PYTEST_SUMMARY_RE.match(ln):
+        if (
+            idx < 12
+            or idx >= n - 20
+            or _FAILURE_SIGNAL_RE.search(ln)
+            or _COMPILER_ERR_RE.search(ln)
+            or _PYTEST_SUMMARY_RE.match(ln)
+        ):
             kept.append(ln)
         else:
             dropped += 1
     return _collapse_repeats(kept), dropped
 
 
-def _clip_to_budget(lines: list[str], max_tokens: int) -> tuple[str, bool]:
+def _utf8_len(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _truncate_utf8_right(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _truncate_failure_line(line: str, max_bytes: int, match: re.Match[str]) -> str:
+    """Truncate a failure line to at most ``max_bytes`` UTF-8 bytes while preserving the matched diagnostic."""
+    if _utf8_len(line) <= max_bytes:
+        return line
+    if max_bytes <= 3:
+        return "." * max(0, max_bytes)
+    # If the matched diagnostic starts late (e.g. a very long compiler path before ":line:col: error:"),
+    # anchor near the filename/diagnostic instead of dropping the error itself.
+    if _utf8_len(line[: match.end()]) > max_bytes - 3 and match.start() > 0:
+        prefix_budget = max(0, (max_bytes - 3) // 3)
+        sep = max(line.rfind("/", 0, match.start()), line.rfind("\\", 0, match.start()))
+        if sep >= 0 and _utf8_len(line[sep : match.start()]) <= prefix_budget:
+            start = sep
+        else:
+            lead = line[: match.start()].encode("utf-8")
+            tail_lead = lead[-prefix_budget:].decode("utf-8", errors="ignore") if prefix_budget else ""
+            start = match.start() - len(tail_lead)
+        trimmed = "..." + line[start:]
+        if _utf8_len(trimmed) <= max_bytes:
+            return trimmed
+        return _truncate_utf8_right(trimmed, max_bytes - 3) + "..."
+    return _truncate_utf8_right(line, max_bytes - 3) + "..."
+
+
+def _clip_to_budget(lines: list[str], max_tokens: int, kind: str = "bash") -> tuple[str, bool]:
     text = "\n".join(lines)
     if estimate_tokens(text) <= max_tokens:
         return text, False
-    # Prioritize head (errors start here) and tail (final summary/verdict) under strict char cap
-    max_chars = max(256, max_tokens * 4 - 80)
-    head_budget = int(max_chars * 0.55)
-    tail_budget = max_chars - head_budget
+    failed_matches: list[tuple[int, re.Match[str]]] = []
+    if kind != "diff":
+        for i, ln in enumerate(lines):
+            m = _FAILED_LINE_RE.search(ln)
+            if m is not None:
+                failed_matches.append((i, m))
+    failed_indices = [i for i, _ in failed_matches]
 
-    head_lines: list[str] = []
-    used = 0
-    for ln in lines:
-        need = len(ln) + 1
-        if used + need > head_budget:
-            break
-        head_lines.append(ln)
-        used += need
+    max_bytes = max_tokens * 4
+    worst_note = f", {len(failed_matches)} of them failures," if failed_matches else ""
+    worst_gap = f"... [prism_log clipped {len(lines)} middle line(s){worst_note} to fit {max_tokens} tok budget] ..."
+    marker_reserve = _utf8_len(worst_gap) + 1
+    content_budget = max(0, max_bytes - marker_reserve)
+    kept: dict[int, str] = {}
 
-    tail_lines: list[str] = []
-    used_t = 0
-    for ln in reversed(lines[len(head_lines) :]):
-        need = len(ln) + 1
-        if used_t + need > tail_budget:
-            break
-        tail_lines.append(ln)
-        used_t += need
-    tail_lines.reverse()
+    # What failed goes first, in at most half the room, so a clipped log never reads as a cleaner run
+    # than it was. Bottom up, because the verdict is at the bottom, whatever was printed after it.
+    room = content_budget // 2
+    width = min(max(120, room // max(1, len(failed_matches)) - 5), max(40, room - 5))
+    for i, m in reversed(failed_matches):
+        ln = _truncate_failure_line(lines[i], width, m)
+        need = _utf8_len(ln) + 5  # its newline, plus a "..." line when the lines before it are clipped
+        if need <= room:
+            kept[i] = ln
+            room -= need
 
-    omitted = max(0, len(lines) - len(head_lines) - len(tail_lines))
-    marker = f"... [prism_log clipped {omitted} middle line(s) to fit {max_tokens} tok budget] ..."
-    parts = head_lines + ([marker] if omitted > 0 else []) + tail_lines
+    # Then the head (errors start here) and the tail (final summary/verdict) under a strict byte cap
+    room = max(0, content_budget - sum(_utf8_len(ln) + 5 for ln in kept.values()))
+    head_budget = int(room * 0.55)
+    tail_budget = room - head_budget
+    head_end = 0
+    for i, ln in enumerate(lines):
+        if i not in kept:
+            need = _utf8_len(ln) + 1
+            if need > head_budget:
+                break
+            kept[i] = ln
+            head_budget -= need
+        head_end = i + 1
+    for i in range(len(lines) - 1, head_end - 1, -1):
+        if i not in kept:
+            need = _utf8_len(lines[i]) + 1
+            if need > tail_budget:
+                break
+            kept[i] = lines[i]
+            tail_budget -= need
+
+    lost = sum(i not in kept for i in failed_indices)
+    note = f", {lost} of them failures," if lost else ""
+    gap = f"... [prism_log clipped {len(lines) - len(kept)} middle line(s){note} to fit {max_tokens} tok budget] ..."
+    parts: list[str] = []
+    prev = -1
+    for i in [*sorted(kept), len(lines)]:
+        if i > prev + 1:
+            parts.append(gap)
+            gap = "..."
+        if i < len(lines):
+            parts.append(kept[i])
+        prev = i
     return "\n".join(parts), True
 
 
@@ -276,7 +367,7 @@ def compress_log(
     else:
         kept, dropped = _compress_bash(lines)
 
-    compressed_text, clipped = _clip_to_budget(kept, max_tokens)
+    compressed_text, clipped = _clip_to_budget(kept, max_tokens, resolved_kind)
     comp_tokens = estimate_tokens(compressed_text)
     ratio = round(raw_tokens / max(1, comp_tokens), 2) if raw_tokens else 1.0
     savings_pct = round(100.0 * (1.0 - comp_tokens / max(1, raw_tokens)), 1) if raw_tokens else 0.0

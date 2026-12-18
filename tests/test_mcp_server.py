@@ -1,6 +1,7 @@
 """Comprehensive end-to-end, schema-BND, zero-dep, and Blue-Team security tests for `prism.mcp_server`."""
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ from prism.mcp_server import (
     SecurityError,
     _resolve_roots,
     _stdlib_assess_spectrum,
+    serve_stdio,
 )
 
 PRISM_ROOT = Path(__file__).resolve().parents[1]
@@ -142,7 +144,7 @@ def _run_stdio_session(
         cmd,
         input="\n".join(wire) + "\n",
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         cwd=str(cwd or PRISM_ROOT),
         env=env,
         timeout=20,
@@ -150,7 +152,8 @@ def _run_stdio_session(
     )
 
     responses: list[dict[str, Any]] = []
-    for raw_line in proc.stdout.splitlines():
+    stdout_lines = proc.stdout[:-1].split("\n") if proc.stdout.endswith("\n") else (proc.stdout.split("\n") if proc.stdout else [])
+    for raw_line in stdout_lines:
         assert raw_line.strip(), "MCP server must never emit blank lines to stdout"
         parsed = json.loads(raw_line)
         assert isinstance(parsed, dict)
@@ -1501,6 +1504,85 @@ def test_serve_stdio_deep_nesting_and_expanded_blue_team_denylist(tmp_path: Path
     assert len(resps) == 2
     assert resps[0]["error"]["code"] == -32700
     assert resps[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors"),
+    [("cp1252", "surrogateescape"), ("utf-8", "strict")],
+    ids=["windows-pipe", "posix-pipe"],
+)
+def test_serve_stdio_speaks_utf8_whatever_the_pipes_default_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str, errors: str
+) -> None:
+    """Windows opens pipes in cp1252, where a reply holding an arrow ended the server."""
+    (tmp_path / "pay.py").write_text('def pay(hours: int) -> int:\n    """Hours → pay."""\n    return hours * 2\n', encoding="utf-8")
+
+    def packet(req_id: int, task: str) -> bytes:
+        params = {"name": "prism_packet", "arguments": {"paths": ["pay.py"], "task": task}}
+        frame = {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": params}
+        return json.dumps(frame, ensure_ascii=False).encode("utf-8")
+
+    typed = "hours → pay, “now”"
+    frames = [
+        packet(1, "hours to pay"),  # the arrow is only in the file, so only in the reply
+        packet(2, typed),
+        b"\xff is not UTF-8",
+        b'{"jsonrpc":"2.0","id":"x\xffy","method":"ping"}',
+        json.dumps({"jsonrpc": "2.0", "id": "half an emoji \ud83d", "method": "ping"}).encode("ascii"),
+        json.dumps({"jsonrpc": "2.0", "id": 5, "method": "ping"}).encode("ascii"),
+    ]
+    out = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\n".join(frames) + b"\n"), encoding=encoding, errors=errors))
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out, encoding=encoding, errors=errors))
+
+    assert serve_stdio(PrismMCPServer(allowed_roots=[str(tmp_path)])) == 0
+
+    raw_out = out.getvalue().decode("utf-8")
+    replies = [json.loads(line) for line in raw_out.rstrip("\n").split("\n") if line]
+    assert [r["id"] for r in replies] == [1, 2, None, None, "half an emoji \ud83d", 5]
+    assert "Hours → pay." in _tool_payload(replies[0])[0]["packet"]
+    assert _tool_payload(replies[1])[0]["task"] == typed
+    assert replies[2]["error"]["code"] == -32700
+    assert replies[3]["error"]["code"] == -32700
+
+
+def test_serve_stdio_handles_already_read_stdin_and_cp1252_injected_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Previously read stdin must not fail reconfigure, and cp1252 stdout must emit valid JSON."""
+    # 1. Previously read sys.stdin triggers io.UnsupportedOperation on reconfigure().
+    first = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "ping"}).encode("utf-8")
+    second = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8")
+    pre_read_in = io.TextIOWrapper(io.BytesIO(first + b"\n" + second + b"\n"), encoding="utf-8", errors="strict")
+    assert pre_read_in.readline().strip() == first.decode("utf-8")
+    out1 = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", pre_read_in)
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out1, encoding="utf-8", errors="strict"))
+    assert serve_stdio(PrismMCPServer(allowed_roots=[str(tmp_path)])) == 0
+    replies1 = [json.loads(ln) for ln in out1.getvalue().decode("utf-8").rstrip("\n").split("\n") if ln]
+    assert [r["id"] for r in replies1] == [1]
+
+    # 2. Injected cp1252 stdout (both strict and backslashreplace) emits valid JSON (never \U escapes).
+    frames = [
+        json.dumps({"jsonrpc": "2.0", "id": "arrow → emoji 😀", "method": "ping"}, ensure_ascii=True),
+        json.dumps({"jsonrpc": "2.0", "id": "lone \ud83d", "method": "ping"}, ensure_ascii=True),
+    ]
+    for err_mode in ("strict", "backslashreplace"):
+        out2 = io.BytesIO()
+        in2 = io.StringIO("\n".join(frames) + "\n")
+        cp1252_out = io.TextIOWrapper(out2, encoding="cp1252", errors=err_mode)
+        assert serve_stdio(PrismMCPServer(allowed_roots=[str(tmp_path)]), stdin=in2, stdout=cp1252_out) == 0
+        raw2 = out2.getvalue().decode("ascii")
+        assert "\\U" not in raw2
+        replies2 = [json.loads(ln) for ln in raw2.rstrip("\n").split("\n") if ln]
+        assert [r["id"] for r in replies2] == ["arrow → emoji 😀", "lone \ud83d"]
+
+    # 3. Closed stream passed to _utf8_stdio does not raise ValueError.
+    from prism.mcp_server import _utf8_stdio
+
+    closed_stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    closed_stream.close()
+    assert _utf8_stdio(closed_stream, "strict") is closed_stream
 
 
 def test_security_gate_facade_split_and_compatibility() -> None:
