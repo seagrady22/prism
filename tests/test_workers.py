@@ -1,0 +1,180 @@
+"""Workers start and stop the same way on Windows and POSIX. Harmless stand-ins: no AI tool is called."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+
+import pytest
+
+from prism import _workers
+from prism._workers import _batch_command, _npm_target, _split_windows, find_program, resolve_argv, split_command, stop_worker
+from prism.hub import NodeBroker
+from prism.tag_team import plan_tag_team, run_tag_team
+
+NPM = '@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" {flags} "%dp0%\\{target}" %*\r\n'
+NPM_EXE = '@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\{target}"   %*\r\n'
+PNPM = '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\{target}" %*\r\n) ELSE (\r\n  node  "%~dp0\\{target}" %*\r\n)\r\n'
+
+# Connects once it is up, starts a child that does the same, then neither ends by itself.
+TREE = """
+import socket, subprocess, sys, time
+if len(sys.argv) == 2:
+    subprocess.Popen([sys.executable, __file__, sys.argv[1], "child"])
+    print("halfway", flush=True)
+link = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+time.sleep(300)
+"""
+
+
+@pytest.fixture
+def server():
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        listening.settimeout(30)
+        yield listening
+
+
+def _ended(link: socket.socket) -> bool:
+    """The system closes a process's connection when the process ends, however it ends."""
+    link.settimeout(30)
+    try:
+        return link.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
+def _touch(path: Path, text: str = "") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def test_stop_worker_ends_the_worker_and_what_it_started(tmp_path: Path, server: socket.socket) -> None:
+    script = _touch(tmp_path / "tree.py", TREE)
+    proc = subprocess.Popen([sys.executable, str(script), str(server.getsockname()[1])], stdout=subprocess.PIPE, start_new_session=True)
+    links = [server.accept()[0] for _ in range(2)]
+    stop_worker(proc)
+    assert [_ended(link) for link in links] == [True, True]
+    assert proc.communicate(timeout=30)[0].split() == [b"halfway"]
+    stop_worker(proc)  # already gone: nothing to do, nothing to raise
+
+
+@pytest.mark.parametrize("through", ["hub", "tag team"])
+def test_a_worker_past_its_limit_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: socket.socket, through: str) -> None:
+    script = _touch(tmp_path / "tree.py", TREE)
+    argv = [sys.executable, str(script), str(server.getsockname()[1])]
+    links: list[socket.socket] = []
+    communicate = subprocess.Popen.communicate
+
+    def limit_reached_once_both_are_up(self, input=None, timeout=None):
+        if str(script) in self.args and not links:
+            links.extend(server.accept()[0] for _ in range(2))
+            timeout = 0.2
+        return communicate(self, input=input, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", limit_reached_once_both_are_up)
+    if through == "hub":
+        broker = NodeBroker(tmp_path, state_dir=tmp_path / "state")
+        broker.add_node("N1", "slow")
+        res = broker.dispatch_node("N1", cmd_override=argv, timeout=90)
+        assert (res["status"], res["found"]) == ("error", "worker timed out after 90s")
+        assert broker.nodes["N1"].status == "error"
+    else:
+        _touch(tmp_path / "repo" / "a.py", "def f():\n    return 1\n")
+        plan = plan_tag_team(root=tmp_path / "repo", targets=["a.py"], task="audit", workers=1, budget_per_worker=1000)
+        cmd = " ".join(f'"{arg}"' for arg in argv)
+        res = run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "state", timeout_seconds=90)
+        (worker,) = res["results"]
+        assert (worker["ok"], worker["exit_code"], worker["error"]) == (False, 124, "Timed out after 90s")
+        (log,) = (tmp_path / "state").rglob("*.raw.log")
+        assert "halfway" in log.read_text(encoding="utf-8")  # what it said before it was stopped is kept
+    assert [_ended(link) for link in links] == [True, True]
+
+
+def test_hub_reports_a_worker_that_cannot_start(tmp_path: Path) -> None:
+    broker = NodeBroker(tmp_path, state_dir=tmp_path / "state")
+    broker.add_node("N1", "broken")
+    res = broker.dispatch_node("N1", cmd_override=[str(_touch(tmp_path / "not_a_program.txt", "hello"))], timeout=30)
+    assert res["status"] == broker.nodes["N1"].status == "error"
+
+
+@pytest.mark.parametrize(
+    "launcher, target, starts",
+    [
+        (NPM, "node_modules\\@openai\\codex\\bin\\codex.js", ["node.exe", "codex.js"]),
+        (NPM.replace("{flags}", "--no-warnings=DEP0040 --max-old-space-size=4096"), "node_modules\\gemini\\index.mjs",
+         ["node.exe", "--no-warnings=DEP0040", "--max-old-space-size=4096", "index.mjs"]),
+        (NPM_EXE, "node_modules\\claude\\bin\\claude.exe", ["claude.exe"]),
+        (PNPM, "global\\5\\node_modules\\codex\\codex.js", ["node.exe", "codex.js"]),
+    ],
+)
+def test_an_npm_launcher_is_replaced_by_what_it_starts(tmp_path: Path, launcher: str, target: str, starts: list[str]) -> None:
+    _touch(tmp_path / "node.exe")
+    _touch(tmp_path / target.replace("\\", "/"))
+    shim = _touch(tmp_path / "tool.cmd", launcher.replace("{flags}", "").replace("{target}", target))
+    found = _npm_target(str(shim))
+    assert found is not None
+    assert [os.path.basename(part) if os.path.isfile(part) else part for part in found] == starts
+
+
+def test_a_launcher_of_a_launcher_is_followed_but_other_batch_files_are_not(tmp_path: Path) -> None:
+    _touch(tmp_path / "node.exe")
+    _touch(tmp_path / "lib" / "node.exe")
+    _touch(tmp_path / "lib" / "cli.js")
+    _touch(tmp_path / "lib" / "tool.cmd", NPM.format(flags="", target="cli.js"))
+    yarn = _touch(tmp_path / "tool.cmd", '@"%~dp0\\lib\\tool.cmd"   %*\r\n')
+    assert _npm_target(str(yarn)) == [str(tmp_path / "lib" / "node.exe"), str(tmp_path / "lib" / "cli.js")]
+    loop = _touch(tmp_path / "loop.cmd", '@"%~dp0\\loop.cmd"   %*\r\n')
+    missing = _touch(tmp_path / "missing.cmd", NPM.format(flags="", target="gone.js"))
+    own = _touch(tmp_path / "own.cmd", "@python worker.py %*\r\n")
+    assert [_npm_target(str(p)) for p in (loop, missing, own, tmp_path / "absent.cmd")] == [None] * 4
+
+
+def test_windows_finds_a_tool_on_path_and_never_in_the_current_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, tools = tmp_path / "repo", tmp_path / "tools"
+    _touch(repo / "claude.exe")
+    _touch(tools / "codex")  # npm writes a shell script of the same name next to the batch file
+    codex = _touch(tools / "codex.cmd", NPM.format(flags="", target="codex.js"))
+    script, node = _touch(tools / "codex.js"), _touch(tools / "node.exe")
+    monkeypatch.setattr(_workers, "_WINDOWS", True)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(tools)]))
+    monkeypatch.chdir(repo)
+    assert find_program("codex") == str(codex)
+    assert resolve_argv(["codex", "exec", "a|b", 'c="d"']) == [str(node), str(script), "exec", "a|b", 'c="d"']
+    assert find_program("claude") is None
+    with pytest.raises(FileNotFoundError):
+        resolve_argv(["claude", "-p"])
+
+
+def test_arguments_cmd_would_change_are_refused_not_passed() -> None:
+    assert _batch_command("C:\\my tools\\x.cmd", ["a|b", "C:\\dir\\"]) == '"C:\\my tools\\x.cmd" "a|b" "C:\\dir\\\\"'
+    for bad in ('say "hi"', "%PATH%", "one\ntwo"):
+        with pytest.raises(ValueError, match="cmd.exe would change"):
+            _batch_command("x.cmd", [bad])
+
+
+def test_windows_commands_keep_their_backslashes() -> None:
+    assert _split_windows('C:\\Python\\python.exe -c "print(\'hi\')" \'C:\\my repo\\a.py\' --say="a \\"b\\""') == [
+        "C:\\Python\\python.exe", "-c", "print('hi')", "C:\\my repo\\a.py", '--say=a "b"',
+    ]
+    assert _split_windows('  "" "C:\\dir\\"  ') == ["", "C:\\dir\\"]
+    with pytest.raises(ValueError, match="No closing quotation"):
+        _split_windows('python "worker.py')
+    assert split_command(f'"{sys.executable}" -V') == [sys.executable, "-V"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="runs a real batch file")
+def test_a_batch_file_gets_its_arguments_unchanged_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    echo = _touch(tmp_path / "echo.py", "import json, sys\nprint(json.dumps([sys.argv[1:], sys.stdin.read()]))\n")
+    _touch(tmp_path / "my tools" / "claude.cmd", f'@"{sys.executable}" "{echo}" %*\r\n')
+    monkeypatch.setenv("PATH", str(tmp_path / "my tools") + os.pathsep + os.environ["PATH"])
+    args = ["a b", "c&d|e", "(f) <g>", "^h", "C:\\dir\\", "it's; !i!", ""]
+    proc = subprocess.run(resolve_argv(["claude", *args]), input="brief", capture_output=True, text=True, timeout=60)
+    assert json.loads(proc.stdout) == [args, "brief"], proc.stderr
+    broker = NodeBroker(tmp_path, state_dir=tmp_path / "state")
+    broker.add_node("N1", "t", agent="claude")
+    assert broker.dispatch_node("N1", timeout=60)["status"] == "done"
+    assert '[["-p", "--output-format", "text"]' in broker.nodes["N1"].output_tail

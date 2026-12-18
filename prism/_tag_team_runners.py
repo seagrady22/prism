@@ -6,12 +6,12 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
 import tempfile
 from typing import Any, Mapping, Sequence
 
 from prism._tag_team_governor import _PRISM_PACKAGE_ROOT
+from prism._workers import split_command
 from prism.security_gate import SecurityError
 
 __all__ = [
@@ -799,7 +799,7 @@ def _resolve_runner_argv(
     if runner == "cmd":
         if not cmd_template or not cmd_template.strip():
             raise ValueError("--cmd-template is required when --runner=cmd.")
-        argv = shlex.split(cmd_template)
+        argv = split_command(cmd_template)
         if not argv:
             raise ValueError("--cmd-template parsed to empty command.")
         return argv

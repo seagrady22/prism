@@ -1,0 +1,132 @@
+"""Start and stop the tools Prism runs as workers, on Windows as well as on POSIX.
+
+Windows differs in four ways that matter here. It has no process group to signal. A tool installed
+with npm is a batch file there, which ``subprocess`` does not find by name. ``cmd.exe`` reads a batch
+file's arguments before the tool does. And a backslash separates folders instead of escaping.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+from typing import Any, Sequence
+
+__all__ = ["find_program", "resolve_argv", "split_command", "stop_worker"]
+
+_WINDOWS = os.name == "nt"
+_STARTABLE = (".com", ".exe", ".bat", ".cmd")  # what CreateProcess can start, in the order cmd.exe tries them
+_NPM_TARGET = re.compile(r'((?:-[^\s"]+[ \t]+)*)"%(?:~dp0|dp0%)\\?([^"%\r\n]+)"[ \t]+%\*', re.IGNORECASE)
+_PIECE = re.compile(r'''"((?:\\"|[^"])*)"|'([^']*)'|([^\s"']+)|(\s+)|(["'])''')
+
+
+def find_program(name: str) -> str | None:
+    """Where ``name`` is installed, or None.
+
+    On Windows this looks only in the folders on PATH. ``shutil.which`` and ``subprocess`` also look in
+    the current folder, where a repository could keep a ``claude.exe`` of its own.
+    """
+    if not _WINDOWS or os.path.dirname(name):
+        return shutil.which(name)
+    names = [name] if name.lower().endswith(_STARTABLE) else [name + ext for ext in _STARTABLE]
+    for folder in (entry.strip('"') for entry in os.get_exec_path()):
+        if os.path.isabs(folder):
+            for candidate in names:
+                full = os.path.join(folder, candidate)
+                if os.path.isfile(full):
+                    return full
+    return None
+
+
+def _npm_target(launcher: str, depth: int = 0) -> list[str] | None:
+    """What a batch file written by npm, pnpm or yarn starts: Node and a script, or an executable."""
+    try:
+        text = Path(launcher).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    targets = set(_NPM_TARGET.findall(text))
+    if len(targets) != 1 or depth > 2:
+        return None
+    flags, relative = targets.pop()
+    here = os.path.dirname(os.path.abspath(launcher))
+    target = os.path.normpath(os.path.join(here, relative.replace("\\", "/")))
+    if not os.path.isfile(target):
+        return None
+    kind = os.path.splitext(target)[1].lower()
+    if kind == ".exe":
+        return [target]
+    if kind in (".cmd", ".bat"):
+        return _npm_target(target, depth + 1)
+    if kind not in (".js", ".cjs", ".mjs"):
+        return None
+    own_node = os.path.join(here, "node.exe")
+    node = own_node if os.path.isfile(own_node) else find_program("node")
+    return [node, *flags.split(), target] if node else None
+
+
+def _batch_command(program: str, args: Sequence[str]) -> str:
+    """A command line for any other batch file. Inside quotes ``cmd.exe`` still acts on ``"``, ``%`` and line breaks."""
+    for arg in (program, *args):
+        if re.search(r'["%\r\n\0]', arg):
+            raise ValueError(f"{program} is a batch file, and cmd.exe would change this argument: {arg[:80]!r}")
+    return " ".join('"%s%s"' % (arg, "\\" * (len(arg) - len(arg.rstrip("\\")))) for arg in (program, *args))
+
+
+def resolve_argv(argv: Sequence[str]) -> list[str] | str:
+    """``argv`` in the form ``subprocess`` needs to start it. POSIX needs no change."""
+    args = [str(arg) for arg in argv]
+    if not _WINDOWS:
+        return args
+    program = find_program(args[0])
+    if program is None:
+        raise FileNotFoundError(f"not found on PATH: {args[0]}")
+    if not program.lower().endswith((".cmd", ".bat")):
+        return [program, *args[1:]]
+    direct = _npm_target(program)
+    return [*direct, *args[1:]] if direct else _batch_command(program, args[1:])
+
+
+def _split_windows(text: str) -> list[str]:
+    words: list[str] = []
+    word: str | None = None
+    for piece in _PIECE.finditer(text):
+        double, single, plain, space, stray = piece.groups()
+        if stray:
+            raise ValueError("No closing quotation")
+        if space:
+            if word is not None:
+                words.append(word)
+            word = None
+        else:
+            word = (word or "") + (double.replace('\\"', '"') if double is not None else single or plain or "")
+    return words if word is None else [*words, word]
+
+
+def split_command(text: str) -> list[str]:
+    """Split a command into its words. On Windows ``C:\\tools\\run.exe`` keeps its backslashes."""
+    return _split_windows(text) if _WINDOWS else shlex.split(text)
+
+
+def stop_worker(proc: subprocess.Popen[Any]) -> None:
+    """Kill a worker and everything it started. Start it with ``start_new_session=True`` so POSIX can."""
+    if proc.returncode is not None:
+        return  # already collected, so its id may belong to another process by now
+    try:
+        if _WINDOWS:
+            taskkill = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "taskkill.exe")
+            subprocess.run(
+                [taskkill, "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        proc.kill()
