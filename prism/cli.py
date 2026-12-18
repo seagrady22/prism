@@ -1516,6 +1516,7 @@ def _print_help() -> None:
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
         "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
+        "  prism spl refactor       Freeze tests and verify a product-only branch in SPL\n"
         "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"
         "  prism narrative <paths>  Opt-in prose/literature spectroscopy (subtext delta, Laplacian hubs, chords)\n"
         "  prism hub                Launch local agent brokerage & Control Deck\n\n"
@@ -1566,6 +1567,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _fingerprint_main(rest)
     if cmd == "mcp-config":
         return _mcp_config_main(rest)
+    if cmd == "spl":
+        from prism.spl_refactor import main as spl_main
+        return spl_main(rest)
     if cmd == "skeleton":
         from prism.skeleton import main as skel_main
         return int(skel_main(rest) or 0)

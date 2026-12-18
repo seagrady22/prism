@@ -197,6 +197,11 @@ python3 -m prism.replay --spec replay_spec.json --out-json results.json
 
 ## Sealed Execution & Runtime Verification: Sealed-Programmable Linux (`SPL`)
 
+Use [`prism spl refactor`](https://github.com/seagrady22/prism/blob/main/docs/spl-refactor.md)
+to commit a temporary test set before editing and check each candidate in SPL.
+When both the frozen and retained checks pass, Prism creates a local branch
+containing only the product change and removes the temporary refs.
+
 Prism compresses and scans code **before** an LLM sees it; our companion project **[Sealed-Programmable Linux (`SPL`)](https://github.com/seagrady22/sealed-programmable-linux)** runs untrusted repos, tests, and multi-agent patches **after** — inside airgapped dual-kernel ARM64 microVMs with **zero API keys inside guest RAM**.
 
 - **Origin ("the real test of Prism"):** Built by compressing **54 pinned artifacts spanning 43 Linux flavors** (`1.92M -> 111.9k` lossless tokens, `17.18×`) over `prism-mcp`, falsifying 11 naive Kconfig gaps, and building one split-privilege flavor for `512 MiB–4 GiB` AI-agent microVMs.
