@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from prism.defects import scan_python_defects
-from prism.mcp_server import _compute_text_spectrum
+from prism.bands import _compute_text_spectrum
 from prism.skeleton import infer_se_band
 
 __all__ = [

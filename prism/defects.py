@@ -4484,7 +4484,7 @@ def assess_security_posture(
         Major/Minor closure (`closed`, `open_major_only`, `minor_only`, `dark`), BND%, R, and defects.
       - Level 3 (12 SE Bands x 12 Semantic Poles): exact band shares and pole spectrum.
     """
-    from prism.mcp_server import _POLES_12, _compute_text_spectrum
+    from prism.bands import _POLES_12, _compute_text_spectrum
 
     defects_by_file: Counter[str] = Counter()
     for d in defects:
