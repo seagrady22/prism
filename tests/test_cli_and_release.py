@@ -130,18 +130,10 @@ def test_mcp_prism_spectrum_audit_modes_under_1000_token_schema(tmp_path: Path) 
 
 def _extractor_counts() -> tuple[int, int]:
     """(core, lightweight) extractors reachable from `extract_skeleton`; lightweight ones delegate to `prism.lang_*`."""
-    tree = ast.parse((PRISM_ROOT / "prism" / "skeleton.py").read_text(encoding="utf-8"))
-    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    dispatched = {
-        c.func.id
-        for c in ast.walk(funcs["extract_skeleton"])
-        if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id.startswith("extract_")
-    }
-    light = {
-        name
-        for name in dispatched
-        if any(isinstance(n, ast.ImportFrom) and (n.module or "").startswith("prism.lang_") for n in ast.walk(funcs[name]))
-    }
+    from prism.lang_registry import LANG_WRAPPERS, all_dispatched_extractors
+
+    dispatched = all_dispatched_extractors()
+    light = dispatched & set(LANG_WRAPPERS)
     return len(dispatched - light), len(light)
 
 
