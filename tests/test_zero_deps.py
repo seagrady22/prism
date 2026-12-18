@@ -172,6 +172,24 @@ assert compute_kuramoto_order([0.0, 3.141592653589793]).order_r < 1e-9
 _rs = analyze_coupled_resonance({'a.py': {ax: 1.0 for ax in FIELD_AXES}, 'b.py': {ax: 0.0 for ax in FIELD_AXES}})
 assert _rs.file_count == 2 and _rs.coupled_hotspot_count == 1 and _rs.hotspots[0].path == 'a.py'
 assert _rs.eigen.dimension == len(FIELD_AXES) and _rs.eigen.converged is True
+from prism.fluor import (
+    build_spillover_matrix,
+    compute_fret_efficiency,
+    nnls_unmix,
+    tag_source_fluorophores,
+)
+_M = build_spillover_matrix()
+assert len(_M) == 12 and all(len(_row) == 6 for _row in _M)
+assert abs(compute_fret_efficiency(12.0, forster_radius=12.0) - 0.5) < 1e-12
+assert compute_fret_efficiency(0.0) == 1.0
+assert abs(compute_fret_efficiency(24.0, forster_radius=12.0) - 1.0 / 65.0) < 1e-12
+_y = [sum(_M[i][j] * a for j, a in enumerate([0, 0, 3, 0, 0, 1])) for i in range(len(_M))]
+_um = nnls_unmix(_M, _y)
+assert abs(_um.abundances['GFP'] - 3.0) < 1e-6 and abs(_um.abundances['RFP'] - 1.0) < 1e-6
+assert _um.abundances['BFP'] < 1e-6 and _um.r_squared > 0.999999
+_tp = tag_source_fluorophores('def f(p):\\n    if p:\\n        return eval(p)\\n    return 0\\n', 'a.py')
+assert _tp.raw_epitope_counts['GFP'] == 1 and _tp.raw_epitope_counts['RFP'] == 1
+assert _tp.unmixed.r_squared > 0.999 and _tp.protein_fold.fold_class
 print('ZERO_DEP_OK')
 """
     proc = subprocess.run(

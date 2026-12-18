@@ -153,7 +153,7 @@ __all__ = [
 ]
 
 SERVER_NAME = "prism-mcp"
-SERVER_VERSION = "0.14.0"
+SERVER_VERSION = "0.15.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS: frozenset[str] = frozenset(
     {

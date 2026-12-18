@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -1202,6 +1203,40 @@ def _field_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _fluor_main(argv: Sequence[str] | None = None) -> int:
+    from prism.fluor import analyze_paths_fluor, format_fluor_report
+
+    parser = argparse.ArgumentParser(
+        prog="prism fluor",
+        description="Protein Fluorescence Tagging & Cytometry: epitope fluorophore tagging, FRET coupling, spillover NNLS unmixing, and protein-fold identification.",
+    )
+    parser.add_argument("paths", nargs="+", help="Source files or directories to analyze.")
+    parser.add_argument("--laser", type=str, default="all", help="Laser preset name or excitation wavelength in nm (default: all).")
+    parser.add_argument("--r0", type=float, default=12.0, help="Forster radius R0 in source lines (> 0).")
+    parser.add_argument("--top-k", type=int, default=12, help="Number of tagged hotspots to report (>= 1).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if not math.isfinite(args.r0) or args.r0 <= 0.0:
+        parser.error("--r0 must be a finite number > 0")
+    if args.top_k < 1:
+        parser.error("--top-k must be >= 1")
+    for raw_p in args.paths:
+        if not Path(raw_p).exists():
+            parser.error(f"path not found: {raw_p}")
+    try:
+        rep = analyze_paths_fluor(args.paths, laser=args.laser, forster_radius=args.r0, top_k=args.top_k)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if rep.get("unreadable_paths"):
+        print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rep, indent=2, allow_nan=False))
+    else:
+        print(format_fluor_report(rep))
+    return 0
+
+
 def _print_help() -> None:
     print(
         "Prism — Zero-dependency code skeletonizer, <1k-token MCP server, and codebase/LLM X-Ray.\n\n"
@@ -1217,6 +1252,7 @@ def _print_help() -> None:
         "  prism stoich <paths>     Exact Stoichiometry (Q-nullspace conservation, acquire/release balance; alias: balance, conserve)\n"
         "  prism psycho <paths>     Psychoacoustic Masking (Bark SMR masking, crest factor/LRA, Fisher-Rao budget; alias: masking, lufs)\n"
         "  prism field <paths>      Unified Resonance Field (Jacobi eigen-coherence, Kuramoto coupled hotspots; alias: resonance, unified)\n"
+        "  prism fluor <paths>      Fluorescence Tagging & Cytometry (FRET, spillover NNLS unmix, protein fold; alias: tag, stain, cytometry)\n"
         "  prism timelapse [repo]   Trace causal git-blame + AST + Prism spectrum lifetime of security fixes\n"
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
@@ -1258,6 +1294,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _psycho_main(rest)
     if cmd in ("field", "resonance", "unified"):
         return _field_main(rest)
+    if cmd in ("fluor", "tag", "stain", "cytometry"):
+        return _fluor_main(rest)
     if cmd == "timelapse":
         return _timelapse_main(rest)
     if cmd in ("fingerprint", "driver"):

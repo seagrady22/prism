@@ -8,7 +8,7 @@
 Zero external dependencies in `prism/` (Python standard library only).
 Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet experiments) lives in `lab/`.
 """
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -337,6 +337,23 @@ __all__ = [
     "analyze_coupled_resonance",
     "analyze_paths_resonance",
     "format_resonance_report",
+    "FLUOROPHORE_PANEL",
+    "DETECTOR_CHANNELS_NM",
+    "LASER_PRESETS_NM",
+    "FluorophoreSpec",
+    "FretPair",
+    "UnmixReport",
+    "ProteinFoldReport",
+    "TaggedCodeProfile",
+    "gaussian_spectral_response",
+    "build_spillover_matrix",
+    "compute_fret_efficiency",
+    "nnls_unmix",
+    "excite_fluorophores",
+    "tag_source_fluorophores",
+    "identify_protein_fold",
+    "analyze_paths_fluor",
+    "format_fluor_report",
 ]
 
 _HUB_EXPORTS = frozenset({
@@ -651,6 +668,26 @@ _RESONANCE_EXPORTS = frozenset({
     "format_resonance_report",
 })
 
+_FLUOR_EXPORTS = frozenset({
+    "FLUOROPHORE_PANEL",
+    "DETECTOR_CHANNELS_NM",
+    "LASER_PRESETS_NM",
+    "FluorophoreSpec",
+    "FretPair",
+    "UnmixReport",
+    "ProteinFoldReport",
+    "TaggedCodeProfile",
+    "gaussian_spectral_response",
+    "build_spillover_matrix",
+    "compute_fret_efficiency",
+    "nnls_unmix",
+    "excite_fluorophores",
+    "tag_source_fluorophores",
+    "identify_protein_fold",
+    "analyze_paths_fluor",
+    "format_fluor_report",
+})
+
 
 def __getattr__(name: str):
     if name in _HUB_EXPORTS:
@@ -725,4 +762,7 @@ def __getattr__(name: str):
     if name in _RESONANCE_EXPORTS:
         from prism import resonance
         return getattr(resonance, name)
+    if name in _FLUOR_EXPORTS:
+        from prism import fluor
+        return getattr(fluor, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

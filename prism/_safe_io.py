@@ -81,8 +81,8 @@ def safe_collect_source_files(
     max_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
 ) -> tuple[dict[str, str], list[str]]:
     """Safely collect regular UTF-8 source files from ``paths`` into ``(sources, unreadable_paths)``."""
-    if isinstance(paths, (str, bytes, bytearray)):
-        raise ValueError("paths must be a sequence of path strings/Path objects, not a bare str/bytes")
+    if isinstance(paths, (str, bytes, bytearray, Path)):
+        raise ValueError("paths must be a sequence of path strings/Path objects, not a bare str/bytes/Path")
 
     sources: dict[str, str] = {}
     unreadable_paths: list[str] = []
