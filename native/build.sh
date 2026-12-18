@@ -31,7 +31,7 @@ else
 fi
 
 echo "[1/4] Building Release libprism_native.$EXT ..."
-"$CXX" "${COMMON_FLAGS[@]}" "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/release/libprism_native.$EXT"
+"$CXX" "${COMMON_FLAGS[@]}" "${SHARED_FLAGS[@]}" -nostdlib++ "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/release/libprism_native.$EXT"
 
 echo "[2/4] Building ASan+UBSan libprism_native.$EXT ..."
 "$CXX" "${COMMON_FLAGS[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/asan/libprism_native.$EXT"

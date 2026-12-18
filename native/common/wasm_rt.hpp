@@ -76,7 +76,21 @@ inline double round_even_d(double x) noexcept {
     return copysign_d(res, x);
 }
 
-// Matches Python's round(x, ndigits) closely for decimal display values.
+// Error-free Dekker TwoProd (exact in IEEE-754 binary64 for normal finite values, 0-import WASM safe).
+inline void two_prod(double a, double b, double& p, double& err) noexcept {
+    p = a * b;
+    static constexpr double kSplit = 134217729.0; // 2^27 + 1
+    const double ca = kSplit * a;
+    const double a_hi = ca - (ca - a);
+    const double a_lo = a - a_hi;
+    const double cb = kSplit * b;
+    const double b_hi = cb - (cb - b);
+    const double b_lo = b - b_hi;
+    err = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
+}
+
+// Matches Python's exact round(x, ndigits) using Dekker TwoProd residual at half-integers
+// (fixes cases like 13.05 * 10.0 == 130.5 + 7.1e-15 -> 13.1 instead of 13.0).
 inline double round_ndigits(double x, int ndigits) noexcept {
     static constexpr double kPow10[7] = {1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0};
     if (ndigits <= 0) {
@@ -85,8 +99,32 @@ inline double round_ndigits(double x, int ndigits) noexcept {
     if (ndigits >= 7) {
         return x;
     }
+    const double ax = fabs_d(x);
+    if (ax != ax || ax >= 1e9) {
+        return x;
+    }
     const double s = kPow10[ndigits];
-    return round_even_d(x * s) / s;
+    double p = 0.0, err = 0.0;
+    two_prod(ax, s, p, err);
+    const double fl = floor_d(p);
+    const double rem = p - fl;
+    if (rem > 0.5) {
+        return copysign_d((fl + 1.0) / s, x);
+    }
+    if (rem < 0.5) {
+        return copysign_d(fl / s, x);
+    }
+    // Exact tie on p: break tie using exact TwoProd residual `err` before round-to-even.
+    double res = fl;
+    if (err > 0.0) {
+        res = fl + 1.0;
+    } else if (err == 0.0) {
+        const double half = fl * 0.5;
+        if (floor_d(half) != half) {
+            res = fl + 1.0;
+        }
+    }
+    return copysign_d(res / s, x);
 }
 
 inline double hypot_d(double x, double y) noexcept {
