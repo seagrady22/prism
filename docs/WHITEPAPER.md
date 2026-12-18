@@ -1,6 +1,6 @@
 # Prism: Spectral Signal Processing, Physical Chemistry, and Density-Paged Periodic Prime Compression for Pre-LLM Code Intelligence
 
-**Version:** `v0.17.0` · **Date:** December 17, 2026 · **Repository:** [`seagrady22/prism`](https://github.com/seagrady22/prism) · **License:** MIT
+**Version:** `v0.17.0` · **Date:** December 17, 2026 · **Author:** Sean Grady ([ORCID `0009-0002-3117-3978`](https://orcid.org/0009-0002-3117-3978)) · **Repository:** [`seagrady22/prism`](https://github.com/seagrady22/prism) · **License:** MIT
 
 > **Navigation:** [Repository README](../README.md) · [Docs Hub](README.md) · [OSS Contribution Workflow](OSS_CONTRIBUTION_WORKFLOW.md) · [Math & Binning](binning-and-mathematics.md) · [How Prism Works](how-prism-works.md) · [SPL Dual-Kernel Integration](SPL_INTEGRATION.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Glossary](glossary.md)
 

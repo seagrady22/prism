@@ -17,6 +17,7 @@
 [![Zero Core Deps](https://img.shields.io/badge/Core-Pure%20Python%20Stdlib-2ea44f.svg)](https://github.com/seagrady22/prism/blob/main/tests/test_zero_deps.py)
 [![MCP Schema](https://img.shields.io/badge/MCP%20Tools-7%20Tools%20%3C1k%20Tokens-6f42c1.svg)](https://github.com/seagrady22/prism/blob/main/prism/mcp_server.py)
 [![SPL Execution](https://img.shields.io/badge/Companion-SPL%20Dual--Kernel%20Sandbox-orange.svg)](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md)
+[![ORCID](https://img.shields.io/badge/ORCID-0009--0002--3117--3978-A6CE39.svg)](https://orcid.org/0009-0002-3117-3978)
 
 Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls.
 
@@ -246,4 +247,4 @@ pytest -q
 
 Logo sources and usage are in the [brand kit](https://github.com/seagrady22/prism/blob/main/assets/logo/DESIGN_BRIEF.md).
 
-All changes arrive via Pull Request from a fork with maintainer review (`@seagrady22`) and passing CI. See [**CONTRIBUTING.md**](https://github.com/seagrady22/prism/blob/main/CONTRIBUTING.md) and [**LICENSE**](https://github.com/seagrady22/prism/blob/main/LICENSE).
+All changes arrive via Pull Request from a fork with maintainer review (`@seagrady22`, [ORCID `0009-0002-3117-3978`](https://orcid.org/0009-0002-3117-3978)) and passing CI. See [**CONTRIBUTING.md**](https://github.com/seagrady22/prism/blob/main/CONTRIBUTING.md), [**CITATION.cff**](https://github.com/seagrady22/prism/blob/main/CITATION.cff), and [**LICENSE**](https://github.com/seagrady22/prism/blob/main/LICENSE).
