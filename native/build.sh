@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+BUILD="$ROOT/build"
+mkdir -p "$BUILD"/{release,asan,tsan,wasm}
+
+CXX="${CXX:-clang++}"
+WASM_CXX="/opt/homebrew/opt/emscripten/libexec/llvm/bin/clang++"
+WASM_LD="/opt/homebrew/opt/emscripten/libexec/llvm/bin/wasm-ld"
+
+KERNEL_MODE="${PRISM_BUILD_KERNELS:-0}"
+SRCS=("$ROOT/src/prism_abi.cpp")
+DEFS=()
+if [ "$KERNEL_MODE" = "1" ] && [ -f "$ROOT/src/prism_kernels.cpp" ]; then
+  SRCS+=("$ROOT/src/prism_kernels.cpp")
+  DEFS+=("-DPRISM_BUILD_WITH_KERNELS=1")
+fi
+
+INCS=("-I$ROOT/common" "-I$ROOT/include" "-I$ROOT/kernels")
+COMMON_FLAGS=(-std=c++20 -O3 -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti -fvisibility=hidden -fPIC)
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  EXT="dylib"
+  SHARED_FLAGS=(-dynamiclib -install_name "@rpath/libprism_native.dylib")
+  MATH_LIBS=()
+else
+  EXT="so"
+  SHARED_FLAGS=(-shared)
+  MATH_LIBS=(-lm)
+fi
+
+echo "[1/4] Building Release libprism_native.$EXT ..."
+"$CXX" "${COMMON_FLAGS[@]}" "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/release/libprism_native.$EXT"
+
+echo "[2/4] Building ASan+UBSan libprism_native.$EXT ..."
+"$CXX" "${COMMON_FLAGS[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/asan/libprism_native.$EXT"
+
+echo "[3/4] Building TSan libprism_native.$EXT ..."
+"$CXX" "${COMMON_FLAGS[@]}" -O1 -g -fsanitize=thread -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/tsan/libprism_native.$EXT"
+
+echo "[4/4] Building 0-import standalone prism_native.wasm ..."
+if [ -x "$WASM_CXX" ] && [ -x "$WASM_LD" ]; then
+  WASM_OBJS=()
+  for src in "${SRCS[@]}"; do
+    base="$(basename "$src" .cpp)"
+    obj="$BUILD/wasm/${base}.o"
+    "$WASM_CXX" --target=wasm32 -std=c++20 -O3 -ffreestanding -nostdlib \
+      -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti -fvisibility=hidden \
+      "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} -c "$src" -o "$obj"
+    WASM_OBJS+=("$obj")
+  done
+  "$WASM_LD" --no-entry --export-dynamic --strip-all --lto-O3 --initial-memory=1048576 \
+    "${WASM_OBJS[@]}" -o "$BUILD/wasm/prism_native.wasm"
+  ls -lh "$BUILD/wasm/prism_native.wasm"
+else
+  echo "SKIP: emscripten LLVM clang++/wasm-ld not found" >&2
+fi
+
+ls -lh "$BUILD/release/libprism_native.$EXT" "$BUILD/asan/libprism_native.$EXT" "$BUILD/tsan/libprism_native.$EXT"
