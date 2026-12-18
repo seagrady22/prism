@@ -145,10 +145,10 @@ inline PrismStatus compute_text_spectrum(ByteSpan src, ByteSpan path, PrismSpect
     if (src.len > 0 && !src.ptr) return PRISM_ERR_INVALID_ARG;
     if (path.len > 0 && !path.ptr) return PRISM_ERR_INVALID_ARG;
 
-    SpanMap<uint32_t> tok_counts;
+    SpanMap<uint64_t> tok_counts;
     if (!tok_counts.init(256u)) return PRISM_ERR_NOMEM;
 
-    uint32_t lex_tokens = 0;
+    uint64_t lex_tokens = 0;
     size_t i = 0;
     while (i < src.len) {
         const uint8_t b = src.ptr[i];
@@ -276,10 +276,14 @@ inline PrismStatus compute_text_spectrum(ByteSpan src, ByteSpan path, PrismSpect
         }
 
         if (emit) {
-            uint32_t* slot = tok_counts.upsert(src.ptr + tstart, tend - tstart);
+            uint64_t* slot = tok_counts.upsert(src.ptr + tstart, tend - tstart);
             if (!slot) return PRISM_ERR_NOMEM;
             *slot += 1u;
             ++lex_tokens;
+            if (*slot > static_cast<uint64_t>(UINT32_MAX) ||
+                lex_tokens > static_cast<uint64_t>(UINT32_MAX)) {
+                return PRISM_ERR_OVERFLOW;
+            }
         }
         i = tend;
     }
@@ -297,12 +301,12 @@ inline PrismStatus compute_text_spectrum(ByteSpan src, ByteSpan path, PrismSpect
     const double h_bits = (lex_tokens > 0) ? prism::rt::round_ndigits(-h_sum, 3) : 0.0;
 
     // Semantic pole counting
-    uint32_t bc[12] = {0};
-    uint32_t n_sem = 0;
+    uint64_t bc[12] = {0};
+    uint64_t n_sem = 0;
     for (size_t s = 0; s < tok_counts.cap; ++s) {
         if (!tok_counts.table[s].used) continue;
         const ByteSpan tok{tok_counts.table[s].ptr, tok_counts.table[s].len};
-        const uint32_t cnt = tok_counts.table[s].val;
+        const uint64_t cnt = tok_counts.table[s].val;
         const uint8_t c0 = tok.ptr[0];
         bool is_sem = false;
         if (prism::ds::is_ascii_alpha(c0) || c0 == '_' || prism::ds::is_ascii_digit(c0)) {
@@ -317,15 +321,17 @@ inline PrismStatus compute_text_spectrum(ByteSpan src, ByteSpan path, PrismSpect
         }
         if (!is_sem) continue;
         if (c0 == '\\' && is_latex_layout_tok(tok)) continue;
+        if (n_sem > static_cast<uint64_t>(UINT32_MAX) - cnt) return PRISM_ERR_OVERFLOW;
         n_sem += cnt;
         const uint8_t pole = classify_pole(tok);
+        if (bc[pole] > static_cast<uint64_t>(UINT32_MAX) - cnt) return PRISM_ERR_OVERFLOW;
         bc[pole] += cnt;
     }
 
     prism::rt::mem_set(out, 0, sizeof(PrismSpectrumResult));
     out->struct_size = static_cast<uint32_t>(sizeof(PrismSpectrumResult));
-    out->lex_tokens = lex_tokens;
-    out->semantic_tokens = n_sem;
+    out->lex_tokens = static_cast<uint32_t>(lex_tokens);
+    out->semantic_tokens = static_cast<uint32_t>(n_sem);
     out->shannon_entropy_h = h_bits;
 
     if (n_sem == 0) {
@@ -506,7 +512,10 @@ inline PrismStatus assess_security_posture(
     if (!order.reserve(file_count)) return PRISM_ERR_NOMEM;
     for (uint32_t i = 0; i < static_cast<uint32_t>(file_count); ++i) order.push(i);
     prism::ds::sort_span(order.span(), [&](uint32_t a, uint32_t b) {
-        return prism::ds::cmp_bytes(ByteSpan{paths[a].ptr, paths[a].len}, ByteSpan{paths[b].ptr, paths[b].len}) < 0;
+        const int c = prism::ds::cmp_bytes(
+            ByteSpan{paths[a].ptr, paths[a].len}, ByteSpan{paths[b].ptr, paths[b].len});
+        if (c != 0) return c < 0;
+        return a < b;
     });
 
     uint64_t per_band_toks[12] = {0};
@@ -514,7 +523,7 @@ inline PrismStatus assess_security_posture(
     uint64_t per_band_sem[12] = {0};
     double per_band_bnd[12] = {0.0};
     double per_band_press[12] = {0.0};
-    uint32_t per_band_defects[12] = {0};
+    uint64_t per_band_defects[12] = {0};
 
     double pole_totals[12] = {0.0};
     uint64_t total_sem_toks = 0;
@@ -530,7 +539,7 @@ inline PrismStatus assess_security_posture(
     double tb_press_toks = 0.0;
     double tb_tru_err_toks = 0.0;
     uint32_t tb_high_risk = 0;
-    uint32_t tb_defects = 0;
+    uint64_t tb_defects = 0;
 
     Buf<PrismPostureHotspot> hotspots;
     Buf<PrismPostureHotspot> tb_hotspots;
@@ -553,6 +562,7 @@ inline PrismStatus assess_security_posture(
         per_band_toks[band] += raw_toks;
         per_band_files[band] += 1u;
         per_band_defects[band] += f_def;
+        if (per_band_defects[band] > static_cast<uint64_t>(UINT32_MAX)) return PRISM_ERR_OVERFLOW;
 
         if (band == PRISM_BAND_UNIT || band == PRISM_BAND_INTEGRATION) continue;
 
@@ -589,6 +599,7 @@ inline PrismStatus assess_security_posture(
             tb_press_toks += f_press;
             tb_tru_err_toks += f_te;
             tb_defects += f_def;
+            if (tb_defects > static_cast<uint64_t>(UINT32_MAX)) return PRISM_ERR_OVERFLOW;
             if (sp.risk_tier == PRISM_RISK_HIGH) tb_high_risk += 1u;
         }
 
@@ -701,9 +712,11 @@ inline PrismStatus assess_security_posture(
         if (mf == 0 && nf == 0) status = PRISM_PAIR_DARK;
         else if (mf > 0 && nf == 0) status = PRISM_PAIR_OPEN_MAJOR_ONLY;
         else if (mf == 0 && nf > 0) status = PRISM_PAIR_MINOR_ONLY;
+        const uint64_t pair_defects = per_band_defects[maj] + per_band_defects[min_];
+        if (pair_defects > static_cast<uint64_t>(UINT32_MAX)) return PRISM_ERR_OVERFLOW;
         out->chromatic_pairs[pair_i] = PrismChromaticPairResult{
             maj, min_, status, 0,
-            mf, nf, per_band_defects[maj] + per_band_defects[min_],
+            mf, nf, static_cast<uint32_t>(pair_defects),
             prism::rt::round_ndigits(100.0 * static_cast<double>(mt) / total_band_toks, 1),
             prism::rt::round_ndigits(100.0 * static_cast<double>(nt) / total_band_toks, 1),
             pt ? prism::rt::round_ndigits(100.0 * static_cast<double>(nt) / static_cast<double>(pt), 1) : 0.0,
@@ -712,11 +725,19 @@ inline PrismStatus assess_security_posture(
     }
 
     auto hs_less = [&](const PrismPostureHotspot& a, const PrismPostureHotspot& b) {
-        if (a.risk_score != b.risk_score) return a.risk_score > b.risk_score;
-        if (a.pressure_to_bnd_r != b.pressure_to_bnd_r) return a.pressure_to_bnd_r > b.pressure_to_bnd_r;
-        return prism::ds::cmp_bytes(
-                   ByteSpan{paths[a.file_index].ptr, paths[a.file_index].len},
-                   ByteSpan{paths[b.file_index].ptr, paths[b.file_index].len}) < 0;
+        const bool a_r_nan = (a.risk_score != a.risk_score);
+        const bool b_r_nan = (b.risk_score != b.risk_score);
+        if (a_r_nan != b_r_nan) return !a_r_nan;
+        if (!a_r_nan && a.risk_score != b.risk_score) return a.risk_score > b.risk_score;
+        const bool a_p_nan = (a.pressure_to_bnd_r != a.pressure_to_bnd_r);
+        const bool b_p_nan = (b.pressure_to_bnd_r != b.pressure_to_bnd_r);
+        if (a_p_nan != b_p_nan) return !a_p_nan;
+        if (!a_p_nan && a.pressure_to_bnd_r != b.pressure_to_bnd_r) return a.pressure_to_bnd_r > b.pressure_to_bnd_r;
+        const int c = prism::ds::cmp_bytes(
+            ByteSpan{paths[a.file_index].ptr, paths[a.file_index].len},
+            ByteSpan{paths[b.file_index].ptr, paths[b.file_index].len});
+        if (c != 0) return c < 0;
+        return a.file_index < b.file_index;
     };
     prism::ds::sort_span(hotspots.span(), hs_less);
     prism::ds::sort_span(tb_hotspots.span(), hs_less);

@@ -129,18 +129,26 @@ inline double round_ndigits(double x, int ndigits) noexcept {
 
 inline double hypot_d(double x, double y) noexcept {
 #if defined(__wasm__)
-    x = fabs_d(x);
-    y = fabs_d(y);
-    if (x < y) {
-        const double t = x;
-        x = y;
-        y = t;
+    const double ax = fabs_d(x);
+    const double ay = fabs_d(y);
+    const double inf = __builtin_inf();
+    if (ax == inf || ay == inf) {
+        return inf;
     }
-    if (x == 0.0) {
+    if (ax != ax || ay != ay) {
+        return __builtin_nan("");
+    }
+    double hi = ax;
+    double lo = ay;
+    if (hi < lo) {
+        hi = ay;
+        lo = ax;
+    }
+    if (hi == 0.0) {
         return 0.0;
     }
-    const double r = y / x;
-    return x * sqrt_d(1.0 + r * r);
+    const double r = lo / hi;
+    return hi * sqrt_d(1.0 + r * r);
 #else
     return std::hypot(x, y);
 #endif

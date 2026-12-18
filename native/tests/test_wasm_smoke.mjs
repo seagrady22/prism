@@ -1,6 +1,9 @@
 // Node v23.11.0 0-import standalone WASM parity & smoke test against Stage 0 oracle.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const wasmBytes = fs.readFileSync("native/build/wasm/prism_native.wasm");
 const mod = new WebAssembly.Module(wasmBytes);
@@ -285,6 +288,95 @@ for (const row of oracle.eigh) {
     const evFull = Array.from(new Float64Array(ex.memory.buffer, evp, n));
     for (let i = 0; i < n; i++) assert.ok(Math.abs(evDirect[i] - evFull[i]) < 1e-10);
     ex.prism_free(mp); ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(qp); ex.prism_free(evp); ex.prism_free(vp);
+  }
+
+  // tridiag_ql_eigh diagonal overflow regression (|d[m]| + |d[m+1]| > DBL_MAX)
+  for (const off of [1e300, 1e295]) {
+    const dp = ex.prism_alloc(16), ep = ex.prism_alloc(8), evp = ex.prism_alloc(16), vp = ex.prism_alloc(32);
+    new Float64Array(ex.memory.buffer, dp, 2).set([1e308, 1e308]);
+    new Float64Array(ex.memory.buffer, ep, 1).set([off]);
+    assert.equal(ex.prism_tridiag_ql_eigh(2, dp, ep, 0, 60, evp, vp), 0);
+    const ev = Array.from(new Float64Array(ex.memory.buffer, evp, 2));
+    const V = Array.from(new Float64Array(ex.memory.buffer, vp, 4));
+    assert.ok(ev[0] < 1e308 && ev[1] > 1e308, `expected split eigenvalues for off=${off}, got ${ev}`);
+    assert.ok(Math.abs(ev[0] - (1e308 - off)) <= 1e293);
+    assert.ok(Math.abs(ev[1] - (1e308 + off)) <= 1e293);
+    assert.ok(Math.abs(V[0]) > 0.7 && Math.abs(V[1]) > 0.7, `expected rotated eigenvectors for off=${off}, got ${V}`);
+    ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
+  }
+
+  // assess_security_posture duplicate-path stability + uint32_t defect overflow (PRISM_ERR_OVERFLOW = 5)
+  {
+    const kN = 16;
+    const pb = allocBytes("server.py");
+    let srcTxt = "";
+    for (let k = 0; k < 25; k++) srcTxt += `alpha_${k} = ${k}\n`;
+    const sb = allocBytes(srcTxt);
+    const pArr = ex.prism_alloc(kN * 8), sArr = ex.prism_alloc(kN * 8), fDefs = ex.prism_alloc(kN * 4);
+    const outPtr = ex.prism_alloc(696), hsPtr = ex.prism_alloc(kN * 48), tbHsPtr = ex.prism_alloc(kN * 48);
+    const dv = new DataView(ex.memory.buffer);
+    for (let i = 0; i < kN; i++) {
+      dv.setUint32(pArr + i * 8, pb.ptr, true); dv.setUint32(pArr + i * 8 + 4, pb.len, true);
+      dv.setUint32(sArr + i * 8, sb.ptr, true); dv.setUint32(sArr + i * 8 + 4, sb.len, true);
+      dv.setUint32(fDefs + i * 4, 0, true);
+    }
+    dv.setUint32(outPtr, 696, true);
+    assert.equal(ex.prism_assess_security_posture(pArr, sArr, fDefs, kN, 0, 0, kN, outPtr, hsPtr, kN, tbHsPtr, kN), 0);
+    const dv2 = new DataView(ex.memory.buffer);
+    assert.equal(dv2.getUint32(outPtr + 32, true), kN);
+    assert.equal(dv2.getUint32(outPtr + 36, true), kN);
+    for (let i = 0; i < kN; i++) {
+      assert.equal(dv2.getUint32(hsPtr + i * 48, true), i);
+      assert.equal(dv2.getUint32(tbHsPtr + i * 48, true), i);
+    }
+    // Same-band defect overflow
+    dv2.setUint32(fDefs, 0xffffffff, true);
+    dv2.setUint32(fDefs + 4, 1, true);
+    assert.equal(ex.prism_assess_security_posture(pArr, sArr, fDefs, 2, 0xffffffff, 0, 5, outPtr, hsPtr, 5, tbHsPtr, 5), 5);
+    freeBytes(pb); freeBytes(sb);
+    ex.prism_free(pArr); ex.prism_free(sArr); ex.prism_free(fDefs);
+    ex.prism_free(outPtr); ex.prism_free(hsPtr); ex.prism_free(tbHsPtr);
+  }
+
+  // Direct WASM IEEE-754 hypot_d probe (compiles wasm_rt.hpp __wasm__ branch with 0 imports)
+  {
+    const wasmCxx = process.env.WASM_CXX || "/opt/homebrew/opt/emscripten/libexec/llvm/bin/clang++";
+    const wasmLd = process.env.WASM_LD || "/opt/homebrew/opt/emscripten/libexec/llvm/bin/wasm-ld";
+    if (fs.existsSync(wasmCxx) && fs.existsSync(wasmLd)) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-hypot-"));
+      try {
+        const srcPath = path.join(tmpDir, "hypot_probe.cpp");
+        const objPath = path.join(tmpDir, "hypot_probe.o");
+        const outWasm = path.join(tmpDir, "hypot_probe.wasm");
+        fs.writeFileSync(
+          srcPath,
+          '#include "wasm_rt.hpp"\nextern "C" __attribute__((visibility("default"))) double probe_hypot(double x, double y) { return prism::rt::hypot_d(x, y); }\n'
+        );
+        execFileSync(wasmCxx, [
+          "--target=wasm32", "-std=c++20", "-O3", "-ffp-contract=off", "-ffreestanding", "-nostdlib",
+          "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fno-exceptions", "-fno-rtti",
+          "-Inative/common", "-c", srcPath, "-o", objPath,
+        ]);
+        execFileSync(wasmLd, ["--no-entry", "--export-dynamic", "--strip-all", objPath, "-o", outWasm]);
+        const hMod = new WebAssembly.Module(fs.readFileSync(outWasm));
+        assert.deepEqual(WebAssembly.Module.imports(hMod), []);
+        const { probe_hypot } = new WebAssembly.Instance(hMod, {}).exports;
+        assert.ok(Number.isNaN(probe_hypot(0.0, NaN)));
+        assert.ok(Number.isNaN(probe_hypot(NaN, 0.0)));
+        assert.ok(Number.isNaN(probe_hypot(NaN, NaN)));
+        assert.equal(probe_hypot(Infinity, NaN), Infinity);
+        assert.equal(probe_hypot(-Infinity, NaN), Infinity);
+        assert.equal(probe_hypot(NaN, -Infinity), Infinity);
+        assert.equal(probe_hypot(Infinity, Infinity), Infinity);
+        assert.equal(probe_hypot(-Infinity, Infinity), Infinity);
+        assert.ok(Object.is(probe_hypot(-0.0, -0.0), 0.0));
+        assert.equal(probe_hypot(3.0, 4.0), 5.0);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    } else if (process.env.PRISM_REQUIRE_WASM === "1") {
+      throw new Error(`PRISM_REQUIRE_WASM=1 but WASM toolchain missing (${wasmCxx} / ${wasmLd})`);
+    }
   }
 
   // Arena reset + freelist reuse check

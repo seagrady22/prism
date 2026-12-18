@@ -240,8 +240,14 @@ inline PrismStatus tridiag_ql_eigh(
         while (true) {
             size_t m = l;
             while (m < n - 1) {
-                double dd = prism::rt::fabs_d(d[m]) + prism::rt::fabs_d(d[m + 1]);
-                if (prism::rt::fabs_d(e[m]) <= kEps * dd || (dd == 0.0 && prism::rt::fabs_d(e[m]) <= 1e-300)) {
+                const double a = prism::rt::fabs_d(d[m]);
+                const double b = prism::rt::fabs_d(d[m + 1]);
+                const double abs_e = prism::rt::fabs_d(e[m]);
+                static constexpr double kScaleThreshold = 1e307;
+                const bool deflate = (a <= kScaleThreshold && b <= kScaleThreshold)
+                                         ? (abs_e <= kEps * (a + b) || (a == 0.0 && b == 0.0 && abs_e <= 1e-300))
+                                         : (abs_e <= (2.0 * kEps) * (0.5 * a + 0.5 * b));
+                if (deflate) {
                     e[m] = 0.0;
                     break;
                 }

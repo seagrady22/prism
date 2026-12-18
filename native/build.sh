@@ -13,7 +13,11 @@ REQUIRE_WASM="${PRISM_REQUIRE_WASM:-0}"
 KERNEL_MODE="${PRISM_BUILD_KERNELS:-0}"
 SRCS=("$ROOT/src/prism_abi.cpp")
 DEFS=()
-if [ "$KERNEL_MODE" = "1" ] && [ -f "$ROOT/src/prism_kernels.cpp" ]; then
+if [ "$KERNEL_MODE" = "1" ]; then
+  if [ ! -f "$ROOT/src/prism_kernels.cpp" ]; then
+    echo "ERROR: PRISM_BUILD_KERNELS=1 but $ROOT/src/prism_kernels.cpp is missing" >&2
+    exit 1
+  fi
   SRCS+=("$ROOT/src/prism_kernels.cpp")
   DEFS+=("-DPRISM_BUILD_WITH_KERNELS=1")
 fi
@@ -22,22 +26,30 @@ INCS=("-I$ROOT/common" "-I$ROOT/include" "-I$ROOT/kernels")
 COMMON_FLAGS=(-std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti -fvisibility=hidden -fPIC)
 
 NOSTDLIBXX=()
-if "$CXX" --version 2>&1 | grep -qi clang; then
-  NOSTDLIBXX=(-nostdlib++)
-fi
+CXX_VER="$("$CXX" --version 2>&1)"
+case "$CXX_VER" in
+  *[Cc][Ll][Aa][Nn][Gg]*)
+    NOSTDLIBXX=(-nostdlib++)
+    ;;
+  *)
+    echo "WARNING: CXX ($CXX) is not clang; omitting -nostdlib++ (libc-only ABI guarantee may not hold)" >&2
+    ;;
+esac
 
 if [ "$(uname -s)" = "Darwin" ]; then
   EXT="dylib"
   SHARED_FLAGS=(-dynamiclib -install_name "@rpath/libprism_native.dylib")
+  RELEASE_LINK_FLAGS=()
   MATH_LIBS=()
 else
   EXT="so"
-  SHARED_FLAGS=(-shared -Wl,-z,defs)
+  SHARED_FLAGS=(-shared)
+  RELEASE_LINK_FLAGS=(-Wl,-z,defs -Wl,-soname,libprism_native.so.1)
   MATH_LIBS=(-lm)
 fi
 
 echo "[1/4] Building Release libprism_native.$EXT ..."
-"$CXX" "${COMMON_FLAGS[@]}" "${SHARED_FLAGS[@]}" ${NOSTDLIBXX[@]+"${NOSTDLIBXX[@]}"} "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/release/libprism_native.$EXT"
+"$CXX" "${COMMON_FLAGS[@]}" "${SHARED_FLAGS[@]}" ${RELEASE_LINK_FLAGS[@]+"${RELEASE_LINK_FLAGS[@]}"} ${NOSTDLIBXX[@]+"${NOSTDLIBXX[@]}"} "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/release/libprism_native.$EXT"
 
 echo "[2/4] Building ASan+UBSan libprism_native.$EXT ..."
 "$CXX" "${COMMON_FLAGS[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${SHARED_FLAGS[@]}" "${INCS[@]}" ${DEFS[@]+"${DEFS[@]}"} "${SRCS[@]}" ${MATH_LIBS[@]+"${MATH_LIBS[@]}"} -o "$BUILD/asan/libprism_native.$EXT"
@@ -62,6 +74,11 @@ if [ -x "$WASM_CXX" ] && [ -x "$WASM_LD" ]; then
     "${WASM_OBJS[@]}" -o "$BUILD/wasm/prism_native.wasm"
   if command -v node >/dev/null 2>&1; then
     node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const imp=WebAssembly.Module.imports(m);if(imp.length!==0){console.error("WASM imports must be empty:",imp);process.exit(1);}' "$BUILD/wasm/prism_native.wasm"
+  elif [ "$REQUIRE_WASM" = "1" ]; then
+    echo "ERROR: PRISM_REQUIRE_WASM=1 but node not found; cannot verify 0-import WASM check" >&2
+    exit 1
+  else
+    echo "SKIP: node not found; skipping 0-import WASM check" >&2
   fi
   ls -lh "$BUILD/wasm/prism_native.wasm"
 else

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -14,6 +15,7 @@
 
 #include "mini_json.hpp"
 #include "prism_kernels.h"
+#include "wasm_rt.hpp"
 
 namespace {
 
@@ -369,6 +371,122 @@ void run_error_checks() {
     assert(prism_assess_security_posture(bad_el, bad_el, nullptr, 1, 0, 0, 5, &pr_ok, nullptr, 0, nullptr, 0) == PRISM_ERR_INVALID_ARG);
 }
 
+void run_regression_checks() {
+    // 1. tridiag_ql_eigh diagonal overflow regression (|d[m]| + |d[m+1]| > DBL_MAX)
+    {
+        for (double off : {1e300, 1e295}) {
+            const double d[2] = {1e308, 1e308};
+            const double e[1] = {off};
+            double ev[2] = {0.0, 0.0};
+            double V[4] = {0.0, 0.0, 0.0, 0.0};
+            assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+            assert(std::isfinite(ev[0]) && std::isfinite(ev[1]));
+            assert(ev[0] < 1e308 && ev[1] > 1e308);
+            assert_near(ev[0], 1e308 - off, 1e293, "tridiag_ql_overflow_ev0");
+            assert_near(ev[1], 1e308 + off, 1e293, "tridiag_ql_overflow_ev1");
+            // Must rotate eigenvectors (~ +-1/sqrt(2)), not falsely deflate to identity.
+            assert(std::fabs(V[0]) > 0.7 && std::fabs(V[1]) > 0.7);
+            assert(std::fabs(V[2]) > 0.7 && std::fabs(V[3]) > 0.7);
+        }
+        // Genuine under-epsilon off-diagonal still deflates to identity.
+        {
+            const double d[2] = {1e308, 1e308};
+            const double e[1] = {1e290};
+            double ev[2] = {0.0, 0.0};
+            double V[4] = {0.0, 0.0, 0.0, 0.0};
+            assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+            assert(ev[0] == 1e308 && ev[1] == 1e308);
+            assert(V[0] == 1.0 && V[1] == 0.0 && V[2] == 0.0 && V[3] == 1.0);
+        }
+        // Distinct huge diagonals with non-negligible off-diagonal.
+        {
+            const double d[2] = {1e308, 1.5e308};
+            const double e[1] = {1e300};
+            double ev[2] = {0.0, 0.0};
+            double V[4] = {0.0, 0.0, 0.0, 0.0};
+            assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+            assert(std::isfinite(ev[0]) && std::isfinite(ev[1]));
+            assert_near(ev[0], 1e308, 1e294, "tridiag_ql_distinct_ev0");
+            assert_near(ev[1], 1.5e308, 1e294, "tridiag_ql_distinct_ev1");
+            assert(std::fabs(V[1]) > 1e-9 && std::fabs(V[2]) > 1e-9);
+        }
+    }
+
+    // 2. IEEE-754 hypot_d edge cases (host std::hypot branch; WASM branch verified in test_wasm_smoke.mjs).
+    {
+        const double inf = std::numeric_limits<double>::infinity();
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        assert(std::isnan(prism::rt::hypot_d(0.0, nan)));
+        assert(std::isnan(prism::rt::hypot_d(nan, 0.0)));
+        assert(std::isnan(prism::rt::hypot_d(nan, nan)));
+        assert(std::isinf(prism::rt::hypot_d(inf, nan)) && prism::rt::hypot_d(inf, nan) > 0.0);
+        assert(std::isinf(prism::rt::hypot_d(-inf, nan)) && prism::rt::hypot_d(-inf, nan) > 0.0);
+        assert(std::isinf(prism::rt::hypot_d(nan, -inf)) && prism::rt::hypot_d(nan, -inf) > 0.0);
+        assert(std::isinf(prism::rt::hypot_d(inf, inf)) && prism::rt::hypot_d(inf, inf) > 0.0);
+        assert(std::isinf(prism::rt::hypot_d(-inf, inf)) && prism::rt::hypot_d(-inf, inf) > 0.0);
+        const double z = prism::rt::hypot_d(-0.0, -0.0);
+        assert(z == 0.0 && !std::signbit(z));
+        assert(prism::rt::hypot_d(3.0, 4.0) == 5.0);
+    }
+
+    // 3. Duplicate-path hotspot sort stability in assess_security_posture (20 identical paths).
+    {
+        constexpr size_t kN = 20;
+        const std::string p_str = "server.py";
+        std::string src_str;
+        for (int k = 0; k < 25; ++k) src_str += "alpha_" + std::to_string(k) + " = " + std::to_string(k) + "\n";
+        std::vector<PrismBytes> ps(kN, as_bytes(p_str)), ss(kN, as_bytes(src_str));
+        std::vector<uint32_t> fdefs(kN, 0u);
+        PrismPostureResult pr{};
+        pr.struct_size = sizeof(pr);
+        PrismPostureHotspot hs[kN]{}, tbhs[kN]{};
+        assert(prism_assess_security_posture(
+                   ps.data(), ss.data(), fdefs.data(), kN, 0, 0, static_cast<uint32_t>(kN),
+                   &pr, hs, kN, tbhs, kN) == PRISM_OK);
+        assert(pr.hotspot_count == kN);
+        assert(pr.tb_hotspot_count == kN);
+        for (size_t i = 0; i < kN; ++i) {
+            assert(hs[i].file_index == static_cast<uint32_t>(i));
+            assert(tbhs[i].file_index == static_cast<uint32_t>(i));
+        }
+    }
+
+    // 4. uint32_t defect count overflow guards in assess_security_posture (same band, pair, tb_defects).
+    {
+        const std::string src = "def compute_value():\n    return 42\n";
+        const uint32_t max_u32 = std::numeric_limits<uint32_t>::max();
+        const uint32_t f_ok[2] = {max_u32, 0u};
+        const uint32_t f_ovf[2] = {max_u32, 1u};
+        const PrismBytes ss[2] = {as_bytes(src), as_bytes(src)};
+        PrismPostureResult pr{};
+        pr.struct_size = sizeof(pr);
+
+        // Same band (MODEL + MODEL) -> per_band_defects overflow
+        {
+            const std::string p0 = "a.py", p1 = "b.py";
+            const PrismBytes ps[2] = {as_bytes(p0), as_bytes(p1)};
+            assert(prism_assess_security_posture(ps, ss, f_ok, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_OK);
+            assert(pr.chromatic_pairs[0].defects == max_u32);
+            assert(prism_assess_security_posture(ps, ss, f_ovf, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_ERR_OVERFLOW);
+        }
+        // Major + minor pair (MODEL + TYPES) -> pair_defects overflow
+        {
+            const std::string p0 = "a.py", p1 = "types.py";
+            const PrismBytes ps[2] = {as_bytes(p0), as_bytes(p1)};
+            assert(prism_assess_security_posture(ps, ss, f_ok, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_OK);
+            assert(pr.chromatic_pairs[0].defects == max_u32);
+            assert(prism_assess_security_posture(ps, ss, f_ovf, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_ERR_OVERFLOW);
+        }
+        // Distinct non-paired trust-boundary bands (CONTROLLER + ARCH) -> tb_defects overflow
+        {
+            const std::string p0 = "server.py", p1 = "arch.md";
+            const PrismBytes ps[2] = {as_bytes(p0), as_bytes(p1)};
+            assert(prism_assess_security_posture(ps, ss, f_ok, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_OK);
+            assert(prism_assess_security_posture(ps, ss, f_ovf, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_ERR_OVERFLOW);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -384,6 +502,7 @@ int main(int argc, char** argv) {
 
     run_oracle_checks(root);
     run_error_checks();
+    run_regression_checks();
 
     // Multi-threaded concurrent execution stress (TSan gate)
     std::vector<std::thread> threads;
