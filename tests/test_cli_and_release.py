@@ -5,6 +5,7 @@ import ast
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -101,6 +102,47 @@ def test_prism_mcp_config_and_backward_compat_skeleton(tmp_path: Path, capsys) -
     assert rc == 0
     out = capsys.readouterr().out
     assert "greet" in out
+
+
+@pytest.mark.parametrize("use_binary", [True, False])
+def test_mcp_config_preserves_three_roots(tmp_path: Path, monkeypatch, capsys, use_binary: bool) -> None:
+    # Exercise both launchers independently of what is installed on this machine.
+    python = tmp_path / "test python"
+    binary = tmp_path / "prism-mcp"
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr("prism.cli.shutil.which", lambda _: None)
+    if use_binary:
+        binary.touch()
+    roots = [tmp_path / name for name in ("one", "two words", "three's repo")]
+    for folder in roots:
+        folder.mkdir()
+    audit = tmp_path / "audit log.jsonl"
+    flags = [arg for folder in roots for arg in ("--root", str(folder.resolve()))]
+    flags.extend(["--audit-log", str(audit)])
+    command = str(binary if use_binary else python)
+    args = flags if use_binary else ["-m", "prism.mcp_server", *flags]
+
+    assert cli_main(["mcp-config", *flags]) == 0
+    output = capsys.readouterr().out
+    for client in ("claude", "codex"):
+        line = next(s for s in output.splitlines() if s.startswith(f"{client} mcp add "))
+        assert shlex.split(line) == [client, "mcp", "add", "prism", "--", command, *args]
+    toml_args = next(s for s in output.splitlines() if s.startswith("args = "))
+    assert json.loads(toml_args.removeprefix("args = ")) == args
+    config = json.loads(output[output.index("{\n"):])
+    assert config["mcpServers"]["prism"] == {"command": command, "args": args}
+
+
+def test_mcp_config_rejects_empty_root_list() -> None:
+    with pytest.raises(ValueError, match="at least one workspace root"):
+        render_mcp_config([])
+
+
+def test_mcp_config_default_root_is_only_used_without_flags(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert cli_main(["mcp-config", "--client", "json"]) == 0
+    args = json.loads(capsys.readouterr().out)["mcpServers"]["prism"]["args"]
+    assert args[args.index("--root"):] == ["--root", str(tmp_path.resolve())]
 
 
 def test_mcp_prism_spectrum_audit_modes_under_1000_token_schema(tmp_path: Path) -> None:
