@@ -669,6 +669,32 @@ void run_regression_checks() {
                 assert_near(ev[4], 1e301, 1e289, "eigh_n6_ev4");
                 assert_near(ev[5], 1e301, 1e289, "eigh_n6_ev5");
             }
+            // Scaled Jacobi tol regression: scaling A by scale_down must also scale tol.
+            {
+                const double mat[9] = {
+                    1e301, 0.0, 0.0,
+                    0.0, 0.0, 1e-8,
+                    0.0, 1e-8, 0.0,
+                };
+                double ev[3] = {}, V[9] = {};
+                assert(prism_eigh(3, mat, ev, V) == PRISM_OK);
+                assert_near(ev[0], -1e-8, 1e-22, "jacobi_scaled_tol_ev0");
+                assert_near(ev[1], 1e-8, 1e-22, "jacobi_scaled_tol_ev1");
+                assert_near(ev[2], 1e301, 1e289, "jacobi_scaled_tol_ev2");
+                assert(std::fabs(V[1 * 3 + 0]) > 0.7 && std::fabs(V[2 * 3 + 0]) > 0.7);
+                assert(std::fabs(V[1 * 3 + 1]) > 0.7 && std::fabs(V[2 * 3 + 1]) > 0.7);
+                assert_near(std::fabs(V[0 * 3 + 2]), 1.0, 1e-12, "jacobi_scaled_tol_v02");
+                for (size_t i = 0; i < 3; ++i) {
+                    for (size_t j = 0; j < 3; ++j) {
+                        double dot = 0.0;
+                        for (size_t r = 0; r < 3; ++r) {
+                            assert(std::isfinite(V[r * 3 + i]));
+                            dot += V[r * 3 + i] * V[r * 3 + j];
+                        }
+                        assert_near(dot, (i == j) ? 1.0 : 0.0, 1e-12, "jacobi_scaled_tol_ortho");
+                    }
+                }
+            }
         }
     }
 

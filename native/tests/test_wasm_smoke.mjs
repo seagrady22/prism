@@ -467,6 +467,33 @@ for (const row of oracle.eigh) {
       }
       ex.prism_free(mp); ex.prism_free(evp); ex.prism_free(vp);
     }
+    // Scaled Jacobi tol regression: scaling A by scale_down must also scale tol.
+    {
+      const n = 3;
+      const mat = [1e301, 0.0, 0.0, 0.0, 0.0, 1e-8, 0.0, 1e-8, 0.0];
+      const mp = ex.prism_alloc(n * n * 8), evp = ex.prism_alloc(n * 8), vp = ex.prism_alloc(n * n * 8);
+      new Float64Array(ex.memory.buffer, mp, n * n).set(mat);
+      assert.equal(ex.prism_eigh(n, mp, evp, vp), 0);
+      const ev = Array.from(new Float64Array(ex.memory.buffer, evp, n));
+      const V = Array.from(new Float64Array(ex.memory.buffer, vp, n * n));
+      assert.ok(Math.abs(ev[0] + 1e-8) <= 1e-22, `jacobi_scaled_tol ev[0]=${ev[0]}`);
+      assert.ok(Math.abs(ev[1] - 1e-8) <= 1e-22, `jacobi_scaled_tol ev[1]=${ev[1]}`);
+      assert.ok(Math.abs(ev[2] - 1e301) <= 1e289, `jacobi_scaled_tol ev[2]=${ev[2]}`);
+      assert.ok(Math.abs(V[1 * n + 0]) > 0.7 && Math.abs(V[2 * n + 0]) > 0.7);
+      assert.ok(Math.abs(V[1 * n + 1]) > 0.7 && Math.abs(V[2 * n + 1]) > 0.7);
+      assert.ok(Math.abs(Math.abs(V[0 * n + 2]) - 1.0) < 1e-12);
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          let dot = 0;
+          for (let r = 0; r < n; r++) {
+            assert.ok(Number.isFinite(V[r * n + i]));
+            dot += V[r * n + i] * V[r * n + j];
+          }
+          assert.ok(Math.abs(dot - (i === j ? 1 : 0)) < 1e-12, `jacobi_scaled_tol V not orthonormal at (${i},${j}): ${dot}`);
+        }
+      }
+      ex.prism_free(mp); ex.prism_free(evp); ex.prism_free(vp);
+    }
   }
 
   // assess_security_posture duplicate-path stability + uint32_t defect overflow (PRISM_ERR_OVERFLOW = 5)

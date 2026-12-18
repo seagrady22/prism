@@ -51,6 +51,7 @@ inline PrismStatus jacobi_eigh_dense(
     if (scaled) {
         for (size_t i = 0; i < nn; ++i) A[i] *= scale_down;
     }
+    const double eff_tol = scaled ? (tol * scale_down) : tol;
 
     for (int sw = 0; sw < max_sweeps; ++sw) {
         double max_off = 0.0;
@@ -60,11 +61,11 @@ inline PrismStatus jacobi_eigh_dense(
                 if (val > max_off) max_off = val;
             }
         }
-        if (max_off < tol) break;
+        if (max_off < eff_tol) break;
         for (size_t p = 0; p + 1 < n; ++p) {
             for (size_t q = p + 1; q < n; ++q) {
                 double apq = A[p * n + q];
-                if (prism::rt::fabs_d(apq) <= tol * 0.1) continue;
+                if (prism::rt::fabs_d(apq) <= eff_tol * 0.1) continue;
                 double app = A[p * n + p];
                 double aqq = A[q * n + q];
                 double tau = (aqq - app) / (2.0 * apq);
