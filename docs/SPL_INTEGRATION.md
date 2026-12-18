@@ -103,6 +103,9 @@ SPL does **not** claim to beat minimalist static microVM kernels on tiny serverl
 
 ## 5. Using Prism With SPL
 
+For test generation, iterative edits and product-only Git history in one command,
+see [Test-first refactors in SPL](spl-refactor.md).
+
 From `prism` (standalone or paired with [`sealed-programmable-linux`](https://github.com/seagrady22/sealed-programmable-linux)):
 
 ```bash
