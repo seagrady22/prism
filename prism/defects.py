@@ -525,8 +525,6 @@ def _scan_one_python_file(
     code_no_comments = _strip_py_comments(src)
     code_lines = split_source_lines(code_no_comments)
     findings: list[dict[str, Any]] = []
-    raw_data_filter = "data_filter" in code_no_comments
-    has_data_filter_guard = raw_data_filter and _guard_trusted("data_filter_guard")
     noqa_s506_lines = _comment_noqa_s506_lines(src)
 
     def line_text(lineno: int) -> str:
@@ -2187,6 +2185,97 @@ def _scan_one_python_file(
     # `tarfile.open(...).extract(...)`, and nested closures) for `.extract()` (CWE-22), while
     # failing closed on any shadowed `tarfile` name or non-tar rebinding/comprehension target.
     exact_tarfile_extract_call_ids: set[int] = set()
+    exact_tarfile_extractall_call_ids: set[int] = set()
+    pep706_filtered_extract_call_ids: set[int] = set()
+    # Strict allowlist for tarfile module alias loads: any alias escape (`m = tarfile`),
+    # `getattr(tarfile, "__dict__")`, `vars(tarfile)`, `monkeypatch.setattr("tarfile.tar_filter", ...)`,
+    # or direct attribute store/del sets `tarfile_filter_attrs_mutated = True` (fail closed).
+    _all_tarfile_mod_names: set[str] = {"tarfile"}
+    for _imn in ast.walk(tree):
+        if isinstance(_imn, ast.Import):
+            for _al in _imn.names:
+                if _al.name == "tarfile":
+                    _all_tarfile_mod_names.add(_al.asname or "tarfile")
+    _allowed_tarfile_mod_load_ids: set[int] = set()
+    tarfile_filter_attrs_mutated = False
+    _callable_patch_dunders = frozenset(
+        {"__code__", "__defaults__", "__kwdefaults__", "__closure__", "__globals__", "__dict__", "__class__", "__call__"}
+    )
+    for _tfn in ast.walk(tree):
+        if isinstance(_tfn, ast.ImportFrom) and _tfn.level == 0 and _tfn.module == "tarfile":
+            if any(_al.name.startswith("__") for _al in _tfn.names):
+                tarfile_filter_attrs_mutated = True
+        elif isinstance(_tfn, ast.Attribute):
+            if _tfn.attr == "__globals__" or (
+                _tfn.attr in _callable_patch_dunders and isinstance(_tfn.ctx, (ast.Store, ast.Del))
+            ):
+                tarfile_filter_attrs_mutated = True
+            elif _tfn.attr in ("data_filter", "tar_filter") and isinstance(_tfn.ctx, (ast.Store, ast.Del)):
+                tarfile_filter_attrs_mutated = True
+            elif isinstance(_tfn.value, ast.Name) and _tfn.value.id in _all_tarfile_mod_names:
+                if isinstance(_tfn.ctx, ast.Load) and _tfn.attr not in ("__dict__", "__setattr__", "__delattr__"):
+                    _allowed_tarfile_mod_load_ids.add(id(_tfn.value))
+                else:
+                    tarfile_filter_attrs_mutated = True
+        elif isinstance(_tfn, ast.Subscript):
+            _sl = _tfn.slice
+            if isinstance(_sl, ast.Constant) and isinstance(_sl.value, str):
+                if _sl.value == "tarfile" or (
+                    isinstance(_tfn.ctx, (ast.Store, ast.Del)) and _sl.value in ("data_filter", "tar_filter")
+                ):
+                    tarfile_filter_attrs_mutated = True
+        elif isinstance(_tfn, ast.Call):
+            _cf_name = (
+                _tfn.func.id
+                if isinstance(_tfn.func, ast.Name)
+                else (_tfn.func.attr if isinstance(_tfn.func, ast.Attribute) else None)
+            )
+            if (
+                isinstance(_tfn.func, ast.Name)
+                and _tfn.func.id in ("getattr", "hasattr")
+                and not _tfn.keywords
+                and len(_tfn.args) >= 2
+                and isinstance(_tfn.args[0], ast.Name)
+                and _tfn.args[0].id in _all_tarfile_mod_names
+                and isinstance(_tfn.args[1], ast.Constant)
+                and isinstance(_tfn.args[1].value, str)
+                and not _tfn.args[1].value.startswith("__")
+            ):
+                _allowed_tarfile_mod_load_ids.add(id(_tfn.args[0]))
+            # String-targeted patching / dynamic module lookup (scoped to lookup/patch/reflection
+            # callees so benign messages like `ValueError("Corrupt tarfile. Aborting")` or
+            # `print("tarfile")` never trigger a false positive).
+            _is_reflect_or_patch = _cf_name in (
+                "import_module",
+                "__import__",
+                "get",
+                "pop",
+                "setdefault",
+                "patch",
+                "object",
+                "setattr",
+                "delattr",
+                "getattr",
+            )
+            if _is_reflect_or_patch:
+                for _a in list(_tfn.args) + [kw.value for kw in _tfn.keywords]:
+                    if isinstance(_a, ast.Constant) and isinstance(_a.value, str):
+                        if (
+                            "tarfile." in _a.value
+                            or _a.value in ("tarfile", "__globals__", "__dict__", "__code__", "__defaults__", "__kwdefaults__")
+                            or (_cf_name in ("setattr", "delattr") and _a.value in ("data_filter", "tar_filter"))
+                        ):
+                            tarfile_filter_attrs_mutated = True
+    if not tarfile_filter_attrs_mutated:
+        for _tfn in ast.walk(tree):
+            if (
+                isinstance(_tfn, ast.Name)
+                and isinstance(_tfn.ctx, ast.Load)
+                and _tfn.id in _all_tarfile_mod_names
+                and id(_tfn) not in _allowed_tarfile_mod_load_ids
+            ):
+                tarfile_filter_attrs_mutated = True
+                break
 
     def _collect_scope_stmts(stmts: list[ast.stmt]) -> list[ast.stmt]:
         out: list[ast.stmt] = []
@@ -2269,11 +2358,14 @@ def _scan_one_python_file(
         is_module_scope: bool = False,
         is_class_scope: bool = False,
         extra_non_tar_names: set[str] | None = None,
+        enc_filter_aliases: set[str] | None = None,
+        enc_shadowed_builtins: set[str] | None = None,
     ) -> None:
         scope_stmts = _collect_scope_stmts(stmts)
         # 1. Discover local tarfile imports vs any non-tarfile bindings in this scope
         local_mod_imports: set[str] = set()
         local_fn_imports: set[str] = set()
+        local_filter_imports: set[str] = set()
         local_non_tar_import_names: set[str] = set(extra_non_tar_names or set())
         local_all_bound: set[str] = set(param_names)
         local_non_tar_vars: set[str] = set(param_names) | set(extra_non_tar_names or set())
@@ -2308,6 +2400,8 @@ def _scan_one_python_file(
                         local_non_tar_vars.add(b)
                         if al.name in ("open", "TarFile"):
                             local_fn_imports.add(b)
+                        elif al.name in ("data_filter", "tar_filter"):
+                            local_filter_imports.add(b)
                         else:
                             local_non_tar_import_names.add(b)
                 else:
@@ -2397,17 +2491,33 @@ def _scan_one_python_file(
                 local_non_tar_import_names.add(nm)
                 tar_candidates.append((nm, expr_n.value))
 
-        # Effective tarfile module/function aliases in this scope (shadowed, wildcard, or role-conflicted dropped)
-        role_conflict = local_mod_imports & local_fn_imports
+        # Effective tarfile module/function/filter aliases in this scope (shadowed, wildcard, or role-conflicted dropped)
+        _enc_filters = set(enc_filter_aliases or set())
+        _enc_sh_builtins = set(enc_shadowed_builtins or set())
+        _pep706_builtins = {"getattr", "hasattr", "setattr", "delattr"}
+        role_conflict = (
+            (local_mod_imports & local_fn_imports)
+            | (local_mod_imports & local_filter_imports)
+            | (local_fn_imports & local_filter_imports)
+        )
         if has_local_wildcard:
             eff_mod: set[str] = set()
             eff_fn: set[str] = set()
+            eff_filters: set[str] = set()
+            eff_sh_builtins: set[str] = set(_pep706_builtins)
             inherited_tar: set[str] = set()
         else:
             eff_mod = ((enc_mod_aliases - local_all_bound) | local_mod_imports) - local_non_tar_import_names - role_conflict
             eff_fn = ((enc_fn_aliases - local_all_bound) | local_fn_imports) - local_non_tar_import_names - role_conflict
+            eff_filters = ((_enc_filters - local_all_bound) | local_filter_imports) - local_non_tar_import_names - role_conflict
             eff_mod -= param_names
             eff_fn -= param_names
+            eff_filters -= param_names
+            eff_sh_builtins = (
+                _enc_sh_builtins
+                | (local_all_bound & _pep706_builtins)
+                | (tar_global_mutated & _pep706_builtins)
+            )
             inherited_tar = enc_tar_vars - local_all_bound
 
         # 2. Classify candidate bindings: a local variable is a pure tar handle iff EVERY binding
@@ -2423,6 +2533,8 @@ def _scan_one_python_file(
                 return True
             if isinstance(rhs, ast.Name) and rhs.id in known_tar:
                 return True
+            if isinstance(rhs, ast.NamedExpr):
+                return _rhs_is_tar(rhs.value, known_tar)
             if isinstance(rhs, ast.IfExp):
                 return _rhs_is_tar(rhs.body, known_tar) and _rhs_is_tar(rhs.orelse, known_tar)
             return False
@@ -2472,19 +2584,551 @@ def _scan_one_python_file(
                 else:
                     _scan_exprs_for_extract(node.elt, frozenset(cur_sh))
                 return
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "extract":
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("extract", "extractall"):
                 recv = node.func.value
+                _target_ids = exact_tarfile_extract_call_ids if node.func.attr == "extract" else exact_tarfile_extractall_call_ids
                 if isinstance(recv, ast.Name) and recv.id in pure_tar and recv.id not in comp_shadowed:
-                    exact_tarfile_extract_call_ids.add(id(node))
+                    _target_ids.add(id(node))
                 elif _is_tar_open_expr(recv, eff_mod - comp_shadowed, eff_fn - comp_shadowed):
-                    exact_tarfile_extract_call_ids.add(id(node))
+                    _target_ids.add(id(node))
             for child in ast.iter_child_nodes(node):
                 _scan_exprs_for_extract(child, comp_shadowed)
+
+        # 3b. Flow-sensitive per-scope PEP 706 `tar_.extraction_filter = ...` tracker
+        # Recognizes receiver-bound safe callable filter assignments (`tarfile.data_filter`,
+        # `tarfile.tar_filter`, `getattr(tarfile, "data_filter"|"tar_filter", ...)`, and
+        # `if hasattr(tarfile, "data_filter"|"tar_filter"): tar_.extraction_filter = ...`)
+        # dominating `.extractall()` / `.extract()` within the same scope, while failing closed on
+        # non-callable/unsafe filters, aliases/escapes, closure/lambda captures, dunder attribute
+        # mutation, tuple-unpacking resets, suppressing `with` blocks, conditional/loop/try/match
+        # resets, rebinding, `del`/`setattr`, global/nonlocal mutation, monkeypatched `tarfile`,
+        # shadowed `tarfile`/`getattr`/`hasattr`, or wildcard imports.
+        _untrackable_flags: set[str] = set(extra_non_tar_names or set())
+        if is_module_scope:
+            _untrackable_flags.update(tar_global_mutated)
+        for _st_g in scope_stmts:
+            if isinstance(_st_g, (ast.Global, ast.Nonlocal)):
+                _untrackable_flags.update(_st_g.names)
+
+        # Any variable referenced anywhere inside a nested def/class/lambda is untrackable for
+        # this scope (closures can mutate `t.extraction_filter` without `nonlocal`/`global`).
+        for _st_n in scope_stmts:
+            if isinstance(_st_n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                for _sub_n in ast.walk(_st_n):
+                    if isinstance(_sub_n, ast.Name):
+                        _untrackable_flags.add(_sub_n.id)
+        for _expr_n in _collect_expr_nodes_in_scope(stmts):
+            if isinstance(_expr_n, ast.Lambda):
+                for _sub_n in ast.walk(_expr_n.body):
+                    if isinstance(_sub_n, ast.Name):
+                        _untrackable_flags.add(_sub_n.id)
+            elif isinstance(_expr_n, ast.GeneratorExp):
+                # A GeneratorExp's element, filters, and inner loops execute lazily when consumed,
+                # so any walrus rebinding or `extraction_filter` mutation inside them can fire at
+                # an arbitrary later point in this scope (even after a later safe assignment).
+                _lazy_parts: list[ast.AST] = [_expr_n.elt]
+                for _gi, _gen in enumerate(_expr_n.generators):
+                    if _gi > 0:
+                        _lazy_parts.append(_gen.iter)
+                    _lazy_parts.append(_gen.target)
+                    _lazy_parts.extend(_gen.ifs)
+                for _lp in _lazy_parts:
+                    for _sub_n in ast.walk(_lp):
+                        if isinstance(_sub_n, ast.NamedExpr) and isinstance(_sub_n.target, ast.Name):
+                            _untrackable_flags.add(_sub_n.target.id)
+                        elif (
+                            isinstance(_sub_n, ast.Attribute)
+                            and _sub_n.attr == "extraction_filter"
+                            and isinstance(_sub_n.ctx, (ast.Store, ast.Del))
+                            and isinstance(_sub_n.value, ast.Name)
+                        ):
+                            _untrackable_flags.add(_sub_n.value.id)
+        _untrackable_pep706: set[str] = set(_untrackable_flags)
+
+        # A handle variable can only be tracked as an unaliased TarFile if every binding to it in
+        # this scope is a single-target fresh `tarfile.open(...)` / `TarFile(...)` creation (never
+        # an alias `t2 = t`, multi-target `t1 = t2 = tarfile.open(...)`, walrus `t2 = (t1 := ...)`,
+        # helper return, or non-tar binding).
+        def _is_fresh_tar_open_expr(rhs: ast.expr) -> bool:
+            if _is_tar_open_expr(rhs, eff_mod, eff_fn):
+                return True
+            if isinstance(rhs, ast.IfExp):
+                return _is_fresh_tar_open_expr(rhs.body) and _is_fresh_tar_open_expr(rhs.orelse)
+            return False
+
+        _multi_or_walrus_bound: set[str] = set()
+        for _st_a in scope_stmts:
+            if isinstance(_st_a, ast.Assign) and len(_st_a.targets) > 1:
+                for _t_a in _st_a.targets:
+                    _multi_or_walrus_bound.update(_target_store_names(_t_a))
+        for _expr_w in _collect_expr_nodes_in_scope(stmts):
+            if isinstance(_expr_w, ast.NamedExpr) and isinstance(_expr_w.target, ast.Name):
+                _multi_or_walrus_bound.add(_expr_w.target.id)
+        for _nm_b in local_all_bound:
+            if (
+                _nm_b in local_non_tar_vars
+                or _nm_b in _multi_or_walrus_bound
+                or _nm_b not in cand_by_name
+                or not all(_is_fresh_tar_open_expr(_r) for _r in cand_by_name[_nm_b])
+            ):
+                _untrackable_pep706.add(_nm_b)
+
+        # Any variable loaded outside a strict allowlist of direct TarFile attribute accesses
+        # (e.g., aliased `a = t`, stored in `L = [t]`, passed to `fn(t)`/`setattr(t, ...)`,
+        # bound-method escape `t.extractall.__self__`, or accessed via `t.__dict__` / `t.__setattr__`)
+        # is untrackable for this scope. Bound-method attributes are ONLY allowed when directly invoked
+        # as the `.func` of an `ast.Call` so `t.extractall.__self__` cannot escape the handle.
+        _safe_tar_data_attrs = frozenset({"extraction_filter", "members", "name", "mode"})
+        _safe_tar_call_attrs = frozenset(
+            {"extractall", "extract", "getmembers", "getnames", "getmember", "close", "next", "extractfile"}
+        )
+        _scope_exprs = _collect_expr_nodes_in_scope(stmts)
+        _direct_call_func_ids: set[int] = {
+            id(_en.func) for _en in _scope_exprs if isinstance(_en, ast.Call) and isinstance(_en.func, ast.Attribute)
+        }
+        _safe_attr_value_ids: set[int] = set()
+        for _expr_n in _scope_exprs:
+            if isinstance(_expr_n, ast.Attribute) and isinstance(_expr_n.value, ast.Name):
+                if _expr_n.attr in _safe_tar_data_attrs or (
+                    _expr_n.attr in _safe_tar_call_attrs and id(_expr_n) in _direct_call_func_ids
+                ):
+                    _safe_attr_value_ids.add(id(_expr_n.value))
+                else:
+                    _untrackable_pep706.add(_expr_n.value.id)
+        for _expr_n in _scope_exprs:
+            if (
+                isinstance(_expr_n, ast.Name)
+                and isinstance(_expr_n.ctx, ast.Load)
+                and id(_expr_n) not in _safe_attr_value_ids
+            ):
+                _untrackable_pep706.add(_expr_n.id)
+
+        def _is_safe_pep706_rhs(rhs: ast.expr | None) -> bool:
+            # Note: 3-arg `getattr(tarfile, "data_filter"|"tar_filter", <fallback>)` is the
+            # official PEP 706 Python 3.11.0-3.11.3 compatibility shim (e.g. pypa/cibuildwheel):
+            # on PEP 706 interpreters (3.11.4+/3.12+) the attribute always exists (assuming
+            # `not tarfile_filter_attrs_mutated`), and on pre-PEP-706 interpreters `extractall`
+            # ignores `extraction_filter` altogether.
+            if rhs is None or tarfile_filter_attrs_mutated:
+                return False
+            if isinstance(rhs, ast.Attribute) and isinstance(rhs.value, ast.Name):
+                return rhs.value.id in eff_mod and rhs.attr in ("data_filter", "tar_filter")
+            if isinstance(rhs, ast.Name):
+                return rhs.id in eff_filters
+            if (
+                "getattr" not in eff_sh_builtins
+                and isinstance(rhs, ast.Call)
+                and isinstance(rhs.func, ast.Name)
+                and rhs.func.id == "getattr"
+                and not rhs.keywords
+                and len(rhs.args) in (2, 3)
+                and isinstance(rhs.args[0], ast.Name)
+                and rhs.args[0].id in eff_mod
+                and isinstance(rhs.args[1], ast.Constant)
+                and isinstance(rhs.args[1].value, str)
+                and rhs.args[1].value in ("data_filter", "tar_filter")
+                and (len(rhs.args) == 2 or not any(isinstance(n, ast.NamedExpr) for n in ast.walk(rhs.args[2])))
+            ):
+                return True
+            return False
+
+        def _is_pep706_hasattr_test(test: ast.expr) -> bool:
+            return (
+                not tarfile_filter_attrs_mutated
+                and "hasattr" not in eff_sh_builtins
+                and isinstance(test, ast.Call)
+                and isinstance(test.func, ast.Name)
+                and test.func.id == "hasattr"
+                and not test.keywords
+                and len(test.args) == 2
+                and isinstance(test.args[0], ast.Name)
+                and test.args[0].id in eff_mod
+                and isinstance(test.args[1], ast.Constant)
+                and isinstance(test.args[1].value, str)
+                and test.args[1].value in ("data_filter", "tar_filter")
+            )
+
+        def _branch_safe_extract_receivers(branch_stmts: list[ast.stmt]) -> set[str]:
+            recvs: set[str] = set()
+            for en in _collect_expr_nodes_in_scope(branch_stmts):
+                if (
+                    isinstance(en, ast.Call)
+                    and isinstance(en.func, ast.Attribute)
+                    and en.func.attr in ("extractall", "extract")
+                    and isinstance(en.func.value, ast.Name)
+                ):
+                    for kw in en.keywords:
+                        if kw.arg == "filter":
+                            if (
+                                isinstance(kw.value, ast.Constant)
+                                and isinstance(kw.value.value, str)
+                                and kw.value.value in ("data", "tar")
+                            ) or _is_safe_pep706_rhs(kw.value):
+                                recvs.add(en.func.value.id)
+                                break
+            return recvs
+
+        def _mark_fallback_extract_calls(branch_stmts: list[ast.stmt], safe_recvs: set[str]) -> None:
+            if not safe_recvs:
+                return
+            for en in _collect_expr_nodes_in_scope(branch_stmts):
+                if (
+                    isinstance(en, ast.Call)
+                    and isinstance(en.func, ast.Attribute)
+                    and en.func.attr in ("extractall", "extract")
+                    and isinstance(en.func.value, ast.Name)
+                    and en.func.value.id in safe_recvs
+                    and not any(kw.arg == "filter" for kw in en.keywords)
+                ):
+                    pep706_filtered_extract_call_ids.add(id(en))
+
+        def _collect_invalidated_vars(sub_stmts: list[ast.stmt]) -> set[str]:
+            """Conservatively collect every variable whose handle or extraction_filter could be mutated/reset."""
+            inv: set[str] = set()
+            for sn in _collect_expr_nodes_in_scope(sub_stmts):
+                if isinstance(sn, ast.Name) and isinstance(sn.ctx, (ast.Store, ast.Del)):
+                    inv.add(sn.id)
+                elif isinstance(sn, ast.Attribute) and sn.attr == "extraction_filter":
+                    if isinstance(sn.ctx, (ast.Store, ast.Del)) and isinstance(sn.value, ast.Name):
+                        inv.add(sn.value.id)
+            return inv
+
+        def _invalidate_attr_store_targets(tgt: ast.AST, cur: set[str]) -> None:
+            for inner in ast.walk(tgt):
+                if isinstance(inner, ast.Attribute) and inner.attr == "extraction_filter" and isinstance(inner.value, ast.Name):
+                    cur.discard(inner.value.id)
+                elif isinstance(inner, ast.Name) and isinstance(inner.ctx, (ast.Store, ast.Del)):
+                    cur.discard(inner.id)
+
+        def _eval_pep706_expr(
+            node: ast.AST,
+            cur: set[str],
+            comp_shadowed: frozenset[str],
+            flags: set[str] | None = None,
+        ) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                return
+            if isinstance(node, ast.Lambda):
+                for d in node.args.defaults:
+                    _eval_pep706_expr(d, cur, comp_shadowed, flags)
+                for d in node.args.kw_defaults:
+                    if d is not None:
+                        _eval_pep706_expr(d, cur, comp_shadowed, flags)
+                return
+            if isinstance(node, ast.GeneratorExp):
+                # Only the outermost generator's iter expression is evaluated eagerly; the element
+                # expression runs lazily later (after `extraction_filter` could be reset), while any
+                # walrus or attribute-store inside it still mutates enclosing scope when consumed.
+                if node.generators:
+                    _eval_pep706_expr(node.generators[0].iter, cur, comp_shadowed, flags)
+                for sn in ast.walk(node):
+                    if isinstance(sn, ast.NamedExpr) and isinstance(sn.target, ast.Name):
+                        cur.discard(sn.target.id)
+                        if flags is not None:
+                            flags.discard(sn.target.id)
+                    elif isinstance(sn, ast.Attribute) and sn.attr == "extraction_filter" and isinstance(sn.ctx, (ast.Store, ast.Del)) and isinstance(sn.value, ast.Name):
+                        cur.discard(sn.value.id)
+                return
+            if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)):
+                cur_sh = set(comp_shadowed)
+                for gen in node.generators:
+                    _eval_pep706_expr(gen.iter, cur, frozenset(cur_sh), flags)
+                    _invalidate_attr_store_targets(gen.target, cur)
+                    t_names = _target_store_names(gen.target)
+                    cur_sh.update(t_names)
+                    for if_e in gen.ifs:
+                        _eval_pep706_expr(if_e, cur, frozenset(cur_sh), flags)
+                if isinstance(node, ast.DictComp):
+                    _eval_pep706_expr(node.key, cur, frozenset(cur_sh), flags)
+                    _eval_pep706_expr(node.value, cur, frozenset(cur_sh), flags)
+                else:
+                    _eval_pep706_expr(node.elt, cur, frozenset(cur_sh), flags)
+                return
+            if isinstance(node, ast.NamedExpr):
+                _eval_pep706_expr(node.value, cur, comp_shadowed, flags)
+                if isinstance(node.target, ast.Name):
+                    cur.discard(node.target.id)
+                    if flags is not None:
+                        flags.discard(node.target.id)
+                return
+            if isinstance(node, ast.Call):
+                _eval_pep706_expr(node.func, cur, comp_shadowed, flags)
+                for a in node.args:
+                    _eval_pep706_expr(a, cur, comp_shadowed, flags)
+                for kw in node.keywords:
+                    _eval_pep706_expr(kw.value, cur, comp_shadowed, flags)
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("extractall", "extract")
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in cur
+                    and node.func.value.id not in comp_shadowed
+                ):
+                    pep706_filtered_extract_call_ids.add(id(node))
+                return
+            for ch in ast.iter_child_nodes(node):
+                _eval_pep706_expr(ch, cur, comp_shadowed, flags)
+
+        def _walk_pep706_stmts(
+            stmt_list: list[ast.stmt],
+            cur: set[str],
+            hasattr_flags: set[str] | None = None,
+        ) -> set[str]:
+            cur = set(cur) - _untrackable_pep706
+            flags: set[str] = set(hasattr_flags or set()) - _untrackable_flags
+            for st in stmt_list:
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for dec in st.decorator_list:
+                        _eval_pep706_expr(dec, cur, frozenset(), flags)
+                    for d in st.args.defaults:
+                        _eval_pep706_expr(d, cur, frozenset(), flags)
+                    for d in st.args.kw_defaults:
+                        if d is not None:
+                            _eval_pep706_expr(d, cur, frozenset(), flags)
+                    cur.discard(st.name)
+                    flags.discard(st.name)
+                    continue
+                if isinstance(st, ast.ClassDef):
+                    for dec in st.decorator_list:
+                        _eval_pep706_expr(dec, cur, frozenset(), flags)
+                    for b in st.bases:
+                        _eval_pep706_expr(b, cur, frozenset(), flags)
+                    for kw in st.keywords:
+                        _eval_pep706_expr(kw.value, cur, frozenset(), flags)
+                    cur.discard(st.name)
+                    flags.discard(st.name)
+                    continue
+                if isinstance(st, ast.Assign):
+                    _eval_pep706_expr(st.value, cur, frozenset(), flags)
+                    safe_rhs = _is_safe_pep706_rhs(st.value)
+                    is_hasattr_rhs = _is_pep706_hasattr_test(st.value)
+                    for tgt in st.targets:
+                        if (
+                            isinstance(tgt, ast.Attribute)
+                            and tgt.attr == "extraction_filter"
+                            and isinstance(tgt.value, ast.Name)
+                        ):
+                            if (
+                                safe_rhs
+                                and tgt.value.id in local_all_bound
+                                and tgt.value.id not in _untrackable_pep706
+                            ):
+                                cur.add(tgt.value.id)
+                            else:
+                                cur.discard(tgt.value.id)
+                        elif (
+                            isinstance(tgt, ast.Name)
+                            and is_hasattr_rhs
+                            and tgt.id in local_all_bound
+                            and tgt.id not in _untrackable_flags
+                        ):
+                            cur.discard(tgt.id)
+                            flags.add(tgt.id)
+                        else:
+                            _invalidate_attr_store_targets(tgt, cur)
+                            for nm in _target_store_names(tgt):
+                                flags.discard(nm)
+                    continue
+                if isinstance(st, ast.AnnAssign):
+                    if st.value is not None:
+                        _eval_pep706_expr(st.value, cur, frozenset(), flags)
+                    if (
+                        isinstance(st.target, ast.Attribute)
+                        and st.target.attr == "extraction_filter"
+                        and isinstance(st.target.value, ast.Name)
+                    ):
+                        if (
+                            st.value is not None
+                            and _is_safe_pep706_rhs(st.value)
+                            and st.target.value.id in local_all_bound
+                            and st.target.value.id not in _untrackable_pep706
+                        ):
+                            cur.add(st.target.value.id)
+                        else:
+                            cur.discard(st.target.value.id)
+                    elif (
+                        isinstance(st.target, ast.Name)
+                        and st.value is not None
+                        and _is_pep706_hasattr_test(st.value)
+                        and st.target.id in local_all_bound
+                        and st.target.id not in _untrackable_flags
+                    ):
+                        cur.discard(st.target.id)
+                        flags.add(st.target.id)
+                    else:
+                        _invalidate_attr_store_targets(st.target, cur)
+                        for nm in _target_store_names(st.target):
+                            flags.discard(nm)
+                    continue
+                if isinstance(st, ast.AugAssign):
+                    _eval_pep706_expr(st.value, cur, frozenset(), flags)
+                    _invalidate_attr_store_targets(st.target, cur)
+                    for nm in _target_store_names(st.target):
+                        flags.discard(nm)
+                    continue
+                if isinstance(st, ast.Delete):
+                    for dt in st.targets:
+                        _invalidate_attr_store_targets(dt, cur)
+                        for nm in _target_store_names(dt):
+                            flags.discard(nm)
+                    continue
+                if isinstance(st, (ast.With, ast.AsyncWith)):
+                    for wi in st.items:
+                        _eval_pep706_expr(wi.context_expr, cur, frozenset(), flags)
+                        if wi.optional_vars is not None:
+                            _invalidate_attr_store_targets(wi.optional_vars, cur)
+                            for nm in _target_store_names(wi.optional_vars):
+                                flags.discard(nm)
+                    pre_with = set(cur)
+                    body_inv = _collect_invalidated_vars(st.body)
+                    body_out = _walk_pep706_stmts(st.body, set(cur), flags)
+                    # A suppressing context manager (e.g. `with suppress(Exception):`) may abort
+                    # before reaching a safe assignment OR after resetting to an unsafe filter before
+                    # reaching a later restore, so subtract `body_inv` on exit.
+                    cur = (pre_with & body_out) - body_inv
+                    flags -= body_inv
+                    continue
+                if isinstance(st, ast.If):
+                    _eval_pep706_expr(st.test, cur, frozenset(), flags)
+                    b_out = _walk_pep706_stmts(st.body, set(cur), flags)
+                    e_out = _walk_pep706_stmts(st.orelse, set(cur), flags)
+                    test_is_hasattr = _is_pep706_hasattr_test(st.test) or (
+                        isinstance(st.test, ast.Name) and st.test.id in flags
+                    )
+                    neg_test_is_hasattr = (
+                        isinstance(st.test, ast.UnaryOp)
+                        and isinstance(st.test.op, ast.Not)
+                        and (
+                            _is_pep706_hasattr_test(st.test.operand)
+                            or (isinstance(st.test.operand, ast.Name) and st.test.operand.id in flags)
+                        )
+                    )
+                    # Legacy pre-PEP-706 fallback branch (matched on the exact same receiver handle):
+                    # `if hasattr(tarfile, "data_filter"): tar.extractall(..., filter="data") else: tar.extractall(...)`
+                    if test_is_hasattr and st.orelse:
+                        _mark_fallback_extract_calls(st.orelse, _branch_safe_extract_receivers(st.body))
+                    elif neg_test_is_hasattr and st.orelse:
+                        _mark_fallback_extract_calls(st.body, _branch_safe_extract_receivers(st.orelse))
+                    if (
+                        test_is_hasattr
+                        and not st.orelse
+                        and len(st.body) == 1
+                        and isinstance(st.body[0], ast.Assign)
+                        and all(
+                            isinstance(t, ast.Attribute)
+                            and t.attr == "extraction_filter"
+                            and isinstance(t.value, ast.Name)
+                            for t in st.body[0].targets
+                        )
+                        and _is_safe_pep706_rhs(st.body[0].value)
+                    ):
+                        cur = b_out
+                    else:
+                        cur = b_out & e_out
+                    flags -= _collect_invalidated_vars(st.body + st.orelse)
+                    continue
+                if isinstance(st, (ast.For, ast.AsyncFor)):
+                    _eval_pep706_expr(st.iter, cur, frozenset(), flags)
+                    loop_inv = _collect_invalidated_vars(st.body) | set(_target_store_names(st.target))
+                    for inner in ast.walk(st.target):
+                        if isinstance(inner, ast.Attribute) and inner.attr == "extraction_filter" and isinstance(inner.value, ast.Name):
+                            loop_inv.add(inner.value.id)
+                    loop_in = cur - loop_inv
+                    loop_flags = flags - loop_inv
+                    _walk_pep706_stmts(st.body, set(loop_in), loop_flags)
+                    if st.orelse:
+                        e_out = _walk_pep706_stmts(st.orelse, set(loop_in), loop_flags)
+                        cur = loop_in & e_out
+                    else:
+                        cur = loop_in
+                    flags = loop_flags - _collect_invalidated_vars(st.orelse)
+                    continue
+                if isinstance(st, ast.While):
+                    loop_inv = _collect_invalidated_vars(st.body) | _collect_invalidated_vars([ast.Expr(st.test)])
+                    loop_in = cur - loop_inv
+                    loop_flags = flags - loop_inv
+                    _eval_pep706_expr(st.test, set(loop_in), frozenset(), set(loop_flags))
+                    _walk_pep706_stmts(st.body, set(loop_in), loop_flags)
+                    if st.orelse:
+                        e_out = _walk_pep706_stmts(st.orelse, set(loop_in), loop_flags)
+                        cur = loop_in & e_out
+                    else:
+                        cur = loop_in
+                    flags = loop_flags - _collect_invalidated_vars(st.orelse)
+                    continue
+                if isinstance(st, _try_types):
+                    pre_try = set(cur)
+                    body_inv = _collect_invalidated_vars(st.body)
+                    t_out = _walk_pep706_stmts(st.body, set(pre_try), flags)
+                    _walk_pep706_stmts(st.orelse, set(t_out), flags - body_inv)
+                    h_base = pre_try - body_inv
+                    h_flags_base = flags - body_inv
+                    is_try_star = hasattr(ast, "TryStar") and isinstance(st, ast.TryStar)
+                    cum_type_inv: set[str] = set()
+                    for h in st.handlers:
+                        h_in = h_base - cum_type_inv
+                        h_flags_in = h_flags_base - cum_type_inv
+                        if h.type is not None:
+                            _eval_pep706_expr(h.type, h_in, frozenset(), h_flags_in)
+                            cum_type_inv |= _collect_invalidated_vars([ast.Expr(h.type)])
+                        if h.name:
+                            h_in.discard(h.name)
+                            h_flags_in.discard(h.name)
+                        _walk_pep706_stmts(h.body, h_in, h_flags_in)
+                        if is_try_star:
+                            if h.name:
+                                cum_type_inv.add(h.name)
+                            cum_type_inv |= _collect_invalidated_vars(h.body)
+                    all_inv = body_inv | cum_type_inv | _collect_invalidated_vars([s for h in st.handlers for s in h.body] + st.orelse)
+                    after_try = pre_try - all_inv
+                    flags -= all_inv
+                    cur = _walk_pep706_stmts(st.finalbody, after_try, flags) if st.finalbody else after_try
+                    flags -= _collect_invalidated_vars(st.finalbody)
+                    continue
+                if hasattr(st, "cases"):
+                    _eval_pep706_expr(st.subject, cur, frozenset(), flags)
+                    branch_outs: list[set[str]] = [set(cur)]
+                    pat_captured: set[str] = set()
+                    cum_guard_inv: set[str] = set()
+                    for mc in getattr(st, "cases", []):
+                        c_in = set(cur) - cum_guard_inv - pat_captured
+                        c_flags = set(flags) - cum_guard_inv - pat_captured
+                        for pat_node in ast.walk(mc.pattern):
+                            for pat_attr in ("name", "rest"):
+                                pv = getattr(pat_node, pat_attr, None)
+                                if isinstance(pv, str) and type(pat_node).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
+                                    pat_captured.add(pv)
+                                    c_in.discard(pv)
+                                    c_flags.discard(pv)
+                        if mc.guard is not None:
+                            _eval_pep706_expr(mc.guard, c_in, frozenset(), c_flags)
+                            cum_guard_inv |= _collect_invalidated_vars([ast.Expr(mc.guard)])
+                        branch_outs.append(_walk_pep706_stmts(mc.body, c_in, c_flags))
+                    cur = set.intersection(*branch_outs) - pat_captured - cum_guard_inv
+                    flags -= pat_captured | cum_guard_inv | _collect_invalidated_vars([s for mc in getattr(st, "cases", []) for s in mc.body])
+                    continue
+                if isinstance(st, (ast.Import, ast.ImportFrom)):
+                    for al in st.names:
+                        if al.name == "*":
+                            cur.clear()
+                            flags.clear()
+                        else:
+                            nm = al.asname or al.name.split(".", 1)[0]
+                            cur.discard(nm)
+                            flags.discard(nm)
+                    continue
+                for ch in ast.iter_child_nodes(st):
+                    _eval_pep706_expr(ch, cur, frozenset(), flags)
+            return cur
+
+        _walk_pep706_stmts(stmts, set())
 
         # Class-body bindings are NOT visible to nested functions/methods in Python scope rules.
         child_enc_mod = enc_mod_aliases if is_class_scope else eff_mod
         child_enc_fn = enc_fn_aliases if is_class_scope else eff_fn
         child_enc_tar = enc_tar_vars if is_class_scope else pure_tar
+        child_enc_filters = _enc_filters if is_class_scope else eff_filters
+        child_enc_sh_builtins = _enc_sh_builtins if is_class_scope else eff_sh_builtins
 
         for st in scope_stmts:
             if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2517,6 +3161,8 @@ def _scan_one_python_file(
                     child_enc_fn,
                     child_enc_tar,
                     extra_non_tar_names=child_nonlocal_mut,
+                    enc_filter_aliases=child_enc_filters,
+                    enc_shadowed_builtins=child_enc_sh_builtins,
                 )
             elif isinstance(st, ast.ClassDef):
                 for dec in st.decorator_list:
@@ -2532,6 +3178,8 @@ def _scan_one_python_file(
                     child_enc_fn,
                     child_enc_tar,
                     is_class_scope=True,
+                    enc_filter_aliases=child_enc_filters,
+                    enc_shadowed_builtins=child_enc_sh_builtins,
                 )
             else:
                 for child in ast.iter_child_nodes(st):
@@ -3548,10 +4196,15 @@ def _scan_one_python_file(
             is_extractall_cand = (
                 isinstance(fn, ast.Attribute)
                 and fn.attr == "extractall"
-                and isinstance(fn.value, ast.Name)
                 and (
-                    fn.value.id in tarfile_vars
-                    or any(k in fn.value.id.lower() for k in ("tar", "tf", "archive"))
+                    id(node) in exact_tarfile_extractall_call_ids
+                    or (
+                        isinstance(fn.value, ast.Name)
+                        and (
+                            fn.value.id in tarfile_vars
+                            or any(k in fn.value.id.lower() for k in ("tar", "tf", "archive"))
+                        )
+                    )
                 )
             )
             is_scoped_extract_cand = (
@@ -3559,13 +4212,19 @@ def _scan_one_python_file(
                 and fn.attr == "extract"
                 and id(node) in exact_tarfile_extract_call_ids
             )
+            raw_pep706_attr = id(node) in pep706_filtered_extract_call_ids
+            has_pep706_attr_guard = raw_pep706_attr and _guard_trusted("data_filter_guard")
             if (
                 (is_extractall_cand or is_scoped_extract_cand)
                 and not any(kw.arg == "filter" for kw in node.keywords)
-                and not has_data_filter_guard
+                and not has_pep706_attr_guard
             ):
                 recv_name = fn.value.id if isinstance(fn.value, ast.Name) else None
-                is_exact_tar = is_scoped_extract_cand or (recv_name is not None and recv_name in tarfile_vars)
+                is_exact_tar = (
+                    is_scoped_extract_cand
+                    or id(node) in exact_tarfile_extractall_call_ids
+                    or (recv_name is not None and recv_name in tarfile_vars)
+                )
                 # Distinguish `with zipfile.ZipFile(...) as f: f.extractall(...)` from a sibling function's
                 # `with tarfile.open(...) as f:` reusing the same variable name `f` (e.g. PyG data/extract.py).
                 is_local_zipfile_var = False
@@ -3661,7 +4320,7 @@ def _scan_one_python_file(
                     is_exact_tar or "zip" not in src[max(0, src.find(line_text(node.lineno)) - 200) : src.find(line_text(node.lineno)) + 50].lower()
                 ):
                     override_note = ""
-                    if raw_data_filter and not has_data_filter_guard:
+                    if raw_pep706_attr and not _guard_trusted("data_filter_guard"):
                         override_note = " [guard disqualified: data_filter_guard]"
                     elif raw_hand_guard and not has_hand_guard:
                         override_note = " [guard disqualified: hand_tar_guard]"

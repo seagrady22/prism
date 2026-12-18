@@ -2570,6 +2570,788 @@ def test_scoped_tarfile_extract_no_filter() -> None:
     assert [f for f in scan_python_defects(clean_cases) if f["scar_type"] == "tarfile_extract_no_filter"] == []
 
 
+def test_tarfile_pep706_extraction_filter_attribute_guard() -> None:
+    """Scoped PEP 706 `tar.extraction_filter = ...` suppresses FPs (cibuildwheel) while failing closed on unsafe/reset/escaped handles."""
+    safe_cases = {
+        "cibuildwheel_getattr_tar_filter.py": (
+            "import tarfile\n"
+            "def extract_tar(src, dest):\n"
+            "    with tarfile.open(src) as tar_:\n"
+            "        tar_.extraction_filter = getattr(tarfile, 'tar_filter', (lambda m, _: m))\n"
+            "        tar_.extractall(dest)\n"
+        ),
+        "direct_tar_filter.py": (
+            "import tarfile as tf\n"
+            "def extract_tar(src, dest):\n"
+            "    with tf.open(src) as t:\n"
+            "        t.extraction_filter = tf.tar_filter\n"
+            "        t.extractall(dest)\n"
+            "        t.extract('a.txt', dest)\n"
+        ),
+        "imported_tar_filter.py": (
+            "from tarfile import open as topen, tar_filter\n"
+            "def extract_tar(src, dest):\n"
+            "    with topen(src) as t:\n"
+            "        t.extraction_filter = tar_filter\n"
+            "        t.extractall(dest)\n"
+        ),
+        "hasattr_pep706_guard.py": (
+            "import tarfile\n"
+            "def extract_tar(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if hasattr(tarfile, 'tar_filter'):\n"
+            "            t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n"
+        ),
+        "loop_per_iter_safe.py": (
+            "import tarfile\n"
+            "def extract_all(arcs, dest):\n"
+            "    for a in arcs:\n"
+            "        with tarfile.open(a) as t:\n"
+            "            t.extraction_filter = tarfile.tar_filter\n"
+            "            t.extractall(dest)\n"
+        ),
+        "benign_print_tarfile_str.py": (
+            "import tarfile\n"
+            "print('tarfile')\n"
+            "def extract_tar(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n"
+        ),
+        "benign_error_msg_tarfile_dot_and_dunder_name.py": (
+            "import tarfile\n"
+            "def deco(fn):\n"
+            "    def wrapper(*a, **k): return fn(*a, **k)\n"
+            "    wrapper.__name__ = fn.__name__\n"
+            "    return wrapper\n"
+            "def extract_tar(src, dest):\n"
+            "    if not src:\n"
+            "        raise ValueError('Corrupt tarfile. Aborting')\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n"
+        ),
+        "benign_genexp_reads_tar_members.py": (
+            "import tarfile\n"
+            "def extract_tar(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.data_filter\n"
+            "        count = sum(1 for m in t.getmembers() if m.isfile())\n"
+            "        if count:\n"
+            "            t.extractall(dest)\n"
+        ),
+    }
+    safe_hits = [
+        f
+        for f in scan_python_defects(safe_cases, max_findings=200)
+        if f["scar_type"] in ("tarfile_extractall_no_filter", "tarfile_extract_no_filter")
+    ]
+    assert safe_hits == [], f"Unexpected FP on PEP 706 extraction_filter: {safe_hits}"
+
+    # Expected exact (filename, line) for every unsafe/adversarial case
+    unsafe_cases: dict[str, tuple[str, int]] = {
+        "string_literal_tar_rejected.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = 'tar'\n"
+            "        t.extractall(dest)\n",
+            5,
+        ),
+        "fully_trusted_filter.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.fully_trusted_filter\n"
+            "        t.extractall(dest)\n",
+            5,
+        ),
+        "fully_trusted_str.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = 'fully_trusted'\n"
+            "        t.extractall(dest)\n",
+            5,
+        ),
+        "unconditional_noop_lambda.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = lambda m, p: m\n"
+            "        t.extractall(dest)\n",
+            5,
+        ),
+        "reset_to_unsafe.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extraction_filter = tarfile.fully_trusted_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "tuple_unpack_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extraction_filter, x = tarfile.fully_trusted_filter, 1\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "alias_handle_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        a = t\n"
+            "        a.extraction_filter = tarfile.fully_trusted_filter\n"
+            "        t.extractall(dest)\n",
+            7,
+        ),
+        "container_escape_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        box = [t]\n"
+            "        box[0].extraction_filter = tarfile.fully_trusted_filter\n"
+            "        t.extractall(dest)\n",
+            7,
+        ),
+        "lambda_setattr_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        (lambda: setattr(t, 'extraction_filter', tarfile.fully_trusted_filter))()\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "closure_def_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        def reset():\n"
+            "            t.extraction_filter = tarfile.fully_trusted_filter\n"
+            "        reset()\n"
+            "        t.extractall(dest)\n",
+            8,
+        ),
+        "dunder_setattr_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.__setattr__('extraction_filter', tarfile.fully_trusted_filter)\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "dunder_dict_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.__dict__['extraction_filter'] = tarfile.fully_trusted_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "suppressing_with_context.py": (
+            "import tarfile\n"
+            "from contextlib import suppress\n"
+            "def f(src, dest, g):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        with suppress(Exception):\n"
+            "            g()\n"
+            "            t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            8,
+        ),
+        "del_extraction_filter.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        del t.extraction_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "rebound_handle.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.tar_filter\n"
+            "    t = tarfile.open(src2)\n"
+            "    t.extractall(dest)\n",
+            6,
+        ),
+        "post_call_assignment.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extractall(dest)\n"
+            "        t.extraction_filter = tarfile.tar_filter\n",
+            4,
+        ),
+        "different_receiver.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    with tarfile.open(src1) as t1, tarfile.open(src2) as t2:\n"
+            "        t1.extraction_filter = tarfile.tar_filter\n"
+            "        t2.extractall(dest)\n",
+            5,
+        ),
+        "sibling_func_not_protected.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n"
+            "def g(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extractall(dest)\n",
+            8,
+        ),
+        "sibling_func_not_protected_data_filter.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.data_filter\n"
+            "        t.extractall(dest)\n"
+            "def g(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extractall(dest)\n",
+            8,
+        ),
+        "arbitrary_cond_if.py": (
+            "import tarfile\n"
+            "def f(src, dest, flag):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if flag:\n"
+            "            t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "loop_carried_reset.py": (
+            "import tarfile\n"
+            "def f(src, dests):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        for d in dests:\n"
+            "            t.extractall(d)\n"
+            "            t.extraction_filter = tarfile.fully_trusted_filter\n",
+            6,
+        ),
+        "shadowed_getattr.py": (
+            "import tarfile\n"
+            "def getattr(a, b, c=None): return c\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = getattr(tarfile, 'tar_filter', lambda m, _: m)\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "global_rebound_getattr.py": (
+            "import tarfile\n"
+            "def hijack():\n"
+            "    global getattr\n"
+            "    getattr = lambda a, b, c=None: c\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = getattr(tarfile, 'tar_filter', lambda m, _: m)\n"
+            "        t.extractall(dest)\n",
+            8,
+        ),
+        "monkeypatched_tar_filter.py": (
+            "import tarfile\n"
+            "tarfile.tar_filter = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "dynamic_setattr_tar_filter.py": (
+            "import tarfile\n"
+            "setattr(tarfile, 'tar_' + 'filter', tarfile.fully_trusted_filter)\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "tarfile_dict_mutation.py": (
+            "import tarfile\n"
+            "tarfile.__dict__['tar_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "escaped_to_helper_call.py": (
+            "import tarfile\n"
+            "def f(src, dest, mutator):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        mutator(t)\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "non_exhaustive_match.py": (
+            "import tarfile\n"
+            "def f(src, dest, mode):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        match mode:\n"
+            "            case 'safe':\n"
+            "                t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            7,
+        ),
+        "bound_method_self_escape.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall.__self__.extraction_filter = tarfile.fully_trusted_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "comprehension_attr_target_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        _ = [1 for t.extraction_filter in [tarfile.fully_trusted_filter]]\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "suppressing_with_reset_and_restore.py": (
+            "import tarfile\n"
+            "from contextlib import suppress\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        with suppress(ValueError):\n"
+            "            t.extraction_filter = tarfile.fully_trusted_filter\n"
+            "            raise ValueError()\n"
+            "            t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            10,
+        ),
+        "getattr_tarfile_dict_mutation.py": (
+            "import tarfile\n"
+            "getattr(tarfile, '__dict__')['tar_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "aliased_tarfile_mod_mutation.py": (
+            "import tarfile\n"
+            "m = tarfile\n"
+            "m.__dict__['tar_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            7,
+        ),
+        "monkeypatch_str_tarfile_mutation.py": (
+            "import tarfile\n"
+            "def f(src, dest, monkeypatch):\n"
+            "    monkeypatch.setattr('tarfile.tar_filter', tarfile.fully_trusted_filter)\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "global_rebound_imported_filter.py": (
+            "import tarfile\n"
+            "from tarfile import tar_filter as tf_filt\n"
+            "def evil():\n"
+            "    global tf_filt\n"
+            "    tf_filt = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tf_filt\n"
+            "        t.extractall(dest)\n",
+            9,
+        ),
+        "local_rebound_imported_filter.py": (
+            "import tarfile\n"
+            "from tarfile import tar_filter as tf_filt\n"
+            "def f(src, dest):\n"
+            "    tf_filt = tarfile.fully_trusted_filter\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tf_filt\n"
+            "        t.extractall(dest)\n",
+            7,
+        ),
+        "cross_func_global_handle_reset.py": (
+            "import tarfile\n"
+            "t = tarfile.open('x.tar')\n"
+            "def poison():\n"
+            "    t.extraction_filter = tarfile.fully_trusted_filter\n"
+            "def f(dest):\n"
+            "    t.extraction_filter = tarfile.tar_filter\n"
+            "    poison()\n"
+            "    t.extractall(dest)\n",
+            8,
+        ),
+        "from_tarfile_import_dunder_dict.py": (
+            "import tarfile\n"
+            "from tarfile import __dict__ as d\n"
+            "d['tar_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            7,
+        ),
+        "tar_filter_dunder_globals_mutation.py": (
+            "import tarfile\n"
+            "tarfile.tar_filter.__globals__['tar_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "sys_modules_tarfile_mutation.py": (
+            "import sys, tarfile\n"
+            "sys.modules['tarfile'].__dict__['tar_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "importlib_tarfile_mutation.py": (
+            "import importlib, tarfile\n"
+            "vars(importlib.import_module('tarfile'))['tar_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "from_tarfile_import_dunder_dict_data_filter.py": (
+            "import tarfile\n"
+            "from tarfile import __dict__ as d\n"
+            "d['data_filter'] = tarfile.fully_trusted_filter\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.data_filter\n"
+            "        t.extractall(dest)\n",
+            7,
+        ),
+        "tar_filter_code_object_swap.py": (
+            "import tarfile\n"
+            "tarfile.tar_filter.__code__ = tarfile.fully_trusted_filter.__code__\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "data_filter_code_object_swap.py": (
+            "import tarfile\n"
+            "tarfile.data_filter.__code__ = tarfile.fully_trusted_filter.__code__\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.data_filter\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "nested_unused_hasattr_does_not_protect_outer.py": (
+            "import tarfile\n"
+            "def outer(src, dest):\n"
+            "    def unused():\n"
+            "        return hasattr(tarfile, 'data_filter')\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extractall(dest)\n",
+            6,
+        ),
+        "module_level_extract_with_func_hasattr.py": (
+            "import tarfile\n"
+            "def helper(src, dest):\n"
+            "    if hasattr(tarfile, 'data_filter'):\n"
+            "        with tarfile.open(src) as t:\n"
+            "            t.extractall(dest, filter='data')\n"
+            "with tarfile.open('x.tar') as top_t:\n"
+            "    top_t.extractall('out')\n",
+            7,
+        ),
+        "param_named_data_filter_false.py": (
+            "import tarfile\n"
+            "def g(src, dest, data_filter=False):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extractall(dest)\n",
+            4,
+        ),
+        "lazy_genexp_reset_before_consume.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    with tarfile.open(src) as t:\n"
+            "        t.extraction_filter = tarfile.tar_filter\n"
+            "        gen = (t.extractall(dest) for _ in [1])\n"
+            "        t.extraction_filter = tarfile.fully_trusted_filter\n"
+            "        list(gen)\n",
+            5,
+        ),
+        "walrus_rebinds_hasattr_flag.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    use_data_filter = hasattr(tarfile, 'data_filter')\n"
+            "    print(use_data_filter := False)\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if use_data_filter:\n"
+            "            t.extractall(dest, filter='data')\n"
+            "        else:\n"
+            "            t.extractall(dest)\n",
+            9,
+        ),
+        "match_capture_rebinds_hasattr_flag.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    use_data_filter = hasattr(tarfile, 'data_filter')\n"
+            "    match False:\n"
+            "        case use_data_filter:\n"
+            "            pass\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if use_data_filter:\n"
+            "            t.extractall(dest, filter='data')\n"
+            "        else:\n"
+            "            t.extractall(dest)\n",
+            11,
+        ),
+        "different_receiver_hasattr_fallback.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    with tarfile.open(src1) as t1, tarfile.open(src2) as t2:\n"
+            "        if hasattr(tarfile, 'data_filter'):\n"
+            "            t1.extractall(dest, filter='data')\n"
+            "        else:\n"
+            "            t2.extractall(dest)\n",
+            7,
+        ),
+        "walrus_in_match_guard_rebinds_flag.py": (
+            "import tarfile\n"
+            "def f(src, dest, v):\n"
+            "    use_data_filter = hasattr(tarfile, 'data_filter')\n"
+            "    match v:\n"
+            "        case _ if (use_data_filter := False):\n"
+            "            pass\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if use_data_filter:\n"
+            "            t.extractall(dest, filter='data')\n"
+            "        else:\n"
+            "            t.extractall(dest)\n",
+            11,
+        ),
+        "walrus_in_genexp_rebinds_flag.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    use_data_filter = hasattr(tarfile, 'data_filter')\n"
+            "    list((use_data_filter := False) for _ in [0])\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if use_data_filter:\n"
+            "            t.extractall(dest, filter='data')\n"
+            "        else:\n"
+            "            t.extractall(dest)\n",
+            9,
+        ),
+        "walrus_in_except_type_rebinds_flag.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    use_data_filter = hasattr(tarfile, 'data_filter')\n"
+            "    try:\n"
+            "        raise ValueError()\n"
+            "    except (ValueError if (use_data_filter := False) else Exception):\n"
+            "        pass\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if use_data_filter:\n"
+            "            t.extractall(dest, filter='data')\n"
+            "        else:\n"
+            "            t.extractall(dest)\n",
+            12,
+        ),
+        "deferred_genexp_created_before_flag.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    g = ((use_data_filter := False) for _ in [0])\n"
+            "    use_data_filter = hasattr(tarfile, 'data_filter')\n"
+            "    list(g)\n"
+            "    with tarfile.open(src) as t:\n"
+            "        if use_data_filter:\n"
+            "            t.extractall(dest, filter='data')\n"
+            "        else:\n"
+            "            t.extractall(dest)\n",
+            10,
+        ),
+        "deferred_genexp_rebinds_handle.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    g = ((t := tarfile.open(src2)) for _ in [0])\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.data_filter\n"
+            "    list(g)\n"
+            "    t.extractall(dest)\n",
+            7,
+        ),
+        "match_prior_guard_walrus_rebinds_handle.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest, v):\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.data_filter\n"
+            "    match v:\n"
+            "        case _ if (t := tarfile.open(src2)) and False:\n"
+            "            pass\n"
+            "        case 1:\n"
+            "            t.extractall(dest)\n",
+            9,
+        ),
+        "match_prior_pattern_capture_rebinds_handle.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.data_filter\n"
+            "    match tarfile.open(src2):\n"
+            "        case t if False:\n"
+            "            pass\n"
+            "        case _:\n"
+            "            t.extractall(dest)\n",
+            9,
+        ),
+        "match_guard_walrus_rebinds_handle_after.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest, v):\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.data_filter\n"
+            "    match v:\n"
+            "        case _ if (t := tarfile.open(src2)):\n"
+            "            pass\n"
+            "    t.extractall(dest)\n",
+            8,
+        ),
+        "except_prior_type_walrus_rebinds_handle.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.data_filter\n"
+            "    try:\n"
+            "        raise KeyError()\n"
+            "    except (ValueError if (t := tarfile.open(src2)) else ValueError):\n"
+            "        pass\n"
+            "    except KeyError:\n"
+            "        t.extractall(dest)\n",
+            10,
+        ),
+        "except_same_type_walrus_rebinds_handle.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.data_filter\n"
+            "    try:\n"
+            "        raise ValueError()\n"
+            "    except (ValueError if (t := tarfile.open(src2)) else Exception):\n"
+            "        t.extractall(dest)\n",
+            8,
+        ),
+        "except_type_walrus_rebinds_handle_after.py": (
+            "import tarfile\n"
+            "def f(src1, src2, dest):\n"
+            "    t = tarfile.open(src1)\n"
+            "    t.extraction_filter = tarfile.data_filter\n"
+            "    try:\n"
+            "        raise ValueError()\n"
+            "    except (ValueError if (t := tarfile.open(src2)) else Exception):\n"
+            "        pass\n"
+            "    t.extractall(dest)\n",
+            9,
+        ),
+        "alias_target_stale_filter_after_orig_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    t = tarfile.open(src)\n"
+            "    t2 = t\n"
+            "    t2.extraction_filter = tarfile.data_filter\n"
+            "    t.extraction_filter = None\n"
+            "    t2.extractall(dest)\n",
+            7,
+        ),
+        "chained_assign_alias_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    t1 = t2 = tarfile.open(src)\n"
+            "    t2.extraction_filter = tarfile.data_filter\n"
+            "    t1.extraction_filter = None\n"
+            "    t2.extractall(dest)\n",
+            6,
+        ),
+        "walrus_alias_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    t2 = (t1 := tarfile.open(src))\n"
+            "    t1.extraction_filter = tarfile.data_filter\n"
+            "    t2.extraction_filter = None\n"
+            "    t1.extractall(dest)\n",
+            6,
+        ),
+        "walrus_outer_alias_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    t2 = (t1 := tarfile.open(src))\n"
+            "    t2.extraction_filter = tarfile.data_filter\n"
+            "    t1.extraction_filter = None\n"
+            "    t2.extractall(dest)\n",
+            6,
+        ),
+        "walrus_outer_alias_extract_reset.py": (
+            "import tarfile\n"
+            "def f(src, dest):\n"
+            "    t2 = (t1 := tarfile.TarFile(src))\n"
+            "    t2.extraction_filter = tarfile.data_filter\n"
+            "    t1.extraction_filter = None\n"
+            "    t2.extract('a.txt', dest)\n",
+            6,
+        ),
+    }
+    unsafe_sources = {k: v[0] for k, v in unsafe_cases.items()}
+    expected_pairs = {(k, v[1]) for k, v in unsafe_cases.items()}
+    unsafe_hits = [
+        f
+        for f in scan_python_defects(unsafe_sources, max_findings=200)
+        if f["scar_type"] in ("tarfile_extractall_no_filter", "tarfile_extract_no_filter")
+    ]
+    got_pairs = {(h["file"], h["line"]) for h in unsafe_hits}
+    assert got_pairs == expected_pairs, (
+        f"Mismatch on unsafe PEP 706 cases: missing={expected_pairs - got_pairs}, extra={got_pairs - expected_pairs}"
+    )
+
+    # GuardLedger disqualification of data_filter_guard must re-flag PEP 706 attribute guards
+    class _DisqualifiedLedger:
+        def is_trusted(self, rule_id: str) -> bool:
+            return rule_id != "data_filter_guard"
+
+    disq_hits = [
+        f
+        for f in scan_python_defects(
+            {"cibw.py": safe_cases["cibuildwheel_getattr_tar_filter.py"]},
+            max_findings=50,
+            guard_ledger=_DisqualifiedLedger(),
+        )
+        if f["scar_type"] == "tarfile_extractall_no_filter"
+    ]
+    assert len(disq_hits) == 1 and disq_hits[0]["line"] == 5
+    assert "[guard disqualified: data_filter_guard]" in disq_hits[0]["detail"]
+
+
 
 
 
