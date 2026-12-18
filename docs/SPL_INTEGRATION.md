@@ -1,7 +1,7 @@
 # Sealed-Programmable Linux (`SPL`) & Prism Integration
 
-> **Navigation:** [Docs Hub](README.md) · [How Prism Works](how-prism-works.md) · [Agents & MCP Architecture](agents-and-mcp-architecture.md) · [Defensive Primitives](DEFENSIVE_PRIMITIVES.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Roadmap](ROADMAP.md)  
-> **Companion Repositories:** `prism` (this repo — pre-LLM compression, AST defect scanning, Triad orchestration) · `prism-linux-test` (`SPL` dual-kernel execution & `Live Prism` witness) · `prism-package` (pinned C/C++ build overlays for Tier-3 flavors)
+> **Navigation:** [Docs Hub](README.md) · [OSS Contribution Workflow](OSS_CONTRIBUTION_WORKFLOW.md) · [How Prism Works](how-prism-works.md) · [Agents & MCP Architecture](agents-and-mcp-architecture.md) · [Defensive Primitives](DEFENSIVE_PRIMITIVES.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Roadmap](ROADMAP.md)  
+> **Companion Repositories:** `prism` (this repo — pre-LLM compression, AST defect scanning, Triad orchestration) · `prism-linux-test` (`SPL` dual-kernel execution & `Live Prism` witness) · `prism-package` (pinned audited overlays mounted at `/opt/prism-pkg`)
 
 Prism compresses and audits code **before** an LLM sees it. **Sealed-Programmable Linux (`SPL`)** is the companion execution plane built to run untrusted code, tests, and multi-agent workloads **after** the agent proposes a patch — with zero API keys inside guest VMs and physical-RAM runtime verification watching from outside Linux.
 
@@ -46,11 +46,19 @@ flowchart LR
 
 | Layer | Where It Lives | What It Enforces |
 |---|---|---|
-| **Pre-LLM Compression & Defect Plane** | `prism` (`prism/skeleton.py`, `prism/defects.py`, `prism/mcp_server.py`, `prism/prompt_lint.py`, `prism/tag_team.py`) | Zero-dependency AST/structural skeletonization, Stage-1 defect & security-scar scanning (`scan_python_defects`), 4-part Signal-Dense Prompt Linter (`A 100/100`), and default `--runner triad` orchestration (fanning out read-only audits to **both** Claude and Codex / GPT-6.3 Astra). |
+| **Pre-LLM Compression & Defect Plane** | `prism` (`prism/skeleton.py` + `lang_builtin.py` + `lang_registry.py`, `prism/defects.py` + `_defects_*`, `prism/mcp_server.py`, `prism/prompt_lint.py`, `prism/tag_team.py` + `_tag_team_*`) | Zero-dependency crystallized Core+Lenses (`72` files, `3.2 MiB`, `0` cycles): AST/structural skeletonization, Stage-1 defect & security-scar scanning (`scan_python_defects`), 4-part Signal-Dense Prompt Linter (`A 100/100`), and default `--runner triad` orchestration (fanning out read-only audits to **both** Claude and Codex / GPT-6.3 Astra). |
 | **Kernel A (`spl-linux`)** | `prism-linux-test/kernels/` | Mainline Linux `6.12.122` LTS (`MODULES=n`) with a built-in `security/policy_seal` LSM (`SPL-BPF-V2` metadata + verbatim SHA-256 allowlist rejecting CO-RE relocations and unbound map FDs), one-way `seal=1` latch, `BPF-LSM` credential Stopband (`lsm_spl_stopband`), allowlisted `sched_ext` schedulers, Landlock ABI v3, unprivileged `nobody` execution, `-nic none`, and **zero API keys in guest RAM**. |
 | **Kernel B (`spl-witness`)** | `prism-linux-test/kernels/spl-witness/` | `#![no_std]` `#![deny(unsafe_code)]` (outside a `263`-LOC HAL) ARM64 Rust witness (`115 KiB` ELF, zero POSIX, zero network). Independently verifies Kernel A's policy chain (`SPL-WIRE-V1`) and physical DRAM snapshots (`SPL-LIVE-V2`) so Linux never grades its own homework. |
 | **Live Prism (`SPL-LIVE-V2` + `BP_MID_ASYNC`)** | `prism-linux-test/spl-host/` | Host-driven QEMU `pmemsave` captures physical DRAM and vCPU registers at `BP1_POST_SEAL`, CSPRNG-jittered `BP_MID_ASYNC` (`15–55 ms`), and `BP2_POST_WORKLOAD_RAM_SERIAL_BIND`, hashing **9 pinned critical security `.text` pages (`36 KiB`, `9×` coverage)** empirically verified 4-way bit-for-bit identical across Apple Silicon HVF and QEMU TCG. |
-| **Scope Guard, Flavors & Forensic Ledger** | `prism-linux-test/spl-host/spl_host_v2.py`, `flavors.json`, `manifest.sha256.json`, `prism_pkg_bridge.py` | Measured Boot SHA-256 pinning of host runner & kernels, pinned Tier-3 runtime flavors (`python-dev`, `oss-untrusted`, `cpp-dev`, `cpp-oss` synced with `prism-package`), dual-VM Kill Switch, secret-proxy revocation, and SHA-256 hash-chained `host_forensic_ledger.jsonl`. |
+| **Scope Guard, Flavors & `/opt/prism-pkg` Overlay** | `prism-linux-test/spl-host/spl_host_v2.py`, `flavors.json`, `manifest.sha256.json`, `prism_pkg_bridge.py` | Fail-closed 10-key Measured Boot SHA-256 pinning, pinned Tier-3 runtime flavors (`python-dev`, `oss-untrusted`, `cpp-dev`, `cpp-oss`), audited read-only `/opt/prism-pkg` overlay (`--pkg-lock` strictly outside `--root`, EL1 Landlock RO), dual-VM Kill Switch, secret-proxy revocation, and SHA-256 hash-chained `host_forensic_ledger.jsonl`. |
+
+### Crystallized Prism `/opt/prism-pkg` Read-Only Overlay
+
+Because Prism's core was crystallized into a clean **72-file Core+Lenses spine (`3.2 MiB`)** decoupled from its `244` lazy `lang_tier*.py` peripheral packs, SPL mounts Prism directly as an audited read-only `/opt/prism-pkg` overlay inside both `python-dev` and `oss-untrusted` flavors (`flavors.json`: `pkg_overlay.allowed = true`, `max_bytes = 8 MiB`, `min_lock_tier = "audited"`):
+
+- **Zero input-budget tax:** Prism loads via `PYTHONPATH=/opt/prism-pkg` from the audited host-pinned overlay, spending **`0 / 256`** of an `oss-untrusted` job's untrusted input-file budget on Prism itself (`0` `lang_tier*` files shipped into the microVM).
+- **EL1 Landlock RO enforcement:** The guest cannot modify `/opt/prism-pkg` or leak host state; `--pkg-lock` must live strictly outside `--root` so untrusted repos cannot tamper with their own lockfile.
+- **Verified live (`e5b1636`, `Ledger#1282`):** `oss-untrusted` on `native-hvf` boots, imports `51` crystallized Prism modules from `/opt/prism-pkg`, runs end-to-end skeleton + hydration + AST defect scans, and closes with **`SECURITY GATE: PASS | WORKLOAD GATE: PASS`** (`wall=1.19s`, `LivePrism=6/6 OK`, `verify-ledger ok: true`).
 
 ---
 
@@ -81,14 +89,13 @@ SPL does **not** claim to beat minimalist static microVM kernels on tiny serverl
 
 ### Live Scaling & Real OSS Bug-Fixing Proof (Apple Silicon M1 Max, `native-hvf`)
 
-- **6-Set Parallel Airgapped Waves:** Runs `6` concurrent `--flavor oss-untrusted` ARM64 HVF VMs scanning `500–1,200+` Python files per wave in **`1.0–3.8 s` total wall time** with `100%` `6/6` Live Prism (`9p=36KiB, mid=CAPTURED`) and `verify-ledger ok: true` across **`300+` hash-chained ledger entries**.
-- **Real Upstream OSS Fixes Verified Inside Airgapped SPL + Triad Audited:**
-  - `fastmachinelearning/hls4ml#1682` (CWE-22 TarSlip guard + dangling-symlink regression caught by Astra)
-  - `gee-community/geemap#2960` (`NameError` + `eval()` removal + HTML-unescape fix caught by Opus)
-  - `mealie-recipes/mealie#9507` (bare `raise` outside `except` in `RepositoryCookbooks.create`/`update`)
-  - Plus staged, SPL-verified, Triad-audited fixes across `skypilot-org/skypilot` (dict mutation during iteration), `bentoml/BentoML` (dead `_allowed_mimes is None` → `AssertionError` HTTP 500), `sqlfluff/sqlfluff` (missing tuple comma substring check), `keras-team/keras` (missing tuple comma in `is_tensorflow_tensor`), and `pdm-project/pdm` (CWE-22 TarSlip on Python 3.10/3.11).
-- **Self-Improving Loop (Fixing Prism & SPL *With* SPL):**
-  - `prism/defects.py` (`87dfba5`, `6572339`): AST-proved safe YAML loader helpers (`_get_safe_loader`), closed 12 Triad-exposed YAML loader bypasses, and added fixed-point transitive `except`-helper tracking — all verified inside `--flavor python-dev` SPL.
+- **6-Set Parallel Airgapped Waves:** Runs `6` concurrent `--flavor oss-untrusted` ARM64 HVF VMs scanning `500–1,200+` Python files per wave in **`1.0–3.8 s` total wall time** with `100%` `6/6` Live Prism (`9p=36KiB, mid=CAPTURED`) and `verify-ledger ok: true` across **`1,282+` hash-chained ledger entries**, **`312` OSS repositories**, and **`255/255` consecutive SPL shard passes**.
+- **36 Real Upstream OSS Fixes Verified Inside Airgapped SPL + Triad Audited** (see [`OSS_CONTRIBUTION_WORKFLOW.md`](OSS_CONTRIBUTION_WORKFLOW.md) for our 5-gate verification bar):
+  - `flet-dev/flet#7204`, `fastmachinelearning/hls4ml#1682` (CWE-22 TarSlip guard + dangling-symlink regression caught by Astra), `gee-community/geemap#2960` (`NameError` + `eval()` removal + HTML-unescape fix caught by Opus), `mealie-recipes/mealie#9507` (bare `raise` outside `except` in `RepositoryCookbooks.create`/`update`),
+  - Plus SPL-verified, Triad-audited fixes across `ipython/ipython`, `python-trio/trio`, `pypa/pipenv`, `holoviz/panel`, `skypilot-org/skypilot` (dict mutation during iteration), `bentoml/BentoML` (dead `_allowed_mimes is None` → `AssertionError` HTTP 500), `sqlfluff/sqlfluff` (missing tuple comma substring check), `keras-team/keras` (missing tuple comma in `is_tensorflow_tensor`), and `pdm-project/pdm` (CWE-22 TarSlip on Python 3.10/3.11).
+- **Self-Improving Loop (Fixing & Crystallizing Prism & SPL *With* SPL):**
+  - `prism/defects.py` (`87dfba5`, `6572339`, `eac4c53`, `f4b434a`): AST-proved safe YAML loader helpers (`_get_safe_loader`), closed 12 Triad-exposed YAML bypasses, added transitive `except`-helper tracking, recognized PEP 706 `tarfile.extraction_filter` + `hasattr` fallbacks, and added zero-arg `.keys()/.items()/.values()` mutation guards — all verified inside SPL.
+  - **Prism-on-Prism Core Crystallization (`22dbe35..e5b1636`):** Refactored `prism/` (`-21k` net LOC; `skeleton.py` `16×`, `defects.py` `13.2×`, `tag_team.py` `3.66×` smaller; `0` cycles; `891/891` pytest green; `6/6` + `5/5` Triad `HOLDS`) and verified live inside airgapped `oss-untrusted` SPL via the `/opt/prism-pkg` overlay (`Ledger#1282`, `wall=1.19s`).
   - `prism/tag_team.py` (`87dfba5`): Auto-enabled `--skip-git-repo-check` strictly for read-only Codex/Astra audits on non-git scratch directories while keeping writable runs fail-closed.
   - `spl_unit_runner.py` (`d9fda53`): Live forensic freeze (`Ledger#272`) exposed a QEMU QMP Unix-socket `bind()`-before-`listen()` `ECONNREFUSED` race under heavy parallel VM boot load; fixed, Measured-Boot re-pinned, and verified inside SPL + concurrent `7/7` kill-test.
 
@@ -109,7 +116,16 @@ python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py run-job \
   --root /path/to/untrusted_bundle --paths src/ verify.py \
   --cmd "python3 /workspace/repo/verify.py"
 
-# 3. Verify the host SHA-256 forensic audit ledger and 7/7 Kill-Switch probes
+# 3. Mount the crystallized 72-file Prism Core+Lenses overlay RO at /opt/prism-pkg (0/256 input files spent on Prism)
+#    (--pkg-lock must live strictly outside --root)
+python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py run-job \
+  --flavor oss-untrusted --backend native-hvf \
+  --pkg-lock /path/to/host_locks/prism.lock.json \
+  --root /path/to/untrusted_repo --paths src/ \
+  --cmd 'PYTHONPATH=/opt/prism-pkg python3 -c "from prism.defects import scan_python_defects; print(scan_python_defects)"'
+
+# 4. List verified flavors, verify the host SHA-256 forensic ledger, and run 7/7 Kill-Switch probes
+python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py list-flavors
 python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py verify-ledger
 python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py kill-test --backend native-hvf
 ```

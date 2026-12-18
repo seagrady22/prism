@@ -17,15 +17,21 @@ To protect code quality, scientific rigor, and repository focus, Prism follows a
 
 1. **Align first:** Open (or comment on) an issue and confirm scope with a maintainer.
 2. **Fork & branch:** Fork `seagrady22/prism` and create a focused feature branch off `main`.
-3. **Keep dependencies minimal:** Prism's core runtime depends only on **Python stdlib + NumPy**. Do not add heavy runtime dependencies to the core package; put specialized integrations behind optional extras in `pyproject.toml`.
-4. **Add or update tests:** Every behavior change must include unit tests under `tests/`.
-5. **Verify locally:**
+3. **Keep core strictly zero-dependency:** Everything in `prism/` depends **only on the Python 3.10+ standard library** (`dependencies = []` in `pyproject.toml`, enforced in CI by [`tests/test_zero_deps.py`](tests/test_zero_deps.py)). Never import third-party packages (including NumPy) in `prism/`; keep numerical/experimental dependencies isolated under `lab/` behind optional extras in `pyproject.toml`.
+4. **Respect the Crystal Center vs. Hydrated Peripherals boundary:**
+   - Keep shared low-level primitives in the acyclic 6-file spine (`prism/skeleton_types.py`, `prism/_safe_io.py`, `prism/_numeric.py`, `prism/bands.py`, `prism/_lang_common.py`, `prism/skeleton.py`) with **zero dependency cycles**.
+   - Place modular analyzer logic in focused leaf submodules (`prism/_defects_*.py`, `prism/_tag_team_*.py`, or standalone scientific lenses) rather than re-growing monolithic orchestrators.
+   - New language extractors should reuse `prism/_lang_common.py`, register via `prism/lang_registry.py`, and keep `prism/skeleton.pyi` type stubs synced.
+5. **Add or update tests:** Every behavior change must include unit tests under `tests/`.
+6. **Verify locally:**
    ```bash
    python3 -m venv .venv && source .venv/bin/activate
    pip install -e ".[dev]"
-   pytest -v
+   pytest -q
    ```
-6. **Open a Pull Request:** Fill out the PR template completely, link the approved issue, and wait for `@seagrady22` review and CI checks to pass.
+7. **Open a Pull Request:** Fill out the PR template completely, link the approved issue, and wait for `@seagrady22` review and CI checks to pass.
+
+> **Coming from an upstream OSS PR we opened on your project?** See [`docs/OSS_CONTRIBUTION_WORKFLOW.md`](docs/OSS_CONTRIBUTION_WORKFLOW.md) for our 5-gate verification workflow (AST scan → airgapped SPL microVM repro → mutation test → cross-family Triad review → Santa Gate) and how to report false positives.
 
 ---
 

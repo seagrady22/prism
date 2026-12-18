@@ -12,7 +12,8 @@ Every guide below follows two strict engineering rules:
 
 ```mermaid
 flowchart LR
-    START["New to Prism?"] --> A["Plain-English Overview<br/>how-prism-works.md"]
+    START["New to Prism?"] --> OSS["Coming from an OSS PR?<br/>OSS_CONTRIBUTION_WORKFLOW.md"]
+    START --> A["Plain-English Overview<br/>how-prism-works.md"]
     START --> B["Run It Today<br/>running-and-working-with-prism.md"]
     B --> C["Agent & MCP Integration<br/>agents-and-mcp-architecture.md"]
     C --> SPL["Sealed-Programmable Linux (SPL)<br/>SPL_INTEGRATION.md"]
@@ -23,6 +24,7 @@ flowchart LR
     F --> G
 ```
 
+- **Coming from an open-source PR or advisory we filed on your repo?** Start with [**OSS Contribution Workflow & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) — explains our 5-gate verification bar, 10-second local scanner reproduction, and Crystal Center + Hydrated Peripherals design.
 - **Want the unified `v0.17.0` architecture, math & empirical paper?** Read the [**Prism Technical Whitepaper**](WHITEPAPER.md).
 - **Want the 5-minute intuition first?** Start with [**How Prism Works**](how-prism-works.md), then scan the [**Glossary**](glossary.md).
 - **Want to run Prism on your repo right now?** Go straight to [**Running & Working With Prism**](running-and-working-with-prism.md).
@@ -39,7 +41,8 @@ flowchart LR
 
 | Guide | What It Covers | Audience |
 |---|---|---|
-| [**Technical Whitepaper (`v0.17.0`)**](WHITEPAPER.md) | Unified architecture, exact mathematical foundations (`v0.1.0`–`v0.17.0`), Density-Paged Suspect Primes & IUPAC Periodic Atomic Table compression (`prism/primes.py`), cross-family skeptic verification, and reproducible benchmarks. | Everyone / Researchers |
+| [**OSS Contribution Workflow & Crystal Architecture**](OSS_CONTRIBUTION_WORKFLOW.md) | 5-gate OSS PR verification bar (AST scan → airgapped SPL microVM → mutation test → Skeptics Triad → Santa Gate), 10-second local scanner guide, and the Crystal Center + Hydrated Peripherals architecture. | OSS maintainers & newcomers |
+| [**Technical Whitepaper (`v0.17.0`)**](WHITEPAPER.md) | Unified architecture, exact mathematical foundations (`v0.1.0`–`v0.17.0`), Density-Paged Suspect Primes & IUPAC Periodic Atomic Table compression (`prism/primes.py`), Crystal Core refactor, cross-family skeptic verification, and reproducible benchmarks. | Everyone / Researchers |
 | [**How Prism Works**](how-prism-works.md) | Visual, plain-English walkthrough of Token Skeletons, 12-Band Multiband Compression, Sidechain Ducking, Frozen KV Prefixes, and signal-processing intuition. | Everyone |
 | [**Running & Working With Prism**](running-and-working-with-prism.md) | Complete operator runbook: install, `python3 -m prism` CLI, `FrozenPrefixSession` Python API, `prism.hub` Control Deck, `lab.knobs` leaderboards, `lab.fluid`, `lab.cpp_study`, and troubleshooting. | Operators & developers |
 | [**Architecture Between Agents & MCP**](agents-and-mcp-architecture.md) | Core vs. Lab split, Blue-Team hardened local HTTP broker (`prism.hub`), `/prism` skill & adapters, cross-family swarm + `libticket` DAGs, and the **Planned** stdlib `prism-mcp` slim-profile & lazy-proxy architecture (`LEARN-03`, `LEARN-12`, `PRISM-003`). | Agent & tool integrators |
@@ -67,12 +70,13 @@ flowchart LR
 | Protein Fluorescence Tagging, directional FRET Molecular Ruler & Householder-QR NNLS Flow Cytometry (`prism fluor`) | **Shipped (`v0.15.0`)** | [`prism/fluor.py`](../prism/fluor.py) |
 | Unified Coupled-Field Resonance (`prism field`: cyclic Jacobi eigensolver, Kuramoto phase-sync) & shared atomic FD-pinned FIFO-safe walker | **Shipped (`v0.14.0`)** | [`prism/resonance.py`](../prism/resonance.py), [`prism/_safe_io.py`](../prism/_safe_io.py) |
 | Physical-Chemical & Signal-Processing Analyzers (`chem`, `topo`, `thermo`, `isomers`, `kinetics`, `stoich`, `psycho`) | **Shipped (`v0.6.0–v0.13.0`)** | [`prism/func_chem.py`](../prism/func_chem.py), [`prism/harmonics.py`](../prism/harmonics.py), [`prism/thermo.py`](../prism/thermo.py), [`prism/isomers.py`](../prism/isomers.py), [`prism/kinetics.py`](../prism/kinetics.py), [`prism/stoich.py`](../prism/stoich.py), [`prism/psycho.py`](../prism/psycho.py) |
+| Crystallized Crystal Center + Hydrated Peripherals architecture (`-21k` net runtime LOC; `skeleton.py` `16×`, `defects.py` `13.2×`, `tag_team.py` `3.66×` smaller; `0` cycles; `891/891` pytest green) | **Shipped (`main`)** | [`prism/_lang_common.py`](../prism/_lang_common.py), [`prism/_numeric.py`](../prism/_numeric.py), [`prism/lang_builtin.py`](../prism/lang_builtin.py), [`prism/lang_registry.py`](../prism/lang_registry.py), [`prism/skeleton.pyi`](../prism/skeleton.pyi) |
 | Zero-dependency polyglot skeletonizer (`8` core + `1,246` lightweight extractors / `5,900` suffixes, `0` import cycles via `prism/skeleton_types.py`) & `prism xray` CLI | **Shipped (`main`)** | [`prism/skeleton.py`](../prism/skeleton.py), [`prism/skeleton_types.py`](../prism/skeleton_types.py), [`prism/cli.py`](../prism/cli.py) |
 | Pure-stdlib stdio MCP Server (`prism-mcp`), `security_gate.py`, 12-Band SE Multiband Rack & byte-locked `FrozenPrefixSession` | **Shipped (`v0.3.0`)** | [`prism/mcp_server.py`](../prism/mcp_server.py), [`prism/security_gate.py`](../prism/security_gate.py), [`prism/bands.py`](../prism/bands.py) |
-| White-Light Security Refraction, Stage-1 AST defect scanner, causal bug timelapse & Reiss/McPherson DSP FX (`Mid/Side`, `Vocoder`, `Ring-Diff`) | **Shipped (`v0.3.0`)** | [`prism/defects.py`](../prism/defects.py), [`prism/timelapse.py`](../prism/timelapse.py), [`prism/dsp_fx.py`](../prism/dsp_fx.py) |
+| White-Light Security Refraction, modular Stage-1 AST defect scanner (`_defects_*`), causal bug timelapse & Reiss/McPherson DSP FX (`Mid/Side`, `Vocoder`, `Ring-Diff`) | **Shipped (`v0.3.0` / `main`)** | [`prism/defects.py`](../prism/defects.py), [`prism/timelapse.py`](../prism/timelapse.py), [`prism/dsp_fx.py`](../prism/dsp_fx.py) |
 | Signal-Dense Prompt Linter, Rabbit-Hole Circuit Breaker Watchdog, Counterfactual Replay & proportional multi-file budgeting | **Shipped (`v0.3.0`)** | [`prism/prompt_lint.py`](../prism/prompt_lint.py), [`prism/watchdog.py`](../prism/watchdog.py), [`prism/replay.py`](../prism/replay.py) |
-| Blue-Team hardened loopback HTTP Hub (`prism.hub`), Linux kernel extractors & 3-Model Tag-Team (`--runner triad`: `claude` + `gemini` + `codex` / GPT-6.3 Astra) | **Shipped (`main`)** | [`prism/hub.py`](../prism/hub.py), [`prism/lang_linux_kernel.py`](../prism/lang_linux_kernel.py), [`prism/tag_team.py`](../prism/tag_team.py) |
-| Companion Sealed-Programmable Linux (`SPL`) dual-kernel sandbox, 9-page `Live Prism` physical DRAM witness & 6-set parallel OSS shuttle (`prism-linux-test`) | **Shipped (Companion Repo)** | [`docs/SPL_INTEGRATION.md`](SPL_INTEGRATION.md) |
+| Blue-Team hardened loopback HTTP Hub (`prism.hub`), Linux kernel extractors & modular 3-Model Tag-Team (`--runner triad`: `claude` + `gemini` + `codex` / GPT-6.3 Astra) | **Shipped (`main`)** | [`prism/hub.py`](../prism/hub.py), [`prism/lang_linux_kernel.py`](../prism/lang_linux_kernel.py), [`prism/tag_team.py`](../prism/tag_team.py) |
+| Companion Sealed-Programmable Linux (`SPL`) dual-kernel sandbox, audited RO `/opt/prism-pkg` overlay (`72` crystallized files, `0/256` input files), 9-page `Live Prism` witness & `1,282+` ledger entries (`prism-linux-test`) | **Shipped (Companion Repo)** | [`docs/SPL_INTEGRATION.md`](SPL_INTEGRATION.md), [`docs/OSS_CONTRIBUTION_WORKFLOW.md`](OSS_CONTRIBUTION_WORKFLOW.md) |
 | Typed algebraic ticket & governance pilots (`libticket`, `libagreement`), `v0 → vN` Evolution Matrix (`lab/evolution_matrix.py`), 4/7/12-band spectroscopy, soft-saturation envelopes, ASCII fluid lab, C++ 3-Space & 6-Domain $N \to P$ studies | **Shipped (`lab/`)** | [`lab/evolution_matrix.py`](../lab/evolution_matrix.py), [`lab/libticket.py`](../lab/libticket.py), [`lab/libagreement.py`](../lab/libagreement.py), [`lab/spectrum.py`](../lab/spectrum.py), [`lab/envelope.py`](../lab/envelope.py), [`lab/cpp_study.py`](../lab/cpp_study.py), [`lab/cross_domain_study.py`](../lab/cross_domain_study.py) |
 | Universal 1,206-language pack merge (`feat/prism-mcp` Tier-117..244) | **Shipped (`main`)** | United at `829f756` (`0` cycles, `752/752` green) |
 | Prism Driver Notation (`PDN/1`), SHA-256 black-box MCP audit ledger & road-stratified Agent Fingerprints (`prism fingerprint`) | **Shipped (`feat/driver-fingerprints`)** | [`prism/driver_lang.py`](../prism/driver_lang.py), [`prism/audit_ledger.py`](../prism/audit_ledger.py), [`prism/fingerprints.py`](../prism/fingerprints.py) |

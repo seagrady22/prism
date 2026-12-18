@@ -4,7 +4,9 @@
 > (`pyca/cryptography`, `PyCQA/bandit`, `Yelp/detect-secrets`, `GitGuardian/ggshield`, `pypa/pip-audit`,
 > `authlib/authlib`, `jpadilla/pyjwt`, `tiran/defusedxml`, `freedomofpress/dangerzone`,
 > `protectai/llm-guard`, `NVIDIA/garak`, `mitmproxy/mitmproxy`) compared against **155 general OSS repos**
-> (`105,952` production Python files).
+> (`105,952` production Python files), and continuously sharpened across **312 OSS repositories** verified in airgapped SPL microVMs ([`OSS_CONTRIBUTION_WORKFLOW.md`](OSS_CONTRIBUTION_WORKFLOW.md)).
+>
+> **Modular Stage-1 AST Scanner (`prism/defects.py`):** Decomposed into five zero-dependency leaf analyzers — `_defects_regex.py` (PII/backreference/unescaped-backspace), `_defects_tarfile.py` (TarSlip with PEP 706 `tarfile.extraction_filter` & `hasattr` fallback precision guards), `_defects_sys_exc.py` (bare `raise` with transitive `except`-helper tracking), `_defects_flow.py` (mutation during iteration with zero-arg `.keys()/.items()/.values()` guard), and `_defects_calls.py` (safe YAML loader proof, `eval`/`exec`, `shell=True`).
 
 ---
 

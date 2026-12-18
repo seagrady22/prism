@@ -2,7 +2,7 @@
 
 **Version:** `v0.17.0` · **Date:** December 17, 2026 · **Repository:** [`seagrady22/prism`](https://github.com/seagrady22/prism) · **License:** MIT
 
-> **Navigation:** [Repository README](../README.md) · [Docs Hub](README.md) · [Math & Binning](binning-and-mathematics.md) · [How Prism Works](how-prism-works.md) · [SPL Dual-Kernel Integration](SPL_INTEGRATION.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Glossary](glossary.md)
+> **Navigation:** [Repository README](../README.md) · [Docs Hub](README.md) · [OSS Contribution Workflow](OSS_CONTRIBUTION_WORKFLOW.md) · [Math & Binning](binning-and-mathematics.md) · [How Prism Works](how-prism-works.md) · [SPL Dual-Kernel Integration](SPL_INTEGRATION.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Glossary](glossary.md)
 
 ---
 
@@ -151,7 +151,22 @@ Measured apples-to-apples against a compact short-name labeled call/concept grap
 
 - **Skeleton Hydration (`21` flagship AI repos, `876` files, `2.94M` raw tokens):** **`5.68×` stub / `7.86×` multiband** compression with `0` span overlaps and **`100.0%`** exact line-span hydration ([`LLM_TRIAD_AUDIT.md`](LLM_TRIAD_AUDIT.md)).
 - **Live Prompt & Trajectory Controls (`82,745` public rows + `32` live hermetic replays):** Proportional water-filling Nyquist budgeting (`1,400–5,000` tok) cuts cache reads **`-52.7%`** on monoliths and total input **`-21.1%`** on 5-file clusters at `100%` test parity; Watchdog Stage-2 reset cuts cache reads **`-19.9%`** ([`open-prompt-and-trajectory-benchmarks.md`](open-prompt-and-trajectory-benchmarks.md)).
-- **Sealed-Programmable Linux (`SPL`) Companion:** Compressing 54 pinned Linux kernel artifacts (`1.92M → 111.9k` tokens, `17.18×`) built an airgapped dual-kernel ARM64 microVM running 6 concurrent VMs in `1.0–3.8 s` with `7/7` kill-switch probes passing ([`SPL_INTEGRATION.md`](SPL_INTEGRATION.md)).
+- **Sealed-Programmable Linux (`SPL`) Companion:** Compressing 54 pinned Linux kernel artifacts (`1.92M → 111.9k` tokens, `17.18×`) built an airgapped dual-kernel ARM64 microVM running 6 concurrent VMs in `1.0–3.8 s` with `7/7` kill-switch probes passing and **`1,282+` verified hash-chained ledger entries** across **`312` OSS repositories** (`255/255` consecutive shard passes, [`SPL_INTEGRATION.md`](SPL_INTEGRATION.md)).
+
+### 5.3 Self-Refraction: Prism-on-Prism Core Crystallization & SPL Overlay (`22dbe35..e5b1636`)
+
+Applying Prism's own spectroscopy stack (`prism topo`, `prism thermo`, `prism psycho`, `prism field`, `prism isomers`) directly to `prism/` confirmed the **Crystal Center + Hydrated Peripherals** geometry and eliminated **`~21,000` net runtime LOC** while keeping **`0` dependency cycles** across all `64` non-lang modules and **`891/891` pytest green** (`6/6` + `5/5` cross-family Triad `HOLDS`):
+
+| Module / Metric | Before Crystallization | After Crystallization | Reduction / Verification |
+|---|---:|---:|---|
+| [`prism/skeleton.py`](../prism/skeleton.py) | `17,457` lines (`794 KiB`) | `1,173` lines (`49.5 KiB`) | **`16.0×` smaller** (`skeleton -> bands` VSWR `153.8 → 3.3`, `46×`; `lang_builtin.py` + O(1) `lang_registry.py` + auto-synced `skeleton.pyi`) |
+| [`prism/defects.py`](../prism/defects.py) | `4,732` lines (`235.7 KiB`) | `414` lines (`17.8 KiB`) | **`13.2×` smaller** (`defects -> skeleton_types` VSWR `18.15 → 1.37`; 5 leaf analyzers `_defects_*`; `390/390` oracle parity) |
+| [`prism/tag_team.py`](../prism/tag_team.py) | `3,403` lines (`139.9 KiB`) | `863` lines (`38.2 KiB`) | **`3.66×` smaller** (`swarm -> tag_team` VSWR `113.93 → 31.10`; 4 leaf helpers `_tag_team_*`) |
+| Shared Polyglot & Math Primitives | `893` duplicate AST helpers across `245` `lang_*` files | [`prism/_lang_common.py`](../prism/_lang_common.py) (`356L`) + [`prism/_numeric.py`](../prism/_numeric.py) | **`-11,313` net LOC** (`1,248/1,248` SHA-256 event parity); Tarjan SCC / entropy / finite guards unified across 12 lenses |
+| Repo Psychoacoustic Peak / Crest | `52,005` tok peak · `32.05 dB` crest | `14,155` tok peak · `26.35 dB` crest | **`3.67×` quieter peak** (`-5.70 dB` crest; RMS `1,299.4 → 681.3` tok) |
+| Airgapped SPL `/opt/prism-pkg` Overlay | Bundled inside untrusted job inputs | `72` Core+Lenses files (`3.2 MiB`, `0` `lang_tier*` files) | **`0 / 256` input files spent on Prism**; EL1 Landlock RO; `1.19 s` HVF wall (`LivePrism=6/6 OK`, `Ledger#1282`) |
+
+Thermodynamic Gibbs free-energy checks ($\Delta G = \Delta H - T\Delta S$) further showed that keeping `prism/` as a **flat package namespace** with private leaf submodules is the structural ground state compared to nested sub-packages — zero import indirection while cleanly separating the `72`-file Core+Lenses overlay from the `244` lazy `lang_tier*.py` peripheral packs.
 
 ---
 
