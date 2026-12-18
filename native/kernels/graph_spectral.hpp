@@ -235,17 +235,26 @@ inline PrismStatus tridiag_ql_eigh(
     }
 
     static constexpr double kEps = 2.220446049250313e-16;
+    static constexpr double kScaleThreshold = 1e307;
+    static constexpr double kBlockScaleThreshold = 1e300;
+    static constexpr double kDblMax = 1.7976931348623157e308;
+    static constexpr double kDown = 1.0 / 256.0; // exact 2^-8 exponent shift
+    static constexpr double kUp = 256.0;         // exact 2^+8 exponent shift
+
+    bool has_scaled = false;
+    size_t scaled_hi = 0;
+
     for (size_t l = 0; l < n; ++l) {
         int32_t iters = 0;
         while (true) {
+            const double zero_tol = (has_scaled && l <= scaled_hi) ? (1e-300 * kDown) : 1e-300;
             size_t m = l;
             while (m < n - 1) {
                 const double a = prism::rt::fabs_d(d[m]);
                 const double b = prism::rt::fabs_d(d[m + 1]);
                 const double abs_e = prism::rt::fabs_d(e[m]);
-                static constexpr double kScaleThreshold = 1e307;
                 const bool deflate = (a <= kScaleThreshold && b <= kScaleThreshold)
-                                         ? (abs_e <= kEps * (a + b) || (a == 0.0 && b == 0.0 && abs_e <= 1e-300))
+                                         ? (abs_e <= kEps * (a + b) || (a == 0.0 && b == 0.0 && abs_e <= zero_tol))
                                          : (abs_e <= (2.0 * kEps) * (0.5 * a + 0.5 * b));
                 if (deflate) {
                     e[m] = 0.0;
@@ -253,9 +262,44 @@ inline PrismStatus tridiag_ql_eigh(
                 }
                 ++m;
             }
-            if (m == l) break;
+            if (m == l) {
+                if (has_scaled && l <= scaled_hi) {
+                    d[l] *= kUp;
+                    if (l == scaled_hi) has_scaled = false;
+                }
+                break;
+            }
+            if (!has_scaled || l > scaled_hi) {
+                double block_max = 0.0;
+                bool finite_block = true;
+                for (size_t i = l; i <= m; ++i) {
+                    const double ad = prism::rt::fabs_d(d[i]);
+                    if (!(ad <= kDblMax)) { finite_block = false; break; }
+                    if (ad > block_max) block_max = ad;
+                    if (i < m) {
+                        const double ae = prism::rt::fabs_d(e[i]);
+                        if (!(ae <= kDblMax)) { finite_block = false; break; }
+                        if (ae > block_max) block_max = ae;
+                    }
+                }
+                if (finite_block && block_max > kBlockScaleThreshold) {
+                    for (size_t i = l; i <= m; ++i) {
+                        d[i] *= kDown;
+                        if (i < m) e[i] *= kDown;
+                    }
+                    has_scaled = true;
+                    scaled_hi = m;
+                }
+            }
             ++iters;
             if (iters > max_iter) {
+                if (has_scaled && l <= scaled_hi) {
+                    for (size_t i = l; i <= scaled_hi; ++i) {
+                        d[i] *= kUp;
+                        if (i < scaled_hi) e[i] *= kUp;
+                    }
+                    has_scaled = false;
+                }
                 Buf<double> T, Q_fb;
                 if (!T.resize_zero(nn) || !Q_fb.resize_zero(nn)) return PRISM_ERR_NOMEM;
                 for (size_t i = 0; i < n; ++i) {

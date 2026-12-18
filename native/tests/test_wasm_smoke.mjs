@@ -304,6 +304,31 @@ for (const row of oracle.eigh) {
     assert.ok(Math.abs(V[0]) > 0.7 && Math.abs(V[1]) > 0.7, `expected rotated eigenvectors for off=${off}, got ${V}`);
     ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
   }
+  {
+    // Genuine deflation + opposite-sign huge diagonals + DBL_MAX in WASM
+    const dp = ex.prism_alloc(16), ep = ex.prism_alloc(8), evp = ex.prism_alloc(16), vp = ex.prism_alloc(32);
+    new Float64Array(ex.memory.buffer, dp, 2).set([1e308, 1e308]);
+    new Float64Array(ex.memory.buffer, ep, 1).set([1e290]);
+    assert.equal(ex.prism_tridiag_ql_eigh(2, dp, ep, 0, 60, evp, vp), 0);
+    assert.deepEqual(Array.from(new Float64Array(ex.memory.buffer, evp, 2)), [1e308, 1e308]);
+    assert.deepEqual(Array.from(new Float64Array(ex.memory.buffer, vp, 4)), [1, 0, 0, 1]);
+
+    new Float64Array(ex.memory.buffer, dp, 2).set([-1e308, 1e308]);
+    new Float64Array(ex.memory.buffer, ep, 1).set([1e300]);
+    assert.equal(ex.prism_tridiag_ql_eigh(2, dp, ep, 0, 60, evp, vp), 0);
+    const evOpp = Array.from(new Float64Array(ex.memory.buffer, evp, 2));
+    assert.ok(Number.isFinite(evOpp[0]) && Number.isFinite(evOpp[1]));
+    assert.ok(Math.abs(evOpp[0] + 1e308) <= 1e294 && Math.abs(evOpp[1] - 1e308) <= 1e294);
+
+    const dmax = Number.MAX_VALUE;
+    new Float64Array(ex.memory.buffer, dp, 2).set([dmax, dmax]);
+    new Float64Array(ex.memory.buffer, ep, 1).set([1.79e308]);
+    assert.equal(ex.prism_tridiag_ql_eigh(2, dp, ep, 0, 60, evp, vp), 0);
+    const evMax = Array.from(new Float64Array(ex.memory.buffer, evp, 2));
+    assert.ok(Number.isFinite(evMax[0]) && Math.abs(evMax[0] - (dmax - 1.79e308)) <= 1e294);
+    assert.equal(evMax[1], Infinity);
+    ex.prism_free(dp); ex.prism_free(ep); ex.prism_free(evp); ex.prism_free(vp);
+  }
 
   // assess_security_posture duplicate-path stability + uint32_t defect overflow (PRISM_ERR_OVERFLOW = 5)
   {
@@ -329,10 +354,22 @@ for (const row of oracle.eigh) {
       assert.equal(dv2.getUint32(hsPtr + i * 48, true), i);
       assert.equal(dv2.getUint32(tbHsPtr + i * 48, true), i);
     }
-    // Same-band defect overflow
+    // Same-band, pair_defects, and tb_defects overflow (all leave `out` untouched)
     dv2.setUint32(fDefs, 0xffffffff, true);
     dv2.setUint32(fDefs + 4, 1, true);
+    dv2.setInt32(outPtr + 4, 77, true);
     assert.equal(ex.prism_assess_security_posture(pArr, sArr, fDefs, 2, 0xffffffff, 0, 5, outPtr, hsPtr, 5, tbHsPtr, 5), 5);
+    assert.equal(new DataView(ex.memory.buffer).getInt32(outPtr + 4, true), 77);
+    for (const [p0, p1] of [["a.py", "types.py"], ["server.py", "arch.md"]]) {
+      const b0 = allocBytes(p0), b1 = allocBytes(p1);
+      const dvm = new DataView(ex.memory.buffer);
+      dvm.setUint32(pArr, b0.ptr, true); dvm.setUint32(pArr + 4, b0.len, true);
+      dvm.setUint32(pArr + 8, b1.ptr, true); dvm.setUint32(pArr + 12, b1.len, true);
+      dvm.setInt32(outPtr + 4, 77, true);
+      assert.equal(ex.prism_assess_security_posture(pArr, sArr, fDefs, 2, 0xffffffff, 0, 5, outPtr, hsPtr, 5, tbHsPtr, 5), 5);
+      assert.equal(new DataView(ex.memory.buffer).getInt32(outPtr + 4, true), 77);
+      freeBytes(b0); freeBytes(b1);
+    }
     freeBytes(pb); freeBytes(sb);
     ex.prism_free(pArr); ex.prism_free(sArr); ex.prism_free(fDefs);
     ex.prism_free(outPtr); ex.prism_free(hsPtr); ex.prism_free(tbHsPtr);
@@ -369,7 +406,10 @@ for (const row of oracle.eigh) {
         assert.equal(probe_hypot(NaN, -Infinity), Infinity);
         assert.equal(probe_hypot(Infinity, Infinity), Infinity);
         assert.equal(probe_hypot(-Infinity, Infinity), Infinity);
+        assert.equal(probe_hypot(-Infinity, -Infinity), Infinity);
         assert.ok(Object.is(probe_hypot(-0.0, -0.0), 0.0));
+        assert.ok(Object.is(probe_hypot(-0.0, 0.0), 0.0));
+        assert.ok(Number.isFinite(probe_hypot(1e308, 1e308)));
         assert.equal(probe_hypot(3.0, 4.0), 5.0);
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -26,7 +26,10 @@ INCS=("-I$ROOT/common" "-I$ROOT/include" "-I$ROOT/kernels")
 COMMON_FLAGS=(-std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti -fvisibility=hidden -fPIC)
 
 NOSTDLIBXX=()
-CXX_VER="$("$CXX" --version 2>&1)"
+if ! CXX_VER="$("$CXX" --version 2>&1)"; then
+  echo "ERROR: failed to execute CXX ($CXX --version): $CXX_VER" >&2
+  exit 1
+fi
 case "$CXX_VER" in
   *[Cc][Ll][Aa][Nn][Gg]*)
     NOSTDLIBXX=(-nostdlib++)

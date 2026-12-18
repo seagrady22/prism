@@ -630,6 +630,15 @@ inline PrismStatus assess_security_posture(
     }
     const double total_band_toks = static_cast<double>(sum_band_toks > 0 ? sum_band_toks : 1u);
 
+    // Validate chromatic pair defect sums before mutating `out` so errors leave `out` intact.
+    for (size_t pair_i = 0; pair_i < 6; ++pair_i) {
+        const uint8_t maj = static_cast<uint8_t>(pair_i * 2u);
+        const uint8_t min_ = static_cast<uint8_t>(pair_i * 2u + 1u);
+        if (per_band_defects[maj] + per_band_defects[min_] > static_cast<uint64_t>(UINT32_MAX)) {
+            return PRISM_ERR_OVERFLOW;
+        }
+    }
+
     prism::rt::mem_set(out, 0, sizeof(PrismPostureResult));
     out->struct_size = static_cast<uint32_t>(sizeof(PrismPostureResult));
     for (size_t b = 0; b < 12; ++b) {
@@ -713,7 +722,6 @@ inline PrismStatus assess_security_posture(
         else if (mf > 0 && nf == 0) status = PRISM_PAIR_OPEN_MAJOR_ONLY;
         else if (mf == 0 && nf > 0) status = PRISM_PAIR_MINOR_ONLY;
         const uint64_t pair_defects = per_band_defects[maj] + per_band_defects[min_];
-        if (pair_defects > static_cast<uint64_t>(UINT32_MAX)) return PRISM_ERR_OVERFLOW;
         out->chromatic_pairs[pair_i] = PrismChromaticPairResult{
             maj, min_, status, 0,
             mf, nf, static_cast<uint32_t>(pair_defects),

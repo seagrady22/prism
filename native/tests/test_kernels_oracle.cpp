@@ -410,6 +410,84 @@ void run_regression_checks() {
             assert_near(ev[1], 1.5e308, 1e294, "tridiag_ql_distinct_ev1");
             assert(std::fabs(V[1]) > 1e-9 && std::fabs(V[2]) > 1e-9);
         }
+        // Opposite-sign huge diagonals and DBL_MAX entries (must not produce NaN or wrong +-inf).
+        {
+            const double dmax = std::numeric_limits<double>::max();
+            {
+                const double d[2] = {-1e308, 1e308};
+                const double e[1] = {1e300};
+                double ev[2] = {0.0, 0.0};
+                double V[4] = {0.0, 0.0, 0.0, 0.0};
+                assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+                assert(std::isfinite(ev[0]) && std::isfinite(ev[1]));
+                assert_near(ev[0], -1e308, 1e294, "tridiag_ql_opp_ev0");
+                assert_near(ev[1], 1e308, 1e294, "tridiag_ql_opp_ev1");
+                assert(std::isfinite(V[0]) && std::isfinite(V[1]) && std::isfinite(V[2]) && std::isfinite(V[3]));
+                assert(std::fabs(V[0]) > 0.99 && std::fabs(V[3]) > 0.99);
+            }
+            {
+                const double d[2] = {-1e308, 1e308};
+                const double e[1] = {1e308};
+                double ev[2] = {0.0, 0.0};
+                double V[4] = {0.0, 0.0, 0.0, 0.0};
+                const double s2 = std::sqrt(2.0) * 1e308;
+                assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+                assert(std::isfinite(ev[0]) && std::isfinite(ev[1]));
+                assert_near(ev[0], -s2, 1e294, "tridiag_ql_opp_big_e_ev0");
+                assert_near(ev[1], s2, 1e294, "tridiag_ql_opp_big_e_ev1");
+            }
+            {
+                const double d[2] = {1e308, 1e308};
+                const double e[1] = {1e308};
+                double ev[2] = {0.0, 0.0};
+                double V[4] = {0.0, 0.0, 0.0, 0.0};
+                assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+                assert(std::isfinite(ev[0]) && std::fabs(ev[0]) <= 1e293);
+                assert(std::isinf(ev[1]) && ev[1] > 0.0);
+            }
+            {
+                const double d[2] = {dmax, dmax};
+                const double e[1] = {1.79e308};
+                double ev[2] = {0.0, 0.0};
+                double V[4] = {0.0, 0.0, 0.0, 0.0};
+                assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+                assert(std::isfinite(ev[0]));
+                assert_near(ev[0], dmax - 1.79e308, 1e294, "tridiag_ql_dblmax_ev0");
+                assert(std::isinf(ev[1]) && ev[1] > 0.0);
+            }
+            {
+                const double d[2] = {-dmax, dmax};
+                const double e[1] = {1e300};
+                double ev[2] = {0.0, 0.0};
+                double V[4] = {0.0, 0.0, 0.0, 0.0};
+                assert(prism_tridiag_ql_eigh(2, d, e, nullptr, 60, ev, V) == PRISM_OK);
+                assert(std::isfinite(ev[0]) && std::isfinite(ev[1]));
+                assert_near(ev[0], -dmax, 1e294, "tridiag_ql_opp_dblmax_ev0");
+                assert_near(ev[1], dmax, 1e294, "tridiag_ql_opp_dblmax_ev1");
+            }
+            {
+                const double d[3] = {1e308, -1e308, 1e308};
+                const double e[2] = {1e300, 1e300};
+                double ev[3] = {0.0, 0.0, 0.0};
+                double V[9] = {};
+                assert(prism_tridiag_ql_eigh(3, d, e, nullptr, 60, ev, V) == PRISM_OK);
+                for (double val : ev) assert(std::isfinite(val));
+                assert_near(ev[0], -1e308, 1e294, "tridiag_ql_3x3_ev0");
+                assert_near(ev[1], 1e308, 1e294, "tridiag_ql_3x3_ev1");
+                assert_near(ev[2], 1e308, 1e294, "tridiag_ql_3x3_ev2");
+            }
+            {
+                const double d[3] = {1e308, 1e308, 1e308};
+                const double e[2] = {1e308, 1e308};
+                double ev[3] = {0.0, 0.0, 0.0};
+                double V[9] = {};
+                assert(prism_tridiag_ql_eigh(3, d, e, nullptr, 60, ev, V) == PRISM_OK);
+                assert(std::isfinite(ev[0]) && std::isfinite(ev[1]));
+                assert_near(ev[0], (1.0 - std::sqrt(2.0)) * 1e308, 1e294, "tridiag_ql_3x3_big_ev0");
+                assert_near(ev[1], 1e308, 1e294, "tridiag_ql_3x3_big_ev1");
+                assert(std::isinf(ev[2]) && ev[2] > 0.0);
+            }
+        }
     }
 
     // 2. IEEE-754 hypot_d edge cases (host std::hypot branch; WASM branch verified in test_wasm_smoke.mjs).
@@ -461,28 +539,34 @@ void run_regression_checks() {
         PrismPostureResult pr{};
         pr.struct_size = sizeof(pr);
 
-        // Same band (MODEL + MODEL) -> per_band_defects overflow
+        // Same band (MODEL + MODEL) -> per_band_defects overflow (out left untouched)
         {
             const std::string p0 = "a.py", p1 = "b.py";
             const PrismBytes ps[2] = {as_bytes(p0), as_bytes(p1)};
             assert(prism_assess_security_posture(ps, ss, f_ok, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_OK);
             assert(pr.chromatic_pairs[0].defects == max_u32);
+            pr.white_light_score = 77;
             assert(prism_assess_security_posture(ps, ss, f_ovf, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_ERR_OVERFLOW);
+            assert(pr.white_light_score == 77);
         }
-        // Major + minor pair (MODEL + TYPES) -> pair_defects overflow
+        // Major + minor pair (MODEL + TYPES) -> pair_defects overflow (out left untouched)
         {
             const std::string p0 = "a.py", p1 = "types.py";
             const PrismBytes ps[2] = {as_bytes(p0), as_bytes(p1)};
             assert(prism_assess_security_posture(ps, ss, f_ok, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_OK);
             assert(pr.chromatic_pairs[0].defects == max_u32);
+            pr.white_light_score = 77;
             assert(prism_assess_security_posture(ps, ss, f_ovf, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_ERR_OVERFLOW);
+            assert(pr.white_light_score == 77);
         }
-        // Distinct non-paired trust-boundary bands (CONTROLLER + ARCH) -> tb_defects overflow
+        // Distinct non-paired trust-boundary bands (CONTROLLER + ARCH) -> tb_defects overflow (out left untouched)
         {
             const std::string p0 = "server.py", p1 = "arch.md";
             const PrismBytes ps[2] = {as_bytes(p0), as_bytes(p1)};
             assert(prism_assess_security_posture(ps, ss, f_ok, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_OK);
+            pr.white_light_score = 77;
             assert(prism_assess_security_posture(ps, ss, f_ovf, 2, max_u32, 0, 5, &pr, nullptr, 0, nullptr, 0) == PRISM_ERR_OVERFLOW);
+            assert(pr.white_light_score == 77);
         }
     }
 }
