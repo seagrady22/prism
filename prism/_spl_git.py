@@ -73,7 +73,7 @@ class Refactor:
             for name, data in files.items():
                 mode = self.tree.get(name, ("100644", ""))[0]
                 oid = git("hash-object", "-w", "--stdin", data=data).decode().strip()
-                rows.extend(f"{mode} {oid}\t{name}\0".encode())
+                rows.extend(f"{mode} {oid}\t".encode("ascii") + os.fsencode(name) + b"\0")
             git("update-index", "-z", "--index-info", data=bytes(rows), index=index)
             tree = git("write-tree", index=index).decode().strip()
             return git("commit-tree", tree, "-p", self.base, "-m", message).decode().strip()
@@ -91,13 +91,18 @@ class Refactor:
         self.tip = tip
 
     def saved_attempt(self) -> int:
-        return int(git("log", "-1", "--format=%s", self.tip).rsplit(None, 1)[-1])
+        parts = git("log", "-1", "--format=%s", self.tip).decode("utf-8", errors="replace").rsplit(None, 1)
+        if not parts:
+            raise ValueError("Saved candidate commit has invalid attempt metadata")
+        return int(parts[-1])
 
     def restore(self, oid: str, names: set[str], key: str) -> dict[str, bytes]:
-        if (revision(f"{oid}^") != self.base
-                or git("log", "-1", "--format=%B", oid).decode().strip().splitlines()[-1] != key):
+        lines = git("log", "-1", "--format=%B", oid).decode("utf-8", errors="replace").strip().splitlines()
+        if revision(f"{oid}^") != self.base or not lines or lines[-1] != key:
             raise ValueError("Saved operation does not match HEAD and plan")
         tree = entries(oid)
+        if not names.issubset(tree):
+            raise ValueError("Saved commit is missing expected files")
         expected = {**self.tree, **{name: tree[name] for name in names}}
         if tree != expected:
             raise ValueError("Saved commit changes unrelated files")

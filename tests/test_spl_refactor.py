@@ -105,21 +105,26 @@ def test_resume_rechecks_red_candidate_and_continues_counter(project):
     assert git("show", EDIT + ":app.py").endswith("return x+1")
     assert invoke("--attempts", "1", "--resume") == 0
     assert git("show", "demo:app.py").endswith("return 2*x")
-    assert Path("stages").read_text().count("generate") == 1
+    assert Path("stages").read_text().splitlines() == [
+        "generate", "check", "edit", "check",
+        "check", "check", "edit", "check", "retained",
+    ]
 
 
 def test_symlink_source_cannot_enter_shard(project):
     plan, invoke = project
-    Path("link.py").symlink_to("app.py")
-    git("add", "link.py")
+    oid = subprocess.check_output(
+        ["git", "hash-object", "-w", "--stdin"], input=b"app.py"
+    ).decode().strip()
+    git("update-index", "--add", "--cacheinfo", f"120000,{oid},link.py")
     git("commit", "-qm", "add link")
     plan["sources"] = ["link.py"]
     assert invoke() != 0
     assert not Path("stages").exists()
 
 
-@pytest.mark.parametrize("mode", ["bad-input", "bad-command", "bad-output", "bad-ledger",
-                                 "bad-gate", "extra-test", "empty-test", "no-receipt"])
+@pytest.mark.parametrize("mode", ["bad-input", "bad-command", "bad-output", "bad-size",
+                                 "bad-ledger", "bad-gate", "extra-test", "empty-test", "no-receipt"])
 def test_invalid_generation_cannot_reach_git_or_edit(project, mode):
     _, invoke = project
     assert invoke(mode=mode) != 0
@@ -127,9 +132,11 @@ def test_invalid_generation_cannot_reach_git_or_edit(project, mode):
     assert not git("for-each-ref", "refs/prism")
 
 
-@pytest.mark.parametrize("mode", ["baseline-red", "rewrite-test", "lost-receipt"])
+@pytest.mark.parametrize("mode", ["baseline-red", "rewrite-test", "lost-receipt", "bad-utf8-add"])
 def test_stops_with_test_commit_before_candidate(project, mode):
-    _, invoke = project
+    plan, invoke = project
+    if mode == "bad-utf8-add":
+        plan["add"] = ["src/new.py"]
     assert invoke(mode=mode) != 0
     assert git("rev-parse", TESTS + "^") == git("rev-parse", "HEAD")
     assert not git("for-each-ref", EDIT)
@@ -139,6 +146,7 @@ def test_stops_with_test_commit_before_candidate(project, mode):
 @pytest.mark.parametrize("field,paths", [
     ("sources", ["missing"]), ("sources", ["../app.py"]), ("tests", ["/escape"]),
     ("add", ["unselected"]), ("add", ["app.py/nested"]), ("add", ["Keep.py"]),
+    ("add", ["NUL.txt"]), ("add", ["aux/file.py"]),
     ("context", ["app.py"]), ("tests", []), ("tests", [".git/config"]),
 ])
 def test_reject_invalid_scope_before_launch(project, field, paths):
@@ -173,6 +181,8 @@ paths = sys.argv[sys.argv.index("--paths")+1:sys.argv.index("--cmd")]
 inputs = {p:(root/p).read_bytes() for p in paths}
 assert "unselected" not in inputs and "keep.py" in inputs
 assert ("current_refactor_tests/test.py" in inputs) == (stage in ("edit","check"))
+if stage in ("edit", "check"):
+    assert inputs["current_refactor_tests/test.py"] == b"assert twice(2)==4"
 assert ("prism_request.json" in inputs) == (stage in ("generate","edit"))
 manifest = [(p,sha(b),len(b)) for p,b in sorted(inputs.items())]
 files = {}
@@ -196,7 +206,7 @@ if stage in ("generate","edit"):
             assert "wrong answer" in data["feedback"]["output"]
             files["app.py"] = b"def twice(x): return 2*x"
         for p in data["add"]:
-            files[p] = b"added"
+            files[p] = b"\xff\xfe" if mode == "bad-utf8-add" else b"added"
 elif stage == "check":
     red = b"x+1" in inputs["app.py"] or mode == "baseline-red"
 else:
@@ -205,7 +215,11 @@ records = []
 for path,content in files.items():
     (out/path).parent.mkdir(parents=True,exist_ok=True)
     (out/path).write_bytes(content)
-    records.append(dict(path=path,size=len(content),sha256="bad" if mode=="bad-output" else sha(content)))
+    records.append(dict(
+        path=path,
+        size=len(content) + 1 if mode == "bad-size" else len(content),
+        sha256="bad" if mode=="bad-output" else sha(content),
+    ))
 shard = dict(input_manifest_sha256=sha(json.dumps(manifest,separators=(",",":")).encode()),
              job_cmd_sha256=sha(("#!/bin/sh\nset -eu\n"+script+"\n").encode()))
 if mode == "bad-input":

@@ -17,6 +17,11 @@ from .skeleton import compress_skeleton, extract_skeleton, hydrate_spans, render
 _TEST_DIR = "current_refactor_tests"
 _REQUEST = "prism_request.json"
 _COMMANDS = ("generate", "edit", "check", "retained")
+_WIN_RESERVED = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 
 
 def _paths(values: list[str]) -> set[str]:
@@ -24,7 +29,9 @@ def _paths(values: list[str]) -> set[str]:
         raise ValueError("File lists must be JSON arrays")
     for name in values:
         if not isinstance(name, str) or not all(
-            re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", part) and not part.endswith(".")
+            re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", part)
+            and not part.endswith(".")
+            and part.split(".", 1)[0].upper() not in _WIN_RESERVED
             for part in name.split("/")
         ):
             raise ValueError(f"Expected a plain repository-relative file name, got {name!r}")
@@ -105,6 +112,11 @@ def refactor(plan: dict, *, host: Path, branch: str, attempts: int,
         if attempt:
             request = _request(plan, product, prior + attempt, feedback)
             product, _ = job("edit", {**product, **tests, _REQUEST: request}, sources | add)
+            for name, data in product.items():
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise ValueError(f"Editable output is not valid UTF-8: {name}") from exc
             if product == original:
                 feedback = {"stage": "edit", "output": "No product change"}
                 continue

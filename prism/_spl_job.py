@@ -26,15 +26,24 @@ def _receipt(host: Path, files: dict[str, bytes], command: str, flavor: str) -> 
             path = Path(tmp) / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        argv = [sys.executable, "-I", str(host), "run-job", "--flavor", flavor,
+        argv = [sys.executable, "-I", "-X", "utf8", str(host), "run-job", "--flavor", flavor,
                 "--root", tmp, "--paths", *sorted(files), "--cmd", script]
-        env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
+        env = {
+            k: os.environ[k]
+            for k in (
+                "PATH", "HOME", "TMPDIR", "TEMP", "TMP",
+                "SYSTEMROOT", "COMSPEC", "USERPROFILE", "PATHEXT",
+            )
+            if k in os.environ
+        }
         env["SPL_WORKDIR"] = str(work)
         with subprocess.Popen(argv, cwd=host.parent, env=env, stdout=subprocess.PIPE) as proc:
             stdout, _ = proc.communicate()
     # Guest output has a separate prefix. Only the host prints this final line.
-    lines = stdout.decode("utf-8", errors="replace").splitlines()
-    match = re.fullmatch(r"  Receipt: (.+)", lines[-1] if lines else "")
+    # Split on LF only so Unicode line separators (e.g. U+2028) in POSIX paths stay intact.
+    raw_text = stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+    last_line = raw_text.rsplit("\n", 1)[-1].rstrip("\r") if raw_text else ""
+    match = re.fullmatch(r"  Receipt: (.+)", last_line)
     if not match or proc.returncode not in (0, 2):
         raise ValueError(f"SPL host stopped without a verified receipt (exit {proc.returncode})")
     path = Path(match[1])
@@ -69,10 +78,17 @@ def run_job(host: Path, flavor: str, stage: str, files: dict[str, bytes],
         records = receipt["extracted_outputs"]
         if len(records) != len(outputs) or {r["path"] for r in records} != outputs:
             raise ValueError(f"{stage} must produce exactly {sorted(outputs)}")
+        out_root = (path.parent / "job_out").resolve()
         for record in records:
             name = record["path"]
-            target = path.parent / "job_out" / name
-            if target.resolve() != target or not target.is_file():
+            target = out_root / name
+            resolved = target.resolve()
+            if (
+                target.is_symlink()
+                or resolved != target
+                or not resolved.is_relative_to(out_root)
+                or not target.is_file()
+            ):
                 raise ValueError(f"Invalid SPL output path for {name}")
             content = target.read_bytes()
             if len(content) != record["size"] or digest(content) != record["sha256"]:
