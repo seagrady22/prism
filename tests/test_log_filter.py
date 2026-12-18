@@ -520,3 +520,105 @@ def test_invalid_inputs_rejected() -> None:
         compress_log("ok", kind="unknown")
     with pytest.raises(ValueError):
         compress_log("ok", max_tokens=10)
+
+
+_SPL_GATE_BANNER = (
+    "=== [SPL-HOST v2 | SECURITY GATE: PASS | WORKLOAD GATE: PASS] flavor=oss-untrusted wall=2.719s | "
+    "LivePrism=6/6 OK (9p=36KiB, mid=CAPTURED) | Wire=PASS | OutFiles=0 (suppressed=0) | "
+    "Ledger#1410 (verified=True) ==="
+)
+_SPL_PACK_BANNER = (
+    "=== [SPL-HOST v2 | Mode-1 Job Shuttle | flavor=oss-untrusted (oss) | backend=native-hvf] "
+    "Packed 143 read-only files (3573525 B) ==="
+)
+_SPL_RECEIPT = "  Receipt: /Users/example/prism-linux-test/spl-host/runs/job_20261218T181412Z_31883/job_receipt.json"
+_SPL_FAILED_IDS = [
+    "FAILED tests/test_available_space_checks.py::test_backup_requires_free_space[10-True]",
+    "FAILED tests/test_available_space_checks.py::test_backup_requires_free_space[999-True]",
+    "FAILED tests/test_available_space_checks.py::test_darks_warns_on_low_free_space[10-True]",
+    "FAILED tests/test_available_space_checks.py::test_darks_warns_on_low_free_space[599-True]",
+]
+_SPL_CHILD_LINES = [
+    "python 3.13.5 pytest 9.2.0",
+    "--- unpatched (exit 1)",
+    "/usr/lib/python3.13/unittest/mock.py:990: AssertionError: Expected 'disk_usage' to be called once. Called 2 times.",
+    "=========================== short test summary info ============================",
+    *_SPL_FAILED_IDS,
+    "6 failed, 2 passed in 0.10s",
+    "--- patched (exit 0)",
+    "........                                                                 [100%]",
+    "8 passed in 0.10s",
+    "unpatched_exit=1 patched_exit=0 views_guard_exit=0",
+]
+
+
+def _spl_wrap(child_lines: list[str]) -> str:
+    wrapped = [f"  | {ln}" for ln in child_lines]
+    return "\n".join([_SPL_PACK_BANNER, _SPL_GATE_BANNER, *wrapped, _SPL_RECEIPT]) + "\n"
+
+
+@pytest.mark.parametrize("kind", ["pytest", "auto"])
+def test_spl_wrapped_pytest_log_keeps_verdict_lines(kind: str) -> None:
+    raw = _spl_wrap(_SPL_CHILD_LINES)
+    assert detect_log_kind(raw) == "pytest"
+    res = compress_log(raw, kind=kind)
+    assert res["kind"] == "pytest"
+    out_lines = res["output"].splitlines()
+    assert _SPL_GATE_BANNER in out_lines
+    assert _SPL_RECEIPT in out_lines
+    for failed in _SPL_FAILED_IDS:
+        assert f"  | {failed}" in out_lines
+    assert "  | 6 failed, 2 passed in 0.10s" in out_lines
+    assert "  | 8 passed in 0.10s" in out_lines
+    assert "  | unpatched_exit=1 patched_exit=0 views_guard_exit=0" in out_lines
+    assert "AssertionError: Expected 'disk_usage'" in res["output"]
+    assert "python 3.13.5 pytest 9.2.0" not in res["output"]
+    assert res["dropped_lines"] >= 1
+
+
+@pytest.mark.parametrize("kind", ["pytest", "auto"])
+def test_spl_wrapped_passing_only_run_keeps_summary_and_drops_dots(kind: str) -> None:
+    noise = [f"setup step {i} ok" for i in range(12)]
+    raw = _spl_wrap(
+        [
+            "python 3.13.5 pytest 9.2.0",
+            *noise,
+            "........                                                                 [100%]",
+            "8 passed in 0.10s",
+            *noise,
+        ]
+    )
+    assert detect_log_kind(raw) == "pytest"
+    res = compress_log(raw, kind=kind)
+    assert res["kind"] == "pytest"
+    out_lines = res["output"].splitlines()
+    assert _SPL_GATE_BANNER in out_lines
+    assert _SPL_RECEIPT in out_lines
+    assert "  | 8 passed in 0.10s" in out_lines
+    assert "[100%]" not in res["output"]
+    assert "setup step 0 ok" not in res["output"]
+
+
+def test_unwrapped_pytest_log_unchanged_and_pipe_prefix_needs_spl_banner() -> None:
+    # Control: the same child output without the SPL wrapper keeps the same verdict lines.
+    plain = "\n".join(_SPL_CHILD_LINES) + "\n"
+    res = compress_log(plain, kind="pytest")
+    out_lines = res["output"].splitlines()
+    for failed in _SPL_FAILED_IDS:
+        assert failed in out_lines
+    assert "6 failed, 2 passed in 0.10s" in out_lines
+    assert "8 passed in 0.10s" in out_lines
+    # The wrapper changes nothing about which child lines survive.
+    wrapped_child = [
+        ln[4:] for ln in compress_log(_spl_wrap(_SPL_CHILD_LINES), kind="pytest")["output"].splitlines()
+        if ln.startswith("  | ")
+    ]
+    assert wrapped_child == out_lines
+
+    # A "  | " prefix without the SPL banner is not a wrapper: mid-log pipe lines are
+    # classified as written, so the summary-shaped line is not promoted to a verdict.
+    filler = [f"plain line {i}" for i in range(10)]
+    piped = "\n".join(["  | 3 passed in 0.10s", "  | ....    [100%]", *filler]) + "\n"
+    piped_res = compress_log(piped, kind="pytest")
+    assert "3 passed in 0.10s" not in piped_res["output"]
+    assert detect_log_kind("\n".join(["  | ....    [100%]", *filler])) == "bash"

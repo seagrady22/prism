@@ -85,6 +85,10 @@ _FAILED_LINE_RE = re.compile(
 )
 _PRECOMMIT_PASS_RE = re.compile(r"^.+\.{4,}(?:Passed|Skipped|\(no files to check\)Skipped)\s*$")
 _GIT_PROGRESS_RE = re.compile(r"^(?:Enumerating|Counting|Compressing|Writing|Unpacking|Resolving)\s+(?:objects|deltas):")
+# SPL `run-job` wrapper: banner lines, child output prefixed with "  | ", then a receipt path.
+_SPL_BANNER_PREFIX = "=== [SPL-HOST v2 |"
+_SPL_CHILD_RE = re.compile(r"^  \|(?: |$)")
+_SPL_RECEIPT_PREFIX = "  Receipt: "
 
 
 def _strip_ansi_and_cr(text: str) -> str:
@@ -100,14 +104,35 @@ def _strip_ansi_and_cr(text: str) -> str:
     return "\n".join(out_lines)
 
 
+def _spl_child_views(lines: list[str]) -> list[str] | None:
+    """Return per-line classification views for SPL `run-job` output, else None.
+
+    SPL prefixes every line of the sandboxed child's output with "  | ", which
+    defeats the line-start-anchored classifiers. The prefix is only treated as
+    a wrapper when the SPL-HOST banner is present, so ordinary logs that happen
+    to contain leading pipes are left alone. Views are used for classification
+    only; the original lines are what gets emitted.
+    """
+    if not any(ln.startswith(_SPL_BANNER_PREFIX) for ln in lines):
+        return None
+    return [ln[4:] if _SPL_CHILD_RE.match(ln) else ln for ln in lines]
+
+
+def _is_spl_envelope_line(ln: str) -> bool:
+    """SPL gate banners and the receipt path are verdict/provenance lines: always keep."""
+    return ln.startswith(_SPL_BANNER_PREFIX) or ln.startswith(_SPL_RECEIPT_PREFIX)
+
+
 def detect_log_kind(text: str) -> str:
     """Heuristically classify stdout/stderr as pytest, compiler, diff, or bash."""
     sample = text[:12_000]
+    spl_views = _spl_child_views(sample.splitlines())
     if (
         "short test summary info" in sample
         or "=== FAILURES ===" in sample
         or re.search(r"\d+\s+passed\b.*\bin\s+\d+\.\d+s", sample)
         or _PYTEST_DOTS_RE.search(sample)
+        or (spl_views is not None and any(_PYTEST_SUMMARY_RE.match(v) or _PYTEST_DOTS_RE.match(v) for v in spl_views))
     ):
         return "pytest"
     if (
@@ -208,8 +233,14 @@ def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
     kept: list[str] = []
     dropped = 0
     in_failure_section = False
-    about_failures = _about_failures(lines)
-    for idx, ln in enumerate(lines):
+    # For SPL-wrapped output, classify on the unwrapped child line but emit the original.
+    views = _spl_child_views(lines)
+    about_failures = _about_failures(views if views is not None else lines)
+    for idx, raw in enumerate(lines):
+        if views is not None and _is_spl_envelope_line(raw):
+            kept.append(raw)
+            continue
+        ln = views[idx] if views is not None else raw
         stripped = ln.strip()
         if not stripped:
             if in_failure_section and kept and kept[-1] != "":
@@ -219,10 +250,10 @@ def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
             continue
         if re.match(r"^=+\s*(?:FAILURES|ERRORS|short test summary info)\s*=+$", stripped):
             in_failure_section = True
-            kept.append(ln)
+            kept.append(raw)
             continue
         if idx in about_failures:
-            kept.append(ln)
+            kept.append(raw)
             continue
         if _PYTEST_DOTS_RE.match(stripped) or _PYTEST_PASS_LINE_RE.match(stripped):
             dropped += 1
@@ -231,11 +262,11 @@ def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
             dropped += 1
             continue
         if in_failure_section or _PYTEST_SUMMARY_RE.match(ln):
-            kept.append(ln)
+            kept.append(raw)
             continue
         # Preserve the last 5 non-empty lines so final status/exit context is never lost
         if idx >= len(lines) - 5:
-            kept.append(ln)
+            kept.append(raw)
         else:
             dropped += 1
     return _collapse_repeats(kept), dropped
