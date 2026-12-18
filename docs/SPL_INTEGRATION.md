@@ -1,7 +1,7 @@
 # Sealed-Programmable Linux (`SPL`) & Prism Integration
 
 > **Navigation:** [Docs Hub](README.md) · [OSS Contribution Workflow](OSS_CONTRIBUTION_WORKFLOW.md) · [How Prism Works](how-prism-works.md) · [Agents & MCP Architecture](agents-and-mcp-architecture.md) · [Defensive Primitives](DEFENSIVE_PRIMITIVES.md) · [LLM Triad Audit](LLM_TRIAD_AUDIT.md) · [Roadmap](ROADMAP.md)  
-> **Companion Repositories:** `prism` (this repo — pre-LLM compression, AST defect scanning, Triad orchestration) · `prism-linux-test` (`SPL` dual-kernel execution & `Live Prism` witness) · `prism-package` (pinned audited overlays mounted at `/opt/prism-pkg`)
+> **Companion Repositories:** [`prism`](https://github.com/seagrady22/prism) (this repo — pre-LLM compression, AST defect scanning, Triad orchestration) · [`sealed-programmable-linux`](https://github.com/seagrady22/sealed-programmable-linux) (`SPL` dual-kernel execution & `Live Prism` witness) · `prism-package` (pinned audited overlays mounted at `/opt/prism-pkg`)
 
 Prism compresses and audits code **before** an LLM sees it. **Sealed-Programmable Linux (`SPL`)** is the companion execution plane built to run untrusted code, tests, and multi-agent workloads **after** the agent proposes a patch — with zero API keys inside guest VMs and physical-RAM runtime verification watching from outside Linux.
 
@@ -47,10 +47,10 @@ flowchart LR
 | Layer | Where It Lives | What It Enforces |
 |---|---|---|
 | **Pre-LLM Compression & Defect Plane** | `prism` (`prism/skeleton.py` + `lang_builtin.py` + `lang_registry.py`, `prism/defects.py` + `_defects_*`, `prism/mcp_server.py`, `prism/prompt_lint.py`, `prism/tag_team.py` + `_tag_team_*`) | Zero-dependency crystallized Core+Lenses (`72` files, `3.2 MiB`, `0` cycles): AST/structural skeletonization, Stage-1 defect & security-scar scanning (`scan_python_defects`), 4-part Signal-Dense Prompt Linter (`A 100/100`), and default `--runner triad` orchestration (fanning out read-only audits to **both** Claude and Codex / GPT-6.3 Astra). |
-| **Kernel A (`spl-linux`)** | `prism-linux-test/kernels/` | Mainline Linux `6.12.122` LTS (`MODULES=n`) with a built-in `security/policy_seal` LSM (`SPL-BPF-V2` metadata + verbatim SHA-256 allowlist rejecting CO-RE relocations and unbound map FDs), one-way `seal=1` latch, `BPF-LSM` credential Stopband (`lsm_spl_stopband`), allowlisted `sched_ext` schedulers, Landlock ABI v3, unprivileged `nobody` execution, `-nic none`, and **zero API keys in guest RAM**. |
-| **Kernel B (`spl-witness`)** | `prism-linux-test/kernels/spl-witness/` | `#![no_std]` `#![deny(unsafe_code)]` (outside a `263`-LOC HAL) ARM64 Rust witness (`115 KiB` ELF, zero POSIX, zero network). Independently verifies Kernel A's policy chain (`SPL-WIRE-V1`) and physical DRAM snapshots (`SPL-LIVE-V2`) so Linux never grades its own homework. |
-| **Live Prism (`SPL-LIVE-V2` + `BP_MID_ASYNC`)** | `prism-linux-test/spl-host/` | Host-driven QEMU `pmemsave` captures physical DRAM and vCPU registers at `BP1_POST_SEAL`, CSPRNG-jittered `BP_MID_ASYNC` (`15–55 ms`), and `BP2_POST_WORKLOAD_RAM_SERIAL_BIND`, hashing **9 pinned critical security `.text` pages (`36 KiB`, `9×` coverage)** empirically verified 4-way bit-for-bit identical across Apple Silicon HVF and QEMU TCG. |
-| **Scope Guard, Flavors & `/opt/prism-pkg` Overlay** | `prism-linux-test/spl-host/spl_host_v2.py`, `flavors.json`, `manifest.sha256.json`, `prism_pkg_bridge.py` | Fail-closed 10-key Measured Boot SHA-256 pinning, pinned Tier-3 runtime flavors (`python-dev`, `oss-untrusted`, `cpp-dev`, `cpp-oss`), audited read-only `/opt/prism-pkg` overlay (`--pkg-lock` strictly outside `--root`, EL1 Landlock RO), dual-VM Kill Switch, secret-proxy revocation, and SHA-256 hash-chained `host_forensic_ledger.jsonl`. |
+| **Kernel A (`spl-linux`)** | `sealed-programmable-linux/kernels/` | Mainline Linux `6.12.122` LTS (`MODULES=n`) with a built-in `security/policy_seal` LSM (`SPL-BPF-V2` metadata + verbatim SHA-256 allowlist rejecting CO-RE relocations and unbound map FDs), one-way `seal=1` latch, `BPF-LSM` credential Stopband (`lsm_spl_stopband`), allowlisted `sched_ext` schedulers, Landlock ABI v3, unprivileged `nobody` execution, `-nic none`, and **zero API keys in guest RAM**. |
+| **Kernel B (`spl-witness`)** | `sealed-programmable-linux/kernels/spl-witness/` | `#![no_std]` `#![deny(unsafe_code)]` (outside a `263`-LOC HAL) ARM64 Rust witness (`112.6 KiB` / `115,272 B` ELF, zero POSIX, zero network). Independently verifies Kernel A's policy chain (`SPL-WIRE-V1`) and physical DRAM snapshots (`SPL-LIVE-V2`) so Linux never grades its own homework. |
+| **Live Prism (`SPL-LIVE-V2` + `BP_MID_ASYNC`)** | `sealed-programmable-linux/spl-host/` | Host-driven QEMU `pmemsave` captures physical DRAM and vCPU registers at `BP1_POST_SEAL`, CSPRNG-jittered `BP_MID_ASYNC` (`15–55 ms`), and `BP2_POST_WORKLOAD_RAM_SERIAL_BIND`, hashing **9 pinned critical security `.text` pages (`36 KiB`, `9×` coverage)** empirically verified 4-way bit-for-bit identical across Apple Silicon HVF and QEMU TCG. |
+| **Scope Guard, Flavors & `/opt/prism-pkg` Overlay** | `sealed-programmable-linux/spl-host/spl_host_v2.py`, `flavors.json`, `manifest.sha256.json`, `prism_pkg_bridge.py` | Fail-closed 10-key Measured Boot SHA-256 pinning, cross-platform `--backend auto|native-hvf|native-kvm|native-tcg|docker-tcg`, pinned Tier-3 runtime flavors (`python-dev`, `oss-untrusted`, `cpp-dev`, `cpp-oss`), audited read-only `/opt/prism-pkg` overlay (`--pkg-lock` strictly outside `--root`, EL1 Landlock RO), dual-VM Kill Switch, secret-proxy revocation, and SHA-256 hash-chained `host_forensic_ledger.jsonl`. |
 
 ### Crystallized Prism `/opt/prism-pkg` Read-Only Overlay
 
@@ -103,31 +103,31 @@ SPL does **not** claim to beat minimalist static microVM kernels on tiny serverl
 
 ## 5. Using Prism With SPL
 
-From `prism` (standalone or paired with `prism-linux-test`):
+From `prism` (standalone or paired with [`sealed-programmable-linux`](https://github.com/seagrady22/sealed-programmable-linux)):
 
 ```bash
 # 1. Run default Triad audit (Claude + GPT-6.3 Astra together over prism-mcp)
 python3 -m prism.tag_team run --root /path/to/repo --paths file_a.py --workers 1 --exec \
   --task "Adversarial correctness and security review"
 
-# 2. Run an airgapped untrusted workload inside SPL (from sibling prism-linux-test repo)
-python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py run-job \
-  --flavor oss-untrusted --backend native-hvf \
+# 2. Run an airgapped untrusted workload inside SPL (works on Linux x86_64/arm64 & macOS via --backend auto)
+python3 /path/to/sealed-programmable-linux/spl-host/spl_host_v2.py run-job \
+  --flavor oss-untrusted --backend auto \
   --root /path/to/untrusted_bundle --paths src/ verify.py \
   --cmd "python3 /workspace/repo/verify.py"
 
 # 3. Mount the crystallized 72-file Prism Core+Lenses overlay RO at /opt/prism-pkg (0/256 input files spent on Prism)
 #    (--pkg-lock must live strictly outside --root)
-python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py run-job \
-  --flavor oss-untrusted --backend native-hvf \
+python3 /path/to/sealed-programmable-linux/spl-host/spl_host_v2.py run-job \
+  --flavor oss-untrusted --backend auto \
   --pkg-lock /path/to/host_locks/prism.lock.json \
   --root /path/to/untrusted_repo --paths src/ \
   --cmd 'PYTHONPATH=/opt/prism-pkg python3 -c "from prism.defects import scan_python_defects; print(scan_python_defects)"'
 
 # 4. List verified flavors, verify the host SHA-256 forensic ledger, and run 7/7 Kill-Switch probes
-python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py list-flavors
-python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py verify-ledger
-python3 /path/to/prism-linux-test/spl-host/spl_host_v2.py kill-test --backend native-hvf
+python3 /path/to/sealed-programmable-linux/spl-host/spl_host_v2.py list-flavors
+python3 /path/to/sealed-programmable-linux/spl-host/spl_host_v2.py verify-ledger
+python3 /path/to/sealed-programmable-linux/spl-host/spl_host_v2.py kill-test --backend auto
 ```
 
-For the complete kernel patchset, `#![no_std]` Rust witness source, 43-flavor taxonomy, and raw benchmark logs, see `docs/WHITEPAPER.md` and `AGENTS.md` in the companion `prism-linux-test` repository.
+For the complete kernel patchset, `#![no_std]` Rust witness source, Linux community letter, 43-flavor taxonomy, prebuilt ARM64 release tarball, and raw benchmark logs, see [`seagrady22/sealed-programmable-linux`](https://github.com/seagrady22/sealed-programmable-linux) (`docs/NOTE_TO_LINUX_COMMUNITY.md`, `docs/WHITEPAPER.md`, and `README.md`).
