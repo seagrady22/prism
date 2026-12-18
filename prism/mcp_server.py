@@ -4135,6 +4135,18 @@ def _tool_text_response(payload: dict[str, Any], *, is_error: bool = False) -> d
 MAX_STDIO_LINE_BYTES = 4_000_000
 
 
+def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
+    """Make a standard stream speak UTF-8, as MCP requires.
+
+    Windows opens pipes in its ANSI code page, which has no arrow or warning sign, so a reply
+    holding one ended the server. ``errors`` is explicit because ``reconfigure`` resets it to ``strict``.
+    """
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8", errors=errors)
+    return stream
+
+
 def serve_stdio(
     server: PrismMCPServer | None = None,
     *,
@@ -4143,8 +4155,9 @@ def serve_stdio(
 ) -> int:
     """Run the newline-delimited JSON-RPC 2.0 MCP server loop over stdio until EOF."""
     srv = server if server is not None else PrismMCPServer()
-    in_stream = stdin if stdin is not None else sys.stdin
-    out_stream = stdout if stdout is not None else sys.stdout
+    # A bad byte becomes a parse error and a lone surrogate a JSON escape: neither ends the session.
+    in_stream = stdin if stdin is not None else _utf8_stdio(sys.stdin, "replace")
+    out_stream = stdout if stdout is not None else _utf8_stdio(sys.stdout, "backslashreplace")
 
     def _emit(payload: dict[str, Any]) -> bool:
         try:
