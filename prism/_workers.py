@@ -1,21 +1,26 @@
 """Start and stop the tools Prism runs as workers, on Windows as well as on POSIX.
 
-Windows differs in four ways that matter here. It has no process group to signal. A tool installed
+Windows differs in five ways that matter here. It has no process group to signal. A tool installed
 with npm is a batch file there, which ``subprocess`` does not find by name. ``cmd.exe`` reads a batch
-file's arguments before the tool does. And a backslash separates folders instead of escaping.
+file's arguments before the tool does. It cannot work in a network folder without a drive letter. And
+a backslash separates folders instead of escaping.
 """
 from __future__ import annotations
 
+import ntpath
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
 import signal
+import string
 import struct
 import subprocess
 import threading
 from typing import Any, Sequence
+
+from prism._safe_io import _plain_form
 
 __all__ = ["Workers", "find_program", "resolve_argv", "split_command", "stop_worker"]
 
@@ -102,6 +107,64 @@ def resolve_argv(argv: Sequence[str]) -> list[str] | str:
         return [program, *args[1:]]
     direct = _npm_target(program)
     return [*direct, *args[1:]] if direct else _batch_command(program, args[1:])
+
+
+def _network_drives() -> list[tuple[str, str]]:
+    r"""The drive letters of network folders, such as ``("Z:", r"\\server\share")``. Windows tells without asking the server."""
+    drives: list[tuple[str, str]] = []
+    try:
+        import ctypes
+
+        folder_of = ctypes.WinDLL("mpr").WNetGetConnectionW
+        folder_of.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32))
+        folder_of.restype = ctypes.c_uint32
+        for letter in string.ascii_uppercase:
+            size = ctypes.c_uint32(1024)
+            folder = ctypes.create_unicode_buffer(size.value)
+            rc = folder_of(f"{letter}:", folder, ctypes.byref(size))
+            if rc == 234 and size.value > 0:  # ERROR_MORE_DATA
+                folder = ctypes.create_unicode_buffer(size.value)
+                rc = folder_of(f"{letter}:", folder, ctypes.byref(size))
+            if rc == 0:
+                share = folder.value.rstrip("\\")
+                if share:
+                    drives.append((f"{letter}:", share))
+    except (ImportError, AttributeError, OSError):
+        pass
+    return drives
+
+
+def _folder_to_work_in(folder: str, *, batch_file: bool) -> str:
+    r"""``folder`` the way ``cmd.exe`` can work in it: ``\\server\share\shop`` as ``Z:\shop``.
+
+    Started in the first form, ``cmd.exe`` takes the Windows folder instead and runs a batch file there. Any other
+    tool works in either form, but what it starts through ``cmd.exe`` in turn does not, such as ``npm test``.
+    """
+    folder = _plain_form(folder)
+    if folder.startswith("//"):
+        folder = folder.replace("/", "\\")
+    if folder[:8].upper() == "\\\\?\\UNC\\":
+        unc = "\\\\" + folder[8:]
+    elif folder.startswith(("\\\\?\\", "\\\\.\\")):
+        return folder  # local extended-length or device path, not a network share
+    elif folder.startswith("\\\\"):
+        unc = folder
+    else:
+        return folder
+    matches: list[tuple[int, str]] = []
+    for letter, raw_share in _network_drives():
+        share = raw_share.rstrip("\\")
+        if not share:
+            continue
+        rest = unc[len(share) :]
+        if unc[: len(share)].lower() == share.lower() and rest[:1] in ("", "\\"):
+            matches.append((len(share), letter + (rest or "\\")))
+    if matches:
+        return max(matches, key=lambda item: item[0])[1]
+    if batch_file:
+        share = ntpath.splitdrive(unc)[0]
+        raise OSError(f'cmd.exe cannot work in a network folder without a drive letter. This gives it one: net use * "{share}"')
+    return folder
 
 
 def _split_windows(text: str) -> list[str]:
@@ -267,6 +330,8 @@ class Workers:
     def start(self, argv: Sequence[str] | str, **options: Any) -> subprocess.Popen[Any]:
         """``subprocess.Popen`` in a session of its own, so that ``stop_worker`` reaches everything it starts."""
         options = {**options, "start_new_session": True}
+        if _WINDOWS and options.get("cwd"):
+            options["cwd"] = _folder_to_work_in(str(options["cwd"]), batch_file=isinstance(argv, str))
         with self._lock:
             if self.stopped:
                 raise OSError("the run was stopped before this worker started")
