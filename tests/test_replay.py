@@ -545,6 +545,18 @@ def test_codex_commands_are_told_apart_by_what_was_typed(shell: str) -> None:
     assert _typed_command(r"cmd.exe /c type src\pay.py") == r"type src\pay.py"
 
 
+@pytest.mark.parametrize("quoted, typed", [  # as the library quotes them that Codex uses, shlex 1.3 for Rust
+    (r'"type src\\pay.py"', r"type src\pay.py"),
+    (r"""'$text = type src'"\\pay.py; "'$text.Length'""", r"$text = type src\pay.py; $text.Length"),
+    (r''''type "$dir'"\\pay.py\""''', r'type "$dir\pay.py"'),
+    (r'''"type \"src\\pay.py\" | Select-String 'rate'"''', r"""type "src\pay.py" | Select-String 'rate'"""),
+    (r'''"'src\\run me.cmd'"''', r"'src\run me.cmd'"),
+])
+def test_a_command_is_read_the_way_codex_quotes_it_on_windows(quoted: str, typed: str) -> None:
+    shell = r'''"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '''
+    assert _typed_command(shell + quoted) == typed
+
+
 def test_parse_codex_stream_line_tracks_usage_and_watchdog() -> None:
     """Codex JSONL streaming feeds Watchdog and normalizes cumulative/cached token usage."""
     wd = TrajectoryWatchdog(goal="fix billing bug")

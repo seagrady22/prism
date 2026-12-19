@@ -946,6 +946,8 @@ _CODEX_SHELLS: frozenset[str] = frozenset(
     {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "pwsh", "powershell", "cmd"}
 )
 
+_QUOTED_RX = re.compile(r'''"(?:[^"\\]|\\.)*"?|'[^']*'?''')
+
 
 def _strip_outer_quotes(tok: str) -> str:
     if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
@@ -955,8 +957,10 @@ def _strip_outer_quotes(tok: str) -> str:
 
 def _typed_command(command: str) -> str:
     """The command without the shell around it, with which Codex reports it. On Windows that is a path of about 60 characters."""
+    # Codex quotes each word with a backslash in it and doubles the backslash. One outside of quotes is meant as it stands
+    quoted = "\\" not in _QUOTED_RX.sub("", command)
     try:
-        parts = shlex.split(command, posix=False)
+        parts = shlex.split(command, posix=quoted)
     except ValueError:  # not a shell and its switch
         return command
     if len(parts) < 3:
@@ -967,7 +971,7 @@ def _typed_command(command: str) -> str:
     for idx in range(1, len(parts) - 1):
         if parts[idx].lower() in ("-command", "/c", "-lc", "-c"):
             rest = parts[idx + 1 :]
-            return _strip_outer_quotes(rest[0]) if len(rest) == 1 else " ".join(rest)
+            return _strip_outer_quotes(rest[0]) if len(rest) == 1 and not quoted else " ".join(rest)
     return command
 
 
