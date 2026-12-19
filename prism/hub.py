@@ -145,17 +145,30 @@ def start_broker_process(
     reader.start()
     reader.join(startup_timeout)
     if not ports:
+        err = ""
         try:
-            proc.wait(timeout=0 if reader.is_alive() else 3)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
             try:
-                proc.wait(timeout=3)
+                proc.wait(timeout=0 if reader.is_alive() else 3)
             except subprocess.TimeoutExpired:
-                proc.kill()
-            raise TimeoutError("Timed out waiting for the broker to bind its port") from None
-        err = proc.stderr.read() if proc.stderr else ""
-        raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+                raise TimeoutError("Timed out waiting for the broker to bind its port") from None
+            err = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
+        finally:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
     bound_port = ports[0]
 
     token_file = _token_path((state_dir or repo_root / ".prism_hub").resolve(), bound_port)

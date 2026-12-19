@@ -165,8 +165,8 @@ def test_replay_multi_horizon_output_sets_and_patch_delta(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     out_sets = [
-        OutputSetSpec(name="O1_v1", commit=v1_sha, inject_files=("test_calc.py",), verify_cmd=f"{sys.executable} -m pytest -q test_calc.py"),
-        OutputSetSpec(name="O2_skeptic", commit=v2_sha, inject_files=("test_calc.py",), verify_cmd=f"{sys.executable} -m pytest -q test_calc.py"),
+        OutputSetSpec(name="O1_v1", commit=v1_sha, inject_files=("test_calc.py",), verify_cmd=f'"{sys.executable}" -m pytest -q test_calc.py'),
+        OutputSetSpec(name="O2_skeptic", commit=v2_sha, inject_files=("test_calc.py",), verify_cmd=f'"{sys.executable}" -m pytest -q test_calc.py'),
     ]
     res = run_replay_suite(
         repo,

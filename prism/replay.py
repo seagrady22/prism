@@ -1108,39 +1108,45 @@ def _run_backend_stage(
         stdout = proc_obj.stdout
         assert stdout is not None
         chunks: queue.SimpleQueue[bytes] = queue.SimpleQueue()
+        stop_pump = threading.Event()
 
         def _pump() -> None:  # a thread, because select() cannot wait on a pipe on Windows
             chunk = b"."
-            while chunk:
+            while chunk and not stop_pump.is_set():
                 try:
                     chunk = stdout.read1(4096)
                 except (OSError, ValueError):
                     chunk = b""
+                if stop_pump.is_set():
+                    break
                 chunks.put(chunk)
 
         threading.Thread(target=_pump, daemon=True).start()
         buf = b""
         ended = False
-        while True:
-            while b"\n" in buf:
-                raw_ln, buf = buf.split(b"\n", 1)
-                yield (raw_ln + b"\n").decode("utf-8", errors="replace")
-            rem = dl - time.monotonic()
-            if rem <= 0:
-                yield None
-                return
-            try:
-                chunk = chunks.get(timeout=min(0.25, rem))
-            except queue.Empty:
-                if not ended:
-                    ended = proc_obj.poll() is not None
-                    continue
-                chunk = b""  # it ended and went quiet, though something it started still holds the pipe
-            if not chunk:
-                if buf:
-                    yield buf.decode("utf-8", errors="replace")
-                return
-            buf += chunk
+        try:
+            while True:
+                while b"\n" in buf:
+                    raw_ln, buf = buf.split(b"\n", 1)
+                    yield (raw_ln + b"\n").decode("utf-8", errors="replace")
+                rem = dl - time.monotonic()
+                if rem <= 0:
+                    yield None
+                    return
+                try:
+                    chunk = chunks.get(timeout=min(0.25, rem))
+                except queue.Empty:
+                    if not ended:
+                        ended = proc_obj.poll() is not None
+                        continue
+                    chunk = b""  # it ended and went quiet, though something it started still holds the pipe
+                if not chunk:
+                    if buf:
+                        yield buf.decode("utf-8", errors="replace")
+                    return
+                buf += chunk
+        finally:
+            stop_pump.set()
 
     def _end(proc_obj: subprocess.Popen[bytes]) -> None:
         """Stop a worker early. On Windows that has to reach what it started too: an npm tool is a program behind another."""
@@ -1148,6 +1154,33 @@ def _run_backend_stage(
             stop_worker(proc_obj)
         else:
             proc_obj.terminate()
+
+    def _finish_proc(
+        proc_obj: subprocess.Popen[bytes],
+        dl: float,
+        was_aborted: bool,
+        reason: str,
+    ) -> tuple[bool, str]:
+        if not was_aborted:
+            rem = max(0.05, dl - time.monotonic())
+            try:
+                proc_obj.wait(timeout=rem)
+                return was_aborted, reason
+            except subprocess.TimeoutExpired:
+                was_aborted = True
+                reason = f"timeout:{timeout_seconds}s"
+                _end(proc_obj)
+        try:
+            proc_obj.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            _end(proc_obj)
+            if proc_obj.poll() is None:
+                proc_obj.kill()
+            try:
+                proc_obj.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        return was_aborted, reason
 
     if custom_agent_cmd:
         cmd = list(custom_agent_cmd)
@@ -1193,11 +1226,7 @@ def _run_backend_stage(
                 trip_reason = f"timeout:{timeout_seconds}s"
                 _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "claude":
@@ -1259,11 +1288,7 @@ def _run_backend_stage(
                 trip_reason = f"timeout:{timeout_seconds}s"
                 _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "agy":
@@ -1330,11 +1355,7 @@ def _run_backend_stage(
                 trip_reason = f"timeout:{timeout_seconds}s"
                 _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "codex":
@@ -1401,11 +1422,7 @@ def _run_backend_stage(
                 trip_reason = f"timeout:{timeout_seconds}s"
                 _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     raise ValueError(f"Unsupported agent_backend: {backend!r}")

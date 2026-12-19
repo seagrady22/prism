@@ -354,15 +354,37 @@ def test_replay_stops_an_agent_and_what_it_started_on_windows(
     stop = stop_worker
 
     def note_then_stop(proc):
-        links.extend(server.accept()[0] for _ in range(2))
-        stop(proc)
+        try:
+            links.extend(server.accept()[0] for _ in range(2))
+        finally:
+            stop(proc)
 
     monkeypatch.setattr("prism.replay.stop_worker", note_then_stop)
+    try:
+        res = run_replay_suite(
+            repo, "HEAD", [ReplayArm(name="slow", prompt="do work")], timeout_seconds=1, verbose=False,
+            custom_agent_cmd=[sys.executable, str(script), str(server.getsockname()[1])],
+        )[0]
+        assert res.watchdog_reasons == ("timeout:1s",)
+        assert [_ended(link) for link in links] == [True, True]
+    finally:
+        for link in links:
+            link.close()
+
+
+def test_replay_enforces_timeout_even_if_worker_closes_stdout_early(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _touch(repo / "calc.py", "def f():\n    return 1\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.local"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "base"]):
+        subprocess.run([*git, *args], cwd=repo, check=True)
+    quiet_sleeper = _touch(
+        tmp_path / "close_and_sleep.py",
+        "import os, time\nos.close(1)\nos.close(2)\ntime.sleep(10)\n",
+    )
     res = run_replay_suite(
-        repo, "HEAD", [ReplayArm(name="slow", prompt="do work")], timeout_seconds=1, verbose=False,
-        custom_agent_cmd=[sys.executable, str(script), str(server.getsockname()[1])],
+        repo, "HEAD", [ReplayArm(name="quiet", prompt="do work")], timeout_seconds=1, verbose=False,
+        custom_agent_cmd=[sys.executable, str(quiet_sleeper)],
     )[0]
+    assert res.watchdog_aborted is True
     assert res.watchdog_reasons == ("timeout:1s",)
-    assert [_ended(link) for link in links] == [True, True]
-    for link in links:
-        link.close()
