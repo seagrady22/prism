@@ -1943,19 +1943,18 @@ def _walk(path: Path) -> Iterator[Path]:
         return
     try:
         root_res = path.resolve()
-        candidates = sorted(files_below(path, lambda name: name in _SKIP_DIRS or name.startswith(".")))
+        candidates = sorted(
+            p
+            for p in files_below(path, lambda name: name in _SKIP_DIRS or name.startswith("."))
+            if p.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES or p.name in SUPPORTED_SKELETON_FILENAMES
+        )
     except OSError:
         return
     for p in candidates:
-        rel_parts = p.relative_to(path).parts
-        if any(part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]):
-            continue
         try:
             if not p.is_file() or _is_blocked(p):
                 continue
         except OSError:
-            continue
-        if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES and p.name not in SUPPORTED_SKELETON_FILENAMES:
             continue
         try:
             resolved = p.resolve()

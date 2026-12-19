@@ -1794,7 +1794,7 @@ def audit_yaml_task_saturation(tasks_root: str | Path) -> dict[str, Any]:
     families: Counter[str] = Counter()
 
     for fp in files_below(root_p):
-        if not fp.is_file() or fp.suffix.lower() not in _YAML_SUFFIXES:
+        if fp.suffix.lower() not in _YAML_SUFFIXES or not fp.is_file():
             continue
         rel = fp.relative_to(root_p).as_posix()
         total += 1

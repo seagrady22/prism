@@ -9,6 +9,7 @@ symbol for full backwards compatibility.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import importlib
 import io
 from pathlib import Path
@@ -144,15 +145,16 @@ def _stem(word: str) -> str:
     return word
 
 
+@lru_cache(maxsize=1 << 15)
+def _ident_terms(ident: str) -> frozenset[str]:
+    """Stems of one identifier. A project uses the same names over and over, so they are kept."""
+    words = (part.lower().strip("_") for part in (ident, *_IDENT_PARTS_RX.split(ident)))
+    return frozenset(_stem(word) for word in words if len(word) >= 3 and word not in _TASK_STOP)
+
+
 def _terms(text: str) -> set[str]:
     """Stems of the words of 3+ letters, with identifiers also split at `_` and camelCase."""
-    out: set[str] = set()
-    for ident in _IDENT_RX.findall(text):
-        for part in (ident, *_IDENT_PARTS_RX.split(ident)):
-            word = part.lower().strip("_")
-            if len(word) >= 3 and word not in _TASK_STOP:
-                out.add(_stem(word))
-    return out
+    return set().union(*map(_ident_terms, set(_IDENT_RX.findall(text))))
 
 
 def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:

@@ -135,6 +135,28 @@ def test_a_walk_never_opens_a_folder_it_leaves_out(
     assert opened and not opened_skipped
 
 
+@pytest.mark.parametrize(
+    "walk",
+    [
+        pytest.param(lambda root: list(skeleton._walk(root)), id="map"),
+        pytest.param(lambda root: cli._collect_xray_sources(root), id="xray"),
+        pytest.param(lambda root: autocomplete._collect_blind_sources(root), id="autocomplete"),
+        pytest.param(lambda root: list(eidophone._iter_repo_files(root, None, 99)), id="eidophone"),
+        pytest.param(lambda root: py_to_cpp_tagger.tag_repo_for_py_to_cpp("p", root), id="py-to-cpp"),
+        pytest.param(lambda root: func_chem.analyze_paths_chemistry([root]), id="chem"),
+    ],
+)
+def test_a_walk_asks_the_disk_only_about_files_it_can_read(project: Path, monkeypatch: pytest.MonkeyPatch, walk: Callable[[Path], Any]) -> None:
+    """A data folder can hold 200,000 files, and Windows needs a moment to answer for each of them."""
+    (project / "photo.bin").write_bytes(b"\0")
+    asked: list[str] = []
+    for question in ("is_file", "is_symlink", "stat", "resolve"):
+        real = getattr(Path, question)
+        monkeypatch.setattr(Path, question, lambda self, *args, _real=real, **kw: asked.append(self.name) or _real(self, *args, **kw))
+    walk(project)
+    assert "app.py" in asked and "photo.bin" not in asked
+
+
 def test_files_below_honors_falsey_skip_callable(tmp_path: Path) -> None:
     """A callable skip object with __bool__ returning False must still prune matching folders."""
     from prism._safe_io import files_below
