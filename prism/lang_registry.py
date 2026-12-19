@@ -2549,7 +2549,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = (
 #: Endings that mostly hold something else are left out, such as `.d` (gcc's dependency lists) and `.pro` (Qt projects).
 PROGRAM_SUFFIXES: frozenset[str] = frozenset(
     ".py .pyw .pyi .pyx .pxd .js .jsx .mjs .cjs .ts .tsx .mts .cts .coffee .vue .svelte .astro "
-    ".c .h .cc .hh .cpp .hpp .cxx .hxx .ino .m .mm .rs .go .swift .zig .nim .cr .odin .vala .hx .gd "
+    ".c .h .cc .hh .cpp .hpp .cxx .hxx .inl .ino .m .mm .rs .go .swift .zig .nim .cr .odin .vala .hx .gd "
     ".cs .csx .vb .fs .fsi .fsx .razor .cshtml .vbhtml .xaml .axaml .asp .aspx .ascx .ashx .asmx .master "
     ".vbs .vba .bas .cls .frm .ctl .wsf .hta .ahk .ahk2 .au3 .iss .nsi .nsh "
     ".pas .dpr .dpk .lpr .pp .prg .mq4 .mq5 .mqh .abap .al .apex .trigger .cfm .cfc "
