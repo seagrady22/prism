@@ -91,6 +91,34 @@ def test_a_walk_stays_out_of_what_dotnet_makes(tmp_path: Path, walk: Callable[[P
         assert len([file for file in walk(tmp_path / asked_for) if str(file).endswith(".py")]) == 1
 
 
+@every_walk
+def test_a_walk_stays_out_of_python_packages(tmp_path: Path, walk: Callable[[Path], Any]) -> None:
+    """A virtual environment can have any name, and the project's own folder can be one. A Python that was unpacked into it has packages too."""
+    written = ["app.py", "pages/site.py"]
+    installed = [
+        "shopenv/Lib/site-packages/pip/main.py",
+        "shopenv/Scripts/activate_this.py",
+        "py312/Lib/json/decoder.py",
+        "python_embedded/Lib/site-packages/numpy/core.py",
+    ]
+    for file in [*written, *installed, "shopenv/pyvenv.cfg", "py312/conda-meta/history"]:
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).write_text("x = 1\n", encoding="utf-8")
+    assert sorted(_rel_posix(tmp_path, file) for file in walk(tmp_path) if str(file).endswith(".py")) == written
+    for asked_for, files in (("shopenv", 1), ("shopenv/Lib/site-packages", 1), ("py312", 1), ("python_embedded/Lib/site-packages", 1)):
+        assert len([file for file in walk(tmp_path / asked_for) if str(file).endswith(".py")]) == files
+    (tmp_path / "pyvenv.cfg").write_text("home = C:/Python314\n", encoding="utf-8")
+    assert sorted(_rel_posix(tmp_path, file) for file in walk(tmp_path) if str(file).endswith(".py")) == written
+
+
+def test_chem_looks_at_the_projects_own_code(tmp_path: Path) -> None:
+    for file in ("pay.py", ".venv/pip.py", ".git/hook.py", "node_modules/gyp/input.py", "build/lib/pay.py", "__pycache__/pay.py"):
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).write_text("def pay(x):\n    return x + 1\n", encoding="utf-8")
+    assert func_chem.analyze_paths_chemistry([tmp_path])["molecule_count"] == 1
+    assert func_chem.analyze_paths_chemistry([tmp_path / "build"])["molecule_count"] == 1
+
+
 def test_counts_leave_linked_folders_out(project: Path) -> None:
     assert func_chem.analyze_paths_chemistry([project])["molecule_count"] == 2
     assert py_to_cpp_tagger.tag_repo_for_py_to_cpp("p", project)["py_files_scanned"] == 2

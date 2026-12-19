@@ -535,18 +535,19 @@ def walk_folders(top: str | Path, onerror: Callable[[OSError], object] | None = 
     """``os.walk`` that follows no link. That one leaves symlinks alone but follows junctions, also around a loop.
 
     It also stays out of what .NET puts into a project: what it built, and the packages NuGet unpacked there.
+    The same goes for Python's packages: a virtual environment, whatever its name, and any ``site-packages``.
     """
     top = os.fspath(top)
     for here, folders, files in os.walk(top, onerror=onerror):
         if here != top:
             marker = f"{os.path.basename(here)}.nupkg".casefold()
-            if any(name.casefold() == marker for name in files):
+            if "pyvenv.cfg" in files or "conda-meta" in folders or any(name.casefold() == marker for name in files):
                 folders.clear()
                 continue
         built = {name for name in folders if name.lower() in ("bin", "obj")}
         if built and not any(name.lower().endswith(_DOTNET_PROJECTS) for name in files):
             built.clear()
-        folders[:] = [name for name in folders if name not in built and not _is_junction(os.path.join(here, name))]
+        folders[:] = [name for name in folders if name not in built and name != "site-packages" and not _is_junction(os.path.join(here, name))]
         yield here, folders, files
 
 
