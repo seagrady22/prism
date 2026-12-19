@@ -631,12 +631,35 @@ def test_a_network_folder_in_a_task_is_not_opened(monkeypatch: pytest.MonkeyPatc
     from prism import _safe_io
 
     looked: list[str] = []
-    typed = ["prism", "--task", r"\\evil.invalid\share\*.py", "//evil.invalid/share/?", "~"]
+    typed = [
+        "prism",
+        "--task", "*",
+        "--cmd-template", "a?",
+        "-?",
+        r"  \\evil.invalid\share\*.py",
+        r"\\evil.invalid\share\*.py",
+        "//evil.invalid/share/?",
+        r"--out-dir=~\briefs",
+        "~",
+    ]
     monkeypatch.setattr(sys, "argv", list(typed))
     monkeypatch.setattr(os, "name", "nt")
-    monkeypatch.setattr(_safe_io.glob, "glob", lambda pattern, **_: looked.append(pattern) or [])
+    monkeypatch.setattr(_safe_io.os.path, "expanduser", lambda p: p.replace("~", "/fakehome", 1))
+    monkeypatch.setattr(_safe_io.glob, "glob", lambda pattern, **_: looked.append(pattern) or ["matched.py"])
     _safe_io._expand_arguments()
-    assert (sys.argv[:-1], looked) == (typed[:-1], [])
+    assert looked == []
+    assert sys.argv[:-2] == typed[:-2]
+    assert sys.argv[-2:] == [r"--out-dir=/fakehome\briefs", "/fakehome"]
+
+    # Leading-dash glob matches are disambiguated, and glob errors fall back cleanly to the typed argument
+    monkeypatch.setattr(sys, "argv", ["prism", "*.py", "bad\x00*"])
+    def _fake_glob(pattern: str, **_: object) -> list[str]:
+        if "\x00" in pattern:
+            raise ValueError("embedded null byte")
+        return ["-flag.py", "ok.py"]
+    monkeypatch.setattr(_safe_io.glob, "glob", _fake_glob)
+    _safe_io._expand_arguments()
+    assert sys.argv == ["prism", os.path.join(".", "-flag.py"), "ok.py", "bad\x00*"]
 
 
 def test_arguments_cmd_would_change_are_refused_not_passed() -> None:
