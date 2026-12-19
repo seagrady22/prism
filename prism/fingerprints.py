@@ -490,7 +490,7 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
             raw_model = ""
             raw_runner = "claude"
             if wid in raw_by_worker:
-                raw_txt = raw_by_worker[wid].read_text(encoding="utf-8", errors="replace").strip()
+                raw_txt = read_text_file(raw_by_worker[wid]).strip()
                 if raw_txt.startswith("{"):
                     try:
                         obj = json.loads(raw_txt)

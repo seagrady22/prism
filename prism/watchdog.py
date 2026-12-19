@@ -417,18 +417,23 @@ def format_escalation_card(
 
 
 def _extract_msg_text(msg: Mapping[str, Any]) -> str:
-    c = msg.get("content")
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        parts = []
-        for blk in c:
-            if isinstance(blk, dict):
-                parts.append(_extract_msg_text(blk))
-            elif isinstance(blk, str):
-                parts.append(blk)
-        return "\n".join(parts)
-    return str(msg.get("text") or c or "")
+    parts: list[str] = []
+    stack: list[Any] = [msg]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            parts.append(cur)
+        elif isinstance(cur, Mapping):
+            c = cur.get("content")
+            if isinstance(c, str):
+                parts.append(c)
+            elif isinstance(c, list):
+                stack.extend(reversed(c))
+            elif isinstance(c, Mapping):
+                stack.append(c)
+            else:
+                parts.append(str(cur.get("text") or c or ""))
+    return "\n".join(parts)
 
 
 def analyze_trajectory(
@@ -445,15 +450,30 @@ def analyze_trajectory(
 
     for msg in messages:
         role = str(msg.get("role") or msg.get("sender") or "unknown")
+        norm_role = role.strip().lower()
         content = msg.get("content")
-        if isinstance(content, list) and any(isinstance(blk, dict) and blk.get("type") == "tool_result" for blk in content):
-            role = "tool"  # in Claude's format, what a tool answered is a message of the user
-        txt = _extract_msg_text(msg)
-        v = wd.observe(role, txt)
-        if v.status == "trip" and first_trip_turn is None:
-            first_trip_turn = v.assistant_turns
-            first_trip_cum_tokens = v.cumulative_input_tokens
-            first_trip_reasons = v.reasons
+        if (
+            norm_role in ("user", "human")
+            and isinstance(content, list)
+            and any(isinstance(blk, Mapping) and blk.get("type") == "tool_result" for blk in content)
+        ):
+            # In Claude's format, tool results arrive in a user message; observe tool results
+            # and any accompanying human text separately so neither pollutes the other.
+            tool_blocks = [blk for blk in content if isinstance(blk, Mapping) and blk.get("type") == "tool_result"]
+            user_blocks = [blk for blk in content if not (isinstance(blk, Mapping) and blk.get("type") == "tool_result")]
+            observations: list[tuple[str, str]] = [("tool", _extract_msg_text({"content": tool_blocks}))]
+            user_txt = _extract_msg_text({"content": user_blocks})
+            if user_txt.strip():
+                observations.append((role, user_txt))
+        else:
+            observations = [(role, _extract_msg_text(msg))]
+
+        for obs_role, txt in observations:
+            v = wd.observe(obs_role, txt)
+            if v.status == "trip" and first_trip_turn is None:
+                first_trip_turn = v.assistant_turns
+                first_trip_cum_tokens = v.cumulative_input_tokens
+                first_trip_reasons = v.reasons
 
     final = wd.verdict()
     saved_tokens = (
@@ -492,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         print(f"error: {args.trajectory_json} is not JSON: {exc}", file=sys.stderr)
         return 1
     msgs = raw["messages"] if isinstance(raw, dict) and "messages" in raw else raw

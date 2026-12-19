@@ -35,6 +35,7 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
     import msvcrt
 
+from prism._safe_io import open_text
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
@@ -394,7 +395,7 @@ def load_audit_entries(path: str | Path) -> list[dict[str, Any]]:
     if not p.is_file():
         return []
     entries: list[dict[str, Any]] = []
-    with p.open("r", encoding="utf-8", errors="replace") as fh:
+    with open_text(p) as fh:
         for ln in fh:
             s = ln.strip()
             if not s:
@@ -426,7 +427,7 @@ def verify_audit_chain(path: str | Path) -> AuditChainVerification:
     last_ts = ""
     models: set[str] = set()
 
-    with p.open("r", encoding="utf-8", errors="replace") as fh:
+    with open_text(p) as fh:
         for line_no, raw in enumerate(fh, start=1):
             s = raw.strip()
             if not s:

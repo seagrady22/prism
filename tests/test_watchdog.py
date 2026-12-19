@@ -95,6 +95,48 @@ def test_a_tool_that_answers_the_same_again_and_again_is_a_loop_in_claudes_forma
     assert "last_tool: def rate(hours): return hours * 42" in res["state_packet_reset"]
 
 
+def test_mixed_user_text_and_tool_result_blocks_are_observed_separately() -> None:
+    # Repeated user reminder prose beside distinct tool outputs must not trigger a false tool loop,
+    # and the user's goal text must still be captured instead of discarded into the tool turn.
+    msgs = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "content": f"unique_module_{i} distinct_symbol_{i} value_{i} alpha_{i}"},
+                {"type": "text", "text": "Keep debugging billing tax rounding carefully without breaking existing exports."},
+            ],
+        }
+        for i in range(4)
+    ]
+    res = analyze_trajectory(msgs)
+    assert res["verdict"]["tool_turns"] == 4
+    assert res["verdict"]["stuck_tool_loops"] == 0
+    assert "1. Goal: Keep debugging billing tax rounding" in res["state_packet_reset"]
+
+
+def test_assistant_message_with_tool_result_block_stays_assistant() -> None:
+    msg = {"role": "assistant", "content": [{"type": "tool_result", "content": "def rate(hours): return hours * 42"}]}
+    res = analyze_trajectory([msg] * 3)
+    assert res["verdict"]["assistant_turns"] == 3
+    assert res["verdict"]["tool_turns"] == 0
+
+
+def test_deeply_nested_content_and_json_do_not_raise_recursion_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    nested: dict[str, object] = {"type": "text", "text": "leaf_symbol_value_123"}
+    for _ in range(1500):
+        nested = {"content": [nested]}
+    res = analyze_trajectory([{"role": "assistant", "content": [nested]}])
+    assert res["verdict"]["assistant_turns"] == 1
+
+    deep_json = tmp_path / "deep.json"
+    deep_json.write_text("[" * 2500 + "]" * 2500, encoding="utf-8")
+    assert main([str(deep_json)]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("error: ") and "deep.json" in error and error.count("\n") == 1
+
+
 @pytest.mark.parametrize("content", ["Copying pay.txt", "", "42", '["a"]', '{"a": 1}'])
 def test_a_file_without_messages_ends_with_one_line_and_no_traceback(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str
