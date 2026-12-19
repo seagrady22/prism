@@ -56,15 +56,39 @@ _TASK_STOP = _COMMON_STOP | frozenset({
 })
 _UPPER, _LOWER = "A-ZΑ-ΩЀ-Я", "a-zα-ωа-џ"  # of text that went through `plain_words`
 _IDENT_RX = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
-_ANY_IDENT_RX = re.compile(r"[^\W\d_]\w*")  # slower, so only for text that needs it
 _IDENT_PARTS_RX = re.compile(rf"_+|(?<=[{_LOWER}0-9])(?=[{_UPPER}])")
 _NOT_ASCII_RX = re.compile(r"[^\x00-\x7f]+")
-_ACCENTS_RX = re.compile("[\u0300-\u036f]+")
-_NO_ACCENTS = str.maketrans({"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ı": "i", "Æ": "AE", "Œ": "OE", "Ø": "O", "Ł": "L", "Đ": "D"})
-# Chinese, Japanese, Thai and others put no spaces between words, Korean adds endings, and in Indic scripts `\w` stops at a vowel sign
-_PAIRED_RX = re.compile("[\u0900-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff\uac00-\ud7a3\U00020000-\U0003ffff]+")
+_ACCENTS_RX = re.compile("[\u0300-\u036f\u0591-\u05c7\u064b-\u065f\u0670]+")
+_NO_ACCENTS = str.maketrans({"ß": "ss", "ẞ": "SS", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ı": "i", "Æ": "AE", "Œ": "OE", "Ø": "O", "Ł": "L", "Đ": "D"})
+# Chinese, Japanese, Thai, Lao, Myanmar and Khmer put no spaces between words, and Korean adds endings
+_PAIRED_RX = re.compile("[\u0e00-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u9fff\uac00-\ud7a3\U00020000-\U0003ffff]+")
 _SUFFIXES = (("ies", "y"), ("ing", ""), ("ion", ""), ("ed", ""), ("es", ""), ("e", ""), ("s", ""))
 _SIG_MAX = 100
+
+
+@lru_cache(maxsize=1)
+def _script_mark_class() -> str:
+    """Compact regex character-class ranges for Indic and Southeast Asian combining marks (Mn/Mc)."""
+    from unicodedata import category
+
+    marks = [cp for cp in range(0x0900, 0x1800) if category(chr(cp)) in ("Mn", "Mc")]
+    parts: list[str] = []
+    start = prev = -2
+    for cp in marks:
+        if cp == prev + 1:
+            prev = cp
+        else:
+            if start >= 0:
+                parts.append(f"{chr(start)}-{chr(prev)}" if prev > start else chr(start))
+            start = prev = cp
+    if start >= 0:
+        parts.append(f"{chr(start)}-{chr(prev)}" if prev > start else chr(start))
+    return "".join(parts)
+
+
+@lru_cache(maxsize=1)
+def _any_ident_rx() -> re.Pattern[str]:
+    return re.compile(rf"[^\W\d_][\w{_script_mark_class()}]*")
 
 
 @dataclass(frozen=True)
@@ -173,13 +197,13 @@ def plain_words(text: str) -> str:
 def _ident_terms(ident: str) -> frozenset[str]:
     """Stems of one identifier. A project uses the same names over and over, so they are kept."""
     words = (part.lower().strip("_") for part in (ident, *_IDENT_PARTS_RX.split(ident)))
-    return frozenset(_stem(word) for word in words if (len(word) >= 3 or _PAIRED_RX.match(word)) and word not in _TASK_STOP)
+    return frozenset(_stem(word) for word in words if (len(word) >= 3 or (len(word) >= 2 and _PAIRED_RX.match(word))) and word not in _TASK_STOP)
 
 
 def _terms(text: str) -> set[str]:
     """Stems of the words of 3+ letters, with identifiers also split at `_` and camelCase."""
     text = plain_words(text)
-    return set().union(*map(_ident_terms, set((_IDENT_RX if text.isascii() else _ANY_IDENT_RX).findall(text))))
+    return set().union(*map(_ident_terms, set((_IDENT_RX if text.isascii() else _any_ident_rx()).findall(text))))
 
 
 def infer_se_band(path: str, *, kind: str = "", signature: str = "") -> str:
