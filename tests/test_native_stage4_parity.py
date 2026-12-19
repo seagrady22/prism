@@ -690,3 +690,58 @@ def test_stage8ab_regressions(monkeypatch):
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
     assert nat_u_skl == extract_python_skeleton(uni_src, "evals/uni_test.py")
     assert nat_u_def == scan_python_defects({"evals/uni_test.py": uni_src}, max_findings=20)
+
+    # 4) Stage 8b review hardening: 3500-byte fused scan boundary, non-LF line endings, fast vs slow unpack parity
+    import prism.skeleton as skel_mod
+    from prism.llm_anatomy import extract_llm_skeleton, infer_llm_band
+
+    pad3490 = " " * 3480
+    b_cases = [
+        ("b_kw.py", f'def fn():\n    s = """{pad3490} prompt quantization"""\n    return s\n'),
+        ("b_res.py", f'def fn():\n    s = """{pad3490} swe-bench pass@10"""\n    return s\n'),
+        ("b_uni.py", f'def fn():\n    s = """{pad3490} prompt\u00e9"""\n    return s\n'),
+        ("b_crlf.py", "def fn():\r\n    return 'prompt attention'\r\n"),
+        ("b_cr.py", "def fn():\r    return 'prompt attention'\r"),
+        ("b_ff.py", "def fn():\n    return 'prompt\x0cquantize'\n"),
+        ("b_ls.py", "def fn():\n    return 'prompt\u2028pass@1'\n"),
+        ("caf\u00e9.py", "def fn(x='a\u2014b'):\n    return 'attention'\n"),
+    ]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    fa3, _keep3, ok3, _ = pack_raw_py_files(b_cases, PARSE_FLAG_DEFECTS | host_py_parse_flags())
+    assert len(ok3) == len(b_cases)
+    bp3 = ctypes.c_void_p()
+    sa3 = (ctypes.c_uint8 * len(ok3))()
+    assert lib.prism_parse_py_batch_fused(fa3, len(ok3), ctypes.byref(bp3), sa3) == PRISM_OK and bp3.value
+    try:
+        llm_fast: dict[str, tuple[str, ...]] = {}
+        skl_fast = _extract_python_skeletons_from_fused(
+            bp3, [p for p, _ in b_cases], [s for _, s in b_cases],
+            compute_terms=True, want_llm_bands=True, out_llm_bands=llm_fast,
+        )
+        # Force slow ctypes fallback in _materialize_skel_batch and verify bit-exact match (incl. body_terms)
+        monkeypatch.setattr(skel_mod, "_get_skel_item_struct", lambda: None)
+        llm_slow: dict[str, tuple[str, ...]] = {}
+        skl_slow = _extract_python_skeletons_from_fused(
+            bp3, [p for p, _ in b_cases], [s for _, s in b_cases],
+            compute_terms=True, want_llm_bands=True, out_llm_bands=llm_slow,
+        )
+        assert skl_fast == skl_slow
+        assert llm_fast == llm_slow
+        for p in skl_fast:
+            assert [e.body_terms for e in skl_fast[p]] == [e.body_terms for e in skl_slow[p]]
+    finally:
+        lib.prism_free_parsed_batch(bp3)
+
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    for p, src in b_cases:
+        py_evs = extract_llm_skeleton(src, p, reclassify_bands=False)
+        assert skl_fast[p] == py_evs
+        if p in llm_fast:
+            lines = src.splitlines()
+            py_llm = tuple(
+                infer_llm_band(p, "\n".join(lines[ev.start_line - 1 : ev.end_line]), title=ev.signature)
+                for ev in py_evs
+            )
+            assert llm_fast[p] == py_llm
+        if p in ("b_ff.py", "b_ls.py"):
+            assert p not in llm_fast  # extra splitlines delimiters must opt out of fused llm_band

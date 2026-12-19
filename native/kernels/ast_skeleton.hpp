@@ -978,8 +978,10 @@ inline PrismStatus extract_python_skeleton_tape_reused(
     sc.root_body.clear();
     if (!tv.role_children(tv.t->root_node, PRISM_ROLE_BODY, sc.root_body)) return PRISM_ERR_NOMEM;
     if (sc.root_body.len > 0) {
-        if (!items.reserve(sc.root_body.len + 4u)) return PRISM_ERR_NOMEM;
-        if (!pool.reserve(sc.root_body.len * 64u + 128u)) return PRISM_ERR_NOMEM;
+        size_t item_hint = sc.root_body.len < 65536u ? (sc.root_body.len + 4u) : 65536u;
+        size_t pool_hint = sc.root_body.len < 65536u ? (sc.root_body.len * 64u + 128u) : 4194304u;
+        if (!items.reserve(item_hint)) return PRISM_ERR_NOMEM;
+        if (!pool.reserve(pool_hint)) return PRISM_ERR_NOMEM;
     }
     if (!statement_events(tv, sc.root_body, ByteSpan{nullptr, 0}, 0u, options, 0u, sc, items, pool)) return PRISM_ERR_NOMEM;
 

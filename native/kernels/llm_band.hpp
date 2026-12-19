@@ -1028,6 +1028,16 @@ inline uint16_t lookup_path_seg_mask(const uint8_t* p, size_t len, uint32_t h) n
     return m;
 }
 
+inline int ctz16(uint16_t m) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctz(static_cast<unsigned int>(m));
+#else
+    int i = 0;
+    while ((m & 1u) == 0u) { m = static_cast<uint16_t>(m >> 1u); ++i; }
+    return i;
+#endif
+}
+
 inline void count_all_path_hits(ByteSpan folded, uint32_t out_hits[12]) noexcept {
     prism::rt::mem_set(out_hits, 0, 12u * sizeof(uint32_t));
     if (folded.len == 0) return;
@@ -1043,7 +1053,7 @@ inline void count_all_path_hits(ByteSpan folded, uint32_t out_hits[12]) noexcept
             m = lookup_path_seg_mask(p + inner, seg_len, h);
         }
         while (m) {
-            int idx = __builtin_ctz(m);
+            int idx = ctz16(m);
             m &= static_cast<uint16_t>(m - 1u);
             if (pos_check < next_pos[idx]) continue;
             size_t end = match_path_inner(p, n, inner, idx);
@@ -1121,6 +1131,8 @@ inline PrismStatus infer_llm_band_one_scratch(
     const uint32_t* precomputed_src_cc = nullptr
 ) noexcept {
     if (!out_band_id) return PRISM_ERR_INVALID_ARG;
+    if (path.len > 0 && !path.ptr) return PRISM_ERR_INVALID_ARG;
+    if (vertex_hint.len > 0 && !vertex_hint.ptr) return PRISM_ERR_INVALID_ARG;
     const uint32_t* ph_ptr = nullptr;
     if (sc.has_prev_path && path == ByteSpan{sc.prev_path.data, sc.prev_path.len}) {
         ph_ptr = sc.prev_path_hits;

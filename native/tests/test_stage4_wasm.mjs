@@ -237,5 +237,63 @@ ex.prism_free_owned_tape(owned);
   ex.prism_free_parsed_batch(batchP);
 }
 
+// Stage 8b review guard: 2MB invalid-UTF8 and 2MB single-comment inputs must not blow up WASM linear memory
+{
+  ex.prism_wasm_reset_arena();
+  const basePages = ex.memory.buffer.byteLength / 65536;
+  const SZ = 2 * 1024 * 1024;
+  const pBad = ex.prism_alloc(SZ);
+  mem().fill(0xFF, pBad, pBad + SZ);
+  const [pPath, pPathLen] = writeBytes("bad2m.py");
+  const pFin = ex.prism_alloc(32);
+  dv().setUint32(pFin + 0, 32, true);
+  dv().setUint32(pFin + 4, 2, true);
+  dv().setUint32(pFin + 8, 0, true);
+  dv().setUint32(pFin + 12, 0, true);
+  dv().setUint32(pFin + 16, pPath, true);
+  dv().setUint32(pFin + 20, pPathLen, true);
+  dv().setUint32(pFin + 24, pBad, true);
+  dv().setUint32(pFin + 28, SZ, true);
+  const pOut = ex.prism_alloc(4);
+  const pSt = ex.prism_alloc(4);
+  const pagesAfterInput = ex.memory.buffer.byteLength / 65536;
+  assert.equal(ex.prism_parse_py_batch_fused(pFin, 1, pOut, pSt), 0);
+  assert.equal(mem()[pSt], 1);
+  const pagesAfterInvalid = ex.memory.buffer.byteLength / 65536;
+  // Batch copies 2MB src_buf (32 pages), plus tiny entry metadata; must NOT allocate 14.7MB (224 pages) of tokens!
+  assert.ok(
+    pagesAfterInvalid - pagesAfterInput <= 40,
+    `WASM memory bloated on 2MB invalid UTF-8: +${pagesAfterInvalid - pagesAfterInput} pages`
+  );
+  const bpBad = dv().getUint32(pOut, true);
+  if (bpBad) ex.prism_free_parsed_batch(bpBad);
+
+  ex.prism_wasm_reset_arena();
+  const pCmt = ex.prism_alloc(SZ);
+  mem().fill(0x61, pCmt, pCmt + SZ);
+  mem()[pCmt] = 0x23; // '#'
+  const [pPath2, pPath2Len] = writeBytes("cmt2m.py");
+  const pFin2 = ex.prism_alloc(32);
+  dv().setUint32(pFin2 + 0, 32, true);
+  dv().setUint32(pFin2 + 4, 2, true);
+  dv().setUint32(pFin2 + 8, 0, true);
+  dv().setUint32(pFin2 + 12, 0, true);
+  dv().setUint32(pFin2 + 16, pPath2, true);
+  dv().setUint32(pFin2 + 20, pPath2Len, true);
+  dv().setUint32(pFin2 + 24, pCmt, true);
+  dv().setUint32(pFin2 + 28, SZ, true);
+  const pOut2 = ex.prism_alloc(4);
+  const pSt2 = ex.prism_alloc(4);
+  assert.equal(ex.prism_parse_py_batch_fused(pFin2, 1, pOut2, pSt2), 0);
+  assert.equal(mem()[pSt2], 0);
+  const pagesAfterCmt = ex.memory.buffer.byteLength / 65536;
+  assert.ok(
+    pagesAfterCmt <= basePages + 120,
+    `WASM memory bloated on 2MB single-comment file: ${basePages} -> ${pagesAfterCmt} pages`
+  );
+  const bpCmt = dv().getUint32(pOut2, true);
+  if (bpCmt) ex.prism_free_parsed_batch(bpCmt);
+}
+
 ex.prism_wasm_reset_arena();
 console.log(`test_stage4_wasm: ALL PASSED (${bytes.length} bytes, 0 imports)`);

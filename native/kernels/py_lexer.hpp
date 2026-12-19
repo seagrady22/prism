@@ -790,6 +790,11 @@ struct Lexer {
             return PRISM_ERR_UNSUPPORTED;
         }
         if (len > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
+        if (len >= 64u) {
+            size_t est_toks = len / 5u + 16u;
+            if (est_toks > 32768u) est_toks = 32768u;
+            if (!out.tokens.reserve(est_toks)) return PRISM_ERR_NOMEM;
+        }
 
         while (pos < len) {
             if (in_fstr_literal()) {

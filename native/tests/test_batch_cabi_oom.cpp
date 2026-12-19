@@ -9,8 +9,10 @@
 #include <string>
 #include <vector>
 
+#include "ast_skeleton.hpp"
 #include "ast_tape.h"
 #include "llm_band.hpp"
+#include "py_emit_tape.hpp"
 #include "wasm_rt.hpp"
 
 namespace {
@@ -485,6 +487,124 @@ int main() {
     }
 
     prism_free_parsed_batch(batch);
+
+    // Stage 8b review hardening: generation rollover (UINT32_MAX -> 1), pre-UTF8 zero-alloc guard,
+    // bounded comment-blob token reserve, and infer_llm_band_one_scratch null-pointer guards.
+    {
+        // 1) StrInternMap generation rollover
+        prism::py::StrInternMap sm;
+        prism::py::OwnedPrismTape t1, t2;
+        uint32_t sid1 = 99u, sid2 = 99u;
+        if (!sm.reset_gen(64u) ||
+            sm.intern(prism::ds::cspan("alpha"), t1, &sid1) != PRISM_OK || sid1 != 0u) {
+            std::fprintf(stderr, "[gen_rollover] StrInternMap initial intern failed\n");
+            return 1;
+        }
+        sm.cur_gen = 0xFFFFFFFFu;
+        if (!sm.reset_gen(64u) || sm.cur_gen != 1u ||
+            sm.intern(prism::ds::cspan("alpha"), t2, &sid2) != PRISM_OK || sid2 != 0u ||
+            t2.str_bytes.len != 5u) {
+            std::fprintf(stderr, "[gen_rollover] StrInternMap rollover failed\n");
+            return 1;
+        }
+
+        // 2) NoveltyScratch generation rollover
+        prism::skel::NoveltyScratch nsc;
+        bool ok_nov = false;
+        double n0 = prism::skel::novelty_crest_bytes_scratch(prism::ds::cspan("alpha beta gamma delta"), nsc, &ok_nov);
+        if (!ok_nov || n0 <= 0.0) {
+            std::fprintf(stderr, "[gen_rollover] NoveltyScratch baseline failed\n");
+            return 1;
+        }
+        nsc.cur_gen = 0xFFFFFFFFu;
+        double n1 = prism::skel::novelty_crest_bytes_scratch(prism::ds::cspan("alpha beta gamma delta"), nsc, &ok_nov);
+        if (!ok_nov || nsc.cur_gen != 1u || n1 != n0) {
+            std::fprintf(stderr, "[gen_rollover] NoveltyScratch rollover mismatch: %.6f vs %.6f\n", n1, n0);
+            return 1;
+        }
+
+        // 3) SkelEventScratch::root_seen_gen rollover
+        std::string rp = "roll.py";
+        std::string rs = "def alpha():\n    return 1\n";
+        prism::py::OwnedPrismTape rot;
+        if (prism::py::parse_py_to_owned_tape(
+                prism::ds::ByteSpan{reinterpret_cast<const uint8_t*>(rp.data()), rp.size()},
+                prism::ds::ByteSpan{reinterpret_cast<const uint8_t*>(rs.data()), rs.size()},
+                prism::py::PRISM_PARSE_F_SKELETON, 0u, rot) != PRISM_OK) {
+            std::fprintf(stderr, "[gen_rollover] parse_py_to_owned_tape failed\n");
+            return 1;
+        }
+        prism::ast_ir::TapeView rtv;
+        prism::ast_skel::SkelEventScratch rsc;
+        PrismSkelBatchOut so1{}, so2{};
+        so1.struct_size = sizeof(so1);
+        so2.struct_size = sizeof(so2);
+        if (prism::ast_skel::extract_python_skeleton_tape_reused(&rot.tape, PRISM_SKEL_OPT_LLM_BAND, true, rtv, rsc, &so1) != PRISM_OK ||
+            so1.count != 1u) {
+            std::fprintf(stderr, "[gen_rollover] SkelEventScratch baseline failed\n");
+            prism_free_skel_batch(&so1);
+            return 1;
+        }
+        rsc.root_seen_gen = 0xFFFFFFFFu;
+        if (prism::ast_skel::extract_python_skeleton_tape_reused(&rot.tape, PRISM_SKEL_OPT_LLM_BAND, true, rtv, rsc, &so2) != PRISM_OK ||
+            rsc.root_seen_gen != 1u || so2.count != 1u ||
+            so1.items[0].event_id_len != so2.items[0].event_id_len ||
+            std::memcmp(so1.str_buf + so1.items[0].event_id_off, so2.str_buf + so2.items[0].event_id_off, so1.items[0].event_id_len) != 0) {
+            std::fprintf(stderr, "[gen_rollover] SkelEventScratch rollover corrupted event_id\n");
+            prism_free_skel_batch(&so1);
+            prism_free_skel_batch(&so2);
+            return 1;
+        }
+        prism_free_skel_batch(&so1);
+        prism_free_skel_batch(&so2);
+
+        // 4) Pre-UTF8 zero-allocation guard & bounded speculative token reserve on 2MB comment blob
+        std::vector<uint8_t> bad_utf8(2u * 1024u * 1024u, 0xFFu);
+        prism::py::LexResult lbad;
+        prism::py::PyAstArena abad;
+        uint32_t bad_root = PRISM_NONE_U32;
+        auto& oom_st = prism::rt::test_oom_state();
+        oom_st = {false, 0, 0};
+        PrismStatus bst = prism::py::parse_py_source(
+            prism::ds::ByteSpan{bad_utf8.data(), bad_utf8.size()}, false, false, false, lbad, abad, &bad_root
+        );
+        if (bst != PRISM_ERR_UNSUPPORTED || lbad.tokens.cap != 0u || oom_st.count != 0u) {
+            std::fprintf(stderr, "[lex_reserve_guard] 2MB invalid UTF-8 allocated: st=%d cap=%zu allocs=%zu\n",
+                         static_cast<int>(bst), lbad.tokens.cap, oom_st.count);
+            return 1;
+        }
+        std::vector<uint8_t> big_cmt(2u * 1024u * 1024u, static_cast<uint8_t>('a'));
+        big_cmt[0] = static_cast<uint8_t>('#');
+        prism::py::LexResult lcmt;
+        prism::py::PyAstArena acmt;
+        uint32_t cmt_root = PRISM_NONE_U32;
+        PrismStatus cst = prism::py::parse_py_source(
+            prism::ds::ByteSpan{big_cmt.data(), big_cmt.size()}, false, false, false, lcmt, acmt, &cmt_root
+        );
+        if (cst != PRISM_OK || lcmt.tokens.cap > 32768u) {
+            std::fprintf(stderr, "[lex_reserve_guard] 2MB comment blob bloated tokens.cap=%zu (st=%d)\n",
+                         lcmt.tokens.cap, static_cast<int>(cst));
+            return 1;
+        }
+
+        // 5) infer_llm_band_one_scratch null-pointer guards for path & vertex_hint
+        prism::llm::LlmBandScratch lsc;
+        uint8_t bid = 0u;
+        if (prism::llm::infer_llm_band_one_scratch(
+                prism::ds::ByteSpan{nullptr, 4u}, prism::ds::ByteSpan{nullptr, 0u},
+                prism::ds::ByteSpan{nullptr, 0u}, prism::ds::ByteSpan{nullptr, 0u}, lsc, &bid) != PRISM_ERR_INVALID_ARG) {
+            std::fprintf(stderr, "[llm_null_guard] path null-ptr accepted\n");
+            return 1;
+        }
+        if (prism::llm::infer_llm_band_one_scratch(
+                prism::ds::cspan("a.py"), prism::ds::ByteSpan{nullptr, 0u},
+                prism::ds::ByteSpan{nullptr, 0u}, prism::ds::ByteSpan{nullptr, 4u}, lsc, &bid) != PRISM_ERR_INVALID_ARG) {
+            std::fprintf(stderr, "[llm_null_guard] vertex_hint null-ptr accepted\n");
+            return 1;
+        }
+        std::printf("[stage8b_hardening] ALL PASSED (gen rollovers + lex reserve guard + null guards)\n");
+    }
+
     if (rc == 0) std::printf("test_batch_cabi_oom: ALL PASSED\n");
     return rc;
 }

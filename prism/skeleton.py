@@ -369,29 +369,33 @@ def _extract_python_skeleton_native(
     return tuple(evs)
 
 
-_SKEL_ITEM_STRUCT_CACHE: tuple[struct.Struct, int] | None = None
-_SKEL_ITEM_STRUCT_CHECKED = False
+_SKEL_ITEM_STRUCT_UNSET: Any = object()
+_SKEL_ITEM_STRUCT_CACHE: Any = _SKEL_ITEM_STRUCT_UNSET
 
 
 def _get_skel_item_struct() -> tuple[struct.Struct, int] | None:
-    global _SKEL_ITEM_STRUCT_CACHE, _SKEL_ITEM_STRUCT_CHECKED
-    if _SKEL_ITEM_STRUCT_CHECKED:
-        return _SKEL_ITEM_STRUCT_CACHE
-    _SKEL_ITEM_STRUCT_CHECKED = True
+    global _SKEL_ITEM_STRUCT_CACHE
+    cached = _SKEL_ITEM_STRUCT_CACHE
+    if cached is not _SKEL_ITEM_STRUCT_UNSET:
+        return cached
     import ctypes
     from prism._native_loader import PrismSkelItem
 
     st = struct.Struct("@6I4B8Idd")
     sz = ctypes.sizeof(PrismSkelItem)
+    val: tuple[struct.Struct, int] | None = None
     if (
         st.size == sz
+        and PrismSkelItem.band_id.offset == 24
+        and PrismSkelItem.reserved.offset == 25
         and PrismSkelItem.event_id_off.offset == 28
         and PrismSkelItem.terms_len.offset == 56
         and PrismSkelItem.novelty_crest.offset == st.size - 16
         and PrismSkelItem.section_progress.offset == st.size - 8
     ):
-        _SKEL_ITEM_STRUCT_CACHE = (st, sz)
-    return _SKEL_ITEM_STRUCT_CACHE
+        val = (st, sz)
+    _SKEL_ITEM_STRUCT_CACHE = val
+    return val
 
 
 def _materialize_skel_batch(
@@ -603,14 +607,11 @@ def _extract_python_skeletons_from_fused(
     try:
         res: dict[str, tuple[SkeletonEvent, ...]] = {}
         lmap = out_llm_bands if want_llm_bands else None
-        if lmap is not None:
-            for p in py_paths:
-                lmap.pop(p, None)
         for i in range(m):
-            if status_arr[i] != 0:
-                continue
             if lmap is not None:
                 lmap.pop(py_paths[i], None)
+            if status_arr[i] != 0:
+                continue
             evs = _materialize_skel_batch(out_arr[i], py_paths[i], out_llm_bands=lmap)
             if evs is not None and len(evs) > 0:
                 res[py_paths[i]] = evs

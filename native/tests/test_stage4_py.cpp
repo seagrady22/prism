@@ -678,6 +678,43 @@ int main() {
         assert(parse_check("nested_f_bs_10.py", "s = f\"{rf'\\{x}'}\"\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY310) == PRISM_ERR_UNSUPPORTED);
         assert(parse_check("nested_f_bs_11.py", "s = f\"{rf'\\{x}'}\"\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY311) == PRISM_ERR_UNSUPPORTED);
         assert(parse_check("nested_f_bs_12.py", "s = f\"{rf'\\{x}'}\"\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY312) == PRISM_OK);
+
+        // Interleaved batch reuse: valid elif -> defect-emit UNSUPPORTED retry -> defects_lex_unsupported -> syntax error -> valid elif
+        {
+            std::string p0 = "m0.py", s0 = "def f(x):\n    if x == 1:\n        return 'a'\n    elif x == 1:\n        return 'other'\n    return 'b'\n";
+            std::string p1 = "m1.py", s1 = "def g(x: 'bad @@@ ann'):\n    return x\n";
+            std::string p2 = "m2.py", s2 = "import yaml\ndef h(d):\n    return yaml.load(d)  #\xC2\xA0noqa: S506\n";
+            std::string p3 = "m3.py", s3 = "def broken(:\n    pass\n";
+            std::string p4 = "m4.py", s4 = "def k(x):\n    if x == 2:\n        return 'c'\n    elif x == 2:\n        return 'other2'\n    return 'd'\n";
+            PrismRawPyFileIn mf[5]{
+                {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p0), bs(s0)},
+                {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p1), bs(s1)},
+                {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p2), bs(s2)},
+                {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p3), bs(s3)},
+                {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p4), bs(s4)},
+            };
+            PrismParsedBatch* mb = nullptr;
+            uint8_t mfst[5]{9, 9, 9, 9, 9};
+            assert(prism_parse_py_batch_fused(mf, 5, &mb, mfst) == PRISM_OK && mb != nullptr);
+            assert(mfst[0] == 0u && mfst[1] == 0u && mfst[2] == 0u && mfst[3] == 1u && mfst[4] == 0u);
+            PrismSkelBatchOut mso[5]{};
+            for (int i = 0; i < 5; ++i) mso[i].struct_size = sizeof(PrismSkelBatchOut);
+            uint8_t msst[5]{9, 9, 9, 9, 9};
+            assert(prism_batch_extract_skeleton(mb, PRISM_SKEL_OPT_LLM_BAND, mso, msst) == PRISM_OK);
+            assert(msst[0] == 0u && mso[0].count == 1u);
+            assert(msst[1] == 0u && mso[1].count == 1u);
+            assert(msst[2] == 0u && mso[2].count == 2u);
+            assert(msst[3] == 1u && mso[3].count == 0u);
+            assert(msst[4] == 0u && mso[4].count == 1u);
+            prism_free_skel_batches(mso, 5);
+            PrismDefectBatchOut mdo{}; mdo.struct_size = sizeof(mdo);
+            uint8_t mdst[5]{9, 9, 9, 9, 9};
+            assert(prism_batch_scan_defects(mb, 0u, 20u, &mdo, mdst) == PRISM_OK);
+            assert(mdst[0] == 0u && mdst[1] == 1u && mdst[2] == 1u && mdst[3] == 1u && mdst[4] == 0u);
+            assert(mdo.count == 2u); // one duplicate-elif finding in m0.py and one in m4.py
+            prism_free_defect_batch(&mdo);
+            prism_free_parsed_batch(mb);
+        }
     }
 
     std::puts("test_stage4_py: ALL PASSED");

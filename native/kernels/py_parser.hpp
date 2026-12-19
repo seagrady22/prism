@@ -2482,10 +2482,6 @@ inline PrismStatus parse_py_source(
     uint32_t* out_root,
     int max_py_minor = 15
 ) noexcept {
-    if (src.len >= 64u) {
-        size_t est_toks = src.len / 5u + 16u;
-        if (!lex_out.tokens.reserve(est_toks)) return PRISM_ERR_NOMEM;
-    }
     Lexer lexer(src, eval_mode, want_noqa, want_strip_comments, lex_out, max_py_minor >= 12);
     PrismStatus st = lexer.lex();
     if (st != PRISM_OK) return st;

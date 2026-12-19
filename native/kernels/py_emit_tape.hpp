@@ -442,6 +442,9 @@ struct StrInternMap {
     size_t count = 0;
     uint32_t cur_gen = 0;
 
+    StrInternMap() noexcept = default;
+    StrInternMap(const StrInternMap&) = delete;
+    StrInternMap& operator=(const StrInternMap&) = delete;
     ~StrInternMap() noexcept { if (table) prism::rt::free_bytes(table); }
 
     bool reset_gen(size_t init_cap = 256u) noexcept {
