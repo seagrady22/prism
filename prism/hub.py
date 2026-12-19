@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import _utf8_output, _utf8_stdio, read_text_file
-from prism._workers import find_program, resolve_argv, split_command, stop_worker
+from prism._workers import Workers, find_program, resolve_argv, split_command, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
     SkeletonEvent,
@@ -419,6 +419,7 @@ class NodeBroker:
         if not ignore.exists():  # packets hold source skeletons; logs and tokens are private
             ignore.write_text("# Written by prism.hub: nothing in here belongs in git.\n*\n", encoding="utf-8")
         self._lock = threading.RLock()
+        self.workers = Workers()
         self.nodes: dict[str, NodeSpec] = {}
         self.asks: dict[str, AskItem] = {}
         self._ask_seq = 0
@@ -608,7 +609,7 @@ class NodeBroker:
 
         worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
         try:
-            proc_p = subprocess.Popen(
+            proc_p = self.workers.start(
                 resolve_argv(argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -617,7 +618,6 @@ class NodeBroker:
                 errors="replace",
                 env=worker_env,
                 cwd=self.repo_root,
-                start_new_session=True,
             )
         except FileNotFoundError:
             with self._lock:
@@ -1236,7 +1236,10 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             pass
         finally:
-            srv.server_close()
+            try:
+                broker.workers.stop()  # nobody is left to hear their answers
+            finally:
+                srv.server_close()
         return 0
     if args.cmd == "hyper":
         script = render_hyper_workspace_script(str(args.repo.resolve()), port=args.port)

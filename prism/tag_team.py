@@ -36,7 +36,7 @@ using Reiss & McPherson DSP primitives from `prism.dsp_fx` and `prism.log_filter
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 import datetime
 import hashlib
@@ -55,7 +55,7 @@ from typing import Any, Mapping, Protocol, Sequence
 
 
 from prism._safe_io import _utf8_output
-from prism._workers import resolve_argv, stop_worker
+from prism._workers import Workers, resolve_argv, stop_worker
 from prism._tag_team_baton import (
     _BOARD_LOCK,
     _GIT_WORKTREE_LOCK,
@@ -333,6 +333,8 @@ def run_tag_team(
         },
     )
 
+    workers = Workers()
+
     def _run_one(w: TagTeamWorkerPlan, w_runner: str) -> dict[str, Any]:
         t0 = time.perf_counter()
         cwd = plan.root
@@ -498,7 +500,7 @@ def run_tag_team(
 
         worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
         try:
-            proc = subprocess.Popen(
+            proc = workers.start(
                 resolve_argv(worker_argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -507,7 +509,6 @@ def run_tag_team(
                 env=worker_env,
                 encoding="utf-8",
                 errors="replace",
-                start_new_session=True,
             )
             try:
                 stdout_txt, stderr_txt = proc.communicate(input=w.brief_text, timeout=timeout_seconds)
@@ -639,7 +640,7 @@ def run_tag_team(
     halted_stage: int | None = None
 
     def _is_cancelled() -> bool:
-        return cancel_event is not None and cancel_event.is_set()
+        return workers.stopped or (cancel_event is not None and cancel_event.is_set())
 
     def _run_unless_cancelled(item: tuple[TagTeamWorkerPlan, str]) -> dict[str, Any] | None:
         # QGIS-style partial cancel: a queued worker that has not started is skipped outright.
@@ -653,11 +654,14 @@ def run_tag_team(
         stage_workers = [item for item in exec_workers if item[0].stage == st]
         stage_res: list[dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
-            futs = [pool.submit(_run_unless_cancelled, item) for item in stage_workers]
-            for fut in as_completed(futs):
-                res = fut.result()
-                if res is not None:
-                    stage_res.append(res)
+            try:
+                waiting = {pool.submit(_run_unless_cancelled, item) for item in stage_workers}
+                while waiting:  # Windows hears Ctrl+C only between two waits
+                    done, waiting = wait(waiting, timeout=0.5, return_when=FIRST_COMPLETED)
+                    stage_res.extend(res for res in (fut.result() for fut in done) if res is not None)
+            except BaseException:
+                workers.stop()
+                raise
         results.extend(stage_res)
         # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).
         if _is_cancelled() and len(results) < len(exec_workers):
