@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import walk_folders
 from prism._tag_team_runners import TagTeamPlan, TagTeamWorkerPlan
 from prism.dsp_fx import ambisonic_bformat_encode, build_repo_ir, measure_imd_crosstalk
 from prism.lambdaphone import build_git_cochange, focus_lambdaphones
@@ -127,7 +128,7 @@ def discover_target_paths(
         if os.path.isfile(real_c):
             _add_file(real_c)
         elif os.path.isdir(real_c):
-            for dirpath, dirnames, filenames in os.walk(real_c):
+            for dirpath, dirnames, filenames in walk_folders(real_c):
                 if len(found) >= max_files:
                     break
                 dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_NAMES and not d.startswith("."))

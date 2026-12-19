@@ -25,6 +25,7 @@ import pathlib
 import re
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import files_below
 from prism.demand_cache import evaluate_gut_feeling
 from prism.eidophone import build_code_graph
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
@@ -355,7 +356,7 @@ def _collect_blind_sources(
     for base in roots_to_scan:
         if not base.exists():
             continue
-        for fp in base.rglob("*"):
+        for fp in files_below(base):
             if not fp.is_file() or fp.is_symlink():
                 continue
             rel = fp.relative_to(root).as_posix()

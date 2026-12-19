@@ -46,7 +46,7 @@ from prism.radiation import (
     strip_comments_and_strings,
 )
 from prism._numeric import tarjan_sccs as _tarjan_sccs
-from prism._safe_io import read_text_file
+from prism._safe_io import files_below, read_text_file
 from prism.skeleton import estimate_tokens, extract_skeleton
 from prism.skeleton_types import split_source_lines
 
@@ -632,7 +632,7 @@ def analyze_paths_chemistry(
     for raw_p in paths:
         p = Path(raw_p)
         if p.is_dir():
-            for child in sorted(p.rglob("*")):
+            for child in sorted(files_below(p)):
                 if child.is_file() and child.suffix.lower() in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rs", ".go"):
                     molecules.extend(analyze_function_chemistry(read_text_file(child), str(child), binary_functions=bin_funcs))
         elif p.is_file():

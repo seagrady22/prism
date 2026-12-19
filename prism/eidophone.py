@@ -33,7 +33,7 @@ import re
 import subprocess
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_NAMES, read_text_file
+from prism._safe_io import GIT_PLAIN_NAMES, files_below, read_text_file
 
 __all__ = [
     "CodeGraph",
@@ -234,7 +234,7 @@ def _iter_repo_files(
     for base in bases:
         if not base.exists():
             continue
-        for fp in base.rglob("*"):
+        for fp in files_below(base):
             if not fp.is_file() or fp.is_symlink():
                 continue
             rel_parts = fp.relative_to(root).parts
