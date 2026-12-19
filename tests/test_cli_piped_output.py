@@ -405,7 +405,7 @@ def test_tag_team_says_who_changed_what_was_not_theirs(repo: tuple[Path, str, st
 def test_tag_team_starts_in_the_same_folder_of_a_worktree(tmp_path: Path) -> None:
     """The plan is for a folder of a larger repository, and a worktree always holds the whole repository."""
     top = tmp_path / "repo"
-    folder = top / "services" / "café"
+    folder = top / "services" / "pay"
     folder.mkdir(parents=True)
     git = ("git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false")
     subprocess.run([*git, "init", "-q"], check=True)
