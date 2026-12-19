@@ -208,17 +208,39 @@ def _span_start(node: ast.stmt, lines: Sequence[str], floor: int = 0) -> int:
     return start
 
 
+def _safe_unparse(node: ast.AST) -> str:
+    """`ast.unparse(node)`, falling back to `'...'` when a deep expression hits Python's recursion limit."""
+    try:
+        return ast.unparse(node)
+    except (RecursionError, MemoryError):
+        return "..."
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    """O(1) check for `if __name__ == '__main__':` without walking arbitrarily deep `if` conditions."""
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id == "__name__"
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value == "__main__"
+    )
+
+
 def _def_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    decs = " ".join(f"@{ast.unparse(d)}" for d in node.decorator_list)
-    ret = f" -> {ast.unparse(node.returns)}" if node.returns else ""
-    sig = f"{decs + ' ' if decs else ''}{'async ' if isinstance(node, ast.AsyncFunctionDef) else ''}def {node.name}({ast.unparse(node.args)}){ret}"
+    decs = " ".join(f"@{_safe_unparse(d)}" for d in node.decorator_list)
+    ret = f" -> {_safe_unparse(node.returns)}" if node.returns else ""
+    sig = f"{decs + ' ' if decs else ''}{'async ' if isinstance(node, ast.AsyncFunctionDef) else ''}def {node.name}({_safe_unparse(node.args)}){ret}"
     doc = _first_doc_line(node)
     return sig + (f"  # {doc}" if doc else "")
 
 
 def _class_signature(node: ast.ClassDef) -> str:
-    decs = " ".join(f"@{ast.unparse(d)}" for d in node.decorator_list)
-    bases = [ast.unparse(b) for b in node.bases] + [ast.unparse(k) for k in node.keywords]
+    decs = " ".join(f"@{_safe_unparse(d)}" for d in node.decorator_list)
+    bases = [_safe_unparse(b) for b in node.bases] + [_safe_unparse(k) for k in node.keywords]
     sig = f"{decs + ' ' if decs else ''}class {node.name}" + (f"({', '.join(bases)})" if bases else "")
     doc = _first_doc_line(node)
     return sig + (f"  # {doc}" if doc else "")
@@ -298,8 +320,8 @@ def _statement_events(
                 end = max(end, int(nxt.end_lineno or nxt.lineno))
                 i += 1
             floor = end
-            add(", ".join(ast.unparse(t).strip("()") for t in targets), "const", start, end, _first_line(node, lines))
-        elif isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
+            add(", ".join(_safe_unparse(t).strip("()") for t in targets), "const", start, end, _first_line(node, lines))
+        elif isinstance(node, ast.If) and _is_main_guard(node.test):
             add("__main__", "block", start, end, _first_line(node, lines))
         else:
             add(f"{type(node).__name__.lower()}@L{node.lineno}", "block", start, end, _first_line(node, lines))
@@ -1202,7 +1224,7 @@ def extract_ast_seam_edges(
             def _walk_scope(stmts: Sequence[ast.stmt], **scope: Any) -> None:
                 try:
                     _walk_scope_stmts(stmts, **scope)
-                except RecursionError:  # nested too deeply: the calls in its text count
+                except (RecursionError, MemoryError):  # nested too deeply: the calls in its text count
                     fallback_py_events.append(ev)
 
             if is_class_ev:

@@ -734,6 +734,20 @@ Check nightly build runner queue after Postgres migration upgrade completes.
     assert res["mid_tokens"] > exact_only["mid_tokens"]
 
 
+def test_vocoder_prose_carrier_finds_files_in_windows_spelling() -> None:
+    diff = "--- a/src/Pay/Rates.cs\n+++ b/src/Pay/Rates.cs\n@@ -1 +1 @@\n-40\n+42\n"
+
+    def strongest(document: str, modulator: str = "", task: str = "") -> float:
+        story = f"# Ticket\n\n## Scope\nLook at {document} first.\n"
+        events = extract_skeleton(story, "story.md")
+        res = vocoder_cross_synth("landed.diff", modulator, [], {"story.md": story}, events, task=task, carrier_mode="prose")
+        return max((row["excitation"] for row in res["top_resonances"]), default=0.0)
+
+    windows, linux, only_words = r"src\Pay\Rates.cs", "src/Pay/Rates.cs", "src Pay Rates.cs"
+    assert strongest(windows, diff) == strongest(linux, diff) > strongest(only_words, diff)
+    assert strongest(linux, task=windows) == strongest(linux, task=linux) > strongest(linux, task=only_words)
+
+
 def test_vocoder_prose_carrier_audits_prompt_against_diff(tmp_path: Path) -> None:
     landed_diff = """--- a/api/routers/time_review.py
 +++ b/api/routers/time_review.py

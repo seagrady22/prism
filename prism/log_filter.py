@@ -46,7 +46,7 @@ _FAILURE_SIGNAL_RE = re.compile(
 )
 # The same from other tools and shells: "✕" is Jest's, "[-]" Pester's, "Line |" PowerShell 7's, "+ CategoryInfo" that of 5.1
 _BEGINS_WITH_FAILURE_RE = re.compile(
-    r"\s*(?:[✕✗✘×✖❌]|\[-\]|●(?! Console)|not ok\b|\d+\) \S|fatal:|panic:|CONFLICT \(|Stack ?Trace:|\+ CategoryInfo |Line \|$|--> \S+:\d|"
+    r"^\s*(?:[✕✗✘×✖❌]|\[-\]|●(?! Console)|not ok\b|\d+\) \S|fatal:|panic:|CONFLICT \(|Stack ?Trace:|\+ CategoryInfo |Line \|$|--> \S+:\d|"
     r"(?:[A-Z]:)?[^\s:()]+\.\w+(?::\d+(?::\d+)?|\(\d+(?:,\d+)*\)):\s)",  # pay.go:4:9: undefined: hours
     re.IGNORECASE,
 )
@@ -55,15 +55,27 @@ _SAYS_FAILURE_RE = re.compile(  # in small letters, and each begins with one, wh
     r"is not recognized as|is not a git command|command not found|no such file or|permission denied|access is denied|"
     r"(?:cannot|could not|unable to) (?:find|open|access|stat|read|write|create|remove|load|connect|resolve)\b"
 )
+# Warning diagnostics (not arbitrary filenames/tests containing the substring "warning")
+_WARNING_DIAG_RE = re.compile(
+    r"^\s*(?:\d+:\d+\s+)?warning(?:\[[^\]]+\]|\s+[A-Z]+\d+)?\s*:|"
+    r"^\s*\d+:\d+\s+warning\b|"
+    r"(?::|\))\s*(?:\w*warning|warning(?:\s+[A-Z]+\d+)?)\s*:|"
+    r"\[warning\]|^\s*(?:::|! |CMake )warning\b|"  # Maven, GitHub Actions, CMake
+    r"(?<![\w./\\'-])(?-i:WARNING)(?![\w./\\'-])",  # the level in a log line
+    re.IGNORECASE,
+)
 # Tests that passed, whatever their names say, and what CMake reports as it looks around
 _PASSED_RE = re.compile(r"^\s*(?:[✔✓√]|\[\+\]|ok\s+\S|Passed \w|--- PASS)|(?:\.\.\. ok| PASSED(?: +\[ *\d+%\])?|\b0 failed)$|^-- (?!Configuring incomplete)")
+_HARD_FAILURE_OVERRIDE_RE = re.compile(
+    r"^\s*(?:FAILED|ERROR|FATAL|fatal)(?::|[ \t]\S)|^(?=.*\b0 failed$).*?\b[1-9]\d*\s+errors?\b"  # but not "ok 3 - finds 1 error"
+)
 # Stands below what it is about, which says nothing that could be found by itself
 _BELOW_ITS_MESSAGE_RE = re.compile(r"    \+ CategoryInfo |Line \|$| *--> \S+:\d")
 # Belongs to the failure above it, however it is indented: a stack frame, a place, or source code behind a "|"
-_FRAME_RE = re.compile(r"\s*(?:at |from |in |File \"|-->|❯|#\d+ |[+|^~]|= |\d+ +\|)|.*\.\w+(?::\d+|:line \d+|\(\d+\))")
+_FRAME_RE = re.compile(r"^\s*(?:at |from |in |File \"|-->|❯|#\d+ |[+|^~]|= |\d+ +\|)|\.\w+(?::\d+|:line \d+|\(\d+\))")
 # The lines that say what failed, as opposed to the detail around them.
 _FAILED_LINE_RE = re.compile(
-    r"^(?:--- )?(?:FAILED|FAIL|ERROR|FATAL)(?::|[ \t]\S)|"  # pytest's summary, unittest, Go, "ERROR: ..."
+    r"^(?:--- )?(?:FAILED|FAIL|ERROR|FATAL|fatal)(?::|[ \t]\S)|"  # pytest's summary, unittest, Go, git, "ERROR: ..."
     r"^(?:[^\s:]|:(?!:))+::\S+[ \t]+(?:FAILED|ERROR)\b|"  # pytest -v test result lines
     r"^[\s=]*(?:\d+ \w+, )*[1-9]\d* (?:failed|errors?)\b|"  # pytest's final count
     r":\d+(?::\d+)?:\s*(?:fatal\s+)?error:|"  # compilers
@@ -131,6 +143,10 @@ def _begins(line: str) -> list[str]:
     return re.sub(r"\d+", "0", line).split()[:2]
 
 
+def _is_passed_line(line: str) -> bool:
+    return bool(_PASSED_RE.search(line) and not _HARD_FAILURE_OVERRIDE_RE.search(line))
+
+
 def _message_above(lines: list[str], i: int) -> int:
     """Where an error begins that has "+ CategoryInfo", "Line |" or "--> file:1:2" at `i`: what it says stands above that."""
 
@@ -141,7 +157,7 @@ def _message_above(lines: list[str], i: int) -> int:
         return top - 1 if 0 < top < below else top  # and "At build.ps1:4 char:1", in the language of Windows
 
     if "+ CategoryInfo " not in lines[i]:
-        return max(0, i - 1)
+        return i - 1 if i > 0 and lines[i - 1].strip() else i
     top = over_the_code(i)
     while top > 0 and lines[top - 1].strip() and not lines[top - 1].startswith("+ "):
         top -= 1
@@ -166,10 +182,10 @@ def _about_failures(lines: list[str]) -> dict[int, int]:
         small = ln.lower()
         failure = bool(
             _FAILURE_SIGNAL_RE.search(ln) or _FAILED_LINE_RE.search(ln)
-            or ("warning" not in small and (_BEGINS_WITH_FAILURE_RE.match(ln) or _SAYS_FAILURE_RE.search(small)))
-        ) and not _PASSED_RE.search(ln)
+            or (not _WARNING_DIAG_RE.search(ln) and (_BEGINS_WITH_FAILURE_RE.match(ln) or _SAYS_FAILURE_RE.search(small)))
+        ) and not _is_passed_line(ln)
         top = _message_above(lines, i) if failure and _BELOW_ITS_MESSAGE_RE.match(ln) else i
-        if failure and not lines[top].startswith("warning"):  # that is Rust's, which looks like Ruff's error otherwise
+        if failure and not _WARNING_DIAG_RE.match(lines[top]):  # that is Rust's, which looks like Ruff's error otherwise
             found.update(dict.fromkeys(range(top, i + 1), 0))
             if above and i - above[-1][1] < 60:  # the heading, such as the file name above ESLint's "2:12  error"
                 found.setdefault(above[-1][1], 1)
@@ -177,8 +193,8 @@ def _about_failures(lines: list[str]) -> dict[int, int]:
             taken = 0
         # What belongs to it comes next: up to four lines, unless two begin alike, as "Copying file 7 of 60" does, and then
         # those that are indented deeper or name a place
-        elif block >= 0 and taken < 40 and not _PASSED_RE.search(ln) and (
-            indent > block or _FRAME_RE.match(ln) or (taken < 4 and _begins(ln) != _begins("".join(lines[i + 1 : i + 2])))
+        elif block >= 0 and taken < 40 and not _is_passed_line(ln) and (
+            indent > block or _FRAME_RE.search(ln) or (taken < 4 and _begins(ln) != _begins("".join(lines[i + 1 : i + 2])))
         ):
             found[i] = 1
             taken += 1
@@ -344,6 +360,8 @@ def _clip_to_budget(lines: list[str], max_tokens: int, kind: str = "bash") -> tu
     failed_matches: list[tuple[int, re.Match[str]]] = []
     if kind != "diff":
         for i, ln in enumerate(lines):
+            if _is_passed_line(ln):
+                continue
             m = _FAILED_LINE_RE.search(ln)
             if m is not None:
                 failed_matches.append((i, m))
@@ -370,7 +388,12 @@ def _clip_to_budget(lines: list[str], max_tokens: int, kind: str = "bash") -> tu
     # Then the other lines about it: those that say what it was before those that belong to them
     room = max(0, content_budget - sum(_utf8_len(ln) + 5 for ln in kept.values())) * 5 // 6
     about = _about_failures(lines) if kind != "diff" else {}
-    for i in sorted(about.keys() - kept.keys(), key=lambda i: (about[i], -i)):
+    ranked = sorted(about.keys() - kept.keys(), key=lambda i: (about[i], -i))
+    failures = [i for i in ranked if about[i] == 0]
+    if failures and not failed_matches and room >= 48 and min(_utf8_len(lines[i]) for i in failures) + 5 > room:
+        kept[failures[0]] = _truncate_utf8_right(lines[failures[0]], room - 8) + "..."  # none fits, so the last one is cut
+        room = 0
+    for i in ranked:
         need = _utf8_len(lines[i]) + 5
         if need <= room:
             kept[i] = lines[i]

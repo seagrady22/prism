@@ -107,7 +107,7 @@ def _scan_one_python_file(
         flow = _PythonFlowState(path, src, tree, guard_ledger=guard_ledger)
         flow.run_prescan()
         return emit_ast_defects(flow)
-    except RecursionError:  # these checks call themselves for each level, and `"a" + "b" + ...` has a level per part
+    except (RecursionError, MemoryError):  # these checks call themselves for each level, and `"a" + "b" + ...` has a level per part
         return None
 
 
