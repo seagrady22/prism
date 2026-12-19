@@ -608,7 +608,7 @@ def _materialize_hermetic_snapshot(
         elif target.exists():
             target.unlink(missing_ok=True)
 
-    subprocess.run(["git", "-C", str(dest), "init", "-q"], check=True)
+    subprocess.run(["git", "-c", "init.templateDir=", "-C", str(dest), "init", "-q"], check=True)
     for key, value in (
         ("user.email", "replay@prism.local"),
         ("user.name", "Prism Replay"),
@@ -616,7 +616,7 @@ def _materialize_hermetic_snapshot(
         ("core.hooksPath", "/dev/null"),  # nor are their hooks
     ):
         subprocess.run(["git", "-C", str(dest), "config", key, value], check=True)
-    subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(dest), "add", "-f", "-A"], check=True)
     subprocess.run(["git", "-C", str(dest), "commit", "-q", "--no-verify", "-m", "prism replay base"], check=True)
 
 
@@ -1929,55 +1929,75 @@ def main(argv: list[str] | None = None) -> int:
         spec = json.loads(read_text_file(args.spec))
     except (OSError, ValueError) as exc:
         parser.error(f"cannot read {args.spec}: {exc}")
-    repo = Path(spec["repo"])
-    for commit in filter(None, (spec["base_commit"], spec.get("gold_commit"))):
+    if not isinstance(spec, dict):
+        parser.error(f"cannot read {args.spec}: spec must be a JSON object")
+    try:
+        repo_val = spec["repo"]
+        base_commit = spec["base_commit"]
+        if not isinstance(repo_val, str) or not isinstance(base_commit, str):
+            raise TypeError("repo and base_commit must be strings")
+        gold_commit = spec.get("gold_commit", "")
+        if gold_commit is not None and not isinstance(gold_commit, str):
+            raise TypeError("gold_commit must be a string")
+        raw_arms = spec["arms"]
+        if not isinstance(raw_arms, list):
+            raise TypeError("arms must be a list")
+        repo = Path(repo_val)
+    except (KeyError, TypeError, ValueError) as exc:
+        parser.error(f"cannot read {args.spec}: invalid spec ({exc})")
+    for commit in filter(None, (base_commit, gold_commit)):
         if problem := git_problem(repo, commit):
             parser.error(problem)
-    arms = []
-    for a in spec["arms"]:
-        wd_cfg = None
-        if isinstance(a.get("watchdog_config"), dict):
-            wc = a["watchdog_config"]
-            wd_cfg = WatchdogConfig(
-                max_assistant_turns=int(wc.get("max_assistant_turns", a.get("max_turns", 20))),
-                warn_assistant_turns=int(wc.get("warn_assistant_turns", 15)),
-                stuck_tool_jaccard=float(wc.get("stuck_tool_jaccard", 0.70)),
-                max_stuck_tool_loops=int(wc.get("max_stuck_tool_loops", 2)),
-                min_rolling_novelty_pct=float(wc.get("min_rolling_novelty_pct", 22.0)),
-                novelty_window=int(wc.get("novelty_window", 5)),
-                novelty_min_turns=int(wc.get("novelty_min_turns", 10)),
-                max_cumulative_tokens=int(wc.get("max_cumulative_tokens", 450_000)),
+    try:
+        arms = []
+        for a in raw_arms:
+            if not isinstance(a, dict):
+                raise TypeError("each arm must be a JSON object")
+            wd_cfg = None
+            if isinstance(a.get("watchdog_config"), dict):
+                wc = a["watchdog_config"]
+                wd_cfg = WatchdogConfig(
+                    max_assistant_turns=int(wc.get("max_assistant_turns", a.get("max_turns", 20))),
+                    warn_assistant_turns=int(wc.get("warn_assistant_turns", 15)),
+                    stuck_tool_jaccard=float(wc.get("stuck_tool_jaccard", 0.70)),
+                    max_stuck_tool_loops=int(wc.get("max_stuck_tool_loops", 2)),
+                    min_rolling_novelty_pct=float(wc.get("min_rolling_novelty_pct", 22.0)),
+                    novelty_window=int(wc.get("novelty_window", 5)),
+                    novelty_min_turns=int(wc.get("novelty_min_turns", 10)),
+                    max_cumulative_tokens=int(wc.get("max_cumulative_tokens", 450_000)),
+                )
+            arms.append(
+                ReplayArm(
+                    name=a["name"],
+                    prompt=a["prompt"],
+                    use_prism=bool(a.get("use_prism", False)),
+                    prism_paths=tuple(a.get("prism_paths", ())),
+                    prism_budget_tokens=int(a.get("prism_budget_tokens", 1800)),
+                    max_turns=int(a.get("max_turns", 20)),
+                    watchdog_abort=bool(a.get("watchdog_abort", False)),
+                    watchdog_config=wd_cfg,
+                    model=str(a.get("model", "")),
+                    agent_backend=str(a.get("agent_backend", "")),
+                    reset_on_watchdog_trip=bool(a.get("reset_on_watchdog_trip", False)),
+                    watchdog_checkpoint_gate=bool(a.get("watchdog_checkpoint_gate", True)),
+                    stage2_max_turns=int(a.get("stage2_max_turns", 12)),
+                    stage2_backend=str(a.get("stage2_backend", "")),
+                    stage2_model=str(a.get("stage2_model", "")),
+                    stage2_use_prism=bool(a.get("stage2_use_prism", True)),
+                    stage2_prism_budget_tokens=int(a.get("stage2_prism_budget_tokens", 2200)),
+                )
             )
-        arms.append(
-            ReplayArm(
-                name=a["name"],
-                prompt=a["prompt"],
-                use_prism=bool(a.get("use_prism", False)),
-                prism_paths=tuple(a.get("prism_paths", ())),
-                prism_budget_tokens=int(a.get("prism_budget_tokens", 1800)),
-                max_turns=int(a.get("max_turns", 20)),
-                watchdog_abort=bool(a.get("watchdog_abort", False)),
-                watchdog_config=wd_cfg,
-                model=str(a.get("model", "")),
-                agent_backend=str(a.get("agent_backend", "")),
-                reset_on_watchdog_trip=bool(a.get("reset_on_watchdog_trip", False)),
-                watchdog_checkpoint_gate=bool(a.get("watchdog_checkpoint_gate", True)),
-                stage2_max_turns=int(a.get("stage2_max_turns", 12)),
-                stage2_backend=str(a.get("stage2_backend", "")),
-                stage2_model=str(a.get("stage2_model", "")),
-                stage2_use_prism=bool(a.get("stage2_use_prism", True)),
-                stage2_prism_budget_tokens=int(a.get("stage2_prism_budget_tokens", 2200)),
+        out_sets = [
+            OutputSetSpec(
+                name=o["name"],
+                verify_cmd=o["verify_cmd"],
+                commit=str(o.get("commit", "")),
+                inject_files=tuple(o.get("inject_files", ())),
             )
-        )
-    out_sets = [
-        OutputSetSpec(
-            name=o["name"],
-            verify_cmd=o["verify_cmd"],
-            commit=str(o.get("commit", "")),
-            inject_files=tuple(o.get("inject_files", ())),
-        )
-        for o in spec.get("output_sets", ())
-    ]
+            for o in spec.get("output_sets", ())
+        ]
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        parser.error(f"cannot read {args.spec}: invalid spec ({exc})")
     results = run_replay_suite(
         repo,
         spec["base_commit"],

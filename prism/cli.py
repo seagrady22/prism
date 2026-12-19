@@ -579,7 +579,11 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
         help="Exit with status 1 if any critical scar is detected (CI gate mode)",
     )
     args = ap.parse_args(list(argv) if argv is not None else None)
-    if not Path(args.path).exists():
+    try:
+        exists = Path(args.path).exists()
+    except OSError as exc:
+        ap.error(f"cannot access {args.path}: {exc}")
+    if not exists:
         ap.error(f"no such file or folder: {args.path}")
 
     report = run_repo_xray(
@@ -1602,8 +1606,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_help()
         return 0
     if raw[0] in ("-V", "--version"):
-        from prism.mcp_server import SERVER_VERSION
-        print(f"prism {SERVER_VERSION}")
+        from prism import __version__
+        print(f"prism {__version__}")
         return 0
 
     cmd, rest = raw[0], raw[1:]

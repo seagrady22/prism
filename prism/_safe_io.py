@@ -34,7 +34,7 @@ _READ_CHUNK_BYTES: int = 65536
 # Start a git command with this to read file names from it. Otherwise git writes été.py as "\303\251t\303\251.py".
 GIT_PLAIN_NAMES: tuple[str, ...] = ("git", "-c", "core.quotepath=false")
 # A diff that looks the same whatever the person's own git settings are.
-GIT_PLAIN_DIFF: tuple[str, ...] = ("diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
+GIT_PLAIN_DIFF: tuple[str, ...] = ("diff", "--no-ext-diff", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
@@ -78,12 +78,19 @@ def read_text_file(path: str | Path) -> str:
 
 def git_problem(repo: str | Path, commit: str = "HEAD") -> str:
     """Why git cannot read ``commit`` in ``repo``, in its own words, or "" if it can."""
+    repo_str = str(repo)
+    if not repo_str.strip():
+        return "repository path is empty"
+    if not isinstance(commit, str) or not commit or commit.startswith("-"):
+        return f"invalid commit: {commit!r}"
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True, encoding="utf-8", errors="replace"
+            ["git", "-C", repo_str, "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True, encoding="utf-8", errors="replace"
         )
     except FileNotFoundError:
         return "git is not installed, or not on the PATH"
+    except (OSError, ValueError) as exc:
+        return f"git cannot read {commit!r} in {repo}: {exc}"
     return "" if proc.returncode == 0 else proc.stderr.strip() or f"git cannot read {commit} in {repo}"
 
 

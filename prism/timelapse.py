@@ -74,6 +74,7 @@ def _parse_file_history_with_paths(repo_dir: Path, rel_path: str, max_commits: i
         repo_dir,
         [
             "log",
+            "--root",
             "--follow",
             "-m",
             "--name-status",
@@ -209,11 +210,13 @@ def _extract_blame_ancestors(repo_dir: Path, fix_sha: str, file_path: str) -> di
     for s, e in ranges[:12]:
         bout = _git_run(
             repo_dir,
-            ["blame", "-l", "-w", "-M", "-L", f"{s},{e}", f"{fix_sha}^1", "--", actual_path],
+            ["blame", "--line-porcelain", "-w", "-M", "-L", f"{s},{e}", f"{fix_sha}^1", "--", actual_path],
         )
         for bl in bout.splitlines():
-            tok = bl.split(" ", 1)[0].lstrip("^")
-            if _FULL_SHA_RX.match(tok):
+            if bl.startswith("\t"):
+                continue
+            tok = bl.split(" ", 1)[0]
+            if _FULL_SHA_RX.match(tok) and tok != "0" * 40:
                 blamed[tok] = blamed.get(tok, 0) + 1
     return blamed
 

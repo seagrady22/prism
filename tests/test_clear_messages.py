@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import prism
+from prism._safe_io import git_problem
 from prism.cli import main as cli_main
 from prism.replay import main as replay_main
 
@@ -16,6 +17,7 @@ from prism.replay import main as replay_main
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The current folder: a repository with two commits, of which only the second changes a function."""
     monkeypatch.setenv("LC_ALL", "C")  # git's own words, in English
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty_gitconfig"))
     root = tmp_path / "repo"
     root.mkdir()
     monkeypatch.chdir(root)
@@ -39,11 +41,15 @@ def _refusal(capsys: pytest.CaptureFixture[str], main, argv: list[str]) -> str:
     with pytest.raises(SystemExit) as stop:
         main(argv)
     assert stop.value.code == 2
-    return capsys.readouterr().err.splitlines()[-1]
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last):" not in err
+    return err.splitlines()[-1]
 
 
 def test_xray_names_a_missing_folder(capsys: pytest.CaptureFixture[str]) -> None:
     assert "no such file or folder: nowhere" in _refusal(capsys, cli_main, ["xray", "nowhere"])
+    msg = _refusal(capsys, cli_main, ["xray", "x" * 5000])
+    assert "no such file or folder" in msg or "cannot access" in msg
 
 
 def test_timelapse_says_why_it_cannot_trace(repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -63,6 +69,12 @@ def test_replay_says_why_it_cannot_start(repo: Path, tmp_path: Path, capsys: pyt
     assert "cannot read gone.json" in _refusal(capsys, replay_main, ["--spec", "gone.json"])
     (tmp_path / "spec.json").write_text("{not json", encoding="utf-8")
     assert "cannot read" in _refusal(capsys, replay_main, ["--spec", str(tmp_path / "spec.json")])
+    for bad_spec in ("[]", "{}", '{"repo": ".", "base_commit": "HEAD", "arms": [null]}'):
+        (tmp_path / "bad_shape.json").write_text(bad_spec, encoding="utf-8")
+        assert "cannot read" in _refusal(capsys, replay_main, ["--spec", str(tmp_path / "bad_shape.json")])
+    assert "invalid commit" in _refusal(capsys, replay_main, _spec(repo, base_commit="--help"))
+    assert "cannot read" in git_problem(repo, "HEAD\x00bad")
+    assert "empty" in git_problem("", "HEAD")
 
 
 def test_both_say_when_git_is_missing(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
