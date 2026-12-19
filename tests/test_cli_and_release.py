@@ -148,8 +148,24 @@ def test_the_windows_setup_line_suits_cmd_and_powershell() -> None:
     assert _paste_line(args, windows=True) == (
         'claude mcp add prism "--" "C:\\my tools\\prism-mcp.exe" --root "C:\\three\'s repo" --root D:\\'
     )
-    # Between double quotes PowerShell would fill in $HOME, and share another folder than the one asked for.
+    # Between double quotes PowerShell would fill in $HOME or expand backticks.
     assert _paste_line(["C:\\it's $HOME"], windows=True) == "'C:\\it''s $HOME'"
+    assert _paste_line(["C:\\my `repo\\app"], windows=True) == "'C:\\my `repo\\app'"
+
+
+def test_mcp_config_codex_toml_parses_non_bmp_unicode_root(tmp_path: Path) -> None:
+    repo = tmp_path / "proj_\U0001f4c1"
+    repo.mkdir()
+    rendered = render_mcp_config(repo, client="codex")
+    toml_body = rendered.split("[mcp_servers.prism]\n", 1)[1]
+    toml_text = "[mcp_servers.prism]\n" + toml_body
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        parsed = tomllib.loads(toml_text)
+        assert str(repo.resolve()) in parsed["mcp_servers"]["prism"]["args"]
+    else:
+        assert str(repo.resolve()) in toml_text
 
 
 @pytest.mark.skipif(os.name != "nt", reason="runs cmd and PowerShell")

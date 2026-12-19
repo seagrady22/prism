@@ -499,14 +499,15 @@ def _quote_for_windows(arg: str) -> str:
     """Quote one argument so cmd and PowerShell both pass it on unchanged."""
     if arg != "--" and re.fullmatch(r"[\w.:\\/-]+", arg):  # PowerShell drops a bare -- before a tool npm installed
         return arg
-    if "$" in arg:  # PowerShell fills in a $name between double quotes; cmd has no quotes to prevent that
+    if "$" in arg or "`" in arg:  # PowerShell expands $name and backticks inside double quotes
         return "'%s'" % arg.replace("'", "''")
     return '"%s"' % arg.rstrip("\\")
 
 
-def _paste_line(args: Sequence[str], *, windows: bool = os.name == "nt") -> str:
+def _paste_line(args: Sequence[str], *, windows: bool | None = None) -> str:
     """The command to paste into a terminal."""
-    return " ".join(map(_quote_for_windows, args)) if windows else shlex.join(args)
+    use_windows = (os.name == "nt") if windows is None else windows
+    return " ".join(map(_quote_for_windows, args)) if use_windows else shlex.join(args)
 
 
 def render_mcp_config(
@@ -533,8 +534,8 @@ def render_mcp_config(
     )
     codex_toml = (
         "[mcp_servers.prism]\n"
-        f"command = {json.dumps(cmd)}\n"
-        f"args = [{', '.join(json.dumps(a) for a in args)}]\n"
+        f"command = {json.dumps(cmd, ensure_ascii=False)}\n"
+        f"args = [{', '.join(json.dumps(a, ensure_ascii=False) for a in args)}]\n"
         "enabled = true"
     )
 

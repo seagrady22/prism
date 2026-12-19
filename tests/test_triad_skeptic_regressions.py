@@ -140,6 +140,10 @@ def test_cli_render_mcp_config_quotes_spaces_and_xray_max_files(tmp_path: Path) 
     spaced.mkdir()
     rendered = render_mcp_config(spaced, client="all")
     quoted = f'"{spaced.resolve()}"' if os.name == "nt" else shlex.quote(str(spaced.resolve()))
+    assert "claude mcp add prism" in rendered
+    assert "codex mcp add prism" in rendered
+    assert "[mcp_servers.prism]" in rendered
+    assert '"mcpServers"' in rendered
     assert quoted in rendered
 
     # max_files=1 must not ZeroDivisionError
