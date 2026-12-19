@@ -12,8 +12,8 @@ import pytest
 
 from prism import _workers
 from prism._workers import _batch_command, _npm_target, _split_windows, find_program, resolve_argv, split_command, stop_worker
-from prism.hub import NodeBroker
-from prism.replay import ReplayArm, run_replay_suite
+from prism.hub import NodeBroker, _interactive_deck
+from prism.replay import ReplayArm, _run_check, run_replay_suite
 from prism.tag_team import plan_tag_team, run_tag_team
 
 NPM = '@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" {flags} "%dp0%\\{target}" %*\r\n'
@@ -388,3 +388,35 @@ def test_replay_enforces_timeout_even_if_worker_closes_stdout_early(tmp_path: Pa
     )[0]
     assert res.watchdog_aborted is True
     assert res.watchdog_reasons == ("timeout:1s",)
+
+
+def test_a_replay_check_past_its_limit_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: socket.socket) -> None:
+    """A check runs through a shell. On Windows the limit stopped the shell alone, then waited for what it had started."""
+    script = _touch(tmp_path / "tree.py", TREE)
+    links: list[socket.socket] = []
+
+    def note_then_stop(proc):
+        try:
+            links.extend(server.accept()[0] for _ in range(2))
+        finally:
+            stop_worker(proc)
+
+    monkeypatch.setattr("prism.replay.stop_worker", note_then_stop)
+    monkeypatch.setattr("prism.replay._CHECK_SECONDS", 1)
+    try:
+        code, out = _run_check(f'"{sys.executable}" "{script}" {server.getsockname()[1]}', tmp_path, os.environ)
+        assert (code, out.splitlines()) == (124, ["halfway", "", "stopped after 1 seconds"])
+        assert [_ended(link) for link in links] == [True, True]
+    finally:
+        for link in links:
+            link.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere a backslash quotes the next letter")
+def test_the_hub_console_keeps_the_backslashes_of_a_typed_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    typed = iter(["add N1 'two words' --files pkg\\app.py", "quit"])
+    ran: list[list[str]] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    monkeypatch.setattr("prism.hub.main", ran.append)
+    assert _interactive_deck(1, "token", state_dir=tmp_path) == 0
+    assert ran[0][-4:] == ["N1", "two words", "--files", "pkg\\app.py"]

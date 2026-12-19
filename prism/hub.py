@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import _utf8_output, _utf8_stdio
-from prism._workers import find_program, resolve_argv, stop_worker
+from prism._workers import find_program, resolve_argv, split_command, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
     SkeletonEvent,
@@ -1109,7 +1109,7 @@ def _interactive_deck(port: int, token: str, *, state_dir: Path, tmux_session: s
         if raw in ("quit", "exit", "q"):
             return 0
         try:
-            parts = shlex.split(raw)
+            parts = split_command(raw)
             cmd = parts[0]
             if cmd == "status":
                 _print_status(_api(port, "GET", "/status", token=token))
