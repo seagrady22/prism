@@ -182,6 +182,7 @@ _TOOL_NAME_ALIASES: Mapping[str, str] = {
     "find_by_name": "GRP",
     "list_dir": "GRP",
     "bash": "SH",
+    "powershell": "SH",
     "run_command": "SH",
     "command_execution": "SH",
     "shell": "SH",

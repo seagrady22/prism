@@ -13,9 +13,11 @@ import threading
 import pytest
 
 from prism import _workers, hub
+from prism._tag_team_runners import build_claude_argv
 from prism._workers import Workers, _batch_command, _npm_target, _split_windows, find_program, resolve_argv, split_command, stop_worker
+from prism.driver_lang import normalize_tool_verb
 from prism.hub import NodeBroker, _interactive_deck
-from prism.replay import ReplayArm, _run_check, run_replay_suite
+from prism.replay import _CLAUDE_ALLOWED_TOOLS, ReplayArm, _run_check, run_replay_suite
 from prism.tag_team import plan_tag_team, run_tag_team
 from prism.watchdog import TrajectoryWatchdog
 
@@ -870,3 +872,23 @@ def test_the_hub_console_keeps_the_backslashes_of_a_typed_path(tmp_path: Path, m
     monkeypatch.setattr("prism.hub.main", ran.append)
     assert _interactive_deck(1, "token", state_dir=tmp_path) == 0
     assert ran[0][-4:] == ["N1", "two words", "--files", "pkg\\app.py"]
+
+
+def test_a_claude_worker_may_use_each_shell_it_has() -> None:
+    def tools(**how: object) -> set[str]:
+        argv = build_claude_argv(**how)  # type: ignore[arg-type]
+        return set(argv[argv.index("--allowedTools") + 1].split(","))
+
+    shells = {"Bash", "PowerShell"} if os.name == "nt" else {"Bash"}
+    assert tools(permission_mode="acceptEdits") & {"Bash", "PowerShell"} == shells
+    assert not tools(permission_mode="dontAsk", readonly=True) & {"Bash", "PowerShell"}
+    assert not tools(permission_mode="plan") & {"Bash", "PowerShell"}
+    assert normalize_tool_verb("PowerShell") == normalize_tool_verb("Bash") == "SH"
+
+
+def test_a_replay_may_run_the_tests_in_each_shell_and_gets_none_without_limits() -> None:
+    rules = {rule for rule in _CLAUDE_ALLOWED_TOOLS.split(",") if rule.startswith(("Bash", "PowerShell"))}
+    runs = ("pytest", "python -m pytest", "py -m pytest" if os.name == "nt" else "python3 -m pytest")
+    assert {f"Bash({run}:*)" for run in runs} <= rules
+    assert {rule for rule in rules if rule.startswith("PowerShell")} == ({f"PowerShell({run}:*)" for run in runs} if os.name == "nt" else set())
+    assert all(rule.endswith(":*)") for rule in rules)
