@@ -65,6 +65,7 @@ from prism.skeleton_types import (
     split_source_lines,
 )
 
+from prism._plain_names import extract_with_plain_names
 from prism.lang_builtin import (
     _CPP_SUFFIXES,
     _GO_MASK_RX,
@@ -337,6 +338,17 @@ for _export_name, (_mod_name, _fn_name) in LANG_WRAPPERS.items():
 del _export_name, _mod_name, _fn_name
 
 
+# These read letters outside A to Z themselves, some of them in their keywords
+KNOWS_OTHER_LETTERS = frozenset({
+    "extract_bsl_onescript_skeleton",
+    "extract_catala_concerto_ergo_skeleton",
+    "extract_dhall_skeleton",
+    "extract_fennel_skeleton",
+    "extract_python_skeleton",
+    "extract_wenyan_nadeshiko_kumir_skeleton",
+})
+
+
 def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
     """Entries of a supported source or Markdown file, by its suffix; other files have none."""
     if source.startswith("\ufeff"):
@@ -347,7 +359,9 @@ def extract_skeleton(source: str, path: str, *, band: str | None = None) -> tupl
     fn = _MOD_GLOBALS.get(fn_name)
     if fn is None:
         return ()
-    return fn(source, path, band=band)
+    if source.isascii() or fn_name in KNOWS_OTHER_LETTERS:
+        return fn(source, path, band=band)
+    return extract_with_plain_names(fn, source, path, band)
 
 
 
