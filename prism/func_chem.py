@@ -633,7 +633,7 @@ def analyze_paths_chemistry(
         p = Path(raw_p)
         if p.is_dir():
             for child in sorted(files_below(p)):
-                if child.suffix.lower() in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rs", ".go") and child.is_file():
+                if child.suffix.lower() in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".pyw", ".rs", ".go") and child.is_file():
                     molecules.extend(analyze_function_chemistry(read_text_file(child), str(child), binary_functions=bin_funcs))
         elif p.is_file():
             molecules.extend(analyze_function_chemistry(read_text_file(p), str(p), binary_functions=bin_funcs))

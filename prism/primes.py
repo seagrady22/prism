@@ -2663,7 +2663,7 @@ def analyze_sources_primes(
         total_src_tokens += _est_tokens(text)
 
         suffix = Path(path).suffix.lower()
-        if suffix in (".py", ".pyi"):
+        if suffix in (".py", ".pyw", ".pyi"):
             py_units, ok = _extract_python_units(path, text)
             if ok:
                 raw_units.extend(py_units)

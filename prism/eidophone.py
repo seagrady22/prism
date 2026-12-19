@@ -105,7 +105,7 @@ _SWIFT_STOP_TYPES: frozenset[str] = frozenset(
 )
 
 _SUPPORTED_GRAPH_EXTS: frozenset[str] = frozenset(
-    {".py", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".swift"}
+    {".py", ".pyw", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".swift"}
 )
 
 
@@ -142,7 +142,7 @@ def _is_test_rel(rel: str) -> bool:
     ext_low = f".{raw_ext.lower()}" if dot else ""
     if (
         name.startswith("test_")
-        or name.endswith(("_test.py", "_test.go", "_test.rs"))
+        or name.endswith(("_test.py", "_test.pyw", "_test.go", "_test.rs"))
         or name.endswith(
             (
                 ".test.mjs",
@@ -369,9 +369,9 @@ def build_code_graph(
         by_res[fp.resolve()] = i
         by_basename[fp.name].append(i)
         suf = fp.suffix.lower()
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             mod = _py_mod_name(rel)
-            if mod:
+            if mod and (suf == ".py" or mod not in mod_to_idx):
                 mod_to_idx[mod] = i
         elif suf == ".rs":
             rust_stem_to_idx[fp.stem] = i
@@ -398,7 +398,7 @@ def build_code_graph(
             except OSError:
                 return hits
         suf = fp.suffix.lower()
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             for base, subs in _extract_py_imports(txt, rel):
                 if not subs:
                     j = _resolve_py_target(base, mod_to_idx)
@@ -504,7 +504,7 @@ def build_code_graph(
                 stem = stem[:-5]
             elif stem.endswith("Test"):
                 stem = stem[:-4]
-            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".cpp", ".c"):
+            for cand_ext in (".py", ".pyw", ".mjs", ".js", ".ts", ".rs", ".swift", ".cpp", ".c"):
                 cands = by_basename.get(stem + cand_ext, ())
                 if len(cands) == 1:
                     hits[cands[0]] += 1
@@ -1224,9 +1224,9 @@ def build_code_graph_from_sources(
         by_posix[pp.as_posix()] = i
         by_basename[pp.name].append(i)
         suf = pp.suffix.lower()
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             mod = _py_mod_name(pp.as_posix())
-            if mod:
+            if mod and (suf == ".py" or mod not in mod_to_idx):
                 mod_to_idx[mod] = i
         elif suf == ".rs":
             rust_stem_to_idx[pp.stem] = i
@@ -1266,7 +1266,7 @@ def build_code_graph_from_sources(
         type_only_js_targets: set[int] = set()
         runtime_js_targets: set[int] = set()
         type_only_js_syms: set[str] = set()
-        if suf == ".py":
+        if suf in (".py", ".pyw"):
             for base, subs in _extract_py_imports(txt, pp.as_posix()):
                 if not subs:
                     j = _resolve_py_target(base, mod_to_idx)
@@ -1365,7 +1365,7 @@ def build_code_graph_from_sources(
             for suff in ("_test", ".test", ".spec", "Tests", "Test"):
                 if stem.endswith(suff):
                     stem = stem[: -len(suff)]
-            for cand_ext in (".py", ".mjs", ".js", ".ts", ".rs", ".swift", ".go", ".cpp", ".cc", ".c"):
+            for cand_ext in (".py", ".pyw", ".mjs", ".js", ".ts", ".rs", ".swift", ".go", ".cpp", ".cc", ".c"):
                 cands = by_basename.get(stem + cand_ext, ())
                 if len(cands) == 1:
                     hits[cands[0]] += 1

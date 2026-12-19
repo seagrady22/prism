@@ -1,6 +1,6 @@
 """Declarative polyglot extractor registry and O(1) suffix/filename dispatch table.
 
-Holds all 1,246 lazy ``lang_*`` extractor coordinates and all 5,900 supported
+Holds all 1,246 lazy ``lang_*`` extractor coordinates and all 5,901 supported
 suffix / 65 filename dispatch rules as pure data (zero eager imports of any
 ``prism.lang_*`` module). ``prism.skeleton`` binds every lazy wrapper directly
 into its module namespace at import time so ``dir()``, ``hasattr()``, direct
@@ -1275,7 +1275,7 @@ LANG_WRAPPERS: dict[str, tuple[str, str]] = {
 
 # Ordered (precedence_rank, extractor_name, suffixes) preserving exact original dispatch order.
 _SUFFIX_RULES: tuple[tuple[int, str, tuple[str, ...]], ...] = (
-    (3, 'extract_python_skeleton', ('.py',)),
+    (3, 'extract_python_skeleton', ('.py', '.pyw')),
     (4, 'extract_markdown_skeleton', ('.md', '.markdown')),
     (5, 'extract_ts_skeleton', ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs')),
     (6, 'extract_rust_skeleton', ('.rs',)),
@@ -2546,7 +2546,7 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = (
 
 #: The part of them that people write programs in. Whoever picks files to read or to change for a task picks from these.
 PROGRAM_SUFFIXES: frozenset[str] = frozenset(
-    ".py .pyi .js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte "
+    ".py .pyw .pyi .js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte "
     ".c .h .cc .hh .cpp .hpp .cxx .hxx .rs .go .swift .zig .nim "
     ".cs .csx .vb .fs .fsx .razor .cshtml .java .kt .kts .scala .groovy .clj "
     ".php .rb .pl .pm .lua .dart .r .jl .ex .exs .erl .hs .ml "

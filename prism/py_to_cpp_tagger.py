@@ -325,13 +325,13 @@ def tag_repo_for_py_to_cpp(
         all_rel = sorted(
             str(p.relative_to(root).as_posix())
             for p in files_below(root, lambda name: name in (".git", "__pycache__"))
-            if (p.name.endswith(".py") or p.suffix.lower() in _CPP_FILE_SUFFIXES)
+            if (p.name.lower().endswith((".py", ".pyw")) or p.suffix.lower() in _CPP_FILE_SUFFIXES)
             and p.is_file()
             and ".git" not in p.parts
             and "__pycache__" not in p.parts
         )
 
-    py_files = [f for f in all_rel if f.endswith(".py") and not pathlib.Path(f).name.startswith("test_")][:max_py_files]
+    py_files = [f for f in all_rel if f.lower().endswith((".py", ".pyw")) and not pathlib.Path(f).name.startswith("test_")][:max_py_files]
     cpp_files = [f for f in all_rel if pathlib.Path(f).suffix.lower() in _CPP_FILE_SUFFIXES]
     is_hybrid = bool(py_files and cpp_files)
 
