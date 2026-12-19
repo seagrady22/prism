@@ -391,6 +391,74 @@ PRISM_API PrismStatus prism_extract_ast_seam_edges_tape(
 
 PRISM_API void prism_free_seam_batch(PrismSeamEdgeBatchOut* out);
 
+/* ---------------- Stage 4 ABI entrypoints (raw UTF-8 Python -> PrismAstTape directly) ---------------- */
+
+#define PRISM_PARSE_FLAG_DEFECTS            (1u << 0)
+#define PRISM_PARSE_FLAG_SKELETON           (1u << 1)
+#define PRISM_PARSE_FLAG_DISQ_DATA_FILTER   (1u << 2)
+#define PRISM_PARSE_FLAG_DISQ_HAND_TAR      (1u << 3)
+#define PRISM_PARSE_FLAG_DISQ_RUAMEL_SAFE   (1u << 4)
+#define PRISM_PARSE_FLAG_DISQ_NOQA_S506     (1u << 5)
+#define PRISM_PARSE_FLAG_HAS_EXPLICIT_BAND  (1u << 6)
+#define PRISM_PARSE_FLAG_NOT_IN_CORPUS      (1u << 7)
+#define PRISM_PARSE_FLAG_SKIP_PARSE         (1u << 8)
+#define PRISM_PARSE_FLAG_PY310_UNPARSE      (1u << 9)
+
+typedef struct PrismRawPyFileIn {
+    PrismBytes path;
+    PrismBytes src;
+    uint32_t flags;
+    uint32_t explicit_band_id;
+} PrismRawPyFileIn;
+
+typedef struct PrismOwnedTape PrismOwnedTape;
+
+PRISM_API PrismStatus prism_parse_py_to_tape(
+    PrismBytes path,
+    PrismBytes src,
+    uint32_t parse_flags,
+    uint32_t explicit_band_id,
+    PrismOwnedTape** out_tape
+);
+
+PRISM_API const PrismAstTape* prism_owned_tape_view(const PrismOwnedTape* t);
+PRISM_API void prism_free_owned_tape(PrismOwnedTape* t);
+
+PRISM_API PrismStatus prism_scan_python_defects_raw_batch(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    size_t max_findings,
+    PrismDefectBatchOut* out,
+    uint8_t* out_file_status
+);
+
+PRISM_API PrismStatus prism_extract_python_skeleton_raw(
+    const PrismRawPyFileIn* file,
+    uint32_t options,
+    PrismSkelBatchOut* out
+);
+
+PRISM_API PrismStatus prism_extract_python_skeleton_raw_batch(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    uint32_t options,
+    PrismSkelBatchOut* out_batches,
+    uint8_t* out_file_status
+);
+
+PRISM_API void prism_free_skel_batches(PrismSkelBatchOut* batches, size_t count);
+
+PRISM_API PrismStatus prism_extract_ast_seam_edges_raw(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    const PrismSeamEventIn* events,
+    size_t event_count,
+    const PrismBytes* stdlib_mod_names,
+    size_t stdlib_count,
+    PrismSeamEdgeBatchOut* out,
+    uint8_t* out_file_status
+);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

@@ -20,8 +20,10 @@ PRISM_ABI_FLAG_NO_EXCEPTIONS = 1 << 1
 PRISM_ABI_FLAG_LIBC_ONLY = 1 << 2
 PRISM_ABI_FLAG_HAS_KERNELS = 1 << 3
 PRISM_ABI_FLAG_HAS_STAGE3 = 1 << 4
+PRISM_ABI_FLAG_HAS_STAGE4 = 1 << 5
 
 PRISM_OK = 0
+PRISM_ERR_UNSUPPORTED = 8
 PRISM_NONE_U32 = 0xFFFFFFFF
 
 SE_BAND_NAMES: tuple[str, ...] = (
@@ -232,6 +234,18 @@ TAPE_F_HAS_EXPLICIT_BAND = 1 << 5
 TAPE_F_NOT_IN_CORPUS = 1 << 6
 
 SKEL_OPT_COMPUTE_TERMS = 1 << 0
+
+# Stage 4 raw-UTF-8 parse flags (must match native/common/ast_tape.h)
+PARSE_FLAG_DEFECTS = 1 << 0
+PARSE_FLAG_SKELETON = 1 << 1
+PARSE_FLAG_DISQ_DATA_FILTER = 1 << 2
+PARSE_FLAG_DISQ_HAND_TAR = 1 << 3
+PARSE_FLAG_DISQ_RUAMEL_SAFE = 1 << 4
+PARSE_FLAG_DISQ_NOQA_S506 = 1 << 5
+PARSE_FLAG_HAS_EXPLICIT_BAND = 1 << 6
+PARSE_FLAG_NOT_IN_CORPUS = 1 << 7
+PARSE_FLAG_SKIP_PARSE = 1 << 8
+PARSE_FLAG_PY310_UNPARSE = 1 << 9
 
 
 class PrismAbiInfo(ctypes.Structure):
@@ -455,10 +469,20 @@ class PrismSeamEdgeBatchOut(ctypes.Structure):
     ]
 
 
+class PrismRawPyFileIn(ctypes.Structure):
+    _fields_ = [
+        ("path", PrismBytes),
+        ("src", PrismBytes),
+        ("flags", ctypes.c_uint32),
+        ("explicit_band_id", ctypes.c_uint32),
+    ]
+
+
 _load_lock = threading.Lock()
 _cached_attempted = False
 _cached_kern_lib: Optional[ctypes.CDLL] = None
 _cached_stage3_lib: Optional[ctypes.CDLL] = None
+_cached_stage4_lib: Optional[ctypes.CDLL] = None
 
 
 def _candidate_paths() -> list[Path]:
@@ -565,16 +589,73 @@ def _bind_signatures(lib: ctypes.CDLL, flags: int) -> None:
         lib.prism_free_seam_batch.argtypes = [ctypes.POINTER(PrismSeamEdgeBatchOut)]
         lib.prism_free_seam_batch.restype = None
 
+    if flags & PRISM_ABI_FLAG_HAS_STAGE4:
+        lib.prism_parse_py_to_tape.argtypes = [
+            PrismBytes,
+            PrismBytes,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.prism_parse_py_to_tape.restype = ctypes.c_int
 
-def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:
-    global _cached_attempted, _cached_kern_lib, _cached_stage3_lib
+        lib.prism_owned_tape_view.argtypes = [ctypes.c_void_p]
+        lib.prism_owned_tape_view.restype = ctypes.POINTER(PrismAstTape)
+
+        lib.prism_free_owned_tape.argtypes = [ctypes.c_void_p]
+        lib.prism_free_owned_tape.restype = None
+
+        lib.prism_scan_python_defects_raw_batch.argtypes = [
+            ctypes.POINTER(PrismRawPyFileIn),
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismDefectBatchOut),
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        lib.prism_scan_python_defects_raw_batch.restype = ctypes.c_int
+
+        lib.prism_extract_python_skeleton_raw.argtypes = [
+            ctypes.POINTER(PrismRawPyFileIn),
+            ctypes.c_uint32,
+            ctypes.POINTER(PrismSkelBatchOut),
+        ]
+        lib.prism_extract_python_skeleton_raw.restype = ctypes.c_int
+
+        lib.prism_extract_python_skeleton_raw_batch.argtypes = [
+            ctypes.POINTER(PrismRawPyFileIn),
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.POINTER(PrismSkelBatchOut),
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        lib.prism_extract_python_skeleton_raw_batch.restype = ctypes.c_int
+
+        lib.prism_free_skel_batches.argtypes = [ctypes.POINTER(PrismSkelBatchOut), ctypes.c_size_t]
+        lib.prism_free_skel_batches.restype = None
+
+        lib.prism_extract_ast_seam_edges_raw.argtypes = [
+            ctypes.POINTER(PrismRawPyFileIn),
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismSeamEventIn),
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismBytes),
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismSeamEdgeBatchOut),
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        lib.prism_extract_ast_seam_edges_raw.restype = ctypes.c_int
+
+
+def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:
+    global _cached_attempted, _cached_kern_lib, _cached_stage3_lib, _cached_stage4_lib
     if _cached_attempted:
-        return _cached_kern_lib, _cached_stage3_lib
+        return _cached_kern_lib, _cached_stage3_lib, _cached_stage4_lib
     with _load_lock:
         if _cached_attempted:
-            return _cached_kern_lib, _cached_stage3_lib
+            return _cached_kern_lib, _cached_stage3_lib, _cached_stage4_lib
         kern_lib: Optional[ctypes.CDLL] = None
         s3_lib: Optional[ctypes.CDLL] = None
+        s4_lib: Optional[ctypes.CDLL] = None
         if sys.platform != "win32":
             for cand in _candidate_paths():
                 try:
@@ -591,14 +672,17 @@ def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:
                         kern_lib = lib
                     if s3_lib is None and (flags & PRISM_ABI_FLAG_HAS_STAGE3):
                         s3_lib = lib
-                    if kern_lib is not None and s3_lib is not None:
+                    if s4_lib is None and (flags & PRISM_ABI_FLAG_HAS_STAGE4):
+                        s4_lib = lib
+                    if kern_lib is not None and s3_lib is not None and s4_lib is not None:
                         break
                 except Exception:
                     continue
         _cached_kern_lib = kern_lib
         _cached_stage3_lib = s3_lib
+        _cached_stage4_lib = s4_lib
         _cached_attempted = True
-        return _cached_kern_lib, _cached_stage3_lib
+        return _cached_kern_lib, _cached_stage3_lib, _cached_stage4_lib
 
 
 def native_disabled() -> bool:
@@ -614,7 +698,7 @@ def get_native_lib() -> Optional[ctypes.CDLL]:
     """Return loaded Stage 2+ ABI v1 CDLL, or None if disabled/unavailable."""
     if native_disabled():
         return None
-    kern_lib, _ = _load_once()
+    kern_lib, _, _ = _load_once()
     return kern_lib
 
 
@@ -622,8 +706,16 @@ def get_stage3_lib() -> Optional[ctypes.CDLL]:
     """Return loaded Stage 3 AST-tape ABI v1 CDLL, or None if disabled/unavailable."""
     if native_disabled():
         return None
-    _, s3_lib = _load_once()
+    _, s3_lib, _ = _load_once()
     return s3_lib
+
+
+def get_stage4_lib() -> Optional[ctypes.CDLL]:
+    """Return loaded Stage 4 raw-UTF-8 C++20 parser ABI v1 CDLL, or None if disabled/unavailable."""
+    if native_disabled():
+        return None
+    _, _, s4_lib = _load_once()
+    return s4_lib
 
 
 def make_prism_bytes(data: bytes) -> tuple[PrismBytes, Optional[ctypes.Array]]:

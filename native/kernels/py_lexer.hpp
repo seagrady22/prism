@@ -1,0 +1,1005 @@
+// Stage 4: Libc-only C++20 Python 3.10-3.15 lexer (PEP 701 f-strings, comments, noqa:S506).
+// Zero-STL, zero-exception, -fno-rtti, -ffp-contract=off, 0-import WASM compatible.
+#ifndef PRISM_NATIVE_KERNELS_PY_LEXER_HPP
+#define PRISM_NATIVE_KERNELS_PY_LEXER_HPP
+
+#include "ast_tape.h"
+#include "common_ds.hpp"
+
+namespace prism::py {
+
+using prism::ds::Buf;
+using prism::ds::ByteSpan;
+
+enum class TokKind : uint8_t {
+    ENDMARKER = 0,
+    NEWLINE,
+    INDENT,
+    DEDENT,
+    NAME,
+    NUMBER,
+    STRING,
+    BYTES,
+    FSTRING_START,
+    FSTRING_MIDDLE,
+    FSTRING_END,
+
+    // Single-char & multi-char delimiters/operators
+    LPAR, RPAR, LSQB, RSQB, LBRACE, RBRACE,
+    COMMA, COLON, SEMI, DOT, ELLIPSIS, ARROW,
+    AT, EQ, COLONEQ,
+
+    PLUS, MINUS, STAR, SLASH, DOUBLESLASH, PERCENT, DOUBLESTAR,
+    TILDE, PIPE, AMP, CARET, LSHIFT, RSHIFT,
+
+    EQEQ, NOTEQ, LT, LTE, GT, GTE,
+
+    PLUSEQ, MINUSEQ, STAREQ, SLASHEQ, DOUBLESLASHEQ, PERCENTEQ,
+    DOUBLESTAREQ, ATEQ, PIPEEQ, AMPEQ, CARETEQ, LSHIFTEQ, RSHIFTEQ,
+
+    // Hard keywords
+    KW_FALSE, KW_NONE, KW_TRUE,
+    KW_AND, KW_AS, KW_ASSERT, KW_ASYNC, KW_AWAIT,
+    KW_BREAK, KW_CLASS, KW_CONTINUE, KW_DEF, KW_DEL,
+    KW_ELIF, KW_ELSE, KW_EXCEPT, KW_FINALLY, KW_FOR,
+    KW_FROM, KW_GLOBAL, KW_IF, KW_IMPORT, KW_IN,
+    KW_IS, KW_LAMBDA, KW_NONLOCAL, KW_NOT, KW_OR,
+    KW_PASS, KW_RAISE, KW_RETURN, KW_TRY, KW_WHILE,
+    KW_WITH, KW_YIELD,
+
+    // Used internally for f-string `=` debug check
+    EXCLAM,
+};
+
+enum NumFlags : uint8_t {
+    NUM_INT = 0,
+    NUM_FLOAT = 1,
+    NUM_IMAG = 2,
+};
+
+struct Token {
+    TokKind kind;
+    uint8_t num_kind;     // NumFlags for NUMBER; 1=raw/bytes/misc for others
+    uint16_t flags;       // bit 0: f-string debug/spec, bit 1: triple-quoted, bit 2: raw
+    uint32_t line;        // 1-based start line
+    uint32_t end_line;    // 1-based end line
+    uint32_t src_start;   // byte offset in original src
+    uint32_t src_end;     // byte offset in original src (exclusive)
+    uint32_t val_off;     // decoded byte offset in lexer str_pool (STRING/BYTES/FSTRING_MIDDLE)
+    uint32_t val_len;     // decoded byte len in lexer str_pool
+};
+
+inline bool is_ascii_ident_start(uint8_t c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+inline bool is_ascii_ident_cont(uint8_t c) noexcept {
+    return is_ascii_ident_start(c) || (c >= '0' && c <= '9');
+}
+
+inline bool is_ascii_digit(uint8_t c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+inline bool is_hex_digit(uint8_t c) noexcept {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+inline int hex_val(uint8_t c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+inline bool is_oct_digit(uint8_t c) noexcept {
+    return c >= '0' && c <= '7';
+}
+
+inline bool is_bin_digit(uint8_t c) noexcept {
+    return c == '0' || c == '1';
+}
+
+inline bool is_ascii_ws(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+inline TokKind lookup_keyword(ByteSpan s) noexcept {
+    if (s.len < 2 || s.len > 8) return TokKind::NAME;
+    switch (s.ptr[0]) {
+        case 'F': if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "False", 5) == 0) return TokKind::KW_FALSE; break;
+        case 'N': if (s.len == 4 && prism::rt::mem_cmp(s.ptr, "None", 4) == 0) return TokKind::KW_NONE; break;
+        case 'T': if (s.len == 4 && prism::rt::mem_cmp(s.ptr, "True", 4) == 0) return TokKind::KW_TRUE; break;
+        case 'a':
+            if (s.len == 2 && s.ptr[1] == 's') return TokKind::KW_AS;
+            if (s.len == 3 && prism::rt::mem_cmp(s.ptr, "and", 3) == 0) return TokKind::KW_AND;
+            if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "async", 5) == 0) return TokKind::KW_ASYNC;
+            if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "await", 5) == 0) return TokKind::KW_AWAIT;
+            if (s.len == 6 && prism::rt::mem_cmp(s.ptr, "assert", 6) == 0) return TokKind::KW_ASSERT;
+            break;
+        case 'b': if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "break", 5) == 0) return TokKind::KW_BREAK; break;
+        case 'c':
+            if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "class", 5) == 0) return TokKind::KW_CLASS;
+            if (s.len == 8 && prism::rt::mem_cmp(s.ptr, "continue", 8) == 0) return TokKind::KW_CONTINUE;
+            break;
+        case 'd':
+            if (s.len == 3 && prism::rt::mem_cmp(s.ptr, "def", 3) == 0) return TokKind::KW_DEF;
+            if (s.len == 3 && prism::rt::mem_cmp(s.ptr, "del", 3) == 0) return TokKind::KW_DEL;
+            break;
+        case 'e':
+            if (s.len == 4 && prism::rt::mem_cmp(s.ptr, "elif", 4) == 0) return TokKind::KW_ELIF;
+            if (s.len == 4 && prism::rt::mem_cmp(s.ptr, "else", 4) == 0) return TokKind::KW_ELSE;
+            if (s.len == 6 && prism::rt::mem_cmp(s.ptr, "except", 6) == 0) return TokKind::KW_EXCEPT;
+            break;
+        case 'f':
+            if (s.len == 3 && prism::rt::mem_cmp(s.ptr, "for", 3) == 0) return TokKind::KW_FOR;
+            if (s.len == 4 && prism::rt::mem_cmp(s.ptr, "from", 4) == 0) return TokKind::KW_FROM;
+            if (s.len == 7 && prism::rt::mem_cmp(s.ptr, "finally", 7) == 0) return TokKind::KW_FINALLY;
+            break;
+        case 'g': if (s.len == 6 && prism::rt::mem_cmp(s.ptr, "global", 6) == 0) return TokKind::KW_GLOBAL; break;
+        case 'i':
+            if (s.len == 2 && s.ptr[1] == 'f') return TokKind::KW_IF;
+            if (s.len == 2 && s.ptr[1] == 'n') return TokKind::KW_IN;
+            if (s.len == 2 && s.ptr[1] == 's') return TokKind::KW_IS;
+            if (s.len == 6 && prism::rt::mem_cmp(s.ptr, "import", 6) == 0) return TokKind::KW_IMPORT;
+            break;
+        case 'l': if (s.len == 6 && prism::rt::mem_cmp(s.ptr, "lambda", 6) == 0) return TokKind::KW_LAMBDA; break;
+        case 'n':
+            if (s.len == 3 && prism::rt::mem_cmp(s.ptr, "not", 3) == 0) return TokKind::KW_NOT;
+            if (s.len == 8 && prism::rt::mem_cmp(s.ptr, "nonlocal", 8) == 0) return TokKind::KW_NONLOCAL;
+            break;
+        case 'o': if (s.len == 2 && s.ptr[1] == 'r') return TokKind::KW_OR; break;
+        case 'p': if (s.len == 4 && prism::rt::mem_cmp(s.ptr, "pass", 4) == 0) return TokKind::KW_PASS; break;
+        case 'r':
+            if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "raise", 5) == 0) return TokKind::KW_RAISE;
+            if (s.len == 6 && prism::rt::mem_cmp(s.ptr, "return", 6) == 0) return TokKind::KW_RETURN;
+            break;
+        case 't': if (s.len == 3 && prism::rt::mem_cmp(s.ptr, "try", 3) == 0) return TokKind::KW_TRY; break;
+        case 'w':
+            if (s.len == 4 && prism::rt::mem_cmp(s.ptr, "with", 4) == 0) return TokKind::KW_WITH;
+            if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "while", 5) == 0) return TokKind::KW_WHILE;
+            break;
+        case 'y': if (s.len == 5 && prism::rt::mem_cmp(s.ptr, "yield", 5) == 0) return TokKind::KW_YIELD; break;
+        default: break;
+    }
+    return TokKind::NAME;
+}
+
+// Validate UTF-8 and reject lone UTF-16 surrogates (0xD800..0xDFFF).
+inline bool validate_utf8_no_surrogates(ByteSpan s) noexcept {
+    size_t i = 0;
+    while (i < s.len) {
+        uint8_t b0 = s.ptr[i];
+        if (b0 < 0x80u) {
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1u >= s.len) return false;
+            uint8_t b1 = s.ptr[i + 1u];
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            i += 2u;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2u >= s.len) return false;
+            uint8_t b1 = s.ptr[i + 1u];
+            uint8_t b2 = s.ptr[i + 2u];
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xE0u && b1 < 0xA0u) return false;
+            if (b0 == 0xEDu && b1 >= 0xA0u) return false; // surrogate
+            i += 3u;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3u >= s.len) return false;
+            uint8_t b1 = s.ptr[i + 1u];
+            uint8_t b2 = s.ptr[i + 2u];
+            uint8_t b3 = s.ptr[i + 3u];
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xF0u && b1 < 0x90u) return false;
+            if (b0 == 0xF4u && b1 >= 0x90u) return false;
+            i += 4u;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Match Python `re.compile(r"#\s*noqa\s*:\s*[^#\n]*\bS506\b", re.IGNORECASE)` on a COMMENT token.
+// Returns: 1 = match, 0 = no match, -1 = non-ASCII byte (fail-closed fallback).
+inline int match_noqa_s506_comment(const uint8_t* p, size_t n) noexcept {
+    if (n < 10 || p[0] != '#') return 0;
+    bool has_non_ascii = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (p[i] >= 0x80u) { has_non_ascii = true; break; }
+    }
+    if (has_non_ascii) return -1;
+    size_t i = 1u;
+    while (i < n && is_ascii_ws(p[i])) ++i;
+    if (i + 4u > n) return 0;
+    if (prism::ds::ascii_lower(p[i]) != 'n' || prism::ds::ascii_lower(p[i + 1u]) != 'o' ||
+        prism::ds::ascii_lower(p[i + 2u]) != 'q' || prism::ds::ascii_lower(p[i + 3u]) != 'a') {
+        return 0;
+    }
+    i += 4u;
+    while (i < n && is_ascii_ws(p[i])) ++i;
+    if (i >= n || p[i] != ':') return 0;
+    ++i;
+    auto is_word = [](uint8_t c) noexcept -> bool {
+        return is_ascii_ident_cont(c);
+    };
+    for (size_t j = i; j + 4u <= n; ++j) {
+        if (p[j] == '#' || p[j] == '\n') break;
+        if (prism::ds::ascii_lower(p[j]) == 's' && p[j + 1u] == '5' && p[j + 2u] == '0' && p[j + 3u] == '6') {
+            bool left_ok = (j == 0) || !is_word(p[j - 1u]);
+            bool right_ok = (j + 4u == n) || !is_word(p[j + 4u]);
+            if (left_ok && right_ok) return 1;
+        }
+    }
+    return 0;
+}
+
+struct FStrState {
+    uint8_t quote;
+    uint8_t is_triple;
+    uint8_t is_raw;
+    uint8_t in_expr;        // 0 = scanning literal middle, 1 = inside {expr}
+    uint8_t in_format_spec; // 1 = inside :spec after expr
+    uint8_t pad[3];
+    int32_t expr_brace_depth; // brace depth inside {expr} (0 = matching `}`)
+    int32_t outer_paren_depth;
+};
+
+struct CommentSpan {
+    uint32_t start;
+    uint32_t end;
+};
+
+struct LexResult {
+    Buf<Token> tokens;
+    Buf<uint8_t> str_pool;
+    Buf<uint32_t> noqa_s506_lines;
+    Buf<uint8_t> code_no_comments;
+    bool has_code_no_comments = false;
+    bool bom_stripped = false;
+
+    ByteSpan token_src(ByteSpan src, const Token& t) const noexcept {
+        return ByteSpan{src.ptr + t.src_start, static_cast<size_t>(t.src_end - t.src_start)};
+    }
+    ByteSpan token_val(const Token& t) const noexcept {
+        return ByteSpan{str_pool.data + t.val_off, t.val_len};
+    }
+};
+
+struct Lexer {
+    const uint8_t* src = nullptr;
+    size_t len = 0;
+    size_t pos = 0;
+    uint32_t line = 1u;
+    bool at_line_start = true;
+    int32_t indent_mode = 0; // 0 = unset, 1 = spaces, 2 = tabs
+    bool want_noqa = false;
+    bool want_strip_comments = false;
+
+    Buf<uint32_t> indent_stack;
+    Buf<FStrState> fstr_stack;
+    Buf<CommentSpan> comments;
+    int32_t paren_depth = 0;
+    bool saw_non_ws_on_logical_line = false;
+    bool is_eval_mode = false;
+    LexResult& out;
+
+    Lexer(ByteSpan s, bool eval_mode, bool w_noqa, bool w_strip, LexResult& r) noexcept
+        : src(s.ptr), len(s.len), want_noqa(w_noqa), want_strip_comments(w_strip), is_eval_mode(eval_mode), out(r) {}
+
+    bool append_pool(const uint8_t* p, size_t n, uint32_t* off, uint32_t* olen) noexcept {
+        if (out.str_pool.len > 0xFFFFFFFFu || n > 0xFFFFFFFFu || out.str_pool.len + n > 0xFFFFFFFFu) {
+            return false;
+        }
+        *off = static_cast<uint32_t>(out.str_pool.len);
+        *olen = static_cast<uint32_t>(n);
+        if (n == 0) return true;
+        size_t old = out.str_pool.len;
+        if (!out.str_pool.reserve(old + n)) return false;
+        prism::rt::mem_copy(out.str_pool.data + old, p, n);
+        out.str_pool.len = old + n;
+        return true;
+    }
+
+    bool emit(TokKind k, uint32_t s0, uint32_t s1, uint32_t l0, uint32_t l1,
+              uint8_t num_k = 0, uint16_t flags = 0, uint32_t voff = 0, uint32_t vlen = 0) noexcept {
+        Token t{};
+        t.kind = k;
+        t.num_kind = num_k;
+        t.flags = flags;
+        t.line = l0;
+        t.end_line = l1;
+        t.src_start = s0;
+        t.src_end = s1;
+        t.val_off = voff;
+        t.val_len = vlen;
+        return out.tokens.push(t);
+    }
+
+    bool in_fstr_literal() const noexcept {
+        return fstr_stack.len > 0 && fstr_stack.data[fstr_stack.len - 1u].in_expr == 0u;
+    }
+
+    bool append_utf8_cp(Buf<uint8_t>& dst, uint32_t cp) noexcept {
+        return prism::ds::utf8_append(dst, cp);
+    }
+
+    PrismStatus record_comment(uint32_t cstart, uint32_t cend, uint32_t cline) noexcept {
+        if (want_strip_comments) {
+            if (!comments.push(CommentSpan{cstart, cend})) return PRISM_ERR_NOMEM;
+        }
+        if (want_noqa) {
+            int m = match_noqa_s506_comment(src + cstart, cend - cstart);
+            if (m < 0) return PRISM_ERR_UNSUPPORTED;
+            if (m > 0) {
+                if (out.noqa_s506_lines.len == 0 ||
+                    out.noqa_s506_lines.data[out.noqa_s506_lines.len - 1u] != cline) {
+                    if (!out.noqa_s506_lines.push(cline)) return PRISM_ERR_NOMEM;
+                }
+            }
+        }
+        return PRISM_OK;
+    }
+
+    void advance_newline() noexcept {
+        if (pos < len && src[pos] == '\r') {
+            ++pos;
+            if (pos < len && src[pos] == '\n') ++pos;
+        } else if (pos < len && src[pos] == '\n') {
+            ++pos;
+        }
+        ++line;
+    }
+
+    PrismStatus decode_escape(bool is_bytes, Buf<uint8_t>& dst) noexcept {
+        if (pos >= len) return PRISM_ERR_UNSUPPORTED;
+        uint8_t c = src[pos];
+        if (c == '\r' || c == '\n') {
+            advance_newline();
+            return PRISM_OK;
+        }
+        ++pos;
+        switch (c) {
+            case '\\': return dst.push('\\') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case '\'': return dst.push('\'') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case '"':  return dst.push('"') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 'a':  return dst.push('\a') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 'b':  return dst.push('\b') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 'f':  return dst.push('\f') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 'n':  return dst.push('\n') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 'r':  return dst.push('\r') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 't':  return dst.push('\t') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 'v':  return dst.push('\v') ? PRISM_OK : PRISM_ERR_NOMEM;
+            case 'x': {
+                if (pos + 2u > len) return PRISM_ERR_UNSUPPORTED;
+                int h1 = hex_val(src[pos]), h2 = hex_val(src[pos + 1u]);
+                if (h1 < 0 || h2 < 0) return PRISM_ERR_UNSUPPORTED;
+                pos += 2u;
+                uint32_t v = static_cast<uint32_t>((h1 << 4) | h2);
+                if (is_bytes) return dst.push(static_cast<uint8_t>(v)) ? PRISM_OK : PRISM_ERR_NOMEM;
+                return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+            }
+            case 'u': {
+                if (is_bytes) {
+                    if (!dst.push('\\') || !dst.push('u')) return PRISM_ERR_NOMEM;
+                    return PRISM_OK;
+                }
+                if (pos + 4u > len) return PRISM_ERR_UNSUPPORTED;
+                uint32_t v = 0;
+                for (int k = 0; k < 4; ++k) {
+                    int h = hex_val(src[pos + k]);
+                    if (h < 0) return PRISM_ERR_UNSUPPORTED;
+                    v = (v << 4) | static_cast<uint32_t>(h);
+                }
+                if (v >= 0xD800u && v <= 0xDFFFu) return PRISM_ERR_UNSUPPORTED; // lone surrogate
+                pos += 4u;
+                return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+            }
+            case 'U': {
+                if (is_bytes) {
+                    if (!dst.push('\\') || !dst.push('U')) return PRISM_ERR_NOMEM;
+                    return PRISM_OK;
+                }
+                if (pos + 8u > len) return PRISM_ERR_UNSUPPORTED;
+                uint32_t v = 0;
+                for (int k = 0; k < 8; ++k) {
+                    int h = hex_val(src[pos + k]);
+                    if (h < 0) return PRISM_ERR_UNSUPPORTED;
+                    v = (v << 4) | static_cast<uint32_t>(h);
+                }
+                if (v > 0x10FFFFu || (v >= 0xD800u && v <= 0xDFFFu)) return PRISM_ERR_UNSUPPORTED;
+                pos += 8u;
+                return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+            }
+            case 'N':
+                if (!is_bytes) return PRISM_ERR_UNSUPPORTED; // \N{name} fallback
+                if (!dst.push('\\') || !dst.push('N')) return PRISM_ERR_NOMEM;
+                return PRISM_OK;
+            default:
+                if (is_oct_digit(c)) {
+                    uint32_t v = static_cast<uint32_t>(c - '0');
+                    for (int k = 0; k < 2 && pos < len && is_oct_digit(src[pos]); ++k) {
+                        v = (v << 3) | static_cast<uint32_t>(src[pos++] - '0');
+                    }
+                    if (is_bytes) return dst.push(static_cast<uint8_t>(v & 0xFFu)) ? PRISM_OK : PRISM_ERR_NOMEM;
+                    return append_utf8_cp(dst, v) ? PRISM_OK : PRISM_ERR_NOMEM;
+                }
+                if (!dst.push('\\') || !dst.push(c)) return PRISM_ERR_NOMEM;
+                return PRISM_OK;
+        }
+    }
+
+    PrismStatus scan_normal_string(uint32_t s0, uint32_t l0, uint8_t q, bool is_triple, bool is_raw, bool is_bytes) noexcept {
+        Buf<uint8_t> buf;
+        while (pos < len) {
+            uint8_t c = src[pos];
+            if (is_triple) {
+                if (c == q && pos + 2u < len && src[pos + 1u] == q && src[pos + 2u] == q) {
+                    pos += 3u;
+                    uint32_t voff = 0, vlen = 0;
+                    if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                    uint16_t fl = static_cast<uint16_t>((is_triple ? 2u : 0u) | (is_raw ? 4u : 0u));
+                    return emit(is_bytes ? TokKind::BYTES : TokKind::STRING, s0, static_cast<uint32_t>(pos), l0, line, 0, fl, voff, vlen)
+                        ? PRISM_OK : PRISM_ERR_NOMEM;
+                }
+                if (c == '\r' || c == '\n') {
+                    advance_newline();
+                    if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                    continue;
+                }
+            } else {
+                if (c == q) {
+                    ++pos;
+                    uint32_t voff = 0, vlen = 0;
+                    if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                    uint16_t fl = static_cast<uint16_t>(is_raw ? 4u : 0u);
+                    return emit(is_bytes ? TokKind::BYTES : TokKind::STRING, s0, static_cast<uint32_t>(pos), l0, line, 0, fl, voff, vlen)
+                        ? PRISM_OK : PRISM_ERR_NOMEM;
+                }
+                if (c == '\r' || c == '\n') return PRISM_ERR_UNSUPPORTED;
+            }
+            if (c == '\\') {
+                ++pos;
+                if (pos >= len) return PRISM_ERR_UNSUPPORTED;
+                if (is_raw) {
+                    if (src[pos] == '\r' || src[pos] == '\n') {
+                        if (!buf.push('\\')) return PRISM_ERR_NOMEM;
+                        advance_newline();
+                        if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                    } else {
+                        if (!buf.push('\\') || !buf.push(src[pos])) return PRISM_ERR_NOMEM;
+                        ++pos;
+                    }
+                } else {
+                    PrismStatus st = decode_escape(is_bytes, buf);
+                    if (st != PRISM_OK) return st;
+                }
+            } else {
+                if (is_bytes && c >= 0x80u) return PRISM_ERR_UNSUPPORTED;
+                if (!buf.push(c)) return PRISM_ERR_NOMEM;
+                ++pos;
+            }
+        }
+        return PRISM_ERR_UNSUPPORTED; // unterminated string
+    }
+
+    PrismStatus scan_fstring_middle() noexcept {
+        if (fstr_stack.len == 0) return PRISM_ERR_INTERNAL;
+        FStrState& st = fstr_stack.data[fstr_stack.len - 1u];
+        const uint8_t q = st.quote;
+        const bool is_triple = st.is_triple != 0;
+        const bool is_raw = st.is_raw != 0;
+        const bool in_spec = st.in_format_spec != 0;
+
+        uint32_t s0 = static_cast<uint32_t>(pos);
+        uint32_t l0 = line;
+        Buf<uint8_t> buf;
+
+        while (pos < len) {
+            uint8_t c = src[pos];
+            if (is_triple) {
+                if (c == q && pos + 2u < len && src[pos + 1u] == q && src[pos + 2u] == q) {
+                    if (buf.len > 0) {
+                        uint32_t voff = 0, vlen = 0;
+                        if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                        if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
+                            return PRISM_ERR_NOMEM;
+                        }
+                    }
+                    uint32_t es = static_cast<uint32_t>(pos);
+                    pos += 3u;
+                    bool was_spec = in_spec;
+                    if (was_spec) {
+                        // Unterminated format spec before closing quote -> syntax error
+                        return PRISM_ERR_UNSUPPORTED;
+                    }
+                    fstr_stack.len -= 1u;
+                    return emit(TokKind::FSTRING_END, es, static_cast<uint32_t>(pos), line, line)
+                        ? PRISM_OK : PRISM_ERR_NOMEM;
+                }
+                if (c == '\r' || c == '\n') {
+                    advance_newline();
+                    if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                    continue;
+                }
+            } else {
+                if (c == q) {
+                    if (in_spec) return PRISM_ERR_UNSUPPORTED;
+                    if (buf.len > 0) {
+                        uint32_t voff = 0, vlen = 0;
+                        if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                        if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
+                            return PRISM_ERR_NOMEM;
+                        }
+                    }
+                    uint32_t es = static_cast<uint32_t>(pos);
+                    ++pos;
+                    fstr_stack.len -= 1u;
+                    return emit(TokKind::FSTRING_END, es, static_cast<uint32_t>(pos), line, line)
+                        ? PRISM_OK : PRISM_ERR_NOMEM;
+                }
+                if (c == '\r' || c == '\n') return PRISM_ERR_UNSUPPORTED;
+            }
+            if (c == '{') {
+                if (!in_spec && pos + 1u < len && src[pos + 1u] == '{') {
+                    if (!buf.push('{')) return PRISM_ERR_NOMEM;
+                    pos += 2u;
+                    continue;
+                }
+                if (buf.len > 0) {
+                    uint32_t voff = 0, vlen = 0;
+                    if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                    if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
+                        return PRISM_ERR_NOMEM;
+                    }
+                }
+                uint32_t bs = static_cast<uint32_t>(pos);
+                ++pos;
+                st.in_expr = 1u;
+                st.expr_brace_depth = 0;
+                st.outer_paren_depth = paren_depth;
+                return emit(TokKind::LBRACE, bs, bs + 1u, line, line) ? PRISM_OK : PRISM_ERR_NOMEM;
+            }
+            if (c == '}') {
+                if (in_spec) {
+                    // Ends enclosing format spec!
+                    if (buf.len > 0) {
+                        uint32_t voff = 0, vlen = 0;
+                        if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
+                        if (!emit(TokKind::FSTRING_MIDDLE, s0, static_cast<uint32_t>(pos), l0, line, 0, 0, voff, vlen)) {
+                            return PRISM_ERR_NOMEM;
+                        }
+                    }
+                    uint32_t bs = static_cast<uint32_t>(pos);
+                    ++pos;
+                    st.in_format_spec = 0u;
+                    st.in_expr = 0u;
+                    return emit(TokKind::RBRACE, bs, bs + 1u, line, line) ? PRISM_OK : PRISM_ERR_NOMEM;
+                }
+                if (pos + 1u < len && src[pos + 1u] == '}') {
+                    if (!buf.push('}')) return PRISM_ERR_NOMEM;
+                    pos += 2u;
+                    continue;
+                }
+                return PRISM_ERR_UNSUPPORTED;
+            }
+            if (c == '\\') {
+                ++pos;
+                if (pos >= len) return PRISM_ERR_UNSUPPORTED;
+                if (is_raw) {
+                    if (src[pos] == '\r' || src[pos] == '\n') {
+                        if (!buf.push('\\')) return PRISM_ERR_NOMEM;
+                        advance_newline();
+                        if (!buf.push('\n')) return PRISM_ERR_NOMEM;
+                    } else {
+                        if (!buf.push('\\') || !buf.push(src[pos])) return PRISM_ERR_NOMEM;
+                        ++pos;
+                    }
+                } else {
+                    PrismStatus dst_st = decode_escape(false, buf);
+                    if (dst_st != PRISM_OK) return dst_st;
+                }
+            } else {
+                if (!buf.push(c)) return PRISM_ERR_NOMEM;
+                ++pos;
+            }
+        }
+        return PRISM_ERR_UNSUPPORTED;
+    }
+
+    PrismStatus scan_number(uint32_t s0, uint32_t l0) noexcept {
+        uint8_t nkind = NUM_INT;
+        if (src[pos] == '0' && pos + 1u < len) {
+            uint8_t nx = prism::ds::ascii_lower(src[pos + 1u]);
+            if (nx == 'x') {
+                pos += 2u;
+                size_t digs = 0;
+                while (pos < len && (is_hex_digit(src[pos]) || src[pos] == '_')) {
+                    if (is_hex_digit(src[pos])) ++digs;
+                    ++pos;
+                }
+                if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+                return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, NUM_INT) ? PRISM_OK : PRISM_ERR_NOMEM;
+            } else if (nx == 'o') {
+                pos += 2u;
+                size_t digs = 0;
+                while (pos < len && (is_oct_digit(src[pos]) || src[pos] == '_')) {
+                    if (is_oct_digit(src[pos])) ++digs;
+                    ++pos;
+                }
+                if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+                return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, NUM_INT) ? PRISM_OK : PRISM_ERR_NOMEM;
+            } else if (nx == 'b') {
+                pos += 2u;
+                size_t digs = 0;
+                while (pos < len && (is_bin_digit(src[pos]) || src[pos] == '_')) {
+                    if (is_bin_digit(src[pos])) ++digs;
+                    ++pos;
+                }
+                if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+                return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, NUM_INT) ? PRISM_OK : PRISM_ERR_NOMEM;
+            }
+        }
+        while (pos < len && (is_ascii_digit(src[pos]) || src[pos] == '_')) ++pos;
+        if (pos < len && src[pos] == '.') {
+            nkind = NUM_FLOAT;
+            ++pos;
+            while (pos < len && (is_ascii_digit(src[pos]) || src[pos] == '_')) ++pos;
+        }
+        if (pos < len && (src[pos] == 'e' || src[pos] == 'E')) {
+            nkind = NUM_FLOAT;
+            ++pos;
+            if (pos < len && (src[pos] == '+' || src[pos] == '-')) ++pos;
+            size_t digs = 0;
+            while (pos < len && (is_ascii_digit(src[pos]) || src[pos] == '_')) {
+                if (is_ascii_digit(src[pos])) ++digs;
+                ++pos;
+            }
+            if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+        }
+        if (pos < len && (src[pos] == 'j' || src[pos] == 'J')) {
+            nkind = NUM_IMAG;
+            ++pos;
+        }
+        if (pos < len && is_ascii_ident_start(src[pos])) return PRISM_ERR_UNSUPPORTED;
+        if (pos < len && src[pos] >= 0x80u) return PRISM_ERR_UNSUPPORTED;
+        return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, nkind) ? PRISM_OK : PRISM_ERR_NOMEM;
+    }
+
+    PrismStatus lex() noexcept {
+        if (!validate_utf8_no_surrogates(ByteSpan{src, len})) return PRISM_ERR_UNSUPPORTED;
+        if (!indent_stack.push(0u)) return PRISM_ERR_NOMEM;
+
+        // Skip leading UTF-8 BOM (matches Python ast.parse / utf-8-sig handling)
+        if (len >= 3u && src[0] == 0xEFu && src[1] == 0xBBu && src[2] == 0xBFu) {
+            pos = 3u;
+            out.bom_stripped = true;
+        }
+        if (len > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
+
+        while (pos < len) {
+            if (in_fstr_literal()) {
+                PrismStatus st = scan_fstring_middle();
+                if (st != PRISM_OK) return st;
+                continue;
+            }
+
+            // Indentation handling at start of physical/logical line
+            if (at_line_start && paren_depth == 0 && fstr_stack.len == 0 && !is_eval_mode) {
+                uint32_t col = 0u;
+                bool saw_sp = false, saw_tab = false;
+                while (pos < len) {
+                    uint8_t c = src[pos];
+                    if (c == ' ') { ++col; ++pos; saw_sp = true; }
+                    else if (c == '\t') { col = (col + 8u) & ~7u; ++pos; saw_tab = true; }
+                    else if (c == '\f') { return PRISM_ERR_UNSUPPORTED; }
+                    else break;
+                }
+                if (pos >= len) break;
+                uint8_t c = src[pos];
+                if (c == '#') {
+                    uint32_t cs = static_cast<uint32_t>(pos);
+                    uint32_t cl = line;
+                    while (pos < len && src[pos] != '\n' && src[pos] != '\r') ++pos;
+                    PrismStatus st = record_comment(cs, static_cast<uint32_t>(pos), cl);
+                    if (st != PRISM_OK) return st;
+                    if (pos < len) advance_newline();
+                    continue;
+                }
+                if (c == '\r' || c == '\n') {
+                    advance_newline();
+                    continue;
+                }
+                if (c == '\\' && pos + 1u < len && (src[pos + 1u] == '\n' || src[pos + 1u] == '\r')) {
+                    ++pos;
+                    advance_newline();
+                    continue;
+                }
+                if (saw_sp && saw_tab) return PRISM_ERR_UNSUPPORTED;
+                if (col > 0) {
+                    int32_t mode = saw_tab ? 2 : 1;
+                    if (indent_mode == 0) indent_mode = mode;
+                    else if (indent_mode != mode) return PRISM_ERR_UNSUPPORTED;
+                }
+                uint32_t top = indent_stack.data[indent_stack.len - 1u];
+                if (col > top) {
+                    if (!indent_stack.push(col)) return PRISM_ERR_NOMEM;
+                    if (!emit(TokKind::INDENT, static_cast<uint32_t>(pos), static_cast<uint32_t>(pos), line, line)) {
+                        return PRISM_ERR_NOMEM;
+                    }
+                } else if (col < top) {
+                    while (indent_stack.len > 1u && indent_stack.data[indent_stack.len - 1u] > col) {
+                        indent_stack.len -= 1u;
+                        if (!emit(TokKind::DEDENT, static_cast<uint32_t>(pos), static_cast<uint32_t>(pos), line, line)) {
+                            return PRISM_ERR_NOMEM;
+                        }
+                    }
+                    if (indent_stack.data[indent_stack.len - 1u] != col) return PRISM_ERR_UNSUPPORTED;
+                }
+                at_line_start = false;
+                saw_non_ws_on_logical_line = false;
+            }
+
+            // Skip horizontal whitespace
+            while (pos < len && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\f')) {
+                ++pos;
+            }
+            if (pos >= len) break;
+
+            uint8_t c = src[pos];
+            uint32_t s0 = static_cast<uint32_t>(pos);
+            uint32_t l0 = line;
+
+            // Comment
+            if (c == '#') {
+                while (pos < len && src[pos] != '\n' && src[pos] != '\r') ++pos;
+                PrismStatus st = record_comment(s0, static_cast<uint32_t>(pos), l0);
+                if (st != PRISM_OK) return st;
+                continue;
+            }
+
+            // Backslash line continuation
+            if (c == '\\') {
+                ++pos;
+                if (pos >= len || (src[pos] != '\r' && src[pos] != '\n')) return PRISM_ERR_UNSUPPORTED;
+                advance_newline();
+                continue;
+            }
+
+            // Newline
+            if (c == '\r' || c == '\n') {
+                advance_newline();
+                if (paren_depth == 0 && (fstr_stack.len == 0)) {
+                    if (saw_non_ws_on_logical_line && !is_eval_mode) {
+                        if (!emit(TokKind::NEWLINE, s0, static_cast<uint32_t>(pos), l0, l0)) return PRISM_ERR_NOMEM;
+                    }
+                    at_line_start = true;
+                    saw_non_ws_on_logical_line = false;
+                }
+                continue;
+            }
+
+            // String / bytes / f-string prefix check
+            if (c == '\'' || c == '"' ||
+                ((c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'u' || c == 'U' || c == 'f' || c == 'F' || c == 't' || c == 'T') &&
+                 pos + 1u < len && (src[pos + 1u] == '\'' || src[pos + 1u] == '"' ||
+                 ((pos + 2u < len) && (src[pos + 2u] == '\'' || src[pos + 2u] == '"'))))) {
+                bool is_raw = false, is_bytes = false, is_f = false, is_t = false, is_u = false;
+                size_t p = pos;
+                int plen = 0;
+                while (p < len && plen < 2) {
+                    uint8_t lc = prism::ds::ascii_lower(src[p]);
+                    if (lc == 'r' && !is_raw) { is_raw = true; ++p; ++plen; }
+                    else if (lc == 'b' && !is_bytes) { is_bytes = true; ++p; ++plen; }
+                    else if (lc == 'f' && !is_f) { is_f = true; ++p; ++plen; }
+                    else if (lc == 'u' && !is_u) { is_u = true; ++p; ++plen; }
+                    else if (lc == 't' && !is_t) { is_t = true; ++p; ++plen; }
+                    else break;
+                }
+                if (p < len && (src[p] == '\'' || src[p] == '"')) {
+                    if (is_t || (is_bytes && (is_f || is_u)) || (is_u && (is_raw || is_f))) {
+                        return PRISM_ERR_UNSUPPORTED;
+                    }
+                    saw_non_ws_on_logical_line = true;
+                    uint8_t q = src[p];
+                    bool is_triple = (p + 2u < len && src[p + 1u] == q && src[p + 2u] == q);
+                    pos = p + (is_triple ? 3u : 1u);
+                    if (is_f) {
+                        if (fstr_stack.len >= 32u) return PRISM_ERR_UNSUPPORTED;
+                        FStrState fs{};
+                        fs.quote = q;
+                        fs.is_triple = is_triple ? 1u : 0u;
+                        fs.is_raw = is_raw ? 1u : 0u;
+                        fs.in_expr = 0u;
+                        fs.in_format_spec = 0u;
+                        fs.expr_brace_depth = 0;
+                        fs.outer_paren_depth = paren_depth;
+                        if (!fstr_stack.push(fs)) return PRISM_ERR_NOMEM;
+                        uint16_t fl = static_cast<uint16_t>((is_triple ? 2u : 0u) | (is_raw ? 4u : 0u));
+                        if (!emit(TokKind::FSTRING_START, s0, static_cast<uint32_t>(pos), l0, l0, 0, fl)) return PRISM_ERR_NOMEM;
+                        continue;
+                    }
+                    PrismStatus st = scan_normal_string(s0, l0, q, is_triple, is_raw, is_bytes);
+                    if (st != PRISM_OK) return st;
+                    continue;
+                }
+            }
+
+            // Identifier / keyword (strictly ASCII for NFKC parity)
+            if (is_ascii_ident_start(c)) {
+                ++pos;
+                while (pos < len && is_ascii_ident_cont(src[pos])) ++pos;
+                if (pos < len && src[pos] >= 0x80u) return PRISM_ERR_UNSUPPORTED;
+                saw_non_ws_on_logical_line = true;
+                TokKind kk = lookup_keyword(ByteSpan{src + s0, pos - s0});
+                if (!emit(kk, s0, static_cast<uint32_t>(pos), l0, l0)) return PRISM_ERR_NOMEM;
+                continue;
+            }
+            if (c >= 0x80u) return PRISM_ERR_UNSUPPORTED; // non-ASCII identifier
+
+            // Number
+            if (is_ascii_digit(c) || (c == '.' && pos + 1u < len && is_ascii_digit(src[pos + 1u]))) {
+                saw_non_ws_on_logical_line = true;
+                PrismStatus st = scan_number(s0, l0);
+                if (st != PRISM_OK) return st;
+                continue;
+            }
+
+            // Track f-string brace closing & format spec transitions
+            if (fstr_stack.len > 0 && fstr_stack.data[fstr_stack.len - 1u].in_expr != 0u) {
+                FStrState& fs = fstr_stack.data[fstr_stack.len - 1u];
+                if (paren_depth == fs.outer_paren_depth) {
+                    if (c == ':' && fs.expr_brace_depth == 0) {
+                        ++pos;
+                        fs.in_expr = 0u;
+                        fs.in_format_spec = 1u;
+                        if (!emit(TokKind::COLON, s0, s0 + 1u, l0, l0)) return PRISM_ERR_NOMEM;
+                        continue;
+                    }
+                    if (c == '}' && fs.expr_brace_depth == 0) {
+                        ++pos;
+                        fs.in_expr = 0u;
+                        fs.in_format_spec = 0u;
+                        if (!emit(TokKind::RBRACE, s0, s0 + 1u, l0, l0)) return PRISM_ERR_NOMEM;
+                        continue;
+                    }
+                    if (c == '{') ++fs.expr_brace_depth;
+                    else if (c == '}' && fs.expr_brace_depth > 0) --fs.expr_brace_depth;
+                }
+            }
+
+            saw_non_ws_on_logical_line = true;
+            uint8_t c1 = (pos + 1u < len) ? src[pos + 1u] : 0u;
+            uint8_t c2 = (pos + 2u < len) ? src[pos + 2u] : 0u;
+
+            // 3-char operators
+            if (c == '.' && c1 == '.' && c2 == '.') { pos += 3u; if (!emit(TokKind::ELLIPSIS, s0, s0 + 3u, l0, l0)) return PRISM_ERR_NOMEM; continue; }
+            if (c == '*' && c1 == '*' && c2 == '=') { pos += 3u; if (!emit(TokKind::DOUBLESTAREQ, s0, s0 + 3u, l0, l0)) return PRISM_ERR_NOMEM; continue; }
+            if (c == '/' && c1 == '/' && c2 == '=') { pos += 3u; if (!emit(TokKind::DOUBLESLASHEQ, s0, s0 + 3u, l0, l0)) return PRISM_ERR_NOMEM; continue; }
+            if (c == '<' && c1 == '<' && c2 == '=') { pos += 3u; if (!emit(TokKind::LSHIFTEQ, s0, s0 + 3u, l0, l0)) return PRISM_ERR_NOMEM; continue; }
+            if (c == '>' && c1 == '>' && c2 == '=') { pos += 3u; if (!emit(TokKind::RSHIFTEQ, s0, s0 + 3u, l0, l0)) return PRISM_ERR_NOMEM; continue; }
+
+            // 2-char operators
+            TokKind k2 = TokKind::ENDMARKER;
+            switch (c) {
+                case '-': if (c1 == '>') k2 = TokKind::ARROW; else if (c1 == '=') k2 = TokKind::MINUSEQ; break;
+                case ':': if (c1 == '=') k2 = TokKind::COLONEQ; break;
+                case '+': if (c1 == '=') k2 = TokKind::PLUSEQ; break;
+                case '*': if (c1 == '*') k2 = TokKind::DOUBLESTAR; else if (c1 == '=') k2 = TokKind::STAREQ; break;
+                case '/': if (c1 == '/') k2 = TokKind::DOUBLESLASH; else if (c1 == '=') k2 = TokKind::SLASHEQ; break;
+                case '%': if (c1 == '=') k2 = TokKind::PERCENTEQ; break;
+                case '@': if (c1 == '=') k2 = TokKind::ATEQ; break;
+                case '|': if (c1 == '=') k2 = TokKind::PIPEEQ; break;
+                case '&': if (c1 == '=') k2 = TokKind::AMPEQ; break;
+                case '^': if (c1 == '=') k2 = TokKind::CARETEQ; break;
+                case '<': if (c1 == '<') k2 = TokKind::LSHIFT; else if (c1 == '=') k2 = TokKind::LTE; break;
+                case '>': if (c1 == '>') k2 = TokKind::RSHIFT; else if (c1 == '=') k2 = TokKind::GTE; break;
+                case '=': if (c1 == '=') k2 = TokKind::EQEQ; break;
+                case '!': if (c1 == '=') k2 = TokKind::NOTEQ; break;
+                default: break;
+            }
+            if (k2 != TokKind::ENDMARKER) {
+                pos += 2u;
+                if (!emit(k2, s0, s0 + 2u, l0, l0)) return PRISM_ERR_NOMEM;
+                continue;
+            }
+
+            // 1-char operators/delimiters
+            TokKind k1 = TokKind::ENDMARKER;
+            switch (c) {
+                case '(': k1 = TokKind::LPAR; ++paren_depth; break;
+                case ')': k1 = TokKind::RPAR; if (paren_depth > 0) --paren_depth; break;
+                case '[': k1 = TokKind::LSQB; ++paren_depth; break;
+                case ']': k1 = TokKind::RSQB; if (paren_depth > 0) --paren_depth; break;
+                case '{': k1 = TokKind::LBRACE; ++paren_depth; break;
+                case '}': k1 = TokKind::RBRACE; if (paren_depth > 0) --paren_depth; break;
+                case ',': k1 = TokKind::COMMA; break;
+                case ':': k1 = TokKind::COLON; break;
+                case ';': k1 = TokKind::SEMI; break;
+                case '.': k1 = TokKind::DOT; break;
+                case '@': k1 = TokKind::AT; break;
+                case '=': k1 = TokKind::EQ; break;
+                case '+': k1 = TokKind::PLUS; break;
+                case '-': k1 = TokKind::MINUS; break;
+                case '*': k1 = TokKind::STAR; break;
+                case '/': k1 = TokKind::SLASH; break;
+                case '%': k1 = TokKind::PERCENT; break;
+                case '~': k1 = TokKind::TILDE; break;
+                case '|': k1 = TokKind::PIPE; break;
+                case '&': k1 = TokKind::AMP; break;
+                case '^': k1 = TokKind::CARET; break;
+                case '<': k1 = TokKind::LT; break;
+                case '>': k1 = TokKind::GT; break;
+                case '!': k1 = TokKind::EXCLAM; break;
+                default: return PRISM_ERR_UNSUPPORTED;
+            }
+            ++pos;
+            if (!emit(k1, s0, s0 + 1u, l0, l0)) return PRISM_ERR_NOMEM;
+        }
+
+        if (fstr_stack.len > 0 || paren_depth != 0) return PRISM_ERR_UNSUPPORTED;
+
+        if (!is_eval_mode) {
+            // Emit trailing NEWLINE if last token was not NEWLINE/DEDENT/INDENT
+            if (out.tokens.len > 0) {
+                TokKind lk = out.tokens.data[out.tokens.len - 1u].kind;
+                if (lk != TokKind::NEWLINE && lk != TokKind::DEDENT && lk != TokKind::INDENT) {
+                    if (!emit(TokKind::NEWLINE, static_cast<uint32_t>(len), static_cast<uint32_t>(len), line, line)) {
+                        return PRISM_ERR_NOMEM;
+                    }
+                }
+            }
+            while (indent_stack.len > 1u) {
+                indent_stack.len -= 1u;
+                if (!emit(TokKind::DEDENT, static_cast<uint32_t>(len), static_cast<uint32_t>(len), line, line)) {
+                    return PRISM_ERR_NOMEM;
+                }
+            }
+        }
+        if (!emit(TokKind::ENDMARKER, static_cast<uint32_t>(len), static_cast<uint32_t>(len), line, line)) {
+            return PRISM_ERR_NOMEM;
+        }
+
+        // Materialize comment-stripped source buffer (preserving exact Unicode column count with ASCII spaces)
+        if (want_strip_comments) {
+            out.has_code_no_comments = true;
+            if (comments.len == 0) {
+                if (len > 0) {
+                    if (!out.code_no_comments.reserve(len)) return PRISM_ERR_NOMEM;
+                    prism::rt::mem_copy(out.code_no_comments.data, src, len);
+                    out.code_no_comments.len = len;
+                }
+            } else {
+                if (!out.code_no_comments.reserve(len)) return PRISM_ERR_NOMEM;
+                size_t cur = 0;
+                for (size_t i = 0; i < comments.len; ++i) {
+                    uint32_t cs = comments.data[i].start;
+                    uint32_t ce = comments.data[i].end;
+                    if (cs > cur) {
+                        size_t chunk = cs - cur;
+                        prism::rt::mem_copy(out.code_no_comments.data + out.code_no_comments.len, src + cur, chunk);
+                        out.code_no_comments.len += chunk;
+                    }
+                    size_t cp_cnt = prism::ds::utf8_codepoint_len(src + cs, ce - cs);
+                    for (size_t k = 0; k < cp_cnt; ++k) {
+                        out.code_no_comments.data[out.code_no_comments.len++] = ' ';
+                    }
+                    cur = ce;
+                }
+                if (len > cur) {
+                    size_t chunk = len - cur;
+                    prism::rt::mem_copy(out.code_no_comments.data + out.code_no_comments.len, src + cur, chunk);
+                    out.code_no_comments.len += chunk;
+                }
+            }
+        }
+        return PRISM_OK;
+    }
+};
+
+} // namespace prism::py
+
+#endif // PRISM_NATIVE_KERNELS_PY_LEXER_HPP

@@ -12,6 +12,7 @@ REQUIRE_WASM="${PRISM_REQUIRE_WASM:-0}"
 
 KERNEL_MODE="${PRISM_BUILD_KERNELS:-0}"
 STAGE3_MODE="${PRISM_BUILD_STAGE3:-0}"
+STAGE4_MODE="${PRISM_BUILD_STAGE4:-0}"
 SRCS=("$ROOT/src/prism_abi.cpp")
 DEFS=()
 if [ "$KERNEL_MODE" = "1" ]; then
@@ -22,13 +23,16 @@ if [ "$KERNEL_MODE" = "1" ]; then
   SRCS+=("$ROOT/src/prism_kernels.cpp")
   DEFS+=("-DPRISM_BUILD_WITH_KERNELS=1")
 fi
-if [ "$STAGE3_MODE" = "1" ]; then
+if [ "$STAGE3_MODE" = "1" ] || [ "$STAGE4_MODE" = "1" ]; then
   if [ ! -f "$ROOT/src/prism_ast.cpp" ]; then
-    echo "ERROR: PRISM_BUILD_STAGE3=1 but $ROOT/src/prism_ast.cpp is missing" >&2
+    echo "ERROR: PRISM_BUILD_STAGE3/4=1 but $ROOT/src/prism_ast.cpp is missing" >&2
     exit 1
   fi
   SRCS+=("$ROOT/src/prism_ast.cpp")
   DEFS+=("-DPRISM_BUILD_WITH_STAGE3=1")
+fi
+if [ "$STAGE4_MODE" = "1" ]; then
+  DEFS+=("-DPRISM_BUILD_WITH_STAGE4=1")
 fi
 
 INCS=("-I$ROOT/common" "-I$ROOT/include" "-I$ROOT/kernels")

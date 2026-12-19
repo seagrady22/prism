@@ -18,6 +18,7 @@ set(PRISM_NATIVE_COMMON_FLAGS
 
 option(PRISM_ENABLE_KERNELS "Build Stage 2 leaf kernels into libprism_native" OFF)
 option(PRISM_ENABLE_STAGE3 "Build Stage 3 AST tape IR / defects / skeleton / seam kernels" OFF)
+option(PRISM_ENABLE_STAGE4 "Build Stage 4 libc-only C++20 Python lexer/parser into libprism_native" OFF)
 
 set(PRISM_SOURCES src/prism_abi.cpp)
 set(PRISM_DEFS "")
@@ -25,9 +26,12 @@ if(PRISM_ENABLE_KERNELS)
     list(APPEND PRISM_SOURCES src/prism_kernels.cpp)
     list(APPEND PRISM_DEFS PRISM_BUILD_WITH_KERNELS=1)
 endif()
-if(PRISM_ENABLE_STAGE3)
+if(PRISM_ENABLE_STAGE3 OR PRISM_ENABLE_STAGE4)
     list(APPEND PRISM_SOURCES src/prism_ast.cpp)
     list(APPEND PRISM_DEFS PRISM_BUILD_WITH_STAGE3=1)
+endif()
+if(PRISM_ENABLE_STAGE4)
+    list(APPEND PRISM_DEFS PRISM_BUILD_WITH_STAGE4=1)
 endif()
 
 add_library(prism_native SHARED ${PRISM_SOURCES})

@@ -4,6 +4,9 @@
 #include "ast_tape.h"
 #include "ast_defects.hpp"
 #include "ast_skeleton.hpp"
+#if defined(PRISM_BUILD_WITH_STAGE4)
+#  include "py_emit_tape.hpp"
+#endif
 
 extern "C" PRISM_API PrismStatus prism_scan_python_defects_tape(
     const PrismAstTape* tape,
@@ -72,3 +75,300 @@ extern "C" PRISM_API void prism_free_seam_batch(PrismSeamEdgeBatchOut* out) {
     out->str_buf = nullptr;
     out->str_len = 0u;
 }
+
+#if defined(PRISM_BUILD_WITH_STAGE4)
+
+struct PrismOwnedTape {
+    prism::py::OwnedPrismTape inner;
+};
+
+static PrismOwnedTape* alloc_owned_tape() noexcept {
+    PrismOwnedTape* p = static_cast<PrismOwnedTape*>(prism::rt::alloc_bytes(sizeof(PrismOwnedTape)));
+    if (!p) return nullptr;
+    prism::rt::mem_set(p, 0, sizeof(PrismOwnedTape));
+    return p;
+}
+
+static void destroy_owned_tape(PrismOwnedTape* p) noexcept {
+    if (!p) return;
+    p->~PrismOwnedTape();
+    prism::rt::free_bytes(p);
+}
+
+static void free_owned_tape_array(PrismOwnedTape** arr, size_t n) noexcept {
+    if (!arr) return;
+    for (size_t i = 0; i < n; ++i) {
+        if (arr[i]) destroy_owned_tape(arr[i]);
+    }
+    prism::rt::free_bytes(arr);
+}
+
+extern "C" PRISM_API PrismStatus prism_parse_py_to_tape(
+    PrismBytes path,
+    PrismBytes src,
+    uint32_t parse_flags,
+    uint32_t explicit_band_id,
+    PrismOwnedTape** out_tape
+) {
+    if (!out_tape) return PRISM_ERR_INVALID_ARG;
+    *out_tape = nullptr;
+    PrismOwnedTape* ot = alloc_owned_tape();
+    if (!ot) return PRISM_ERR_NOMEM;
+    uint32_t core_flags = parse_flags & ~PRISM_PARSE_FLAG_SKIP_PARSE;
+    PrismStatus st = prism::py::parse_py_to_owned_tape(
+        prism::ds::ByteSpan{path.ptr, path.len},
+        prism::ds::ByteSpan{src.ptr, src.len},
+        core_flags,
+        explicit_band_id,
+        ot->inner
+    );
+    if (st != PRISM_OK) {
+        destroy_owned_tape(ot);
+        return st;
+    }
+    *out_tape = ot;
+    return PRISM_OK;
+}
+
+extern "C" PRISM_API const PrismAstTape* prism_owned_tape_view(const PrismOwnedTape* t) {
+    return t ? &t->inner.tape : nullptr;
+}
+
+extern "C" PRISM_API void prism_free_owned_tape(PrismOwnedTape* t) {
+    destroy_owned_tape(t);
+}
+
+extern "C" PRISM_API PrismStatus prism_scan_python_defects_raw_batch(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    size_t max_findings,
+    PrismDefectBatchOut* out,
+    uint8_t* out_file_status
+) {
+    if (!out || out->struct_size < sizeof(PrismDefectBatchOut)) {
+        return out ? PRISM_ERR_ABI_MISMATCH : PRISM_ERR_INVALID_ARG;
+    }
+    out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
+    if (file_count == 0) return PRISM_OK;
+    if (!files || !out_file_status) return PRISM_ERR_INVALID_ARG;
+    if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
+
+    prism::rt::mem_set(out_file_status, 0, file_count);
+    PrismOwnedTape** owned = static_cast<PrismOwnedTape**>(
+        prism::rt::alloc_bytes(file_count * sizeof(PrismOwnedTape*)));
+    PrismAstTape* tapes = static_cast<PrismAstTape*>(
+        prism::rt::alloc_bytes(file_count * sizeof(PrismAstTape)));
+    uint32_t* taped_orig_idx = static_cast<uint32_t*>(
+        prism::rt::alloc_bytes(file_count * sizeof(uint32_t)));
+    if (!owned || !tapes || !taped_orig_idx) {
+        if (owned) prism::rt::free_bytes(owned);
+        if (tapes) prism::rt::free_bytes(tapes);
+        if (taped_orig_idx) prism::rt::free_bytes(taped_orig_idx);
+        return PRISM_ERR_NOMEM;
+    }
+    prism::rt::mem_set(owned, 0, file_count * sizeof(PrismOwnedTape*));
+
+    size_t taped_count = 0;
+    bool any_fallback = false;
+    for (size_t i = 0; i < file_count; ++i) {
+        const PrismRawPyFileIn& f = files[i];
+        if (f.src.len == 0) {
+            out_file_status[i] = 0u;
+            continue;
+        }
+        PrismOwnedTape* ot = alloc_owned_tape();
+        if (!ot) {
+            free_owned_tape_array(owned, file_count);
+            prism::rt::free_bytes(tapes);
+            prism::rt::free_bytes(taped_orig_idx);
+            return PRISM_ERR_NOMEM;
+        }
+        uint32_t pf = (f.flags & ~PRISM_PARSE_FLAG_SKIP_PARSE) | PRISM_PARSE_FLAG_DEFECTS;
+        PrismStatus pst = prism::py::parse_py_to_owned_tape(
+            prism::ds::ByteSpan{f.path.ptr, f.path.len},
+            prism::ds::ByteSpan{f.src.ptr, f.src.len},
+            pf,
+            f.explicit_band_id,
+            ot->inner
+        );
+        if (pst == PRISM_ERR_NOMEM || pst == PRISM_ERR_OVERFLOW || pst == PRISM_ERR_INVALID_ARG) {
+            destroy_owned_tape(ot);
+            free_owned_tape_array(owned, file_count);
+            prism::rt::free_bytes(tapes);
+            prism::rt::free_bytes(taped_orig_idx);
+            return pst;
+        }
+        if (pst != PRISM_OK) {
+            destroy_owned_tape(ot);
+            out_file_status[i] = 1u;
+            any_fallback = true;
+            continue;
+        }
+        owned[i] = ot;
+        tapes[taped_count] = ot->inner.tape;
+        taped_orig_idx[taped_count] = static_cast<uint32_t>(i);
+        ++taped_count;
+    }
+
+    PrismStatus st = PRISM_OK;
+    if (taped_count > 0) {
+        size_t c_cap = any_fallback ? 0u : max_findings;
+        st = prism::ast_def::scan_python_defects_tape_batch(tapes, taped_count, c_cap, out);
+        if (st == PRISM_OK) {
+            for (size_t k = 0; k < out->count; ++k) {
+                uint32_t ti = out->items[k].file_index;
+                if (ti < taped_count) out->items[k].file_index = taped_orig_idx[ti];
+            }
+        }
+    }
+    free_owned_tape_array(owned, file_count);
+    prism::rt::free_bytes(tapes);
+    prism::rt::free_bytes(taped_orig_idx);
+    return st;
+}
+
+extern "C" PRISM_API PrismStatus prism_extract_python_skeleton_raw(
+    const PrismRawPyFileIn* file,
+    uint32_t options,
+    PrismSkelBatchOut* out
+) {
+    if (!out || out->struct_size < sizeof(PrismSkelBatchOut)) {
+        return out ? PRISM_ERR_ABI_MISMATCH : PRISM_ERR_INVALID_ARG;
+    }
+    out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
+    if (!file) return PRISM_ERR_INVALID_ARG;
+    if (file->src.len == 0) return PRISM_OK;
+    PrismOwnedTape* ot = alloc_owned_tape();
+    if (!ot) return PRISM_ERR_NOMEM;
+    uint32_t pf = (file->flags & ~PRISM_PARSE_FLAG_SKIP_PARSE) | PRISM_PARSE_FLAG_SKELETON;
+    PrismStatus pst = prism::py::parse_py_to_owned_tape(
+        prism::ds::ByteSpan{file->path.ptr, file->path.len},
+        prism::ds::ByteSpan{file->src.ptr, file->src.len},
+        pf,
+        file->explicit_band_id,
+        ot->inner
+    );
+    if (pst != PRISM_OK) {
+        destroy_owned_tape(ot);
+        return pst;
+    }
+    PrismStatus st = prism::ast_skel::extract_python_skeleton_tape(&ot->inner.tape, options, out);
+    destroy_owned_tape(ot);
+    return st;
+}
+
+extern "C" PRISM_API PrismStatus prism_extract_python_skeleton_raw_batch(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    uint32_t options,
+    PrismSkelBatchOut* out_batches,
+    uint8_t* out_file_status
+) {
+    if (file_count == 0) return PRISM_OK;
+    if (!files || !out_batches || !out_file_status) return PRISM_ERR_INVALID_ARG;
+    for (size_t i = 0; i < file_count; ++i) {
+        if (out_batches[i].struct_size < sizeof(PrismSkelBatchOut)) return PRISM_ERR_ABI_MISMATCH;
+        out_batches[i].items = nullptr;
+        out_batches[i].count = 0;
+        out_batches[i].str_buf = nullptr;
+        out_batches[i].str_len = 0;
+        out_file_status[i] = 0u;
+    }
+    for (size_t i = 0; i < file_count; ++i) {
+        PrismStatus st = prism_extract_python_skeleton_raw(&files[i], options, &out_batches[i]);
+        if (st == PRISM_ERR_NOMEM || st == PRISM_ERR_OVERFLOW || st == PRISM_ERR_INVALID_ARG || st == PRISM_ERR_ABI_MISMATCH) {
+            prism_free_skel_batches(out_batches, file_count);
+            return st;
+        }
+        if (st != PRISM_OK) {
+            out_file_status[i] = 1u;
+        }
+    }
+    return PRISM_OK;
+}
+
+extern "C" PRISM_API void prism_free_skel_batches(PrismSkelBatchOut* batches, size_t count) {
+    if (!batches) return;
+    for (size_t i = 0; i < count; ++i) {
+        prism_free_skel_batch(&batches[i]);
+    }
+}
+
+extern "C" PRISM_API PrismStatus prism_extract_ast_seam_edges_raw(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    const PrismSeamEventIn* events,
+    size_t event_count,
+    const PrismBytes* stdlib_mod_names,
+    size_t stdlib_count,
+    PrismSeamEdgeBatchOut* out,
+    uint8_t* out_file_status
+) {
+    if (!out || out->struct_size < sizeof(PrismSeamEdgeBatchOut)) {
+        return out ? PRISM_ERR_ABI_MISMATCH : PRISM_ERR_INVALID_ARG;
+    }
+    out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
+    if (file_count == 0 || event_count == 0) return PRISM_OK;
+    if (!files || !events || !out_file_status) return PRISM_ERR_INVALID_ARG;
+
+    prism::rt::mem_set(out_file_status, 0, file_count);
+    PrismOwnedTape** owned = static_cast<PrismOwnedTape**>(
+        prism::rt::alloc_bytes(file_count * sizeof(PrismOwnedTape*)));
+    PrismAstTape* tapes = static_cast<PrismAstTape*>(
+        prism::rt::alloc_bytes(file_count * sizeof(PrismAstTape)));
+    if (!owned || !tapes) {
+        if (owned) prism::rt::free_bytes(owned);
+        if (tapes) prism::rt::free_bytes(tapes);
+        return PRISM_ERR_NOMEM;
+    }
+    prism::rt::mem_set(owned, 0, file_count * sizeof(PrismOwnedTape*));
+    prism::rt::mem_set(tapes, 0, file_count * sizeof(PrismAstTape));
+
+    for (size_t i = 0; i < file_count; ++i) {
+        const PrismRawPyFileIn& f = files[i];
+        tapes[i].struct_size = sizeof(PrismAstTape);
+        tapes[i].path = f.path;
+        if (f.flags & PRISM_PARSE_FLAG_NOT_IN_CORPUS) {
+            tapes[i].flags = PRISM_TAPE_F_NOT_IN_CORPUS;
+            continue;
+        }
+        if ((f.flags & PRISM_PARSE_FLAG_SKIP_PARSE) || f.src.len == 0) {
+            continue;
+        }
+        PrismOwnedTape* ot = alloc_owned_tape();
+        if (!ot) {
+            free_owned_tape_array(owned, file_count);
+            prism::rt::free_bytes(tapes);
+            return PRISM_ERR_NOMEM;
+        }
+        PrismStatus pst = prism::py::parse_py_to_owned_tape(
+            prism::ds::ByteSpan{f.path.ptr, f.path.len},
+            prism::ds::ByteSpan{f.src.ptr, f.src.len},
+            0u,
+            0u,
+            ot->inner
+        );
+        if (pst == PRISM_ERR_NOMEM || pst == PRISM_ERR_OVERFLOW || pst == PRISM_ERR_INVALID_ARG) {
+            destroy_owned_tape(ot);
+            free_owned_tape_array(owned, file_count);
+            prism::rt::free_bytes(tapes);
+            return pst;
+        }
+        if (pst != PRISM_OK) {
+            destroy_owned_tape(ot);
+            out_file_status[i] = 1u;
+            continue;
+        }
+        owned[i] = ot;
+        tapes[i] = ot->inner.tape;
+    }
+
+    PrismStatus st = prism::ast_skel::extract_ast_seam_edges_tape(
+        tapes, file_count, events, event_count, stdlib_mod_names, stdlib_count, out
+    );
+    free_owned_tape_array(owned, file_count);
+    prism::rt::free_bytes(tapes);
+    return st;
+}
+
+#endif // PRISM_BUILD_WITH_STAGE4

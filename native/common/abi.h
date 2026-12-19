@@ -25,6 +25,7 @@
 #define PRISM_ABI_FLAG_LIBC_ONLY     (1u << 2)
 #define PRISM_ABI_FLAG_HAS_KERNELS   (1u << 3)
 #define PRISM_ABI_FLAG_HAS_STAGE3    (1u << 4)
+#define PRISM_ABI_FLAG_HAS_STAGE4    (1u << 5)
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,7 +39,8 @@ typedef enum PrismStatus {
     PRISM_ERR_NOMEM = 4,
     PRISM_ERR_OVERFLOW = 5,
     PRISM_ERR_UTF8 = 6,
-    PRISM_ERR_INTERNAL = 7
+    PRISM_ERR_INTERNAL = 7,
+    PRISM_ERR_UNSUPPORTED = 8
 } PrismStatus;
 
 typedef struct PrismAbiInfo {

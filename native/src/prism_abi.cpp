@@ -46,6 +46,9 @@ extern "C" PRISM_API PrismStatus prism_abi_get_info(PrismAbiInfo* out) {
 #if defined(PRISM_BUILD_WITH_STAGE3)
     flags |= PRISM_ABI_FLAG_HAS_STAGE3;
 #endif
+#if defined(PRISM_BUILD_WITH_STAGE4)
+    flags |= PRISM_ABI_FLAG_HAS_STAGE4;
+#endif
     out->struct_size = static_cast<uint32_t>(sizeof(PrismAbiInfo));
     out->abi_version = PRISM_ABI_VERSION;
     out->flags = flags;

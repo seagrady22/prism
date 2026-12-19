@@ -123,6 +123,97 @@ def _decode_cstr_slice(buf_ptr: Any, off: int, length: int) -> str:
     return ctypes.string_at(buf_ptr + off, length).decode("utf-8")
 
 
+def _guard_disq_parse_flags(guard_ledger: Any) -> int:
+    if guard_ledger is None:
+        return 0
+    from prism._native_loader import (
+        PARSE_FLAG_DISQ_DATA_FILTER,
+        PARSE_FLAG_DISQ_HAND_TAR,
+        PARSE_FLAG_DISQ_NOQA_S506,
+        PARSE_FLAG_DISQ_RUAMEL_SAFE,
+    )
+    flags = 0
+    if not guard_ledger.is_trusted("data_filter_guard"):
+        flags |= PARSE_FLAG_DISQ_DATA_FILTER
+    if not guard_ledger.is_trusted("hand_tar_guard"):
+        flags |= PARSE_FLAG_DISQ_HAND_TAR
+    if not guard_ledger.is_trusted("ruamel_safe_yaml_guard"):
+        flags |= PARSE_FLAG_DISQ_RUAMEL_SAFE
+    if not guard_ledger.is_trusted("noqa_s506_guard"):
+        flags |= PARSE_FLAG_DISQ_NOQA_S506
+    return flags
+
+
+def _scan_defects_stage4_native(
+    eligible: list[tuple[str, str]],
+    *,
+    max_findings: int,
+    guard_ledger: Any,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]] | None:
+    import ctypes
+    from prism._native_loader import (
+        PARSE_FLAG_DEFECTS,
+        PRISM_OK,
+        PrismDefectBatchOut,
+        PrismRawPyFileIn,
+        get_stage4_lib,
+        make_prism_bytes,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or not eligible:
+        return None
+    n = len(eligible)
+    base_flags = PARSE_FLAG_DEFECTS | _guard_disq_parse_flags(guard_ledger)
+    files_arr = (PrismRawPyFileIn * n)()
+    keep: list[Any] = []
+    enc_ok_idx: list[int] = []
+    untaped: list[tuple[str, str]] = []
+    for i, (path, src) in enumerate(eligible):
+        try:
+            pb, pk = make_prism_bytes(path.encode("utf-8"))
+            sb, sk = make_prism_bytes(src.encode("utf-8"))
+        except UnicodeEncodeError:
+            untaped.append((path, src))
+            continue
+        k = len(enc_ok_idx)
+        files_arr[k] = PrismRawPyFileIn(path=pb, src=sb, flags=base_flags, explicit_band_id=0)
+        keep.append(pk)
+        keep.append(sk)
+        enc_ok_idx.append(i)
+    m = len(enc_ok_idx)
+    if m == 0:
+        return [], untaped
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismDefectBatchOut(struct_size=ctypes.sizeof(PrismDefectBatchOut))
+    c_cap = 0 if untaped else max(0, max_findings)
+    st = lib.prism_scan_python_defects_raw_batch(files_arr, m, c_cap, ctypes.byref(out), status_arr)
+    if st != PRISM_OK:
+        lib.prism_free_defect_batch(ctypes.byref(out))
+        return None
+    findings: list[dict[str, Any]] = []
+    try:
+        sb = out.str_buf
+        for i in range(out.count):
+            it = out.items[i]
+            orig_path = eligible[enc_ok_idx[it.file_index]][0]
+            findings.append({
+                "scar_type": _decode_cstr_slice(sb, it.scar_type_off, it.scar_type_len),
+                "severity": _decode_cstr_slice(sb, it.severity_off, it.severity_len),
+                "file": orig_path,
+                "line": int(it.line),
+                "detail": _decode_cstr_slice(sb, it.detail_off, it.detail_len),
+                "recipe_id": _decode_cstr_slice(sb, it.recipe_off, it.recipe_len),
+                "snippet": _decode_cstr_slice(sb, it.snippet_off, it.snippet_len),
+            })
+    finally:
+        lib.prism_free_defect_batch(ctypes.byref(out))
+    for k in range(m):
+        if status_arr[k] != 0:
+            untaped.append(eligible[enc_ok_idx[k]])
+    return findings, untaped
+
+
 def _scan_defects_native(
     eligible: list[tuple[str, str]],
     *,
@@ -222,12 +313,18 @@ def scan_python_defects(
     if max_findings <= 0:
         return []
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    native_res = _scan_defects_native(
+    native_res = _scan_defects_stage4_native(
         eligible,
         max_findings=max_findings,
         guard_ledger=guard_ledger,
-        _ast_cache=_ast_cache,
     )
+    if native_res is None:
+        native_res = _scan_defects_native(
+            eligible,
+            max_findings=max_findings,
+            guard_ledger=guard_ledger,
+            _ast_cache=_ast_cache,
+        )
     if native_res is not None:
         out, untaped = native_res
         if not untaped:

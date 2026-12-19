@@ -75,6 +75,7 @@ def test_stage3_lib_loaded_and_abi_flags():
 
 
 def _instrument_native(monkeypatch, lib):
+    monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)
     counts = {
         "defects_tape_batch": 0,
         "skel_tape": 0,
@@ -174,6 +175,7 @@ def test_defects_and_skeleton_parity_on_oss(monkeypatch, repo_name):
 
 def test_defects_torture_edge_cases(monkeypatch):
     _require_stage3()
+    monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)
     monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     srcs = {
         "pkg/yaml_cases.py": (
@@ -273,6 +275,7 @@ def test_defects_torture_edge_cases(monkeypatch):
 
 def test_skeleton_and_seams_torture_edge_cases(monkeypatch):
     _require_stage3()
+    monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)
     monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     srcs = {
         "pkg/__init__.py": "def pkg_fn():\n    return 1\n",
@@ -459,6 +462,7 @@ def test_run_repo_xray_parity_oss(monkeypatch, repo_name):
 
 def test_triad_fault_regressions(monkeypatch):
     _require_stage3()
+    monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)
     monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     # 1. Seam corpus exclusion: helper.py::run is NOT in sources_by_path -> must NOT create import_call edge
     srcs_seam = {"main.py": "from pkg.helper import run\n\ndef main():\n    run()\n"}
@@ -584,12 +588,14 @@ def test_triad_fault_regressions(monkeypatch):
         _native_loader._cached_attempted,
         _native_loader._cached_kern_lib,
         _native_loader._cached_stage3_lib,
+        _native_loader._cached_stage4_lib,
     )
     try:
         monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
         _native_loader._cached_attempted = False
         _native_loader._cached_kern_lib = None
         _native_loader._cached_stage3_lib = None
+        _native_loader._cached_stage4_lib = None
         monkeypatch.setattr(
             _native_loader,
             "_candidate_paths",
@@ -605,11 +611,13 @@ def test_triad_fault_regressions(monkeypatch):
             _native_loader._cached_attempted,
             _native_loader._cached_kern_lib,
             _native_loader._cached_stage3_lib,
+            _native_loader._cached_stage4_lib,
         ) = saved
 
 
 def test_review_regressions(monkeypatch):
     _require_stage3()
+    monkeypatch.setattr(_native_loader, "get_stage4_lib", lambda: None)
     monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     import ast as _ast
     import ctypes
