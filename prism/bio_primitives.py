@@ -1031,7 +1031,7 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
         }
 
     # Python files: use exact stdlib `tokenize.generate_tokens` so we NEVER match across two short docstrings!
-    if suf == ".py" or not suf:
+    if suf in (".py", ".pyw", ""):
         lines_list = source.splitlines(keepends=True)
         # Compute character offsets for each 1-indexed line
         line_offsets = [0]

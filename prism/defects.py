@@ -108,7 +108,7 @@ def _scan_one_python_file(
 
 
 #: The files `scan_python_defects` reads. `prism xray` names the others it was given.
-SCANNED_SUFFIXES: tuple[str, ...] = (".py",)
+SCANNED_SUFFIXES: tuple[str, ...] = (".py", ".pyw")
 
 
 def scan_python_defects(

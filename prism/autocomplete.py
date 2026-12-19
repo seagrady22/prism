@@ -581,7 +581,7 @@ def scan_policy_scars(
         # non-Python languages use the fast polyglot regex fallback.
         if not _ALLOW_LIST_ENFORCE_RX.search(src):
             m_deny_hit: tuple[int, str] | None = None
-            if suffix == ".py":
+            if suffix in (".py", ".pyw"):
                 m_deny_hit = _scan_python_policy_deny_list_ast(src)
             else:
                 for idx, ln in enumerate(lines, start=1):
@@ -667,7 +667,7 @@ def scan_open_triads(
 
     findings: list[dict[str, Any]] = []
     for i, fn in enumerate(graph.nodes):
-        if i in covered or fn.endswith("__init__.py"):
+        if i in covered or fn.lower().endswith(("__init__.py", "__init__.pyw")):
             continue
         deg = len(graph.undirected_adj[i])
         if deg >= min_degree:
@@ -820,7 +820,7 @@ def autocomplete_repo(
     scars_triads = scan_open_triads(root, include_subdirs=include_subdirs)
     stage1_scars: list[dict[str, Any]] = [*scars_non_atomic, *scars_policy, *scars_triads, *scars_open]
 
-    py_sources = {p: txt for p, txt in sources.items() if p.endswith(".py")}
+    py_sources = {p: txt for p, txt in sources.items() if p.lower().endswith((".py", ".pyw"))}
     py_to_cpp_report = (
         tag_repo_for_py_to_cpp(target_slug, root, files=list(py_sources.keys()), max_py_files=40)
         if py_sources

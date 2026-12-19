@@ -80,6 +80,7 @@ _HEX_BYTES: frozenset[int] = frozenset(b"0123456789abcdefABCDEF")
 _LANG_FAMILY_BY_SUFFIX: Mapping[str, str] = MappingProxyType(
     {
         ".py": "python",
+        ".pyw": "python",
         ".js": "js_ts",
         ".jsx": "js_ts",
         ".ts": "js_ts",

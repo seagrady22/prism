@@ -527,7 +527,7 @@ def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str
     prod_py = [
         f
         for f in changed
-        if f.endswith(".py") and infer_se_band(f) not in ("UNIT", "INTEGRATION", "TEST")
+        if f.lower().endswith((".py", ".pyw")) and infer_se_band(f) not in ("UNIT", "INTEGRATION", "TEST")
     ]
     found: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()

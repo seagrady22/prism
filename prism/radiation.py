@@ -43,7 +43,7 @@ __all__ = [
     "measure_event_radiation",
 ]
 
-_PY_EXTS: frozenset[str] = frozenset({".py", ".pyi"})
+_PY_EXTS: frozenset[str] = frozenset({".py", ".pyw", ".pyi"})
 _JS_EXTS: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
 _RUST_EXTS: frozenset[str] = frozenset({".rs"})
 _FSTRING_MIDDLE = getattr(tokenize, "FSTRING_MIDDLE", None)
