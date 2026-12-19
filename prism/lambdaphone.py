@@ -171,8 +171,9 @@ def _normalize_stem(rel_posix: str) -> str:
     for dbl in (
         ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".test.mjs", ".test.cjs",
         ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx", ".spec.mjs", ".spec.cjs",
+        ".tests.ps1",
     ):
-        if low.endswith(dbl):
+        if low.endswith(dbl) and len(low) > len(dbl):
             return low[: -len(dbl)]
     raw_stem = pathlib.PurePosixPath(rel_posix).stem
     low_stem = raw_stem.lower()
@@ -180,10 +181,14 @@ def _normalize_stem(rel_posix: str) -> str:
         return low_stem[5:]
     if low_stem.endswith("_test") and len(low_stem) > 5:
         return low_stem[:-5]
-    if raw_stem.endswith("Tests") and len(raw_stem) > 5:
-        return raw_stem[:-5].rstrip(".").lower()
-    if raw_stem.endswith("Test") and len(raw_stem) > 4:
-        return raw_stem[:-4].rstrip(".").lower()
+    if raw_stem.endswith("Tests"):
+        stripped = raw_stem[:-5].rstrip(".")
+        if stripped:
+            return stripped.lower()
+    if raw_stem.endswith("Test"):
+        stripped = raw_stem[:-4].rstrip(".")
+        if stripped:
+            return stripped.lower()
     return low_stem
 
 
@@ -972,10 +977,22 @@ def focus_repo(
         max_files=max_files,
     )
     all_rels = list(graph.nodes + graph.test_nodes)
+    seen_rels = set(all_rels)
     # The graph follows the imports of a few languages. A file's words and its git history count in every one.
-    for subdirs in (safe_inc, safe_tests) if safe_tests else (safe_inc,):
-        others = _iter_repo_files(root_p, subdirs, max(0, max_files - len(all_rels)), PROGRAM_SUFFIXES - _SUPPORTED_GRAPH_EXTS)
-        all_rels += [rel for rel in (fp.relative_to(root_p).as_posix() for fp in others) if rel not in all_rels]
+    extra_suffixes = PROGRAM_SUFFIXES - _SUPPORTED_GRAPH_EXTS
+    extra_scans = (
+        [(safe_inc, max(0, max_files - len(graph.nodes))), (safe_tests, max(0, max_files - len(graph.test_nodes)))]
+        if safe_tests
+        else [(safe_inc, max(0, max_files - len(all_rels)))]
+    )
+    for subdirs, rem in extra_scans:
+        if rem <= 0:
+            continue
+        for fp in _iter_repo_files(root_p, subdirs, rem, extra_suffixes):
+            rel = fp.relative_to(root_p).as_posix()
+            if rel not in seen_rels:
+                seen_rels.add(rel)
+                all_rels.append(rel)
     sources: dict[str, str] = {}
     total_bytes = 0
     for rel in all_rels:

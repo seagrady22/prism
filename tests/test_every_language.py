@@ -71,3 +71,28 @@ def test_a_file_in_utf16_is_found_by_its_words(tmp_path: Path, encoding: str) ->
     assert _select_tag_team_files(str(tmp_path), ["."], task, max_files=1, focus=True)[0] == ["invoices.sql"]
     assert "ReconcileInvoices" in _collect_blind_sources(tmp_path)["invoices.sql"]
     assert "film.ts" not in _collect_blind_sources(tmp_path)
+
+
+def test_text_of_rejects_late_and_utf16_nuls_normalizes_crlf_and_preserves_test_budget(tmp_path: Path) -> None:
+    from prism._safe_io import text_of
+    from prism.eidophone import _is_test_rel
+    from prism.lambdaphone import _normalize_stem
+
+    # 1. Late UTF-8 NUL (>8192), decoded UTF-16 NUL, and CRLF normalization
+    assert text_of(b"a" * 9000 + b"\x00") is None
+    assert text_of("ok\x00bad".encode("utf-16")) is None
+    assert text_of("line1\r\nline2\rline3".encode("utf-16")) == "line1\nline2\nline3"
+
+    # 2. Mixed-case test extensions, lowercase .tests.ps1, non-empty stem guard, and CamelCase boundary
+    assert _is_test_rel("Get-Invoice.tests.ps1")
+    assert _is_test_rel("InvoiceServiceTests.CS")
+    assert not _is_test_rel("Contest.java")
+    assert _normalize_stem("Get-Invoice.tests.ps1") == "get-invoice"
+    assert _normalize_stem(".Tests.ps1") != ""
+
+    # 3. Mixed-language independent source & test caps (1 Python source must not starve C# test_subdirs)
+    _write(tmp_path, {"src/a.py": "invoice = 1\n", "tests/InvoiceTests.cs": TEST})
+    found = focus_repo(
+        tmp_path, "invoice", include_subdirs=["src"], test_subdirs=["tests"], max_files=1, use_git_cochange=False
+    )
+    assert {hit.path for hit in found.hits} == {"src/a.py", "tests/InvoiceTests.cs"}

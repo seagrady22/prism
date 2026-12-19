@@ -123,9 +123,9 @@ class CodeGraph:
     isolated_indices: tuple[int, ...]  # zero-degree source nodes
 
 
-#: PowerShell's tests lie next to the script: Get-Invoice.ps1, Get-Invoice.Tests.ps1.
-_TEST_FILE_ENDINGS: tuple[str, ...] = tuple(
-    word + suffix for word in ("Test", "Tests") for suffix in (".swift", ".cs", ".vb", ".fs", ".java", ".kt", ".scala", ".php", ".ps1")
+#: Languages whose test files end in CamelCase Test/Tests (PowerShell also uses .Tests.ps1 / .tests.ps1).
+_CAMEL_TEST_SUFFIXES: frozenset[str] = frozenset(
+    {".swift", ".cs", ".vb", ".fs", ".java", ".kt", ".scala", ".php", ".ps1"}
 )
 
 
@@ -138,6 +138,8 @@ def _is_test_rel(rel: str) -> bool:
         return True
     if any(rp.endswith("Tests") for rp in raw_parts[:-1]):
         return True
+    raw_stem, dot, raw_ext = raw_name.rpartition(".")
+    ext_low = f".{raw_ext.lower()}" if dot else ""
     if (
         name.startswith("test_")
         or name.endswith(("_test.py", "_test.go", "_test.rs"))
@@ -155,9 +157,10 @@ def _is_test_rel(rel: str) -> bool:
                 ".spec.jsx",
                 ".spec.ts",
                 ".spec.tsx",
+                ".tests.ps1",
             )
         )
-        or raw_name.endswith(_TEST_FILE_ENDINGS)
+        or (ext_low in _CAMEL_TEST_SUFFIXES and raw_stem.endswith(("Tests", "Test")))
     ):
         return True
     return False
