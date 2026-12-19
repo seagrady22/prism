@@ -85,7 +85,47 @@ def test_no_path_in_the_source_is_asked_of_the_disk(tmp_path: Path, monkeypatch:
         return real(path, strict)
 
     monkeypatch.setattr(Path, "resolve", resolve)
-    files = {"src/main.c": "".join(f'#include "{path}"\n#include <{path}>\n' for path in named), "src/rates.h": "int pay();\n"}
+    files = {
+        "src/main.c": "".join(f'#include "{path}"\n#include <{path}>\n' for path in named)
+        + '#include "\\\\server\\share\\rates.h"\n#include "C:\\Windows\\rates.h"\n#include "/etc/rates.h"\n',
+        "src/rates.h": "int pay();\n",
+    }
     for graph in _graphs(tmp_path, files):
         assert len(graph.nodes) == 2
+        assert _links(graph) == set()
     assert asked == []
+
+
+def test_include_edge_cases_mismatched_delimiters_hidden_dirs_case_suffix_and_rooted_keys() -> None:
+    # Leading-slash source key must terminate cleanly (no infinite dirname("/") loop)
+    assert _links(build_code_graph_from_sources({"/src/main.cpp": '#include "absent.h"\n'})) == set()
+    # Mismatched delimiters do not match; bare CR line endings do match
+    assert _links(
+        build_code_graph_from_sources(
+            {
+                "bad.c": '#include "rates.h>\n#include <lib/rates.h"\n',
+                "cr.c": '#pragma once\r#include "rates.h"\r',
+                "lib/rates.h": "int r();\n",
+            }
+        )
+    ) == {("cr.c", "lib/rates.h")}
+    # Dot-prefixed folder names are preserved (no lstrip("./") corruption)
+    assert _links(
+        build_code_graph_from_sources(
+            {
+                "app/main.c": '#include <.hidden/rates.h>\n',
+                "a/.hidden/rates.h": "int a();\n",
+                "b/hidden/rates.h": "int b();\n",
+            }
+        )
+    ) == {("app/main.c", "a/.hidden/rates.h")}
+    # Exact-case suffix tie-breaking when two headers differ only in case
+    assert _links(
+        build_code_graph_from_sources(
+            {
+                "app/main.c": '#include <inc/Rates.h>\n',
+                "a/inc/Rates.h": "int a();\n",
+                "b/inc/rates.h": "int b();\n",
+            }
+        )
+    ) == {("app/main.c", "a/inc/Rates.h")}

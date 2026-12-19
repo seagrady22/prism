@@ -83,7 +83,7 @@ _JS_IMPORT_STMT_RX = re.compile(
 )
 _JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
 _JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+(?:[^\W\d]|\$)")
-_CPP_INCLUDE_RX = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.MULTILINE)
+_CPP_INCLUDE_RX = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)', re.MULTILINE)
 _RUST_MOD_RX = re.compile(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.MULTILINE)
 _RUST_USE_RX = re.compile(r"\buse\s+(?:crate|super)::([A-Za-z0-9_:]+)")
 _SWIFT_DECL_RX = re.compile(
@@ -367,21 +367,36 @@ class _Headers:
 
     def find(self, rel: str, opening: str, named: str, self_idx: int | None) -> int | None:
         """The header `named` in `rel`. Compilers on Windows take a backslash and any letter case, so this does too."""
-        named = posixpath.normpath(named.replace("\\", "/"))
+        raw = named.replace("\\", "/")
+        if not raw or raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()):
+            return None
+        named = posixpath.normpath(raw)
         if opening == "<" and "/" not in named:  # <string.h> is the system's, whatever the project calls its own files
             return None
         folder = rel
-        while folder:  # beside `rel`, then in each folder above it, as if that were on the compiler's list
-            folder = posixpath.dirname(folder)
+        while True:  # beside `rel`, then in each folder above it, as if that were on the compiler's list
+            parent = posixpath.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
             path = posixpath.normpath(posixpath.join(folder, named))
             found = [i for i in self.at.get(path.lower(), ()) if i != self_idx]
             found = [i for i in found if self.rels[i] == path] or found
             if len(found) == 1:
                 return found[0]
-        found = [i for i in self.same_name.get(posixpath.basename(named).lower(), ()) if i != self_idx]
+        parts = named.split("/")
+        while parts and parts[0] in (".", ".."):
+            parts.pop(0)
+        suffix = "/".join(parts)
+        if not suffix:
+            return None
+        found = [i for i in self.same_name.get(posixpath.basename(suffix).lower(), ()) if i != self_idx]
         if opening == "<" or len(found) > 1:
-            ending = "/" + named.lstrip("./").lower()
+            ending = f"/{suffix.lower()}"
             found = [i for i in found if self.slashed[i].endswith(ending)]
+        if len(found) > 1:
+            exact_ending = f"/{suffix}"
+            found = [i for i in found if f"/{self.rels[i]}".endswith(exact_ending)] or found
         return found[0] if len(found) == 1 else None
 
 
@@ -491,8 +506,10 @@ def build_code_graph(
                 if j is not None and j != self_idx:
                     hits[j] += 1
         elif suf in _C_SUFFIXES:
-            for opening, named in _CPP_INCLUDE_RX.findall(txt):
-                j = headers.find(rel, opening, named, self_idx)
+            norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+            for m in _CPP_INCLUDE_RX.finditer(norm_txt):
+                q, a = m.groups()
+                j = headers.find(rel, '"' if q is not None else "<", q if q is not None else a, self_idx)
                 if j is not None:
                     hits[j] += 1
         elif suf == ".rs":
@@ -1378,8 +1395,10 @@ def build_code_graph_from_sources(
                 if j is not None:
                     type_only_js_targets.add(j)
         elif suf in _C_SUFFIXES:
-            for opening, named in _CPP_INCLUDE_RX.findall(txt):
-                j = headers.find(pp.as_posix(), opening, named, self_idx)
+            norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+            for m in _CPP_INCLUDE_RX.finditer(norm_txt):
+                q, a = m.groups()
+                j = headers.find(pp.as_posix(), '"' if q is not None else "<", q if q is not None else a, self_idx)
                 if j is not None:
                     hits[j] += 1
         elif suf == ".rs":
