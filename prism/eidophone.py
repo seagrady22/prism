@@ -33,6 +33,8 @@ import re
 import subprocess
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import read_text_file
+
 __all__ = [
     "CodeGraph",
     "build_code_graph",
@@ -361,7 +363,7 @@ def build_code_graph(
             rust_stem_to_idx[fp.stem] = i
         elif suf == ".swift":
             try:
-                stxt = fp.read_text(encoding="utf-8", errors="replace")
+                stxt = read_text_file(fp)
             except OSError:
                 stxt = ""
             swift_sources_cache[i] = stxt
@@ -378,7 +380,7 @@ def build_code_graph(
             txt = swift_sources_cache[self_idx]
         else:
             try:
-                txt = fp.read_text(encoding="utf-8", errors="replace")
+                txt = read_text_file(fp)
             except OSError:
                 return hits
         suf = fp.suffix.lower()
