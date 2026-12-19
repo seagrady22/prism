@@ -1126,6 +1126,17 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _typed_id(text: str, *, windows: bool | None = None) -> str:
+    """Event ids use ``/`` on every platform, and shells often prefix ``.\\`` or ``./``."""
+    out = text.strip()
+    use_windows = (os.name == "nt") if windows is None else windows
+    if use_windows:
+        out = out.replace("\\", "/")
+    while out.startswith("./"):
+        out = out[2:]
+    return out
+
+
 def _kinetics_main(argv: Sequence[str] | None = None) -> int:
     import math
 
@@ -1148,7 +1159,7 @@ def _kinetics_main(argv: Sequence[str] | None = None) -> int:
         parser.error("--gain must be finite and > 0")
     if args.top < 1:
         parser.error("--top must be >= 1")
-    rep = analyze_paths_kinetics(args.paths, seed=args.seed, gain=args.gain, top_k=args.top)
+    rep = analyze_paths_kinetics(args.paths, seed=_typed_id(args.seed), gain=args.gain, top_k=args.top)
     if rep.get("unreadable_paths"):
         print(f"error: unreadable input path(s): {', '.join(rep['unreadable_paths'])}", file=sys.stderr)
         return 1
@@ -1342,7 +1353,7 @@ def _furnace_main(argv: Sequence[str] | None = None, default_mode: str = "ratche
     if args.seed is not None:
         for raw_s in args.seed:
             for piece in raw_s.split(","):
-                piece = piece.strip()
+                piece = _typed_id(piece)
                 if piece:
                     parsed_seeds.append(piece)
         if not parsed_seeds:
