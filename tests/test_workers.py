@@ -15,6 +15,7 @@ import pytest
 from prism import _workers, hub
 from prism._tag_team_runners import build_claude_argv
 from prism._workers import Workers, _batch_command, _npm_target, _split_windows, find_program, resolve_argv, split_command, stop_worker
+from prism.driver_lang import normalize_tool_verb
 from prism.hub import NodeBroker, _interactive_deck
 from prism.replay import _CLAUDE_ALLOWED_TOOLS, ReplayArm, _run_check, run_replay_suite
 from prism.tag_team import plan_tag_team, run_tag_team
@@ -881,6 +882,8 @@ def test_a_claude_worker_may_use_each_shell_it_has() -> None:
     shells = {"Bash", "PowerShell"} if os.name == "nt" else {"Bash"}
     assert tools(permission_mode="acceptEdits") & {"Bash", "PowerShell"} == shells
     assert not tools(permission_mode="dontAsk", readonly=True) & {"Bash", "PowerShell"}
+    assert not tools(permission_mode="plan") & {"Bash", "PowerShell"}
+    assert normalize_tool_verb("PowerShell") == normalize_tool_verb("Bash") == "SH"
 
 
 def test_a_replay_may_run_the_tests_in_each_shell_and_gets_none_without_limits() -> None:
