@@ -76,7 +76,7 @@ _MAX_REPO_FILE_BYTES = 1_048_576
 _MAX_REPO_TOTAL_BYTES = 32_000_000
 
 _WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9-]{2,}")
-_CAMEL_SPLIT_RX = re.compile(rf"[{_UPPER}]+(?=[{_UPPER}][{_LOWER}]|[0-9]|\b)|[{_UPPER}]?[{_LOWER}]+|[0-9]+")
+_CAMEL_SPLIT_RX = re.compile(rf"[{_UPPER}]+(?=[{_UPPER}][{_LOWER}]|(?![{_UPPER}{_LOWER}]))|[{_UPPER}]?[{_LOWER}]+|[0-9]+")
 
 
 @functools.lru_cache(maxsize=1)

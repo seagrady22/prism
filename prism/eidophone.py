@@ -37,6 +37,7 @@ from typing import Any, Mapping, Sequence
 
 from prism._plain_names import has_signed_names, name_in_code, names_in, names_with_signs
 from prism._safe_io import GIT_PLAIN_NAMES, _is_missing_path_error, _notes_folders, files_below, read_text_file
+from prism.skeleton_types import split_source_lines
 
 __all__ = [
     "CodeGraph",
@@ -1451,7 +1452,7 @@ def build_code_graph_from_sources(
     for trel in test_nodes:
         hits = _find_targets_in_memory(trel, sources_by_path[trel], None)
         if not hits:
-            stem = pathlib.PurePosixPath(trel).stem
+            stem = pathlib.PurePosixPath(trel.replace("\\", "/")).stem
             for pref in ("test_",):
                 if stem.startswith(pref):
                     stem = stem[len(pref):]
@@ -1498,7 +1499,7 @@ def _build_symbol_graph(
     with_signs = names_with_signs(sym_to_idxs)
 
     dir_weights: dict[tuple[int, int], float] = defaultdict(float)
-    lines_cache = {p: txt.splitlines() for p, txt in sources_by_path.items()}
+    lines_cache = {p: split_source_lines(txt) for p, txt in sources_by_path.items()}
     for i, (p, ev) in enumerate(code_evs):
         src_lines = lines_cache.get(p, ())
         body = "\n".join(src_lines[max(0, ev.start_line - 1) : ev.end_line])

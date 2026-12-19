@@ -807,7 +807,7 @@ def run_tag_team(
                         done, waiting = wait(waiting, timeout=0.5, return_when=FIRST_COMPLETED)
                         stage_res.extend(res for res in (fut.result() for fut in done) if res is not None)
                 except BaseException:
-                    workers.stop()
+                    workers.stop(abort=True)
                     raise
             results.extend(stage_res)
             # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).

@@ -31,7 +31,7 @@ from typing import Any
 from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, text_of
 from prism.defects import scan_python_defects
 from prism.bands import _compute_text_spectrum
-from prism.skeleton import infer_se_band
+from prism.skeleton import infer_se_band, split_source_lines
 
 __all__ = [
     "assess_patch_quality",
@@ -122,7 +122,7 @@ def _extract_symbol_node(src: str, symbol: str) -> tuple[str | None, str | None,
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None, None, 0
 
-    lines = src.splitlines()
+    lines = split_source_lines(src)
     target_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     if "." in symbol:
         cls_name, fn_name = symbol.split(".", 1)

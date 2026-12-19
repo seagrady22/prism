@@ -247,9 +247,9 @@ def _drive_path(path: str, *, windows: bool | None = None) -> str:
     r"""``path`` with its drive written ``C:``. Git Bash prints ``/c/repo``, and some programs ``\\?\C:\repo``."""
     use_windows = (os.name == "nt") if windows is None else windows
     if use_windows:
-        if match := re.match(r"\\\\[?.]\\([a-z]:[\\/].*)", path, re.IGNORECASE):
+        if match := re.match(r"\\\\[?.]\\([a-z]:[\\/].*)", path, re.IGNORECASE | re.ASCII):
             return match[1]
-        if match := re.match(r"/([a-z])(?=/|$)(.*)", path, re.IGNORECASE):
+        if match := re.match(r"/([a-z])(?=/|$)(.*)", path, re.IGNORECASE | re.ASCII):
             return f"{match[1]}:{match[2] or '/'}"
     return path
 
@@ -261,7 +261,7 @@ def _on_another_host(path: str, roots: Sequence[str], *, windows: bool | None = 
     """
     use_windows = (os.name == "nt") if windows is None else windows
     text = path.replace("/", "\\").lower()
-    if not use_windows or not text.startswith(("\\\\", "\\??\\")) or re.match(r"\\[\\?][.?]\\[a-z]:\\", text):
+    if not use_windows or not text.startswith(("\\\\", "\\??\\")) or re.match(r"\\[\\?][.?]\\[a-z]:\\", text, re.ASCII):
         return False  # not a network path, or one that spells out a drive of this PC, such as \\?\C:\
     share = ntpath.splitdrive(ntpath.normpath(text))[0]
     if not share:
@@ -309,11 +309,16 @@ def _resolve_roots(
 def _build_root_aliases(roots: Sequence[str]) -> dict[str, str]:
     """Assign collision-free short aliases for multi-root canonical labels (never leaking host paths)."""
     aliases: dict[str, str] = {}
-    used: Counter[str] = Counter()
+    occupied: set[str] = set()
     for root in roots:
         base = os.path.basename(root.rstrip(os.sep)) or "root"
-        used[base] += 1
-        aliases[root] = base if used[base] == 1 else f"{base}_{used[base]}"
+        cand = base
+        n = 2
+        while cand in occupied:
+            cand = f"{base}_{n}"
+            n += 1
+        occupied.add(cand)
+        aliases[root] = cand
     return aliases
 
 
@@ -1116,9 +1121,9 @@ def _fallback_span(path: str, text: str, allow_large: bool) -> dict[str, Any]:
     """Retain exact line endings and the final newline, even for an empty file."""
     tokens = estimate_tokens(text)
     if text:
-        breaks = text.count("\n") + text.count("\r") - text.count("\r\n")
+        from prism.skeleton import split_source_lines
         start_line = 1
-        lines = breaks + int(not text.endswith(("\n", "\r")))
+        lines = len(split_source_lines(text))
     else:
         start_line = 0
         lines = 0
@@ -1138,14 +1143,17 @@ def _fallback_span(path: str, text: str, allow_large: bool) -> dict[str, Any]:
 def _packed_selection(
     names: tuple[str, ...], events: Sequence[SkeletonEvent], requested: Sequence[str],
 ) -> list[str]:
-    """Only exact names or 1-based ordinals. Never autocorrect a packed lookup."""
+    """Only exact names, exact canonical event IDs, or 1-based ordinals. Never autocorrect a packed lookup."""
     if len(requested) > 32:
         raise ValueError("Request at most 32 packed IDs at a time")
     exact = {name: e.event_id for name, e in zip(names, events)}
+    full_exact = {e.event_id: e.event_id for e in events}
     selected: list[str] = []
     for key in requested:
         if key in exact:
             selected.append(exact[key])
+        elif key in full_exact:
+            selected.append(full_exact[key])
         elif re.fullmatch(r"@[1-9][0-9]{0,8}", key) and int(key[1:]) <= len(events):
             selected.append(events[int(key[1:]) - 1].event_id)
         else:
@@ -1346,33 +1354,35 @@ class PrismMCPServer:
                 raise FileNotFoundError(f"File not found within allowed roots: {self._canonical_label(real, matched_root)}")
             return self._canonical_label(real, matched_root), real, matched_root
 
-        # Relative path: evaluate against allowed roots in order
+        # Relative path: prefer explicit multi-root alias matches before plain relative lookup
         saw_escape = False
         first_valid_missing: tuple[str, str] | None = None
         norm_rel = cleaned.replace("\\", "/")
 
-        for root in self.allowed_roots:
-            candidates = [os.path.join(root, norm_rel)]
-            if len(self.allowed_roots) > 1:
+        ordered_attempts: list[tuple[str, str]] = []
+        if len(self.allowed_roots) > 1:
+            for root in self.allowed_roots:
                 alias = self._root_aliases[root]
                 if norm_rel.startswith(alias + "/"):
-                    candidates.insert(0, os.path.join(root, norm_rel[len(alias) + 1 :]))
+                    ordered_attempts.append((root, os.path.join(root, norm_rel[len(alias) + 1 :])))
+        for root in self.allowed_roots:
+            ordered_attempts.append((root, os.path.join(root, norm_rel)))
 
-            for cand in candidates:
-                real = os.path.realpath(cand)
-                if not _is_within_root(real, root):
-                    # Immediate refusal if an actual symlink in this root escapes confinement
-                    if os.path.lexists(cand):
-                        raise SecurityError("Access denied: path escapes allowed roots.")
-                    saw_escape = True
-                    continue
-                if _matches_deny_list(real):
-                    raise SecurityError("Access denied: path matches security deny-list.")
-                label = self._canonical_label(real, root)
-                if os.path.exists(real):
-                    return label, real, root
-                if first_valid_missing is None:
-                    first_valid_missing = (label, real)
+        for root, cand in ordered_attempts:
+            real = os.path.realpath(cand)
+            if not _is_within_root(real, root):
+                # Immediate refusal if an actual symlink in this root escapes confinement
+                if os.path.lexists(cand):
+                    raise SecurityError("Access denied: path escapes allowed roots.")
+                saw_escape = True
+                continue
+            if _matches_deny_list(real):
+                raise SecurityError("Access denied: path matches security deny-list.")
+            label = self._canonical_label(real, root)
+            if os.path.exists(real):
+                return label, real, root
+            if first_valid_missing is None:
+                first_valid_missing = (label, real)
 
         if saw_escape:
             raise SecurityError("Access denied: path escapes allowed roots.")
@@ -2382,7 +2392,7 @@ class PrismMCPServer:
             is_container = ev is not None and (ev.kind == "class" or ev.container_end_line > ev.end_line)
             if is_container and sp.tokens > LARGE_CONTAINER_TOKENS and not allow_large:
                 children = [
-                    c.event_id
+                    (c.event_id.removeprefix(c.path) if packed else c.event_id)
                     for c in events
                     if c.event_id != ev.event_id and c.start_line >= ev.start_line and c.end_line <= sp.end_line
                 ]

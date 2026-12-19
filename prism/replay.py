@@ -23,6 +23,7 @@ import queue
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -542,7 +543,8 @@ def _remove_tree(root: Path) -> None:
         try:
             _make_writable(os.path.dirname(path))
             _make_writable(path)
-            delete(path)
+            if delete in (os.unlink, os.rmdir, os.remove):
+                delete(path)
         except OSError:
             pass
 
@@ -1317,11 +1319,16 @@ def _run_backend_stage(
             stop_pump.set()
 
     def _end(proc_obj: subprocess.Popen[bytes]) -> None:
-        """Stop a worker early. On Windows that has to reach what it started too: an npm tool is a program behind another."""
+        """Stop a worker early, together with everything it started."""
         if os.name == "nt":
             stop_worker(proc_obj)
         else:
-            proc_obj.terminate()
+            try:
+                os.killpg(proc_obj.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                proc_obj.terminate()
 
     def _finish_proc(
         proc_obj: subprocess.Popen[bytes],
@@ -1345,6 +1352,11 @@ def _run_backend_stage(
             try:
                 proc_obj.wait(timeout=5)
             except subprocess.TimeoutExpired:
+                pass
+        if was_aborted and os.name != "nt":
+            try:
+                os.killpg(proc_obj.pid, signal.SIGKILL)
+            except OSError:
                 pass
         return was_aborted, reason
 
@@ -1933,7 +1945,7 @@ def run_replay_arm(
         )
     finally:
         try:
-            workers.stop()  # none is left running, unless Ctrl+C or an error ended this early
+            workers.stop(abort=aborted or sys.exc_info()[0] is not None)  # none is left running, unless Ctrl+C or an error ended this early
         finally:
             if not keep_worktree:
                 _remove_tree(tmp_root)
