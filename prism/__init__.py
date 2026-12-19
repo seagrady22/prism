@@ -10,7 +10,21 @@ Research code (spectra, envelopes, live knob telemetry, fluid view, WordNet expe
 """
 __version__ = "0.19.0"
 
+import os as _os
+import sys as _sys
 from types import MappingProxyType as _MappingProxyType
+
+# `python -m prism` puts the current folder before Python's own library. A project's secrets.py or random.py would run
+# there in place of Python's, so the folder goes before anything else is imported. Prism's own repository may stay.
+_module = "".join(_sys.orig_argv[-len(_sys.argv) :][:1]).removeprefix("-m")
+if (
+    _sys.argv[:1] == ["-m"]
+    and _module.split(".")[0] == "prism"
+    and not getattr(_sys.flags, "safe_path", False)
+    and _sys.path[:1] == [_os.getcwd()]
+    and _sys.path[0] != _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+):
+    del _sys.path[0]
 
 ONTOLOGY_MAP = _MappingProxyType(
     {
