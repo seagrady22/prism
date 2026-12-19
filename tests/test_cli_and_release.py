@@ -139,9 +139,15 @@ def test_mcp_config_preserves_three_roots(tmp_path: Path, monkeypatch, capsys, u
         assert _words(line) == [client, "mcp", "add", "prism", "--", command, *args]
     toml_args = next(s for s in output.splitlines() if s.startswith("args = "))
     assert json.loads(toml_args.removeprefix("args = ")) == args
-    config, end = json.JSONDecoder().raw_decode(output, output.index("{\n"))
+    decoder = json.JSONDecoder()
+    config, end = decoder.raw_decode(output, output.index("{\n"))
     assert config["mcpServers"]["prism"] == {"command": command, "args": args}
-    assert ("# 4. Visual Studio" in output[end:]) == (os.name == "nt")  # it runs on Windows only
+    vscode_cfg, end = decoder.raw_decode(output, output.index("{\n", end))
+    assert vscode_cfg["mcpServers"]["prism"] == {"type": "stdio", "command": command, "args": args, "tools": ["*"]}
+    assert ("# 5. Visual Studio" in output[end:]) == (os.name == "nt")  # it runs on Windows only
+    if os.name == "nt":
+        vs_cfg, _ = decoder.raw_decode(output, output.index("{\n", end))
+        assert vs_cfg["servers"]["prism"] == {"type": "stdio", "command": command, "args": args}
 
 
 def test_the_windows_setup_line_suits_cmd_and_powershell() -> None:
@@ -225,11 +231,13 @@ def test_mcp_config_rejects_empty_root_list() -> None:
         render_mcp_config([])
 
 
-@pytest.mark.parametrize("client", ["json", "vscode"])
-def test_mcp_config_default_root_is_only_used_without_flags(tmp_path: Path, monkeypatch, capsys, client: str) -> None:
+@pytest.mark.parametrize(("client", "top_key"), [("json", "mcpServers"), ("vscode", "mcpServers"), ("visualstudio", "servers")])
+def test_mcp_config_default_root_is_only_used_without_flags(
+    tmp_path: Path, monkeypatch, capsys, client: str, top_key: str
+) -> None:
     monkeypatch.chdir(tmp_path)
     assert cli_main(["mcp-config", "--client", client]) == 0
-    args = json.loads(capsys.readouterr().out)["mcpServers"]["prism"]["args"]
+    args = json.loads(capsys.readouterr().out)[top_key]["prism"]["args"]
     assert args[args.index("--root"):] == ["--root", str(tmp_path.resolve())]
 
 

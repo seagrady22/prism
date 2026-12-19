@@ -549,7 +549,7 @@ def render_mcp_config(
         return visual_studio_json
     if client in ("cursor", "antigravity", "json"):
         return mcp_json
-    visual_studio = f"\n# 4. Visual Studio (.vs\\mcp.json in the solution folder)\n{visual_studio_json}\n" if os.name == "nt" else ""
+    visual_studio = f"\n# 5. Visual Studio (.vs\\mcp.json in the solution folder)\n{visual_studio_json}\n" if os.name == "nt" else ""
     return (
         "# 1. Claude Code (one-line CLI install)\n"
         f"{claude_cmd}\n\n"
@@ -557,8 +557,10 @@ def render_mcp_config(
         f"{codex_cmd}\n\n"
         "#    Or in ~/.codex/config.toml:\n"
         f"{codex_toml}\n\n"
-        "# 3. Cursor (.cursor/mcp.json), VS Code with Copilot (.mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
-        f"{mcp_json}\n"
+        "# 3. Cursor (.cursor/mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
+        f"{mcp_json}\n\n"
+        "# 4. VS Code with Copilot (.mcp.json)\n"
+        f"{copilot_json}\n"
         f"{visual_studio}"
     )
 
