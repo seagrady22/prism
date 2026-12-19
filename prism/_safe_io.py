@@ -187,7 +187,7 @@ def files_below(top: str | Path, skip: Callable[[str], bool] | None = None) -> I
     and dropping its files afterwards takes seconds on Windows.
     """
     for here, folders, files in walk_folders(top):
-        if skip:
+        if skip is not None:
             folders[:] = [name for name in folders if not skip(name)]
         yield from (Path(here, name) for name in files)
 
