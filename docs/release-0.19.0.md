@@ -17,7 +17,7 @@ Call `prism_skeleton` with `{"paths":["items.py","notes.md"],"pack":"lossless"}`
 Most of the work since 0.18.1 went into Windows, and every change is now tested there too.
 
 - **Output to a file or another program.** `prism kinetics . > report.txt` and four more commands stopped with an error, and the MCP server ended at the first `→` in a reply. Both work now.
-- **More files are read:** UTF-16 from PowerShell 5.1 and SQL Server's editor, `.pyw` programs, files that start with a byte-order mark, paths over 260 characters, and accented names in `timelapse` and `replay`. What .NET builds and NuGet unpacks is left out.
+- **More files are read:** UTF-16 from PowerShell 5.1 and SQL Server's editor, older character sets such as cp1252 with their letters intact, `.pyw` programs, files that start with a byte-order mark, paths over 260 characters, and accented names in `timelapse` and `replay`. What .NET builds and NuGet unpacks is left out.
 - **Links between files** are found. On Windows, imports used to lead nowhere.
 - **C#, Java, PowerShell, VBA, Delphi and many more:** `prism focus`, `prism furnace` and the tag team see the programming languages that the map reads.
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
@@ -31,6 +31,8 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 
 - **A folder of a larger repository** now works as a project of its own. `timelapse`, `replay`, `git-evo` and the check for hidden contracts missed its history or named the wrong files. A tag-team worker with its own worktree started in the wrong folder.
 - **Several servers** can share one cache, also when they start at the same moment.
+- **Names with letters outside A to Z,** such as `Überstunden` or `合計`, are in the map as they are written. Most languages cut them or left them out.
+- **After an update,** a running server whose tool fails says that it needs a restart.
 
 ## Measurement
 
