@@ -27,6 +27,7 @@ import hashlib
 import importlib
 import json
 import math
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -239,26 +240,30 @@ def _is_within_root(real_path: str, real_root: str) -> bool:
         return False
 
 
-def _drive_path(path: str) -> str:
+def _drive_path(path: str, *, windows: bool | None = None) -> str:
     r"""``path`` with its drive written ``C:``. Git Bash prints ``/c/repo``, and some programs ``\\?\C:\repo``."""
-    if os.name == "nt":
-        if match := re.match(r"\\\\[?.]\\([a-z]:.*)", path, re.IGNORECASE):
+    use_windows = (os.name == "nt") if windows is None else windows
+    if use_windows:
+        if match := re.match(r"\\\\[?.]\\([a-z]:[\\/].*)", path, re.IGNORECASE):
             return match[1]
-        if match := re.match(r"/([a-z])(?=/)(.*)", path, re.IGNORECASE):
-            return f"{match[1]}:{match[2]}"
+        if match := re.match(r"/([a-z])(?=/|$)(.*)", path, re.IGNORECASE):
+            return f"{match[1]}:{match[2] or '/'}"
     return path
 
 
-def _on_another_host(path: str, roots: Sequence[str]) -> bool:
+def _on_another_host(path: str, roots: Sequence[str], *, windows: bool | None = None) -> bool:
     r"""Whether ``path`` is a Windows network path on a share that holds none of ``roots``.
 
     Checked on the text alone: Windows contacts ``\\host\share`` as soon as a path on it is looked up.
     """
+    use_windows = (os.name == "nt") if windows is None else windows
     text = path.replace("/", "\\").lower()
-    if os.name != "nt" or not text.startswith(("\\\\", "\\??\\")) or re.match(r"\\[\\?][.?]\\[a-z]:", text):
-        return False  # not a network path, or one that spells out a drive of this PC, such as \\?\C:
-    share = os.path.splitdrive(os.path.normpath(text))[0]
-    return share not in {os.path.splitdrive(root)[0].lower() for root in roots}
+    if not use_windows or not text.startswith(("\\\\", "\\??\\")) or re.match(r"\\[\\?][.?]\\[a-z]:\\", text):
+        return False  # not a network path, or one that spells out a drive of this PC, such as \\?\C:\
+    share = ntpath.splitdrive(ntpath.normpath(text))[0]
+    if not share:
+        return True
+    return share not in {ntpath.splitdrive(root)[0].lower() for root in roots}
 
 
 def _resolve_roots(

@@ -160,6 +160,14 @@ def test_summary_cache_closes_its_database(tmp_path: Path, monkeypatch: pytest.M
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             conn.execute("SELECT 1")
 
+    # Connection also rolls back and closes if an exception occurs inside the block
+    with pytest.raises(RuntimeError, match="boom"):
+        with cache._connect() as conn:
+            conn.execute("CREATE TEMP TABLE probe (x INT)")
+            raise RuntimeError("boom")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[-1].execute("SELECT 1")
+
 
 def test_pocl_audacity_sqlite_minmaxrms_cache_and_negative_gap_runs(tmp_path: Path) -> None:
     db = tmp_path / "summary.sqlite3"

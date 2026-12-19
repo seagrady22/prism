@@ -22,6 +22,7 @@ from prism.mcp_server import (
     TOOL_DEFINITIONS,
     PrismMCPServer,
     SecurityError,
+    _drive_path,
     _on_another_host,
     _resolve_roots,
     _stdlib_assess_spectrum,
@@ -511,6 +512,21 @@ def test_a_network_path_is_refused_before_it_is_looked_up(tmp_path: Path, monkey
     for local in (r"C:\repo\app.py", r"\\?\C:\repo\app.py", "//./c:/repo/app.py", "app.py", "/app.py"):
         assert not _on_another_host(local, roots)
     assert _on_another_host(r"\\wsl.localhost.evil\Ubuntu\home\me\repo\app.py", roots)
+
+
+def test_windows_drive_and_unc_guards_cross_platform() -> None:
+    # Git Bash drive roots (with or without trailing slash) and extended drive paths
+    assert _drive_path("/c", windows=True) == "c:/"
+    assert _drive_path("/c/", windows=True) == "c:/"
+    assert _drive_path("/c/repo/app.py", windows=True) == "c:/repo/app.py"
+    assert _drive_path(r"\\?\C:\repo\app.py", windows=True) == r"C:\repo\app.py"
+    # Raw volume device paths without a backslash after ':' are NOT unwrapped or exempted
+    assert _drive_path(r"\\.\C:", windows=True) == r"\\.\C:"
+    assert _on_another_host(r"\\.\C:", [r"C:\repo"], windows=True) is True
+    assert _on_another_host(r"\\host.invalid", [r"C:\repo"], windows=True) is True
+    assert _on_another_host(r"\\?\UNC\host.invalid\share\a.py", [r"C:\repo"], windows=True) is True
+    assert _on_another_host(r"\\?\C:\repo\app.py", [r"C:\repo"], windows=True) is False
+    assert _on_another_host(r"\\WSL.localhost\ubuntu\home\me\repo\app.py", [r"\\wsl.localhost\Ubuntu\home\me\repo"], windows=True) is False
 
 
 def test_security_refuses_traversal_symlink_escape_and_denylist(tmp_path: Path) -> None:
