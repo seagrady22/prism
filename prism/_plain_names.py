@@ -1,7 +1,8 @@
-"""Names with letters outside A to Z, for language parsers that know only A to Z.
+"""Names that are more than letters from A to Z, digits and `_`.
 
-Such a parser finds `Überstunden` as `berstunden`, or not at all. So it gets the file with plain letters in
-place of the others, and its entries get the real ones back.
+A language parser that knows only those finds `Überstunden` as `berstunden`, or not at all. So it gets the file
+with plain letters in place of the others, and its entries get the real ones back. And to see which function
+calls which, `names_in` finds such names whole, PowerShell's `Get-Total` too.
 """
 from __future__ import annotations
 
@@ -9,14 +10,14 @@ import functools
 import itertools
 import re
 from string import ascii_lowercase, digits
-from typing import Callable, Iterator
-import unicodedata
+from typing import Any, Callable, Collection, Iterable, Iterator
 
-from prism.skeleton_types import SkeletonEvent, _make_event, split_source_lines
+from prism.skeleton_types import SkeletonEvent, _make_event, _script_mark_class, split_source_lines
 
 # A stretch without plain spaces or signs that has other letters in it. Quick to find: `_other_word_rx` is slow at each plain space
 _STRETCH_RX = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z0-9_]*[^\x00-\x7f][A-Za-z0-9_\x80-\U0010ffff]*")
 _WORD_RX = re.compile(r"\w+")
+_NAME_WITH_SIGN_RX = re.compile(r"(?<![\w-])\w+(?:(?:-+\w+)+[?!]?|[?!])(?![\w-])")  # Get-Total, valid?, save!
 _JOINT_RX = re.compile(r"([\d_]+)")
 _LINE_TAG_RX = re.compile(r"l\d+")  # avoid colliding with parser-generated @L2 / stmt_L5 suffixes
 _ONLY_LETTERS = bytes(c if chr(c) in ascii_lowercase else 32 for c in range(256))  # the rest becomes a space
@@ -38,23 +39,57 @@ _RESERVED_WORDS: frozenset[bytes] = frozenset(
 
 
 @functools.lru_cache(maxsize=1)
+def _letters() -> str:
+    """What a word is made of, for a character class: `\\w` and the Unicode combining marks (Mn/Mc)."""
+    return rf"\w{_script_mark_class(0x0300, 0x30000)}"
+
+
+@functools.lru_cache(maxsize=1)
+def _any_word_rx() -> re.Pattern[str]:
+    return re.compile(rf"[{_letters()}]+")
+
+
+@functools.lru_cache(maxsize=1)
 def _other_word_rx() -> re.Pattern[str]:
     """Match words containing any non-ASCII letter or Unicode combining mark (Mn/Mc)."""
-    marks = [cp for cp in range(0x0300, 0x30000) if unicodedata.category(chr(cp)) in ("Mn", "Mc")]
-    parts: list[str] = []
-    start = prev = -2
-    for cp in marks:
-        if cp == prev + 1:
-            prev = cp
-        else:
-            if start >= 0:
-                parts.append(f"{chr(start)}-{chr(prev)}" if prev > start else chr(start))
-            start = prev = cp
-    if start >= 0:
-        parts.append(f"{chr(start)}-{chr(prev)}" if prev > start else chr(start))
-    mark_cls = "".join(parts)
-    letter = rf"\w{mark_cls}"
-    return re.compile(rf"(?<![{letter}])[{letter}]*(?:[^\W\x00-\x7f]|[{mark_cls}])[{letter}]*")
+    letter = _letters()
+    return re.compile(rf"(?<![{letter}])[{letter}]*(?:[^\W\x00-\x7f]|[{letter[2:]}])[{letter}]*")
+
+
+def name_in_code(ev: Any) -> str:
+    """The name of an entry as code writes it: of `Function:GetTotal` only the end, if `Function` stands before it there too."""
+    name = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0] if "::" in ev.event_id else ""
+    kind, _, rest = name.rpartition(":")
+    if kind and f"{kind.replace('_', ' ')} {rest}".lower() in " ".join(getattr(ev, "signature", "").lower().split()):
+        return rest
+    return name
+
+
+def names_with_signs(names: Iterable[str]) -> frozenset[str]:
+    """Those of ``names`` that `names_in` finds only when it is told about them: elsewhere `a-b` is a subtraction."""
+    return frozenset(name for name in names if _NAME_WITH_SIGN_RX.fullmatch(name))
+
+
+def names_in(text: str, plain_rx: re.Pattern[str], with_signs: Collection[str] = ()) -> list[str]:
+    """What ``plain_rx`` finds, and whole names that it would cut: with other letters, two are enough as in `合計`, and ``with_signs``."""
+    found: list[str] = []
+    if with_signs:
+        text = _NAME_WITH_SIGN_RX.sub(lambda m: found.append(m[0]) or " " if m[0] in with_signs else m[0], text)
+    if text.isascii():
+        return found + plain_rx.findall(text)
+    lines = text.splitlines()
+    found += plain_rx.findall("\n".join(line for line in lines if line.isascii()))
+    for line in lines:
+        if line.isascii():
+            continue
+        found += plain_rx.findall(_STRETCH_RX.sub(" ", line))
+        for stretch in _STRETCH_RX.findall(line):
+            for word in _any_word_rx().findall(stretch):
+                if word.isascii():
+                    found += plain_rx.findall(word)
+                elif len(word) > 1:
+                    found.append(word)
+    return found
 
 
 def plain_names(source: str) -> dict[str, str]:

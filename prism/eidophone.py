@@ -33,6 +33,7 @@ import re
 import subprocess
 from typing import Any, Mapping, Sequence
 
+from prism._plain_names import name_in_code, names_in, names_with_signs
 from prism._safe_io import GIT_PLAIN_NAMES, files_below, read_text_file
 
 __all__ = [
@@ -79,7 +80,7 @@ _JS_IMPORT_STMT_RX = re.compile(
     r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>\.[^'"]+)['"]"""
 )
 _JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
-_JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+[A-Za-z_$]")
+_JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+(?:[^\W\d]|\$)")
 _CPP_INCLUDE_RX = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 _RUST_MOD_RX = re.compile(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.MULTILINE)
 _RUST_USE_RX = re.compile(r"\buse\s+(?:crate|super)::([A-Za-z0-9_:]+)")
@@ -192,7 +193,7 @@ def _extract_js_imports_split(txt: str) -> tuple[list[str], list[str], set[str]]
         spec = m.group("spec")
         if clause is not None and _is_type_only_js_clause(clause):
             type_only_specs.append(spec)
-            for ident in _SYM_WORD_RX.findall(clause):
+            for ident in names_in(clause, _SYM_WORD_RX):
                 if ident not in ("type", "from"):
                     type_only_syms.add(ident)
             continue
@@ -1247,10 +1248,9 @@ def build_code_graph_from_sources(
                 eid = getattr(ev, "event_id", "")
                 if kind in ("doc", "imports", "block") or "::" not in eid:
                     continue
-                raw_sym = eid.rsplit("::", 1)[1].split("@", 1)[0]
-                short_sym = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
-                for cand in (raw_sym, short_sym):
-                    if len(cand) >= 4 and cand.lower() not in _GENERIC_SYM_STOP and _SYM_WORD_RX.fullmatch(cand):
+                raw_sym = name_in_code(ev)
+                for cand in (raw_sym, raw_sym.rsplit(".", 1)[-1]):
+                    if cand.lower() not in _GENERIC_SYM_STOP and names_in(cand, _SYM_WORD_RX, (cand,)) == [cand]:
                         sym_owners[cand].add(i)
     # Only keep symbols uniquely (or cleanly) owned by 1-2 source files to avoid noise
     unique_sym_owners: dict[str, tuple[int, ...]] = {
@@ -1258,6 +1258,7 @@ def build_code_graph_from_sources(
         for sym, owners in sym_owners.items()
         if 1 <= len(owners) <= 2
     }
+    with_signs = names_with_signs(unique_sym_owners)
 
     def _find_targets_in_memory(rel: str, txt: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
@@ -1337,7 +1338,7 @@ def build_code_graph_from_sources(
         if unique_sym_owners:
             sym_scan_txt = _strip_js_type_only_imports(txt) if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx") else txt
             skip_targets = type_only_js_targets - runtime_js_targets
-            words = set(_SYM_WORD_RX.findall(sym_scan_txt)) - type_only_js_syms
+            words = set(names_in(sym_scan_txt, _SYM_WORD_RX, with_signs)) - type_only_js_syms
             for w in words:
                 owners = unique_sym_owners.get(w)
                 if not owners:
@@ -1395,11 +1396,11 @@ def _build_symbol_graph(
     sym_to_idxs: dict[str, list[int]] = defaultdict(list)
     short_names: list[str] = []
     for i, (_, ev) in enumerate(code_evs):
-        raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
-        short = raw_sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+        short = name_in_code(ev).rsplit(".", 1)[-1]
         short_names.append(short)
-        if len(short) >= 3 and short.lower() not in _GENERIC_SYM_STOP:
+        if len(short) > 1 and short.lower() not in _GENERIC_SYM_STOP:
             sym_to_idxs[short].append(i)
+    with_signs = names_with_signs(sym_to_idxs)
 
     dir_weights: dict[tuple[int, int], float] = defaultdict(float)
     lines_cache = {p: txt.splitlines() for p, txt in sources_by_path.items()}
@@ -1407,7 +1408,7 @@ def _build_symbol_graph(
         src_lines = lines_cache.get(p, ())
         body = "\n".join(src_lines[max(0, ev.start_line - 1) : ev.end_line])
         own = short_names[i]
-        for w in set(_SYM_WORD_RX.findall(body)):
+        for w in set(names_in(body, _SYM_WORD_RX, with_signs)):
             if w == own:
                 continue
             targets = sym_to_idxs.get(w)

@@ -39,6 +39,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
+from prism._plain_names import name_in_code, names_in, names_with_signs
 from prism._safe_io import _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
@@ -369,7 +370,7 @@ extract_file_skeleton = extract_skeleton
 
 
 _CALL_EDGE_DECL_RX = re.compile(
-    r"^\s*(?:(?:export|pub|async|static|inline)\s+)*(?:def|class|function|fn|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"^\s*(?:(?:export|pub|async|static|inline)\s+)*(?:def|class|function|fn|struct)\s+([^\W\d]\w*)"
 )
 
 
@@ -481,7 +482,7 @@ def extract_call_edges(
     for ev in events:
         if "::" not in ev.event_id or ev.kind in ("doc", "imports", "block"):
             continue
-        raw_sym = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0]
+        raw_sym = name_in_code(ev)
         short_sym = raw_sym.rsplit(".", 1)[-1]
         owner_cls = raw_sym.rsplit(".", 1)[0] if "." in raw_sym else ""
         # Treat Python single-underscore AND name-mangled `__x` (non-dunder) as private
@@ -489,7 +490,7 @@ def extract_call_edges(
             short_sym.startswith("__") and short_sym.endswith("__")
         )
         for sym in {raw_sym, short_sym}:
-            if len(sym) >= 3 and sym not in (
+            if len(sym) >= (3 if sym.isascii() else 2) and sym not in (
                 "imports", "__all__", "__doc__", "__main__", "__file__", "__init__",
                 "extern_c", "anonymous_namespace", "_fields", "static_assert", "using",
             ):
@@ -510,12 +511,13 @@ def extract_call_edges(
 
     if not all_syms:
         return {}
+    with_signs = names_with_signs(all_syms)
 
     lines_by_path: dict[str, list[str]] = {
         path: split_source_lines(src) for path, src in sources_by_path.items() if src
     }
     file_idents_by_path: dict[str, set[str]] = {
-        path: set(_FILE_IDENT_RX.findall(src)) for path, src in sources_by_path.items() if src
+        path: set(names_in(src, _FILE_IDENT_RX)) for path, src in sources_by_path.items() if src
     }
     # Derive importable module reference keys (supports pkg/__init__.py, pkg/index.ts, io.py, date-utils.ts)
     mod_keys_by_path: dict[str, tuple[str, ...]] = {}
@@ -543,12 +545,14 @@ def extract_call_edges(
         file_lines = lines_by_path.get(ev.path)
         if not file_lines:
             continue
-        own_raw = ev.event_id.rsplit("::", 1)[1].split("@", 1)[0] if "::" in ev.event_id else ""
+        own_raw = name_in_code(ev)
         own_short = own_raw.rsplit(".", 1)[-1]
         if own_short == "__all__" or own_raw.startswith("__all__"):
             continue
         own_cls = own_raw.rsplit(".", 1)[0] if "." in own_raw else ""
         own_syms = {s for s in (own_raw, own_short) if s}
+        # `Write-Log` or `Function:LastRow` in another file is another function. A class can be in two: `Partial Class Form1`
+        own_is_itself = own_short in with_signs or (ev.kind != "class" and f":{own_raw}" in ev.event_id.rsplit("::", 1)[-1])
         ev_lines = file_lines[ev.start_line - 1 : ev.end_line]
         is_py_ev = ev.path.lower().endswith((".py", ".pyi", ".pyw"))
         # Strip own declared symbol from its declaration line(s) and strip comments so
@@ -559,10 +563,14 @@ def extract_call_edges(
             code_ln, in_blk = _strip_line_comments_for_edges(ln, is_py_ev, in_blk)
             if not code_ln:
                 continue
-            ln_toks = set(_WORD_RX.findall(code_ln))
+            ln_toks = set(names_in(code_ln, _WORD_RX, with_signs))
             if own_short and own_short in ln_toks:
                 m_decl = _CALL_EDGE_DECL_RX.match(code_ln)
-                if m_decl is not None and m_decl.group(1) == own_short:
+                # An accent of its own, as in `e` + U+0301, ends `\w`: then the line tells
+                declared = m_decl is not None and (
+                    m_decl.group(1) == own_short or (not own_short.isascii() and code_ln.startswith(own_short, m_decl.start(1)))
+                )
+                if declared or own_is_itself:
                     ln_toks -= own_syms
             tokens |= ln_toks
         caller_file_idents = file_idents_by_path.get(ev.path, set())
