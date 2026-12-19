@@ -99,34 +99,67 @@ _LLM_HINT_MARKERS: tuple[str, ...] = (
 )
 
 
+_XRAY_MAX_BYTES = 260_000
+
+
+def _nothing_left_out() -> dict[str, Any]:
+    return {"over_the_limit": 0, "too_large": [], "unreadable": []}
+
+
+def _left_out_line(left_out: Mapping[str, Any]) -> str:
+    """What a report doesn't cover, or "". Without it, "Clean" passes for the whole project."""
+    over = int(left_out.get("over_the_limit") or 0)
+    too_large = left_out.get("too_large") or ()
+    unreadable = left_out.get("unreadable") or ()
+    parts = [f"{over:,} {'file' if over == 1 else 'files'} over the limit (--max-files)"] if over else []
+    for files, why in ((too_large, f"over {_XRAY_MAX_BYTES // 1000} KB"), (unreadable, "can't be read")):
+        if files:
+            more = f" and {len(files) - 3:,} more" if len(files) > 3 else ""
+            parts.append(f"{', '.join(files[:3])}{more} ({why})")
+    return f"Not looked at: {' · '.join(parts)}" if parts else ""
+
+
 def _collect_xray_sources(
     root: Path,
     *,
     max_files: int = 400,
-    max_file_bytes: int = 260_000,
+    max_file_bytes: int = _XRAY_MAX_BYTES,
+    left_out: dict[str, Any] | None = None,
 ) -> dict[str, str]:
+    """The files to look at, at most ``max_files`` from all over the project. ``left_out`` notes what it passes over."""
+    left = _nothing_left_out() if left_out is None else left_out
     cands: list[Path] = []
     if root.is_file():
-        cands = [root]
         base = root.parent
+        try:
+            sz = root.stat().st_size
+        except OSError:
+            left["unreadable"].append(root.relative_to(base).as_posix())
+        else:
+            if sz > max_file_bytes:
+                left["too_large"].append(root.relative_to(base).as_posix())
+            elif sz:
+                cands = [root]
     else:
         base = root
         for dirpath, dirnames, filenames in walk_folders(root):
-            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
             dp = Path(dirpath)
-            for fname in filenames:
+            for fname in sorted(filenames):
                 fp = dp / fname
                 if fp.suffix.lower() not in _XRAY_EXTS and not fp.name.lower().endswith(".wp.txt"):
                     continue
-                if fp.is_symlink():
-                    continue
                 try:
+                    if fp.is_symlink():
+                        continue
                     sz = fp.stat().st_size
                 except OSError:
+                    left["unreadable"].append(fp.relative_to(base).as_posix())
                     continue
-                if sz == 0 or sz > max_file_bytes:
-                    continue
-                cands.append(fp)
+                if sz > max_file_bytes:
+                    left["too_large"].append(fp.relative_to(base).as_posix())
+                elif sz:
+                    cands.append(fp)
 
     cands.sort(key=lambda p: p.relative_to(base).as_posix())
     if len(cands) > max_files:
@@ -148,6 +181,7 @@ def _collect_xray_sources(
             else:
                 step_d = max(1, len(cfg_docs) // rem)
                 chosen.extend(cfg_docs[::step_d][:rem])
+        left["over_the_limit"] += len(cands) - len(chosen)
         cands = sorted(chosen, key=lambda p: p.relative_to(base).as_posix())
 
     out: dict[str, str] = {}
@@ -156,7 +190,9 @@ def _collect_xray_sources(
         try:
             out[rel] = read_text_file(fp)
         except OSError:
-            continue
+            left["unreadable"].append(rel)
+    left["too_large"].sort()
+    left["unreadable"].sort()
     return out
 
 
@@ -261,7 +297,8 @@ def run_repo_xray(
 
     active_ledger, ledger_meta = _resolve_guard_ledger(root, guard_ledger)
 
-    sources = _collect_xray_sources(root, max_files=max_files)
+    left_out = _nothing_left_out()
+    sources = _collect_xray_sources(root, max_files=max_files, left_out=left_out)
     compression = measure_compression_density(sources, hydrate_sample_n=12)
 
     # Structural & security scars
@@ -314,6 +351,7 @@ def run_repo_xray(
         "repo_name": root.name,
         "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
         "files_scanned": len(sources),
+        "files_left_out": left_out,
         "compression": {
             "files_parsed": compression["files_parsed"],
             "total_events": compression["total_events"],
@@ -387,9 +425,13 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         extra = len(items) - 5
         return f"{shown} (+{extra} more)" if extra > 0 else shown
 
+    left_out = {**_nothing_left_out(), **(report.get("files_left_out") or {})}
+    passed_over = int(left_out["over_the_limit"]) + len(left_out["too_large"]) + len(left_out["unreadable"])
+    files = f"{report['files_scanned']} of {report['files_scanned'] + passed_over}" if passed_over else report["files_scanned"]
     lines: list[str] = [
-        f"PRISM X-RAY · {report['repo_name']} ({report['files_scanned']} files · {report['elapsed_ms']} ms · zero external deps)",
+        f"PRISM X-RAY · {report['repo_name']} ({files} files · {report['elapsed_ms']} ms · zero external deps)",
         "=" * 78,
+        *([_left_out_line(left_out)] if passed_over else []),
         "",
         "1. TOKEN COMPRESSION (LOSSLESS SKELETON)",
         f"   Raw tokens        : {c['raw_tokens']:,} ({c['total_events']:,} symbols across {c['files_parsed']} files)",
@@ -932,23 +974,31 @@ def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("paths", nargs="+", type=Path, help="Files or folders to audit.")
     parser.add_argument("--min-delta", type=float, default=0.0, help="Only report symbols with phase_delta >= MIN_DELTA (default: 0.0).")
     parser.add_argument("--top", type=int, default=25, help="Maximum findings to display in text mode (default: 25).")
+    parser.add_argument("--max-files", type=int, default=400, help="Maximum files to look at in each folder (default: 400).")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON.")
     parser.add_argument("--fail-on-lie", action="store_true", help="Exit 1 if any critical_lie finding is detected.")
     args = parser.parse_args(argv)
 
     all_findings = []
+    left_out = _nothing_left_out()
     for root in args.paths:
-        if not root.exists():
+        try:
+            exists = root.exists()
+        except OSError as exc:
+            parser.error(f"cannot access {root}: {exc}")
+        if not exists:
             parser.error(f"no such file or folder: {root}")
-        sources = _collect_xray_sources(root)
+        sources = _collect_xray_sources(root, max_files=max(1, args.max_files), left_out=left_out)
         for rel, src in sources.items():
             all_findings.extend(audit_source_phase_delta(src, rel, min_delta=args.min_delta))
 
     all_findings.sort(key=lambda f: (-f.phase_delta, f.path, f.start_line))
     if args.as_json:
-        print(json.dumps({"scanned": len(all_findings), "findings": [f.to_dict() for f in all_findings]}, indent=2))
+        print(json.dumps({"scanned": len(all_findings), "files_left_out": left_out, "findings": [f.to_dict() for f in all_findings]}, indent=2))
     else:
         print(format_phase_delta_report(all_findings, top_k=args.top))
+        if note := _left_out_line(left_out):
+            print(f"\n{note}")
     if args.fail_on_lie and any(f.severity == "critical_lie" for f in all_findings):
         return 1
     return 0

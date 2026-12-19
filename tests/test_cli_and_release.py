@@ -10,9 +10,11 @@ import re
 import shlex
 import subprocess
 import sys
+from typing import Any, Callable
 
 import pytest
 
+from prism import cli
 from prism.cli import _paste_line, _server_command, format_xray_report, main as cli_main, render_mcp_config, run_repo_xray
 from prism.mcp_server import PrismMCPServer
 from prism.skeleton import SUPPORTED_SKELETON_SUFFIXES
@@ -228,6 +230,56 @@ def test_xray_of_a_python_project_names_no_language(tmp_path: Path) -> None:
         (tmp_path / name).write_text("PAID = 1\n", encoding="utf-8")
     text = format_xray_report(run_repo_xray(tmp_path))
     assert "Not in the graph" not in text and "Checked in part" not in text
+
+
+def test_a_report_says_which_files_it_did_not_look_at(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(5):
+        (tmp_path / f"m{i}.py").write_text(f"def rate_{i}(hours):\n    return hours * {i}\n", encoding="utf-8")
+    (tmp_path / "empty.py").write_text("", encoding="utf-8")
+    for command in ("xray", "phase-delta"):
+        assert cli_main([command, str(tmp_path)]) == 0
+        out = capsys.readouterr().out
+        assert "Not looked at" not in out and ("(5 files · " in out or command != "xray")
+
+    (tmp_path / "big.py").write_text("PAID = 1\n" * 40_000, encoding="utf-8")
+
+    def refused(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        def call(path: Path, **options: Any) -> Any:
+            if path.name == name:
+                raise PermissionError(13, "Permission denied")
+            return real(path, **options)
+        return call
+
+    monkeypatch.setattr(cli, "read_text_file", refused("m0.py", cli.read_text_file))
+    left_out = {"over_the_limit": 2, "too_large": ["big.py"], "unreadable": ["m0.py"]}
+    for command in ("xray", "phase-delta"):
+        assert cli_main([command, str(tmp_path), "--max-files", "3"]) == 0
+        out = capsys.readouterr().out
+        assert "Not looked at: 2 files over the limit (--max-files) · big.py (over 260 KB) · m0.py (can't be read)" in out
+        assert "(2 of 6 files · " in out or command != "xray"
+        assert cli_main([command, str(tmp_path), "--max-files", "3", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["files_left_out"] == left_out
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", refused("m1.py", Path.stat))
+        patch.setattr(Path, "is_symlink", refused("m2.py", Path.is_symlink))
+        # Simulate reversed filesystem traversal order (as Linux ext4/tmpfs can return)
+        real_walk = cli.walk_folders
+        patch.setattr(cli, "walk_folders", lambda p: ((dp, list(reversed(ds)), list(reversed(fs))) for dp, ds, fs in real_walk(p)))
+        left = cli._nothing_left_out()
+        assert list(cli._collect_xray_sources(tmp_path, left_out=left)) == ["m3.py", "m4.py"]
+    assert left["unreadable"] == ["m0.py", "m1.py", "m2.py"]
+    # Explicit single-file root also enforces size and unreadable accounting
+    single_left = cli._nothing_left_out()
+    assert cli._collect_xray_sources(tmp_path / "big.py", left_out=single_left) == {}
+    assert single_left["too_large"] == ["big.py"]
+    # Partial files_left_out dicts format without KeyError
+    assert cli._left_out_line({"too_large": ["big.py"]}) == "Not looked at: big.py (over 260 KB)"
+    assert cli._left_out_line({"over_the_limit": 1, "too_large": list("abcde"), "unreadable": []}) == (
+        "Not looked at: 1 file over the limit (--max-files) · a, b, c and 2 more (over 260 KB)"
+    )
 
 
 def test_xray_scans_uppercase_py_and_reports_more_than_five_unread_languages(tmp_path: Path) -> None:
