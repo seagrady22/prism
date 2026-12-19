@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from prism._comments import comment_and_string, without_comments_and_strings
@@ -120,6 +122,63 @@ def test_a_sign_inside_a_word_is_no_comment(path: str, source: str) -> None:
     comment, _string = comment_and_string(path, source)  # type: ignore[misc]
     stripped = without_comments_and_strings(source, path, string='"it\'s"')
     assert stripped == source, comment
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "kept"),
+    [
+        ("a.sh", "awk '\n  # a \"sum\"\n  /pay/ { total += $2 }\n' \"$1\" | sort\nrun_it # all\n", "awk | sort run_it"),
+        ("a.bash", "curl -d '{\n  \"a\": 1\n}' $url; run_it\n", "curl -d $url; run_it"),
+        ("a.sh", "awk '{ print \"'\"$x\"'\"\n  }' $f; run_it\n", "awk $f; run_it"),
+        ("a.sh", "echo 'don'\\''t\nstop'; run_it\n", "echo \\' ; run_it"),
+        ("a.sh", "a=$'it\\'s' b=2\nrun_it 'x\ny'\n", "a= b=2 run_it"),
+        ("a.zsh", "awk -F':' '{print $1}' $f\nrun_it\n", "awk -F $f run_it"),
+        ("a.sh", "grep 'it$' $f\nrun_it 'x'\n", "grep $f run_it"),
+        ("a.fish", "echo 'don\\'t'; run_it\necho '\n  don\\'t\n'; run_it\n", "echo ; run_it echo ; run_it"),
+        # Text between commands may hold a single apostrophe
+        ("a.sh", "cat <<EOF\nDon't stop\nEOF\nrun_it\ncat <<EOF\nIt's done\nEOF\n", "cat <<EOF Don't stop EOF run_it cat <<EOF It's done EOF"),
+        ("a.sh", "cat <<EOF\n'tis so\nEOF\nrun_it\necho don't\n", "cat <<EOF 'tis so EOF run_it echo don't"),
+        ("a.sh", "echo \\'\nrun_it\necho \\'\n", "echo \\' run_it echo \\'"),
+        ("a.sh", "set a {' ''}\nrun_it\nset b {' ''}\n", "set a { '} run_it set b { '}"),
+    ],
+)
+def test_a_shell_string_may_take_several_lines(path: str, source: str, kept: str) -> None:
+    for text in (without_comments_and_strings(source, path), strip_comments_and_strings(source, path)):
+        assert text is not None and text.split() == kept.split()
+        assert text.count("\n") == source.count("\n")
+        assert [i for i, line in enumerate(text.split("\n")) if "run_it" in line] == [i for i, line in enumerate(source.split("\n")) if "run_it" in line]
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "kept"),
+    [
+        ("a.rb", "total=42# draft\n", "total=42"),
+        ("a.rb", 'name = "a#{b}"# draft\n', "name ="),
+        ("a.rb", "total =# draft\n  5\n", "total = 5"),
+        ("a.r", "total <- 5# draft\n", "total <- 5"),
+        ("a.toml", "total=5# draft\n", "total=5"),
+        # A pattern, a letter and a string over several lines hold a `#` too
+        ("a.rb", "a = [/\\A#/, /\\s#/, /[#,]/, /#/, ?#]\n", "a = [/\\A#/, /\\s#/, /[#,]/, /#/, ?#]"),
+        ("a.rb", 'a = "x#{b}\n  y#{c}"\n', 'a = "x#{b} y#{c}"'),
+        # Elsewhere it needs a space before it
+        ("a.pl", "$n = $#list; s#a#b#;\n", "$n = $#list; s#a#b#;"),
+        ("a.yml", "total: 5#draft\n", "total: 5#draft"),
+        ("a.sh", "git show a#b\n", "git show a#b"),
+    ],
+)
+def test_a_comment_right_after_a_value(path: str, source: str, kept: str) -> None:
+    for text in (without_comments_and_strings(source, path), strip_comments_and_strings(source, path)):
+        assert text is not None and text.split() == kept.split()
+
+
+@pytest.mark.parametrize("path", ["a.sh", "a.fish", "a.rb", "a.r", "a.toml"])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_a_line_of_escaped_quotes_is_read_once(path: str, quote: str) -> None:
+    """It used to take four times as long for twice as many: 11 seconds for these."""
+    line = f"x\\{quote}" * 20_000
+    began = time.perf_counter()
+    assert without_comments_and_strings(line + "\nrun_it\n", path) == line + "\nrun_it\n"
+    assert time.perf_counter() - began < 3
 
 
 def test_members_are_still_seen() -> None:

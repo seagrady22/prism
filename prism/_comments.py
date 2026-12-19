@@ -11,6 +11,8 @@ import os
 import re
 
 _ESCAPED = r'"(?:\\.|[^"\\\n])*"' + r"|'(?:\\.|[^'\\\n])*'"
+# The same where no string begins with the `"` of a `\"`. So a line full of them is read once, not once for each
+_ESCAPED_ANYWHERE = r'(?<!\\)"(?:\\.|[^"\\\n])*"' + r"|(?<!\\)'(?:\\.|[^'\\\n])*'"
 _DOUBLED = r'"(?:""|[^"\n])*"'
 _BLOCK = r"/\*[\s\S]*?(?:\*/|\Z)"
 # A PowerShell string may hold a command with strings of its own: "from $(Get-Date -Format "yyyy")"
@@ -27,8 +29,18 @@ _SYNTAX: dict[str, tuple[str, str]] = {
     "vb": (r"'[^\n]*|(?<![^\s:])(?i:rem)\b[^\n]*", _DOUBLED),
     "batch": (r"(?im:^[ \t@]*(?:rem\b|::)[^\n]*)|(?<!\^[&|(])(?<=[&|(])[ \t]*(?i:rem)\b[^\n]*", r'"[^"\n]*"'),
     "cs": (rf"//[^\n]*|{_BLOCK}", r'\$?@\$?"(?:""|[^"])*"|\${0,3}(?P<q>"{3,})[\s\S]*?(?P=q)|\$?"(?:\\.|[^"\\\n])*"' + r"|'(?:\\[^\n']{1,9}|\\'|[^'\\\n])'"),
-    "shell": (r"(?<![^\s;|&()])#[^\n]*", r'"(?:\\.|[^"\\\n])*"' + r"|'[^'\n]*'"),
+    # An awk program in '...' takes several lines. There the first quote stands at the start of a word, not as in `don't`
+    "shell": (
+        r"(?<![^\s;|&()])#[^\n]*",
+        r'(?<!\\)"(?:\\.|[^"\\\n])*"' + r"|\$'(?:\\.|[^'\\\n])*'|(?<!\\)'[^'\n]*'|(?:(?<=\\')|(?<![\w\\']))'[^']*'(?!\w)",
+    ),
+    "fish": (r"(?<![^\s;|&()])#[^\n]*", _ESCAPED_ANYWHERE + r"|(?<![\w\\'])'(?:\\[\s\S]|[^'\\])*'(?!\w)"),
     "hash": (r"(?<![^\s;|&(),}\]])#[^\n]*", rf'"""[\s\S]*?"""|{_ESCAPED}'),
+    # Here a `#` needs no space before it: `total=42# draft`. `\s#` is a pattern, and `#{` belongs to a string over several lines
+    "tight hash": (
+        r"""(?<![^\s;|&(),}\]])#[^\n]*|(?<=[\w"'`=])(?<!\\\w)#(?!\{)[^\n]*""",
+        rf'"""[\s\S]*?"""|{_ESCAPED_ANYWHERE}',
+    ),
     "sql": (rf"--[^\n]*|{_BLOCK}", r"'(?:''|[^'])*'|" + _DOUBLED),
     "lua": (r"--\[(?P<c>=*)\[[\s\S]*?\](?P=c)\]|--[^\n]*", rf"\[(?P<s>=*)\[[\s\S]*?\](?P=s)\]|{_ESCAPED}"),
     "semicolon": (rf"(?<!\S);[^\n]*|{_BLOCK}", _DOUBLED + r"|'(?:''|[^'\n])*'"),
@@ -40,8 +52,10 @@ _LANGUAGE: dict[str, str] = {
         "vb": ".vb .vbs .bas .frm .ctl .vba .vbnet",
         "batch": ".bat .cmd",
         "cs": ".cs .csx",
-        "shell": ".sh .bash .zsh .ksh .fish",
-        "hash": ".rb .rake .gemspec .pl .pm .r .jl .ex .exs .cr .nim .gd .mk .yaml .yml .toml",
+        "shell": ".sh .bash .zsh .ksh",
+        "fish": ".fish",
+        "hash": ".pl .pm .mk .yaml .yml",
+        "tight hash": ".rb .rake .gemspec .r .jl .ex .exs .cr .nim .gd .toml",
         "sql": ".sql .ddl .dml .plsql .pgsql .tsql .mysql .hql",
         "lua": ".lua",
         "semicolon": ".ahk .au3 .iss .nsi .nsh",
@@ -55,12 +69,17 @@ _NOT_VB_CLASS_RX = re.compile(
 )
 
 
+def language_of(path: str, text: str) -> str | None:
+    """The name in `_SYNTAX` of the language of `path`, or None for languages like C, Python or Rust."""
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix == ".cls" and _VB_CLASS_RX.search(text) and not _NOT_VB_CLASS_RX.search(text):  # the ending also belongs to LaTeX and Salesforce
+        return "vb"
+    return _LANGUAGE.get(suffix)
+
+
 def comment_and_string(path: str, text: str) -> tuple[str, str] | None:
     """The patterns for a comment and for a string in the language of `path`, or None for languages like C, Python or Rust."""
-    suffix = os.path.splitext(path)[1].lower()
-    language = _LANGUAGE.get(suffix)
-    if suffix == ".cls" and _VB_CLASS_RX.search(text) and not _NOT_VB_CLASS_RX.search(text):  # the ending also belongs to LaTeX and Salesforce
-        language = "vb"
+    language = language_of(path, text)
     return _SYNTAX[language] if language else None
 
 
@@ -79,8 +98,17 @@ def is_comment_only(stripped_line: str, comment_pattern: str) -> bool:
     return bool(stripped_line.strip()) and not _comment_rx(comment_pattern).sub("", stripped_line).strip()
 
 
-def without_comments_and_strings(text: str, path: str, *, string: str = " ") -> str | None:
-    """`text` with the same number of lines, without comments and with `string` for each string. None: see above."""
+def without_comments_and_strings(
+    text: str,
+    path: str,
+    *,
+    string: str | None = " ",
+    keep_interpolated: bool = False,
+) -> str | None:
+    """`text` with the same number of lines, without comments and with `string` for each string, or with the strings
+    as they are if that is None. When `keep_interpolated` is True, double-quoted strings (which interpolate in
+    PowerShell) are kept while single-quoted verbatim strings are replaced by `string`. The result is None for a
+    language like C, Python or Rust."""
     found = comment_and_string(path, text)
     if found is None:
         return None
@@ -89,6 +117,8 @@ def without_comments_and_strings(text: str, path: str, *, string: str = " ") -> 
         newlines = m.group().count("\n")
         if m.lastgroup == "comment":
             return "\n" * newlines if newlines else " "
+        if string is None or (keep_interpolated and m.group().startswith(('"', '@"'))):
+            return m.group()
         return string + "\n" * newlines
 
     return _either_rx(*found).sub(_repl, text)
