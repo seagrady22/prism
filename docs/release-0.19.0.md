@@ -38,6 +38,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Names with letters outside A to Z,** such as `Überstunden` or `合計`, are in the map as they are written. Most languages cut them or left them out.
 - **The blind map** (`--blind`) also hides names like `größe` or `合計`. It used to cut them, as in `f0ößv0`, or leave them as they are.
 - **Tasks in any language:** `prism focus`, the tag team and the map's ranking by task read every alphabet, and accents make no difference. A task in Russian or Japanese used to match nothing.
+- **Long logs:** `prism_log` keeps what failed in the output of PowerShell, cmd, Pester, `dotnet test`, MSBuild, ESLint, Jest, Vitest, Mocha, Cargo, Ruff and git, with the file and line, and the values. It used to drop much of that from the middle of a long log.
 - **After an update,** a running server whose tool fails says that it needs a restart.
 
 ## Measurement
