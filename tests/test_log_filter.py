@@ -205,6 +205,235 @@ def test_pytest_verbose_failed_lines_preserved_when_clipped() -> None:
         assert f"tests/test_pay.py::test_case_{i} FAILED" in res["output"]
 
 
+# What these tools print on Windows: the log, and what nobody can do without
+FAILING_TOOLS = {
+    "PowerShell 5.1": (
+        """Get-Item : Cannot find path 'C:\\no\\folder' because it does not exist.
+At D:\\t\\build.ps1:2 char:1
++ Get-Item C:\\no\\folder
++ ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (C:\\no\\folder:String) [Get-Item], ItemNotFoundException
+    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand
+""",
+        ["Cannot find path", "build.ps1:2 char:1"],
+    ),
+    "PowerShell 5.1, throw": (
+        """The rates are missing
+At D:\\t\\build.ps1:6 char:24
++ function Install-Pay { throw "The rates are missing" }
++                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (The rates are missing:String) [], RuntimeException
+    + FullyQualifiedErrorId : The rates are missing
+""",
+        ["\nThe rates are missing\n", "build.ps1:6 char:24"],
+    ),
+    "PowerShell 5.1, syntax": (
+        """At D:\\t\\syntax.ps1:2 char:12
++ if ($true) { "open"
++            ~
+Missing closing '}' in statement block or type definition.
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+    + FullyQualifiedErrorId : MissingEndCurlyBrace
+""",
+        ["syntax.ps1:2 char:12", "Missing closing '}'"],
+    ),
+    "PowerShell 7": (
+        """Get-Rate: D:\\t\\build.ps1:8
+Line |
+   8 |  Get-Rate -Hours 13
+     |  ~~~~~~~~~~~~~~~~~~
+     | The rates are missing
+""",
+        ["build.ps1:8", "| The rates are missing"],
+    ),
+    "cmd": ("'rates.bat' is not recognized as an internal or external command,\noperable program or batch file.\n", ["'rates.bat' is not recognized"]),
+    "cmd, del": ("Could Not Find D:\\t\\rates.csv\n", ["Could Not Find D:\\t\\rates.csv"]),
+    "Pester": (
+        """[-] pays 13 hours 39ms (37ms|2ms)
+ Expected 520, but got 533.
+ at <ScriptBlock>, D:\\t\\Pay.Tests.ps1:3
+[+] pays 14 hours 2ms (1ms|1ms)
+""",
+        ["[-] pays 13 hours", "Expected 520, but got 533.", "Pay.Tests.ps1:3"],
+    ),
+    "dotnet test": (
+        """  Failed Pays13Hours [42 ms]
+  Error Message:
+   Assertion failed. Expected values to be equal.
+
+expected: 520
+actual:   533
+
+Assert.AreEqual(40 * 13, Rate(13))
+  Stack Trace:
+     at Pay.Tests.PayTests.Pays13Hours() in D:\\t\\PayTests.cs:line 17
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+
+""",
+        ["Failed Pays13Hours", "expected: 520", "actual:   533", "PayTests.cs:line 17"],
+    ),
+    "MSBuild": ("D:\\t\\Pay17.cs(5,16): error CS0103: The name 'hourz' does not exist in the current context [D:\\t\\lib.csproj]\n", ["Pay17.cs(5,16): error CS0103"]),
+    "ESLint": (
+        """D:\\t\\src\\pay17.js
+  1:17  warning  'hours' is defined but never used  no-unused-vars
+  2:12  error    'hourz' is not defined             no-undef
+
+""",
+        ["src\\pay17.js", "2:12  error    'hourz' is not defined"],
+    ),
+    "Jest": (
+        """  ● pay › pays 13 hours
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 520
+    Received: 533
+
+    > 3 |   test('pays 13 hours', () => { expect(rate(13)).toBe(520); });
+        |                                                  ^
+
+      at Object.toBe (pay.test.js:3:81)
+
+""",
+        ["● pay › pays 13 hours", "Expected: 520", "Received: 533", "pay.test.js:3:81"],
+    ),
+    "Jest, two objects": (
+        """  ● pay › reads the slip
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 1
+    + Received  + 1
+
+      Object {
+        "driver": "A",
+        "hours": 13,
+    -   "rate": 40,
+    +   "rate": 41,
+      }
+
+      at Object.toEqual (pay.test.js:9:20)
+
+""",
+        ["● pay › reads the slip", '"rate": 40', '"rate": 41', "pay.test.js:9:20"],
+    ),
+    "Mocha": (
+        """  1) pay
+       pays 13 hours:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+      + expected - actual
+
+      -533
+      +520
+
+      at Context.<anonymous> (test\\pay.js:4:70)
+
+""",
+        ["pays 13 hours", "-533", "+520", "test\\pay.js:4:70"],
+    ),
+    "Cargo": (
+        """thread 'tests::pays_13_hours' (7648) panicked at src\\lib.rs:32:26:
+assertion `left == right` failed
+  left: 533
+ right: 520
+
+""",
+        ["panicked at src\\lib.rs:32:26", "left: 533", "right: 520"],
+    ),
+    "Cargo, types": (
+        """error[E0308]: mismatched types
+ --> src\\pay29.rs:3:5
+  |
+1 | pub fn rate(hours: i64) -> i64 {
+  |                            --- expected `i64` because of return type
+2 |     let spare = hours;
+3 |     "none"
+  |     ^^^^^^ expected `i64`, found `&str`
+
+""",
+        ["src\\pay29.rs:3:5", '3 |     "none"', "^^^^^^ expected `i64`, found `&str`"],
+    ),
+    "Ruff": ("F821 Undefined name `hourz`\n --> pay17.py:2:12\n  |\n2 |     return hourz * 40\n  |            ^^^^^\n\n", ["F821 Undefined name `hourz`", "pay17.py:2:12"]),
+    "Go": ("pay17.go:4:9: undefined: hourz\n", ["pay17.go:4:9: undefined: hourz"]),
+    "git": ("CONFLICT (content): Merge conflict in src/pay17.txt\nAutomatic merge failed; fix conflicts and then commit the result.\n", ["src/pay17.txt"]),
+    "a count": ("Tests Passed: 74, Failed: 2, Skipped: 0\n", ["Failed: 2"]),
+}
+
+
+@pytest.mark.parametrize("tool", FAILING_TOOLS)
+def test_what_failed_survives_in_the_middle_of_a_long_log(tool: str) -> None:
+    """All but the first 12 and the last 20 lines went, unless a line looked like pytest's, Go's or that of a C compiler."""
+    log, needed = FAILING_TOOLS[tool]
+    before = [f"Copying file {i} of 400" for i in range(1, 201)]
+    after = [f"Copying file {i} of 400" for i in range(201, 401)]
+    out = compress_log("\n".join([*before, *log.rstrip("\n").split("\n"), *after]))["output"]
+    assert [part for part in needed if part not in out] == []
+    # The line before may be the heading of something indented. The ones after it are no part of the failure
+    assert "Copying file 199 of 400" not in out and "Copying file 201 of 400" not in out
+
+
+def test_what_follows_a_failure_is_no_part_of_it() -> None:
+    before, after = [f"Copying file {i} of 60" for i in range(60)], [f"Checking file {i} of 60" for i in range(60)]
+    for tool in ("PowerShell 5.1", "PowerShell 7", "cmd"):
+        log, needed = FAILING_TOOLS[tool]
+        out = compress_log("\n".join([*before, *log.rstrip("\n").split("\n"), *after]))["output"]
+        assert all(part in out for part in needed) and "Checking file 0 of 60" not in out, tool
+
+    passed = ["    √ pays the night rate (1 ms)", "    √ reads the slip (1 ms)", "    √ finds the driver (1 ms)"]
+    out = compress_log("\n".join([*before, "    × pays 13 hours (2 ms)", *passed, *after]))["output"]
+    assert "× pays 13 hours" in out and [line for line in passed if line in out] == []
+
+
+def test_small_room_goes_to_the_values_and_places_first() -> None:
+    log = "\n".join(log for log, _ in FAILING_TOOLS.values())
+    ordinary = [f"Copying file {i} of 400 to the folder for the release build" for i in range(400)]
+    res = compress_log("\n".join([*ordinary, log, *ordinary]), max_tokens=1000)
+    assert res["clipped"] is True
+    assert res["compressed_tokens"] <= 1000
+    needed = [part for _, parts in FAILING_TOOLS.values() for part in parts]
+    assert sum(part in res["output"] for part in needed) >= len(needed) * 3 // 4
+
+
+def test_passing_tests_and_warnings_are_no_failures() -> None:
+    """Their names may say "error", and a place in front of a warning is not one of a failure."""
+    ordinary = [f"Copying file {i} of 400" for i in range(60)]
+    fine = [
+        "    √ shows an error for missing rates (3 ms)",
+        "[+] says that the file cannot be found 2ms (1ms|1ms)",
+        "  Passed Pay.Tests.PayTests.ThrowsAnException [< 1 ms]",
+        "test tests::reads_the_error ... ok",
+        "ok 12 - prints the error",
+        "--- PASS: TestParseError (0.00s)",
+        "Tests: 44 passed, 0 failed",
+        "-- Looking for pthread_create in pthreads - not found",
+        "-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE)",
+        "C:\\build\\setup.py:82: BuildBackendWarning: `project.license` is deprecated",
+        "D:\\t\\Pay05.cs(4,13): warning CS0219: The variable 'spare' is never used [D:\\t\\lib.csproj]",
+        "cleanup.py:103: UserWarning: could not remove the scratch folder",
+        "warning: unused variable: `rate`",
+        " --> src\\main.rs:4:9",
+    ]
+    out = compress_log("\n".join([*ordinary, *fine, *ordinary]), kind="bash")["output"]
+    assert [line for line in fine if line in out] == []
+
+
+def test_names_of_failing_tests_come_first_and_their_messages_next() -> None:
+    names = [f"test_case_{i:02d}" for i in range(38)]
+    out = compress_log(_failing_run(names, printed_after=60))["output"]
+    assert [name for name in names if f"FAILED tests/test_pay.py::{name} " not in out] == []
+    out = compress_log(_failing_run(names[:26], printed_after=60))["output"]
+    assert [name for name in names[:26] if f"E       AssertionError: {name} broke" not in out] == []
+
+
+def test_clip_marker_counts_the_errors_of_msbuild() -> None:
+    errors = [f"D:\\t\\Pay{i:03d}.cs(5,16): error CS0103: The name 'hourz' does not exist [D:\\t\\lib.csproj]" for i in range(100)]
+    out = compress_log("\n".join(errors), max_tokens=600)["output"]
+    shown = sum(error in out for error in errors)
+    assert 0 < shown < 100
+    assert f", {100 - shown} of them failures, to fit 600 tok budget]" in out
+
+
 def test_cli_stdin_pipe() -> None:
     raw = ("." * 80 + "\n") * 20 + "42 passed in 0.50s\n"
     proc = subprocess.run(

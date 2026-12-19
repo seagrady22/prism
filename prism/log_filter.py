@@ -44,12 +44,32 @@ _FAILURE_SIGNAL_RE = re.compile(
     r"\b(?:\w*Exception|\w*Error|Traceback|Segmentation fault|Abort trap)\b)",
     re.IGNORECASE,
 )
+# The same from other tools and shells: "✕" is Jest's, "[-]" Pester's, "Line |" PowerShell 7's, "+ CategoryInfo" that of 5.1
+_BEGINS_WITH_FAILURE_RE = re.compile(
+    r"\s*(?:[✕✗✘×✖❌]|\[-\]|●(?! Console)|not ok\b|\d+\) \S|fatal:|panic:|CONFLICT \(|Stack ?Trace:|\+ CategoryInfo |Line \|$|--> \S+:\d|"
+    r"(?:[A-Z]:)?[^\s:()]+\.\w+(?::\d+(?::\d+)?|\(\d+(?:,\d+)*\)):\s)",  # pay.go:4:9: undefined: hours
+    re.IGNORECASE,
+)
+_SAYS_FAILURE_RE = re.compile(  # in small letters, and each begins with one, which makes this fast
+    r"failed[.!]?$|panicked at|exit(?:ed with)? (?:code|status) [1-9]|"
+    r"is not recognized as|is not a git command|command not found|no such file or|permission denied|access is denied|"
+    r"(?:cannot|could not|unable to) (?:find|open|access|stat|read|write|create|remove|load|connect|resolve)\b"
+)
+# Tests that passed, whatever their names say, and what CMake reports as it looks around
+_PASSED_RE = re.compile(r"^\s*(?:[✔✓√]|\[\+\]|ok\s+\S|Passed \w|--- PASS)|(?:\.\.\. ok| PASSED(?: +\[ *\d+%\])?|\b0 failed)$|^-- (?!Configuring incomplete)")
+# Stands below what it is about, which says nothing that could be found by itself
+_BELOW_ITS_MESSAGE_RE = re.compile(r"    \+ CategoryInfo |Line \|$| *--> \S+:\d")
+# Belongs to the failure above it, however it is indented: a stack frame, a place, or source code behind a "|"
+_FRAME_RE = re.compile(r"\s*(?:at |from |in |File \"|-->|❯|#\d+ |[+|^~]|= |\d+ +\|)|.*\.\w+(?::\d+|:line \d+|\(\d+\))")
 # The lines that say what failed, as opposed to the detail around them.
 _FAILED_LINE_RE = re.compile(
     r"^(?:--- )?(?:FAILED|FAIL|ERROR|FATAL)(?::|[ \t]\S)|"  # pytest's summary, unittest, Go, "ERROR: ..."
     r"^(?:[^\s:]|:(?!:))+::\S+[ \t]+(?:FAILED|ERROR)\b|"  # pytest -v test result lines
     r"^[\s=]*(?:\d+ \w+, )*[1-9]\d* (?:failed|errors?)\b|"  # pytest's final count
-    r":\d+(?::\d+)?:\s*(?:fatal\s+)?error:"  # compilers
+    r":\d+(?::\d+)?:\s*(?:fatal\s+)?error:|"  # compilers
+    r"(?:\)| ): (?:fatal )?error [A-Z]+\d+:|"  # Microsoft's
+    r"^\s*(?:\[-\]|[✕✗✘×✖]|not ok|Failed) \S|\bpanicked at\b|"  # Pester, Jest, TAP, dotnet test, Rust
+    r"\b[1-9]\d* (?:failed|failing|failures?)\b|\b(?:[Ff]ailed|failures|fail)(?:[:=] *| )[1-9]"  # the count, wherever it stands
 )
 _PRECOMMIT_PASS_RE = re.compile(r"^.+\.{4,}(?:Passed|Skipped|\(no files to check\)Skipped)\s*$")
 _GIT_PROGRESS_RE = re.compile(r"^(?:Enumerating|Counting|Compressing|Writing|Unpacking|Resolving)\s+(?:objects|deltas):")
@@ -107,10 +127,72 @@ def _collapse_repeats(lines: list[str]) -> list[str]:
     return out
 
 
+def _begins(line: str) -> list[str]:
+    return re.sub(r"\d+", "0", line).split()[:2]
+
+
+def _message_above(lines: list[str], i: int) -> int:
+    """Where an error begins that has "+ CategoryInfo", "Line |" or "--> file:1:2" at `i`: what it says stands above that."""
+
+    def over_the_code(below: int) -> int:
+        top = below
+        while top > 0 and lines[top - 1].startswith("+ "):
+            top -= 1
+        return top - 1 if 0 < top < below else top  # and "At build.ps1:4 char:1", in the language of Windows
+
+    if "+ CategoryInfo " not in lines[i]:
+        return max(0, i - 1)
+    top = over_the_code(i)
+    while top > 0 and lines[top - 1].strip() and not lines[top - 1].startswith("+ "):
+        top -= 1
+        # A long message is broken at the width of the window, so each line of it but the last is long
+        if " : " in lines[top] or top == 0 or len(lines[top - 1]) < 60:
+            break
+    return over_the_code(top)  # for a syntax error the code stands above the message
+
+
+def _about_failures(lines: list[str]) -> dict[int, int]:
+    """The numbers of the lines that report a failure, with 0, and of those that belong to one, with 1: the values, the file and line."""
+    found: dict[int, int] = {}
+    above: list[tuple[int, int]] = []  # what this line stands under: indentation and number, each deeper than the one before
+    block = -1  # how far the failure is indented that the last lines belong to
+    taken = 0  # how many of them there are
+    for i, ln in enumerate(lines):
+        if not ln.strip():
+            continue
+        indent = len(ln) - len(ln.lstrip())
+        while above and above[-1][0] >= indent:
+            above.pop()
+        small = ln.lower()
+        failure = bool(
+            _FAILURE_SIGNAL_RE.search(ln) or _FAILED_LINE_RE.search(ln)
+            or ("warning" not in small and (_BEGINS_WITH_FAILURE_RE.match(ln) or _SAYS_FAILURE_RE.search(small)))
+        ) and not _PASSED_RE.search(ln)
+        top = _message_above(lines, i) if failure and _BELOW_ITS_MESSAGE_RE.match(ln) else i
+        if failure and not lines[top].startswith("warning"):  # that is Rust's, which looks like Ruff's error otherwise
+            found.update(dict.fromkeys(range(top, i + 1), 0))
+            if above and i - above[-1][1] < 60:  # the heading, such as the file name above ESLint's "2:12  error"
+                found.setdefault(above[-1][1], 1)
+            block = indent
+            taken = 0
+        # What belongs to it comes next: up to four lines, unless two begin alike, as "Copying file 7 of 60" does, and then
+        # those that are indented deeper or name a place
+        elif block >= 0 and taken < 40 and not _PASSED_RE.search(ln) and (
+            indent > block or _FRAME_RE.match(ln) or (taken < 4 and _begins(ln) != _begins("".join(lines[i + 1 : i + 2])))
+        ):
+            found[i] = 1
+            taken += 1
+        else:
+            block = -1
+        above.append((indent, i))
+    return found
+
+
 def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
     kept: list[str] = []
     dropped = 0
     in_failure_section = False
+    about_failures = _about_failures(lines)
     for idx, ln in enumerate(lines):
         stripped = ln.strip()
         if not stripped:
@@ -123,7 +205,7 @@ def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
             in_failure_section = True
             kept.append(ln)
             continue
-        if _FAILED_LINE_RE.search(ln):
+        if idx in about_failures:
             kept.append(ln)
             continue
         if _PYTEST_DOTS_RE.match(stripped) or _PYTEST_PASS_LINE_RE.match(stripped):
@@ -132,7 +214,7 @@ def _compress_pytest(lines: list[str]) -> tuple[list[str], int]:
         if _PRECOMMIT_PASS_RE.match(stripped):
             dropped += 1
             continue
-        if in_failure_section or _FAILURE_SIGNAL_RE.search(ln) or _PYTEST_SUMMARY_RE.match(ln):
+        if in_failure_section or _PYTEST_SUMMARY_RE.match(ln):
             kept.append(ln)
             continue
         # Preserve the last 5 non-empty lines so final status/exit context is never lost
@@ -193,12 +275,13 @@ def _compress_bash(lines: list[str]) -> tuple[list[str], int]:
     kept: list[str] = []
     dropped = 0
     n = len(lines)
+    about_failures = _about_failures(lines)
     for idx, ln in enumerate(lines):
         stripped = ln.strip()
         if not stripped:
             dropped += 1
             continue
-        if _FAILED_LINE_RE.search(ln):
+        if idx in about_failures:
             kept.append(ln)
             continue
         if _GIT_PROGRESS_RE.match(stripped) or _PRECOMMIT_PASS_RE.match(stripped) or _PYTEST_DOTS_RE.match(stripped):
@@ -208,7 +291,6 @@ def _compress_bash(lines: list[str]) -> tuple[list[str], int]:
         if (
             idx < 12
             or idx >= n - 20
-            or _FAILURE_SIGNAL_RE.search(ln)
             or _COMPILER_ERR_RE.search(ln)
             or _PYTEST_SUMMARY_RE.match(ln)
         ):
@@ -283,6 +365,15 @@ def _clip_to_budget(lines: list[str], max_tokens: int, kind: str = "bash") -> tu
         need = _utf8_len(ln) + 5  # its newline, plus a "..." line when the lines before it are clipped
         if need <= room:
             kept[i] = ln
+            room -= need
+
+    # Then the other lines about it: those that say what it was before those that belong to them
+    room = max(0, content_budget - sum(_utf8_len(ln) + 5 for ln in kept.values())) * 5 // 6
+    about = _about_failures(lines) if kind != "diff" else {}
+    for i in sorted(about.keys() - kept.keys(), key=lambda i: (about[i], -i)):
+        need = _utf8_len(lines[i]) + 5
+        if need <= room:
+            kept[i] = lines[i]
             room -= need
 
     # Then the head (errors start here) and the tail (final summary/verdict) under a strict byte cap
