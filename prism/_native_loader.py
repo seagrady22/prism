@@ -236,6 +236,15 @@ TAPE_F_NOT_IN_CORPUS = 1 << 6
 SKEL_OPT_COMPUTE_TERMS = 1 << 0
 SKEL_OPT_LLM_BAND = 1 << 1
 
+# Stage 8c polyglot skeletonizer language IDs (must match native/common/ast_tape.h)
+POLY_LANG_AUTO = 0
+POLY_LANG_CPP = 1
+POLY_LANG_RUST = 2
+POLY_LANG_TS = 3
+POLY_LANG_GO = 4
+POLY_LANG_ZIG = 5
+POLY_LANG_MD = 6
+
 # Stage 4 raw-UTF-8 parse flags (must match native/common/ast_tape.h)
 PARSE_FLAG_DEFECTS = 1 << 0
 PARSE_FLAG_SKELETON = 1 << 1
@@ -436,6 +445,7 @@ class PrismSkelItem(ctypes.Structure):
         ("sig_len", ctypes.c_uint32),
         ("terms_off", ctypes.c_uint32),
         ("terms_len", ctypes.c_uint32),
+        ("container_end_line", ctypes.c_uint32),
         ("novelty_crest", ctypes.c_double),
         ("section_progress", ctypes.c_double),
     ]
@@ -513,6 +523,17 @@ class PrismRawPyFileIn(ctypes.Structure):
         ("flags", ctypes.c_uint32),
         ("explicit_band_id", ctypes.c_uint32),
         ("reserved", ctypes.c_uint32),
+        ("path", PrismBytes),
+        ("src", PrismBytes),
+    ]
+
+
+class PrismPolyFileIn(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("explicit_band_id", ctypes.c_uint32),
+        ("lang_id", ctypes.c_uint32),
         ("path", PrismBytes),
         ("src", PrismBytes),
     ]
@@ -897,6 +918,24 @@ def _bind_signatures(lib: ctypes.CDLL, flags: int) -> None:
             lib.prism_free_eval_batch.argtypes = [ctypes.POINTER(PrismEvalBatchOut)]
             lib.prism_free_eval_batch.restype = None
 
+        if hasattr(lib, "prism_extract_poly_skeleton_raw"):
+            lib.prism_extract_poly_skeleton_raw.argtypes = [
+                ctypes.POINTER(PrismPolyFileIn),
+                ctypes.c_uint32,
+                ctypes.POINTER(PrismSkelBatchOut),
+            ]
+            lib.prism_extract_poly_skeleton_raw.restype = ctypes.c_int
+
+        if hasattr(lib, "prism_extract_poly_skeleton_raw_batch"):
+            lib.prism_extract_poly_skeleton_raw_batch.argtypes = [
+                ctypes.POINTER(PrismPolyFileIn),
+                ctypes.c_size_t,
+                ctypes.c_uint32,
+                ctypes.POINTER(PrismSkelBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_extract_poly_skeleton_raw_batch.restype = ctypes.c_int
+
 
 def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:
     global _cached_attempted, _cached_kern_lib, _cached_stage3_lib, _cached_stage4_lib
@@ -1046,6 +1085,46 @@ def pack_raw_py_files(
             flags=flags,
             explicit_band_id=explicit_band_id,
             reserved=0,
+            path=spans[pi],
+            src=spans[si],
+        )
+    return arr, keep, ok_idx, fail_idx
+
+
+def pack_poly_files(
+    items: list[tuple[str, str, int]],
+    flags: int = 0,
+    explicit_band_id: int = 0,
+) -> tuple[ctypes.Array, Optional[ctypes.Array], list[int], list[int]]:
+    """Encode `(path, src, lang_id)` tuples into a single-buffer `PrismPolyFileIn[]` array."""
+    arena = PackedBytesArena()
+    ok_idx: list[int] = []
+    fail_idx: list[int] = []
+    entries: list[tuple[int, int, int]] = []
+    for i, (p, s, lid) in enumerate(items):
+        if isinstance(lid, bool) or not isinstance(lid, int) or lid < 0 or lid > 0xFFFFFFFF:
+            fail_idx.append(i)
+            continue
+        try:
+            pb = p.encode("utf-8")
+            sb = s.encode("utf-8")
+        except UnicodeEncodeError:
+            fail_idx.append(i)
+            continue
+        entries.append((arena.add(pb), arena.add(sb), lid))
+        ok_idx.append(i)
+    m = len(ok_idx)
+    if m == 0:
+        return (PrismPolyFileIn * 0)(), None, ok_idx, fail_idx
+    spans, keep = arena.finalize()
+    arr = (PrismPolyFileIn * m)()
+    rsz = ctypes.sizeof(PrismPolyFileIn)
+    for k, (pi, si, lid) in enumerate(entries):
+        arr[k] = PrismPolyFileIn(
+            struct_size=rsz,
+            flags=flags,
+            explicit_band_id=explicit_band_id,
+            lang_id=lid,
             path=spans[pi],
             src=spans[si],
         )

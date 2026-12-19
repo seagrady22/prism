@@ -295,5 +295,127 @@ ex.prism_free_owned_tape(owned);
   if (bpCmt) ex.prism_free_parsed_batch(bpCmt);
 }
 
+// 7. Stage 8c: Polyglot 0-import WASM batch skeletonizer (C++20, Rust, TS/JS, Go, Zig, Markdown + BOM fallback)
+//    + 80-byte PrismSkelItem layout verification (container_end_line @60, llm_band @25) + 2MB memory guards
+{
+  ex.prism_wasm_reset_arena();
+  // wasm32 PrismPolyFileIn: struct_size(4) + flags(4) + explicit_band_id(4) + lang_id(4) + path(ptr,len=8) + src(ptr,len=8) = 32 bytes
+  const POLY_FILE_SZ = 32;
+  const SKEL_ITEM_SZ = 80;
+  const polyCases = [
+    ["include/box.hpp", 0, "#pragma once\nnamespace ns {\nclass Box {\npublic:\n  int get() const { return x_; }\nprivate:\n  int x_;\n};\n}\n"],
+    ["src/lib.rs", 0, "pub struct S { pub x: i32 }\nimpl S {\n  pub fn get(&self) -> i32 { self.x }\n}\n"],
+    ["web/app.tsx", 0, "export class Greeter {\n  greet(n: string) { return `hi ${n}`; }\n}\nexport const run = () => 1;\n"],
+    ["pkg/svc.go", 0, "package svc\nimport \"fmt\"\ntype Svc struct { N int }\nfunc (s *Svc) Run() { fmt.Println(s.N) }\n"],
+    ["src/core.zig", 0, "pub const Vec = struct {\n  x: f32,\n  pub fn zero() Vec { return .{ .x = 0 }; }\n};\n"],
+    ["docs/guide.md", 0, "# Intro\nHello.\n## Details\n```cpp\n# fake\n```\n"],
+    ["include/bom.hpp", 1, "\uFEFFint bom() { return 1; }\n"],
+  ];
+  const N = polyCases.length;
+  const pArr = ex.prism_alloc(POLY_FILE_SZ * N);
+  mem().fill(0, pArr, pArr + POLY_FILE_SZ * N);
+  for (let i = 0; i < N; ++i) {
+    const [pStr, lid, sStr] = polyCases[i];
+    const [pp, pl] = writeBytes(pStr);
+    const [sp, sl] = writeBytes(sStr);
+    const base = pArr + i * POLY_FILE_SZ;
+    const w = dv();
+    w.setUint32(base + 0, POLY_FILE_SZ, true);
+    w.setUint32(base + 4, 0, true);
+    w.setUint32(base + 8, 0, true);
+    w.setUint32(base + 12, lid, true);
+    w.setUint32(base + 16, pp, true);
+    w.setUint32(base + 20, pl, true);
+    w.setUint32(base + 24, sp, true);
+    w.setUint32(base + 28, sl, true);
+  }
+  const pOuts = ex.prism_alloc(OUT_SZ * N);
+  mem().fill(0, pOuts, pOuts + OUT_SZ * N);
+  for (let i = 0; i < N; ++i) dv().setUint32(pOuts + i * OUT_SZ, OUT_SZ, true);
+  const pSt = ex.prism_alloc(N);
+  mem().fill(9, pSt, pSt + N);
+
+  assert.equal(ex.prism_extract_poly_skeleton_raw_batch(pArr, N, 3, pOuts, pSt), 0);
+  for (let i = 0; i < 6; ++i) {
+    assert.equal(mem()[pSt + i], 0, `poly case ${i} unexpectedly failed`);
+    const cnt = dv().getUint32(pOuts + i * OUT_SZ + 12, true);
+    assert.ok(cnt > 0, `poly case ${i} returned 0 events`);
+    const itemsP = dv().getUint32(pOuts + i * OUT_SZ + 8, true);
+    const strP = dv().getUint32(pOuts + i * OUT_SZ + 16, true);
+    let sawContainer = false;
+    for (let k = 0; k < cnt; ++k) {
+      const it = itemsP + k * SKEL_ITEM_SZ;
+      const startLine = dv().getUint32(it + 0, true);
+      const endLine = dv().getUint32(it + 4, true);
+      const llmBand = mem()[it + 25];
+      const eidOff = dv().getUint32(it + 28, true);
+      const eidLen = dv().getUint32(it + 32, true);
+      const containerEnd = dv().getUint32(it + 60, true);
+      assert.ok(startLine >= 1 && endLine >= startLine, `poly case ${i} item ${k} invalid lines ${startLine}..${endLine}`);
+      assert.ok(eidLen > 0, `poly case ${i} item ${k} empty event_id`);
+      const eid = dec.decode(mem().subarray(strP + eidOff, strP + eidOff + eidLen));
+      assert.ok(eid.startsWith(polyCases[i][0]), `poly case ${i} item ${k} unexpected eid=${eid}`);
+      assert.ok(llmBand >= 1 && llmBand <= 12, `poly case ${i} item ${k} invalid llm_band=${llmBand}`);
+      if (containerEnd > endLine) sawContainer = true;
+    }
+    if (i === 0 || i === 1 || i === 4) {
+      assert.ok(sawContainer, `poly case ${i} missing container_end_line > end_line`);
+    }
+  }
+  assert.equal(mem()[pSt + 6], 1, "BOM file must fail closed");
+  assert.equal(dv().getUint32(pOuts + 6 * OUT_SZ + 12, true), 0);
+  ex.prism_free_skel_batches(pOuts, N);
+
+  // 2MB invalid UTF-8 zero-bloat & 2MB giant C++ comment WASM memory guards
+  ex.prism_wasm_reset_arena();
+  const basePages = ex.memory.buffer.byteLength / 65536;
+  const SZ = 2 * 1024 * 1024;
+  const pBad = ex.prism_alloc(SZ);
+  mem().fill(0xFF, pBad, pBad + SZ);
+  const [bp, bpl] = writeBytes("bad2m.hpp");
+  const pFin = ex.prism_alloc(POLY_FILE_SZ);
+  dv().setUint32(pFin + 0, POLY_FILE_SZ, true);
+  dv().setUint32(pFin + 4, 0, true);
+  dv().setUint32(pFin + 8, 0, true);
+  dv().setUint32(pFin + 12, 1, true);
+  dv().setUint32(pFin + 16, bp, true);
+  dv().setUint32(pFin + 20, bpl, true);
+  dv().setUint32(pFin + 24, pBad, true);
+  dv().setUint32(pFin + 28, SZ, true);
+  const pOut1 = ex.prism_alloc(OUT_SZ);
+  mem().fill(0, pOut1, pOut1 + OUT_SZ);
+  dv().setUint32(pOut1, OUT_SZ, true);
+  const pagesBeforeBad = ex.memory.buffer.byteLength / 65536;
+  assert.equal(ex.prism_extract_poly_skeleton_raw(pFin, 3, pOut1), 8); // PRISM_ERR_UNSUPPORTED
+  const pagesAfterBad = ex.memory.buffer.byteLength / 65536;
+  assert.equal(pagesAfterBad, pagesBeforeBad, `WASM grew on 2MB invalid UTF-8 poly input: ${pagesBeforeBad} -> ${pagesAfterBad}`);
+
+  ex.prism_wasm_reset_arena();
+  const pCmt = ex.prism_alloc(SZ);
+  mem().fill(0x61, pCmt, pCmt + SZ);
+  mem()[pCmt] = 0x2F; mem()[pCmt + 1] = 0x2A;
+  mem()[pCmt + SZ - 2] = 0x2A; mem()[pCmt + SZ - 1] = 0x2F;
+  const [cp, cpl] = writeBytes("cmt2m.hpp");
+  const pFin2 = ex.prism_alloc(POLY_FILE_SZ);
+  dv().setUint32(pFin2 + 0, POLY_FILE_SZ, true);
+  dv().setUint32(pFin2 + 4, 0, true);
+  dv().setUint32(pFin2 + 8, 0, true);
+  dv().setUint32(pFin2 + 12, 1, true);
+  dv().setUint32(pFin2 + 16, cp, true);
+  dv().setUint32(pFin2 + 20, cpl, true);
+  dv().setUint32(pFin2 + 24, pCmt, true);
+  dv().setUint32(pFin2 + 28, SZ, true);
+  const pOut2 = ex.prism_alloc(OUT_SZ);
+  mem().fill(0, pOut2, pOut2 + OUT_SZ);
+  dv().setUint32(pOut2, OUT_SZ, true);
+  assert.equal(ex.prism_extract_poly_skeleton_raw(pFin2, 2, pOut2), 0);
+  const pagesAfterCmt = ex.memory.buffer.byteLength / 65536;
+  assert.ok(
+    pagesAfterCmt <= basePages + 48,
+    `WASM memory bloated on 2MB giant C++ comment: ${basePages} -> ${pagesAfterCmt} pages`
+  );
+  ex.prism_free_skel_batch(pOut2);
+}
+
 ex.prism_wasm_reset_arena();
 console.log(`test_stage4_wasm: ALL PASSED (${bytes.length} bytes, 0 imports)`);

@@ -5,6 +5,7 @@
 #include "ast_defects.hpp"
 #include "ast_skeleton.hpp"
 #if defined(PRISM_BUILD_WITH_STAGE4)
+#  include "poly_skeleton.hpp"
 #  include "py_emit_tape.hpp"
 #  include "py_imports.hpp"
 #  include "scar_scanners.hpp"
@@ -891,6 +892,26 @@ extern "C" PRISM_API void prism_free_eval_batch(PrismEvalBatchOut* out) {
     if (out->items) prism::rt::free_bytes(out->items);
     if (out->str_buf) prism::rt::free_bytes(out->str_buf);
     out->items = nullptr; out->count = 0u; out->str_buf = nullptr; out->str_len = 0u;
+}
+
+extern "C" PRISM_API PrismStatus prism_extract_poly_skeleton_raw(
+    const PrismPolyFileIn* file,
+    uint32_t options,
+    PrismSkelBatchOut* out
+) {
+    return prism::poly_skel::extract_poly_skeleton_raw(file, options, out);
+}
+
+extern "C" PRISM_API PrismStatus prism_extract_poly_skeleton_raw_batch(
+    const PrismPolyFileIn* files,
+    size_t file_count,
+    uint32_t options,
+    PrismSkelBatchOut* out_batches,
+    uint8_t* out_file_status
+) {
+    return prism::poly_skel::extract_poly_skeleton_raw_batch(
+        files, file_count, options, out_batches, out_file_status
+    );
 }
 
 #endif // PRISM_BUILD_WITH_STAGE4

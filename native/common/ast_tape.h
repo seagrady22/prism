@@ -314,6 +314,7 @@ typedef struct PrismSkelItem {
     uint32_t sig_len;
     uint32_t terms_off;
     uint32_t terms_len;
+    uint32_t container_end_line; /* full closing line for split containers (0 if unsplit) */
     double novelty_crest;
     double section_progress;
 } PrismSkelItem;
@@ -651,6 +652,42 @@ PRISM_API PrismStatus prism_scan_eval_scars_fused(
     uint8_t* out_file_status
 );
 PRISM_API void prism_free_eval_batch(PrismEvalBatchOut* out);
+
+/* --- Stage 8c: Polyglot skeletonizers (C++20, Rust, TS/JS, Go, Zig, Markdown) --- */
+
+enum PrismPolyLang {
+    PRISM_POLY_LANG_AUTO = 0,
+    PRISM_POLY_LANG_CPP  = 1,
+    PRISM_POLY_LANG_RUST = 2,
+    PRISM_POLY_LANG_TS   = 3,
+    PRISM_POLY_LANG_GO   = 4,
+    PRISM_POLY_LANG_ZIG  = 5,
+    PRISM_POLY_LANG_MD   = 6,
+    PRISM_POLY_LANG_COUNT = 7
+};
+
+typedef struct PrismPolyFileIn {
+    uint32_t struct_size;
+    uint32_t flags;            /* PRISM_PARSE_FLAG_HAS_EXPLICIT_BAND if explicit_band_id is active */
+    uint32_t explicit_band_id; /* 0..11 when PRISM_PARSE_FLAG_HAS_EXPLICIT_BAND is set */
+    uint32_t lang_id;          /* PrismPolyLang (0=auto by suffix, 1..6 explicit) */
+    PrismBytes path;
+    PrismBytes src;
+} PrismPolyFileIn;
+
+PRISM_API PrismStatus prism_extract_poly_skeleton_raw(
+    const PrismPolyFileIn* file,
+    uint32_t options,
+    PrismSkelBatchOut* out
+);
+
+PRISM_API PrismStatus prism_extract_poly_skeleton_raw_batch(
+    const PrismPolyFileIn* files,
+    size_t file_count,
+    uint32_t options,
+    PrismSkelBatchOut* out_batches,
+    uint8_t* out_file_status
+);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -12,6 +12,7 @@
 #include "ast_skeleton.hpp"
 #include "ast_tape.h"
 #include "llm_band.hpp"
+#include "poly_skeleton.hpp"
 #include "py_emit_tape.hpp"
 #include "wasm_rt.hpp"
 
@@ -603,6 +604,219 @@ int main() {
             return 1;
         }
         std::printf("[stage8b_hardening] ALL PASSED (gen rollovers + lex reserve guard + null guards)\n");
+    }
+
+    // Stage 8c: Polyglot C-ABI OOM sweeps (all 6 languages + batch + BOM fail-closed) + 2MB invalid-UTF8 & 2MB comment guards
+    {
+        const uint32_t PFSZ = static_cast<uint32_t>(sizeof(PrismPolyFileIn));
+        std::string pp_cpp = "include/oom_cpp.hpp";
+        std::string ps_cpp =
+            "#pragma once\n"
+            "#include <vector>\n"
+            "namespace outer {\n"
+            "template <typename T>\n"
+            "class Box {\n"
+            "public:\n"
+            "    Box(int x) : x_(x) {}\n"
+            "    int get() const { return x_; }\n"
+            "private:\n"
+            "    int x_;\n"
+            "};\n"
+            "class Box { public: int dup() { return 1; } };\n"
+            "}\n"
+            "int free_fn(int a) { return a + 1; }\n";
+        std::string pp_rs = "src/oom_rs.rs";
+        std::string ps_rs =
+            "//! crate doc\n"
+            "use std::io;\n"
+            "/// doc\n"
+            "pub struct S { x: i32 }\n"
+            "impl S { pub fn get(&self) -> i32 { self.x } }\n"
+            "pub trait T { fn run(&self); }\n"
+            "mod inner { pub fn helper() {} }\n";
+        std::string pp_ts = "web/oom_ts.tsx";
+        std::string ps_ts =
+            "import { x } from './x';\n"
+            "export interface Cfg { k: string; }\n"
+            "export class App {\n"
+            "  render() { return `<div>${1}</div>`; }\n"
+            "}\n"
+            "export const fn = () => 1;\n";
+        std::string pp_go = "pkg/oom_go.go";
+        std::string ps_go =
+            "package oom\n"
+            "import \"fmt\"\n"
+            "type Svc struct { A int }\n"
+            "func (s *Svc) Run() { fmt.Println(s.A) }\n"
+            "func Helper() int { return 1 }\n";
+        std::string pp_zig = "src/oom_zig.zig";
+        std::string ps_zig =
+            "const std = @import(\"std\");\n"
+            "pub const Vec = struct {\n"
+            "    x: f32,\n"
+            "    pub fn zero() Vec { return .{ .x = 0 }; }\n"
+            "};\n"
+            "test \"zero\" { _ = Vec.zero(); }\n";
+        std::string pp_md = "docs/oom_md.md";
+        std::string ps_md =
+            "Preamble line.\n"
+            "# Title\n"
+            "Body text.\n"
+            "## Sub\n"
+            "```rs\n# fake\n```\n"
+            "### Title\n";
+        std::string pp_bom = "include/oom_bom.hpp";
+        std::string ps_bom = "\xEF\xBB\xBFint bom_fn() { return 1; }\n";
+
+        PrismPolyFileIn pfiles[7] = {
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, pb(pp_cpp), pb(ps_cpp)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, pb(pp_rs), pb(ps_rs)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, pb(pp_ts), pb(ps_ts)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, pb(pp_go), pb(ps_go)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, pb(pp_zig), pb(ps_zig)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, pb(pp_md), pb(ps_md)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_CPP, pb(pp_bom), pb(ps_bom)},
+        };
+
+        auto check_oom_poly_batch = [&](const char* label, uint32_t opts) -> int {
+            auto& ost = prism::rt::test_oom_state();
+            PrismSkelBatchOut outs[7]{};
+            for (size_t i = 0; i < 7; ++i) outs[i].struct_size = sizeof(PrismSkelBatchOut);
+            uint8_t pfst[7]{9, 9, 9, 9, 9, 9, 9};
+            ost = {false, 0, 0};
+            PrismStatus base = prism_extract_poly_skeleton_raw_batch(pfiles, 7, opts, outs, pfst);
+            const size_t total_allocs = ost.count;
+            bool ok_base = (base == PRISM_OK && total_allocs > 0u && pfst[6] == 1u && outs[6].count == 0u);
+            for (size_t i = 0; i < 6; ++i) {
+                if (pfst[i] != 0u || outs[i].count == 0u) ok_base = false;
+            }
+            prism_free_skel_batches(outs, 7);
+            if (!ok_base) {
+                std::fprintf(stderr, "[%s] bad baseline: st=%d allocs=%zu\n", label, static_cast<int>(base), total_allocs);
+                return 1;
+            }
+            size_t fails = 0;
+            for (size_t a = 0; a < total_allocs; ++a) {
+                for (size_t i = 0; i < 7; ++i) {
+                    outs[i] = PrismSkelBatchOut{};
+                    outs[i].struct_size = sizeof(PrismSkelBatchOut);
+                }
+                std::memset(pfst, 9, 7);
+                ost = {true, a, 0};
+                PrismStatus s = prism_extract_poly_skeleton_raw_batch(pfiles, 7, opts, outs, pfst);
+                ost.active = false;
+                bool dirty = false;
+                for (size_t i = 0; i < 7; ++i) {
+                    if (outs[i].items != nullptr || outs[i].str_buf != nullptr || outs[i].count != 0u) dirty = true;
+                }
+                if (s != PRISM_ERR_NOMEM || dirty) {
+                    std::fprintf(stderr, "[%s] OOM LEAK/DIRTY at #%zu/%zu: st=%d dirty=%d\n",
+                                 label, a, total_allocs, static_cast<int>(s), static_cast<int>(dirty));
+                    ++fails;
+                }
+                prism_free_skel_batches(outs, 7);
+            }
+            if (fails > 0) {
+                std::fprintf(stderr, "[%s] FAILED (%zu/%zu)\n", label, fails, total_allocs);
+                return 1;
+            }
+            std::printf("[%s] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", label, total_allocs, total_allocs);
+            return 0;
+        };
+
+        rc |= check_oom_poly_batch("cabi_poly_batch_terms_llm", PRISM_SKEL_OPT_COMPUTE_TERMS | PRISM_SKEL_OPT_LLM_BAND);
+        rc |= check_oom_poly_batch("cabi_poly_batch_llm_only", PRISM_SKEL_OPT_LLM_BAND);
+
+        // Single-file OOM sweep with opts=0 and explicit band override + partial-ABI batch zeroing guard
+        {
+            PrismPolyFileIn sf{PFSZ, PRISM_PARSE_FLAG_HAS_EXPLICIT_BAND, 3u, PRISM_POLY_LANG_CPP, pb(pp_cpp), pb(ps_cpp)};
+            auto& ost = prism::rt::test_oom_state();
+            PrismSkelBatchOut sob{}; sob.struct_size = sizeof(sob);
+            ost = {false, 0, 0};
+            PrismStatus base = prism_extract_poly_skeleton_raw(&sf, 0u, &sob);
+            const size_t nalloc = ost.count;
+            bool ok_b = (base == PRISM_OK && nalloc > 0u && sob.count > 0u && sob.items[0].band_id == 3u && sob.items[0].reserved[0] == 0u);
+            prism_free_skel_batch(&sob);
+            if (!ok_b) {
+                std::fprintf(stderr, "[cabi_poly_single_opts0] bad baseline st=%d allocs=%zu\n", static_cast<int>(base), nalloc);
+                return 1;
+            }
+            for (size_t a = 0; a < nalloc; ++a) {
+                sob = PrismSkelBatchOut{};
+                sob.struct_size = sizeof(sob);
+                ost = {true, a, 0};
+                PrismStatus s = prism_extract_poly_skeleton_raw(&sf, 0u, &sob);
+                ost.active = false;
+                if (s != PRISM_ERR_NOMEM || sob.items != nullptr || sob.str_buf != nullptr || sob.count != 0u) {
+                    std::fprintf(stderr, "[cabi_poly_single_opts0] OOM LEAK/DIRTY at #%zu/%zu st=%d\n", a, nalloc, static_cast<int>(s));
+                    prism_free_skel_batch(&sob);
+                    return 1;
+                }
+            }
+            std::printf("[cabi_poly_single_opts0] ALL %zu/%zu injected OOMs returned PRISM_ERR_NOMEM cleanly\n", nalloc, nalloc);
+
+            // Bad struct_size at index 0 must still zero valid entry at index 1 before returning ABI_MISMATCH
+            PrismSkelBatchOut abi_outs[2]{};
+            abi_outs[0].struct_size = 0u;
+            abi_outs[1].struct_size = sizeof(PrismSkelBatchOut);
+            abi_outs[1].items = reinterpret_cast<PrismSkelItem*>(0x1234u);
+            abi_outs[1].str_buf = reinterpret_cast<uint8_t*>(0x5678u);
+            abi_outs[1].count = 99u;
+            uint8_t abi_st[2]{9, 9};
+            if (prism_extract_poly_skeleton_raw_batch(pfiles, 2, 0u, abi_outs, abi_st) != PRISM_ERR_ABI_MISMATCH ||
+                abi_outs[1].items != nullptr || abi_outs[1].str_buf != nullptr || abi_outs[1].count != 0u) {
+                std::fprintf(stderr, "[cabi_poly_abi_zero] failed to zero valid out_batches entry on ABI_MISMATCH\n");
+                return 1;
+            }
+        }
+
+        // Single-file 2MB invalid UTF-8 zero-allocation guard (all 6 languages)
+        std::vector<uint8_t> bad_utf8(2u * 1024u * 1024u, 0xFFu);
+        std::string bp_path = "bad2m.hpp";
+        for (uint32_t lid = PRISM_POLY_LANG_CPP; lid < PRISM_POLY_LANG_COUNT; ++lid) {
+            PrismPolyFileIn bf{PFSZ, 0u, 0u, lid, pb(bp_path), PrismBytes{bad_utf8.data(), bad_utf8.size()}};
+            PrismSkelBatchOut bout{}; bout.struct_size = sizeof(bout);
+            auto& ost = prism::rt::test_oom_state();
+            ost = {false, 0, 0};
+            PrismStatus s = prism_extract_poly_skeleton_raw(&bf, PRISM_SKEL_OPT_COMPUTE_TERMS | PRISM_SKEL_OPT_LLM_BAND, &bout);
+            if (s != PRISM_ERR_UNSUPPORTED || ost.count != 0u || bout.items != nullptr) {
+                std::fprintf(stderr, "[poly_utf8_guard] lid=%u allocated on 2MB invalid UTF-8: st=%d allocs=%zu\n",
+                             lid, static_cast<int>(s), ost.count);
+                prism_free_skel_batch(&bout);
+                return 1;
+            }
+        }
+
+        // 2MB giant C++ block comment bounded-reserve guard (code_toks.cap <= 16384)
+        std::vector<uint8_t> big_cpp_cmt(2u * 1024u * 1024u, static_cast<uint8_t>('a'));
+        big_cpp_cmt[0] = '/'; big_cpp_cmt[1] = '*';
+        big_cpp_cmt[big_cpp_cmt.size() - 2u] = '*'; big_cpp_cmt[big_cpp_cmt.size() - 1u] = '/';
+        {
+            prism::poly_skel::Buf<prism::poly_skel::CppTok> ct, cm;
+            bool unsup = false;
+            bool ok = prism::poly_skel::cpp_tokenize(
+                prism::ds::ByteSpan{big_cpp_cmt.data(), big_cpp_cmt.size()}, ct, cm, &unsup
+            );
+            if (!ok || unsup || ct.cap > 16384u || cm.len != 1u) {
+                std::fprintf(stderr, "[poly_cpp_cmt_guard] 2MB comment bloated ct.cap=%zu cm.len=%zu\n", ct.cap, cm.len);
+                return 1;
+            }
+        }
+        {
+            std::string cp = "big_cmt.hpp";
+            PrismPolyFileIn cf{PFSZ, 0u, 0u, PRISM_POLY_LANG_CPP, pb(cp), PrismBytes{big_cpp_cmt.data(), big_cpp_cmt.size()}};
+            PrismSkelBatchOut cout_b{}; cout_b.struct_size = sizeof(cout_b);
+            auto& ost = prism::rt::test_oom_state();
+            ost = {false, 0, 0};
+            PrismStatus cs = prism_extract_poly_skeleton_raw(&cf, PRISM_SKEL_OPT_LLM_BAND, &cout_b);
+            if (cs != PRISM_OK) {
+                std::fprintf(stderr, "[poly_cpp_cmt_guard] C-ABI failed st=%d\n", static_cast<int>(cs));
+                prism_free_skel_batch(&cout_b);
+                return 1;
+            }
+            prism_free_skel_batch(&cout_b);
+        }
+        std::printf("[stage8c_poly_guards] ALL PASSED (2MB invalid-UTF8 zero-alloc + 2MB comment bounded reserve)\n");
     }
 
     if (rc == 0) std::printf("test_batch_cabi_oom: ALL PASSED\n");

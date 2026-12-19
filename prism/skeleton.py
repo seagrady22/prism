@@ -70,13 +70,13 @@ from prism.lang_builtin import (
     _GO_MASK_RX,
     _ZIG_MASK_RX,
     _mask_code,
-    extract_cpp_skeleton,
-    extract_go_skeleton,
-    extract_markdown_skeleton,
-    extract_rust_skeleton,
+    extract_cpp_skeleton as _py_extract_cpp_skeleton,
+    extract_go_skeleton as _py_extract_go_skeleton,
+    extract_markdown_skeleton as _py_extract_markdown_skeleton,
+    extract_rust_skeleton as _py_extract_rust_skeleton,
     extract_sql_skeleton,
-    extract_ts_skeleton,
-    extract_zig_skeleton,
+    extract_ts_skeleton as _py_extract_ts_skeleton,
+    extract_zig_skeleton as _py_extract_zig_skeleton,
 )
 from prism.lang_registry import (
     LANG_WRAPPERS,
@@ -381,7 +381,7 @@ def _get_skel_item_struct() -> tuple[struct.Struct, int] | None:
     import ctypes
     from prism._native_loader import PrismSkelItem
 
-    st = struct.Struct("@6I4B8Idd")
+    st = struct.Struct("@6I4B9Idd")
     sz = ctypes.sizeof(PrismSkelItem)
     val: tuple[struct.Struct, int] | None = None
     if (
@@ -390,6 +390,7 @@ def _get_skel_item_struct() -> tuple[struct.Struct, int] | None:
         and PrismSkelItem.reserved.offset == 25
         and PrismSkelItem.event_id_off.offset == 28
         and PrismSkelItem.terms_len.offset == 56
+        and PrismSkelItem.container_end_line.offset == 60
         and PrismSkelItem.novelty_crest.offset == st.size - 16
         and PrismSkelItem.section_progress.offset == st.size - 8
     ):
@@ -434,7 +435,7 @@ def _materialize_skel_batch(
                     sl, el, rtok, stok, atok, ftok,
                     bid, r0, _r1, _r2,
                     eid_off, eid_len, kind_off, kind_len,
-                    sig_off, sig_len, terms_off, terms_len,
+                    sig_off, sig_len, terms_off, terms_len, cel,
                     crest, prog,
                 ) in st.iter_unpack(ibytes):
                     eid = raw_s[eid_off : eid_off + eid_len]
@@ -449,7 +450,7 @@ def _materialize_skel_batch(
                     _append_ev(
                         _ev_cls(
                             eid, path, sl, el, kind, _band_names[bid], sig,
-                            rtok, stok, atok, crest, prog, ftok, "mid", terms, 0,
+                            rtok, stok, atok, crest, prog, ftok, "mid", terms, cel,
                         )
                     )
             else:
@@ -457,7 +458,7 @@ def _materialize_skel_batch(
                     sl, el, rtok, stok, atok, ftok,
                     bid, r0, _r1, _r2,
                     eid_off, eid_len, kind_off, kind_len,
-                    sig_off, sig_len, terms_off, terms_len,
+                    sig_off, sig_len, terms_off, terms_len, cel,
                     crest, prog,
                 ) in st.iter_unpack(ibytes):
                     eid = raw[eid_off : eid_off + eid_len].decode("utf-8")
@@ -476,7 +477,7 @@ def _materialize_skel_batch(
                     _append_ev(
                         _ev_cls(
                             eid, path, sl, el, kind, _band_names[bid], sig,
-                            rtok, stok, atok, crest, prog, ftok, "mid", terms, 0,
+                            rtok, stok, atok, crest, prog, ftok, "mid", terms, cel,
                         )
                     )
         else:
@@ -501,7 +502,8 @@ def _materialize_skel_batch(
                     _ev_cls(
                         eid, path, int(it.start_line), int(it.end_line), kind, _band_names[it.band_id], sig,
                         int(it.raw_tokens), int(it.stub_tokens), int(it.addr_tokens),
-                        float(it.novelty_crest), float(it.section_progress), int(it.full_tokens), "mid", terms, 0,
+                        float(it.novelty_crest), float(it.section_progress), int(it.full_tokens), "mid", terms,
+                        int(it.container_end_line),
                     )
                 )
     except (UnicodeDecodeError, IndexError):
@@ -659,6 +661,183 @@ def extract_python_skeleton(
             first_ln = lines[nonblank[0]].strip()
             return (_make_event(path, f"{path}::__comments__", "doc", nonblank[0] + 1, nonblank[-1] + 1, _clip(first_ln), lines, band),)
     return evs
+
+
+_POLY_SUFFIX_TO_LANG: dict[str, int] = {
+    ".c": 1, ".c++": 1, ".cc": 1, ".cpp": 1, ".cu": 1, ".cuh": 1,
+    ".cxx": 1, ".h": 1, ".hh": 1, ".hpp": 1, ".hxx": 1, ".inl": 1,
+    ".rs": 2,
+    ".cjs": 3, ".js": 3, ".jsx": 3, ".mjs": 3, ".ts": 3, ".tsx": 3,
+    ".go": 4,
+    ".zig": 5,
+    ".md": 6, ".markdown": 6,
+}
+
+
+def _extract_poly_skeleton_native(
+    source: str,
+    path: str,
+    lang_id: int,
+    band: str | None,
+) -> tuple[SkeletonEvent, ...] | None:
+    if not source:
+        return ()
+    import ctypes
+    from prism._native_loader import (
+        PARSE_FLAG_HAS_EXPLICIT_BAND,
+        PRISM_OK,
+        SE_BAND_TO_ID,
+        SKEL_OPT_COMPUTE_TERMS,
+        PrismPolyFileIn,
+        PrismSkelBatchOut,
+        get_stage4_lib,
+        make_prism_bytes,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or not hasattr(lib, "prism_extract_poly_skeleton_raw"):
+        return None
+    flags = 0
+    exp_band_id = 0
+    if band is not None:
+        bid = SE_BAND_TO_ID.get(band)
+        if bid is None:
+            return None
+        flags |= PARSE_FLAG_HAS_EXPLICIT_BAND
+        exp_band_id = bid
+    try:
+        pb, pk = make_prism_bytes(path.encode("utf-8"))
+        sb, sk = make_prism_bytes(source.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
+    fin = PrismPolyFileIn(
+        struct_size=ctypes.sizeof(PrismPolyFileIn),
+        flags=flags,
+        explicit_band_id=exp_band_id,
+        lang_id=lang_id,
+        path=pb,
+        src=sb,
+    )
+    out = PrismSkelBatchOut(struct_size=ctypes.sizeof(PrismSkelBatchOut))
+    try:
+        st = lib.prism_extract_poly_skeleton_raw(ctypes.byref(fin), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
+        if st != PRISM_OK:
+            return None
+        evs = _materialize_skel_batch(out, path)
+    finally:
+        lib.prism_free_skel_batch(ctypes.byref(out))
+    _ = (pk, sk)
+    return evs
+
+
+def _extract_poly_skeletons_batch(
+    poly_items: list[tuple[str, str, int]],
+    *,
+    compute_terms: bool = True,
+    want_llm_bands: bool = False,
+    out_llm_bands: dict[str, tuple[str, ...]] | None = None,
+) -> dict[str, tuple[SkeletonEvent, ...]]:
+    import ctypes
+    from prism._native_loader import (
+        PRISM_OK,
+        SKEL_OPT_COMPUTE_TERMS,
+        SKEL_OPT_LLM_BAND,
+        PrismSkelBatchOut,
+        get_stage4_lib,
+        pack_poly_files,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or not poly_items or not hasattr(lib, "prism_extract_poly_skeleton_raw_batch"):
+        if out_llm_bands is not None and want_llm_bands:
+            out_llm_bands.clear()
+        return {}
+    files_arr, keep, ok_idx, fail_idx = pack_poly_files(poly_items)
+    m = len(ok_idx)
+    if m == 0:
+        if out_llm_bands is not None and want_llm_bands:
+            out_llm_bands.clear()
+        return {}
+    bsz = ctypes.sizeof(PrismSkelBatchOut)
+    out_arr = (PrismSkelBatchOut * m)()
+    for i in range(m):
+        out_arr[i].struct_size = bsz
+    status_arr = (ctypes.c_uint8 * m)()
+    opts = (SKEL_OPT_COMPUTE_TERMS if compute_terms else 0) | (SKEL_OPT_LLM_BAND if want_llm_bands else 0)
+    lmap = out_llm_bands if want_llm_bands else None
+    try:
+        st = lib.prism_extract_poly_skeleton_raw_batch(files_arr, m, opts, out_arr, status_arr)
+        _ = keep
+        if st != PRISM_OK:
+            if lmap is not None:
+                lmap.clear()
+            return {}
+        if lmap is not None:
+            for fi in fail_idx:
+                lmap.pop(poly_items[fi][0], None)
+            for i in range(m):
+                lmap.pop(poly_items[ok_idx[i]][0], None)
+        res: dict[str, tuple[SkeletonEvent, ...]] = {}
+        for i in range(m):
+            p = poly_items[ok_idx[i]][0]
+            if status_arr[i] != 0:
+                continue
+            evs = _materialize_skel_batch(out_arr[i], p, out_llm_bands=lmap)
+            if evs is not None:
+                res[p] = evs
+            elif lmap is not None:
+                lmap.pop(p, None)
+    finally:
+        lib.prism_free_skel_batches(out_arr, m)
+    return res
+
+
+def extract_markdown_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """One entry per Markdown section (`#` to `###`, ignoring fenced code), plus any text before the first."""
+    evs = _extract_poly_skeleton_native(source, path, 6, band)
+    if evs is not None:
+        return evs
+    return _py_extract_markdown_skeleton(source, path, band=band)
+
+
+def extract_ts_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract top-level imports, module doc, functions, components, classes, interfaces & types from TS/TSX/JS/JSX."""
+    evs = _extract_poly_skeleton_native(source, path, 3, band)
+    if evs is not None:
+        return evs
+    return _py_extract_ts_skeleton(source, path, band=band)
+
+
+def extract_rust_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract top-level Rust functions, structs, enums, traits, impls (with their methods) & constants."""
+    evs = _extract_poly_skeleton_native(source, path, 2, band)
+    if evs is not None:
+        return evs
+    return _py_extract_rust_skeleton(source, path, band=band)
+
+
+def extract_cpp_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract C/C++ declarations with exact 1-based line spans."""
+    evs = _extract_poly_skeleton_native(source, path, 1, band)
+    if evs is not None:
+        return evs
+    return _py_extract_cpp_skeleton(source, path, band=band)
+
+
+def extract_go_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract Go package/imports, functions, receiver methods, types (single and grouped), consts and vars."""
+    evs = _extract_poly_skeleton_native(source, path, 4, band)
+    if evs is not None:
+        return evs
+    return _py_extract_go_skeleton(source, path, band=band)
+
+
+def extract_zig_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
+    """Extract Zig functions, `test` blocks, container types (with their methods), constants and variables."""
+    evs = _extract_poly_skeleton_native(source, path, 5, band)
+    if evs is not None:
+        return evs
+    return _py_extract_zig_skeleton(source, path, band=band)
 
 
 

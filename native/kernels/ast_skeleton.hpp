@@ -566,13 +566,24 @@ inline size_t u32_dec_len(uint32_t v) noexcept {
     return 10u;
 }
 
-inline bool make_event(
-    const TapeView& tv,
+static_assert(sizeof(PrismSkelItem) == 80u, "PrismSkelItem ABI layout mismatch");
+static_assert(offsetof(PrismSkelItem, container_end_line) == 60u, "PrismSkelItem.container_end_line offset mismatch");
+static_assert(offsetof(PrismSkelItem, novelty_crest) == 64u, "PrismSkelItem.novelty_crest offset mismatch");
+
+inline bool make_event_raw(
+    ByteSpan path,
+    ByteSpan src,
+    const Buf<LineSpan>& src_lines,
+    bool src_all_lf,
+    bool has_explicit_band,
+    uint8_t explicit_band_id,
     ByteSpan eid,
     ByteSpan kind,
     uint32_t start,
     uint32_t end,
     ByteSpan sig,
+    uint32_t container_end_line,
+    uint32_t eid_len_for_toks,
     uint32_t options,
     SkelEventScratch& sc,
     Buf<PrismSkelItem>& items,
@@ -580,29 +591,29 @@ inline bool make_event(
 ) noexcept {
     // Build body = "\n".join(lines[start-1 : end]); zero-copy slice when source is pure LF.
     ByteSpan body_sp{nullptr, 0};
-    size_t nlines = tv.src_lines.len;
+    size_t nlines = src_lines.len;
     if (start >= 1u && static_cast<size_t>(start) <= nlines) {
         size_t lo_idx = static_cast<size_t>(start) - 1u;
         size_t hi_idx = end < nlines ? static_cast<size_t>(end) : nlines;
         if (lo_idx < hi_idx) {
-            if (tv.src_all_lf) {
-                size_t s0 = tv.src_lines.data[lo_idx].start;
-                size_t s1 = tv.src_lines.data[hi_idx - 1u].end;
-                body_sp = ByteSpan{tv.src().ptr + s0, s1 - s0};
+            if (src_all_lf) {
+                size_t s0 = src_lines.data[lo_idx].start;
+                size_t s1 = src_lines.data[hi_idx - 1u].end;
+                body_sp = ByteSpan{src.ptr + s0, s1 - s0};
             } else {
                 sc.body.clear();
                 for (size_t li = lo_idx; li < hi_idx; ++li) {
                     if (li > lo_idx && !sc.body.push('\n')) return false;
-                    LineSpan ls = tv.src_lines.data[li];
-                    if (!str_append_bytes(sc.body, tv.src().ptr + ls.start, ls.end - ls.start)) return false;
+                    LineSpan ls = src_lines.data[li];
+                    if (!str_append_bytes(sc.body, src.ptr + ls.start, ls.end - ls.start)) return false;
                 }
                 body_sp = ByteSpan{sc.body.data, sc.body.len};
             }
         }
     }
     uint8_t band_id = 0;
-    if (tv.t->flags & PRISM_TAPE_F_HAS_EXPLICIT_BAND) {
-        band_id = static_cast<uint8_t>(tv.t->explicit_band_id < 12u ? tv.t->explicit_band_id : 0u);
+    if (has_explicit_band) {
+        band_id = explicit_band_id < 12u ? explicit_band_id : 0u;
     } else {
         bool ok = true;
         band_id = prism::skel::infer_se_band_with_path(sc.path_info, sig, sc.sig_low, &ok);
@@ -612,9 +623,10 @@ inline bool make_event(
     uint32_t raw_toks = prism::skel::estimate_tokens_len(body_sp.len);
 
     // Exact byte lengths of `[<band>:addr|stub|full] <eid> (L<start>-L<end>)[: <sig>]` without materializing strings.
-    const size_t addr_len = 14u + band_nm.len + eid.len + u32_dec_len(start) + u32_dec_len(end);
+    const size_t tok_eid_len = (eid_len_for_toks > 0u) ? static_cast<size_t>(eid_len_for_toks) : eid.len;
+    const size_t addr_len = 14u + band_nm.len + tok_eid_len + u32_dec_len(start) + u32_dec_len(end);
     const size_t stub_len = addr_len + (sig.len > 0 ? (2u + sig.len) : 0u);
-    const uint32_t full_bytes = static_cast<uint32_t>(2u + addr_len + body_sp.len);
+    const size_t full_bytes = 2u + addr_len + body_sp.len;
     const uint32_t full_toks = prism::skel::estimate_tokens_len(full_bytes);
 
     bool ok_crest = true;
@@ -644,6 +656,7 @@ inline bool make_event(
     item.addr_tokens = prism::skel::estimate_tokens_len(addr_len);
     item.full_tokens = full_toks;
     item.band_id = band_id;
+    item.container_end_line = container_end_line;
     item.novelty_crest = crest;
     item.section_progress = prog;
 
@@ -654,7 +667,7 @@ inline bool make_event(
     if (sc.llm_eligible) {
         uint8_t llm_bid = 0u;
         if (prism::llm::infer_llm_band_one_scratch(
-                tv.path(), body_sp, sig, ByteSpan{nullptr, 0}, sc.llm, &llm_bid,
+                path, body_sp, sig, ByteSpan{nullptr, 0}, sc.llm, &llm_bid,
                 has_fused_cc ? fused_cc : nullptr) != PRISM_OK) {
             return false;
         }
@@ -666,6 +679,26 @@ inline bool make_event(
         if (!str_append_str_pool(pool, ByteSpan{sc.tbuf.data, sc.tbuf.len}, &item.terms_off, &item.terms_len)) return false;
     }
     return items.push(item);
+}
+
+inline bool make_event(
+    const TapeView& tv,
+    ByteSpan eid,
+    ByteSpan kind,
+    uint32_t start,
+    uint32_t end,
+    ByteSpan sig,
+    uint32_t options,
+    SkelEventScratch& sc,
+    Buf<PrismSkelItem>& items,
+    Buf<uint8_t>& pool
+) noexcept {
+    return make_event_raw(
+        tv.path(), tv.src(), tv.src_lines, tv.src_all_lf,
+        (tv.t->flags & PRISM_TAPE_F_HAS_EXPLICIT_BAND) != 0u,
+        static_cast<uint8_t>(tv.t->explicit_band_id < 12u ? tv.t->explicit_band_id : 0u),
+        eid, kind, start, end, sig, 0u, 0u, options, sc, items, pool
+    );
 }
 
 inline bool statement_events(

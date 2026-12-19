@@ -745,3 +745,222 @@ def test_stage8ab_regressions(monkeypatch):
             assert llm_fast[p] == py_llm
         if p in ("b_ff.py", "b_ls.py"):
             assert p not in llm_fast  # extra splitlines delimiters must opt out of fused llm_band
+
+
+def test_stage8c_polyglot_native_parity(monkeypatch, tmp_path):
+    """Stage 8c: C++20/Rust/TS/Go/Zig/Markdown native skeletonizers + fused LLM_BAND + run_repo_xray parity."""
+    from prism import skeleton as skel_mod
+    from prism.cli import run_repo_xray
+    from prism.llm_anatomy import infer_llm_band
+    from prism.skeleton import (
+        _POLY_SUFFIX_TO_LANG,
+        _extract_poly_skeletons_batch,
+        extract_cpp_skeleton,
+        extract_go_skeleton,
+        extract_markdown_skeleton,
+        extract_rust_skeleton,
+        extract_ts_skeleton,
+        extract_zig_skeleton,
+        hydrate_spans,
+    )
+
+    lib = _require_stage4()
+    if not (hasattr(lib, "prism_extract_poly_skeleton_raw") and hasattr(lib, "prism_extract_poly_skeleton_raw_batch")):
+        if os.environ.get("PRISM_REQUIRE_NATIVE") == "1":
+            pytest.fail("PRISM_REQUIRE_NATIVE=1 but Stage 8c polyglot C ABI symbols are missing")
+        pytest.skip("Stage 8c polyglot C ABI symbols not present in native library")
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+
+    # 1) Instrument C ABI entrypoints to prove native Stage 8c actually executes by default
+    calls = {"single": 0, "batch": 0}
+    orig_single = lib.prism_extract_poly_skeleton_raw
+    orig_batch = lib.prism_extract_poly_skeleton_raw_batch
+
+    def _wrap_single(*a, **kw):
+        calls["single"] += 1
+        return orig_single(*a, **kw)
+
+    def _wrap_batch(*a, **kw):
+        calls["batch"] += 1
+        return orig_batch(*a, **kw)
+
+    monkeypatch.setattr(lib, "prism_extract_poly_skeleton_raw", _wrap_single)
+    monkeypatch.setattr(lib, "prism_extract_poly_skeleton_raw_batch", _wrap_batch)
+
+    samples = [
+        (
+            "include/box.hpp",
+            extract_cpp_skeleton,
+            "#pragma once\nnamespace ns {\nclass Box {\npublic:\n    int get() const { return x_; }\nprivate:\n    int x_;\n};\n}\nint caf\u00e9_fn(int \u03b1) { return \u03b1 + 1; }\n",
+        ),
+        (
+            "src/lib.rs",
+            extract_rust_skeleton,
+            "//! crate doc\nuse std::io;\n///\npub struct S { pub x: i32 }\nimpl S {\n    pub fn get(&self) -> i32 { self.x }\n}\n",
+        ),
+        (
+            "web/app.tsx",
+            extract_ts_skeleton,
+            "import { x } from './x';\nexport class Greeter {\n  greet(n: string) { return `hi ${n}`; }\n}\nexport const run = () => 1;\n",
+        ),
+        (
+            "pkg/svc.go",
+            extract_go_skeleton,
+            "package svc\nimport \"fmt\"\ntype Svc struct { N int }\nfunc (s *Svc) Run() { fmt.Println(s.N) }\n",
+        ),
+        (
+            "src/core.zig",
+            extract_zig_skeleton,
+            "const std = @import(\"std\");\npub const Vec = struct {\n    x: f32,\n    pub fn zero() Vec { return .{ .x = 0 }; }\n};\ntest \"z\" { _ = Vec.zero(); }\n",
+        ),
+        (
+            "docs/guide.md",
+            extract_markdown_skeleton,
+            "Intro prose.\n# Title\nBody.\n## Details\n```cpp\n# fake\n```\n",
+        ),
+    ]
+
+    for rel, fn, src in samples:
+        before = calls["single"]
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        nat = fn(src, rel)
+        assert calls["single"] == before + 1, f"Native single poly call did not fire for {rel}"
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        py = fn(src, rel)
+        assert nat == py, f"Event mismatch on {rel}"
+        assert [e.container_end_line for e in nat] == [e.container_end_line for e in py]
+        assert [e.body_terms for e in nat] == [e.body_terms for e in py]
+        req = [e.event_id for e in nat]
+        assert hydrate_spans(nat, {rel: src}, req) == hydrate_spans(py, {rel: src}, req)
+
+    # 2) Batch extraction + fused LLM_BAND + fast vs slow _materialize_skel_batch + fail-closed fallback (BOM / U+2028 / deep nesting)
+    bom_src = "\ufeffint bom_fn() { return 1; }\n"
+    ls_src = "int ls_fn() { const char* s = \"prompt\u2028quantize\"; return 0; }\n"
+    deep_src = "namespace n {\n" * 270 + "int leaf() { return 0; }\n" + "}\n" * 270
+    deep_rs_src = (
+        "".join(" " * d + "mod m {\n" for d in range(270))
+        + " " * 270 + "fn leaf() {}\n"
+        + "".join(" " * d + "}\n" for d in range(269, -1, -1))
+    )
+    batch_items = [
+        (rel, src, _POLY_SUFFIX_TO_LANG[Path(rel).suffix.lower()]) for rel, _, src in samples
+    ] + [
+        ("include/bom.hpp", bom_src, 1),
+        ("include/ls.hpp", ls_src, 1),
+        ("include/deep.hpp", deep_src, 1),
+        ("src/deep.rs", deep_rs_src, 2),
+    ]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    llm_fast: dict[str, tuple[str, ...]] = {}
+    before_b = calls["batch"]
+    res_fast = _extract_poly_skeletons_batch(batch_items, compute_terms=True, want_llm_bands=True, out_llm_bands=llm_fast)
+    assert calls["batch"] == before_b + 1
+    assert "include/bom.hpp" not in res_fast
+    assert "include/deep.hpp" not in res_fast
+    assert "src/deep.rs" not in res_fast
+    assert "include/ls.hpp" in res_fast
+    assert "include/ls.hpp" not in llm_fast  # extra splitlines delimiter opts out of fused llm_band
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_ls = extract_cpp_skeleton(ls_src, "include/ls.hpp")
+    assert res_fast["include/ls.hpp"] == py_ls, "U+2028 line splitting mismatch vs Python"
+    assert [e.body_terms for e in res_fast["include/ls.hpp"]] == [e.body_terms for e in py_ls]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+
+    # Force slow ctypes path and verify bit-identical results (incl. container_end_line & body_terms)
+    orig_struct_fn = skel_mod._get_skel_item_struct
+    monkeypatch.setattr(skel_mod, "_get_skel_item_struct", lambda: None)
+    llm_slow: dict[str, tuple[str, ...]] = {}
+    res_slow = _extract_poly_skeletons_batch(batch_items, compute_terms=True, want_llm_bands=True, out_llm_bands=llm_slow)
+    monkeypatch.setattr(skel_mod, "_get_skel_item_struct", orig_struct_fn)
+    assert res_fast == res_slow
+    assert llm_fast == llm_slow
+    for p in res_fast:
+        assert [e.container_end_line for e in res_fast[p]] == [e.container_end_line for e in res_slow[p]]
+        assert [e.body_terms for e in res_fast[p]] == [e.body_terms for e in res_slow[p]]
+
+    for rel, _, src in samples:
+        assert rel in llm_fast
+        slines = src.splitlines()
+        exp_llm = tuple(
+            infer_llm_band(rel, "\n".join(slines[ev.start_line - 1 : ev.end_line]), title=ev.signature)
+            for ev in res_fast[rel]
+        )
+        assert llm_fast[rel] == exp_llm, f"Fused LLM_BAND mismatch on {rel}"
+
+    # Verify non-OK batch rc clears stale out_llm_bands cleanly
+    monkeypatch.setattr(lib, "prism_extract_poly_skeleton_raw_batch", lambda *_a, **_kw: 3)
+    stale = {"stale.hpp": ("STALE",)}
+    assert _extract_poly_skeletons_batch(batch_items[:1], want_llm_bands=True, out_llm_bands=stale) == {}
+    assert stale == {}
+    monkeypatch.setattr(lib, "prism_extract_poly_skeleton_raw_batch", _wrap_batch)
+
+    # Triad review regressions:
+    # (a) pack_poly_files rejects out-of-range uint32 lang_id (no silent wraparound) and bools
+    from prism._native_loader import PRISM_ABI_FLAG_HAS_STAGE4, _bind_signatures, pack_poly_files
+
+    _, _, ok_bad_lid, fail_bad_lid = pack_poly_files(
+        [("x.rs", "fn f() {}", 2**32 + 1), ("y.rs", "fn g() {}", -1), ("z.rs", "fn h() {}", True)]
+    )
+    assert ok_bad_lid == [] and fail_bad_lid == [0, 1, 2]
+
+    # (b) partial-export mock library missing prism_extract_poly_skeleton_raw still binds batch argtypes
+    class _PartialLib:
+        class _Fn:
+            argtypes = None
+            restype = None
+
+        def __init__(self):
+            for nm in (
+                "prism_abi_get_info",
+                "prism_parse_py_to_tape",
+                "prism_owned_tape_view",
+                "prism_free_owned_tape",
+                "prism_scan_python_defects_raw_batch",
+                "prism_extract_python_skeleton_raw",
+                "prism_extract_python_skeleton_raw_batch",
+                "prism_free_skel_batches",
+                "prism_extract_ast_seam_edges_raw",
+                "prism_extract_poly_skeleton_raw_batch",
+            ):
+                setattr(self, nm, self._Fn())
+
+    plib = _PartialLib()
+    _bind_signatures(plib, PRISM_ABI_FLAG_HAS_STAGE4)
+    assert plib.prism_extract_poly_skeleton_raw_batch.argtypes is not None
+
+    # (c) exception during materializing file 0 still frees batch AND evicts stale out_llm_bands for file 1
+    free_calls = [0]
+    orig_free_b = lib.prism_free_skel_batches
+    monkeypatch.setattr(lib, "prism_free_skel_batches", lambda *a, **kw: (free_calls.__setitem__(0, free_calls[0] + 1), orig_free_b(*a, **kw))[1])
+    orig_mat = skel_mod._materialize_skel_batch
+    monkeypatch.setattr(skel_mod, "_materialize_skel_batch", lambda *_a, **_kw: (_ for _ in ()).throw(MemoryError("injected")))
+    stale2 = {batch_items[0][0]: ("OLD0",), batch_items[1][0]: ("OLD1",)}
+    with pytest.raises(MemoryError, match="injected"):
+        _extract_poly_skeletons_batch(batch_items[:2], want_llm_bands=True, out_llm_bands=stale2)
+    assert free_calls[0] == 1
+    assert stale2 == {}
+    monkeypatch.setattr(skel_mod, "_materialize_skel_batch", orig_mat)
+    monkeypatch.setattr(lib, "prism_free_skel_batches", orig_free_b)
+
+    # 3) End-to-end run_repo_xray parity on a mixed-language repo
+    #    (C++, Rust, TS, Go, Zig, MD, Python, BOM [skipped pre-batch], U+2028, and deep C++/Rust [hit native fail-closed])
+    for rel, _, src in samples:
+        fp = tmp_path / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_text(src, encoding="utf-8")
+    (tmp_path / "include" / "bom.hpp").write_text(bom_src, encoding="utf-8")
+    (tmp_path / "include" / "ls.hpp").write_text(ls_src, encoding="utf-8")
+    (tmp_path / "include" / "deep.hpp").write_text(deep_src, encoding="utf-8")
+    (tmp_path / "src" / "deep.rs").write_text(deep_rs_src, encoding="utf-8")
+    (tmp_path / "app.py").write_text("def py_main(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+
+    before_xray_b = calls["batch"]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat_xray = run_repo_xray(tmp_path, max_files=100)
+    assert calls["batch"] >= before_xray_b + 1, "run_repo_xray did not invoke native polyglot batch"
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_xray = run_repo_xray(tmp_path, max_files=100)
+    nat_xray.pop("elapsed_ms", None)
+    py_xray.pop("elapsed_ms", None)
+    assert nat_xray == py_xray
+

@@ -717,6 +717,171 @@ int main() {
         }
     }
 
+    // 14. Stage 8c: Polyglot C ABI (C++20, Rust, TS/JS, Go, Zig, Markdown) + container_end_line + fused LLM_BAND + 8-thread TSan stress
+    {
+        const uint32_t PFSZ = static_cast<uint32_t>(sizeof(PrismPolyFileIn));
+        std::string pp_cpp = "include/box.hpp";
+        std::string ps_cpp =
+            "#pragma once\n"
+            "namespace ns {\n"
+            "class Box {\n"
+            "public:\n"
+            "    int get() const { return x_; }\n"
+            "private:\n"
+            "    int x_;\n"
+            "};\n"
+            "}\n";
+        std::string pp_rs = "src/lib.rs";
+        std::string ps_rs =
+            "/// Doc\n"
+            "pub struct S { pub x: i32 }\n"
+            "impl S {\n"
+            "    pub fn get(&self) -> i32 { self.x }\n"
+            "}\n";
+        std::string pp_ts = "web/app.tsx";
+        std::string ps_ts =
+            "export class Greeter {\n"
+            "  greet(name: string): string { return `hi ${name}`; }\n"
+            "}\n"
+            "export const run = () => 42;\n";
+        std::string pp_go = "pkg/svc.go";
+        std::string ps_go =
+            "package svc\n"
+            "import \"fmt\"\n"
+            "type Svc struct { N int }\n"
+            "func (s *Svc) Run() { fmt.Println(s.N) }\n";
+        std::string pp_zig = "src/core.zig";
+        std::string ps_zig =
+            "pub const Vec = struct {\n"
+            "    x: f32,\n"
+            "    pub fn zero() Vec { return .{ .x = 0 }; }\n"
+            "};\n";
+        std::string pp_md = "docs/guide.md";
+        std::string ps_md =
+            "# Intro\n"
+            "Hello world.\n"
+            "## Details\n"
+            "```cpp\n"
+            "# not a heading\n"
+            "```\n";
+        std::string pp_bom = "include/bom.hpp";
+        std::string ps_bom = "\xEF\xBB\xBFint f() { return 1; }\n";
+        std::string pp_bad = "include/bad.hpp";
+        std::string ps_bad = "int f() { return \xFF; }\n";
+        std::string pp_unk = "notes/readme.txt";
+        std::string ps_unk = "hello\n";
+        std::string pp_deep = "include/deep.hpp";
+        std::string ps_deep;
+        for (int d = 0; d < 270; ++d) ps_deep += "namespace n {\n";
+        ps_deep += "int leaf() { return 0; }\n";
+        for (int d = 0; d < 270; ++d) ps_deep += "}\n";
+        std::string pp_deep_rs = "src/deep.rs";
+        std::string ps_deep_rs;
+        for (int d = 0; d < 270; ++d) {
+            ps_deep_rs.append(static_cast<size_t>(d), ' ');
+            ps_deep_rs += "mod m {\n";
+        }
+        ps_deep_rs.append(270u, ' ');
+        ps_deep_rs += "fn leaf() {}\n";
+        for (int d = 269; d >= 0; --d) {
+            ps_deep_rs.append(static_cast<size_t>(d), ' ');
+            ps_deep_rs += "}\n";
+        }
+
+        // Batch with AUTO-detect for 6 languages + 5 fail-closed cases (BOM, bad UTF-8, unknown ext, deep C++, deep Rust)
+        PrismPolyFileIn pfiles[11] = {
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, bs(pp_cpp), bs(ps_cpp)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, bs(pp_rs), bs(ps_rs)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, bs(pp_ts), bs(ps_ts)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, bs(pp_go), bs(ps_go)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, bs(pp_zig), bs(ps_zig)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, bs(pp_md), bs(ps_md)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_CPP, bs(pp_bom), bs(ps_bom)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_CPP, bs(pp_bad), bs(ps_bad)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_AUTO, bs(pp_unk), bs(ps_unk)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_CPP, bs(pp_deep), bs(ps_deep)},
+            {PFSZ, 0u, 0u, PRISM_POLY_LANG_RUST, bs(pp_deep_rs), bs(ps_deep_rs)},
+        };
+        PrismSkelBatchOut pouts[11]{};
+        for (int i = 0; i < 11; ++i) pouts[i].struct_size = sizeof(PrismSkelBatchOut);
+        uint8_t pfst[11]{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+        PrismStatus pbatch_st = prism_extract_poly_skeleton_raw_batch(
+            pfiles, 11, PRISM_SKEL_OPT_COMPUTE_TERMS | PRISM_SKEL_OPT_LLM_BAND, pouts, pfst
+        );
+        assert(pbatch_st == PRISM_OK);
+        (void)pbatch_st;
+        for (int i = 0; i < 6; ++i) {
+            assert(pfst[i] == 0u && pouts[i].count > 0u);
+            for (size_t k = 0; k < pouts[i].count; ++k) {
+                uint8_t lb = pouts[i].items[k].reserved[0];
+                assert(lb >= 1u && lb <= 12u);
+            }
+        }
+        // Check container_end_line on C++ class/namespace, Rust impl, Zig struct
+        auto has_container = [](const PrismSkelBatchOut& b) -> bool {
+            for (size_t k = 0; k < b.count; ++k) {
+                if (b.items[k].container_end_line > b.items[k].end_line) return true;
+            }
+            return false;
+        };
+        assert(has_container(pouts[0])); // C++ Box / ns
+        assert(has_container(pouts[1])); // Rust impl S
+        assert(pouts[2].count == 2u);    // TS Greeter + run
+        assert(has_container(pouts[4])); // Zig struct Vec
+        // Fail-closed entries
+        for (int i = 6; i < 11; ++i) {
+            assert(pfst[i] == 1u && pouts[i].count == 0u && pouts[i].items == nullptr);
+        }
+        prism_free_skel_batches(pouts, 11);
+
+        // Single-file explicit band + ABI/null guards (calls kept outside assert() so -DNDEBUG never strips them)
+        PrismPolyFileIn single_eb{PFSZ, PRISM_PARSE_FLAG_HAS_EXPLICIT_BAND, 4u, PRISM_POLY_LANG_CPP, bs(pp_cpp), bs(ps_cpp)};
+        PrismSkelBatchOut sob{}; sob.struct_size = sizeof(sob);
+        PrismStatus single_st = prism_extract_poly_skeleton_raw(&single_eb, PRISM_SKEL_OPT_LLM_BAND, &sob);
+        assert(single_st == PRISM_OK && sob.count > 0u);
+        (void)single_st;
+        for (size_t k = 0; k < sob.count; ++k) assert(sob.items[k].band_id == 4u);
+        prism_free_skel_batch(&sob);
+
+        PrismPolyFileIn bad_pf{};
+        PrismStatus bad_pf_st = prism_extract_poly_skeleton_raw(&bad_pf, 0u, &sob);
+        assert(bad_pf_st == PRISM_ERR_ABI_MISMATCH);
+        (void)bad_pf_st;
+        PrismStatus null_pf_st = prism_extract_poly_skeleton_raw(nullptr, 0u, &sob);
+        assert(null_pf_st == PRISM_ERR_INVALID_ARG);
+        (void)null_pf_st;
+        PrismSkelBatchOut bad_sob{};
+        PrismStatus bad_sob_st = prism_extract_poly_skeleton_raw(&single_eb, 0u, &bad_sob);
+        assert(bad_sob_st == PRISM_ERR_ABI_MISMATCH);
+        (void)bad_sob_st;
+        PrismPolyFileIn bad_band{PFSZ, PRISM_PARSE_FLAG_HAS_EXPLICIT_BAND, 12u, PRISM_POLY_LANG_CPP, bs(pp_cpp), bs(ps_cpp)};
+        PrismStatus bad_band_st = prism_extract_poly_skeleton_raw(&bad_band, 0u, &sob);
+        assert(bad_band_st == PRISM_ERR_INVALID_ARG);
+        (void)bad_band_st;
+        PrismStatus null_batch_st = prism_extract_poly_skeleton_raw_batch(nullptr, 1u, 0u, pouts, pfst);
+        assert(null_batch_st == PRISM_ERR_INVALID_ARG);
+        (void)null_batch_st;
+
+        // 8-thread concurrent polyglot extraction (TSan clean)
+        std::vector<std::thread> pthreads;
+        for (int tid = 0; tid < 8; ++tid) {
+            pthreads.emplace_back([&, tid]() {
+                for (int it = 0; it < 20; ++it) {
+                    PrismSkelBatchOut to[6]{};
+                    for (int i = 0; i < 6; ++i) to[i].struct_size = sizeof(PrismSkelBatchOut);
+                    uint8_t tst[6]{};
+                    uint32_t opt = ((tid + it) & 1) ? (PRISM_SKEL_OPT_COMPUTE_TERMS | PRISM_SKEL_OPT_LLM_BAND) : PRISM_SKEL_OPT_LLM_BAND;
+                    PrismStatus th_st = prism_extract_poly_skeleton_raw_batch(pfiles, 6, opt, to, tst);
+                    assert(th_st == PRISM_OK);
+                    (void)th_st;
+                    for (int i = 0; i < 6; ++i) assert(tst[i] == 0u && to[i].count > 0u);
+                    prism_free_skel_batches(to, 6);
+                }
+            });
+        }
+        for (auto& th : pthreads) th.join();
+    }
+
     std::puts("test_stage4_py: ALL PASSED");
     return 0;
 }

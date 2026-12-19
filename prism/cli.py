@@ -379,7 +379,7 @@ def _init_xray_fused(
     *,
     out_llm_bands: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[Any, Any, tuple[Any, list[str], dict[str, int]] | None, dict[str, Any], dict[str, Any] | None]:
-    """Parse all non-BOM `.py` sources ONCE into a C++20 `PrismParsedBatch` for X-Ray passes."""
+    """Parse non-BOM `.py` sources ONCE and batch-extract polyglot skeletons via C++20 for X-Ray passes."""
     import ctypes
     from prism._native_loader import (
         PARSE_FLAG_DEFECTS,
@@ -390,45 +390,35 @@ def _init_xray_fused(
     )
     from prism.eidophone import _extract_py_imports_from_fused
     from prism.llm_anatomy import _enforce_disjoint_events
-    from prism.skeleton import _extract_python_skeletons_from_fused
+    from prism.skeleton import (
+        _POLY_SUFFIX_TO_LANG,
+        _extract_poly_skeletons_batch,
+        _extract_python_skeletons_from_fused,
+    )
 
     lib = get_stage4_lib()
     if lib is None or not hasattr(lib, "prism_parse_py_batch_fused"):
         return None, None, None, {}, None
-    py_items = [
-        (p, s) for p, s in sorted(sources.items())
-        if p.lower().endswith(".py") and s and not s.startswith("\ufeff")
-    ]
-    if not py_items:
+
+    py_items: list[tuple[str, str]] = []
+    poly_items: list[tuple[str, str, int]] = []
+    for p, s in sorted(sources.items()):
+        if not s or s.startswith("\ufeff"):
+            continue
+        suf = Path(p).suffix.lower()
+        if suf == ".py":
+            py_items.append((p, s))
+        else:
+            lid = _POLY_SUFFIX_TO_LANG.get(suf)
+            if lid is not None:
+                poly_items.append((p, s, lid))
+
+    if not py_items and not poly_items:
         return None, None, None, {}, None
-    flags = PARSE_FLAG_DEFECTS | host_py_parse_flags()
-    files_arr, keep, ok_idx, _ = pack_raw_py_files(py_items, flags)
-    m = len(ok_idx)
-    if m == 0:
-        return None, None, None, {}, None
-    py_paths = [py_items[i][0] for i in ok_idx]
-    py_sources = [py_items[i][1] for i in ok_idx]
-    batch_ptr = ctypes.c_void_p()
-    status_arr = (ctypes.c_uint8 * m)()
-    st = lib.prism_parse_py_batch_fused(files_arr, m, ctypes.byref(batch_ptr), status_arr)
-    _ = keep
-    if st != PRISM_OK or not batch_ptr.value:
-        if batch_ptr.value:
-            lib.prism_free_parsed_batch(batch_ptr)
-        return None, None, None, {}, None
-    try:
-        py_idx_map = {p: i for i, p in enumerate(py_paths)}
-        fused_ctx = (batch_ptr, py_paths, py_idx_map)
-        raw_llm: dict[str, tuple[str, ...]] | None = {} if out_llm_bands is not None else None
-        raw_skl = _extract_python_skeletons_from_fused(
-            batch_ptr,
-            py_paths,
-            py_sources,
-            compute_terms=False,
-            want_llm_bands=(raw_llm is not None),
-            out_llm_bands=raw_llm,
-        )
-        skl_map: dict[str, Any] = {}
+
+    skl_map: dict[str, Any] = {}
+
+    def _ingest_skl(raw_skl: dict[str, Any], raw_llm: dict[str, tuple[str, ...]] | None) -> None:
         for p, evs in raw_skl.items():
             src_p = sources[p]
             # When C++ populated raw_llm[p], it already proved no extra splitlines delimiters exist.
@@ -484,11 +474,68 @@ def _init_xray_fused(
                             prev_end = ev.end_line
                         if len(kept_b) == len(clean):
                             out_llm_bands[p] = tuple(kept_b)
-        imp_map = _extract_py_imports_from_fused(batch_ptr, py_paths)
-        return lib, batch_ptr, fused_ctx, skl_map, imp_map
+
+    batch_ptr = ctypes.c_void_p()
+    fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None
+    imp_map: dict[str, Any] | None = None
+
+    if py_items:
+        flags = PARSE_FLAG_DEFECTS | host_py_parse_flags()
+        files_arr, keep, ok_idx, _ = pack_raw_py_files(py_items, flags)
+        m = len(ok_idx)
+        if m > 0:
+            py_paths = [py_items[i][0] for i in ok_idx]
+            py_sources = [py_items[i][1] for i in ok_idx]
+            status_arr = (ctypes.c_uint8 * m)()
+            st = lib.prism_parse_py_batch_fused(files_arr, m, ctypes.byref(batch_ptr), status_arr)
+            _ = keep
+            if st != PRISM_OK or not batch_ptr.value:
+                if batch_ptr.value:
+                    lib.prism_free_parsed_batch(batch_ptr)
+                    batch_ptr = ctypes.c_void_p()
+            else:
+                try:
+                    py_idx_map = {p: i for i, p in enumerate(py_paths)}
+                    fused_ctx = (batch_ptr, py_paths, py_idx_map)
+                    py_llm: dict[str, tuple[str, ...]] | None = {} if out_llm_bands is not None else None
+                    raw_py_skl = _extract_python_skeletons_from_fused(
+                        batch_ptr,
+                        py_paths,
+                        py_sources,
+                        compute_terms=False,
+                        want_llm_bands=(py_llm is not None),
+                        out_llm_bands=py_llm,
+                    )
+                    _ingest_skl(raw_py_skl, py_llm)
+                    imp_map = _extract_py_imports_from_fused(batch_ptr, py_paths)
+                except BaseException:
+                    lib.prism_free_parsed_batch(batch_ptr)
+                    raise
+
+    try:
+        if poly_items:
+            poly_llm: dict[str, tuple[str, ...]] | None = {} if out_llm_bands is not None else None
+            raw_poly_skl = _extract_poly_skeletons_batch(
+                poly_items,
+                compute_terms=False,
+                want_llm_bands=(poly_llm is not None),
+                out_llm_bands=poly_llm,
+            )
+            _ingest_skl(raw_poly_skl, poly_llm)
     except BaseException:
-        lib.prism_free_parsed_batch(batch_ptr)
+        if batch_ptr.value:
+            lib.prism_free_parsed_batch(batch_ptr)
         raise
+
+    if not batch_ptr.value and not skl_map:
+        return None, None, None, {}, None
+    return (
+        lib if batch_ptr.value else None,
+        batch_ptr if batch_ptr.value else None,
+        fused_ctx,
+        skl_map,
+        imp_map,
+    )
 
 
 def format_xray_report(report: Mapping[str, Any]) -> str:
