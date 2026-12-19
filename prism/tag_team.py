@@ -781,31 +781,33 @@ def run_tag_team(
         return None if _is_cancelled() else _run_one(item[0], item[1])
 
     cancelled = False
-    for st in stages:
-        if _is_cancelled():
-            cancelled = True
-            break
-        stage_workers = [item for item in exec_workers if item[0].stage == st]
-        stage_res: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
-            try:
-                waiting = {pool.submit(_run_unless_cancelled, item) for item in stage_workers}
-                while waiting:  # Windows hears Ctrl+C only between two waits
-                    done, waiting = wait(waiting, timeout=0.5, return_when=FIRST_COMPLETED)
-                    stage_res.extend(res for res in (fut.result() for fut in done) if res is not None)
-            except BaseException:
-                workers.stop()
-                raise
-        results.extend(stage_res)
-        # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).
-        if _is_cancelled() and len(results) < len(exec_workers):
-            cancelled = True
-            break
-        # Gate Stage N+1 on Stage N succeeding (enforces depends_on!)
-        if not all(r["ok"] for r in stage_res):
-            halted_stage = st
-            break
-    workers.stop()  # all have ended. On Windows, what they left running would otherwise end with Prism
+    try:
+        for st in stages:
+            if _is_cancelled():
+                cancelled = True
+                break
+            stage_workers = [item for item in exec_workers if item[0].stage == st]
+            stage_res: list[dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
+                try:
+                    waiting = {pool.submit(_run_unless_cancelled, item) for item in stage_workers}
+                    while waiting:  # Windows hears Ctrl+C only between two waits
+                        done, waiting = wait(waiting, timeout=0.5, return_when=FIRST_COMPLETED)
+                        stage_res.extend(res for res in (fut.result() for fut in done) if res is not None)
+                except BaseException:
+                    workers.stop()
+                    raise
+            results.extend(stage_res)
+            # Only a cancel that actually skipped work counts (a late set after the last stage is a no-op).
+            if _is_cancelled() and len(results) < len(exec_workers):
+                cancelled = True
+                break
+            # Gate Stage N+1 on Stage N succeeding (enforces depends_on!)
+            if not all(r["ok"] for r in stage_res):
+                halted_stage = st
+                break
+    finally:
+        workers.stop()  # all have ended. On Windows, what they left running would otherwise end with Prism
 
     results.sort(key=lambda r: (r["stage"], r["worker_id"]))
     baton = build_relay_baton(base_state)

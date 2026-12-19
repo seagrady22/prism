@@ -192,7 +192,7 @@ def test_ctrl_c_stops_the_worker_and_starts_no_other(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="only Windows ends them for a program that was killed")
-@pytest.mark.skipif("WindowsApps" in sys.base_prefix and sys.prefix != sys.base_prefix, reason="a Python from the Microsoft Store: what it starts is in no job")
+@pytest.mark.skipif("windowsapps" in sys.base_prefix.lower() and sys.prefix != sys.base_prefix, reason="a Python from the Microsoft Store: what it starts is in no job")
 def test_workers_end_with_prism_even_if_it_is_killed_on_windows(tmp_path: Path, server: socket.socket) -> None:
     """Task Manager and Stop-Process end Prism alone, and no code of Prism runs then."""
     script = _touch(tmp_path / "worker.py", WITH_HELPER)
@@ -224,6 +224,61 @@ def test_what_a_worker_left_running_goes_on_after_a_run_that_ended_as_planned(tm
         link.settimeout(30)
         link.sendall(b"?")
         assert link.recv(1) == b"?"
+
+
+def test_tag_team_always_releases_workers_and_stop_releases_job_on_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import prism.tag_team as tt
+    from prism._tag_team_plan import plan_tag_team
+
+    stopped: list[bool] = []
+    orig_stop = tt.Workers.stop
+    monkeypatch.setattr(tt.Workers, "stop", lambda self: (stopped.append(True), orig_stop(self))[1])
+
+    repo = tmp_path / "repo"
+    _touch(repo / "a.py", "def f():\n    return 1\n")
+    plan = plan_tag_team(str(repo), ["a.py"], "audit", workers=1)
+    cmd = f'"{sys.executable}" -c "print(1)"'
+    res = tt.run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "s1")
+    assert res["ok"] and len(stopped) == 1
+
+    # Stage-loop exception (e.g. executor init failure) must still call workers.stop()
+    def _boom_pool(*args, **kwargs):
+        raise RuntimeError("executor init failed")
+
+    monkeypatch.setattr(tt, "ThreadPoolExecutor", _boom_pool)
+    with pytest.raises(RuntimeError, match="executor init failed"):
+        tt.run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "s2")
+    assert len(stopped) == 2
+
+    # Workers.stop() must still let_go() of its job if join() is interrupted
+    w = _workers.Workers()
+    released: list[bool] = []
+
+    class _FakeJob:
+        def let_go(self) -> None:
+            released.append(True)
+
+    class _FakeProc:
+        returncode = None
+
+    class _InterruptThread:
+        def __init__(self, target=None, args=()):
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def join(self) -> None:
+            raise KeyboardInterrupt
+
+    w._job = _FakeJob()
+    w._started = [_FakeProc()]
+    monkeypatch.setattr(_workers.threading, "Thread", _InterruptThread)
+    with pytest.raises(KeyboardInterrupt):
+        w.stop()
+    assert released == [True] and w._job is None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a Windows job")
