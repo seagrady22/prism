@@ -26,7 +26,7 @@ uvx --from git+https://github.com/seagrady22/prism prism xray .     # try it wit
 pip install git+https://github.com/seagrady22/prism                 # or install it
 ```
 
-These lines install the newest version from GitHub and need Git.
+These lines install the newest version from GitHub and need Git. Without Git: `pip install https://github.com/seagrady22/prism/archive/main.zip`. On Windows, write `py -m pip` if `pip` is not found.
 
 Real output on [`allenai/dolma`](https://github.com/allenai/dolma) (commit `669f534`, trimmed):
 

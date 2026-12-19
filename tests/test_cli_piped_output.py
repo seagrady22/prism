@@ -578,7 +578,8 @@ def _read_only(lines: int, cwd: Path, *argv: str) -> tuple[int, bytes]:
 @pytest.mark.parametrize("lines", [0, 1], ids=["already gone", "after one line"])
 def test_a_reader_may_leave_before_the_end(tmp_path: Path, lines: int) -> None:
     """``prism . | head`` is how people look at a large map."""
-    functions = "".join(f"def function_{n}(value):\n    return value\n" for n in range(4000))
+    # 600 KB: far more than a pipe and Python's own buffers hold (128 KB each since 3.14), so it is still printing.
+    functions = "".join(f"def function_{n}_{'x' * 100}(value):\n    return value\n" for n in range(4000))
     (tmp_path / "large.py").write_text(functions, encoding="utf-8")
 
     assert _read_only(lines, tmp_path, "-m", "prism", ".") == (1, b"")
