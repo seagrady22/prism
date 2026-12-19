@@ -703,6 +703,19 @@ def test_ingesters_knobs_tag_team_replay_and_cli(tmp_path: Path, capsys: pytest.
     assert "--audit-log" in cfg_txt
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252", "utf-16"])  # the last is what PowerShell 5.1 writes with ">"
+def test_recordings_are_read_in_the_character_set_they_were_saved_in(tmp_path: Path, encoding: str) -> None:
+    call = {"type": "tool_use", "id": "t1", "name": "mcp__prism__prism_skeleton", "input": {"paths": ["prämie.py"]}}
+    recordings = {
+        "worker.jsonl": [{"type": "system", "subtype": "init"}, {"type": "assistant", "message": {"id": "m1", "model": "claude-opus-5-5", "content": [call]}}],
+        "knobs.jsonl": [{"session_id": "S1", "agent": "zoë", "knob": "hydrate"}],
+        "replay.json": [[{"arm_name": "v9", "agent_usage": {"backend": "codex", "resolved_model": "gpt-6.3-astra"}}]],
+    }
+    for name, records in recordings.items():
+        (tmp_path / name).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding=encoding)
+        assert len(ingest_path(tmp_path / name)) == 1, name
+
+
 def test_zero_deps_and_zero_cycles_for_new_modules():
     repo_root = Path(__file__).resolve().parents[1]
     code = """

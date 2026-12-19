@@ -424,7 +424,7 @@ def _extract_msg_text(msg: Mapping[str, Any]) -> str:
         parts = []
         for blk in c:
             if isinstance(blk, dict):
-                parts.append(str(blk.get("text") or blk.get("content") or ""))
+                parts.append(_extract_msg_text(blk))
             elif isinstance(blk, str):
                 parts.append(blk)
         return "\n".join(parts)
@@ -445,6 +445,9 @@ def analyze_trajectory(
 
     for msg in messages:
         role = str(msg.get("role") or msg.get("sender") or "unknown")
+        content = msg.get("content")
+        if isinstance(content, list) and any(isinstance(blk, dict) and blk.get("type") == "tool_result" for blk in content):
+            role = "tool"  # in Claude's format, what a tool answered is a message of the user
         txt = _extract_msg_text(msg)
         v = wd.observe(role, txt)
         if v.status == "trip" and first_trip_turn is None:
@@ -489,7 +492,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    except ValueError as exc:
+        print(f"error: {args.trajectory_json} is not JSON: {exc}", file=sys.stderr)
+        return 1
     msgs = raw["messages"] if isinstance(raw, dict) and "messages" in raw else raw
+    if not isinstance(msgs, list) or not all(isinstance(msg, dict) for msg in msgs):
+        print(f"error: {args.trajectory_json} holds no list of messages", file=sys.stderr)
+        return 1
     cfg = WatchdogConfig(
         max_assistant_turns=args.max_turns,
         max_stuck_tool_loops=args.max_stuck,

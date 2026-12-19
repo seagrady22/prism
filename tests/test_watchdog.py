@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from prism.watchdog import (
     TrajectoryWatchdog,
     WatchdogConfig,
@@ -82,6 +84,25 @@ def test_watchdog_trips_on_novelty_collapse_and_computes_saved_tokens(tmp_path: 
     assert rc == 2
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["tripped"] is True
+
+
+@pytest.mark.parametrize("answer", ["def rate(hours): return hours * 42", [{"type": "text", "text": "def rate(hours): return hours * 42"}]])
+def test_a_tool_that_answers_the_same_again_and_again_is_a_loop_in_claudes_format_too(answer: str | list[dict[str, str]]) -> None:
+    call = {"role": "assistant", "content": [{"type": "text", "text": "Reading it again."}, {"type": "tool_use", "name": "Read", "input": {}}]}
+    result = {"role": "user", "content": [{"type": "tool_result", "content": answer}]}
+    res = analyze_trajectory([call, result] * 4)
+    assert (res["verdict"]["status"], res["verdict"]["stuck_tool_loops"]) == ("trip", 3)
+    assert "last_tool: def rate(hours): return hours * 42" in res["state_packet_reset"]
+
+
+@pytest.mark.parametrize("content", ["Copying pay.txt", "", "42", '["a"]', '{"a": 1}'])
+def test_a_file_without_messages_ends_with_one_line_and_no_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    (tmp_path / "session.json").write_text(content, encoding="utf-8")
+    assert main([str(tmp_path / "session.json")]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("error: ") and "session.json" in error and error.count("\n") == 1
 
 
 def test_watchdog_ignores_edit_success_receipts() -> None:

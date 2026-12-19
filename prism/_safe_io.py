@@ -391,6 +391,13 @@ def read_text_file(path: str | Path) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def open_text(path: str | Path) -> TextIO:
+    """A large text file to read line by line, in UTF-8 or in the UTF-16 that PowerShell 5.1 writes with ``>``."""
+    with open(path, "rb") as fh:
+        encoding = _encoding_of(fh.read(4))
+    return open(path, encoding=encoding, errors="replace")
+
+
 def git_problem(repo: str | Path, commit: str = "HEAD") -> str:
     """Why git cannot read ``commit`` in ``repo``, in its own words, or "" if it can."""
     repo_str = str(repo)
