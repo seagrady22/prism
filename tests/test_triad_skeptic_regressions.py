@@ -791,3 +791,99 @@ def test_a_failed_worktree_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     run_tag_team(plan2, runner="cmd", cmd_template="none", execute=True, worktree_base=tmp_path / "trees2", state_dir=tmp_path / "state2", readonly=False)
     (board2,) = (tmp_path / "state2").rglob("board.jsonl")
     assert "stdout reason tail" in board2.read_text(encoding="utf-8")
+
+
+def test_add_worktree_hardening_dangling_symlink_partial_cleanup_and_bounded_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_add_worktree must preserve pre-existing files/dangling symlinks, never mask errors during cleanup,
+    clean up unregistered partial checkouts without pruning unrelated worktrees, and bound cleanup timeouts."""
+    from prism.tag_team import _add_worktree
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    real_run = subprocess.run
+    git_cfg = ["-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false"]
+    real_run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    real_run(["git", "-C", str(repo), "add", "."], check=True)
+    real_run(["git", "-C", str(repo), *git_cfg, "commit", "-qm", "init"], check=True)
+
+    trees = tmp_path / "trees"
+    trees.mkdir()
+
+    # 1. Pre-existing regular file and dangling symlink must NOT be claimed or deleted
+    existing_file = trees / "existing-file"
+    existing_file.write_text("keep\n", encoding="utf-8")
+    res_file = _add_worktree(str(repo), existing_file, "tag-team/r-file/w1", timeout=60)
+    assert res_file.returncode != 0
+    assert existing_file.is_file() and existing_file.read_text(encoding="utf-8") == "keep\n"
+
+    dangling = trees / "existing-dangling"
+    try:
+        dangling.symlink_to(tmp_path / "missing-target")
+    except OSError:
+        dangling = None
+    if dangling is not None:
+        res_link = _add_worktree(str(repo), dangling, "tag-team/r-link/w1", timeout=60)
+        assert res_link.returncode != 0
+        assert os.path.islink(dangling)
+
+    # 2. Non-git directory (rev-parse rc=128) must NOT invoke cleanup commands
+    not_repo = tmp_path / "not_repo"
+    not_repo.mkdir()
+    seen_nonrepo: list[list[str]] = []
+
+    def spy_nonrepo(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        seen_nonrepo.append(argv)
+        return real_run(argv, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("prism.tag_team.subprocess.run", spy_nonrepo)
+        res_nonrepo = _add_worktree(str(not_repo), trees / "never", "tag-team/r-no/w1", timeout=60)
+    assert res_nonrepo.returncode != 0
+    assert not any("remove" in a or ("branch" in a and "-D" in a) for a in seen_nonrepo)
+
+    # 3. Partial checkout (missing .git file) + cleanup TimeoutExpired must preserve original failure,
+    #    bound cleanup timeouts to <=30s, remove the failed dir + registration + branch, and preserve unrelated worktrees
+    other_wt = trees / "unrelated-wt"
+    real_run(["git", "-C", str(repo), "worktree", "add", "-b", "keep-other", str(other_wt), "HEAD"], check=True)
+    # Remove unrelated-wt's directory to verify global `git worktree prune` is NOT called
+    import shutil as _shutil
+
+    _shutil.rmtree(other_wt)
+
+    partial = trees / "partial-wt"
+    recorded_timeouts: list[tuple[str, object]] = []
+
+    def simulate_partial_and_remove_timeout(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        if "worktree" in argv and "add" in argv:
+            recorded_timeouts.append(("add", kw.get("timeout")))
+            real_run(argv, **kw)
+            # Break the worktree registration by deleting its .git pointer file
+            (partial / ".git").unlink()
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: checkout interrupted\n")
+        if "worktree" in argv and "remove" in argv:
+            recorded_timeouts.append(("remove", kw.get("timeout")))
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout", 30))
+        if "branch" in argv and "-D" in argv:
+            recorded_timeouts.append(("branch", kw.get("timeout")))
+        return real_run(argv, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("prism.tag_team.subprocess.run", simulate_partial_and_remove_timeout)
+        res_partial = _add_worktree(str(repo), partial, "tag-team/r-part/w1", timeout=120)
+
+    assert res_partial.returncode == 128
+    assert "checkout interrupted" in res_partial.stderr
+    assert ("add", 120) in recorded_timeouts
+    assert ("remove", 30.0) in recorded_timeouts
+    assert ("branch", 30.0) in recorded_timeouts
+    assert not os.path.lexists(partial)
+    assert real_run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "refs/heads/tag-team/r-part/w1"],
+        capture_output=True,
+    ).returncode == 1
+    wt_list = real_run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    assert "tag-team/r-part/w1" not in wt_list
+    assert "refs/heads/keep-other" in wt_list  # unrelated worktree registration untouched!
