@@ -13,18 +13,21 @@ Security invariants:
     growing-file OOM bypasses).
   - Deduplicates by ``(st_dev, st_ino)`` on the open descriptor.
 
-Also home to the UTF-8 switch for the standard streams that every command starts with.
+Also home to what every command starts and ends with: the UTF-8 switch for the standard streams,
+and an ending without a traceback.
 """
 from __future__ import annotations
 
 import codecs
+import errno
+import functools
 import io
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
-from typing import Callable, Iterable, Iterator, Sequence, TextIO
+from typing import Any, Callable, Iterable, Iterator, Sequence, TextIO
 
 __all__ = ["DEFAULT_MAX_SOURCE_BYTES", "read_text_file", "safe_read_regular_file", "safe_collect_source_files"]
 
@@ -96,6 +99,73 @@ def _utf8_output() -> None:
     for stream in (sys.stdout, sys.stderr):
         _utf8_stdio(stream, "backslashreplace")
     _allow_long_paths()
+
+
+_PIPE_ERRNOS = (errno.EPIPE, errno.EINVAL) if os.name == "nt" else (errno.EPIPE,)
+
+
+def _reader_has_left(exc: OSError) -> bool:
+    """Whether ``exc`` is from the program reading our stdout having gone, as ``head`` does once it has its lines."""
+    if exc.errno not in _PIPE_ERRNOS:
+        return False
+    try:
+        sys.stdout.flush()
+        print(flush=True)
+    except OSError as probe:
+        return probe.errno in _PIPE_ERRNOS  # Windows says EINVAL if it left between two writes
+    return False
+
+
+def _silence_stdout() -> None:
+    """Point stdout's file descriptor at the null device so Python's exit flush stays quiet."""
+    try:
+        stdout_fd = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, stdout_fd)
+    finally:
+        os.close(devnull)
+
+
+def ends_quietly(command: Callable[..., int]) -> Callable[..., int]:
+    """For a command's ``main``: no traceback when someone presses Ctrl+C, or when ``head`` has seen enough."""
+
+    @functools.wraps(command)
+    def run(*args: Any, **options: Any) -> int:
+        code = 1  # no success if the reader leaves before the command has its result
+        try:
+            code = command(*args, **options)
+            print(end="", flush=True)  # flush now, while we still hold `code`
+            return code
+        except KeyboardInterrupt:
+            if not getattr(sys.excepthook, "_prism_quiet_ctrl_c", False):
+                show = sys.excepthook
+
+                def _quiet_ctrl_c(kind: Any, exc: Any, tb: Any) -> None:
+                    if kind is not KeyboardInterrupt:
+                        show(kind, exc, tb)
+
+                _quiet_ctrl_c._prism_quiet_ctrl_c = True  # type: ignore[attr-defined]
+                sys.excepthook = _quiet_ctrl_c
+            raise  # Python then ends the way a shell expects after Ctrl+C
+        except SystemExit:
+            try:
+                print(end="", flush=True)
+            except OSError as exc:
+                if _reader_has_left(exc):
+                    _silence_stdout()
+                else:
+                    raise
+            raise
+        except OSError as exc:
+            if not _reader_has_left(exc):
+                raise
+            _silence_stdout()
+            return code
+
+    return run
 
 
 def _encoding_of(raw: bytes | bytearray) -> str:

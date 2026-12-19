@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _is_junction, _utf8_output, git_problem, read_text_file
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _is_junction, _utf8_output, ends_quietly, git_problem, read_text_file
 from prism._workers import Workers, find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
@@ -1940,6 +1940,7 @@ def format_comparison_table(results: Sequence[ReplayResult]) -> str:
     return "\n".join(lines)
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Counterfactual Prompt-Token Replay & Live Debugger.")

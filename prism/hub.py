@@ -48,7 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, _utf8_stdio, read_text_file
+from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, read_text_file
 from prism._workers import Workers, find_program, resolve_argv, split_command, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
@@ -1167,6 +1167,7 @@ def _run_ag_sdk_stdin() -> int:
     return 0
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Hub — Local Node Broker & Hyper CLI for Claude + Antigravity.")

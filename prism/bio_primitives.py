@@ -40,7 +40,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output, _utf8_stdio, read_text_file
+from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output, _utf8_stdio, ends_quietly, read_text_file
 from prism.eidophone import (
     blind_laplacian_poles,
     find_fiedler_hinge_scissors,
@@ -1096,6 +1096,7 @@ def splice_mixed_source(source: str, path: str = "") -> dict[str, Any]:
     }
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
     _utf8_output()
     ap = argparse.ArgumentParser(prog="python3 -m prism.bio_primitives", description="Bio-inspired Prism diagnostics.")

@@ -487,3 +487,119 @@ def test_worker_text_stdio_matches_parent_utf8_pipe(tmp_path: Path) -> None:
     assert (code2, err2) == (0, "")
     (log,) = (tmp_path / "tt_state").rglob("*.raw.log")
     assert log.read_text(encoding="utf-8").strip() == expected
+
+
+# --------------------------------------------------------------------------- ended early
+
+
+def _read_only(lines: int, cwd: Path, *argv: str) -> tuple[int, bytes]:
+    """Run Python, read some lines and leave, as ``head`` does: ``(exit code, stderr)``."""
+    env = {**os.environ, "PYTHONPATH": str(PRISM_ROOT)}
+    if lines == 0:
+        r_fd, w_fd = os.pipe()
+        os.close(r_fd)
+        try:
+            with subprocess.Popen([sys.executable, *argv], cwd=cwd, env=env, stdout=w_fd, stderr=subprocess.PIPE) as proc:
+                os.close(w_fd)
+                w_fd = -1
+                assert proc.stderr is not None
+                err = proc.stderr.read()
+            return proc.returncode, err
+        finally:
+            if w_fd >= 0:
+                os.close(w_fd)
+    with subprocess.Popen([sys.executable, *argv], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        assert proc.stdout is not None and proc.stderr is not None
+        assert all(proc.stdout.readline() for _ in range(lines))
+        proc.stdout.close()
+        err = proc.stderr.read()
+    return proc.returncode, err
+
+
+@pytest.mark.parametrize("lines", [0, 1], ids=["already gone", "after one line"])
+def test_a_reader_may_leave_before_the_end(tmp_path: Path, lines: int) -> None:
+    """``prism . | head`` is how people look at a large map."""
+    functions = "".join(f"def function_{n}(value):\n    return value\n" for n in range(4000))
+    (tmp_path / "large.py").write_text(functions, encoding="utf-8")
+
+    assert _read_only(lines, tmp_path, "-m", "prism", ".") == (1, b"")
+
+
+def test_a_check_keeps_its_result_though_nobody_reads_the_report(project: Path) -> None:
+    assert _read_only(0, project, "-m", "prism.watchdog", "trajectory.json") == (2, b"")
+
+
+@pytest.mark.parametrize("entry", ENTRY_POINTS)
+def test_ctrl_c_shows_no_traceback(tmp_path: Path, entry: str) -> None:
+    module, main = entry.split(":")
+    script = (
+        f"import sys\nimport {module} as command\n"
+        "def ctrl_c():\n    raise KeyboardInterrupt\n"
+        f"command._utf8_output = ctrl_c\nsys.exit(command.{main}([]))\n"
+    )
+
+    code, out, err = _spawn(tmp_path, "-c", script)
+
+    assert (out, err) == ("", "")
+    assert code in (-2, 0xC000013A)  # how POSIX and Windows mark a program that Ctrl+C ended
+
+
+@pytest.mark.skipif(not os.access("/dev/full", os.W_OK), reason="needs writable Linux /dev/full")
+def test_a_full_disk_is_still_an_error(tmp_path: Path) -> None:
+    env = {**os.environ, "PYTHONPATH": str(PRISM_ROOT)}
+    with open("/dev/full", "w") as full:
+        proc = subprocess.run([sys.executable, "-m", "prism", "--help"], cwd=tmp_path, env=env, stdout=full, stderr=subprocess.PIPE)
+
+    assert proc.returncode != 0 and b"No space left" in proc.stderr
+
+
+def test_ends_quietly_preserves_unrelated_oserror_and_interrupts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unrelated OSErrors must never emit stray stdout or be swallowed, and Ctrl+C must not be masked."""
+    import io
+    from prism._safe_io import ends_quietly
+
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+
+    @ends_quietly
+    def missing_file() -> int:
+        raise FileNotFoundError("no such file")
+
+    with pytest.raises(FileNotFoundError):
+        missing_file()
+    assert buf.getvalue() == ""
+
+    r_fd, w_fd = os.pipe()
+    os.close(r_fd)
+    broken = os.fdopen(w_fd, "w", buffering=8192)
+    monkeypatch.setattr(sys, "stdout", broken)
+    try:
+        @ends_quietly
+        def missing_while_piped() -> int:
+            raise FileNotFoundError("still missing")
+
+        with pytest.raises(FileNotFoundError):
+            missing_while_piped()
+
+        @ends_quietly
+        def ctrl_c_buffered() -> int:
+            print("buffered output", end="")
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            ctrl_c_buffered()
+
+        @ends_quietly
+        def exit_two_buffered() -> int:
+            print("buffered output", end="")
+            raise SystemExit(2)
+
+        with pytest.raises(SystemExit) as exc_info:
+            exit_two_buffered()
+        assert exc_info.value.code == 2
+    finally:
+        monkeypatch.undo()
+        try:
+            broken.close()
+        except OSError:
+            pass
