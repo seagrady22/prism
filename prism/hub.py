@@ -614,28 +614,11 @@ class NodeBroker:
                 cwd=self.repo_root,
                 start_new_session=True,
             )
-            try:
-                out_raw, err_raw = proc_p.communicate(input=packet, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                stop_worker(proc_p)
-                try:
-                    proc_p.communicate(timeout=5)
-                except Exception:
-                    pass
-                with self._lock:
-                    node.status = "error"
-                    node.found = f"worker timed out after {timeout:.0f}s"
-                return {
-                    "node_id": node_id,
-                    "status": "error",
-                    "returncode": -1,
-                    "found": node.found,
-                    "output_tail": "",
-                }
         except FileNotFoundError:
             with self._lock:
                 node.status = "error"
                 node.found = f"adapter executable not found: {argv[0]!r}"
+                node.output_tail = ""
             return {
                 "node_id": node_id,
                 "status": "error",
@@ -647,6 +630,43 @@ class NodeBroker:
             with self._lock:
                 node.status = "error"
                 node.found = f"worker could not run: {exc}"[:240]
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": 126,
+                "found": node.found,
+                "output_tail": "",
+            }
+        try:
+            out_raw, err_raw = proc_p.communicate(input=packet, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_worker(proc_p)
+            try:
+                proc_p.communicate(timeout=5)
+            except Exception:
+                pass
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker timed out after {timeout:.0f}s"
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": -1,
+                "found": node.found,
+                "output_tail": "",
+            }
+        except (OSError, ValueError) as exc:
+            stop_worker(proc_p)
+            try:
+                proc_p.communicate(timeout=5)
+            except Exception:
+                pass
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker could not run: {exc}"[:240]
+                node.output_tail = ""
             return {
                 "node_id": node_id,
                 "status": "error",

@@ -55,11 +55,19 @@ def _touch(path: Path, text: str = "") -> Path:
 def test_stop_worker_ends_the_worker_and_what_it_started(tmp_path: Path, server: socket.socket) -> None:
     script = _touch(tmp_path / "tree.py", TREE)
     proc = subprocess.Popen([sys.executable, str(script), str(server.getsockname()[1])], stdout=subprocess.PIPE, start_new_session=True)
-    links = [server.accept()[0] for _ in range(2)]
-    stop_worker(proc)
-    assert [_ended(link) for link in links] == [True, True]
-    assert proc.communicate(timeout=30)[0].split() == [b"halfway"]
-    stop_worker(proc)  # already gone: nothing to do, nothing to raise
+    links: list[socket.socket] = []
+    try:
+        links = [server.accept()[0] for _ in range(2)]
+        stop_worker(proc)
+        assert [_ended(link) for link in links] == [True, True]
+        assert proc.communicate(timeout=30)[0].split() == [b"halfway"]
+        stop_worker(proc)  # already gone: nothing to do, nothing to raise
+    finally:
+        stop_worker(proc)
+        if proc.poll() is None:
+            proc.wait(timeout=10)
+        for link in links:
+            link.close()
 
 
 @pytest.mark.parametrize("through", ["hub", "tag team"])
@@ -67,31 +75,39 @@ def test_a_worker_past_its_limit_is_stopped(tmp_path: Path, monkeypatch: pytest.
     script = _touch(tmp_path / "tree.py", TREE)
     argv = [sys.executable, str(script), str(server.getsockname()[1])]
     links: list[socket.socket] = []
+    procs: list[subprocess.Popen] = []
     communicate = subprocess.Popen.communicate
 
     def limit_reached_once_both_are_up(self, input=None, timeout=None):
         if str(script) in self.args and not links:
+            procs.append(self)
             links.extend(server.accept()[0] for _ in range(2))
             timeout = 0.2
         return communicate(self, input=input, timeout=timeout)
 
     monkeypatch.setattr(subprocess.Popen, "communicate", limit_reached_once_both_are_up)
-    if through == "hub":
-        broker = NodeBroker(tmp_path, state_dir=tmp_path / "state")
-        broker.add_node("N1", "slow")
-        res = broker.dispatch_node("N1", cmd_override=argv, timeout=90)
-        assert (res["status"], res["found"]) == ("error", "worker timed out after 90s")
-        assert broker.nodes["N1"].status == "error"
-    else:
-        _touch(tmp_path / "repo" / "a.py", "def f():\n    return 1\n")
-        plan = plan_tag_team(root=tmp_path / "repo", targets=["a.py"], task="audit", workers=1, budget_per_worker=1000)
-        cmd = " ".join(f'"{arg}"' for arg in argv)
-        res = run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "state", timeout_seconds=90)
-        (worker,) = res["results"]
-        assert (worker["ok"], worker["exit_code"], worker["error"]) == (False, 124, "Timed out after 90s")
-        (log,) = (tmp_path / "state").rglob("*.raw.log")
-        assert "halfway" in log.read_text(encoding="utf-8")  # what it said before it was stopped is kept
-    assert [_ended(link) for link in links] == [True, True]
+    try:
+        if through == "hub":
+            broker = NodeBroker(tmp_path, state_dir=tmp_path / "state")
+            broker.add_node("N1", "slow")
+            res = broker.dispatch_node("N1", cmd_override=argv, timeout=90)
+            assert (res["status"], res["found"]) == ("error", "worker timed out after 90s")
+            assert broker.nodes["N1"].status == "error"
+        else:
+            _touch(tmp_path / "repo" / "a.py", "def f():\n    return 1\n")
+            plan = plan_tag_team(root=tmp_path / "repo", targets=["a.py"], task="audit", workers=1, budget_per_worker=1000)
+            cmd = " ".join(f'"{arg}"' for arg in argv)
+            res = run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "state", timeout_seconds=90)
+            (worker,) = res["results"]
+            assert (worker["ok"], worker["exit_code"], worker["error"]) == (False, 124, "Timed out after 90s")
+            (log,) = (tmp_path / "state").rglob("*.raw.log")
+            assert "halfway" in log.read_text(encoding="utf-8")  # what it said before it was stopped is kept
+        assert [_ended(link) for link in links] == [True, True]
+    finally:
+        for p in procs:
+            stop_worker(p)
+        for link in links:
+            link.close()
 
 
 def test_hub_reports_a_worker_that_cannot_start(tmp_path: Path) -> None:
@@ -178,3 +194,145 @@ def test_a_batch_file_gets_its_arguments_unchanged_on_windows(tmp_path: Path, mo
     broker.add_node("N1", "t", agent="claude")
     assert broker.dispatch_node("N1", timeout=60)["status"] == "done"
     assert '[["-p", "--output-format", "text"]' in broker.nodes["N1"].output_tail
+
+
+def test_split_windows_handles_list2cmdline_roundtrips_and_unclosed_backslashes() -> None:
+    cases = [
+        ["tool", "C:\\my dir\\", "two words", 'a "quoted" arg', "C:\\end\\\\"],
+        ["tool", r'foo\"bar', r'a\\b\\"c', "", "after-empty"],
+        ["tool", r"\\", r"\\\"", 'a"b"c', 'x" "y', 'a "', r"\\server\share\dir\\"],
+    ]
+    for parts in cases:
+        assert _split_windows(subprocess.list2cmdline(parts)) == parts
+    # Linear-time even on long unclosed backslash runs (no regex backtracking)
+    with pytest.raises(ValueError, match="No closing quotation"):
+        _split_windows('"' + "\\" * 20000)
+
+
+def test_npm_target_strips_doubled_separators_and_checks_node_shims(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools, shims = tmp_path / "tools", tmp_path / "shims"
+    app = _touch(tools / "lib" / "app.js")
+    shim = _touch(tools / "tool.cmd", '@"%~dp0\\\\lib\\app.js" %*\r\n')
+    real_node = _touch(shims / "bin" / "node.exe")
+    chained_node_cmd = _touch(shims / "node.cmd", '@"%~dp0\\bin\\node.exe" %*\r\n')
+    opaque_node_cmd = _touch(shims / "opaque.cmd", "@echo nope %*\r\n")
+
+    # Doubled backslash stays anchored inside tools/, and chained node.cmd resolves to node.exe
+    monkeypatch.setattr(_workers, "find_program", lambda name: str(chained_node_cmd) if name == "node" else None)
+    assert _npm_target(str(shim)) == [str(real_node), str(app)]
+
+    # Opaque node.cmd must NOT be returned as a direct list (falls back cleanly to batch checks)
+    monkeypatch.setattr(_workers, "find_program", lambda name: str(opaque_node_cmd) if name == "node" else None)
+    assert _npm_target(str(shim)) is None
+
+    # Recursion depth boundary (> 2) terminates cleanly
+    c3 = _touch(shims / "c3.cmd", '@"%~dp0\\bin\\node.exe" %*\r\n')
+    c2 = _touch(shims / "c2.cmd", '@"%~dp0\\c3.cmd" %*\r\n')
+    c1 = _touch(shims / "c1.cmd", '@"%~dp0\\c2.cmd" %*\r\n')
+    c0 = _touch(shims / "c0.cmd", '@"%~dp0\\c1.cmd" %*\r\n')
+    assert _npm_target(str(c1)) == [str(real_node)]  # depth 0 -> 1 -> 2
+    assert _npm_target(str(c0)) is None  # depth 3 exceeds cap
+
+
+def test_resolve_argv_rejects_empty_command() -> None:
+    for bad in ([], [""]):
+        with pytest.raises(ValueError, match="empty"):
+            resolve_argv(bad)
+
+
+@pytest.mark.parametrize("exc_cls", [ValueError, OSError, FileNotFoundError])
+def test_hub_stops_worker_on_communicate_errors_and_clears_stale_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: socket.socket, exc_cls: type[Exception],
+) -> None:
+    script = _touch(tmp_path / "tree.py", TREE)
+    argv = [sys.executable, str(script), str(server.getsockname()[1])]
+    links: list[socket.socket] = []
+    procs: list[subprocess.Popen] = []
+    real_communicate = subprocess.Popen.communicate
+
+    def fail_once_both_are_up(self, input=None, timeout=None):
+        if str(script) in self.args and not links:
+            procs.append(self)
+            links.extend(server.accept()[0] for _ in range(2))
+            raise exc_cls("simulated communicate failure")
+        return real_communicate(self, input=input, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", fail_once_both_are_up)
+    broker = NodeBroker(tmp_path, state_dir=tmp_path / "state")
+    broker.add_node("N1", "prev")
+    broker.nodes["N1"].output_tail = "stale previous output"
+    try:
+        res = broker.dispatch_node("N1", cmd_override=argv, timeout=30)
+        assert res["status"] == "error"
+        assert res["returncode"] == 126
+        assert broker.nodes["N1"].output_tail == ""
+        assert len(links) == 2
+        assert [_ended(link) for link in links] == [True, True]
+    finally:
+        for p in procs:
+            stop_worker(p)
+            if p.poll() is None:
+                p.wait(timeout=10)
+        for link in links:
+            link.close()
+
+
+def test_tag_team_handles_resolve_errors_and_preserves_timeout_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _touch(tmp_path / "repo" / "a.py", "def f():\n    return 1\n")
+    plan = plan_tag_team(root=tmp_path / "repo", targets=["a.py"], task="audit", workers=1, budget_per_worker=1000)
+
+    # 1. resolve_argv ValueError (e.g. batch refusal) returns clean worker error exit_code=1
+    monkeypatch.setattr("prism.tag_team.resolve_argv", lambda argv: (_ for _ in ()).throw(ValueError("cmd.exe would change")))
+    res_err = run_tag_team(plan, runner="cmd", cmd_template="fake", execute=True, state_dir=tmp_path / "s1", timeout_seconds=10)
+    (w_err,) = res_err["results"]
+    assert (w_err["ok"], w_err["exit_code"]) == (False, 1)
+    assert "ValueError" in w_err["error"]
+
+    # 2. If post-kill communicate() raises a second TimeoutExpired with bytes, prefer newer partial bytes
+    monkeypatch.setattr("prism.tag_team.resolve_argv", lambda argv: argv)
+    calls = {"n": 0}
+
+    class _FakeProcRetryTimeout:
+        pid = 999999
+        returncode = None
+
+        def communicate(self, input=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise subprocess.TimeoutExpired(cmd=["fake"], timeout=timeout, output=b"saved\n", stderr=b"err1\n")
+            raise subprocess.TimeoutExpired(cmd=["fake"], timeout=timeout, output=b"saved\nmore\xff\n", stderr=b"err1\nerr2\n")
+
+        def poll(self):
+            return -9
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr("prism.tag_team.subprocess.Popen", lambda *a, **k: _FakeProcRetryTimeout())
+    monkeypatch.setattr("prism.tag_team.stop_worker", lambda proc: None)
+    res_to = run_tag_team(plan, runner="cmd", cmd_template="fake", execute=True, state_dir=tmp_path / "s2", timeout_seconds=5)
+    (w_to,) = res_to["results"]
+    assert (w_to["ok"], w_to["exit_code"]) == (False, 124)
+    (log,) = (tmp_path / "s2").rglob("*.raw.log")
+    txt = log.read_text(encoding="utf-8")
+    assert "saved\nmore\ufffd" in txt and "err1\nerr2" in txt
+
+    # 3. If post-kill communicate() fails with OSError, first TimeoutExpired bytes still survive
+    calls["n"] = 0
+
+    class _FakeProcRetryOSError(_FakeProcRetryTimeout):
+        def communicate(self, input=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise subprocess.TimeoutExpired(cmd=["fake"], timeout=timeout, output=b"first only\n", stderr=b"e0\n")
+            raise OSError("pipe broken")
+
+    monkeypatch.setattr("prism.tag_team.subprocess.Popen", lambda *a, **k: _FakeProcRetryOSError())
+    res_to2 = run_tag_team(plan, runner="cmd", cmd_template="fake", execute=True, state_dir=tmp_path / "s3", timeout_seconds=5)
+    (w_to2,) = res_to2["results"]
+    assert (w_to2["ok"], w_to2["exit_code"]) == (False, 124)
+    (log2,) = (tmp_path / "s3").rglob("*.raw.log")
+    txt2 = log2.read_text(encoding="utf-8")
+    assert "first only" in txt2 and "e0" in txt2

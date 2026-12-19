@@ -510,13 +510,20 @@ def run_tag_team(
             )
             try:
                 stdout_txt, stderr_txt = proc.communicate(input=w.brief_text, timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as exc:
                 # Kill everything it started too, so a prism-mcp grandchild never holds the pipes open
                 stop_worker(proc)
                 try:
                     part_out, part_err = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired as exc2:
+                    raw_out_exc = exc2.output if exc2.output is not None else exc.output
+                    raw_err_exc = exc2.stderr if exc2.stderr is not None else exc.stderr
+                    part_out = raw_out_exc.decode("utf-8", errors="replace") if isinstance(raw_out_exc, bytes) else (raw_out_exc or "")
+                    part_err = raw_err_exc.decode("utf-8", errors="replace") if isinstance(raw_err_exc, bytes) else (raw_err_exc or "")
                 except Exception:
-                    part_out, part_err = "", ""
+                    raw_out_exc, raw_err_exc = exc.output, exc.stderr
+                    part_out = raw_out_exc.decode("utf-8", errors="replace") if isinstance(raw_out_exc, bytes) else (raw_out_exc or "")
+                    part_err = raw_err_exc.decode("utf-8", errors="replace") if isinstance(raw_err_exc, bytes) else (raw_err_exc or "")
                 (base_state / f"{w.worker_id}.raw.log").write_text(
                     (part_out or "") + ("\n--- STDERR ---\n" + part_err if part_err else ""),
                     encoding="utf-8",
