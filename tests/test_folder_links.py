@@ -39,6 +39,13 @@ def project(tmp_path: Path) -> Path:
 PY_ONLY = {"skip_dirs": frozenset(), "allowed_suffixes": {".py"}}
 
 
+def _rel_posix(project: Path, entry: Any) -> str:
+    p = Path(entry)
+    if p.is_absolute():
+        return Path(os.path.relpath(os.path.abspath(p), os.path.abspath(project))).as_posix()
+    return p.as_posix()
+
+
 @pytest.mark.parametrize(
     "walk",
     [
@@ -52,7 +59,7 @@ PY_ONLY = {"skip_dirs": frozenset(), "allowed_suffixes": {".py"}}
     ],
 )
 def test_a_walk_lists_each_file_of_the_project_once(project: Path, walk: Callable[[Path], Any]) -> None:
-    assert sorted(Path(file).name for file in walk(project) if str(file).endswith(".py")) == ["app.py", "b.py"]
+    assert sorted(_rel_posix(project, file) for file in walk(project) if str(file).endswith(".py")) == ["app.py", "sub/b.py"]
 
 
 def test_counts_leave_linked_folders_out(project: Path) -> None:
@@ -63,3 +70,35 @@ def test_counts_leave_linked_folders_out(project: Path) -> None:
 
 def test_one_unreadable_path_behind_a_loop_stops_no_analyzer(project: Path) -> None:
     assert safe_collect_source_files([project], **PY_ONLY)[1] == []
+
+
+def test_junction_pruning_logic_runs_on_every_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify the Windows junction check directly even on POSIX CI."""
+    import stat as _stat
+    import types
+    from prism._safe_io import walk_folders
+
+    root = tmp_path / "proj"
+    (root / "real").mkdir(parents=True)
+    (root / "junc").mkdir()
+    (root / "real" / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "junc" / "skip.py").write_text("x = 2\n", encoding="utf-8")
+
+    orig_lstat = os.lstat
+    tag = getattr(_stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(_stat, "IO_REPARSE_TAG_MOUNT_POINT", tag, raising=False)
+    monkeypatch.setattr(
+        os,
+        "lstat",
+        lambda p: types.SimpleNamespace(
+            st_reparse_tag=tag if os.path.basename(str(p)) == "junc" else 0,
+            st_mode=orig_lstat(p).st_mode,
+        ),
+    )
+    found = [
+        os.path.relpath(os.path.join(here, fn), str(root)).replace("\\", "/")
+        for here, _, files in walk_folders(str(root))
+        for fn in files
+    ]
+    assert found == ["real/ok.py"]

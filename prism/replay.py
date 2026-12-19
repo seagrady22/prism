@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _utf8_output, git_problem, read_text_file
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _is_junction, _utf8_output, git_problem, read_text_file
 from prism._workers import find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
@@ -517,14 +517,14 @@ def _gold_files(repo: Path, gold_commit: str) -> set[str]:
 
 
 def _remove_tree(root: Path) -> None:
-    """Delete a folder, making read-only entries writable without ever following symlinks."""
+    """Delete a folder, making read-only entries writable without ever following symlinks or junctions."""
     root_abs = Path(os.path.abspath(root))
 
     def _make_writable(p: str) -> None:
         if not p:
             return
         p_abs = Path(os.path.abspath(p))
-        if not p_abs.is_relative_to(root_abs) or os.path.islink(p):
+        if not p_abs.is_relative_to(root_abs) or os.path.islink(p) or _is_junction(p):
             return
         mode = 0o700 if os.path.isdir(p) else (stat.S_IWRITE | stat.S_IREAD)
         os.chmod(p, mode)
