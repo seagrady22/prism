@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from prism.hub import MAX_BODY_BYTES, TOKEN_HEADER, NodeBroker, make_http_server
+from prism.hub import MAX_BODY_BYTES, TOKEN_HEADER, NodeBroker, main as hub_main, make_http_server
 
 PRISM_ROOT = Path(__file__).resolve().parents[1]
 ROUTES = [
@@ -178,6 +178,20 @@ def test_the_hub_binds_loopback_only(tmp_path):
     broker = NodeBroker(PRISM_ROOT, state_dir=tmp_path / "state")
     with pytest.raises(ValueError, match="loopback"):
         make_http_server(broker, host="0.0.0.0", port=0)
+
+
+def test_a_second_hub_does_not_take_the_port_of_a_running_one(tmp_path):
+    """Windows lets it, unless told otherwise. Then both run, and the first gets every request meant for the second."""
+    first = make_http_server(NodeBroker(tmp_path / "one"), port=0)
+    port = first.server_address[1]
+    try:
+        with pytest.raises(OSError):
+            make_http_server(NodeBroker(tmp_path / "two"), port=port)
+        with pytest.raises(SystemExit, match=f"cannot start on port {port}"):
+            hub_main(["serve", "--repo", str(tmp_path / "two"), "--port", str(port)])
+    finally:
+        first.server_close()
+    make_http_server(NodeBroker(tmp_path / "two"), port=port).server_close()  # free again at once
 
 
 def test_the_state_dir_keeps_itself_out_of_git(tmp_path):
