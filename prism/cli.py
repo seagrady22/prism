@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sys
@@ -481,6 +482,33 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _server_command() -> list[str]:
+    """Start this install's server without importing anything from the folder it is started in."""
+    here = Path(sys.executable).parent
+    if os.name == "nt":  # no PATH search: on Windows it starts in the current folder
+        places = (here / "prism-mcp.exe", here / "Scripts" / "prism-mcp.exe")
+        found = next((str(place) for place in places if place.is_file()), None)
+    else:
+        found = str(here / "prism-mcp") if (here / "prism-mcp").is_file() else shutil.which("prism-mcp")
+    if found:
+        return [found]
+    return [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-m", "prism.mcp_server"]
+
+
+def _quote_for_windows(arg: str) -> str:
+    """Quote one argument so cmd and PowerShell both pass it on unchanged."""
+    if arg != "--" and re.fullmatch(r"[\w.:\\/-]+", arg):  # PowerShell drops a bare -- before a tool npm installed
+        return arg
+    if "$" in arg:  # PowerShell fills in a $name between double quotes; cmd has no quotes to prevent that
+        return "'%s'" % arg.replace("'", "''")
+    return '"%s"' % arg.rstrip("\\")
+
+
+def _paste_line(args: Sequence[str], *, windows: bool = os.name == "nt") -> str:
+    """The command to paste into a terminal."""
+    return " ".join(map(_quote_for_windows, args)) if windows else shlex.join(args)
+
+
 def render_mcp_config(
     root: str | Path | Sequence[str | Path] = ".",
     *,
@@ -491,17 +519,13 @@ def render_mcp_config(
     roots = [root] if isinstance(root, (str, os.PathLike)) else root
     if not roots:
         raise ValueError("Specify at least one workspace root")
-    sibling_bin = Path(sys.executable).parent / "prism-mcp"
-    prism_mcp_bin = str(sibling_bin) if sibling_bin.is_file() else shutil.which("prism-mcp")
-    cmd = prism_mcp_bin or sys.executable
-    args = [] if prism_mcp_bin else ["-m", "prism.mcp_server"]
+    cmd, *args = _server_command()
     for folder in roots:
         args.extend(["--root", str(Path(folder).resolve())])
     if audit_log:
         args.extend(["--audit-log", str(Path(audit_log).expanduser())])
-    launch = shlex.join([cmd, *args])
-    claude_cmd = f"claude mcp add prism -- {launch}"
-    codex_cmd = f"codex mcp add prism -- {launch}"
+    claude_cmd = _paste_line(["claude", "mcp", "add", "prism", "--", cmd, *args])
+    codex_cmd = _paste_line(["codex", "mcp", "add", "prism", "--", cmd, *args])
 
     mcp_json = json.dumps(
         {"mcpServers": {"prism": {"command": cmd, "args": args}}},

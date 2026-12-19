@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import ast
+import base64
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -11,7 +13,7 @@ import sys
 
 import pytest
 
-from prism.cli import format_xray_report, main as cli_main, render_mcp_config, run_repo_xray
+from prism.cli import _paste_line, _server_command, format_xray_report, main as cli_main, render_mcp_config, run_repo_xray
 from prism.mcp_server import PrismMCPServer
 from prism.skeleton import SUPPORTED_SKELETON_SUFFIXES
 
@@ -104,11 +106,19 @@ def test_prism_mcp_config_and_backward_compat_skeleton(tmp_path: Path, capsys) -
     assert "greet" in out
 
 
+NO_REPO_IMPORTS = ["-P"] if sys.version_info >= (3, 11) else []
+
+
+def _words(line: str) -> list[str]:
+    """What a shell passes on: sh on POSIX, cmd or PowerShell on Windows."""
+    return shlex.split(line) if os.name != "nt" else [word.strip('"') for word in shlex.split(line, posix=False)]
+
+
 @pytest.mark.parametrize("use_binary", [True, False])
 def test_mcp_config_preserves_three_roots(tmp_path: Path, monkeypatch, capsys, use_binary: bool) -> None:
     # Exercise both launchers independently of what is installed on this machine.
     python = tmp_path / "test python"
-    binary = tmp_path / "prism-mcp"
+    binary = tmp_path / ("prism-mcp.exe" if os.name == "nt" else "prism-mcp")
     monkeypatch.setattr(sys, "executable", str(python))
     monkeypatch.setattr("prism.cli.shutil.which", lambda _: None)
     if use_binary:
@@ -120,17 +130,66 @@ def test_mcp_config_preserves_three_roots(tmp_path: Path, monkeypatch, capsys, u
     flags = [arg for folder in roots for arg in ("--root", str(folder.resolve()))]
     flags.extend(["--audit-log", str(audit)])
     command = str(binary if use_binary else python)
-    args = flags if use_binary else ["-m", "prism.mcp_server", *flags]
+    args = flags if use_binary else [*NO_REPO_IMPORTS, "-m", "prism.mcp_server", *flags]
 
     assert cli_main(["mcp-config", *flags]) == 0
     output = capsys.readouterr().out
     for client in ("claude", "codex"):
         line = next(s for s in output.splitlines() if s.startswith(f"{client} mcp add "))
-        assert shlex.split(line) == [client, "mcp", "add", "prism", "--", command, *args]
+        assert _words(line) == [client, "mcp", "add", "prism", "--", command, *args]
     toml_args = next(s for s in output.splitlines() if s.startswith("args = "))
     assert json.loads(toml_args.removeprefix("args = ")) == args
     config = json.loads(output[output.index("{\n"):])
     assert config["mcpServers"]["prism"] == {"command": command, "args": args}
+
+
+def test_the_windows_setup_line_suits_cmd_and_powershell() -> None:
+    args = ["claude", "mcp", "add", "prism", "--", "C:\\my tools\\prism-mcp.exe", "--root", "C:\\three's repo", "--root", "D:\\"]
+    assert _paste_line(args, windows=True) == (
+        'claude mcp add prism "--" "C:\\my tools\\prism-mcp.exe" --root "C:\\three\'s repo" --root D:\\'
+    )
+    # Between double quotes PowerShell would fill in $HOME, and share another folder than the one asked for.
+    assert _paste_line(["C:\\it's $HOME"], windows=True) == "'C:\\it''s $HOME'"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="runs cmd and PowerShell")
+@pytest.mark.parametrize("shell", ["cmd", "powershell"])
+def test_the_setup_line_reaches_a_client_installed_with_npm_on_windows(tmp_path: Path, monkeypatch, shell: str) -> None:
+    roots = [tmp_path / "one", tmp_path / "three's (repo) & co"]
+    echo = tmp_path / "echo.py"
+    echo.write_text("import json, sys\nprint('GOT' + json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" "{echo}" %*\r\n', encoding="utf-8")
+    (tmp_path / "claude.ps1").write_text(f'& "{sys.executable}" "{echo}" $args\r\n', encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    line = render_mcp_config(roots, client="claude")
+    if shell == "cmd":
+        proc = subprocess.run(["cmd", "/d", "/q"], input=line + "\n", capture_output=True, text=True, timeout=60)
+    else:
+        script = base64.b64encode(line.encode("utf-16-le")).decode("ascii")
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", script],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+    got = next((json.loads(out.split("GOT", 1)[1]) for out in proc.stdout.splitlines() if "GOT[" in out), proc.stderr)
+    shared = [arg for root in roots for arg in ("--root", str(root.resolve()))]
+    assert got == ["mcp", "add", "prism", "--", *_server_command(), *shared]
+
+
+@pytest.mark.skipif(not NO_REPO_IMPORTS, reason="python -P is new in 3.11")
+def test_the_printed_server_does_not_run_code_from_the_repo(tmp_path: Path, monkeypatch) -> None:
+    """A client starts the server inside the repo, and ``python -m`` alone would import the repo's json.py."""
+    (tmp_path / "json.py").write_text("raise SystemExit('the repo ran its own code')\n", encoding="utf-8")
+    monkeypatch.setattr("prism.cli.shutil.which", lambda _: None)
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "executable", str(tmp_path / "python"))
+        command = _server_command()
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    proc = subprocess.run(
+        [sys.executable, *command[1:], "--root", str(tmp_path)],
+        cwd=tmp_path, env=env, input=json.dumps(hello) + "\n", capture_output=True, text=True, timeout=60,
+    )
+    assert '"serverInfo"' in proc.stdout, proc.stderr
 
 
 def test_mcp_config_rejects_empty_root_list() -> None:

@@ -7,6 +7,7 @@ and Eidophone/Timelapse.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -138,7 +139,7 @@ def test_cli_render_mcp_config_quotes_spaces_and_xray_max_files(tmp_path: Path) 
     spaced = tmp_path / "my repo with spaces"
     spaced.mkdir()
     rendered = render_mcp_config(spaced, client="all")
-    quoted = shlex.quote(str(spaced.resolve()))
+    quoted = f'"{spaced.resolve()}"' if os.name == "nt" else shlex.quote(str(spaced.resolve()))
     assert quoted in rendered
 
     # max_files=1 must not ZeroDivisionError
