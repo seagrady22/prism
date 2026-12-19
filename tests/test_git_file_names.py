@@ -23,6 +23,7 @@ def _git(repo: Path, *args: str) -> str:
 def repo(tmp_path: Path) -> Path:
     """Both files change together in four commits."""
     _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.quotepath", "true")  # ensure global user config cannot mask regressions
     for step in range(4):
         for name in NAMES:
             (tmp_path / name).write_text(f"def f(x):\n    return x + {step}\n", encoding="utf-8")

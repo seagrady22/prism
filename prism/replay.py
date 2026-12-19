@@ -489,22 +489,33 @@ def _gold_files(repo: Path, gold_commit: str) -> set[str]:
 
 
 def _remove_tree(root: Path) -> None:
-    """Delete a folder. Git's object files are read-only, and Windows deletes those only once they are writable."""
-    if os.name != "nt":
-        shutil.rmtree(root, ignore_errors=True)
-        return
+    """Delete a folder, making read-only entries writable without ever following symlinks."""
+    root_abs = Path(os.path.abspath(root))
+
+    def _make_writable(p: str) -> None:
+        if not p:
+            return
+        p_abs = Path(os.path.abspath(p))
+        if not p_abs.is_relative_to(root_abs) or os.path.islink(p):
+            return
+        mode = 0o700 if os.path.isdir(p) else (stat.S_IWRITE | stat.S_IREAD)
+        os.chmod(p, mode)
 
     def retry(delete: Any, path: str, _error: Any) -> None:
         try:
-            os.chmod(path, stat.S_IWRITE)
+            _make_writable(os.path.dirname(path))
+            _make_writable(path)
             delete(path)
         except OSError:
             pass
 
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(root, onexc=retry)
-    else:
-        shutil.rmtree(root, onerror=retry)
+    for _ in range(2):
+        if not root.exists() and not root.is_symlink():
+            return
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(root, onexc=retry)
+        else:
+            shutil.rmtree(root, onerror=retry)
 
 
 def _materialize_hermetic_snapshot(
@@ -1034,7 +1045,7 @@ def _build_stage2_reset_prompt(
     """Build a fresh-context Stage-2 continuation prompt from Stage 1's State-Packet Reset + optional Prism map."""
     try:
         diff_stat = subprocess.check_output(
-            ["git", "-C", str(wt_dir), "diff", "--stat"], encoding="utf-8", errors="replace"
+            [*GIT_PLAIN_NAMES, "-C", str(wt_dir), "diff", "--stat"], encoding="utf-8", errors="replace"
         ).strip()
     except subprocess.CalledProcessError:
         diff_stat = ""
