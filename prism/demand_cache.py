@@ -55,7 +55,7 @@ __all__ = [
     "encode_negative_gap_runs",
 ]
 
-PARSER_CACHE_VERSION = "prism-skel-v404"
+PARSER_CACHE_VERSION = "prism-skel-v405"
 
 _COMMENT_LINE_RX = re.compile(r"^\s*(?://|#|/\*|\*/|\*)")
 _WS_RUN_RX = re.compile(r"\s+")
