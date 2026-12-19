@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from prism import autocomplete, bands
+from prism import autocomplete, bands, cli, llm_anatomy
 from prism.autocomplete import scan_open_triads
 from prism.build_planner import compute_blast_cone, plan_minimal_builds, plan_repo_tickets
 from prism.eidophone import (
@@ -375,6 +375,22 @@ def test_the_repo_audit_builds_the_graph_once_unless_it_left_files_out(tmp_path:
     assert not built
     audit_triad_repo_spectral(tmp_path, max_files=2)  # the triad scan has a limit of its own, and sees every file
     assert len(built) == 1
+
+
+def test_xray_reads_each_skeleton_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sources = {"pay.py": "def pay(hours):\n    return hours * 2\n", "run.ps1": "function Get-Total {\n  42\n}\n", "notes.md": "# Plan\n\nText\n", "empty.py": "# a\n"}
+    for name, text in sources.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    read: list[str] = []
+    extract = llm_anatomy.extract_skeleton
+    monkeypatch.setattr(llm_anatomy, "extract_skeleton", lambda source, path: read.append(path) or extract(source, path))
+    cli.run_repo_xray(tmp_path, include_llm=False)
+    assert sorted(read) == sorted(sources)
+    # Entries that are there already give the same figures
+    events = {path: llm_anatomy.extract_llm_skeleton(text, path, reclassify_bands=False) for path, text in sources.items()}
+    density = llm_anatomy.measure_compression_density
+    for hint in ("", "eval"):
+        assert density(sources, vertex_hint=hint, events_by_path=events) == density(sources, vertex_hint=hint)
 
 
 def test_the_spectrum_classifies_each_word_once(monkeypatch: pytest.MonkeyPatch) -> None:

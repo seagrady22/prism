@@ -299,13 +299,13 @@ def run_repo_xray(
 
     left_out = _nothing_left_out()
     sources = _collect_xray_sources(root, max_files=max_files, left_out=left_out)
-    compression = measure_compression_density(sources, hydrate_sample_n=12)
-
-    # Structural & security scars
     events_by_path = {
         p: extract_llm_skeleton(src, p, reclassify_bands=False)
         for p, src in sources.items()
     }
+    compression = measure_compression_density(sources, hydrate_sample_n=12, events_by_path=events_by_path)
+
+    # Structural & security scars
     non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
     policy_scars = scan_policy_scars(sources, max_findings=10)
     python_not_read: list[str] = []
