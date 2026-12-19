@@ -724,6 +724,36 @@ def test_a_worker_gets_a_network_folder_by_its_drive_letter(monkeypatch: pytest.
     assert started == []
 
 
+def test_network_folder_edge_cases_and_plain_form_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prism import _safe_io
+
+    # _plain_form requires an ASCII drive letter and _leave_the_long_form tolerates OSError from getcwd()
+    monkeypatch.setattr(os.path, "samefile", lambda one, other: True)
+    assert _safe_io._plain_form(r"\\?\1:\shop") == r"\\?\1:\shop"
+    assert _safe_io._plain_form("\\\\?\\é:\\shop") == "\\\\?\\é:\\shop"
+    assert _safe_io._plain_form(r"\\?\unc\server\share\shop") == r"\\server\share\shop"
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "name", "nt")
+        mp.setattr(os, "getcwd", lambda: (_ for _ in ()).throw(OSError("cwd gone")))
+        _safe_io._leave_the_long_form()
+
+    # Local extended-length \\?\C:\shop. must NOT be misclassified as an unmapped UNC network share
+    monkeypatch.setattr(os.path, "samefile", lambda one, other: False)
+    monkeypatch.setattr(
+        _workers,
+        "_network_drives",
+        lambda: [("Y:", r"\\server\share\\"), ("Z:", r"\\server\share\sub")],
+    )
+    assert _workers._folder_to_work_in(r"\\?\C:\shop.", batch_file=True) == r"\\?\C:\shop."
+    # Longest-prefix match + trailing backslash normalization + forward-slash UNC + long-form UNC fallback
+    assert _workers._folder_to_work_in(r"\\server\share\sub\app", batch_file=True) == r"Z:\app"
+    assert _workers._folder_to_work_in(r"\\server\share\other", batch_file=True) == r"Y:\other"
+    assert _workers._folder_to_work_in("//server/share/sub/app", batch_file=True) == r"Z:\app"
+    assert _workers._folder_to_work_in(r"\\?\UNC\server\share\sub\app", batch_file=True) == r"Z:\app"
+    with pytest.raises(OSError, match=re.escape(r'net use * "\\other\share"')):
+        _workers._folder_to_work_in(r"\\?\UNC\other\share\app", batch_file=True)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="runs a real batch file")
 def test_a_batch_file_works_in_the_project_not_in_the_windows_folder(tmp_path: Path) -> None:
     tool = _touch(tmp_path / "where.cmd", "@cd\r\n")

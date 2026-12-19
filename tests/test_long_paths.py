@@ -17,18 +17,27 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="only Windows has this l
 PRISM_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _long(path: Path) -> str:
+    text = str(path)
+    if text.startswith("\\\\?\\"):
+        return text
+    if text.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + text[2:]
+    return "\\\\?\\" + text
+
+
 @pytest.fixture
 def project(tmp_path: Path):
     """Two files. The path of deep.py is over 260 characters long, which git can check out."""
     (tmp_path / "app.py").write_text("def near(x):\n    return x\n", encoding="utf-8")
-    folder = "\\\\?\\" + str(tmp_path.joinpath(*["a_folder_with_a_rather_long_name"] * 8))
+    folder = _long(tmp_path.joinpath(*["a_folder_with_a_rather_long_name"] * 8))
     os.makedirs(folder)
     with open(folder + "\\deep.py", "w", encoding="utf-8") as out:
         out.write("def far(x):\n    return x\n")
     try:
         yield tmp_path
     finally:
-        shutil.rmtree("\\\\?\\" + str(tmp_path / "a_folder_with_a_rather_long_name"), ignore_errors=True)
+        shutil.rmtree(_long(tmp_path / "a_folder_with_a_rather_long_name"), ignore_errors=True)
 
 
 def _run(project: Path, *argv: str, stdin: str = "") -> str:
@@ -45,13 +54,13 @@ def test_commands_read_a_file_with_a_long_path(project: Path) -> None:
 
 def test_a_project_opened_in_the_long_form_is_read_like_any_other(project: Path) -> None:
     r"""Rust's ``canonicalize`` returns ``\\?\C:\shop``. A program started in a folder of that form finds neither ``.`` nor ``..``."""
-    opened = Path("\\\\?\\" + str(project))
+    opened = Path(_long(project))
     for argv in (["prism", "."], ["prism", f"..\\{project.name}\\app.py"], ["prism", f"..\\{project.name}\\*.py"], ["prism", "mcp-config"]):
         assert _run(opened, *argv) == _run(project, *argv)
 
 
 def test_a_folder_only_the_long_form_can_spell_is_not_mistaken_for_its_neighbour(tmp_path: Path) -> None:
-    shop = "\\\\?\\" + str(tmp_path / "shop")
+    shop = _long(tmp_path / "shop")
     os.mkdir(shop)
     os.mkdir(shop + ".")  # Windows drops a dot at the end, so C:\shop. is C:\shop
     try:

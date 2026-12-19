@@ -82,7 +82,7 @@ def _plain_form(folder: str) -> str:
     r"""``\\?\C:\shop`` as ``C:\shop``, and ``\\?\UNC\server\share`` as ``\\server\share``, if that is the same folder."""
     if folder[:8].upper() == "\\\\?\\UNC\\":
         plain = "\\\\" + folder[8:]
-    elif folder.startswith("\\\\?\\") and folder[5:7] == ":\\":
+    elif folder.startswith("\\\\?\\") and folder[4:5].isascii() and folder[4:5].isalpha() and folder[5:7] == ":\\":
         plain = folder[4:]
     else:
         return folder
@@ -97,7 +97,12 @@ def _leave_the_long_form() -> None:
 
     There Windows takes ``.`` and ``..`` for names, and finds nothing.
     """
-    here = os.getcwd() if os.name == "nt" else ""
+    if os.name != "nt":
+        return
+    try:
+        here = os.getcwd()
+    except OSError:
+        return
     plain = _plain_form(here)
     if plain != here:
         try:

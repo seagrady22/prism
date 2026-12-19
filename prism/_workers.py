@@ -117,11 +117,18 @@ def _network_drives() -> list[tuple[str, str]]:
 
         folder_of = ctypes.WinDLL("mpr").WNetGetConnectionW
         folder_of.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32))
+        folder_of.restype = ctypes.c_uint32
         for letter in string.ascii_uppercase:
             size = ctypes.c_uint32(1024)
             folder = ctypes.create_unicode_buffer(size.value)
-            if folder_of(f"{letter}:", folder, ctypes.byref(size)) == 0:
-                drives.append((f"{letter}:", folder.value))
+            rc = folder_of(f"{letter}:", folder, ctypes.byref(size))
+            if rc == 234 and size.value > 0:  # ERROR_MORE_DATA
+                folder = ctypes.create_unicode_buffer(size.value)
+                rc = folder_of(f"{letter}:", folder, ctypes.byref(size))
+            if rc == 0:
+                share = folder.value.rstrip("\\")
+                if share:
+                    drives.append((f"{letter}:", share))
     except (ImportError, AttributeError, OSError):
         pass
     return drives
@@ -134,14 +141,28 @@ def _folder_to_work_in(folder: str, *, batch_file: bool) -> str:
     tool works in either form, but what it starts through ``cmd.exe`` in turn does not, such as ``npm test``.
     """
     folder = _plain_form(folder)
-    if not folder.startswith("\\\\"):
+    if folder.startswith("//"):
+        folder = folder.replace("/", "\\")
+    if folder[:8].upper() == "\\\\?\\UNC\\":
+        unc = "\\\\" + folder[8:]
+    elif folder.startswith(("\\\\?\\", "\\\\.\\")):
+        return folder  # local extended-length or device path, not a network share
+    elif folder.startswith("\\\\"):
+        unc = folder
+    else:
         return folder
-    for letter, share in _network_drives():
-        rest = folder[len(share) :]
-        if folder[: len(share)].lower() == share.lower() and rest[:1] in ("", "\\"):
-            return letter + (rest or "\\")
+    matches: list[tuple[int, str]] = []
+    for letter, raw_share in _network_drives():
+        share = raw_share.rstrip("\\")
+        if not share:
+            continue
+        rest = unc[len(share) :]
+        if unc[: len(share)].lower() == share.lower() and rest[:1] in ("", "\\"):
+            matches.append((len(share), letter + (rest or "\\")))
+    if matches:
+        return max(matches, key=lambda item: item[0])[1]
     if batch_file:
-        share = ntpath.splitdrive(folder)[0]
+        share = ntpath.splitdrive(unc)[0]
         raise OSError(f'cmd.exe cannot work in a network folder without a drive letter. This gives it one: net use * "{share}"')
     return folder
 
