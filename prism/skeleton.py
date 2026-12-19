@@ -993,10 +993,8 @@ def _extract_ast_seam_edges_native(
                     continue
                 b = build_ast_tape(path, src, tree)
                 if b is None:
-                    fallback_py_events.extend(p_evs)
-                    pb, pk = make_prism_bytes(path.encode("utf-8"))
-                    tapes_arr[fi] = PrismAstTape(struct_size=tape_sz, path=pb)
-                    keep.append(pk)
+                    # `ast.parse` succeeded; fall back to pure-Python AST seam extraction (never regex `ref_call`).
+                    return None
                 else:
                     tapes_arr[fi] = b.tape
                     keep.append(b)

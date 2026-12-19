@@ -52,7 +52,7 @@ function writeU8(arr) {
   return p;
 }
 
-// Build minimal wasm32 PrismAstTape for `raise\n` (sizeof(PrismAstTape) on wasm32 = 128 bytes)
+// Build minimal wasm32 PrismAstTape for `raise\n` (sizeof(PrismAstTape) on wasm32 = 124 bytes)
 // Struct layout (32-bit ptr & size_t):
 // 0:struct_size(u32) 4:flags(u32) 8:root_node(u32) 12:explicit_band_id(u32)
 // 16:node_count 20:kinds 24:node_flags 28:lineno 32:end_lineno 36:name_str 40:aux_str

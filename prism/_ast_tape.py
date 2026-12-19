@@ -844,9 +844,10 @@ def build_ast_tape(
     explicit_band_id = 0
     if band is not None:
         bid = SE_BAND_TO_ID.get(band)
-        if bid is not None:
-            tape_flags |= TAPE_F_HAS_EXPLICIT_BAND
-            explicit_band_id = bid
+        if bid is None:
+            return None
+        tape_flags |= TAPE_F_HAS_EXPLICIT_BAND
+        explicit_band_id = bid
 
     code_pb, code_keep = make_prism_bytes(b"")
     if include_defects and ("tarfile" in src or "extract" in src):

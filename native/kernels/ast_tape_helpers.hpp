@@ -20,10 +20,22 @@ inline bool is_py_alpha_cp(uint32_t cp) noexcept {
     return prism::unicode_data::cp_in_ranges(prism::unicode_data::kPyIsAlphaRanges, kN, cp);
 }
 
-inline bool is_py_regex_digit_cp(uint32_t cp) noexcept {
-    if (cp < 0x80u) return prism::ds::is_ascii_digit(static_cast<uint8_t>(cp));
+inline int py_regex_digit_value(uint32_t cp) noexcept {
+    if (cp < 0x80u) return prism::ds::is_ascii_digit(static_cast<uint8_t>(cp)) ? static_cast<int>(cp - '0') : -1;
     constexpr size_t kN = sizeof(prism::unicode_data::kPyRegexDigitRanges) / sizeof(prism::unicode_data::kPyRegexDigitRanges[0]);
-    return prism::unicode_data::cp_in_ranges(prism::unicode_data::kPyRegexDigitRanges, kN, cp);
+    const auto* arr = prism::unicode_data::kPyRegexDigitRanges;
+    size_t lo = 0, hi = kN;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (cp < arr[mid].lo) hi = mid;
+        else if (cp > arr[mid].hi) lo = mid + 1u;
+        else return static_cast<int>((cp - arr[mid].lo) % 10u);
+    }
+    return -1;
+}
+
+inline bool is_py_regex_digit_cp(uint32_t cp) noexcept {
+    return py_regex_digit_value(cp) >= 0;
 }
 
 inline bool is_py_nonprintable_cp(uint32_t cp) noexcept {
@@ -813,28 +825,6 @@ struct TapeView {
             else return true;
         }
         return false;
-    }
-
-    // BFS walk matching Python ast.walk() (skips synthetic AST_IDENT_STR/NONE_SLOT/CMP_OP and ROLE_EVAL_ANN).
-    bool walk_bfs(uint32_t root, Buf<uint32_t>& out) const noexcept {
-        out.clear();
-        if (root >= t->node_count) return true;
-        if (!out.push(root)) return false;
-        size_t head = 0;
-        while (head < out.len) {
-            uint32_t cur = out.data[head++];
-            uint32_t fc = t->first_child[cur];
-            uint32_t cc = t->child_count[cur];
-            for (uint32_t i = 0; i < cc; ++i) {
-                uint8_t r = t->edge_roles[fc + i];
-                if (r == PRISM_ROLE_EVAL_ANN) continue;
-                uint32_t ch = t->edge_nodes[fc + i];
-                uint8_t ck = t->kinds[ch];
-                if (ck == PRISM_AST_IDENT_STR || ck == PRISM_AST_NONE_SLOT || ck == PRISM_AST_CMP_OP) continue;
-                if (!out.push(ch)) return false;
-            }
-        }
-        return true;
     }
 
     // Guard against cyclic tapes by bounding walk length to node_count via visited array.

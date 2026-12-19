@@ -888,16 +888,23 @@ struct SeamCtx {
         if (level == 0) {
             Buf<uint8_t> b;
             for (size_t i = 0; i < mod.len; ++i) {
-                b.push(mod.ptr[i] == '.' ? '/' : mod.ptr[i]);
+                if (!b.push(mod.ptr[i] == '.' ? '/' : mod.ptr[i])) return ByteSpan{nullptr, 0};
             }
             return intern_buf(b);
         }
         // Normalize backslashes -> '/' and split parent directory like PurePosixPath.parent
+        // (POSIX preserves exactly two leading slashes: "//foo" stays "//foo", "///foo" becomes "/foo").
         Buf<uint8_t> norm;
         for (size_t i = 0; i < caller_path.len; ++i) {
-            norm.push(caller_path.ptr[i] == '\\' ? '/' : caller_path.ptr[i]);
+            if (!norm.push(caller_path.ptr[i] == '\\' ? '/' : caller_path.ptr[i])) return ByteSpan{nullptr, 0};
         }
-        bool abs_path = (norm.len > 0 && norm.data[0] == '/');
+        size_t lead_slashes = 0;
+        if (norm.len >= 2u && norm.data[0] == '/' && norm.data[1] == '/' &&
+            (norm.len == 2u || norm.data[2] != '/')) {
+            lead_slashes = 2u;
+        } else if (norm.len >= 1u && norm.data[0] == '/') {
+            lead_slashes = 1u;
+        }
         Buf<ByteSpan> parts;
         size_t pos = 0;
         while (pos < norm.len) {
@@ -930,10 +937,14 @@ struct SeamCtx {
             if (mpos < mod.len) ++mpos;
         }
         if (parts.len == 0) {
-            return abs_path ? prism::ds::cspan("/") : ByteSpan{reinterpret_cast<const uint8_t*>(""), 0};
+            if (lead_slashes == 2u) return prism::ds::cspan("//");
+            if (lead_slashes == 1u) return prism::ds::cspan("/");
+            return ByteSpan{reinterpret_cast<const uint8_t*>(""), 0};
         }
         Buf<uint8_t> out;
-        if (abs_path && !out.push('/')) return ByteSpan{nullptr, 0};
+        for (size_t s = 0; s < lead_slashes; ++s) {
+            if (!out.push('/')) return ByteSpan{nullptr, 0};
+        }
         for (size_t i = 0; i < parts.len; ++i) {
             if (i > 0 && !out.push('/')) return ByteSpan{nullptr, 0};
             if (!str_append_span(out, parts.data[i])) return ByteSpan{nullptr, 0};
@@ -1006,7 +1017,9 @@ struct SeamCtx {
                     st.shadowed.erase(local_key);
                 }
                 Buf<uint8_t> slash;
-                for (size_t i = 0; i < aname.len; ++i) slash.push(aname.ptr[i] == '.' ? '/' : aname.ptr[i]);
+                for (size_t i = 0; i < aname.len; ++i) {
+                    if (!slash.push(aname.ptr[i] == '.' ? '/' : aname.ptr[i])) { ok = false; return; }
+                }
                 ByteSpan matched = match_corpus_path(ByteSpan{slash.data, slash.len}, false, top_root);
                 st.mods.erase(local_key);
                 st.syms.erase(local_key);
@@ -1022,12 +1035,15 @@ struct SeamCtx {
             ByteSpan mod = tv.name(nd);
             ByteSpan top_root = is_rel ? ByteSpan{nullptr, 0} : first_dot_seg(mod);
             ByteSpan prefix = resolve_rel_module(caller_path, mod, lvl);
+            if (!prefix.ptr) return false;
             ByteSpan mod_path = match_corpus_path(prefix, is_rel, top_root);
             Buf<uint8_t> ext_base_b;
             if (mod.len > 0) {
-                str_append_span(ext_base_b, mod);
+                if (!str_append_span(ext_base_b, mod)) return false;
             } else {
-                for (uint32_t d = 0; d < lvl; ++d) ext_base_b.push('.');
+                for (uint32_t d = 0; d < lvl; ++d) {
+                    if (!ext_base_b.push('.')) return false;
+                }
             }
             ByteSpan ext_base{ext_base_b.data, ext_base_b.len};
             bool ok = true;
@@ -1163,150 +1179,194 @@ inline bool walk_seam_expr(
     uint32_t src_idx,
     ByteSpan cls_target,
     const SeamScopeState& scope,
-    uint32_t expr,
-    StrSet& sh,
+    uint32_t root_expr,
+    StrSet& root_sh,
     U32Set& seen,
-    uint32_t depth,
+    uint32_t /*depth*/,
     Buf<PrismSeamEdgeOut>& edges,
     Buf<uint8_t>& pool
 ) noexcept {
-    if (expr == PRISM_NONE_U32 || depth > 256u) return depth <= 256u;
-    uint8_t k = tv.kind(expr);
-    if (k == PRISM_AST_LAMBDA) {
-        StrSet nsh;
-        if (!nsh.copy_from(sh) || !tv.collect_fn_params(expr, nsh)) return false;
-        return walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                              tv.first_role(expr, PRISM_ROLE_BODY), nsh, seen, depth + 1u, edges, pool);
-    }
-    if (k == PRISM_AST_LIST_COMP || k == PRISM_AST_SET_COMP ||
-        k == PRISM_AST_GENERATOR_EXP || k == PRISM_AST_DICT_COMP) {
-        StrSet csh;
-        if (!csh.copy_from(sh)) return false;
-        Buf<uint32_t> gens;
-        if (!tv.role_children(expr, PRISM_ROLE_GENERATORS, gens)) return false;
-        for (size_t gi = 0; gi < gens.len; ++gi) {
-            uint32_t g = gens.data[gi];
-            if (!walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                                tv.first_role(g, PRISM_ROLE_ITER), csh, seen, depth + 1u, edges, pool)) return false;
-            if (!extract_store_names_seam(tv, tv.first_role(g, PRISM_ROLE_TARGET), csh)) return false;
-            bool ok = true;
-            tv.each_role(g, PRISM_ROLE_IFS, [&](uint32_t ife) noexcept {
-                if (ok) ok = walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                                            ife, csh, seen, depth + 1u, edges, pool);
-            });
-            if (!ok) return false;
-        }
-        if (k == PRISM_AST_DICT_COMP) {
-            if (!walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                                tv.first_role(expr, PRISM_ROLE_KEY), csh, seen, depth + 1u, edges, pool)) return false;
-            return walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                                  tv.first_role(expr, PRISM_ROLE_VALUE), csh, seen, depth + 1u, edges, pool);
-        }
-        return walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                              tv.first_role(expr, PRISM_ROLE_ELT), csh, seen, depth + 1u, edges, pool);
-    }
-    if (k == PRISM_AST_NAMED_EXPR) {
-        if (!walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                            tv.first_role(expr, PRISM_ROLE_VALUE), sh, seen, depth + 1u, edges, pool)) return false;
-        uint32_t tgt = tv.first_role(expr, PRISM_ROLE_TARGET);
-        if (tgt != PRISM_NONE_U32 && tv.kind(tgt) == PRISM_AST_NAME) {
-            return sh.insert(tv.name(tgt));
-        }
+    if (root_expr == PRISM_NONE_U32) return true;
+    enum WorkKind : uint8_t { WK_VISIT = 0, WK_ADD_NAMED = 1, WK_ADD_COMP_TARGET = 2 };
+    struct WorkItem { uint32_t node; uint32_t sh_idx; WorkKind kind; };
+    Buf<WorkItem> stack;
+    ObjBuf<StrSet> sh_pool;
+    auto get_sh = [&](uint32_t idx) noexcept -> StrSet& {
+        return (idx == 0u) ? root_sh : sh_pool[idx - 1u];
+    };
+    auto clone_sh = [&](uint32_t base_idx, uint32_t* out_idx) noexcept -> bool {
+        StrSet copy;
+        if (!copy.copy_from(get_sh(base_idx))) return false;
+        if (!sh_pool.push_move(copy)) return false;
+        if (sh_pool.len > 0xFFFFFFFFu) return false;
+        *out_idx = static_cast<uint32_t>(sh_pool.len);
         return true;
-    }
-    if (k == PRISM_AST_CALL) {
-        uint32_t fn = tv.first_role(expr, PRISM_ROLE_FUNC);
-        if (fn != PRISM_NONE_U32) {
-            uint8_t fk = tv.kind(fn);
-            if (fk == PRISM_AST_NAME) {
-                ByteSpan fname = tv.name(fn);
-                if (!sh.contains(fname) && !scope.ext_syms.get(fname, nullptr)) {
-                    ByteSpan tp, orig;
-                    if (scope.syms.get(fname, &tp, &orig)) {
-                        uint32_t tid = ctx.lookup_path_name(tp, orig);
-                        if (tid != PRISM_NONE_U32) {
-                            Buf<uint8_t> r;
-                            if (!str_append_cstr(r, "import_call:") || !str_append_span(r, orig)) return false;
-                            if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
-                        }
-                    } else {
-                        uint32_t tid = ctx.lookup_path_name(caller_path, fname);
-                        if (tid != PRISM_NONE_U32) {
-                            Buf<uint8_t> r;
-                            if (!str_append_cstr(r, "local_call:") || !str_append_span(r, fname)) return false;
-                            if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
+    };
+    if (!stack.push(WorkItem{root_expr, 0u, WK_VISIT})) return false;
+    Buf<uint32_t> tmp, ks, vs, gens, ifs_buf;
+    Buf<ByteSpan> chain;
+    Buf<uint8_t> mk, r, full;
+
+    while (stack.len > 0) {
+        WorkItem it = stack.data[--stack.len];
+        if (it.kind == WK_ADD_NAMED) {
+            if (it.node != PRISM_NONE_U32 && tv.kind(it.node) == PRISM_AST_NAME) {
+                if (!get_sh(it.sh_idx).insert(tv.name(it.node))) return false;
+            }
+            continue;
+        }
+        if (it.kind == WK_ADD_COMP_TARGET) {
+            if (!extract_store_names_seam(tv, it.node, get_sh(it.sh_idx))) return false;
+            continue;
+        }
+        uint32_t expr = it.node;
+        if (expr == PRISM_NONE_U32) continue;
+        uint8_t k = tv.kind(expr);
+        if (k == PRISM_AST_LAMBDA) {
+            uint32_t nsh_idx = 0;
+            if (!clone_sh(it.sh_idx, &nsh_idx)) return false;
+            if (!tv.collect_fn_params(expr, get_sh(nsh_idx))) return false;
+            uint32_t body = tv.first_role(expr, PRISM_ROLE_BODY);
+            if (body != PRISM_NONE_U32 && !stack.push(WorkItem{body, nsh_idx, WK_VISIT})) return false;
+            continue;
+        }
+        if (k == PRISM_AST_LIST_COMP || k == PRISM_AST_SET_COMP ||
+            k == PRISM_AST_GENERATOR_EXP || k == PRISM_AST_DICT_COMP) {
+            uint32_t csh_idx = 0;
+            if (!clone_sh(it.sh_idx, &csh_idx)) return false;
+            if (k == PRISM_AST_DICT_COMP) {
+                uint32_t kv = tv.first_role(expr, PRISM_ROLE_VALUE);
+                uint32_t kk = tv.first_role(expr, PRISM_ROLE_KEY);
+                if (kv != PRISM_NONE_U32 && !stack.push(WorkItem{kv, csh_idx, WK_VISIT})) return false;
+                if (kk != PRISM_NONE_U32 && !stack.push(WorkItem{kk, csh_idx, WK_VISIT})) return false;
+            } else {
+                uint32_t elt = tv.first_role(expr, PRISM_ROLE_ELT);
+                if (elt != PRISM_NONE_U32 && !stack.push(WorkItem{elt, csh_idx, WK_VISIT})) return false;
+            }
+            if (!tv.role_children(expr, PRISM_ROLE_GENERATORS, gens)) return false;
+            for (size_t gi = gens.len; gi > 0; --gi) {
+                uint32_t g = gens.data[gi - 1u];
+                if (!tv.role_children(g, PRISM_ROLE_IFS, ifs_buf)) return false;
+                for (size_t ii = ifs_buf.len; ii > 0; --ii) {
+                    if (!stack.push(WorkItem{ifs_buf.data[ii - 1u], csh_idx, WK_VISIT})) return false;
+                }
+                uint32_t tg = tv.first_role(g, PRISM_ROLE_TARGET);
+                if (tg != PRISM_NONE_U32 && !stack.push(WorkItem{tg, csh_idx, WK_ADD_COMP_TARGET})) return false;
+                uint32_t iter = tv.first_role(g, PRISM_ROLE_ITER);
+                if (iter != PRISM_NONE_U32 && !stack.push(WorkItem{iter, csh_idx, WK_VISIT})) return false;
+            }
+            continue;
+        }
+        if (k == PRISM_AST_NAMED_EXPR) {
+            uint32_t tgt = tv.first_role(expr, PRISM_ROLE_TARGET);
+            if (tgt != PRISM_NONE_U32 && !stack.push(WorkItem{tgt, it.sh_idx, WK_ADD_NAMED})) return false;
+            uint32_t val = tv.first_role(expr, PRISM_ROLE_VALUE);
+            if (val != PRISM_NONE_U32 && !stack.push(WorkItem{val, it.sh_idx, WK_VISIT})) return false;
+            continue;
+        }
+        if (k == PRISM_AST_CALL) {
+            const StrSet& sh = get_sh(it.sh_idx);
+            uint32_t fn = tv.first_role(expr, PRISM_ROLE_FUNC);
+            if (fn != PRISM_NONE_U32) {
+                uint8_t fk = tv.kind(fn);
+                if (fk == PRISM_AST_NAME) {
+                    ByteSpan fname = tv.name(fn);
+                    if (!sh.contains(fname) && !scope.ext_syms.get(fname, nullptr)) {
+                        ByteSpan tp, orig;
+                        if (scope.syms.get(fname, &tp, &orig)) {
+                            uint32_t tid = ctx.lookup_path_name(tp, orig);
+                            if (tid != PRISM_NONE_U32) {
+                                r.clear();
+                                if (!str_append_cstr(r, "import_call:") || !str_append_span(r, orig)) return false;
+                                if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
+                            }
+                        } else {
+                            uint32_t tid = ctx.lookup_path_name(caller_path, fname);
+                            if (tid != PRISM_NONE_U32) {
+                                r.clear();
+                                if (!str_append_cstr(r, "local_call:") || !str_append_span(r, fname)) return false;
+                                if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
+                            }
                         }
                     }
-                }
-            } else if (fk == PRISM_AST_ATTRIBUTE) {
-                Buf<ByteSpan> chain;
-                if (tv.attr_chain(fn, chain) && chain.len >= 2u) {
-                    ByteSpan root_id = chain.data[0];
-                    bool root_is_self = span_eq_cstr(root_id, "self") || span_eq_cstr(root_id, "cls");
-                    if (!(sh.contains(root_id) && !root_is_self)) {
-                        Buf<uint8_t> mk;
-                        for (size_t i = 0; i + 1u < chain.len; ++i) {
-                            if (i > 0 && !mk.push('.')) return false;
-                            if (!str_append_span(mk, chain.data[i])) return false;
-                        }
-                        ByteSpan mod_key{mk.data, mk.len};
-                        ByteSpan attr = chain.data[chain.len - 1u];
-                        if (!scope.ext_mods.get(mod_key, nullptr)) {
-                            ByteSpan tp;
-                            if (scope.mods.get(mod_key, &tp)) {
-                                uint32_t tid = ctx.lookup_path_name(tp, attr);
-                                if (tid != PRISM_NONE_U32) {
-                                    Buf<uint8_t> r;
-                                    if (!str_append_cstr(r, "mod_call:") || !str_append_span(r, mod_key) ||
-                                        !r.push('.') || !str_append_span(r, attr)) return false;
-                                    if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
-                                }
-                            } else if (chain.len == 2u && root_is_self && cls_target.len > 0) {
-                                Buf<uint8_t> full;
-                                if (!str_append_span(full, cls_target) || !full.push('.') || !str_append_span(full, attr)) return false;
-                                uint32_t tid = ctx.lookup_path_name(caller_path, ByteSpan{full.data, full.len});
-                                if (tid != PRISM_NONE_U32) {
-                                    Buf<uint8_t> r;
-                                    if (!str_append_cstr(r, "self_call:") || !str_append_span(r, attr)) return false;
-                                    if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
+                } else if (fk == PRISM_AST_ATTRIBUTE) {
+                    if (tv.attr_chain(fn, chain) && chain.len >= 2u) {
+                        ByteSpan root_id = chain.data[0];
+                        bool root_is_self = span_eq_cstr(root_id, "self") || span_eq_cstr(root_id, "cls");
+                        if (!(sh.contains(root_id) && !root_is_self)) {
+                            mk.clear();
+                            for (size_t i = 0; i + 1u < chain.len; ++i) {
+                                if (i > 0 && !mk.push('.')) return false;
+                                if (!str_append_span(mk, chain.data[i])) return false;
+                            }
+                            ByteSpan mod_key{mk.data, mk.len};
+                            ByteSpan attr = chain.data[chain.len - 1u];
+                            if (!scope.ext_mods.get(mod_key, nullptr)) {
+                                ByteSpan tp;
+                                if (scope.mods.get(mod_key, &tp)) {
+                                    uint32_t tid = ctx.lookup_path_name(tp, attr);
+                                    if (tid != PRISM_NONE_U32) {
+                                        r.clear();
+                                        if (!str_append_cstr(r, "mod_call:") || !str_append_span(r, mod_key) ||
+                                            !r.push('.') || !str_append_span(r, attr)) return false;
+                                        if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
+                                    }
+                                } else if (chain.len == 2u && root_is_self && cls_target.len > 0) {
+                                    full.clear();
+                                    if (!str_append_span(full, cls_target) || !full.push('.') || !str_append_span(full, attr)) return false;
+                                    uint32_t tid = ctx.lookup_path_name(caller_path, ByteSpan{full.data, full.len});
+                                    if (tid != PRISM_NONE_U32) {
+                                        r.clear();
+                                        if (!str_append_cstr(r, "self_call:") || !str_append_span(r, attr)) return false;
+                                        if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        if (!walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope, fn, sh, seen, depth + 1u, edges, pool)) return false;
-        bool ok = true;
-        tv.each_role(expr, PRISM_ROLE_ARGS, [&](uint32_t a) noexcept {
-            if (ok) ok = walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope, a, sh, seen, depth + 1u, edges, pool);
-        });
-        tv.each_role(expr, PRISM_ROLE_KEYWORDS, [&](uint32_t kw) noexcept {
-            if (ok) ok = walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope,
-                                        tv.first_role(kw, PRISM_ROLE_VALUE), sh, seen, depth + 1u, edges, pool);
-        });
-        return ok;
-    }
-    if (k == PRISM_AST_DICT) {
-        Buf<uint32_t> ks, vs;
-        if (!tv.role_children(expr, PRISM_ROLE_KEYS, ks) || !tv.role_children(expr, PRISM_ROLE_VALUES, vs)) return false;
-        size_t m = ks.len < vs.len ? ks.len : vs.len;
-        for (size_t i = 0; i < m; ++i) {
-            if (tv.kind(ks.data[i]) != PRISM_AST_NONE_SLOT) {
-                if (!walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope, ks.data[i], sh, seen, depth + 1u, edges, pool)) return false;
+            tmp.clear();
+            if (fn != PRISM_NONE_U32 && !tmp.push(fn)) return false;
+            bool ok = true;
+            tv.each_role(expr, PRISM_ROLE_ARGS, [&](uint32_t a) noexcept {
+                if (ok) ok = tmp.push(a);
+            });
+            tv.each_role(expr, PRISM_ROLE_KEYWORDS, [&](uint32_t kw) noexcept {
+                uint32_t kv = tv.first_role(kw, PRISM_ROLE_VALUE);
+                if (ok && kv != PRISM_NONE_U32) ok = tmp.push(kv);
+            });
+            if (!ok) return false;
+            for (size_t i = tmp.len; i > 0; --i) {
+                if (!stack.push(WorkItem{tmp.data[i - 1u], it.sh_idx, WK_VISIT})) return false;
             }
-            if (!walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope, vs.data[i], sh, seen, depth + 1u, edges, pool)) return false;
+            continue;
         }
-        return true;
+        if (k == PRISM_AST_DICT) {
+            if (!tv.role_children(expr, PRISM_ROLE_KEYS, ks) || !tv.role_children(expr, PRISM_ROLE_VALUES, vs)) return false;
+            size_t m = ks.len < vs.len ? ks.len : vs.len;
+            for (size_t i = m; i > 0; --i) {
+                if (!stack.push(WorkItem{vs.data[i - 1u], it.sh_idx, WK_VISIT})) return false;
+                if (tv.kind(ks.data[i - 1u]) != PRISM_AST_NONE_SLOT) {
+                    if (!stack.push(WorkItem{ks.data[i - 1u], it.sh_idx, WK_VISIT})) return false;
+                }
+            }
+            continue;
+        }
+        tmp.clear();
+        bool ok = true;
+        tv.each_child(expr, [&](uint32_t ch, uint8_t) noexcept {
+            if (!ok) return;
+            uint8_t ck = tv.kind(ch);
+            if (ck == PRISM_AST_IDENT_STR || ck == PRISM_AST_NONE_SLOT || ck == PRISM_AST_CMP_OP) return;
+            ok = tmp.push(ch);
+        });
+        if (!ok) return false;
+        for (size_t i = tmp.len; i > 0; --i) {
+            if (!stack.push(WorkItem{tmp.data[i - 1u], it.sh_idx, WK_VISIT})) return false;
+        }
     }
-    bool ok = true;
-    tv.each_child(expr, [&](uint32_t ch, uint8_t) noexcept {
-        if (!ok) return;
-        uint8_t ck = tv.kind(ch);
-        if (ck == PRISM_AST_IDENT_STR || ck == PRISM_AST_NONE_SLOT || ck == PRISM_AST_CMP_OP) return;
-        ok = walk_seam_expr(tv, ctx, caller_path, src_idx, cls_target, scope, ch, sh, seen, depth + 1u, edges, pool);
-    });
-    return ok;
+    return true;
 }
 
 inline bool walk_seam_stmts(
@@ -1391,9 +1451,11 @@ inline bool walk_seam_stmts(
                 if (!cur.ext_mods.copy_from(e.ext_mods) || !cur.ext_mods.update_from(b.ext_mods)) return false;
                 if (!cur.ext_syms.copy_from(e.ext_syms) || !cur.ext_syms.update_from(b.ext_syms)) return false;
                 StrSet merged_sh;
+                bool merge_ok = true;
                 b.shadowed.for_each([&](ByteSpan s) noexcept {
-                    if (e.shadowed.contains(s)) merged_sh.insert(s);
+                    if (merge_ok && e.shadowed.contains(s) && !merged_sh.insert(s)) merge_ok = false;
                 });
+                if (!merge_ok) return false;
                 cur.shadowed = static_cast<StrSet&&>(merged_sh);
             }
         } else if (k == PRISM_AST_WHILE) {
@@ -1435,9 +1497,11 @@ inline bool walk_seam_stmts(
                 b.ext_mods.swap_with(nem);
                 b.ext_syms.swap_with(nes);
                 StrSet inter;
+                bool inter_ok = true;
                 merged_sh.for_each([&](ByteSpan s) noexcept {
-                    if (hs.shadowed.contains(s)) inter.insert(s);
+                    if (inter_ok && hs.shadowed.contains(s) && !inter.insert(s)) inter_ok = false;
                 });
+                if (!inter_ok) return false;
                 merged_sh = static_cast<StrSet&&>(inter);
             }
             if (!cur.mods.copy_from(b.mods) || !cur.syms.copy_from(b.syms) ||
@@ -1476,6 +1540,7 @@ inline PrismStatus extract_ast_seam_edges_tape(
     out->str_buf = nullptr;
     out->str_len = 0;
     if (file_count == 0 || event_count == 0) return PRISM_OK;
+    if (file_count > 0xFFFFFFFFu || event_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     if (!tapes || !events) return PRISM_ERR_INVALID_ARG;
     if (stdlib_count > 0 && !stdlib_mod_names) return PRISM_ERR_INVALID_ARG;
 

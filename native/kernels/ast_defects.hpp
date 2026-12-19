@@ -329,6 +329,7 @@ struct DefectFlow {
     bool can_hit_zip_nul = false;
     bool dunder_tainted_cached = false;
     bool dunder_tainted_val = false;
+    bool oom = false;
 
     // Slab pool for synthesized role keys
     struct Slab { Slab* next; size_t cap; size_t used; uint8_t data[1]; };
@@ -378,13 +379,19 @@ struct DefectFlow {
         rec.line = lineno;
         rec.file_index = file_index;
         rec.sev_rank = sev_to_rank(prism::ds::cspan(sev));
-        if (!str_append_str_pool(pool, prism::ds::cspan(scar_type), &rec.scar_off, &rec.scar_len)) return false;
-        if (!str_append_str_pool(pool, prism::ds::cspan(sev), &rec.sev_off, &rec.sev_len)) return false;
-        if (!str_append_str_pool(pool, detail, &rec.detail_off, &rec.detail_len)) return false;
-        if (!str_append_str_pool(pool, prism::ds::cspan(recipe_id), &rec.recipe_off, &rec.recipe_len)) return false;
+        if (!str_append_str_pool(pool, prism::ds::cspan(scar_type), &rec.scar_off, &rec.scar_len) ||
+            !str_append_str_pool(pool, prism::ds::cspan(sev), &rec.sev_off, &rec.sev_len) ||
+            !str_append_str_pool(pool, detail, &rec.detail_off, &rec.detail_len) ||
+            !str_append_str_pool(pool, prism::ds::cspan(recipe_id), &rec.recipe_off, &rec.recipe_len)) {
+            oom = true;
+            return false;
+        }
         ByteSpan snip = utf8_cp_truncate_140(tv.line_text(lineno));
-        if (!str_append_str_pool(pool, snip, &rec.snip_off, &rec.snip_len)) return false;
-        return findings.push(rec);
+        if (!str_append_str_pool(pool, snip, &rec.snip_off, &rec.snip_len) || !findings.push(rec)) {
+            oom = true;
+            return false;
+        }
+        return true;
     }
 
     bool add_cstr(const char* scar_type, const char* sev, uint32_t lineno, const char* detail, const char* recipe_id) noexcept {
@@ -2782,9 +2789,12 @@ struct DefectFlow {
                     ByteSpan sv{};
                     if (tv.is_const_str(vals.data[i], &sv) && sv.len > 0) {
                         Buf<uint8_t> d;
-                        str_append_cstr(d, "Always-truthy string literal ");
-                        str_append_py_repr(d, sv);
-                        str_append_cstr(d, " in `or` condition makes subsequent branches unreachable");
+                        if (!str_append_cstr(d, "Always-truthy string literal ") ||
+                            !str_append_py_repr(d, sv) ||
+                            !str_append_cstr(d, " in `or` condition makes subsequent branches unreachable")) {
+                            oom = true;
+                            return;
+                        }
                         add("if_or_nonempty_str_always_true", "high", tv.line(node), ByteSpan{d.data, d.len}, "isolated_hook_and_boundary_tests");
                         break;
                     }
@@ -2823,9 +2833,12 @@ struct DefectFlow {
                                 ByteSpan bd = tv.meta_str(cur, PRISM_META_DUMP_BODY);
                                 if (!(bd == prev->first_body_dump)) {
                                     Buf<uint8_t> d;
-                                    str_append_cstr(d, "Duplicate `elif` condition matching L");
-                                    str_append_u32_dec(d, prev->first_ln);
-                                    str_append_cstr(d, " with distinct branch body (unreachable code)");
+                                    if (!str_append_cstr(d, "Duplicate `elif` condition matching L") ||
+                                        !str_append_u32_dec(d, prev->first_ln) ||
+                                        !str_append_cstr(d, " with distinct branch body (unreachable code)")) {
+                                        oom = true;
+                                        return;
+                                    }
                                     add("duplicate_if_elif_condition", "high", tv.line(cur), ByteSpan{d.data, d.len}, "isolated_hook_and_boundary_tests");
                                 }
                             }
@@ -2852,9 +2865,12 @@ struct DefectFlow {
                     prism::ds::utf8_codepoint_len(sv.ptr, sv.len) >= 2u) {
                     if (match_in_parenthesized_str(tv.line_text(tv.line(node)))) {
                         Buf<uint8_t> d;
-                        str_append_cstr(d, "Membership check against parenthesized string (");
-                        str_append_py_repr(d, sv);
-                        str_append_cstr(d, ") performs substring match; add trailing comma for a tuple or use `==`");
+                        if (!str_append_cstr(d, "Membership check against parenthesized string (") ||
+                            !str_append_py_repr(d, sv) ||
+                            !str_append_cstr(d, ") performs substring match; add trailing comma for a tuple or use `==`")) {
+                            oom = true;
+                            return;
+                        }
                         add("in_parenthesized_str_not_tuple", "high", tv.line(node), ByteSpan{d.data, d.len}, "allowlist_and_constant_time");
                     }
                 }
@@ -3070,9 +3086,13 @@ struct DefectFlow {
                     !(is_unanchored_re_func(attr) && is_tailfree_single_atomic_group(pat))) {
                     size_t p = 0, cp = 0;
                     while (p < pat.len && cp < 60u) { prism::ds::utf8_next(pat.ptr, pat.len, p); ++cp; }
-                    Buf<uint8_t> d; str_append_cstr(d, "Regex pattern ");
-                    str_append_py_repr(d, ByteSpan{pat.ptr, p});
-                    str_append_cstr(d, " contains nested unbounded quantifiers (catastrophic backtracking / ReDoS CWE-1333)");
+                    Buf<uint8_t> d;
+                    if (!str_append_cstr(d, "Regex pattern ") ||
+                        !str_append_py_repr(d, ByteSpan{pat.ptr, p}) ||
+                        !str_append_cstr(d, " contains nested unbounded quantifiers (catastrophic backtracking / ReDoS CWE-1333)")) {
+                        oom = true;
+                        return;
+                    }
                     add("redos_nested_quantifier", "high", tv.line(node), ByteSpan{d.data, d.len}, "safe_eval_and_parsers");
                 }
             }
@@ -3089,16 +3109,20 @@ struct DefectFlow {
                     if (is_py_alpha_cp(cp)) ++alpha_cnt;
                     bool found = false;
                     for (size_t u = 0; u < uniq_cps.len; ++u) if (uniq_cps.data[u] == cp) { found = true; break; }
-                    if (!found) uniq_cps.push(cp);
+                    if (!found && !uniq_cps.push(cp)) { oom = true; return; }
                 }
                 if (cp_len >= 4u && alpha_cnt >= 3u && uniq_cps.len >= 4u && is_path_prefix_hint_ci(s)) {
                     const char* repl = span_eq_cstr(attr, "lstrip") ? "removeprefix" : "removesuffix";
                     const char* scar = span_eq_cstr(attr, "lstrip") ? "str_lstrip_charset_bug" : "str_rstrip_charset_bug";
                     Buf<uint8_t> d;
-                    str_append_cstr(d, "`."); str_append_span(d, attr); str_append_char(d, '(');
-                    str_append_py_repr(d, s);
-                    str_append_cstr(d, ")` strips any character in the set rather than the literal prefix/suffix; use `.");
-                    str_append_cstr(d, repl); str_append_char(d, '('); str_append_py_repr(d, s); str_append_cstr(d, ")`");
+                    if (!str_append_cstr(d, "`.") || !str_append_span(d, attr) || !str_append_char(d, '(') ||
+                        !str_append_py_repr(d, s) ||
+                        !str_append_cstr(d, ")` strips any character in the set rather than the literal prefix/suffix; use `.") ||
+                        !str_append_cstr(d, repl) || !str_append_char(d, '(') || !str_append_py_repr(d, s) ||
+                        !str_append_cstr(d, ")`")) {
+                        oom = true;
+                        return;
+                    }
                     add(scar, "high", tv.line(node), ByteSpan{d.data, d.len}, "safe_archive_and_paths");
                 }
             }
@@ -3226,9 +3250,12 @@ struct DefectFlow {
             const char* scar = is_ex ? "tarfile_extract_no_filter" : "tarfile_extractall_no_filter";
             const char* lbl = is_ex ? "tarfile.extract()" : "tarfile.extractall()";
             Buf<uint8_t> d;
-            str_append_cstr(d, "Unfiltered `"); str_append_cstr(d, lbl);
-            str_append_cstr(d, "` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)");
-            str_append_cstr(d, note);
+            if (!str_append_cstr(d, "Unfiltered `") || !str_append_cstr(d, lbl) ||
+                !str_append_cstr(d, "` without `filter='data'` or explicit member/symlink validation (CWE-22 TarSlip)") ||
+                !str_append_cstr(d, note)) {
+                oom = true;
+                return false;
+            }
             add(scar, "high", nline, ByteSpan{d.data, d.len}, "safe_archive_and_paths");
         }
         return false;
@@ -3841,7 +3868,8 @@ struct DefectFlow {
         auto scan_scope = [&](auto& self, const Buf<uint32_t>& stmts, const StrSet& pnames,
                               const StrSet& ann_zips, const PathEnv& inh, bool is_cls, uint32_t depth) noexcept -> void {
             if (depth > 256u) return;
-            Buf<uint32_t> body_nodes; tv.iter_func_body_nodes(stmts, false, body_nodes);
+            Buf<uint32_t> body_nodes;
+            if (!tv.iter_func_body_nodes(stmts, false, body_nodes)) { oom = true; return; }
             StrSet l_os, l_path, l_rp, l_norm, l_plib, l_pcls, l_zip, l_zcls, l_nonimp;
             for (size_t i = 0; i < body_nodes.len; ++i) {
                 uint32_t n = body_nodes.data[i];
@@ -3973,28 +4001,32 @@ struct DefectFlow {
 
             // Collect nested defs via BFS queue matching _defects_calls.py:1490
             Buf<uint32_t> q, nested;
-            for (size_t i = 0; i < stmts.len; ++i) q.push(stmts.data[i]);
+            for (size_t i = 0; i < stmts.len; ++i) {
+                if (!q.push(stmts.data[i])) { oom = true; return; }
+            }
             size_t head = 0;
             while (head < q.len) {
                 uint32_t st = q.data[head++];
                 uint8_t k = tv.kind(st);
                 if (k == PRISM_AST_FUNCTION_DEF || k == PRISM_AST_ASYNC_FUNCTION_DEF || k == PRISM_AST_CLASS_DEF) {
-                    nested.push(st);
+                    if (!nested.push(st)) { oom = true; return; }
                     continue;
                 }
-                tv.each_role(st, PRISM_ROLE_BODY, [&](uint32_t c) noexcept { q.push(c); });
-                tv.each_role(st, PRISM_ROLE_ORELSE, [&](uint32_t c) noexcept { q.push(c); });
-                tv.each_role(st, PRISM_ROLE_FINALBODY, [&](uint32_t c) noexcept { q.push(c); });
+                bool qok = true;
+                tv.each_role(st, PRISM_ROLE_BODY, [&](uint32_t c) noexcept { if (qok) qok = q.push(c); });
+                tv.each_role(st, PRISM_ROLE_ORELSE, [&](uint32_t c) noexcept { if (qok) qok = q.push(c); });
+                tv.each_role(st, PRISM_ROLE_FINALBODY, [&](uint32_t c) noexcept { if (qok) qok = q.push(c); });
                 if (tv.is_try_node(st)) {
                     tv.each_role(st, PRISM_ROLE_HANDLERS, [&](uint32_t h) noexcept {
-                        tv.each_role(h, PRISM_ROLE_BODY, [&](uint32_t c) noexcept { q.push(c); });
+                        tv.each_role(h, PRISM_ROLE_BODY, [&](uint32_t c) noexcept { if (qok) qok = q.push(c); });
                     });
                 }
                 if (k == PRISM_AST_MATCH) {
                     tv.each_role(st, PRISM_ROLE_CASES, [&](uint32_t mc) noexcept {
-                        tv.each_role(mc, PRISM_ROLE_BODY, [&](uint32_t c) noexcept { q.push(c); });
+                        tv.each_role(mc, PRISM_ROLE_BODY, [&](uint32_t c) noexcept { if (qok) qok = q.push(c); });
                     });
                 }
+                if (!qok) { oom = true; return; }
             }
 
             for (size_t i = 0; i < nested.len; ++i) {
@@ -4040,15 +4072,21 @@ struct DefectFlow {
         scan_scope(scan_scope, body_stmts, ep, ea, empty_inh, false, 0u);
     }
 
-    void emit_all() noexcept {
+    bool emit_all() noexcept {
         check_path_and_zip_guards();
+        if (oom) return false;
         const Buf<uint32_t>& nodes = use_emit_candidates ? emit_candidates : all_nodes;
         for (size_t i = 0; i < nodes.len; ++i) {
             uint32_t nd = nodes.data[i];
             uint8_t k = tv.kind(nd);
             if (k == PRISM_AST_CALL) {
                 check_call_regex_and_str(nd);
-                if (needs_tarfile_check && check_call_tarfile_extract(nd)) continue;
+                if (oom) return false;
+                if (needs_tarfile_check && check_call_tarfile_extract(nd)) {
+                    if (oom) return false;
+                    continue;
+                }
+                if (oom) return false;
                 if (needs_yaml_flow) check_call_yaml_load(nd);
             } else if (k == PRISM_AST_IF || k == PRISM_AST_ASSERT || k == PRISM_AST_COMPARE) {
                 check_if_assert_compare(nd);
@@ -4057,7 +4095,9 @@ struct DefectFlow {
             } else if (k == PRISM_AST_TRY) {
                 check_try_double_os_close(nd);
             }
+            if (oom) return false;
         }
+        return !oom;
     }
 };
 
@@ -4159,7 +4199,7 @@ inline PrismStatus scan_python_defects_tape_one(
     Buf<uint8_t> pool;
     DefectFlow flow(tv, 0u, raw, pool);
     if (!flow.run_prescan()) return PRISM_ERR_NOMEM;
-    flow.emit_all();
+    if (!flow.emit_all()) return PRISM_ERR_NOMEM;
     return finalize_defect_batch(tape, 1u, 0u, false, raw, pool, out);
 }
 
@@ -4196,7 +4236,7 @@ inline PrismStatus scan_python_defects_tape_batch(
         if (!tv.init(&tapes[fi])) return PRISM_ERR_INVALID_ARG;
         DefectFlow flow(tv, fi, raw, pool);
         if (!flow.run_prescan()) return PRISM_ERR_NOMEM;
-        flow.emit_all();
+        if (!flow.emit_all()) return PRISM_ERR_NOMEM;
     }
     return finalize_defect_batch(tapes, tape_count, max_findings, true, raw, pool, out);
 }

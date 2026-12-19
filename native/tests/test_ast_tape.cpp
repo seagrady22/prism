@@ -209,6 +209,67 @@ int main() {
     assert(prism_extract_ast_seam_edges_tape(tapes, 2, evs, 1, nullptr, 0, &eout) == PRISM_OK);
     prism_free_seam_batch(&eout);
 
+    // 6. Deep 320-level left-leaning BinOp in seam extractor must return PRISM_OK (iterative walker).
+    TapeBuilder deep;
+    deep.path = "pkg/deep.py";
+    deep.src = "def f(x):\n    return x\n";
+    uint32_t dm2 = deep.node(PRISM_AST_MODULE, 1, 2);
+    uint32_t df2 = deep.node(PRISM_AST_FUNCTION_DEF, 1, 2, deep.intern("f"));
+    uint32_t dr2 = deep.node(PRISM_AST_RETURN, 2, 2);
+    uint32_t xname = deep.intern("x");
+    uint32_t cur = deep.node(PRISM_AST_NAME, 2, 2, xname, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    for (int i = 0; i < 320; ++i) {
+        uint32_t rhs = deep.node(PRISM_AST_NAME, 2, 2, xname, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+        uint32_t add = deep.node(PRISM_AST_BIN_OP, 2, 2);
+        deep.set_children(add, {{cur, PRISM_ROLE_LEFT}, {rhs, PRISM_ROLE_RIGHT}});
+        cur = add;
+    }
+    deep.set_children(dr2, {{cur, PRISM_ROLE_VALUE}});
+    deep.set_children(df2, {{dr2, PRISM_ROLE_BODY}});
+    deep.set_children(dm2, {{df2, PRISM_ROLE_BODY}});
+    PrismAstTape dt2 = deep.view(dm2);
+    PrismSeamEventIn dev{};
+    std::string deid = "pkg/deep.py::f", dsn = "f";
+    dev.file_index = 0;
+    dev.start_line = 1;
+    dev.end_line = 2;
+    dev.is_callable = 1;
+    dev.event_id = PrismBytes{reinterpret_cast<const uint8_t*>(deid.data()), deid.size()};
+    dev.short_name = PrismBytes{reinterpret_cast<const uint8_t*>(dsn.data()), dsn.size()};
+    assert(prism_extract_ast_seam_edges_tape(&dt2, 1, &dev, 1, nullptr, 0, &eout) == PRISM_OK);
+    prism_free_seam_batch(&eout);
+
+    // 7. Bare raise followed by newline + noqa is NOT suppressed; Unicode ReDoS {\u0661,\u0662\u0660} IS detected.
+    TapeBuilder brn;
+    brn.path = "pkg/baren.py";
+    brn.src = "raise  # note\nnoqa\n";
+    uint32_t brm = brn.node(PRISM_AST_MODULE, 1, 2);
+    uint32_t brra = brn.node(PRISM_AST_RAISE, 1, 1);
+    brn.set_children(brm, {{brra, PRISM_ROLE_BODY}});
+    PrismAstTape brnt = brn.view(brm);
+    assert(prism_scan_python_defects_tape(&brnt, &dout) == PRISM_OK);
+    assert(dout.count == 1);
+    prism_free_defect_batch(&dout);
+
+    TapeBuilder urd;
+    urd.path = "pkg/urd.py";
+    urd.src = "import re\nre.compile('(a+){\xD9\xA1,\xD9\xA2\xD9\xA0}$')\n";
+    uint32_t um = urd.node(PRISM_AST_MODULE, 1, 2);
+    uint32_t uex = urd.node(PRISM_AST_EXPR, 2, 2);
+    uint32_t uca = urd.node(PRISM_AST_CALL, 2, 2);
+    uint32_t ufn = urd.node(PRISM_AST_ATTRIBUTE, 2, 2, urd.intern("compile"));
+    uint32_t ure = urd.node(PRISM_AST_NAME, 2, 2, urd.intern("re"), PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    uint32_t upat = urd.node(PRISM_AST_CONSTANT, 2, 2, PRISM_NONE_U32, urd.intern("(a+){\xD9\xA1,\xD9\xA2\xD9\xA0}$"), PRISM_NF_CONST_STR);
+    urd.set_children(ufn, {{ure, PRISM_ROLE_VALUE}});
+    urd.set_children(uca, {{ufn, PRISM_ROLE_FUNC}, {upat, PRISM_ROLE_ARGS}});
+    urd.set_children(uex, {{uca, PRISM_ROLE_VALUE}});
+    urd.set_children(um, {{uex, PRISM_ROLE_BODY}});
+    PrismAstTape ut = urd.view(um);
+    assert(prism_scan_python_defects_tape(&ut, &dout) == PRISM_OK);
+    assert(dout.count == 1);
+    assert(out_str(dout.str_buf, dout.items[0].scar_type_off, dout.items[0].scar_type_len) == "redos_nested_quantifier");
+    prism_free_defect_batch(&dout);
+
     std::puts("test_ast_tape: ALL PASSED");
     return 0;
 }

@@ -535,3 +535,83 @@ def test_triad_fault_regressions(monkeypatch):
             _native_loader._cached_kern_lib,
             _native_loader._cached_stage3_lib,
         ) = saved
+
+
+def test_review_regressions(monkeypatch):
+    _require_stage3()
+    import ast as _ast
+    import ctypes
+    from prism._ast_tape import build_ast_tape
+
+    # 1. Valid UTF-8 file containing escaped lone surrogate literal (like pip's unistring.py)
+    #    must fall back to pure-Python AST seam extraction, NEVER regex `ref_call`.
+    surr_srcs = {
+        "pkg/unistr.py": '"""Doc mentioning helper and target."""\nCS = "\\ud800-\\udbff"\ndef helper():\n    return CS\n',
+        "pkg/other.py": "def target():\n    return 1\n",
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    evs = [e for p, s in surr_srcs.items() for e in extract_python_skeleton(s, p)]
+    nat_out, nat_in = extract_ast_seam_edges(evs, surr_srcs)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_out, py_in = extract_ast_seam_edges(evs, surr_srcs)
+    assert dict(nat_out) == dict(py_out)
+    assert dict(nat_in) == dict(py_in)
+
+    # 2. Full Unicode decimal digits (\d) in unbounded ReDoS repeat quantifiers
+    uni_q_srcs = {
+        "pkg/uq.py": (
+            "import re\n"
+            'A = re.compile("(a+){\\u0661,\\u0662\\u0660}$")\n'
+            'B = re.compile("((a)+){\\u0660,}$")\n'
+            'C = re.compile("((a)+){,\\u0661\\u0662}$")\n'
+            'D = re.compile("((a)+){\\u0665,\\u0661\\u0664}$")\n'
+            'E = re.sub("([a]+){2,\\u0662\\u0660}", "", "")\n'
+            'F = re.compile("((a)+){,\\u0662}$")\n'
+        )
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nq = scan_python_defects(uni_q_srcs, max_findings=50)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    pq = scan_python_defects(uni_q_srcs, max_findings=50)
+    assert nq == pq
+    assert len(nq) == 5
+
+    # 3. POSIX double-slash anchor `//` vs triple-slash `///` relative import resolution
+    for prefix in ("//", "///"):
+        p_srcs = {
+            f"{prefix}pkg/a.py": "from .b import foo\ndef run():\n    foo()\n",
+            f"{prefix}pkg/b.py": "def foo():\n    return 1\n",
+        }
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        pevs = [e for p, s in p_srcs.items() for e in extract_python_skeleton(s, p)]
+        no, ni = extract_ast_seam_edges(pevs, p_srcs)
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        po, pi = extract_ast_seam_edges(pevs, p_srcs)
+        assert dict(no) == dict(po)
+        assert dict(ni) == dict(pi)
+        assert (f"{prefix}pkg/a.py::run" in no) == (prefix == "//")
+
+    # 4. Unknown explicit band string must fall back cleanly to preserve verbatim band
+    src_b = "def f():\n    return 1\n"
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nb = extract_python_skeleton(src_b, "a.py", band="UNKNOWN_BAND")
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    pb = extract_python_skeleton(src_b, "a.py", band="UNKNOWN_BAND")
+    _assert_events_exact(nb, pb, "unknown_explicit_band")
+    assert nb[0].band == "UNKNOWN_BAND"
+
+    # 5. Deep 300-term BinOp executes natively with PRISM_OK (no depth-256 fallback cliff)
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    lib = _native_loader.get_stage3_lib()
+    deep_src = "def f(x):\n    return " + " + ".join(["x"] * 300) + "\n"
+    b = build_ast_tape("a.py", deep_src, _ast.parse(deep_src))
+    assert b is not None
+    dev_s = extract_python_skeleton(deep_src, "a.py")[0]
+    eb, ek = _native_loader.make_prism_bytes(dev_s.event_id.encode("utf-8"))
+    sb, sk = _native_loader.make_prism_bytes(b"f")
+    ev_in = _native_loader.PrismSeamEventIn(
+        file_index=0, start_line=1, end_line=2, is_callable=1, is_class=0, event_id=eb, short_name=sb
+    )
+    out = _native_loader.PrismSeamEdgeBatchOut(struct_size=ctypes.sizeof(_native_loader.PrismSeamEdgeBatchOut))
+    assert lib.prism_extract_ast_seam_edges_tape(ctypes.byref(b.tape), 1, ctypes.byref(ev_in), 1, None, 0, ctypes.byref(out)) == _native_loader.PRISM_OK
+    lib.prism_free_seam_batch(ctypes.byref(out))

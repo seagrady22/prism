@@ -147,18 +147,26 @@ inline bool is_unbounded_backtracking_quant(ByteSpan q) noexcept {
     if (q.ptr[0] == '{' && q.contains_byte(',')) {
         size_t i = 1u;
         uint64_t lo = 0;
-        while (i < q.len && prism::ds::is_ascii_digit(q.ptr[i])) {
-            if (lo < 100000u) lo = lo * 10u + static_cast<uint64_t>(q.ptr[i] - '0');
-            ++i;
+        while (i < q.len) {
+            size_t nx = i;
+            uint32_t cp = (q.ptr[i] < 0x80u) ? (nx = i + 1u, q.ptr[i]) : prism::ds::utf8_next(q.ptr, q.len, nx);
+            int dv = py_regex_digit_value(cp);
+            if (dv < 0) break;
+            if (lo < 100000u) lo = lo * 10u + static_cast<uint64_t>(dv);
+            i = nx;
         }
         if (i >= q.len || q.ptr[i] != ',') return false;
         ++i;
         bool has_hi = false;
         uint64_t hi = 0;
-        while (i < q.len && prism::ds::is_ascii_digit(q.ptr[i])) {
+        while (i < q.len) {
+            size_t nx = i;
+            uint32_t cp = (q.ptr[i] < 0x80u) ? (nx = i + 1u, q.ptr[i]) : prism::ds::utf8_next(q.ptr, q.len, nx);
+            int dv = py_regex_digit_value(cp);
+            if (dv < 0) break;
             has_hi = true;
-            if (hi < 100000u) hi = hi * 10u + static_cast<uint64_t>(q.ptr[i] - '0');
-            ++i;
+            if (hi < 100000u) hi = hi * 10u + static_cast<uint64_t>(dv);
+            i = nx;
         }
         if (i >= q.len || q.ptr[i] != '}') return false;
         if (!has_hi) return true;
