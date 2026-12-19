@@ -8,7 +8,7 @@ Designed for a 60-second "AHA" onboarding experience on any local repository:
     prism xray . --fail-on-critical  # CI pre-flight gate (non-zero exit on critical scars)
     prism skeleton src/ --task "auth"
     prism mcp --root .            # Launch <1k-token 7-tool stdio MCP server
-    prism mcp-config              # Print ready-to-paste Claude Code / Cursor / Antigravity config
+    prism mcp-config              # Print ready-to-paste Claude Code / Cursor / VS Code / Antigravity config
 """
 from __future__ import annotations
 
@@ -476,7 +476,7 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "Next step: run `prism mcp-config` to attach Prism's <1k-token MCP server to Claude Code / Cursor / Antigravity.",
+            "Next step: run `prism mcp-config` to attach Prism's <1k-token MCP server to Claude Code / Cursor / VS Code / Antigravity.",
         ]
     )
     return "\n".join(lines)
@@ -543,7 +543,7 @@ def render_mcp_config(
         return claude_cmd
     if client == "codex":
         return f"{codex_cmd}\n\n# Or add to ~/.codex/config.toml:\n{codex_toml}"
-    if client in ("cursor", "antigravity", "json"):
+    if client in ("cursor", "vscode", "antigravity", "json"):
         return mcp_json
     return (
         "# 1. Claude Code (one-line CLI install)\n"
@@ -552,7 +552,7 @@ def render_mcp_config(
         f"{codex_cmd}\n\n"
         "#    Or in ~/.codex/config.toml:\n"
         f"{codex_toml}\n\n"
-        "# 3. Cursor (.cursor/mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
+        "# 3. Cursor (.cursor/mcp.json), VS Code with Copilot (.mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
         f"{mcp_json}\n"
     )
 
@@ -606,12 +606,12 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
 def _mcp_config_main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="prism mcp-config",
-        description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, and Antigravity.",
+        description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, VS Code, and Antigravity.",
     )
     ap.add_argument("--root", action="append", help="Workspace root directory (repeatable, defaults to .)")
     ap.add_argument(
         "--client",
-        choices=("all", "claude", "codex", "cursor", "antigravity", "json"),
+        choices=("all", "claude", "codex", "cursor", "vscode", "antigravity", "json"),
         default="all",
     )
     ap.add_argument(
@@ -1590,7 +1590,7 @@ def _print_help() -> None:
         "  prism fingerprint <cmd>  Auditable PDN/1 driver language, audit verify & agent fingerprints (alias: driver)\n"
         "  prism skeleton <paths>   Print a compact, lossless token skeleton (--task '...', --blind, --flat, --radiation)\n"
         "  prism mcp [--root PATH]  Launch the <1k-token 7-tool stdio MCP server (--audit-log PATH)\n"
-        "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / Antigravity\n"
+        "  prism mcp-config         Print copy-paste MCP config for Claude Code / Cursor / VS Code / Antigravity\n"
         "  prism spl refactor       Freeze tests and verify a product-only branch in SPL\n"
         "  prism log                Compress noisy pytest/compiler/diff logs 10-40x keeping errors\n"
         "  prism narrative <paths>  Opt-in prose/literature spectroscopy (subtext delta, Laplacian hubs, chords)\n"

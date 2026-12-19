@@ -191,7 +191,7 @@ Every Prism minor release undergoes independent **read-only cross-family skeptic
 
 ```bash
 # Install zero-dependency Prism v0.17.0
-pip install prism-tokens
+pip install git+https://github.com/seagrady22/prism@v0.17.0
 
 # 1. Periodic Prime compression on equations (standalone atoms -> H..C; derived equations unlabeled)
 prism primes --equations "F=m*a; p=m*v; E=m*c^2; W=F*d; P=W/t; K=0.5*m*v^2"
