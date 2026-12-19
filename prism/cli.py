@@ -241,7 +241,8 @@ def _resolve_guard_ledger(
 def _not_read(sources: Mapping[str, str], suffixes: frozenset[str]) -> dict[str, int]:
     """Scanned files in the programming languages a part does not read, by ending. Without them, "0 modules" and "Clean" pass for a result."""
     others = PROGRAM_SUFFIXES - suffixes - {".pyi"}
-    return dict(Counter(ending for path in sources if (ending := Path(path).suffix.lower()) in others).most_common())
+    counts = Counter(ending for path in sources if (ending := Path(path).suffix.lower()) in others)
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 def run_repo_xray(
@@ -379,7 +380,10 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     sat = report.get("yaml_benchmark_saturation")
 
     def _endings(counts: Mapping[str, int]) -> str:
-        return ", ".join(f"{ending} ({n}f)" for ending, n in list(counts.items())[:5])
+        items = list(counts.items())
+        shown = ", ".join(f"{ending} ({n}f)" for ending, n in items[:5])
+        extra = len(items) - 5
+        return f"{shown} (+{extra} more)" if extra > 0 else shown
 
     lines: list[str] = [
         f"PRISM X-RAY · {report['repo_name']} ({report['files_scanned']} files · {report['elapsed_ms']} ms · zero external deps)",

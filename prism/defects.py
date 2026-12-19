@@ -125,7 +125,7 @@ def scan_python_defects(
     """
     out: list[dict[str, Any]] = []
     for path, src in sorted(sources_by_path.items()):
-        if not path.endswith(SCANNED_SUFFIXES) or _is_test_band(path):
+        if not path.lower().endswith(SCANNED_SUFFIXES) or _is_test_band(path):
             continue
         out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger))
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}

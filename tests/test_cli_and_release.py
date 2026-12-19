@@ -109,6 +109,19 @@ def test_xray_of_a_python_project_names_no_language(tmp_path: Path) -> None:
     assert "Not in the graph" not in text and "Checked in part" not in text
 
 
+def test_xray_scans_uppercase_py_and_reports_more_than_five_unread_languages(tmp_path: Path) -> None:
+    (tmp_path / "LEGACY.PY").write_text("import yaml\ndef load(s):\n    return yaml.load(s)\n", encoding="utf-8")
+    for name in ("a.rb", "b.go", "c.cs", "d.java", "e.php", "f.sh"):
+        (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
+    report = run_repo_xray(tmp_path)
+    assert report["scars"]["ast_defect_scars"], "uppercase .PY should be scanned, not silently skipped"
+    unread = report["architecture"]["languages_not_read"]
+    assert list(unread.keys()) == [".cs", ".go", ".java", ".php", ".rb", ".sh"]
+    text = format_xray_report(report)
+    assert "Not in the graph  : .cs (1f), .go (1f), .java (1f), .php (1f), .rb (1f) (+1 more) · it reads Python" in text
+    assert "Checked in part   : .cs (1f), .go (1f), .java (1f), .php (1f), .rb (1f) (+1 more) · most of these checks read Python only" in text
+
+
 def test_prism_mcp_config_and_backward_compat_skeleton(tmp_path: Path, capsys) -> None:
     cfg = render_mcp_config(tmp_path, client="all")
     assert "claude mcp add prism" in cfg
