@@ -36,6 +36,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -48,7 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import _utf8_output, _utf8_stdio
-from prism._workers import find_program, resolve_argv, stop_worker
+from prism._workers import find_program, resolve_argv, split_command, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
     SkeletonEvent,
@@ -409,7 +410,7 @@ class NodeBroker:
             _validate_tmux_session(allowed_tmux_session) if allowed_tmux_session is not None else None
         )
         for sub in (self.state_dir, self.state_dir / "packets", self.state_dir / "logs"):
-            sub.mkdir(parents=True, exist_ok=True)
+            sub.mkdir(mode=0o700, parents=True, exist_ok=True)  # Windows takes the mode here, not from chmod
             try:
                 os.chmod(sub, 0o700)
             except OSError:
@@ -818,6 +819,25 @@ def make_http_server(
                 raise _Refused(413, f"Body over {MAX_BODY_BYTES:,} bytes.")
             return self.rfile.read(length) if length > 0 else b""
 
+        def _skip_body(self) -> None:
+            """Read what is left of a refused request. If it arrives after we hang up, Windows drops our answer."""
+            stop = time.monotonic() + 2
+            max_drain = max(MAX_BODY_BYTES + 65_536, 4 * 1024 * 1024)
+            drained = 0
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                while drained < max_drain:
+                    rem = stop - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self.connection.settimeout(rem)
+                    chunk = self.rfile.read1(65_536)
+                    if not chunk:
+                        break
+                    drained += len(chunk)
+            except OSError:
+                pass
+
         def _check_caller(self) -> None:
             """Raise `_Refused` unless the request comes from a local client holding the token."""
             bound_port = str(self.server.server_address[1])
@@ -920,6 +940,7 @@ def make_http_server(
                     self._send(404, {"error": f"Unknown route {self.path}"})
             except _Refused as refused:
                 self._send(refused.status, {"error": str(refused)})
+                self._skip_body()
             except PermissionError as exc:
                 self._send(403, {"error": str(exc)})
             except (KeyError, ValueError, TypeError) as exc:
@@ -1096,7 +1117,7 @@ def _interactive_deck(port: int, token: str, *, state_dir: Path, tmux_session: s
         if raw in ("quit", "exit", "q"):
             return 0
         try:
-            parts = shlex.split(raw)
+            parts = split_command(raw)
             cmd = parts[0]
             if cmd == "status":
                 _print_status(_api(port, "GET", "/status", token=token))

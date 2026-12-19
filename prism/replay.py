@@ -408,6 +408,45 @@ def compute_patch_delta(
     }
 
 
+_CHECK_SECONDS = 180
+
+
+def _run_check(command: str, cwd: Path, env: Mapping[str, str]) -> tuple[int, str]:
+    """Run a check through the shell. Past the limit, stop it and everything it started, and count it as failed."""
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        cwd=str(cwd),
+        env=dict(env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=_CHECK_SECONDS)
+        return proc.returncode, out
+    except subprocess.TimeoutExpired as exc:
+        stop_worker(proc)
+        try:
+            out, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired as exc2:
+            raw = exc2.output if exc2.output is not None else exc.output
+            out = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
+        except (OSError, ValueError):
+            raw = exc.output
+            out = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
+        return 124, f"{out}\nstopped after {_CHECK_SECONDS} seconds"
+    except BaseException:
+        stop_worker(proc)
+        try:
+            proc.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
+
+
 def _evaluate_output_set(
     repo: Path,
     wt_dir: Path,
@@ -427,18 +466,7 @@ def _evaluate_output_set(
                 out_p.parent.mkdir(parents=True, exist_ok=True)
                 out_p.write_bytes(content)
 
-        vr = subprocess.run(
-            spec.verify_cmd,
-            shell=True,
-            cwd=str(wt_dir),
-            env=dict(env),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            timeout=180,
-        )
-        out = vr.stdout
+        exit_code, out = _run_check(spec.verify_cmd, wt_dir, env)
         counts: dict[str, int] = {"passed": 0, "failed": 0, "errors": 0}
         for num_s, kind in _PYTEST_SUMMARY_RX.findall(out):
             k = "errors" if kind.startswith("error") else kind
@@ -456,8 +484,8 @@ def _evaluate_output_set(
 
         tail_lines = [ln for ln in out.splitlines() if ln.strip()][-4:]
         return {
-            "passed": vr.returncode == 0,
-            "exit_code": vr.returncode,
+            "passed": exit_code == 0,
+            "exit_code": exit_code,
             "tests_passed": counts["passed"],
             "tests_failed": counts["failed"] + counts["errors"],
             "failed_tests": failed_nodes[:12],
@@ -1683,20 +1711,9 @@ def run_replay_arm(
         verify_rc = -1
         verify_tail = "(skipped)"
         if verify_cmd.strip():
-            vr = subprocess.run(
-                verify_cmd,
-                shell=True,
-                cwd=str(wt_dir),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                timeout=180,
-            )
-            verify_rc = vr.returncode
-            verify_passed = vr.returncode == 0
-            tail_lines = [ln for ln in vr.stdout.splitlines() if ln.strip()][-4:]
+            verify_rc, verify_out = _run_check(verify_cmd, wt_dir, env)
+            verify_passed = verify_rc == 0
+            tail_lines = [ln for ln in verify_out.splitlines() if ln.strip()][-4:]
             verify_tail = " | ".join(tail_lines)[:240]
         elif horizon_results:
             last_h = list(horizon_results.values())[-1]
