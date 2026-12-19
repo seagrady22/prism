@@ -168,7 +168,7 @@ def test_swarm_dry_run_default_and_exec_cmd_runner_with_board_jsonl(tmp_path: Pa
 
     # Explicit execute=True with deterministic stdlib python runner echoes stdin length & logs board.jsonl
     state_dir = tmp_path / "swarm_state"
-    cmd = f"{sys.executable} -c \"import sys; data = sys.stdin.read(); print('OK brief_chars=' + str(len(data)))\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; data = sys.stdin.read(); print('OK brief_chars=' + str(len(data)))\""
     executed = run_swarm(
         plan,
         runner="cmd",
@@ -275,7 +275,7 @@ def test_tag_team_claude_mcp_config_telemetry_relay_and_status(tmp_path: Path) -
     # 3. Relay baton + status inspector + mcp-config CLI subcommand
     plan = plan_swarm(root=repo, targets=["a.py", "test_a.py"], task="audit rate", workers=2, budget_per_worker=1000)
     state_dir = tmp_path / "tt_state"
-    cmd = f"{sys.executable} -c \"import sys; _ = sys.stdin.read(); print('VERDICT: HOLDS')\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; _ = sys.stdin.read(); print('VERDICT: HOLDS')\""
     executed = run_swarm(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=state_dir)
     assert executed["ok"] is True
     assert Path(executed["baton_path"]).is_file()
@@ -396,7 +396,7 @@ def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: P
     assert plan.imd_splits_applied >= 1
     assert any(w.stage == 2 for w in plan.workers)
     gate_dir = tmp_path / "gate_state"
-    fail_cmd = f"{sys.executable} -c \"import sys; sys.stdin.read(); sys.exit(2)\""
+    fail_cmd = f"\"{sys.executable}\" -c \"import sys; sys.stdin.read(); sys.exit(2)\""
     res = run_swarm(plan, runner="cmd", cmd_template=fail_cmd, execute=True, state_dir=gate_dir)
     assert res["ok"] is False
     assert res["halted_stage"] == 1

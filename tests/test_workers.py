@@ -545,7 +545,8 @@ def test_windows_commands_keep_their_backslashes() -> None:
 @pytest.mark.skipif(os.name != "nt", reason="runs a real batch file")
 def test_a_batch_file_gets_its_arguments_unchanged_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     echo = _touch(tmp_path / "echo.py", "import json, sys\nprint(json.dumps([sys.argv[1:], sys.stdin.read()]))\n")
-    _touch(tmp_path / "my tools" / "claude.cmd", f'@"{sys.executable}" "{echo}" %*\r\n')
+    launcher = _touch(tmp_path / "my tools" / "claude.cmd")
+    launcher.write_text(f'@"{sys.executable}" "{echo}" %*\n', encoding="oem")  # as cmd reads it
     monkeypatch.setenv("PATH", str(tmp_path / "my tools") + os.pathsep + os.environ["PATH"])
     args = ["a b", "c&d|e", "(f) <g>", "^h", "C:\\dir\\", "it's; !i!", ""]
     proc = subprocess.run(resolve_argv(["claude", *args]), input="brief", capture_output=True, text=True, timeout=60)
