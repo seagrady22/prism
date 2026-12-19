@@ -5,6 +5,7 @@ Tag-Team contracts."""
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -138,6 +139,26 @@ def test_tracktion_node_id_state_transfer_delta() -> None:
     assert "mod.py::dead_cycle_a" in delta.unchanged_ids
     assert sub1["mod.py"] != sub2["mod.py"]
     assert delta.warm_hit_ratio >= 0.75
+
+
+def test_summary_cache_closes_its_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Left open, each lookup holds the file until a garbage collection, and Windows cannot delete an open file."""
+    opened: list[sqlite3.Connection] = []
+    connect = sqlite3.connect
+
+    def note(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", note)
+    cache = SummaryBlockCache(tmp_path / "summary.sqlite3")
+    for _ in range(2):
+        cache.get_or_extract(_sample_cycle_source(), "a/mod.py")
+    assert cache.stats()["session_hits"] == 1
+    assert len(opened) >= 4
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
 
 
 def test_pocl_audacity_sqlite_minmaxrms_cache_and_negative_gap_runs(tmp_path: Path) -> None:
