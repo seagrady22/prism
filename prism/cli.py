@@ -18,13 +18,14 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output
+from prism._safe_io import _utf8_output, read_text_file
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import assess_security_posture, scan_python_defects
 from prism.guard_tallies import GuardLedger
@@ -151,7 +152,7 @@ def _collect_xray_sources(
     for fp in cands:
         rel = fp.relative_to(base).as_posix()
         try:
-            out[rel] = fp.read_text(encoding="utf-8", errors="replace")
+            out[rel] = read_text_file(fp)
         except OSError:
             continue
     return out
@@ -481,6 +482,34 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _server_command() -> list[str]:
+    """Start this install's server without importing anything from the folder it is started in."""
+    here = Path(sys.executable).parent
+    if os.name == "nt":  # no PATH search: on Windows it starts in the current folder
+        places = (here / "prism-mcp.exe", here / "Scripts" / "prism-mcp.exe")
+        found = next((str(place) for place in places if place.is_file()), None)
+    else:
+        found = str(here / "prism-mcp") if (here / "prism-mcp").is_file() else shutil.which("prism-mcp")
+    if found:
+        return [found]
+    return [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []), "-m", "prism.mcp_server"]
+
+
+def _quote_for_windows(arg: str) -> str:
+    """Quote one argument so cmd and PowerShell both pass it on unchanged."""
+    if arg != "--" and re.fullmatch(r"[\w.:\\/-]+", arg):  # PowerShell drops a bare -- before a tool npm installed
+        return arg
+    if "$" in arg or "`" in arg:  # PowerShell expands $name and backticks inside double quotes
+        return "'%s'" % arg.replace("'", "''")
+    return '"%s"' % arg.rstrip("\\")
+
+
+def _paste_line(args: Sequence[str], *, windows: bool | None = None) -> str:
+    """The command to paste into a terminal."""
+    use_windows = (os.name == "nt") if windows is None else windows
+    return " ".join(map(_quote_for_windows, args)) if use_windows else shlex.join(args)
+
+
 def render_mcp_config(
     root: str | Path | Sequence[str | Path] = ".",
     *,
@@ -491,17 +520,13 @@ def render_mcp_config(
     roots = [root] if isinstance(root, (str, os.PathLike)) else root
     if not roots:
         raise ValueError("Specify at least one workspace root")
-    sibling_bin = Path(sys.executable).parent / "prism-mcp"
-    prism_mcp_bin = str(sibling_bin) if sibling_bin.is_file() else shutil.which("prism-mcp")
-    cmd = prism_mcp_bin or sys.executable
-    args = [] if prism_mcp_bin else ["-m", "prism.mcp_server"]
+    cmd, *args = _server_command()
     for folder in roots:
         args.extend(["--root", str(Path(folder).resolve())])
     if audit_log:
         args.extend(["--audit-log", str(Path(audit_log).expanduser())])
-    launch = shlex.join([cmd, *args])
-    claude_cmd = f"claude mcp add prism -- {launch}"
-    codex_cmd = f"codex mcp add prism -- {launch}"
+    claude_cmd = _paste_line(["claude", "mcp", "add", "prism", "--", cmd, *args])
+    codex_cmd = _paste_line(["codex", "mcp", "add", "prism", "--", cmd, *args])
 
     mcp_json = json.dumps(
         {"mcpServers": {"prism": {"command": cmd, "args": args}}},
@@ -509,8 +534,8 @@ def render_mcp_config(
     )
     codex_toml = (
         "[mcp_servers.prism]\n"
-        f"command = {json.dumps(cmd)}\n"
-        f"args = [{', '.join(json.dumps(a) for a in args)}]\n"
+        f"command = {json.dumps(cmd, ensure_ascii=False)}\n"
+        f"args = [{', '.join(json.dumps(a, ensure_ascii=False) for a in args)}]\n"
         "enabled = true"
     )
 
@@ -909,9 +934,18 @@ def _narrative_main(argv: Sequence[str] | None = None) -> int:
     for p in args.paths:
         name_counts[p.name] = name_counts.get(p.name, 0) + 1
     for p in args.paths:
-        if not p.is_file():
+        try:
+            is_file = p.is_file()
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if not is_file:
             parser.error(f"not a readable file: {p}")
-        text = p.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = read_text_file(p)
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
         src_key = str(p) if name_counts.get(p.name, 0) > 1 else p.name
         sources_map[src_key] = text
         reports.append(
@@ -978,13 +1012,29 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-rows", type=int, default=40, help="Maximum function rows to display (default: 40).")
     args = parser.parse_args(list(argv) if argv is not None else None)
     for raw_p in args.paths:
-        if not Path(raw_p).exists():
+        try:
+            exists = Path(raw_p).exists()
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if not exists:
             parser.error(f"path not found: {raw_p}")
-    if args.binary and not Path(args.binary).is_file():
-        parser.error(f"not a readable binary file: {args.binary}")
+    if args.binary:
+        try:
+            bin_ok = Path(args.binary).is_file()
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or args.binary} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if not bin_ok:
+            parser.error(f"not a readable binary file: {args.binary}")
     if args.max_rows < 1:
         parser.error("--max-rows must be >= 1")
-    rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
+    try:
+        rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
+    except OSError as exc:
+        bad = exc.filename or ", ".join(str(p) for p in args.paths)
+        print(f"error: unreadable input path(s): {bad} ({type(exc).__name__})", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:

@@ -25,6 +25,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import read_text_file
 from prism.bands import SE_BIN_KEYS
 from prism.skeleton_types import (
     split_source_lines,
@@ -690,7 +691,7 @@ def analyze_whitepaper_corpus(
 
     for raw_p in paths:
         p = Path(raw_p)
-        txt = p.read_text(encoding="utf-8", errors="replace")
+        txt = read_text_file(p)
         evs = extract_whitepaper_skeleton(txt, str(p))
         compress_fn = get_core_extractor("compress")
         raw_tok = estimate_tokens(txt)
