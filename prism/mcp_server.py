@@ -1441,20 +1441,32 @@ class PrismMCPServer:
         max_count: int,
         left_out: _LeftOut | None = None,
         named: frozenset[str] = frozenset(),
+        seen: set[str] | None = None,
     ) -> list[str]:
         """Safely expand a directory argument into bounded, sorted, non-sensitive source files.
 
         ``left_out`` takes note of the others. ``named`` are files that the call has already.
         """
         left = _LeftOut() if left_out is None else left_out
+        seen_files = set(named) if seen is None else seen
         label, real, matched_root = self._resolve_allowed_file_with_root(raw_path)
         if not os.path.isdir(real):
             return [raw_path]
         found: list[str] = []
         has_named = False
+        more_here = 0
+        before_tl = len(left.too_large)
+        before_ur = len(left.unreadable)
 
         def _shut(exc: OSError) -> None:
-            left.unreadable.append(f"{self._canonical_label(os.fspath(exc.filename), matched_root)}/")
+            if not exc.filename:
+                return
+            fn = os.fspath(exc.filename)
+            if _matches_deny_list(fn):
+                return
+            lbl = f"{self._canonical_label(fn, matched_root)}/"
+            if lbl not in left.unreadable:
+                left.unreadable.append(lbl)
 
         for dirpath, dirnames, filenames in walk_folders(real, onerror=_shut):
             rel_parts = set(Path(os.path.relpath(dirpath, real)).parts)
@@ -1488,22 +1500,26 @@ class PrismMCPServer:
                 real_f = os.path.realpath(cand_f)
                 if not _is_within_root(real_f, matched_root) or _matches_deny_list(cand_f) or _matches_deny_list(real_f):
                     continue
-                if real_f in named:
+                if real_f in seen_files:
                     has_named = True
                     continue
                 try:
                     st = os.stat(real_f)
                 except OSError:
+                    seen_files.add(real_f)
                     left.unreadable.append(self._canonical_label(real_f, matched_root))
                     continue
                 file_cap = MAX_MD_FILE_BYTES if Path(real_f).suffix.lower() in _MD_SUFFIXES else MAX_FILE_BYTES
                 if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
                     continue
                 if st.st_size > file_cap:
+                    seen_files.add(real_f)
                     left.too_large.append(self._canonical_label(real_f, matched_root))
                     continue
                 if len(found) >= max_count:
+                    seen_files.add(real_f)
                     left.more += 1
+                    more_here += 1
                     if left.more >= MAX_COUNTED_LEFT_OUT:
                         return found
                     continue
@@ -1511,6 +1527,7 @@ class PrismMCPServer:
                     with open(real_f, "rb") as _fh:
                         _head = _fh.read(8192)
                 except OSError:
+                    seen_files.add(real_f)
                     left.unreadable.append(self._canonical_label(real_f, matched_root))
                     continue
                 if b"\x00" in _head and not (
@@ -1518,9 +1535,11 @@ class PrismMCPServer:
                     and not _head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"))
                 ):
                     continue
+                seen_files.add(real_f)
                 found.append(real_f)
-        if not (found or has_named or left.more):
-            raise ValueError(f"Directory {label!r} contains no supported non-sensitive source files{_but(left)}.")
+        if not (found or has_named or more_here):
+            here = _LeftOut(too_large=left.too_large[before_tl:], unreadable=left.unreadable[before_ur:])
+            raise ValueError(f"Directory {label!r} contains no supported non-sensitive source files{_but(here)}.")
         return found
 
     def _focus_packet_paths(
@@ -1567,10 +1586,11 @@ class PrismMCPServer:
         left = _LeftOut() if left_out is None else left_out
         left.limit = f"prism_packet compares up to {MAX_FOCUS_SCAN_FILES} files and {MAX_FOCUS_SCAN_BYTES // 1_000_000} MB"
         named = frozenset(real_probe for _, real_probe, _, is_dir in resolved_items if not is_dir)
+        walked_seen: set[str] = set(named)
         for item, real_probe, matched_root, is_dir in resolved_items:
             if is_dir:
                 room = MAX_FOCUS_SCAN_FILES - len(named | seen_reals)
-                for fp_str in self._expand_directory_entries(item, room, left, named):
+                for fp_str in self._expand_directory_entries(item, room, left, named, seen=walked_seen):
                     if fp_str not in seen_reals:
                         seen_reals.add(fp_str)
                         candidate_reals.append((fp_str, matched_root, True))
@@ -1732,12 +1752,13 @@ class PrismMCPServer:
         named = frozenset(real for real in reals if not os.path.isdir(real))  # these have their place, whatever the folders hold
         expanded_inputs: list[tuple[str, bool]] = []
         room = MAX_FILES_PER_CALL - len(named)
+        walked_seen: set[str] = set(named)
         for item, real in zip(raw_paths, reals):
             if real in named:
                 expanded_inputs.append((item, False))
                 continue
             left.limit = f"a call takes up to {MAX_FILES_PER_CALL} files and {MAX_TOTAL_BYTES // 1_000_000} MB"
-            taken = self._expand_directory_entries(item, room, left, named)
+            taken = self._expand_directory_entries(item, room, left, named, seen=walked_seen)
             room -= len(taken)
             expanded_inputs.extend((fp_str, True) for fp_str in taken)
 
@@ -1745,7 +1766,7 @@ class PrismMCPServer:
         seen_canonical: set[str] = set()
         total_bytes = 0
 
-        for item, from_dir in expanded_inputs:
+        for item, from_dir in sorted(expanded_inputs, key=lambda pair: pair[1]):  # reserve byte budget for named files first
             try:
                 label, compact, text, byte_len, fp = self._read_safe_file_meta(item)
             except (ValueError, FileNotFoundError) as exc:

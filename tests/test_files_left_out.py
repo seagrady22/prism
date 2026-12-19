@@ -142,4 +142,55 @@ def test_prism_packet_says_which_files_it_did_not_compare(shop: PrismMCPServer, 
 def test_counting_stops_in_a_very_large_folder(shop: PrismMCPServer, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mcp_server, "MAX_FILES_PER_CALL", 1)
     monkeypatch.setattr(mcp_server, "MAX_COUNTED_LEFT_OUT", 3)
+    visited: set[str] = set()
+    real_stat = os.stat
+
+    def counted_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path).parent.name == "src":
+            visited.add(Path(path).name)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counted_stat)
     assert _call(shop, "skeleton", "src")["files_left_out"].startswith("3+ more files: ")
+    # 1 taken (m0.py) + 3 counted (m1..m3.py); m4.py is never visited once the count ceiling hits
+    assert "m4.py" not in visited
+
+
+def test_named_file_reserves_bytes_and_overlapping_or_empty_folders_account_cleanly(
+    shop: PrismMCPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(shop.allowed_roots[0])
+    # Named file after folder still succeeds under a tight byte cap
+    monkeypatch.setattr(mcp_server, "MAX_FILES_PER_CALL", 9)
+    size = (root / "src" / "m4.py").stat().st_size
+    monkeypatch.setattr(mcp_server, "MAX_TOTAL_BYTES", size * 2 + 1)
+    for paths in (("src", "src/m4.py"), ("src/m4.py", "src")):
+        part = _call(shop, "skeleton", *paths)
+        assert "src/m4.py" in part["files"]
+        assert len(part["files"]) == 2
+        assert part["files_left_out"].startswith("3 more files: ")
+
+    # Overlapping folders do not consume duplicate slots or double-count skipped files
+    monkeypatch.setattr(mcp_server, "MAX_FILES_PER_CALL", 3)
+    monkeypatch.setattr(mcp_server, "MAX_TOTAL_BYTES", 4_000_000)
+    dup = _call(shop, "skeleton", "src", "src")
+    assert dup["files"] == ["src/m0.py", "src/m1.py", "src/m2.py"]
+    assert dup["files_left_out"] == f"2 more files: {LIMIT}"
+
+    # An empty second folder still errors without blaming an earlier folder's overflow
+    (root / "empty").mkdir()
+    with pytest.raises(ValueError, match=r"^Directory 'empty' contains no supported non-sensitive source files\.$"):
+        _call(shop, "skeleton", "src", "empty")
+
+
+def test_unreadable_folder_error_with_no_filename_does_not_crash(
+    shop: PrismMCPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def walk_with_none(path: Any, onerror: Any = None) -> Any:
+        if onerror is not None:
+            onerror(PermissionError(13, "Permission denied"))
+        return iter(())
+
+    monkeypatch.setattr(mcp_server, "walk_folders", walk_with_none)
+    with pytest.raises(ValueError, match=r"^Directory 'src' contains no supported non-sensitive source files\.$"):
+        _call(shop, "skeleton", "src")
