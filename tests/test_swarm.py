@@ -168,7 +168,7 @@ def test_swarm_dry_run_default_and_exec_cmd_runner_with_board_jsonl(tmp_path: Pa
 
     # Explicit execute=True with deterministic stdlib python runner echoes stdin length & logs board.jsonl
     state_dir = tmp_path / "swarm_state"
-    cmd = f"{sys.executable} -c \"import sys; data = sys.stdin.read(); print('OK brief_chars=' + str(len(data)))\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; data = sys.stdin.read(); print('OK brief_chars=' + str(len(data)))\""
     executed = run_swarm(
         plan,
         runner="cmd",
@@ -275,7 +275,7 @@ def test_tag_team_claude_mcp_config_telemetry_relay_and_status(tmp_path: Path) -
     # 3. Relay baton + status inspector + mcp-config CLI subcommand
     plan = plan_swarm(root=repo, targets=["a.py", "test_a.py"], task="audit rate", workers=2, budget_per_worker=1000)
     state_dir = tmp_path / "tt_state"
-    cmd = f"{sys.executable} -c \"import sys; _ = sys.stdin.read(); print('VERDICT: HOLDS')\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; _ = sys.stdin.read(); print('VERDICT: HOLDS')\""
     executed = run_swarm(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=state_dir)
     assert executed["ok"] is True
     assert Path(executed["baton_path"]).is_file()
@@ -396,7 +396,7 @@ def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: P
     assert plan.imd_splits_applied >= 1
     assert any(w.stage == 2 for w in plan.workers)
     gate_dir = tmp_path / "gate_state"
-    fail_cmd = f"{sys.executable} -c \"import sys; sys.stdin.read(); sys.exit(2)\""
+    fail_cmd = f"\"{sys.executable}\" -c \"import sys; sys.stdin.read(); sys.exit(2)\""
     res = run_swarm(plan, runner="cmd", cmd_template=fail_cmd, execute=True, state_dir=gate_dir)
     assert res["ok"] is False
     assert res["halted_stage"] == 1
@@ -531,6 +531,28 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
         assert "prism" in tomllib.loads(toml_out.read_text(encoding="utf-8"))["mcp_servers"]
     else:
         assert "[mcp_servers.prism]" in toml_out.read_text(encoding="utf-8")
+
+
+def test_gemini_gets_a_value_for_its_prompt_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gemini's `-p` takes one value and stops without it. The brief comes on stdin."""
+    (tmp_path / "a.py").write_text(CORE_A, encoding="utf-8")
+    plan = plan_swarm(root=tmp_path, targets=["a.py"], task="audit billing rate", workers=1, budget_per_worker=1000)
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_gemini = fake_bin / "gemini"
+    fake_gemini.write_text(
+        f"#!{sys.executable}\n"
+        "import argparse, sys\n"
+        "parser = argparse.ArgumentParser()\n"
+        "parser.add_argument('-p', required=True)\n"
+        "assert parser.parse_args().p.strip() and 'audit billing rate' in sys.stdin.read()\n"
+        "print('VERDICT: HOLDS')\n",
+        encoding="utf-8",
+    )
+    fake_gemini.chmod(0o755)
+    _use_tools(monkeypatch, fake_bin)
+    executed = run_swarm(plan, runner="gemini", execute=True, state_dir=tmp_path / "state")
+    assert [r["ok"] for r in executed["results"]] == [True], executed
 
 
 def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -175,8 +175,10 @@ mode = (work/"mode").read_text()
 with (work/"stages").open("a") as f:
     print(stage, file=f)
 runs = Path(__file__).parent/"runs"
+# The process that Prism started: in a virtual environment on Windows, python.exe starts Python as a second one.
+pid = os.getppid() if os.name == "nt" and sys.prefix != sys.base_prefix else os.getpid()
 # Count the runs in the time: Windows soon gives a new process an old one's id.
-run = runs/("job_20260101T%06dZ_%d" % (len(list(runs.glob("*"))), os.getpid()))
+run = runs/("job_20260101T%06dZ_%d" % (len(list(runs.glob("*"))), pid))
 out = run/"job_out"
 out.mkdir(parents=True)
 paths = sys.argv[sys.argv.index("--paths")+1:sys.argv.index("--cmd")]

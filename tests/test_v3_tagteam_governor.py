@@ -403,7 +403,7 @@ def test_run_tag_team_cancel_event_returns_partial_results(tmp_path: Path) -> No
         "import sys, time, pathlib; sys.stdin.read(); pathlib.Path(sys.argv[1]).write_text('x'); "
         "[time.sleep(0.01) for _ in iter(lambda: pathlib.Path(sys.argv[2]).exists(), True)]; print('VERDICT: HOLDS')"
     )
-    cmd = f'{sys.executable} -c "{script}" {flag} {go}'
+    cmd = f'"{sys.executable}" -c "{script}" "{flag}" "{go}"'
 
     def _trip() -> None:
         while not flag.exists():
@@ -430,7 +430,7 @@ def test_run_tag_team_cancel_event_returns_partial_results(tmp_path: Path) -> No
 
 def test_run_tag_team_pre_set_cancel_and_uncancelled_default(tmp_path: Path) -> None:
     plan = _two_stage_plan(tmp_path)
-    cmd = f"{sys.executable} -c \"import sys; sys.stdin.read(); print('VERDICT: HOLDS')\""
+    cmd = f"\"{sys.executable}\" -c \"import sys; sys.stdin.read(); print('VERDICT: HOLDS')\""
     pre = threading.Event()
     pre.set()
     res = run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "pre", cancel_event=pre)
