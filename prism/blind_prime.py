@@ -22,6 +22,7 @@ Zero external dependencies (Python 3.10+ stdlib only).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import io
 import math
 from pathlib import Path
@@ -30,6 +31,7 @@ import textwrap
 import tokenize
 from typing import Any, Mapping, Sequence
 
+from prism._comments import comment_and_string
 from prism.platonic_hz import analyze_source_fft
 from prism.skeleton_types import (
     SkeletonEvent,
@@ -245,8 +247,18 @@ _PY_FALLBACK_LEX_RX = re.compile(
     r"|(?P<other>[^A-Za-z0-9_\"'#]+|#)"
 )
 
+
+@lru_cache(maxsize=None)
+def _other_lex_rx(comment: str, string: str) -> re.Pattern[str]:
+    """5. PowerShell, VB, batch, C#, SQL and others, whose comments and strings `prism._comments` knows."""
+    return re.compile(
+        rf"(?P<line_comment>{comment})|(?P<string>{string})|(?P<number>{_NUM_LIT_RX})"
+        r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>->|::|[^A-Za-z0-9_\"'`/#<@$;&|(:\n-]+|[\s\S])"
+    )
+
+
 _PY_SUFFIXES: frozenset[str] = frozenset({".py", ".pyi", ".pyw"})
-_JS_LIKE_SUFFIXES: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".sql", ".sh", ".bash", ".zsh", ".rb", ".php"})
+_JS_LIKE_SUFFIXES: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".php"})
 _PROSE_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc"})
 
 # ------------------------------------------------------------------ Data Models
@@ -598,8 +610,11 @@ def _alpha_normalize_generic(
         return alias
 
     ext = Path(path).suffix.lower() if path else ""
+    other = comment_and_string(path, source)
     if python_fallback:
         lex_rx = _PY_FALLBACK_LEX_RX
+    elif other is not None:
+        lex_rx = _other_lex_rx(*other)
     elif ext in _PROSE_SUFFIXES:
         lex_rx = _PROSE_LEX_RX
     elif ext in _JS_LIKE_SUFFIXES:

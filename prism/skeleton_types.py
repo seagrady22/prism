@@ -17,6 +17,8 @@ import re
 import tokenize
 from typing import Any, Callable, Sequence
 
+from prism._comments import comment_and_string
+
 __all__ = [
     "SkeletonEvent",
     "estimate_tokens",
@@ -360,6 +362,9 @@ def is_comment_line(stripped_line: str, path: str = "") -> bool:
     or `--` on C/C++/JS (`--refs;`).
     """
     suf = Path(path).suffix.lower() if path else ""
+    syntax = comment_and_string(path, stripped_line)
+    if syntax is not None:
+        return re.match(syntax[0], stripped_line) is not None
     if suf in _HASH_COMMENT_SUFFIXES:
         return stripped_line.startswith("#")
     if suf in _SLASH_COMMENT_SUFFIXES:
