@@ -29,6 +29,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 import math
 import pathlib
+import posixpath
 import re
 import stat
 import subprocess
@@ -83,7 +84,7 @@ _JS_IMPORT_STMT_RX = re.compile(
 )
 _JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
 _JS_INLINE_TYPE_SPEC_RX = re.compile(r"^type\s+(?:[^\W\d]|\$)")
-_CPP_INCLUDE_RX = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
+_CPP_INCLUDE_RX = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)', re.MULTILINE)
 _RUST_MOD_RX = re.compile(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", re.MULTILINE)
 _RUST_USE_RX = re.compile(r"\buse\s+(?:crate|super)::([A-Za-z0-9_:]+)")
 _SWIFT_DECL_RX = re.compile(
@@ -107,9 +108,8 @@ _SWIFT_STOP_TYPES: frozenset[str] = frozenset(
     }
 )
 
-_SUPPORTED_GRAPH_EXTS: frozenset[str] = frozenset(
-    {".py", ".pyw", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".swift"}
-)
+_C_SUFFIXES: frozenset[str] = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl"})
+_SUPPORTED_GRAPH_EXTS: frozenset[str] = _C_SUFFIXES | {".py", ".pyw", ".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx", ".rs", ".swift"}
 
 
 @dataclass(frozen=True)
@@ -353,6 +353,54 @@ def _resolve_rel_js(src_fp: pathlib.Path, raw_imp: str, by_res: Mapping[pathlib.
     return None
 
 
+class _Headers:
+    """Finds the file that an `#include` names among the files of the graph, and never asks the disk: there, a line
+    like `#include "\\\\server\\share\\x.h"` in somebody's project would make Windows sign in to that server."""
+
+    def __init__(self, rels: Sequence[str]) -> None:
+        self.rels = rels
+        self.slashed = [f"/{rel}".lower() for rel in rels]
+        self.at: dict[str, list[int]] = defaultdict(list)
+        self.same_name: dict[str, list[int]] = defaultdict(list)
+        for i, path in enumerate(self.slashed):
+            self.at[path[1:]].append(i)
+            self.same_name[posixpath.basename(path)].append(i)
+
+    def find(self, rel: str, opening: str, named: str, self_idx: int | None) -> int | None:
+        """The header `named` in `rel`. Compilers on Windows take a backslash and any letter case, so this does too."""
+        raw = named.replace("\\", "/")
+        if not raw or raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()):
+            return None
+        named = posixpath.normpath(raw)
+        if opening == "<" and "/" not in named:  # <string.h> is the system's, whatever the project calls its own files
+            return None
+        folder = rel
+        while True:  # beside `rel`, then in each folder above it, as if that were on the compiler's list
+            parent = posixpath.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+            path = posixpath.normpath(posixpath.join(folder, named))
+            found = [i for i in self.at.get(path.lower(), ()) if i != self_idx]
+            found = [i for i in found if self.rels[i] == path] or found
+            if len(found) == 1:
+                return found[0]
+        parts = named.split("/")
+        while parts and parts[0] in (".", ".."):
+            parts.pop(0)
+        suffix = "/".join(parts)
+        if not suffix:
+            return None
+        found = [i for i in self.same_name.get(posixpath.basename(suffix).lower(), ()) if i != self_idx]
+        if opening == "<" or len(found) > 1:
+            ending = f"/{suffix.lower()}"
+            found = [i for i in found if self.slashed[i].endswith(ending)]
+        if len(found) > 1:
+            exact_ending = f"/{suffix}"
+            found = [i for i in found if f"/{self.rels[i]}".endswith(exact_ending)] or found
+        return found[0] if len(found) == 1 else None
+
+
 def build_code_graph(
     root: str | pathlib.Path,
     *,
@@ -396,6 +444,7 @@ def build_code_graph(
     mod_to_idx: dict[str, int] = {}
     by_res: dict[pathlib.Path, int] = {}
     by_basename: dict[str, list[int]] = defaultdict(list)
+    headers = _Headers(nodes)
     rust_stem_to_idx: dict[str, int] = {}
     swift_sym_owners: dict[str, set[int]] = defaultdict(set)
     swift_sources_cache: dict[int, str] = {}
@@ -457,17 +506,13 @@ def build_code_graph(
                 j = _resolve_rel_js(fp, raw_imp, by_res)
                 if j is not None and j != self_idx:
                     hits[j] += 1
-        elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
-            for m in _CPP_INCLUDE_RX.finditer(txt):
-                inc = m.group(1)
-                cand = (fp.parent / inc).resolve()
-                if cand in by_res and by_res[cand] != self_idx:
-                    hits[by_res[cand]] += 1
-                else:
-                    bname = pathlib.PurePosixPath(inc).name
-                    matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
-                    if len(matches) == 1:
-                        hits[matches[0]] += 1
+        elif suf in _C_SUFFIXES:
+            norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+            for m in _CPP_INCLUDE_RX.finditer(norm_txt):
+                q, a = m.groups()
+                j = headers.find(rel, '"' if q is not None else "<", q if q is not None else a, self_idx)
+                if j is not None:
+                    hits[j] += 1
         elif suf == ".rs":
             for m in _RUST_MOD_RX.finditer(txt):
                 j = rust_stem_to_idx.get(m.group(1))
@@ -1256,6 +1301,7 @@ def build_code_graph_from_sources(
     mod_to_idx: dict[str, int] = {}
     by_posix: dict[str, int] = {}
     by_basename: dict[str, list[int]] = defaultdict(list)
+    headers = _Headers([pathlib.PurePosixPath(rel.replace("\\", "/")).as_posix() for rel in nodes])
     rust_stem_to_idx: dict[str, int] = {}
     swift_sym_owners: dict[str, set[int]] = defaultdict(set)
 
@@ -1349,13 +1395,13 @@ def build_code_graph_from_sources(
                 j = _resolve_in_mem_js(raw_imp)
                 if j is not None:
                     type_only_js_targets.add(j)
-        elif suf in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
-            for m in _CPP_INCLUDE_RX.finditer(txt):
-                inc = m.group(1)
-                bname = pathlib.PurePosixPath(inc).name
-                matches = [j for j in by_basename.get(bname, ()) if j != self_idx]
-                if len(matches) == 1:
-                    hits[matches[0]] += 1
+        elif suf in _C_SUFFIXES:
+            norm_txt = txt.replace("\r", "\n") if "\r" in txt else txt
+            for m in _CPP_INCLUDE_RX.finditer(norm_txt):
+                q, a = m.groups()
+                j = headers.find(pp.as_posix(), '"' if q is not None else "<", q if q is not None else a, self_idx)
+                if j is not None:
+                    hits[j] += 1
         elif suf == ".rs":
             for m in _RUST_MOD_RX.finditer(txt):
                 j = rust_stem_to_idx.get(m.group(1))
