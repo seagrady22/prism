@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
+from prism.lang_tier13 import _find_ps_balanced, _mask_ps_lines
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
 from prism._lang_common import (
     attach_prefix_doc_strict as _attach_prefix_doc,
@@ -297,6 +298,7 @@ def extract_rfc_pim_ldif_skeleton(source: str, path: str, *, band: str | None = 
 # =============================================================================
 
 _PSD_KV_RX = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*|'[^']+'|\"[^\"]+\")\s*=\s*(.*)$")
+_PSD_TABLE_RX = re.compile(r"""^(?:\w+|"")\s*=[\s`]*@\{""")
 
 
 def extract_psd1_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -305,60 +307,32 @@ def extract_psd1_skeleton(source: str, path: str, *, band: str | None = None) ->
     if not lines:
         return ()
     b = band or infer_se_band(path)
+    masked = _mask_ps_lines(lines)
     unique = _make_unique()
     n = len(lines)
     events: list[SkeletonEvent] = []
-    # Find opening @{ of root hashtable
-    root_i = -1
-    for i, ln in enumerate(lines):
-        if "@{" in ln.split("#", 1)[0]:
-            root_i = i
-            break
+    root_i = next((i for i, code in enumerate(masked) if "@{" in code), -1)
     if root_i < 0:
         return _fallback_doc_event(lines, path, b, unique)
     events.append(_mk(lines, path, 0, root_i, "imports", unique("psd1_manifest", 1), b, _sig_from_line(lines[0].strip() or lines[root_i])))
-    floor = root_i + 1
-    depth = 1
-    i = root_i + 1
+    floor = i = root_i + 1
     while i < n:
-        ln = lines[i]
-        s = ln.strip()
-        if not s or s.startswith("#"):
-            i += 1
-            continue
-        code = re.sub(r"'(?:''|[^'])*'|\"(?:`\"|[^\"])*\"", '""', ln.split("#", 1)[0])
-        if depth == 1:
-            m = _PSD_KV_RX.match(ln)
-            if m:
-                key = m.group(1).strip("'\"")[:28]
-                # Attach all leading comment/template-stub lines back to floor (New-ModuleManifest)
-                st = i
-                k_prev = i - 1
-                while k_prev >= floor:
-                    ps = lines[k_prev].strip()
-                    if not ps or ps.startswith("#"):
-                        if ps.startswith("#"):
-                            st = k_prev
-                        k_prev -= 1
-                        continue
-                    break
-                d_inner = code.count("{") + code.count("(") - code.count("}") - code.count(")")
-                en = i
-                k = i + 1
-                while k < n and d_inner > 0:
-                    ck = re.sub(r"'(?:''|[^'])*'|\"(?:`\"|[^\"])*\"", '""', lines[k].split("#", 1)[0])
-                    d_inner += ck.count("{") + ck.count("(") - ck.count("}") - ck.count(")")
-                    en = k
-                    k += 1
-                kind = "class" if "@{" in m.group(2) else "const"
-                _emit_chunked(events, lines, path, st, en, kind, f"key:{key}", b, _sig_from_line(ln), unique)
-                floor = en + 1
-                i = en + 1
-                continue
-        depth += code.count("{") - code.count("}")
-        if depth <= 0:
-            if i >= floor:
-                events.append(_mk(lines, path, floor, n - 1, "doc", unique("psd1_close", floor + 1), b, _sig_from_line(s)))
+        code = masked[i].strip()
+        m = _PSD_KV_RX.match(lines[i]) if code else None
+        if m:
+            # Attach all leading comment/template-stub lines back to floor (New-ModuleManifest)
+            st = next((k for k in range(floor, i) if lines[k].strip()), i)
+            en = _find_ps_balanced(masked, i, n)
+            head = "\n".join([c for ln in masked[i : en + 1] if (c := ln.strip())][:2])
+            kind = "class" if _PSD_TABLE_RX.match(head) else "const"
+            key = m.group(1).strip("'\"")[:28]
+            _emit_chunked(events, lines, path, st, en, kind, f"key:{key}", b, _sig_from_line(lines[i]), unique)
+            floor = i = en + 1
+        elif code.startswith("}"):
+            events.append(_mk(lines, path, floor, n - 1, "doc", unique("psd1_close", floor + 1), b, _sig_from_line(lines[i].strip())))
             break
-        i += 1
+        elif code:
+            floor = i = _find_ps_balanced(masked, i, n) + 1
+        else:
+            i += 1
     return tuple(events) if events else _fallback_doc_event(lines, path, b, unique)

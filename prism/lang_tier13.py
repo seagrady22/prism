@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
+from prism._comments import _either_rx, comment_and_string
 from prism.lang_tier9 import _mask_c_like_lines
 from prism.lang_tier12 import _find_matching_brace, _find_open_brace_or_semi
 from prism.skeleton_types import SkeletonEvent, infer_se_band, split_source_lines
@@ -202,89 +203,39 @@ def extract_proto_skeleton(source: str, path: str, *, band: str | None = None) -
 # 2. PowerShell (.ps1, .psm1)
 # =============================================================================
 
-_PS_IMP_RX = re.compile(r"^\s*(?:using\s+(?:module|namespace|assembly)|#\s*requires\b|Import-Module\b|\.\s+['\"$])", re.I)
-_PS_CLASS_RX = re.compile(r"^\s*(class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
-_PS_FN_RX = re.compile(r"^\s*(?:function|filter|workflow)\s+(?:[A-Za-z_]+:)?([A-Za-z_][A-Za-z0-9_:-]*)\b", re.I)
+_PS_TYPE = r"\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]\s*"  # [string], [List[int]], [ValidateSet("a", "b")]
+_PS_TYPES = rf"(?:{_PS_TYPE})*"
+_PS_SCOPE = r"(?:(?:script|global|local|private|variable|env):)?"
+_PS_IMP_RX = re.compile(r"^\s*(?:using\s+(?:module|namespace|assembly)|#\s*requires\b|Import-Module\b|\.\s+[^\s{])", re.I)
+_PS_REQUIRES_RX = re.compile(r"^\s*#\s*requires\b", re.I)
+_PS_CLASS_RX = re.compile(rf"^\s*{_PS_TYPES}(class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
+_PS_FN_RX = re.compile(r"^\s*(?:(?:function|filter|workflow)\s+(?:[A-Za-z_]+:)?|configuration\s+(?=[\w-]+\s*(?:\{|$)))([A-Za-z_][A-Za-z0-9_:-]*)\b", re.I)
+_PS_DATA_RX = re.compile(r"^\s*data\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:-supportedCommand\b[^{]*)?(?:\{|$)", re.I)
+_PS_PLAIN_NAME_RX = re.compile(r"[\w:]+")
 _PS_PARAM_RX = re.compile(r"^\s*param\s*\(", re.I)
-_PS_ASSIGN_RX = re.compile(r"^\s*\$(?:script:|global:|env:)?([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)")
-_PS_METHOD_RX = re.compile(
-    r"^\s*(?:(?:static|hidden)\s+)*(?:\[[^\]]+\]\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\("
+_PS_ASSIGN_RX = re.compile(
+    rf"^\s*{_PS_TYPES}\${_PS_SCOPE}([A-Za-z_][A-Za-z0-9_]*)\s*(?:,\s*{_PS_TYPES}\${_PS_SCOPE}\w+\s*)*=(?!=)", re.I
 )
+_PS_METHOD_RX = re.compile(rf"^\s*(?:(?:static|hidden)\s+|{_PS_TYPE})*([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.I)
+_PS_PROPERTY_RX = re.compile(rf"^\s*(?:(?:static|hidden)\s+|{_PS_TYPE})*\$", re.I)
+_PS_GOES_ON_RX = re.compile(r"(?:[|,+=]|&&|(?<!\S)-(?:and|or|xor|eq|ne|join|replace|split))$", re.I)
 _PS_ATTR_RX = re.compile(r"^\s*\[[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?\]\s*$")
 
 
 def _mask_ps_lines(lines: Sequence[str]) -> list[str]:
-    """Blank PowerShell `#`, `<# ... #>` comments, `"..."`/`'...'` strings and `@"..."@`/`@'...'@` here-strings."""
-    out: list[str] = []
-    in_blk = False
-    here_quote: str | None = None
-    for line in lines:
-        if here_quote is not None:
-            if line.startswith(here_quote + "@"):
-                here_quote = None
-            out.append(" " * len(line))
-            continue
-        buf: list[str] = []
-        i = 0
-        n = len(line)
-        while i < n:
-            if in_blk:
-                q = line.find("#>", i)
-                if q < 0:
-                    buf.append(" " * (n - i))
-                    i = n
-                else:
-                    buf.append(" " * (q + 2 - i))
-                    i = q + 2
-                    in_blk = False
-                continue
-            ch = line[i]
-            if ch == "<" and i + 1 < n and line[i + 1] == "#":
-                in_blk = True
-                buf.append("  ")
-                i += 2
-                continue
-            if ch == "#":
-                buf.append(" " * (n - i))
-                break
-            if ch == "@" and i + 1 < n and line[i + 1] in ('"', "'") and line[i + 2 :].strip() == "":
-                here_quote = line[i + 1]
-                buf.append(" " * (n - i))
-                break
-            if ch == '"':
-                buf.append(" ")
-                i += 1
-                while i < n:
-                    if line[i] == "`" and i + 1 < n:
-                        buf.append("  ")
-                        i += 2
-                        continue
-                    if line[i] == '"':
-                        buf.append(" ")
-                        i += 1
-                        break
-                    buf.append(" ")
-                    i += 1
-                continue
-            if ch == "'":
-                buf.append(" ")
-                i += 1
-                while i < n:
-                    if line[i] == "'" and i + 1 < n and line[i + 1] == "'":
-                        buf.append("  ")
-                        i += 2
-                        continue
-                    if line[i] == "'":
-                        buf.append(" ")
-                        i += 1
-                        break
-                    buf.append(" ")
-                    i += 1
-                continue
-            buf.append(ch)
-            i += 1
-        out.append("".join(buf))
-    return out
+    """The code on each line: no comments, `""` for a string, `$name` for `${name}`, and nothing for an escaped `` `{ ``.
+
+    Where a string goes on in the next line, a backtick ends the line. That is how PowerShell itself says "goes on".
+    """
+
+    def blank(m: re.Match[str]) -> str:
+        breaks = m[0].count("\n")
+        return ('""' + "`\n" * breaks) if m.lastgroup == "string" else "\n" * breaks or " "
+
+    syntax = comment_and_string("a.ps1", "")
+    assert syntax is not None
+    code = re.sub(r"`[^\n]", " ", _either_rx(*syntax).sub(blank, "\n".join(lines)))
+    return re.sub(r"\$\{([^{}\n]*)\}", lambda m: "$" + (m[1] if _PS_PLAIN_NAME_RX.fullmatch(m[1]) else ""), code).split("\n")
 
 
 def _attach_ps_doc(lines: Sequence[str], idx: int, floor: int) -> int:
@@ -315,21 +266,45 @@ def _attach_ps_doc(lines: Sequence[str], idx: int, floor: int) -> int:
     return cur
 
 
-def _find_ps_balanced(masked: Sequence[str], start_idx: int, limit_idx: int) -> int:
-    """Find balanced end of a PowerShell expression/statement (`()`, `{}`, `@()`, `@{}`)."""
+def _find_ps_balanced(masked: Sequence[str], start_idx: int, limit_idx: int, *, before_function: bool = False) -> int:
+    """Last line of a PowerShell statement, with its `()`, `{}`, `@()` and `@{}`. Or the one before a function that stands in them."""
     depth = 0
+    goes_on = False
     for j in range(start_idx, limit_idx):
-        for ch in masked[j]:
+        code = masked[j].strip()
+        if before_function and j > start_idx and _PS_FN_RX.match(code):
+            return j - 1
+        for ch in code:
             if ch in "{([":
                 depth += 1
             elif ch in "})]":
                 depth = max(0, depth - 1)
-        if depth == 0:
-            s = masked[j].rstrip()
-            if s.endswith(("`", "|", ",", "+", "=")):
-                continue
+        if depth or (goes_on and not code):  # after a `|`, PowerShell passes over empty lines and comments
+            continue
+        goes_on = _PS_GOES_ON_RX.search(code) is not None
+        if not goes_on and not code.endswith("`") and not (j + 1 < limit_idx and masked[j + 1].lstrip().startswith("|")):
             return j
     return limit_idx - 1
+
+
+def _find_ps_body(masked: Sequence[str], start_idx: int, limit_idx: int) -> tuple[int, int]:
+    """First and last line of the `{}` of what begins on ``start_idx``: not the first `{` in `function Get-It($by = { $_ }) {`."""
+    open_idx, depth, parens = -1, 0, 0
+    for j in range(start_idx, limit_idx):
+        code = masked[j].strip()
+        if j > start_idx and not depth and not parens and code and code[0] not in "({:":
+            return -1, start_idx  # something else begins here: the code isn't finished
+        for ch in code:
+            if not depth and ch in "()":
+                parens = max(0, parens + (1 if ch == "(" else -1))
+            elif ch == "{" and not parens:
+                open_idx = j if open_idx < 0 else open_idx
+                depth += 1
+            elif ch == "}" and depth and not parens:
+                depth -= 1
+                if not depth:
+                    return open_idx, j
+    return (open_idx, limit_idx - 1) if depth or parens else (-1, start_idx)
 
 
 def extract_powershell_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
@@ -351,10 +326,13 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
             if not ms or ms in ("{", "}") or _PS_ATTR_RX.match(ms):
                 i += 1
                 continue
+            if _PS_PROPERTY_RX.match(ms):
+                i = _find_ps_balanced(masked, i, end_lim) + 1
+                continue
             mm = _PS_METHOD_RX.match(ms)
-            if mm and "{" in "".join(masked[i : min(end_lim, i + 4)]):
+            if mm:
                 st = _attach_ps_doc(lines, i, floor)
-                _, end_idx = _find_matching_brace(masked, i, end_lim)
+                _, end_idx = _find_ps_body(masked, i, end_lim)
                 events.append(_mk(lines, path, st, end_idx, "method", unique(f"{prefix}{mm.group(1)}", i + 1), b, _sig_from_line(lines[i])))
                 floor = end_idx + 1
                 i = floor
@@ -367,7 +345,7 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
         ms = masked[i].strip()
         raw = lines[i].strip()
         if not ms:
-            if _PS_IMP_RX.match(raw):
+            if _PS_REQUIRES_RX.match(raw):
                 st = _attach_ps_doc(lines, i, floor)
                 events.append(_mk(lines, path, st, i, "imports", unique("requires", i + 1), b, _sig_from_line(lines[i])))
                 floor = i + 1
@@ -386,7 +364,7 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
                 if not rj:
                     j += 1
                     continue
-                if _PS_IMP_RX.match(rj):
+                if (_PS_IMP_RX if masked[j].strip() else _PS_REQUIRES_RX).match(rj):
                     end_idx = _find_ps_balanced(masked, j, n)
                     j = end_idx + 1
                     continue
@@ -400,7 +378,7 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
         if mc:
             kw, name = mc.group(1).lower(), mc.group(2)
             st = _attach_ps_doc(lines, i, floor)
-            open_idx, end_idx = _find_matching_brace(masked, i, n)
+            open_idx, end_idx = _find_ps_body(masked, i, n)
             if kw == "class" and open_idx >= 0 and end_idx > open_idx + 1:
                 hdr_id = unique(name, i + 1)
                 hdr_idx = len(events)
@@ -420,8 +398,17 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
         mf = _PS_FN_RX.match(ms)
         if mf:
             st = _attach_ps_doc(lines, i, floor)
-            _, end_idx = _find_matching_brace(masked, i, n)
+            _, end_idx = _find_ps_body(masked, i, n)
             events.append(_mk(lines, path, st, end_idx, "func", unique(mf.group(1), i + 1), b, _sig_from_line(lines[i])))
+            floor = end_idx + 1
+            i = floor
+            continue
+
+        md = _PS_DATA_RX.match(ms)
+        if md:
+            st = _attach_ps_doc(lines, i, floor)
+            _, end_idx = _find_ps_body(masked, i, n)
+            events.append(_mk(lines, path, st, end_idx, "const", unique(md.group(1), i + 1), b, _sig_from_line(lines[i])))
             floor = end_idx + 1
             i = floor
             continue
@@ -437,15 +424,22 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
         ma = _PS_ASSIGN_RX.match(ms)
         if ma:
             st = _attach_ps_doc(lines, i, floor)
-            end_idx = _find_ps_balanced(masked, i, n)
+            end_idx = _find_ps_balanced(masked, i, n, before_function=True)
+            if end_idx + 1 < n and _PS_FN_RX.match(masked[end_idx + 1]):
+                end_idx = max(i, _attach_ps_doc(lines, end_idx + 1, i + 1) - 1)
             events.append(_mk(lines, path, st, end_idx, "const", unique(ma.group(1), i + 1), b, _sig_from_line(lines[i])))
             floor = end_idx + 1
             i = floor
             continue
 
-        # Top-level script block (`if (...) { ... }`, `try { ... }`, or top-level commands)
+        # Top-level script block (`if (...) { ... }`, `try { ... }`, or top-level commands). A function in it is an entry of its own
+        if not ms.strip("{})(]; "):
+            i += 1
+            continue
         st = _attach_ps_doc(lines, i, floor)
-        end_idx = _find_ps_balanced(masked, i, n)
+        end_idx = _find_ps_balanced(masked, i, n, before_function=True)
+        if end_idx + 1 < n and _PS_FN_RX.match(masked[end_idx + 1]):
+            end_idx = max(i, _attach_ps_doc(lines, end_idx + 1, i + 1) - 1)
         events.append(_mk(lines, path, st, end_idx, "block", unique(f"stmt_L{i + 1}", i + 1), b, _sig_from_line(lines[i])))
         floor = end_idx + 1
         i = floor
