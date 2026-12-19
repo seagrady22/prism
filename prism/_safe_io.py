@@ -24,6 +24,7 @@ import functools
 import io
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -90,12 +91,53 @@ def _start_programs_from_path_only() -> None:
         pass
 
 
+def _mend_folder_arguments() -> None:
+    r"""Read ``"my project\" --task x`` the way it was meant. PowerShell's Tab key ends a folder with a backslash.
+
+    To Windows that backslash quotes the closing quote, so the folder and what follows it arrive as one argument.
+    """
+    own = len(sys.orig_argv) - len(sys.argv) + 1  # the first arguments are for Python, or name the script
+    if os.name != "nt" or '"' not in "".join(sys.argv[1:]) or sys.orig_argv[own:] != sys.argv[1:]:
+        return
+    try:
+        import ctypes
+
+        kernel32, shell32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("shell32")
+        read, free, split = kernel32.GetCommandLineW, kernel32.LocalFree, shell32.CommandLineToArgvW
+        read.restype, split.restype = ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_wchar_p)
+        free.argtypes = (ctypes.c_void_p,)
+        split.argtypes, count = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)), ctypes.c_int()
+        line = read()
+        if not line:
+            return
+        mended = re.sub(
+            r'(?<=[\s=])"([^"]*?)(\\+)"(?=\s|$)',
+            lambda m: (
+                f'"{m[1]}{m[2] * 2}"'
+                if len(m[2]) % 2 == 1 and not m[1].startswith(("\\\\", "//")) and os.path.isdir(m[1] + m[2])
+                else m[0]
+            ),
+            line,
+        )
+        if mended != line:
+            argv_ptr = split(mended, ctypes.byref(count))
+            if argv_ptr:
+                try:
+                    if count.value >= own:
+                        sys.argv[1:] = argv_ptr[own:count.value]
+                finally:
+                    free(argv_ptr)
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
+        pass
+
+
 def _utf8_output() -> None:
     """Start of every command: print UTF-8, so piped output neither crashes nor depends on the machine.
 
     What else a command needs from Windows is set here too, since every command passes through.
     """
     _start_programs_from_path_only()
+    _mend_folder_arguments()
     for stream in (sys.stdout, sys.stderr):
         _utf8_stdio(stream, "backslashreplace")
     _allow_long_paths()
