@@ -27,9 +27,10 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from .dsp_fx import measure_event_slew
 from .skeleton import (
@@ -644,11 +645,13 @@ class SummaryBlockCache:
         self._misses = 0
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Commit, then close: a connection's own ``with`` only commits, and Windows cannot delete an open file."""
+        with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            yield conn
 
     def _init_db(self) -> None:
         with self._connect() as conn:
