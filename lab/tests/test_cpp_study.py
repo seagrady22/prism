@@ -1,6 +1,7 @@
 """Unit tests for the Prism 3-Space C++ -> ASM -> Binary case study (`lab.cpp_study`)."""
 from __future__ import annotations
 
+import os
 import random
 import shutil
 import tempfile
@@ -62,8 +63,8 @@ def test_clean_assembly_strips_metadata_and_keeps_instructions():
 
 
 @pytest.mark.skipif(
-    not (shutil.which("clang++") and shutil.which("objdump")),
-    reason="requires local clang++ and objdump",
+    os.name == "nt" or not (shutil.which("clang++") and shutil.which("objdump")),
+    reason="requires local clang++ and objdump, and an ELF or Mach-O object file",
 )
 def test_live_compile_ub_erasure_and_variant_collapse():
     by_id = {p["id"]: p for p in CPP_PAIRS}

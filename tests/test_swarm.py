@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import pytest
 
 from prism.dsp_fx import doppler_trajectory_shift, update_session_envelope
@@ -130,11 +132,18 @@ def test_swarm_plan_spatial_sharding_disjoint_ownership_and_imd_split(tmp_path: 
         assert "@repo_ir[" in w.brief_text
 
 
+def _use_tools(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make the scripts in ``folder`` the AI tools. Windows does not start a script by its first line, so name Python."""
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
+    if os.name == "nt":
+        monkeypatch.setattr("prism.tag_team.resolve_argv", lambda argv: [sys.executable, str(folder / argv[0]), *argv[1:]])
+
+
 def test_swarm_refuses_volatile_tmp_worktree_base() -> None:
-    with pytest.raises(SecurityError, match="volatile worktree base"):
-        validate_worktree_base("/tmp/prism-swarm-wt")
-    with pytest.raises(SecurityError, match="volatile worktree base"):
-        validate_worktree_base("/private/tmp/prism-swarm-wt")
+    unix_only = ["/tmp", "/private/tmp"] if os.name != "nt" else []  # ordinary folders on Windows
+    for volatile in [tempfile.gettempdir(), *unix_only]:
+        with pytest.raises(SecurityError, match="volatile worktree base"):
+            validate_worktree_base(f"{volatile}/prism-swarm-wt")
 
 
 def test_swarm_dry_run_default_and_exec_cmd_runner_with_board_jsonl(tmp_path: Path) -> None:
@@ -326,7 +335,7 @@ def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: P
 
     # 2. validate_worktree_base refuses /var/tmp and nested repo_root paths (use non-temp path for nesting check)
     with pytest.raises(SecurityError, match="volatile worktree base"):
-        validate_worktree_base("/var/tmp/prism-wt")
+        validate_worktree_base(f"{tempfile.gettempdir() if os.name == 'nt' else '/var/tmp'}/prism-wt")
     non_temp_repo = Path.home() / ".prism_test_nonexistent_repo"
     with pytest.raises(SecurityError, match="nested inside repo root"):
         validate_worktree_base(non_temp_repo / "wt_inside", repo_root=non_temp_repo)
@@ -424,7 +433,7 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     else:
         assert "[mcp_servers.prism]" in toml_txt
         assert "prism.mcp_server" in toml_txt
-        assert str(repo.resolve()) in toml_txt
+        assert json.dumps(str(repo.resolve())) in toml_txt
 
     # 3. build_codex_argv enforces sandbox security & wires prism-mcp + strict server disables
     with pytest.raises(SecurityError, match="sandbox"):
@@ -562,7 +571,7 @@ def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: 
         encoding="utf-8",
     )
     fake_codex.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ.get('PATH', '')}" if (os := __import__('os')) else str(fake_bin))
+    _use_tools(monkeypatch, fake_bin)
 
     state_dir = tmp_path / "codex_state"
     executed = run_swarm(plan, runner="codex", model="astra", effort="high", execute=True, state_dir=state_dir)
@@ -704,8 +713,7 @@ def test_triad_default_runner_fans_out_claude_and_codex_astra(tmp_path: Path, mo
         encoding="utf-8",
     )
     fake_codex.chmod(0o755)
-    import os as _os
-    monkeypatch.setenv("PATH", f"{fake_bin}:{_os.environ.get('PATH', '')}")
+    _use_tools(monkeypatch, fake_bin)
 
     state_dir = tmp_path / "triad_state"
     executed = run_swarm(plan1, runner="triad", claude_model="opus", codex_model="astra", readonly=True, execute=True, state_dir=state_dir)

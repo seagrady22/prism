@@ -1,6 +1,7 @@
 """Unit tests for prism.binary_xray (WASM, ARM64, and x86-64 Binary Prism X-Ray)."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -89,6 +90,8 @@ def test_analyze_binary_real_compiled_object_when_compiler_available(tmp_path: P
     cc = shutil.which("clang++") or shutil.which("g++")
     if not cc:
         pytest.skip("No C++ compiler available")
+    if os.name == "nt":
+        pytest.skip("compilers write COFF there, which the binary X-ray does not read")
     src = tmp_path / "sample.cpp"
     obj = tmp_path / "sample.o"
     # Emit repeated unrolled work with distinct variables so register coloring varies

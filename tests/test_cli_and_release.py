@@ -165,7 +165,7 @@ def test_mcp_config_codex_toml_parses_non_bmp_unicode_root(tmp_path: Path) -> No
         parsed = tomllib.loads(toml_text)
         assert str(repo.resolve()) in parsed["mcp_servers"]["prism"]["args"]
     else:
-        assert str(repo.resolve()) in toml_text
+        assert json.dumps(str(repo.resolve()), ensure_ascii=False) in toml_text
 
 
 @pytest.mark.skipif(os.name != "nt", reason="runs cmd and PowerShell")

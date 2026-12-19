@@ -820,7 +820,7 @@ def test_auto_raw_passthrough_floor_in_skeleton_and_packet(tmp_path: Path) -> No
     repo = tmp_path / "repo"
     repo.mkdir()
     tiny = repo / "tiny.py"
-    tiny.write_text(SAMPLE_PY, encoding="utf-8")  # ~190 tokens (<= 400 floor)
+    tiny.write_text(SAMPLE_PY, encoding="utf-8", newline="\n")  # ~190 tokens (<= 400 floor)
     big = repo / "big.py"
     big.write_text(_make_large_py(30), encoding="utf-8")  # > 1,000 tokens
 
@@ -875,7 +875,7 @@ def test_unity_passthrough_and_shared_bus_sidechain_ducking_on_small_file_batche
     (repo / "pkg").mkdir(parents=True)
 
     # 5 cohesive small Python files (~200 tok each, all <= 400 floor, ~1,000 tok total < default max_tokens)
-    (repo / "pkg" / "pricing.py").write_text(SAMPLE_PY, encoding="utf-8")
+    (repo / "pkg" / "pricing.py").write_text(SAMPLE_PY, encoding="utf-8", newline="\n")
     siblings: list[str] = ["pkg/pricing.py"]
     for mod, domain in (
         ("weather", "forecast"),

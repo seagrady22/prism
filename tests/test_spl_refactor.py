@@ -174,7 +174,9 @@ stage = script.splitlines()[-1]
 mode = (work/"mode").read_text()
 with (work/"stages").open("a") as f:
     print(stage, file=f)
-run = Path(__file__).parent/"runs"/("job_20260101T000000Z_"+str(os.getpid()))
+runs = Path(__file__).parent/"runs"
+# Count the runs in the time: Windows soon gives a new process an old one's id.
+run = runs/("job_20260101T%06dZ_%d" % (len(list(runs.glob("*"))), os.getpid()))
 out = run/"job_out"
 out.mkdir(parents=True)
 paths = sys.argv[sys.argv.index("--paths")+1:sys.argv.index("--cmd")]
