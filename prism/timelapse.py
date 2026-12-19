@@ -75,6 +75,7 @@ def _parse_file_history_with_paths(repo_dir: Path, rel_path: str, max_commits: i
         [
             "log",
             "--root",
+            "--no-relative",
             "--follow",
             "-m",
             "--name-status",

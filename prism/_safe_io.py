@@ -258,8 +258,16 @@ def git_problem(repo: str | Path, commit: str = "HEAD") -> str:
 
 def git_prefix(folder: str | Path) -> str:
     """Where ``folder`` lies in its repository, in git's words: ``services/pay/``, or "" at the top."""
-    proc = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-prefix"], capture_output=True, encoding="utf-8", errors="replace")
-    return proc.stdout.rstrip("\n") if proc.returncode == 0 else ""
+    try:
+        proc = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-prefix"], capture_output=True)
+    except (OSError, ValueError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    raw = proc.stdout[:-1] if proc.stdout.endswith(b"\n") else proc.stdout
+    if raw.endswith(b"\r"):
+        raw = raw[:-1]
+    return raw.decode("utf-8", errors="replace")
 
 
 def safe_read_regular_file(

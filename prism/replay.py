@@ -502,7 +502,10 @@ def _evaluate_output_set(
 
 def _file_at(repo: Path, commit: str, path: str) -> bytes:
     """A file of a commit. Its path starts at ``repo``, which can be a folder of a larger repository."""
-    return subprocess.check_output(["git", "-C", str(repo), "show", f"{commit}:{git_prefix(repo)}{path}"])
+    rel = str(path).replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return subprocess.check_output(["git", "-C", str(repo), "show", f"{commit}:{git_prefix(repo)}{rel}"])
 
 
 def _gold_files(repo: Path, gold_commit: str) -> set[str]:
