@@ -27,9 +27,11 @@ from typing import Any, Mapping, Sequence
 
 from prism._safe_io import _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
-from prism.defects import assess_security_posture, scan_python_defects
+from prism.defects import SCANNED_SUFFIXES, assess_security_posture, scan_python_defects
+from prism.eidophone import _SUPPORTED_GRAPH_EXTS
 from prism.guard_tallies import GuardLedger
 from prism.lambdaphone import focus_repo
+from prism.lang_registry import PROGRAM_SUFFIXES
 from prism.llm_anatomy import (
     audit_triad_repo_spectral,
     audit_yaml_task_saturation,
@@ -236,6 +238,13 @@ def _resolve_guard_ledger(
     }
 
 
+def _not_read(sources: Mapping[str, str], suffixes: frozenset[str]) -> dict[str, int]:
+    """Scanned files in the programming languages a part does not read, by ending. Without them, "0 modules" and "Clean" pass for a result."""
+    others = PROGRAM_SUFFIXES - suffixes - {".pyi"}
+    counts = Counter(ending for path in sources if (ending := Path(path).suffix.lower()) in others)
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
 def run_repo_xray(
     target: str | Path = ".",
     *,
@@ -326,6 +335,7 @@ def run_repo_xray(
         },
         "architecture": (
             {
+                "languages_not_read": _not_read(sources, _SUPPORTED_GRAPH_EXTS),
                 "nodes": spectral["nodes_count"],
                 "tests": spectral["test_nodes_count"],
                 "lcc_size": spectral["lcc_size"],
@@ -343,6 +353,7 @@ def run_repo_xray(
         ),
         "llm_audit_active": llm_active,
         "scars": {
+            "languages_read_in_part": _not_read(sources, frozenset(SCANNED_SUFFIXES)),
             "total": len(all_scars),
             "critical": critical_count,
             "high": high_count,
@@ -368,6 +379,12 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     s = report["scars"]
     sat = report.get("yaml_benchmark_saturation")
 
+    def _endings(counts: Mapping[str, int]) -> str:
+        items = list(counts.items())
+        shown = ", ".join(f"{ending} ({n}f)" for ending, n in items[:5])
+        extra = len(items) - 5
+        return f"{shown} (+{extra} more)" if extra > 0 else shown
+
     lines: list[str] = [
         f"PRISM X-RAY · {report['repo_name']} ({report['files_scanned']} files · {report['elapsed_ms']} ms · zero external deps)",
         "=" * 78,
@@ -391,9 +408,11 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
                 "",
                 "2. ARCHITECTURE & DEPENDENCY GRAPH",
                 f"   Graph shape       : {a['nodes']} source modules · {a['tests']} test files · {a['lcc_size']}-node core · Fiedler={a['fiedler_value']} (K*={a['natural_subsystems_k']})",
-                f"   Dependency cycles : {a['dependency_cycles']} cycle(s) spanning {a['cycle_nodes']} module(s)",
             ]
         )
+        if a.get("languages_not_read"):
+            lines.append(f"   Not in the graph  : {_endings(a['languages_not_read'])} · it reads Python, JavaScript/TypeScript, C/C++, Rust and Swift")
+        lines.append(f"   Dependency cycles : {a['dependency_cycles']} cycle(s) spanning {a['cycle_nodes']} module(s)")
         for cyc in a["top_cycles"]:
             chain = " <-> ".join(cyc["files"][:4])
             if len(cyc["files"]) > 4:
@@ -423,6 +442,8 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         lines.append(
             f"   ADR-0017 Ledger   : {gl.get('tallies_count', 0)} guard rule(s) tracked | disqualified (fail-visible): {dq_s}"
         )
+    if s.get("languages_read_in_part"):
+        lines.append(f"   Checked in part   : {_endings(s['languages_read_in_part'])} · most of these checks read Python only")
     if s["total"] == 0:
         lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
     else:
