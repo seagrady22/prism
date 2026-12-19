@@ -93,7 +93,9 @@ def test_filezilla_uncertainty_cache_and_single_flight_coalescer() -> None:
 
     def slow_parse() -> str:
         calls[0] += 1
-        time.sleep(0.03)
+        give_up = time.monotonic() + 10
+        while sf.coalesced_hits < 5 and time.monotonic() < give_up:  # until the other five have asked too
+            time.sleep(0.001)
         return "parsed-once"
 
     outs: list[str] = []

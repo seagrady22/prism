@@ -19,7 +19,7 @@
 [![SPL Execution](https://img.shields.io/badge/Companion-SPL%20Dual--Kernel%20Sandbox-orange.svg)](https://github.com/seagrady22/prism/blob/main/docs/SPL_INTEGRATION.md)
 [![ORCID](https://img.shields.io/badge/ORCID-0009--0002--3117--3978-A6CE39.svg)](https://orcid.org/0009-0002-3117-3978)
 
-Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls.
+Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls. Every change is tested on Linux and Windows.
 
 ```bash
 uvx --from prism-tokens prism xray .     # try it without installing

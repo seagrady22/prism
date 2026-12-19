@@ -411,7 +411,8 @@ def test_furnace_cli_aliases_fifo_safety_and_lazy_exports(
     f_pad = tmp_path / "pad.py"
     f_pad.write_text("# repeated boilerplate stub\npass\n" * 60, encoding="utf-8")
     fifo = tmp_path / "trap_fifo.py"
-    os.mkfifo(fifo)
+    if hasattr(os, "mkfifo"):  # Windows has no named pipes in folders
+        os.mkfifo(fifo)
 
     rc_ac = cli_main(["acousto", str(tmp_path), "--json"])
     assert rc_ac == 0
