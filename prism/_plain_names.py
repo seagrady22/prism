@@ -14,6 +14,8 @@ import unicodedata
 
 from prism.skeleton_types import SkeletonEvent, _make_event, split_source_lines
 
+# A stretch without plain spaces or signs that has other letters in it. Quick to find: `_other_word_rx` is slow at each plain space
+_STRETCH_RX = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z0-9_]*[^\x00-\x7f][A-Za-z0-9_\x80-\U0010ffff]*")
 _WORD_RX = re.compile(r"\w+")
 _JOINT_RX = re.compile(r"([\d_]+)")
 _LINE_TAG_RX = re.compile(r"l\d+")  # avoid colliding with parser-generated @L2 / stmt_L5 suffixes
@@ -60,8 +62,8 @@ def plain_names(source: str) -> dict[str, str]:
 
     Single letters are left out: a plain one could not be told from the `L` in a parser's own `stmt_L5`.
     """
-    other_word_rx = _other_word_rx()
-    found = (word for line in source.splitlines() if not line.isascii() for word in other_word_rx.findall(line))
+    stretches = (part for line in source.splitlines() if not line.isascii() for part in _STRETCH_RX.findall(line))
+    found = (word for stretch in stretches for word in _other_word_rx().findall(stretch))
     words = [word for word in dict.fromkeys(found) if len(word) > 1]
     if not words:
         return {}
@@ -102,7 +104,7 @@ def extract_with_plain_names(
         return extract(source, path, band=band)
     other_word_rx = _other_word_rx()
     plain_source = "".join(
-        line if line.isascii() else other_word_rx.sub(lambda m: plain.get(m[0], m[0]), line)
+        line if line.isascii() else _STRETCH_RX.sub(lambda m: other_word_rx.sub(lambda w: plain.get(w[0], w[0]), m[0]), line)
         for line in source.splitlines(keepends=True)
     )
     lines, plain_lines = split_source_lines(source), split_source_lines(plain_source)
