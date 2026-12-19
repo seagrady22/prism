@@ -495,6 +495,19 @@ def test_worker_text_stdio_matches_parent_utf8_pipe(tmp_path: Path) -> None:
 def _read_only(lines: int, cwd: Path, *argv: str) -> tuple[int, bytes]:
     """Run Python, read some lines and leave, as ``head`` does: ``(exit code, stderr)``."""
     env = {**os.environ, "PYTHONPATH": str(PRISM_ROOT)}
+    if lines == 0:
+        r_fd, w_fd = os.pipe()
+        os.close(r_fd)
+        try:
+            with subprocess.Popen([sys.executable, *argv], cwd=cwd, env=env, stdout=w_fd, stderr=subprocess.PIPE) as proc:
+                os.close(w_fd)
+                w_fd = -1
+                assert proc.stderr is not None
+                err = proc.stderr.read()
+            return proc.returncode, err
+        finally:
+            if w_fd >= 0:
+                os.close(w_fd)
     with subprocess.Popen([sys.executable, *argv], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         assert proc.stdout is not None and proc.stderr is not None
         assert all(proc.stdout.readline() for _ in range(lines))
@@ -531,10 +544,62 @@ def test_ctrl_c_shows_no_traceback(tmp_path: Path, entry: str) -> None:
     assert code in (-2, 0xC000013A)  # how POSIX and Windows mark a program that Ctrl+C ended
 
 
-@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs Linux's disk that is always full")
+@pytest.mark.skipif(not os.access("/dev/full", os.W_OK), reason="needs writable Linux /dev/full")
 def test_a_full_disk_is_still_an_error(tmp_path: Path) -> None:
     env = {**os.environ, "PYTHONPATH": str(PRISM_ROOT)}
     with open("/dev/full", "w") as full:
         proc = subprocess.run([sys.executable, "-m", "prism", "--help"], cwd=tmp_path, env=env, stdout=full, stderr=subprocess.PIPE)
 
     assert proc.returncode != 0 and b"No space left" in proc.stderr
+
+
+def test_ends_quietly_preserves_unrelated_oserror_and_interrupts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unrelated OSErrors must never emit stray stdout or be swallowed, and Ctrl+C must not be masked."""
+    import io
+    from prism._safe_io import ends_quietly
+
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+
+    @ends_quietly
+    def missing_file() -> int:
+        raise FileNotFoundError("no such file")
+
+    with pytest.raises(FileNotFoundError):
+        missing_file()
+    assert buf.getvalue() == ""
+
+    r_fd, w_fd = os.pipe()
+    os.close(r_fd)
+    broken = os.fdopen(w_fd, "w", buffering=8192)
+    monkeypatch.setattr(sys, "stdout", broken)
+    try:
+        @ends_quietly
+        def missing_while_piped() -> int:
+            raise FileNotFoundError("still missing")
+
+        with pytest.raises(FileNotFoundError):
+            missing_while_piped()
+
+        @ends_quietly
+        def ctrl_c_buffered() -> int:
+            print("buffered output", end="")
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            ctrl_c_buffered()
+
+        @ends_quietly
+        def exit_two_buffered() -> int:
+            print("buffered output", end="")
+            raise SystemExit(2)
+
+        with pytest.raises(SystemExit) as exc_info:
+            exit_two_buffered()
+        assert exc_info.value.code == 2
+    finally:
+        monkeypatch.undo()
+        try:
+            broken.close()
+        except OSError:
+            pass

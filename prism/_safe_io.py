@@ -85,13 +85,32 @@ def _utf8_output() -> None:
     _allow_long_paths()
 
 
-def _reader_has_left() -> bool:
-    """Whether the program that read our output has gone, as ``head`` does once it has its lines."""
+_PIPE_ERRNOS = (errno.EPIPE, errno.EINVAL) if os.name == "nt" else (errno.EPIPE,)
+
+
+def _reader_has_left(exc: OSError) -> bool:
+    """Whether ``exc`` is from the program reading our stdout having gone, as ``head`` does once it has its lines."""
+    if exc.errno not in _PIPE_ERRNOS:
+        return False
     try:
+        sys.stdout.flush()
         print(flush=True)
-    except OSError as exc:
-        return exc.errno in (errno.EPIPE, errno.EINVAL)  # Windows says EINVAL if it left between two writes
+    except OSError as probe:
+        return probe.errno in _PIPE_ERRNOS  # Windows says EINVAL if it left between two writes
     return False
+
+
+def _silence_stdout() -> None:
+    """Point stdout's file descriptor at the null device so Python's exit flush stays quiet."""
+    try:
+        stdout_fd = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, stdout_fd)
+    finally:
+        os.close(devnull)
 
 
 def ends_quietly(command: Callable[..., int]) -> Callable[..., int]:
@@ -101,19 +120,33 @@ def ends_quietly(command: Callable[..., int]) -> Callable[..., int]:
     def run(*args: Any, **options: Any) -> int:
         code = 1  # no success if the reader leaves before the command has its result
         try:
-            try:
-                code = command(*args, **options)
-                return code
-            finally:
-                print(end="", flush=True)  # now, because Python reports by itself if its own flush at exit fails
+            code = command(*args, **options)
+            print(end="", flush=True)  # flush now, while we still hold `code`
+            return code
         except KeyboardInterrupt:
-            show = sys.excepthook
-            sys.excepthook = lambda kind, exc, tb: None if kind is KeyboardInterrupt else show(kind, exc, tb)
+            if not getattr(sys.excepthook, "_prism_quiet_ctrl_c", False):
+                show = sys.excepthook
+
+                def _quiet_ctrl_c(kind: Any, exc: Any, tb: Any) -> None:
+                    if kind is not KeyboardInterrupt:
+                        show(kind, exc, tb)
+
+                _quiet_ctrl_c._prism_quiet_ctrl_c = True  # type: ignore[attr-defined]
+                sys.excepthook = _quiet_ctrl_c
             raise  # Python then ends the way a shell expects after Ctrl+C
-        except OSError:
-            if not _reader_has_left():
+        except SystemExit:
+            try:
+                print(end="", flush=True)
+            except OSError as exc:
+                if _reader_has_left(exc):
+                    _silence_stdout()
+                else:
+                    raise
+            raise
+        except OSError as exc:
+            if not _reader_has_left(exc):
                 raise
-            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # for what Python still flushes at exit
+            _silence_stdout()
             return code
 
     return run
