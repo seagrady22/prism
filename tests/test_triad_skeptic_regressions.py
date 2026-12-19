@@ -751,3 +751,15 @@ def test_a_failed_worktree_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     (board,) = (tmp_path / "state").rglob("board.jsonl")
     assert "Filename too long" in board.read_text(encoding="utf-8")
+
+    # Whitespace-only stderr must fall back to stdout tail
+    def refusing_stdout(argv: list[str], **options: object) -> subprocess.CompletedProcess:
+        if "worktree" in argv:
+            return subprocess.CompletedProcess(argv, 128, f"{'x' * 300}stdout reason tail\n", "  \n")
+        return run(argv, **options)
+
+    monkeypatch.setattr("prism.tag_team.subprocess.run", refusing_stdout)
+    plan2 = _make_plan(tmp_path, [_make_worker_plan("w1")], run_id="r2")
+    run_tag_team(plan2, runner="cmd", cmd_template="none", execute=True, worktree_base=tmp_path / "trees2", state_dir=tmp_path / "state2", readonly=False)
+    (board2,) = (tmp_path / "state2").rglob("board.jsonl")
+    assert "stdout reason tail" in board2.read_text(encoding="utf-8")

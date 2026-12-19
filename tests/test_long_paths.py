@@ -62,7 +62,14 @@ def test_replay_keeps_a_file_whose_path_is_too_long_for_git(project: Path, monke
     git = ["git", "-c", "core.longpaths=true", "-c", "user.name=t", "-c", "user.email=t@t.local"]
     for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "base"]):
         subprocess.run([*git, *args], cwd=project, check=True)
-    tracked = "git ls-files --error-unmatch " + "a_folder_with_a_rather_long_name/" * 8 + "deep.py"
+    rel_deep = "a_folder_with_a_rather_long_name/" * 8 + "deep.py"
+    check_py = (
+        "import os, sys; "
+        "p = os.path.abspath(sys.argv[1]); "
+        "p = chr(92)*2 + '?' + chr(92) + p if os.name == 'nt' else p; "
+        "assert 'def far' in open(p, encoding='utf-8').read()"
+    )
+    tracked = f'git ls-files --error-unmatch "{rel_deep}" && "{sys.executable}" -c "{check_py}" "{rel_deep}"'
     spec = {"repo": ".", "base_commit": "HEAD", "arms": [{"name": "a", "prompt": "p"}], "verify_cmd": tracked}
     (project / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
 
