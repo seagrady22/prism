@@ -1162,6 +1162,18 @@ def _run_backend_stage(
 
         threading.Thread(target=_eat, daemon=True).start()
 
+    def _send_prompt_bg(stream: Any) -> None:
+        """Give a tool its prompt on stdin: Windows takes no command line over 32,767 characters."""
+
+        def _write() -> None:
+            try:
+                with stream:
+                    stream.write(prompt.encode("utf-8", errors="replace"))
+            except OSError:
+                pass  # the tool ended before it had read everything
+
+        threading.Thread(target=_write, daemon=True).start()
+
     def _iter_lines_deadline(proc_obj: subprocess.Popen[bytes], dl: float) -> Any:
         """The worker's output line by line, then None if the deadline passed first."""
         stdout = proc_obj.stdout
@@ -1295,7 +1307,6 @@ def _run_backend_stage(
         cmd = [
             claude_bin,
             "-p",
-            prompt,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -1312,11 +1323,13 @@ def _run_backend_stage(
             resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=False,
         )
         assert proc.stdout is not None
+        _send_prompt_bg(proc.stdin)
         _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
         for ln in _iter_lines_deadline(proc, deadline):
@@ -1357,7 +1370,7 @@ def _run_backend_stage(
         cmd = [
             agy_bin,
             "-p",
-            prompt,
+            "Do the task provided on stdin.",
             "--output-format",
             "stream-json",
             "--mode",
@@ -1373,11 +1386,13 @@ def _run_backend_stage(
             resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=False,
         )
         assert proc.stdout is not None
+        _send_prompt_bg(proc.stdin)
         _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
         for ln in _iter_lines_deadline(proc, deadline):
@@ -1435,18 +1450,20 @@ def _run_backend_stage(
             'approval_policy="never"',
             "-m",
             codex_model,
-            prompt,
+            "-",
         ]
         codex_state: dict[str, Any] = {}
         proc = subprocess.Popen(
             resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=False,
         )
         assert proc.stdout is not None
+        _send_prompt_bg(proc.stdin)
         _drain_pipe_bg(proc.stderr)
         deadline = time.monotonic() + timeout_seconds
         for ln in _iter_lines_deadline(proc, deadline):
