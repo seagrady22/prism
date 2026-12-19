@@ -54,8 +54,14 @@ def _utf8_output() -> None:
 
 
 def _encoding_of(raw: bytes | bytearray) -> str:
-    """Windows PowerShell writes UTF-16 when it redirects to a file; the first two bytes say so."""
-    return "utf-16" if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8"
+    """Detect BOM-marked Unicode encodings (UTF-32, UTF-16, UTF-8-SIG), defaulting to UTF-8."""
+    if raw[:4] in (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE):
+        return "utf-32"
+    if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return "utf-16"
+    if raw[:3] == codecs.BOM_UTF8:
+        return "utf-8-sig"
+    return "utf-8"
 
 
 def read_text_file(path: str | Path) -> str:
@@ -101,9 +107,7 @@ def safe_read_regular_file(
             buf.extend(chunk)
         if len(buf) > max_bytes:
             return None, None, f"{fp} (exceeds {max_bytes} B cap)"
-        text = buf.decode(_encoding_of(buf), errors="replace")
-        if os.name == "nt":
-            text = text.replace("\r\n", "\n")
+        text = buf.decode(_encoding_of(buf), errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         return text, (st_fd.st_dev, st_fd.st_ino), None
     except (OSError, ValueError) as exc:
         return None, None, f"{fp} ({type(exc).__name__})"

@@ -909,9 +909,18 @@ def _narrative_main(argv: Sequence[str] | None = None) -> int:
     for p in args.paths:
         name_counts[p.name] = name_counts.get(p.name, 0) + 1
     for p in args.paths:
-        if not p.is_file():
+        try:
+            is_file = p.is_file()
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if not is_file:
             parser.error(f"not a readable file: {p}")
-        text = read_text_file(p)
+        try:
+            text = read_text_file(p)
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
         src_key = str(p) if name_counts.get(p.name, 0) > 1 else p.name
         sources_map[src_key] = text
         reports.append(
@@ -978,16 +987,28 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-rows", type=int, default=40, help="Maximum function rows to display (default: 40).")
     args = parser.parse_args(list(argv) if argv is not None else None)
     for raw_p in args.paths:
-        if not Path(raw_p).exists():
+        try:
+            exists = Path(raw_p).exists()
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if not exists:
             parser.error(f"path not found: {raw_p}")
-    if args.binary and not Path(args.binary).is_file():
-        parser.error(f"not a readable binary file: {args.binary}")
+    if args.binary:
+        try:
+            bin_ok = Path(args.binary).is_file()
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or args.binary} ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if not bin_ok:
+            parser.error(f"not a readable binary file: {args.binary}")
     if args.max_rows < 1:
         parser.error("--max-rows must be >= 1")
     try:
         rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
     except OSError as exc:
-        print(f"error: unreadable input path(s): {exc.filename} ({type(exc).__name__})", file=sys.stderr)
+        bad = exc.filename or ", ".join(str(p) for p in args.paths)
+        print(f"error: unreadable input path(s): {bad} ({type(exc).__name__})", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(rep, indent=2, allow_nan=False))

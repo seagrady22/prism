@@ -1926,7 +1926,11 @@ def _walk(path: Path) -> Iterator[Path]:
     def _is_blocked(p: Path) -> bool:
         return _is_sensitive_file(p) or _matches_deny_list(str(p))
 
-    if path.is_file():
+    try:
+        is_single = path.is_file()
+    except OSError:
+        return
+    if is_single:
         try:
             resolved = path.resolve()
             if not _is_blocked(path) and not _is_blocked(resolved) and resolved.stat().st_size <= MAX_SOURCE_BYTES:
@@ -1934,12 +1938,19 @@ def _walk(path: Path) -> Iterator[Path]:
         except OSError:
             pass
         return
-    root_res = path.resolve()
-    for p in sorted(path.rglob("*")):
+    try:
+        root_res = path.resolve()
+        candidates = sorted(path.rglob("*"))
+    except OSError:
+        return
+    for p in candidates:
         rel_parts = p.relative_to(path).parts
         if any(part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]):
             continue
-        if not p.is_file() or _is_blocked(p):
+        try:
+            if not p.is_file() or _is_blocked(p):
+                continue
+        except OSError:
             continue
         if p.suffix.lower() not in SUPPORTED_SKELETON_SUFFIXES and p.name not in SUPPORTED_SKELETON_FILENAMES:
             continue
@@ -1973,7 +1984,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     sources: dict[str, str] = {}
     for root in args.paths:
-        if not root.exists():
+        try:
+            root_exists = root.exists()
+        except OSError as exc:
+            print(f"Skipped {root}: {exc.strerror or exc}", file=sys.stderr)
+            continue
+        if not root_exists:
             parser.error(f"no such file or folder: {root}")
         for f in _walk(root):
             try:

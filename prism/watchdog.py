@@ -480,7 +480,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    raw = json.loads(read_text_file(args.trajectory_json))
+    try:
+        raw = json.loads(read_text_file(args.trajectory_json))
+    except OSError as exc:
+        print(
+            f"error: unreadable input path(s): {exc.filename or args.trajectory_json} ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return 1
     msgs = raw["messages"] if isinstance(raw, dict) and "messages" in raw else raw
     cfg = WatchdogConfig(
         max_assistant_turns=args.max_turns,

@@ -334,7 +334,10 @@ def tag_repo_for_py_to_cpp(
 
     all_funcs: list[dict[str, Any]] = []
     for rel in py_files:
-        txt = read_text_file(root / rel)
+        try:
+            txt = read_text_file(root / rel)
+        except OSError:
+            continue
         all_funcs.extend(tag_python_file_for_cpp(txt, rel))
 
     counts = {
