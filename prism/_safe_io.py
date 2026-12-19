@@ -102,17 +102,31 @@ def _mend_folder_arguments() -> None:
     try:
         import ctypes
 
-        read, split = ctypes.WinDLL("kernel32").GetCommandLineW, ctypes.WinDLL("shell32").CommandLineToArgvW
+        kernel32, shell32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("shell32")
+        read, free, split = kernel32.GetCommandLineW, kernel32.LocalFree, shell32.CommandLineToArgvW
         read.restype, split.restype = ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_wchar_p)
+        free.argtypes = (ctypes.c_void_p,)
         split.argtypes, count = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)), ctypes.c_int()
         line = read()
+        if not line:
+            return
         mended = re.sub(
             r'(?<=[\s=])"([^"]*?)(\\+)"(?=\s|$)',
-            lambda m: f'"{m[1]}{m[2] * 2}"' if os.path.isdir(m[1] + m[2]) else m[0],
+            lambda m: (
+                f'"{m[1]}{m[2] * 2}"'
+                if len(m[2]) % 2 == 1 and not m[1].startswith(("\\\\", "//")) and os.path.isdir(m[1] + m[2])
+                else m[0]
+            ),
             line,
         )
         if mended != line:
-            sys.argv[1:] = split(mended, ctypes.byref(count))[own:count.value]
+            argv_ptr = split(mended, ctypes.byref(count))
+            if argv_ptr:
+                try:
+                    if count.value >= own:
+                        sys.argv[1:] = argv_ptr[own:count.value]
+                finally:
+                    free(argv_ptr)
     except (ImportError, AttributeError, OSError, TypeError, ValueError):
         pass
 

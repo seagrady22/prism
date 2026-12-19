@@ -321,6 +321,74 @@ def test_a_folder_may_end_the_way_powershells_tab_key_ends_it(tmp_path: Path, li
     assert shown in out and not_shown not in out, out
 
 
+def test_mend_folder_arguments_guards_parity_unc_null_and_local_free(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify even-backslash parity, zero UNC isdir probes, NULL/short-count guards, and LocalFree on all platforms."""
+    import types
+    from prism import _safe_io
+
+    real_dir = tmp_path / "my project"
+    real_dir.mkdir()
+    orig_argv = ["python", "-m", "prism", 'my project" --task "x"']
+    argv = ["-m", 'my project" --task "x"']
+    monkeypatch.setattr(sys, "orig_argv", list(orig_argv), raising=False)
+    monkeypatch.setattr(sys, "argv", list(argv))
+    monkeypatch.setattr(os, "name", "nt")
+
+    isdir_seen: list[str] = []
+    real_isdir = os.path.isdir
+
+    def spy_isdir(p: str) -> bool:
+        isdir_seen.append(p)
+        return real_isdir(p.rstrip("\\"))
+
+    monkeypatch.setattr(os.path, "isdir", spy_isdir)
+
+    freed: list[object] = []
+    split_inputs: list[str] = []
+    cmd_line = f'python -m prism "{real_dir}\\" "{real_dir}\\\\" "\\\\evil.invalid\\share\\" "//evil.invalid/share\\"'
+    returned_tokens: list[str] | None = ["python", "-m", "prism", f"{real_dir}\\", f"{real_dir}\\", "unc1", "unc2"]
+
+    def _get_cmd() -> str:
+        return cmd_line
+
+    def _local_free(ptr: object) -> int:
+        freed.append(ptr)
+        return 0
+
+    def _split_argv(s: str, cnt_ref: object) -> object:
+        split_inputs.append(s)
+        if returned_tokens is None:
+            return None
+        cnt_ref.value = len(returned_tokens)
+        return returned_tokens
+
+    fake_k32 = types.SimpleNamespace(GetCommandLineW=_get_cmd, LocalFree=_local_free)
+    fake_s32 = types.SimpleNamespace(CommandLineToArgvW=_split_argv)
+    fake_ctypes = types.ModuleType("ctypes")
+    fake_ctypes.c_wchar_p = object
+    fake_ctypes.c_void_p = object
+    fake_ctypes.c_int = lambda: types.SimpleNamespace(value=0)
+    fake_ctypes.POINTER = lambda x: x
+    fake_ctypes.byref = lambda x: x
+    fake_ctypes.WinDLL = lambda name: fake_k32 if name == "kernel32" else fake_s32
+    monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
+
+    _safe_io._mend_folder_arguments()
+    # Only the odd-backslash real_dir was doubled; even-backslash and UNC args stayed untouched, and LocalFree ran
+    assert f'"{real_dir}\\\\"' in split_inputs[0]
+    assert f'"{real_dir}\\\\\\\\"' not in split_inputs[0]
+    assert not any(p.startswith(("\\\\", "//")) for p in isdir_seen), isdir_seen
+    assert len(freed) == 1
+    assert sys.argv[1:] == returned_tokens[3:]
+
+    # NULL return and short count must leave sys.argv intact
+    for bad_ret in (None, ["python"]):
+        monkeypatch.setattr(sys, "argv", list(argv))
+        returned_tokens = bad_ret
+        _safe_io._mend_folder_arguments()
+        assert sys.argv == argv
+
+
 def test_arguments_cmd_would_change_are_refused_not_passed() -> None:
     assert _batch_command("C:\\my tools\\x.cmd", ["a|b", "C:\\dir\\"]) == '"C:\\my tools\\x.cmd" "a|b" "C:\\dir\\\\"'
     for bad in ('say "hi"', "%PATH%", "one\ntwo"):
