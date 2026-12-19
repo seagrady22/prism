@@ -17,6 +17,7 @@ Also home to the UTF-8 switch for the standard streams that every command starts
 """
 from __future__ import annotations
 
+import codecs
 import io
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ import stat
 import sys
 from typing import Iterable, Sequence, TextIO
 
-__all__ = ["DEFAULT_MAX_SOURCE_BYTES", "safe_read_regular_file", "safe_collect_source_files"]
+__all__ = ["DEFAULT_MAX_SOURCE_BYTES", "read_text_file", "safe_read_regular_file", "safe_collect_source_files"]
 
 DEFAULT_MAX_SOURCE_BYTES: int = 16 * 1024 * 1024  # 16 MiB
 _READ_CHUNK_BYTES: int = 65536
@@ -52,6 +53,23 @@ def _utf8_output() -> None:
         _utf8_stdio(stream, "backslashreplace")
 
 
+def _encoding_of(raw: bytes | bytearray) -> str:
+    """Detect BOM-marked Unicode encodings (UTF-32, UTF-16, UTF-8-SIG), defaulting to UTF-8."""
+    if raw[:4] in (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE):
+        return "utf-32"
+    if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return "utf-16"
+    if raw[:3] == codecs.BOM_UTF8:
+        return "utf-8-sig"
+    return "utf-8"
+
+
+def read_text_file(path: str | Path) -> str:
+    """The text of a UTF-8 or UTF-16 file, with every line ending as ``\\n``."""
+    raw = Path(path).read_bytes()
+    return io.TextIOWrapper(io.BytesIO(raw), encoding=_encoding_of(raw), errors="replace").read()
+
+
 def safe_read_regular_file(
     fp: Path,
     *,
@@ -64,6 +82,7 @@ def safe_read_regular_file(
     returns ``(None, None, None)``. On error or cap violation, returns ``(None, None, reason)``.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_BINARY", 0)  # without it Windows stops reading at the first Ctrl-Z
     if not follow_symlink:
         flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -88,7 +107,8 @@ def safe_read_regular_file(
             buf.extend(chunk)
         if len(buf) > max_bytes:
             return None, None, f"{fp} (exceeds {max_bytes} B cap)"
-        return buf.decode("utf-8", errors="replace"), (st_fd.st_dev, st_fd.st_ino), None
+        text = buf.decode(_encoding_of(buf), errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        return text, (st_fd.st_dev, st_fd.st_ino), None
     except (OSError, ValueError) as exc:
         return None, None, f"{fp} ({type(exc).__name__})"
     finally:

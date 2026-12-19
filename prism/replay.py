@@ -19,8 +19,8 @@ import argparse
 import json
 import math
 import os
+import queue
 import re
-import selectors
 import shutil
 import subprocess
 import sys
@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import _utf8_output
+from prism._workers import find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
@@ -1103,12 +1104,27 @@ def _run_backend_stage(
         threading.Thread(target=_eat, daemon=True).start()
 
     def _iter_lines_deadline(proc_obj: subprocess.Popen[bytes], dl: float) -> Any:
-        assert proc_obj.stdout is not None
-        fd = proc_obj.stdout.fileno()
-        sel = selectors.DefaultSelector()
+        """The worker's output line by line, then None if the deadline passed first."""
+        stdout = proc_obj.stdout
+        assert stdout is not None
+        chunks: queue.SimpleQueue[bytes] = queue.SimpleQueue()
+        stop_pump = threading.Event()
+
+        def _pump() -> None:  # a thread, because select() cannot wait on a pipe on Windows
+            chunk = b"."
+            while chunk and not stop_pump.is_set():
+                try:
+                    chunk = stdout.read1(4096)
+                except (OSError, ValueError):
+                    chunk = b""
+                if stop_pump.is_set():
+                    break
+                chunks.put(chunk)
+
+        threading.Thread(target=_pump, daemon=True).start()
         buf = b""
+        ended = False
         try:
-            sel.register(fd, selectors.EVENT_READ)
             while True:
                 while b"\n" in buf:
                     raw_ln, buf = buf.split(b"\n", 1)
@@ -1117,33 +1133,59 @@ def _run_backend_stage(
                 if rem <= 0:
                     yield None
                     return
-                ready = sel.select(timeout=min(0.25, rem))
-                if ready:
-                    chunk = os.read(fd, 4096)
-                    if not chunk:
-                        if buf:
-                            yield buf.decode("utf-8", errors="replace")
-                        return
-                    buf += chunk
-                elif proc_obj.poll() is not None:
-                    while sel.select(timeout=0):
-                        chunk = os.read(fd, 4096)
-                        if not chunk:
-                            break
-                        buf += chunk
-                    while b"\n" in buf:
-                        raw_ln, buf = buf.split(b"\n", 1)
-                        yield (raw_ln + b"\n").decode("utf-8", errors="replace")
+                try:
+                    chunk = chunks.get(timeout=min(0.25, rem))
+                except queue.Empty:
+                    if not ended:
+                        ended = proc_obj.poll() is not None
+                        continue
+                    chunk = b""  # it ended and went quiet, though something it started still holds the pipe
+                if not chunk:
                     if buf:
                         yield buf.decode("utf-8", errors="replace")
                     return
+                buf += chunk
         finally:
-            sel.close()
+            stop_pump.set()
+
+    def _end(proc_obj: subprocess.Popen[bytes]) -> None:
+        """Stop a worker early. On Windows that has to reach what it started too: an npm tool is a program behind another."""
+        if os.name == "nt":
+            stop_worker(proc_obj)
+        else:
+            proc_obj.terminate()
+
+    def _finish_proc(
+        proc_obj: subprocess.Popen[bytes],
+        dl: float,
+        was_aborted: bool,
+        reason: str,
+    ) -> tuple[bool, str]:
+        if not was_aborted:
+            rem = max(0.05, dl - time.monotonic())
+            try:
+                proc_obj.wait(timeout=rem)
+                return was_aborted, reason
+            except subprocess.TimeoutExpired:
+                was_aborted = True
+                reason = f"timeout:{timeout_seconds}s"
+                _end(proc_obj)
+        try:
+            proc_obj.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            _end(proc_obj)
+            if proc_obj.poll() is None:
+                proc_obj.kill()
+            try:
+                proc_obj.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        return was_aborted, reason
 
     if custom_agent_cmd:
         cmd = list(custom_agent_cmd)
         proc = subprocess.Popen(
-            cmd,
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env={**env, "PRISM_REPLAY_PROMPT": prompt},
             stdout=subprocess.PIPE,
@@ -1156,7 +1198,7 @@ def _run_backend_stage(
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_claude_stream_line(
                 ln,
@@ -1177,22 +1219,18 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "claude":
-        claude_bin = shutil.which("claude")
+        claude_bin = find_program("claude")
         if not claude_bin:
             raise FileNotFoundError("`claude` CLI not found on PATH.")
         cmd = [
@@ -1212,7 +1250,7 @@ def _run_backend_stage(
         if model:
             cmd.extend(["--model", model])
         proc = subprocess.Popen(
-            cmd,
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
             stdout=subprocess.PIPE,
@@ -1226,7 +1264,7 @@ def _run_backend_stage(
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_claude_stream_line(
                 ln,
@@ -1243,22 +1281,18 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "agy":
-        agy_bin = shutil.which("agy")
+        agy_bin = find_program("agy")
         if not agy_bin:
             raise FileNotFoundError("`agy` CLI not found on PATH.")
         cmd = [
@@ -1277,7 +1311,7 @@ def _run_backend_stage(
         if model:
             cmd.extend(["--model", model])
         proc = subprocess.Popen(
-            cmd,
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
             stdout=subprocess.PIPE,
@@ -1291,7 +1325,7 @@ def _run_backend_stage(
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_agy_stream_line(
                 ln,
@@ -1308,28 +1342,24 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             # Hard turn guard for `agy` (respects checkpoint_gate ceiling)
             if wd.verdict().assistant_turns >= hard_turn_cap:
                 aborted = True
                 trip_reason = f"max_turns:{hard_turn_cap}"
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     if backend == "codex":
-        codex_bin = shutil.which("codex")
+        codex_bin = find_program("codex")
         if not codex_bin:
             raise FileNotFoundError("`codex` CLI not found on PATH.")
         codex_model = model or "gpt-6.3-astra"
@@ -1350,7 +1380,7 @@ def _run_backend_stage(
         ]
         codex_state: dict[str, Any] = {}
         proc = subprocess.Popen(
-            cmd,
+            resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
             stdout=subprocess.PIPE,
@@ -1364,7 +1394,7 @@ def _run_backend_stage(
             if ln is None:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
             tripped, reason = _parse_codex_stream_line(
                 ln,
@@ -1380,23 +1410,19 @@ def _run_backend_stage(
             if do_abort:
                 aborted = True
                 trip_reason = final_reason
-                proc.terminate()
+                _end(proc)
                 break
             if wd.verdict().assistant_turns >= hard_turn_cap:
                 aborted = True
                 trip_reason = f"max_turns:{hard_turn_cap}"
-                proc.terminate()
+                _end(proc)
                 break
             if time.monotonic() > deadline:
                 aborted = True
                 trip_reason = f"timeout:{timeout_seconds}s"
-                proc.terminate()
+                _end(proc)
                 break
-        try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        aborted, trip_reason = _finish_proc(proc, deadline, aborted, trip_reason)
         return usage_out, aborted, trip_reason
 
     raise ValueError(f"Unsupported agent_backend: {backend!r}")

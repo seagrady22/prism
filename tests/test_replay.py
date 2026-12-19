@@ -92,7 +92,7 @@ def test_replay_suite_mock_agent_and_prism_injection(tmp_path: Path) -> None:
         repo,
         base_sha,
         arms,
-        verify_cmd=f"{sys.executable} -c 'from calc import add_fee; assert add_fee(10) == 12'",
+        verify_cmd=f'"{sys.executable}" -c "from calc import add_fee; assert add_fee(10) == 12"',
         gold_commit=gold_sha,
         custom_agent_cmd=[sys.executable, str(mock_agent)],
         verbose=False,
@@ -130,7 +130,7 @@ def test_replay_hermetic_snapshot_blocks_future_git_leak(tmp_path: Path) -> None
         repo,
         base_sha,
         [ReplayArm(name="cheat_probe", prompt="fix calc.py")],
-        verify_cmd=f"{sys.executable} -c 'from calc import add_fee; assert add_fee(10) == 12'",
+        verify_cmd=f'"{sys.executable}" -c "from calc import add_fee; assert add_fee(10) == 12"',
         gold_commit=gold_sha,
         gold_test_files=("test_calc.py",),
         custom_agent_cmd=[sys.executable, str(cheater)],
@@ -165,8 +165,8 @@ def test_replay_multi_horizon_output_sets_and_patch_delta(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     out_sets = [
-        OutputSetSpec(name="O1_v1", commit=v1_sha, inject_files=("test_calc.py",), verify_cmd=f"{sys.executable} -m pytest -q test_calc.py"),
-        OutputSetSpec(name="O2_skeptic", commit=v2_sha, inject_files=("test_calc.py",), verify_cmd=f"{sys.executable} -m pytest -q test_calc.py"),
+        OutputSetSpec(name="O1_v1", commit=v1_sha, inject_files=("test_calc.py",), verify_cmd=f'"{sys.executable}" -m pytest -q test_calc.py'),
+        OutputSetSpec(name="O2_skeptic", commit=v2_sha, inject_files=("test_calc.py",), verify_cmd=f'"{sys.executable}" -m pytest -q test_calc.py'),
     ]
     res = run_replay_suite(
         repo,
@@ -323,7 +323,7 @@ def test_watchdog_stage2_state_packet_reset_recovers(tmp_path: Path) -> None:
         repo,
         base_sha,
         [arm],
-        verify_cmd=f"{sys.executable} -c 'from calc import add_fee; assert add_fee(10) == 12'",
+        verify_cmd=f'"{sys.executable}" -c "from calc import add_fee; assert add_fee(10) == 12"',
         gold_commit=gold_sha,
         custom_agent_cmd=[sys.executable, str(two_stage_agent)],
         verbose=False,
@@ -388,7 +388,7 @@ def test_replay_checkpoint_gate_defers_clean_read_so_agent_lands_edit(tmp_path: 
         repo,
         base_sha,
         [arm],
-        verify_cmd=f"{sys.executable} -c 'from calc import add_fee; assert add_fee(10) == 12'",
+        verify_cmd=f'"{sys.executable}" -c "from calc import add_fee; assert add_fee(10) == 12"',
         gold_commit=gold_sha,
         custom_agent_cmd=[sys.executable, str(reader_then_editor)],
         verbose=False,
