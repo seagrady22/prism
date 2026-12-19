@@ -733,6 +733,7 @@ class _Refused(Exception):
 class HubServer(ThreadingHTTPServer):
     """The broker's HTTP server. Holds this launch's token and removes its token file on close."""
 
+    allow_reuse_address = os.name != "nt"  # on Windows a second hub could take the port of one that runs
     token: str = ""
     token_file: Path | None = None
 
@@ -1226,7 +1227,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_ag_sdk_stdin()
     if args.cmd == "serve":
         broker = NodeBroker(args.repo, state_dir=args.state_dir, allowed_tmux_session=args.tmux_session)
-        srv = make_http_server(broker, host=args.host, port=args.port)
+        try:
+            srv = make_http_server(broker, host=args.host, port=args.port)
+        except OSError as exc:
+            raise SystemExit(f"The hub cannot start on port {args.port}: {exc}. Is another one running there? --port takes another port.") from None
         bind_host, bind_port = srv.server_address[:2]
         # Exit through `finally` on SIGTERM too, so the token file goes with the hub.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
