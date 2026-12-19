@@ -22,6 +22,7 @@ from prism.mcp_server import (
     TOOL_DEFINITIONS,
     PrismMCPServer,
     SecurityError,
+    _on_another_host,
     _resolve_roots,
     _stdlib_assess_spectrum,
     serve_stdio,
@@ -464,6 +465,52 @@ def test_subprocess_e2e_all_five_tools_and_protocol(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # 3. Blue-Team Security Guards (Traversal, Symlinks, Deny-List, Redaction, DoS)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has drives")
+def test_a_drive_path_is_understood_however_it_is_spelled(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (repo / ".env").write_text("KEY=1\n", encoding="utf-8")
+    (tmp_path / "outside.py").write_text("x = 1\n", encoding="utf-8")
+
+    def spellings(path: Path) -> list[str]:
+        drive, rest = path.drive, str(path)[2:]
+        bash = f"/{drive[0].lower()}{rest}".replace("\\", "/")  # what `pwd` prints in Git Bash
+        return [str(path), path.as_posix(), bash, bash.replace(f"/{drive[0].lower()}/", f"/{drive[0].upper()}/", 1), "\\\\?\\" + str(path)]
+
+    for root in spellings(repo):
+        srv = PrismMCPServer(allowed_roots=[root])
+        for path in spellings(repo / "app.py"):
+            assert srv._resolve_allowed_file(path)[0] == "app.py", (root, path)
+        for refused in (*spellings(repo / ".env"), *spellings(tmp_path / "outside.py")):
+            with pytest.raises(SecurityError):
+                srv._resolve_allowed_file(refused)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows reaches another host through a path")
+def test_a_network_path_is_refused_before_it_is_looked_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    srv = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    looked_up: list[str] = []
+    monkeypatch.setattr(os.path, "realpath", lambda path, **_: looked_up.append(str(path)) or str(path))
+    for path in (r"\\host.invalid\share\x.py", "//host.invalid/share/x.py", "//host.invalid/share", r"\/host.invalid/share\x.py",
+                 r"\\host.invalid", r"\\?\UNC\host.invalid\share\x.py", "//?/UNC/host.invalid/share/x.py", r"\\.\UNC\host.invalid\share\x.py",
+                 r"\??\UNC\host.invalid\share\x.py", r"\\?\GLOBALROOT\Device\Mup\host.invalid\share\x.py"):
+        for call in (lambda: srv.tool_prism_skeleton({"paths": [path]}), lambda: srv.tool_prism_packet({"paths": ["app.py", path], "task": "t"}),
+                     lambda: srv.tool_prism_binary({"path": path})):
+            with pytest.raises(SecurityError, match="escapes allowed roots"):
+                call()
+    assert [path for path in looked_up if "host.invalid" in path] == []
+
+    # A repository that is itself on a share, such as one inside WSL, can still be read.
+    roots = [r"\\wsl.localhost\Ubuntu\home\me\repo"]
+    assert not _on_another_host(r"\\WSL.localhost\ubuntu\home\me\repo\app.py", roots)
+    assert not _on_another_host("//wsl.localhost/Ubuntu/home/me/repo/app.py", roots)
+    for local in (r"C:\repo\app.py", r"\\?\C:\repo\app.py", "//./c:/repo/app.py", "app.py", "/app.py"):
+        assert not _on_another_host(local, roots)
+    assert _on_another_host(r"\\wsl.localhost.evil\Ubuntu\home\me\repo\app.py", roots)
 
 
 def test_security_refuses_traversal_symlink_escape_and_denylist(tmp_path: Path) -> None:

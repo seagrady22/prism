@@ -239,6 +239,28 @@ def _is_within_root(real_path: str, real_root: str) -> bool:
         return False
 
 
+def _drive_path(path: str) -> str:
+    r"""``path`` with its drive written ``C:``. Git Bash prints ``/c/repo``, and some programs ``\\?\C:\repo``."""
+    if os.name == "nt":
+        if match := re.match(r"\\\\[?.]\\([a-z]:.*)", path, re.IGNORECASE):
+            return match[1]
+        if match := re.match(r"/([a-z])(?=/)(.*)", path, re.IGNORECASE):
+            return f"{match[1]}:{match[2]}"
+    return path
+
+
+def _on_another_host(path: str, roots: Sequence[str]) -> bool:
+    r"""Whether ``path`` is a Windows network path on a share that holds none of ``roots``.
+
+    Checked on the text alone: Windows contacts ``\\host\share`` as soon as a path on it is looked up.
+    """
+    text = path.replace("/", "\\").lower()
+    if os.name != "nt" or not text.startswith(("\\\\", "\\??\\")) or re.match(r"\\[\\?][.?]\\[a-z]:", text):
+        return False  # not a network path, or one that spells out a drive of this PC, such as \\?\C:
+    share = os.path.splitdrive(os.path.normpath(text))[0]
+    return share not in {os.path.splitdrive(root)[0].lower() for root in roots}
+
+
 def _resolve_roots(
     cli_roots: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
@@ -261,7 +283,7 @@ def _resolve_roots(
     roots: list[str] = []
     seen: set[str] = set()
     for entry in raw_entries:
-        expanded = os.path.expanduser(entry)
+        expanded = os.path.expanduser(_drive_path(entry))
         real = os.path.realpath(expanded)
         if not os.path.isdir(real):
             if cli_roots:
@@ -1225,7 +1247,7 @@ class PrismMCPServer:
         if "\x00" in raw_path:
             raise SecurityError("Access denied: invalid path.")
 
-        cleaned = raw_path.strip()
+        cleaned = _drive_path(raw_path.strip())
 
         # Check unconditional deny-list on the raw/logical path FIRST (catches non-existent .env / .claude/projects / .xlsx)
         if _matches_deny_list(cleaned):
@@ -1234,6 +1256,8 @@ class PrismMCPServer:
         expanded = os.path.expanduser(cleaned)
         if expanded != cleaned and _matches_deny_list(expanded):
             raise SecurityError("Access denied: path matches security deny-list.")
+        if _on_another_host(expanded, self.allowed_roots):
+            raise SecurityError("Access denied: path escapes allowed roots.")
 
         if os.path.isabs(expanded):
             real = os.path.realpath(expanded)
