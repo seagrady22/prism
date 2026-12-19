@@ -31,6 +31,7 @@ from fractions import Fraction
 import math
 from pathlib import Path
 import re
+import stat
 from typing import Any, Callable, Iterable, Mapping, Sequence
 import zlib
 
@@ -46,7 +47,7 @@ from prism.radiation import (
     strip_comments_and_strings,
 )
 from prism._numeric import tarjan_sccs as _tarjan_sccs
-from prism._safe_io import files_below, read_text_file
+from prism._safe_io import _is_missing_path_error, files_below, read_text_file
 from prism.skeleton import _SKIP_DIRS, estimate_tokens, extract_skeleton
 from prism.skeleton_types import split_source_lines
 
@@ -613,6 +614,10 @@ def find_reactions(molecules: Sequence[FunctionMolecule]) -> list[FunctionReacti
     return reactions
 
 
+def _stop(exc: OSError) -> None:
+    raise exc
+
+
 def analyze_paths_chemistry(
     paths: Sequence[str | Path],
     *,
@@ -623,20 +628,47 @@ def analyze_paths_chemistry(
     bin_summary: dict[str, Any] | None = None
     if binary_path is not None:
         bp = Path(binary_path)
-        if bp.is_file():
+        try:
+            bst = bp.stat()
+        except OSError as exc:
+            if not _is_missing_path_error(exc):
+                raise
+            bst = None
+        if bst is not None and stat.S_ISREG(bst.st_mode):
             bf = analyze_binary_functions(bp, min_insns=8)
             bin_funcs = bf.get("functions", {})
             bin_summary = {"path": bp.name, "arch": bf.get("arch", "unknown"), "functions": bf.get("function_count", 0)}
 
     molecules: list[FunctionMolecule] = []
+    seen_files: set[Path] = set()
     for raw_p in paths:
         p = Path(raw_p)
-        if p.is_dir():
-            for child in sorted(files_below(p, lambda name: name.lower() in _SKIP_DIRS or name.startswith("."))):
-                if child.suffix.lower() in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".pyw", ".rs", ".go") and child.is_file():
-                    molecules.extend(analyze_function_chemistry(read_text_file(child), str(child), binary_functions=bin_funcs))
-        elif p.is_file():
-            molecules.extend(analyze_function_chemistry(read_text_file(p), str(p), binary_functions=bin_funcs))
+        try:
+            st = p.stat()
+        except OSError as exc:
+            if not _is_missing_path_error(exc):
+                raise
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            for child in sorted(files_below(p, lambda name: name.lower() in _SKIP_DIRS or name.startswith("."), _stop)):
+                if child.suffix.lower() not in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".pyw", ".rs", ".go"):
+                    continue
+                try:
+                    cst = child.stat()
+                except OSError as exc:
+                    if not _is_missing_path_error(exc):
+                        raise
+                    continue
+                if stat.S_ISREG(cst.st_mode):
+                    res = child.resolve()
+                    if res not in seen_files:
+                        seen_files.add(res)
+                        molecules.extend(analyze_function_chemistry(read_text_file(child), str(child), binary_functions=bin_funcs))
+        elif stat.S_ISREG(st.st_mode):
+            res = p.resolve()
+            if res not in seen_files:
+                seen_files.add(res)
+                molecules.extend(analyze_function_chemistry(read_text_file(p), str(p), binary_functions=bin_funcs))
 
     isomers = find_isomers(molecules)
     reactions = find_reactions(molecules)

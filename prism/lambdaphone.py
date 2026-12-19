@@ -955,9 +955,11 @@ def focus_repo(
     top_k: int = 10,
     seed_count: int = 5,
     include_zero_scores: bool = False,
+    left_out: dict[str, Any] | None = None,
 ) -> FocusResult:
     """One-call repository focusing: builds `CodeGraph`, reads bounded in-root text sources,
-    runs git co-change (when available), and returns the top-K `FocusResult`.
+    runs git co-change (when available), and returns the top-K `FocusResult`. `left_out` gets
+    how many files are over the limits, and the names of those that can't be read.
 
     Safety guards:
       - Rejects symlinked or escaping `include_subdirs` / `test_subdirs` paths outside `root`.
@@ -984,11 +986,13 @@ def focus_repo(
     safe_inc = _safe_subdirs(include_subdirs)
     safe_tests = _safe_subdirs(test_subdirs)
 
+    left: dict[str, set[str]] = {"over_the_limit": set(), "unreadable": set()}
     graph = build_code_graph(
         root_p,
         include_subdirs=safe_inc,
         test_subdirs=safe_tests,
         max_files=max_files,
+        left_out=left,
     )
     all_rels = list(graph.nodes + graph.test_nodes)
     seen_rels = set(all_rels)
@@ -1000,35 +1004,40 @@ def focus_repo(
         else [(safe_inc, max(0, max_files - len(all_rels)))]
     )
     for subdirs, rem in extra_scans:
-        if rem <= 0:
-            continue
-        for fp in _iter_repo_files(root_p, subdirs, rem, extra_suffixes):
+        for fp in _iter_repo_files(root_p, subdirs, rem, extra_suffixes, left):
             rel = fp.relative_to(root_p).as_posix()
             if rel not in seen_rels:
                 seen_rels.add(rel)
                 all_rels.append(rel)
     sources: dict[str, str] = {}
     total_bytes = 0
-    for rel in all_rels:
+    for i, rel in enumerate(all_rels):
         if total_bytes >= max_total_bytes:
+            left["over_the_limit"].update(all_rels[i:])
             break
         fp = root_p / rel
         try:
             if fp.is_symlink():
+                left["over_the_limit"].discard(rel)
                 continue
             resolved = fp.resolve()
             if not resolved.is_relative_to(root_p):
+                left["over_the_limit"].discard(rel)
                 continue
             budget = min(_MAX_REPO_FILE_BYTES, max_total_bytes - total_bytes)
             with resolved.open("rb") as fh:
                 raw = fh.read(budget)
+            total_bytes += len(raw)
             text = text_of(raw)
             if text is None:
+                left["over_the_limit"].discard(rel)
                 continue  # skip binary files (e.g. MPEG .ts streams)
-            total_bytes += len(raw)
             sources[rel] = text
         except OSError:
-            continue
+            left["unreadable"].add(rel)
+    if left_out is not None:
+        left_out["over_the_limit"] = len(left["over_the_limit"].difference(sources, left["unreadable"]))
+        left_out["unreadable"] = sorted(left["unreadable"])
 
     cochange: CochangeHistory | None = None
     if use_git_cochange and sources:

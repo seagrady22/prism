@@ -45,7 +45,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **After an update,** a running server whose tool fails says that it needs a restart.
 - **Virtual environments** stay out of the map and of every command, whatever their name is. Before, one that wasn't called `.venv` or `venv` put all of its packages in, and the MCP server could give nothing else. `prism chem` read even `.venv` and `node_modules`.
 - **One very long expression,** such as a generated sum with thousands of parts, no longer ends every command with a `RecursionError`. Python on Windows gives up on those much earlier than on Linux. `prism xray` now also names the Python files it couldn't read.
-- **What a report leaves out:** `prism xray` and `prism phase-delta` look at 400 files at most, and at none over 260 KB. Now they say what that leaves out, so "Clean" no longer passes for the whole project. `phase-delta` has `--max-files` too.
+- **What a report leaves out:** `prism xray` and `prism phase-delta` look at 400 files at most, and at none over 260 KB. Now they say what that leaves out, so "Clean" no longer passes for the whole project. `phase-delta` has `--max-files` too. `prism focus` counts the files over its limit of 2,000. All three, the map, `topo`, `thermo`, `isomers` and `chem` also name the files and folders they can't read, for example those of another account, or OneDrive's online-only files while OneDrive isn't running.
 
 ## Measurement
 

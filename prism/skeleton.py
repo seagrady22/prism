@@ -31,16 +31,18 @@ import argparse
 import ast
 import hashlib
 import math
+import os
 import re
+import stat
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from prism._plain_names import _any_word_rx, has_signed_names, name_in_code, names_in, names_with_signs
-from prism._safe_io import _utf8_output, ends_quietly, files_below, read_text_file
+from prism._safe_io import _first_names, _is_missing_path_error, _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
@@ -1987,57 +1989,77 @@ class FrozenPrefixSession:
 
 
 def _is_sensitive_file(path: Path) -> bool:
-    name = path.name.lower()
-    return (
-        name in _SENSITIVE_NAMES
-        or name.startswith(".env.")
-        or path.suffix.lower() in _SENSITIVE_SUFFIXES
-    )
+    for part in path.parts:
+        low = part.lower()
+        if (
+            low in _SENSITIVE_NAMES
+            or low.startswith(".env.")
+            or Path(low).suffix in _SENSITIVE_SUFFIXES
+        ):
+            return True
+    return False
 
 
-def _walk(path: Path) -> Iterator[Path]:
-    """Yield supported non-sensitive files strictly inside `path` (refusing escaping/sensitive symlinks and >2 MB files)."""
+def _is_blocked_path(path: Path) -> bool:
     from prism.security_gate import _matches_deny_list
 
-    def _is_blocked(p: Path) -> bool:
-        return _is_sensitive_file(p) or _matches_deny_list(str(p))
+    return _is_sensitive_file(path) or _matches_deny_list(str(path))
 
-    try:
-        is_single = path.is_file()
-    except OSError:
+
+def _walk(path: Path, skipped: Callable[[str, OSError | str], object] = lambda name, why: None) -> Iterator[Path]:
+    """Yield supported non-sensitive files strictly inside `path` (refusing escaping/sensitive symlinks and >2 MB files).
+
+    `skipped` gets the name of what is too large or can't be read, with the reason.
+    """
+    def _shut(exc: OSError) -> None:
+        if exc.filename:
+            p = Path(os.fsdecode(exc.filename))
+            if not _is_blocked_path(p):
+                s = p.as_posix()
+                skipped(s if s.endswith("/") else f"{s}/", exc)
+
+    if _is_blocked_path(path):
         return
-    if is_single:
-        try:
-            resolved = path.resolve()
-            if not _is_blocked(path) and not _is_blocked(resolved) and resolved.stat().st_size <= MAX_SOURCE_BYTES:
-                yield path
-        except OSError:
-            pass
-        return
+    too_large = f"over {MAX_SOURCE_BYTES // 1_000_000} MB"
     try:
+        st_path = path.stat()
         root_res = path.resolve()
+        if stat.S_ISREG(st_path.st_mode):
+            if not _is_blocked_path(root_res):
+                if root_res.stat().st_size <= MAX_SOURCE_BYTES:
+                    yield path
+                else:
+                    skipped(path.as_posix(), too_large)
+            return
         candidates = sorted(
             p
-            for p in files_below(path, lambda name: name in _SKIP_DIRS or name.startswith("."))
+            for p in files_below(path, lambda name: name in _SKIP_DIRS or name.startswith("."), _shut)
             if p.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES or p.name in SUPPORTED_SKELETON_FILENAMES
         )
-    except OSError:
+    except OSError as exc:
+        skipped(path.as_posix(), exc)
         return
     for p in candidates:
+        if _is_blocked_path(p):
+            continue
         try:
-            if not p.is_file() or _is_blocked(p):
-                continue
-        except OSError:
+            st_p = p.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            skipped(p.as_posix(), exc)
+            continue
+        if not stat.S_ISREG(st_p.st_mode):
             continue
         try:
             resolved = p.resolve()
-            if not resolved.is_relative_to(root_res):
-                continue
-            if _is_blocked(resolved):
+            if not resolved.is_relative_to(root_res) or _is_blocked_path(resolved):
                 continue
             if resolved.stat().st_size > MAX_SOURCE_BYTES:
+                skipped(p.as_posix(), too_large)
                 continue
-        except OSError:
+        except OSError as exc:
+            skipped(p.as_posix(), exc)
             continue
         yield p
 
@@ -2059,19 +2081,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sources: dict[str, str] = {}
+    left_out: dict[str, set[str]] = {}
+
+    def skipped(name: str, why: OSError | str) -> None:
+        left_out.setdefault(str(getattr(why, "strerror", None) or why), set()).add(name)
+
     for root in args.paths:
         try:
-            root_exists = root.exists()
+            root.stat()
         except OSError as exc:
-            print(f"Skipped {root}: {exc.strerror or exc}", file=sys.stderr)
+            if _is_missing_path_error(exc):
+                parser.error(f"no such file or folder: {root}")
+            if not _is_blocked_path(root):
+                skipped(root.as_posix(), exc)
             continue
-        if not root_exists:
-            parser.error(f"no such file or folder: {root}")
-        for f in _walk(root):
+        for f in _walk(root, skipped):
             try:
                 sources[f.as_posix()] = read_text_file(f)
             except OSError as exc:
-                print(f"Skipped {f}: {exc.strerror or exc}", file=sys.stderr)
+                skipped(f.as_posix(), exc)
+    for why, names in left_out.items():
+        print(f"Skipped {_first_names(sorted(names))}: {why}", file=sys.stderr)
     events = [ev for rel, src in sources.items() for ev in extract_skeleton(src, rel)]
     if not events:
         print("No supported code or Markdown entries found.", file=sys.stderr)
