@@ -171,7 +171,7 @@ def _count_python_write_opens(body: str) -> int:
         try:
             tree = ast.parse(candidate)
             break
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue
     if tree is None:
         return 0

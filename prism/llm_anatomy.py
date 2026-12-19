@@ -543,7 +543,7 @@ def _scan_py_unsafe_exec(src: str) -> tuple[str, int, str] | None:
     """
     try:
         tree = ast.parse(src)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
 
     shadowed: set[str] = set()
@@ -584,7 +584,7 @@ def _py_docstring_lines(src: str) -> set[int]:
     doc_lines: set[int] = set()
     try:
         tree = ast.parse(src)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return doc_lines
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -955,7 +955,7 @@ def scan_dataset_pipeline_scars(
                                     ):
                                         skip_marker_const = True
                                         break
-                    except SyntaxError:
+                    except (SyntaxError, ValueError, RecursionError, MemoryError):
                         pass
                 if not skip_marker_const:
                     findings.append(

@@ -534,7 +534,7 @@ def _scan_python_policy_deny_list_ast(src: str) -> tuple[int, str] | None:
     """AST-verified deny-list detector for Python files (eliminates string/comment/multiline-str FPs)."""
     try:
         tree = ast.parse(src)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     for node in ast.walk(tree):
         # 1) Assignment of a real collection or compiled regex to a DENY/BLOCKED/FORBIDDEN/BLACKLIST symbol
