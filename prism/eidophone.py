@@ -79,7 +79,7 @@ _JS_IMPORT_RX = re.compile(
     r"""(?:(?:import|export)\s+(?:[^'"]+\s+from\s+)?|require\s*\(\s*)['"](\.[^'"]+)['"]"""
 )
 _JS_IMPORT_STMT_RX = re.compile(
-    r"""(?:(?:^|[;\n])[ \t]*(?P<kw>import|export)\s+(?P<clause>[^'";=]+?)\s+from\s+|"""
+    r"""(?:(?:^|[;\n])[ \t]*(?P<kw>import|export)\s+(?P<clause>[^\s'";=](?:[^'";=]*?[^\s'";=])?)\s+from\s+|"""
     r"""(?:^|[;\n])[ \t]*import\s+|require\s*\(\s*)['"](?P<spec>\.[^'"]*|[@~]/[^'"]+)['"]"""
 )
 _JS_TYPE_PREFIX_RX = re.compile(r"^type(?:\s|\{|\*)")
@@ -110,10 +110,12 @@ _SWIFT_STOP_TYPES: frozenset[str] = frozenset(
 
 _C_SUFFIXES: frozenset[str] = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl"})
 _TS_ENDINGS = (".ts", ".tsx", ".mts", ".cts")
+_TS_DECL_ENDINGS = (".d.ts", ".d.mts", ".d.cts")
 _JS_ENDINGS = (".js", ".jsx", ".mjs", ".cjs")
 _SCRIPT_SUFFIXES: frozenset[str] = frozenset(_TS_ENDINGS + _JS_ENDINGS)
 #: TypeScript imports a file by the name that it has once it is compiled.
 _COMPILED_FROM = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": (".cts",)}
+_DECL_FROM = {".js": (".d.ts",), ".jsx": (".d.ts",), ".mjs": (".d.mts",), ".cjs": (".d.cts",)}
 _SUPPORTED_GRAPH_EXTS: frozenset[str] = _C_SUFFIXES | _SCRIPT_SUFFIXES | {".py", ".pyw", ".rs", ".swift"}
 
 
@@ -301,6 +303,17 @@ def _plain_rel(rel: str) -> str:
     return pathlib.PurePosixPath(rel.replace("\\", "/")).as_posix().lstrip("/")
 
 
+def _root_parts(root: str | pathlib.Path) -> tuple[str, ...]:
+    """Folder names of `root`, without filesystem access or leading drive/slash anchors."""
+    text = str(root)
+    if not text or text == "<memory>":
+        return ()
+    parts = [p for p in pathlib.PurePosixPath(text.replace("\\", "/")).parts if p and p not in ("/", ".")]
+    if parts and len(parts[0]) == 2 and parts[0][1] == ":" and parts[0][0].isalpha():
+        parts = parts[1:]
+    return tuple(parts)
+
+
 def _py_mod_name(rel_posix: str) -> str:
     p = pathlib.PurePosixPath(rel_posix).with_suffix("")
     parts = list(p.parts)
@@ -362,6 +375,8 @@ class _FilesByName:
             self.same_name[posixpath.basename(path)].append(i)
             stem, ending = posixpath.splitext(path[1:])
             self.importable.update((path[1:], stem))
+            if ending in (".ts", ".mts", ".cts") and stem.endswith(".d"):
+                self.importable.add(stem[:-2])
             if posixpath.basename(stem) == "index":
                 self.importable.add(posixpath.dirname(stem) or ".")
             if ending in (".py", ".pyw"):
@@ -388,28 +403,29 @@ class _FilesByName:
         path = posixpath.normpath(posixpath.join(*parts))
         names = path.split("/")
         up = names.count("..")
-        if up and self.root[-up:] == names[up : 2 * up] != []:
+        if up and len(self.root) >= up and self.root[-up:] == names[up : 2 * up]:
             return "/".join(names[2 * up :]) or "."
         return path
 
     def _below_root(self, parts: Sequence[str]) -> list[str] | None:
         """`shop/api/rates` as seen from the folder `shop/api`: just `rates`. None when it isn't in there."""
-        for k in range(min(len(parts), _DEEPEST), 0, -1):
+        for k in range(min(len(parts), len(self.root), _DEEPEST), 0, -1):
             if self.root[-k:] == list(parts[:k]):
                 return list(parts[k:])
         return None
 
     def header(self, rel: str, opening: str, named: str, self_idx: int | None) -> int | None:
         """The header that an `#include` in `rel` names. Compilers on Windows take a backslash, so this does too."""
-        named = posixpath.normpath(named.replace("\\", "/"))
-        if named[0] == "/" or named[1:2] == ":" and named[0].isalpha():  # a place on the disk
+        raw = named.replace("\\", "/")
+        if not raw or raw[0] == "/" or (raw[1:2] == ":" and raw[0].isalpha()):  # a place on the disk
             return None
+        named = posixpath.normpath(raw)
         if opening == "<" and "/" not in named:  # <string.h> is the system's, whatever the project calls its own files
             return None
         parts = named.split("/")
         suffix = "/".join(parts[parts.count("..") :])
-        found = [i for i in self.same_name.get(posixpath.basename(suffix).lower(), ()) if i != self_idx]
-        if not found:
+        base_key = posixpath.basename(suffix).lower()
+        if base_key not in self.same_name:
             return None
         folder = rel
         for _ in range(_DEEPEST):  # beside `rel`, then in each folder above it, as if that were on the compiler's list
@@ -419,16 +435,28 @@ class _FilesByName:
                 return i
             if not folder:
                 break
+        if folder:
+            i = self._at(self._path("", named), self_idx)
+            if i is not None:
+                return i
+        found = [i for i in self.same_name[base_key] if i != self_idx]
+        if not found:
+            return None
         if opening == "<" or len(found) > 1:
-            found = [i for i in found if self.slashed[i].endswith(f"/{suffix.lower()}")]
+            lower_suffix = f"/{suffix.lower()}"
+            found = [i for i in found if self.slashed[i].endswith(lower_suffix)]
         if len(found) > 1:
-            found = [i for i in found if f"/{self.rels[i]}".endswith(f"/{suffix}")] or found
+            exact_suffix = f"/{suffix}"
+            found = [i for i in found if f"/{self.rels[i]}".endswith(exact_suffix)] or found
         return found[0] if len(found) == 1 else None
 
     def script(self, rel: str, named: str, self_idx: int | None) -> int | None:
         """The file that an import in `rel` names, looked for as TypeScript, Node.js and the bundlers do.
 
         `@/` and `~/` stand for the top folder of the project, or for its `src` or `app`."""
+        named = named.split("?", 1)[0].split("#", 1)[0]
+        if not named:
+            return None
         folder = posixpath.dirname(rel)
         is_folder = named.rpartition("/")[2] in ("", ".", "..")  # './rates/' isn't rates.ts
         if named[0] == ".":
@@ -442,11 +470,13 @@ class _FilesByName:
             stem, ending = posixpath.splitext(path)
             if path.lower() not in self.importable and stem.lower() not in self.importable:
                 continue
-            sources = [stem + e for e in _COMPILED_FROM.get(ending, ())]
+            end_low = ending.lower()
+            sources = [stem + e for e in _COMPILED_FROM.get(end_low, ())]
+            decls = [stem + e for e in _DECL_FROM.get(end_low, ())]
             if rel.lower().endswith(_TS_ENDINGS):
-                names, endings = [*sources, path], _TS_ENDINGS + _JS_ENDINGS
+                names, endings = [*sources, path, *decls], _TS_ENDINGS + _JS_ENDINGS + _TS_DECL_ENDINGS
             else:
-                names, endings = [path, *sources], _JS_ENDINGS + _TS_ENDINGS
+                names, endings = [path, *sources, *decls], _JS_ENDINGS + _TS_ENDINGS + _TS_DECL_ENDINGS
             inside = "" if path == "." else f"{path}/"
             files = [] if is_folder else [*names, *(path + e for e in endings)]
             for name in (*files, *(f"{inside}index{e}" for e in endings)):
@@ -476,17 +506,23 @@ class _FilesByName:
             return None if below is None else self.modules.get(".".join(below))
 
         names = [name.lstrip(".") for name in (sub, base) if name]
-        for look in (find,) if relative or standard else (find, self.module_ends.get):
-            for name in names:
-                i = look(name)
-                if i is not None:
-                    return i
+        for name in names:
+            i = find(name)
+            if i is not None:
+                return i
         name = names[-1]
         for _ in range(_DEEPEST):
             name = name.rpartition(".")[0]
-            i = find(name) if name else None
+            if not name:
+                break
+            i = find(name)
             if i is not None:
                 return i
+        if not relative and not standard:
+            for name in names:
+                i = self.module_ends.get(name)
+                if i is not None:
+                    return i
         return None
 
 
@@ -530,7 +566,7 @@ def build_code_graph(
     n = len(nodes)
 
     # Lookup indices for multi-language resolution
-    files = _FilesByName(nodes, root_p.parts)
+    files = _FilesByName(nodes, _root_parts(root_p))
     by_basename: dict[str, list[int]] = defaultdict(list)
     rust_stem_to_idx: dict[str, int] = {}
     swift_sym_owners: dict[str, set[int]] = defaultdict(set)
@@ -1373,7 +1409,7 @@ def build_code_graph_from_sources(
     n = len(nodes)
     node_idx = {k: i for i, k in enumerate(nodes)}
 
-    files = _FilesByName([_plain_rel(rel) for rel in nodes])
+    files = _FilesByName([_plain_rel(rel) for rel in nodes], _root_parts(root))
     by_basename: dict[str, list[int]] = defaultdict(list)
     rust_stem_to_idx: dict[str, int] = {}
     swift_sym_owners: dict[str, set[int]] = defaultdict(set)

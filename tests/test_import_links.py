@@ -121,32 +121,32 @@ def test_which_of_several_modules_it_is(tmp_path: Path) -> None:
 
 def test_a_folder_inside_a_project(tmp_path: Path) -> None:
     """`prism xray src/shop`: imports name that folder too, and some lead out of it."""
-    _write(
-        tmp_path / "src" / "shop",
-        {
-            "__init__.py": "",
-            "rates.py": "",
-            "logging.py": "",
-            "a.py": "from shop.rates import pay\n",
-            "b.py": "from . import rates\n",
-            "c.py": "import shop\n",
-            "d.py": "import logging\nfrom ..rates import pay\nimport shops.rates\n",
-            "api/e.py": "from src.shop.rates import pay\nfrom ...rates import pay\n",
-            "g.py": "from shop.gone import pay\n",
-            "n.py": "import rates\n",
-            "rates.ts": "",
-            "index.ts": "",
-            "h.ts": "import '@/shop/rates';\n",
-            "i.ts": "import '@/shop';\n",
-            "api/j.ts": "import '../../shop/rates';\n",
-            "k.ts": "import '../shop';\n",
-            "l.ts": "import '../shops/rates';\nimport '@/shops/rates';\n",
-            "rates.h": "",
-            "api/rates.h": "",
-            "m.c": '#include "../shop/rates.h"\n',
-        },
-    )
-    assert _links(build_code_graph(tmp_path / "src" / "shop")) == {
+    files = {
+        "__init__.py": "",
+        "rates.py": "",
+        "logging.py": "",
+        "a.py": "from shop.rates import pay\n",
+        "b.py": "from . import rates\n",
+        "c.py": "import shop\n",
+        "d.py": "import logging\nfrom ..rates import pay\nimport shops.rates\n",
+        "api/e.py": "from src.shop.rates import pay\n",
+        "api/f.py": "from ...rates import pay\n",
+        "g.py": "from shop.gone import pay\n",
+        "n.py": "import rates\n",
+        "rates.ts": "",
+        "index.ts": "",
+        "h.ts": "import '@/shop/rates';\n",
+        "i.ts": "import '@/shop';\n",
+        "api/j.ts": "import '../../shop/rates';\n",
+        "k.ts": "import '../shop';\n",
+        "l.ts": "import '../shops/rates';\nimport '@/shops/rates';\n",
+        "rates.h": "",
+        "api/rates.h": "",
+        "m.c": '#include "../shop/rates.h"\n',
+    }
+    sub = tmp_path / "src" / "shop"
+    _write(sub, files)
+    expected = {
         ("a.py", "rates.py"),
         ("b.py", "rates.py"),
         ("c.py", "__init__.py"),
@@ -159,6 +159,8 @@ def test_a_folder_inside_a_project(tmp_path: Path) -> None:
         ("k.ts", "index.ts"),
         ("m.c", "rates.h"),
     }
+    for graph in (build_code_graph(sub), build_code_graph_from_sources(files, root=str(sub))):
+        assert _links(graph) == expected
 
 
 def test_types_through_an_alias_are_no_link() -> None:
@@ -196,9 +198,52 @@ def test_a_very_long_name_is_not_tried_at_every_length() -> None:
     files = {
         "main.py": "import a" + ".a" * 10_000 + "\n",  # it would come down to a.py after 10,000 tries
         "a.py": "",
-        "main.ts": f"import '@/{'a/' * 10_000}';\n",
+        "main.ts": f"import '@/{'a/' * 10_000}';\n" + "import" + " " * 2_000 + "x\n",
         "a.ts": "",
         "/".join("a" * 100) + "/main.c": f'#include <{"a/" * 10_000}a.h>\n',
         "a/a.h": "",
     }
     assert _links(build_code_graph_from_sources(files)) == set()
+
+
+def test_hardened_include_package_and_script_edges(tmp_path: Path) -> None:
+    # Drive prefix with parent segments must still be rejected before normpath collapses C:/..
+    drive_files = {
+        "main.c": '#include "C:/../rates.h"\n#include "C:\\\\..\\\\rates.h"\n',
+        "rates.h": "",
+    }
+    for graph in _both(tmp_path / "drive", drive_files):
+        assert _links(graph) == set()
+
+    # Deep (>16) source file still checks root header even when another folder shares the basename
+    deep = "/".join(f"d{i}" for i in range(16)) + "/main.c"
+    deep_files = {deep: '#include "rates.h"\n', "rates.h": "", "other/rates.h": ""}
+    for graph in _both(tmp_path / "deep", deep_files):
+        assert _links(graph) == {(deep, "rates.h")}
+
+    # Local regular package beats unrelated vendor suffix match
+    pkg_files = {
+        "pkg/__init__.py": "",
+        "pkg/main.py": "import pkg.rates\n",
+        "vendor/pkg/rates.py": "",
+    }
+    for graph in _both(tmp_path / "pkg", pkg_files):
+        assert _links(graph) == {("pkg/main.py", "pkg/__init__.py")}
+
+    # TS declaration fallback, runtime .js precedence over .d.ts, uppercase .JS, and query/hash suffixes
+    ts_files = {
+        "decl/main.ts": "import './rates.js';\nimport './other';\n",
+        "decl/rates.d.ts": "",
+        "decl/other.d.ts": "",
+        "rt/main.ts": "import './rates.js?raw';\nimport './upper.JS#hash';\n",
+        "rt/rates.js": "",
+        "rt/rates.d.ts": "",
+        "rt/upper.ts": "",
+    }
+    for graph in _both(tmp_path / "ts", ts_files):
+        assert _links(graph) == {
+            ("decl/main.ts", "decl/rates.d.ts"),
+            ("decl/main.ts", "decl/other.d.ts"),
+            ("rt/main.ts", "rt/rates.js"),
+            ("rt/main.ts", "rt/upper.ts"),
+        }
