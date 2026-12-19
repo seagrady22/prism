@@ -137,8 +137,11 @@ def _scan_defects_native(
         PrismAstTape,
         PrismDefectBatchOut,
         get_stage3_lib,
+        stage3_tape_enabled,
     )
 
+    if not stage3_tape_enabled():
+        return None
     lib = get_stage3_lib()
     if lib is None or not eligible:
         return None

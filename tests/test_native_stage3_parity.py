@@ -74,11 +74,63 @@ def test_stage3_lib_loaded_and_abi_flags():
     assert info.flags & _native_loader.PRISM_ABI_FLAG_LIBC_ONLY
 
 
+def _instrument_native(monkeypatch, lib):
+    counts = {
+        "defects_tape_batch": 0,
+        "skel_tape": 0,
+        "seam_tape": 0,
+        "posture": 0,
+    }
+    orig_d = lib.prism_scan_python_defects_tape_batch
+    orig_sk = lib.prism_extract_python_skeleton_tape
+    orig_sm = lib.prism_extract_ast_seam_edges_tape
+    orig_po = lib.prism_assess_security_posture
+
+    def wrap_d(*args):
+        counts["defects_tape_batch"] += 1
+        return orig_d(*args)
+
+    def wrap_sk(*args):
+        counts["skel_tape"] += 1
+        return orig_sk(*args)
+
+    def wrap_sm(*args):
+        counts["seam_tape"] += 1
+        return orig_sm(*args)
+
+    def wrap_po(*args):
+        counts["posture"] += 1
+        return orig_po(*args)
+
+    monkeypatch.setattr(lib, "prism_scan_python_defects_tape_batch", wrap_d)
+    monkeypatch.setattr(lib, "prism_extract_python_skeleton_tape", wrap_sk)
+    monkeypatch.setattr(lib, "prism_extract_ast_seam_edges_tape", wrap_sm)
+    monkeypatch.setattr(lib, "prism_assess_security_posture", wrap_po)
+    return counts
+
+
+def test_stage3_tape_opt_in_and_stage2_default_on(monkeypatch):
+    lib = _require_stage3()
+    counts = _instrument_native(monkeypatch, lib)
+    srcs = {"pkg/a.py": "import yaml\ndef f(x):\n    return yaml.load(x)\n"}
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    monkeypatch.delenv("PRISM_ENABLE_STAGE3_TAPE", raising=False)
+    scan_python_defects(srcs, max_findings=10)
+    extract_python_skeleton(srcs["pkg/a.py"], "pkg/a.py")
+    assess_security_posture(srcs, defects=(), top_hotspots=2)
+    assert counts["defects_tape_batch"] == 0
+    assert counts["skel_tape"] == 0
+    assert counts["posture"] == 1
+
+
 def test_defects_parity_on_prism_pkg(monkeypatch):
-    _require_stage3()
+    lib = _require_stage3()
+    counts = _instrument_native(monkeypatch, lib)
     srcs = _load_py_sources(REPO_ROOT / "prism")
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     nat = scan_python_defects(srcs, max_findings=200)
+    assert counts["defects_tape_batch"] == 1
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
     py = scan_python_defects(srcs, max_findings=200)
     assert nat == py
@@ -86,19 +138,25 @@ def test_defects_parity_on_prism_pkg(monkeypatch):
 
 @pytest.mark.parametrize("repo_name", ["pip", "fmt"])
 def test_defects_and_skeleton_parity_on_oss(monkeypatch, repo_name):
-    _require_stage3()
+    lib = _require_stage3()
     repo = SCRATCH_OSS / repo_name
     if not repo.is_dir():
         pytest.skip(f"OSS fixture missing: {repo}")
     srcs = _load_py_sources(repo, limit=250)
     if not srcs:
         pytest.skip(f"No Python files in {repo}")
+    counts = _instrument_native(monkeypatch, lib)
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     nat_def = scan_python_defects(srcs, max_findings=200)
     nat_post = assess_security_posture(srcs, defects=nat_def, dependency_cycles=2, top_hotspots=5)
     nat_skel = {p: extract_python_skeleton(s, p) for p, s in srcs.items()}
     all_evs = [ev for evs in nat_skel.values() for ev in evs]
     nat_out, nat_in = extract_ast_seam_edges(all_evs, srcs)
+    assert counts["defects_tape_batch"] == 1
+    assert counts["posture"] == 1
+    assert counts["skel_tape"] >= 1
+    assert counts["seam_tape"] == 1
 
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
     py_def = scan_python_defects(srcs, max_findings=200)
@@ -116,6 +174,7 @@ def test_defects_and_skeleton_parity_on_oss(monkeypatch, repo_name):
 
 def test_defects_torture_edge_cases(monkeypatch):
     _require_stage3()
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     srcs = {
         "pkg/yaml_cases.py": (
             "import yaml\n"
@@ -214,6 +273,7 @@ def test_defects_torture_edge_cases(monkeypatch):
 
 def test_skeleton_and_seams_torture_edge_cases(monkeypatch):
     _require_stage3()
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     srcs = {
         "pkg/__init__.py": "def pkg_fn():\n    return 1\n",
         "pkg.py": "def shadowed_by_pkg():\n    return 2\n",
@@ -362,9 +422,14 @@ def test_posture_llm_eigh_tarjan_parity(monkeypatch):
 
 @pytest.mark.parametrize("max_files", [30, 400, 1000])
 def test_run_repo_xray_parity_prism(monkeypatch, max_files):
-    _require_stage3()
+    lib = _require_stage3()
+    counts = _instrument_native(monkeypatch, lib)
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     nat = run_repo_xray(REPO_ROOT / "prism", max_files=max_files)
+    assert counts["defects_tape_batch"] >= 1
+    assert counts["posture"] >= 1
+    assert counts["skel_tape"] >= 1
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
     py = run_repo_xray(REPO_ROOT / "prism", max_files=max_files)
     nat.pop("elapsed_ms", None)
@@ -374,12 +439,17 @@ def test_run_repo_xray_parity_prism(monkeypatch, max_files):
 
 @pytest.mark.parametrize("repo_name", ["pip", "fmt"])
 def test_run_repo_xray_parity_oss(monkeypatch, repo_name):
-    _require_stage3()
+    lib = _require_stage3()
     repo = SCRATCH_OSS / repo_name
     if not repo.is_dir():
         pytest.skip(f"OSS fixture missing: {repo}")
+    counts = _instrument_native(monkeypatch, lib)
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     nat = run_repo_xray(repo, max_files=200)
+    assert counts["defects_tape_batch"] >= 1
+    assert counts["posture"] >= 1
+    assert counts["skel_tape"] >= 1
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
     py = run_repo_xray(repo, max_files=200)
     nat.pop("elapsed_ms", None)
@@ -389,6 +459,7 @@ def test_run_repo_xray_parity_oss(monkeypatch, repo_name):
 
 def test_triad_fault_regressions(monkeypatch):
     _require_stage3()
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     # 1. Seam corpus exclusion: helper.py::run is NOT in sources_by_path -> must NOT create import_call edge
     srcs_seam = {"main.py": "from pkg.helper import run\n\ndef main():\n    run()\n"}
     helper_src = "def run():\n    pass\n"
@@ -539,6 +610,7 @@ def test_triad_fault_regressions(monkeypatch):
 
 def test_review_regressions(monkeypatch):
     _require_stage3()
+    monkeypatch.setenv("PRISM_ENABLE_STAGE3_TAPE", "1")
     import ast as _ast
     import ctypes
     from prism._ast_tape import build_ast_tape

@@ -361,7 +361,29 @@ inline void wasm_reset() noexcept {
 }
 #endif
 
+#if defined(PRISM_TEST_OOM_HOOK)
+// Test-only deterministic allocation failure hook (never defined in library/WASM builds).
+struct TestOomState {
+    bool active;
+    size_t fail_at;
+    size_t count;
+};
+inline TestOomState& test_oom_state() noexcept {
+    static TestOomState st{false, 0, 0};
+    return st;
+}
+#endif
+
 inline void* alloc_bytes(size_t size) noexcept {
+#if defined(PRISM_TEST_OOM_HOOK)
+    {
+        TestOomState& st = test_oom_state();
+        const size_t idx = st.count++;
+        if (st.active && idx == st.fail_at) {
+            return nullptr;
+        }
+    }
+#endif
 #if defined(__wasm__)
     return wasm_alloc(size);
 #else

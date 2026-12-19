@@ -604,7 +604,8 @@ struct TapeView {
     // Fast lookup: for each node_id, first meta index for quick meta retrieval (optional sorted copy)
     Buf<uint32_t> meta_order;
 
-    bool init(const PrismAstTape* tape) noexcept {
+    bool init(const PrismAstTape* tape, bool* out_oom = nullptr) noexcept {
+        if (out_oom) *out_oom = false;
         if (!tape || tape->struct_size < sizeof(PrismAstTape)) return false;
         t = tape;
         if (tape->node_count == 0) return false;
@@ -646,7 +647,7 @@ struct TapeView {
         // Enforce strict tree invariant: every node has indegree <= 1 and root has indegree 0.
         // Prevents infinite loops / exponential blowup on cyclic or shared-child malformed tapes.
         Buf<uint8_t> indeg;
-        if (!indeg.resize_zero(tape->node_count)) return false;
+        if (!indeg.resize_zero(tape->node_count)) { if (out_oom) *out_oom = true; return false; }
         for (size_t i = 0; i < tape->node_count; ++i) {
             size_t fc = tape->first_child[i];
             size_t cc = tape->child_count[i];
@@ -663,16 +664,17 @@ struct TapeView {
             if (tape->meta[m].str_id >= tape->str_count) return false;
         }
 
-        if (!build_lf_lines(ByteSpan{tape->src.ptr, tape->src.len}, src_lines)) return false;
+        if (!build_lf_lines(ByteSpan{tape->src.ptr, tape->src.len}, src_lines)) { if (out_oom) *out_oom = true; return false; }
         if ((tape->flags & PRISM_TAPE_F_HAS_CODE_LINES) != 0u) {
             if (!build_lf_lines(ByteSpan{tape->code_no_comments.ptr, tape->code_no_comments.len}, code_lines)) {
+                if (out_oom) *out_oom = true;
                 return false;
             }
         }
 
         meta_order.clear();
         if (tape->meta_count > 0) {
-            if (!meta_order.reserve(tape->meta_count)) return false;
+            if (!meta_order.reserve(tape->meta_count)) { if (out_oom) *out_oom = true; return false; }
             for (size_t i = 0; i < tape->meta_count; ++i) meta_order.push(static_cast<uint32_t>(i));
             const PrismAstMetaEntry* me = tape->meta;
             prism::ds::sort_span(meta_order.span(), [me](uint32_t a, uint32_t b) noexcept {

@@ -605,6 +605,11 @@ def native_disabled() -> bool:
     return os.environ.get("PRISM_DISABLE_NATIVE", "") == "1"
 
 
+def stage3_tape_enabled() -> bool:
+    """Return True when opt-in Stage 3 Python-tape callers are enabled."""
+    return not native_disabled() and os.environ.get("PRISM_ENABLE_STAGE3_TAPE", "") == "1"
+
+
 def get_native_lib() -> Optional[ctypes.CDLL]:
     """Return loaded Stage 2+ ABI v1 CDLL, or None if disabled/unavailable."""
     if native_disabled():

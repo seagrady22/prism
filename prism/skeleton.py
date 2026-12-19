@@ -317,8 +317,11 @@ def _extract_python_skeleton_native(
         SKEL_OPT_COMPUTE_TERMS,
         PrismSkelBatchOut,
         get_stage3_lib,
+        stage3_tape_enabled,
     )
 
+    if not stage3_tape_enabled():
+        return None
     lib = get_stage3_lib()
     if lib is None:
         return None
@@ -954,8 +957,11 @@ def _extract_ast_seam_edges_native(
         PrismSeamEventIn,
         get_stage3_lib,
         make_prism_bytes,
+        stage3_tape_enabled,
     )
 
+    if not stage3_tape_enabled():
+        return None
     lib = get_stage3_lib()
     if lib is None or not py_events_by_path:
         return None

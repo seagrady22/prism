@@ -8,13 +8,15 @@ namespace prism::ast_def {
 
 using namespace prism::ast_ir;
 
-inline bool expr_or_stmt_suspends(const TapeView& tv, uint32_t root) noexcept {
+inline bool expr_or_stmt_suspends(const TapeView& tv, uint32_t root, bool* out_oom = nullptr) noexcept {
     if (root == PRISM_NONE_U32) return false;
     Buf<uint32_t> stk;
     Buf<uint8_t> seen;
-    if (!seen.resize_zero(tv.t->node_count)) return false;
-    if (!stk.push(root)) return false;
+    if (!seen.resize_zero(tv.t->node_count)) { if (out_oom) *out_oom = true; return false; }
+    if (!stk.push(root)) { if (out_oom) *out_oom = true; return false; }
+    bool oom_hit = false;
     while (stk.len > 0) {
+        if (oom_hit) { if (out_oom) *out_oom = true; return false; }
         uint32_t sub = stk.data[--stk.len];
         if (sub == PRISM_NONE_U32 || sub >= tv.t->node_count || seen.data[sub]) continue;
         seen.data[sub] = 1u;
@@ -27,14 +29,14 @@ inline bool expr_or_stmt_suspends(const TapeView& tv, uint32_t root) noexcept {
             return true;
         }
         if (k == PRISM_AST_FUNCTION_DEF || k == PRISM_AST_ASYNC_FUNCTION_DEF) {
-            tv.each_role(sub, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { stk.push(d); });
+            tv.each_role(sub, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!stk.push(d)) oom_hit = true; });
             uint32_t ret = tv.first_role(sub, PRISM_ROLE_RETURNS);
-            if (ret != PRISM_NONE_U32) stk.push(ret);
+            if (ret != PRISM_NONE_U32 && !stk.push(ret)) oom_hit = true;
             uint32_t args = tv.func_args_node(sub);
             if (args != PRISM_NONE_U32) {
-                tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { stk.push(d); });
+                tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { if (!stk.push(d)) oom_hit = true; });
                 tv.each_role(args, PRISM_ROLE_KW_DEFAULTS, [&](uint32_t d) noexcept {
-                    if (tv.kind(d) != PRISM_AST_NONE_SLOT) stk.push(d);
+                    if (tv.kind(d) != PRISM_AST_NONE_SLOT && !stk.push(d)) oom_hit = true;
                 });
                 static const uint8_t kAR[5] = {
                     PRISM_ROLE_POSONLYARGS, PRISM_ROLE_ARG_ARGS, PRISM_ROLE_KWONLYARGS,
@@ -43,38 +45,42 @@ inline bool expr_or_stmt_suspends(const TapeView& tv, uint32_t root) noexcept {
                 for (int ri = 0; ri < 5; ++ri) {
                     tv.each_role(args, kAR[ri], [&](uint32_t a) noexcept {
                         uint32_t an = tv.first_role(a, PRISM_ROLE_ANNOTATION);
-                        if (an != PRISM_NONE_U32) stk.push(an);
+                        if (an != PRISM_NONE_U32 && !stk.push(an)) oom_hit = true;
                     });
                 }
             }
+            if (oom_hit) { if (out_oom) *out_oom = true; return false; }
             continue;
         }
         if (k == PRISM_AST_CLASS_DEF) {
-            tv.each_role(sub, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { stk.push(d); });
-            tv.each_role(sub, PRISM_ROLE_BASES, [&](uint32_t b) noexcept { stk.push(b); });
+            tv.each_role(sub, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!stk.push(d)) oom_hit = true; });
+            tv.each_role(sub, PRISM_ROLE_BASES, [&](uint32_t b) noexcept { if (!stk.push(b)) oom_hit = true; });
             tv.each_role(sub, PRISM_ROLE_KEYWORDS, [&](uint32_t kw) noexcept {
                 uint32_t v = tv.first_role(kw, PRISM_ROLE_VALUE);
-                if (v != PRISM_NONE_U32) stk.push(v);
+                if (v != PRISM_NONE_U32 && !stk.push(v)) oom_hit = true;
             });
+            if (oom_hit) { if (out_oom) *out_oom = true; return false; }
             continue;
         }
         if (k == PRISM_AST_LAMBDA) {
             uint32_t args = tv.func_args_node(sub);
             if (args != PRISM_NONE_U32) {
-                tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { stk.push(d); });
+                tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { if (!stk.push(d)) oom_hit = true; });
                 tv.each_role(args, PRISM_ROLE_KW_DEFAULTS, [&](uint32_t d) noexcept {
-                    if (tv.kind(d) != PRISM_AST_NONE_SLOT) stk.push(d);
+                    if (tv.kind(d) != PRISM_AST_NONE_SLOT && !stk.push(d)) oom_hit = true;
                 });
             }
+            if (oom_hit) { if (out_oom) *out_oom = true; return false; }
             continue;
         }
         tv.each_child(sub, [&](uint32_t ch, uint8_t) noexcept {
             uint8_t ck = tv.kind(ch);
             if (ck != PRISM_AST_IDENT_STR && ck != PRISM_AST_NONE_SLOT && ck != PRISM_AST_CMP_OP) {
-                stk.push(ch);
+                if (!stk.push(ch)) oom_hit = true;
             }
         });
     }
+    if (oom_hit && out_oom) *out_oom = true;
     return false;
 }
 
@@ -112,6 +118,8 @@ struct SysExcGuardAnalyzer {
     const StrSet& sys_exception_aliases;
     const StrSet& sys_mod_aliases;
     U32Set guarded_lines;
+    mutable bool oom = false;
+    bool oom_ok(bool ok) const noexcept { if (!ok) oom = true; return ok; }
 
     bool annotation_allows_none(uint32_t ann, const StrSet& extra_nullable, uint32_t depth = 0) const noexcept {
         if (ann == PRISM_NONE_U32) return false;
@@ -206,7 +214,7 @@ struct SysExcGuardAnalyzer {
         uint32_t depth = 0
     ) const noexcept {
         if (test == PRISM_NONE_U32 || depth > 128u) return false;
-        if (expr_or_stmt_suspends(tv, test)) return false;
+        if (expr_or_stmt_suspends(tv, test, &oom)) return false;
         uint8_t k = tv.kind(test);
         if (k == PRISM_AST_BOOL_OP && tv.extra(test) == PRISM_BOOLOP_AND) {
             StrSet added, aug;
@@ -409,7 +417,7 @@ struct SysExcGuardAnalyzer {
                     uint32_t ov = tv.first_role(wi, PRISM_ROLE_OPTIONAL_VARS);
                     if (wok && ov != PRISM_NONE_U32) {
                         wok = wok && tv.collect_store_or_del_names(ov, false, false, local_shadowed) &&
-                              tv.collect_store_or_del_names(ov, false, false, maybe_none);
+                              oom_ok(tv.collect_store_or_del_names(ov, false, false, maybe_none));
                     }
                 });
                 if (!wok || !tv.role_children(st, PRISM_ROLE_BODY, tmp) ||
@@ -459,18 +467,18 @@ struct SysExcGuardAnalyzer {
                 if (!fn_extra.copy_from(extra_nullable)) return false;
                 tv.each_role(st, PRISM_ROLE_TYPE_PARAMS, [&](uint32_t tp) noexcept {
                     ByteSpan tpn = tv.name(tp);
-                    if (tpn.len > 0) fn_extra.insert(tpn);
+                    if (tpn.len > 0) oom_ok(fn_extra.insert(tpn));
                 });
                 Buf<uint32_t> pos_args, kw_args, kw_defs, defs;
                 uint32_t args_nd = tv.func_args_node(st);
                 if (args_nd != PRISM_NONE_U32) {
-                    tv.role_children(args_nd, PRISM_ROLE_POSONLYARGS, pos_args);
+                    oom_ok(tv.role_children(args_nd, PRISM_ROLE_POSONLYARGS, pos_args));
                     Buf<uint32_t> reg_args;
-                    tv.role_children(args_nd, PRISM_ROLE_ARG_ARGS, reg_args);
-                    for (size_t ri = 0; ri < reg_args.len; ++ri) pos_args.push(reg_args.data[ri]);
-                    tv.role_children(args_nd, PRISM_ROLE_KWONLYARGS, kw_args);
-                    tv.role_children(args_nd, PRISM_ROLE_DEFAULTS, defs);
-                    tv.role_children(args_nd, PRISM_ROLE_KW_DEFAULTS, kw_defs);
+                    oom_ok(tv.role_children(args_nd, PRISM_ROLE_ARG_ARGS, reg_args));
+                    for (size_t ri = 0; ri < reg_args.len; ++ri) oom_ok(pos_args.push(reg_args.data[ri]));
+                    oom_ok(tv.role_children(args_nd, PRISM_ROLE_KWONLYARGS, kw_args));
+                    oom_ok(tv.role_children(args_nd, PRISM_ROLE_DEFAULTS, defs));
+                    oom_ok(tv.role_children(args_nd, PRISM_ROLE_KW_DEFAULTS, kw_defs));
                 }
                 StrSet fn_shadowed, fn_reassigned, fn_maybe_none, fn_except_derived, fn_body_mutated;
                 if (!fn_shadowed.copy_from(shadowed)) return false;
@@ -478,21 +486,21 @@ struct SysExcGuardAnalyzer {
                 size_t def_start = (n_def <= pos_args.len) ? (pos_args.len - n_def) : 0;
                 for (size_t pi = 0; pi < pos_args.len; ++pi) {
                     ByteSpan nm = tv.name(pos_args.data[pi]);
-                    fn_shadowed.insert(nm);
-                    if (n_def > 0 && pi >= def_start) fn_maybe_none.insert(nm);
+                    oom_ok(fn_shadowed.insert(nm));
+                    if (n_def > 0 && pi >= def_start) oom_ok(fn_maybe_none.insert(nm));
                 }
                 for (size_t ki = 0; ki < kw_args.len; ++ki) {
                     ByteSpan nm = tv.name(kw_args.data[ki]);
-                    fn_shadowed.insert(nm);
+                    oom_ok(fn_shadowed.insert(nm));
                     if (ki < kw_defs.len && tv.kind(kw_defs.data[ki]) != PRISM_AST_NONE_SLOT) {
-                        fn_maybe_none.insert(nm);
+                        oom_ok(fn_maybe_none.insert(nm));
                     }
                 }
                 if (args_nd != PRISM_NONE_U32) {
                     uint32_t va = tv.first_role(args_nd, PRISM_ROLE_VARARG);
-                    if (va != PRISM_NONE_U32) fn_shadowed.insert(tv.name(va));
+                    if (va != PRISM_NONE_U32) oom_ok(fn_shadowed.insert(tv.name(va)));
                     uint32_t kwa = tv.first_role(args_nd, PRISM_ROLE_KWARG);
-                    if (kwa != PRISM_NONE_U32) fn_shadowed.insert(tv.name(kwa));
+                    if (kwa != PRISM_NONE_U32) oom_ok(fn_shadowed.insert(tv.name(kwa)));
                 }
                 Buf<uint32_t> all_ns; Buf<uint8_t> vis;
                 if (!tv.walk_bfs_safe(st, all_ns, vis)) return false;
@@ -500,31 +508,31 @@ struct SysExcGuardAnalyzer {
                     uint32_t nd = all_ns.data[ni];
                     if (nd != st && tv.kind(nd) == PRISM_AST_NONLOCAL) {
                         tv.each_role(nd, PRISM_ROLE_NAMES, [&](uint32_t idn) noexcept {
-                            fn_reassigned.insert(tv.name(idn));
+                            oom_ok(fn_reassigned.insert(tv.name(idn)));
                         });
                     }
                 }
-                fn_maybe_none.add_all(fn_reassigned);
+                oom_ok(fn_maybe_none.add_all(fn_reassigned));
                 for (size_t pi = 0; pi < pos_args.len; ++pi) {
                     uint32_t an = tv.first_role(pos_args.data[pi], PRISM_ROLE_ANNOTATION);
-                    if (annotation_allows_none(an, fn_extra)) fn_maybe_none.insert(tv.name(pos_args.data[pi]));
+                    if (annotation_allows_none(an, fn_extra)) oom_ok(fn_maybe_none.insert(tv.name(pos_args.data[pi])));
                 }
                 for (size_t ki = 0; ki < kw_args.len; ++ki) {
                     uint32_t an = tv.first_role(kw_args.data[ki], PRISM_ROLE_ANNOTATION);
-                    if (annotation_allows_none(an, fn_extra)) fn_maybe_none.insert(tv.name(kw_args.data[ki]));
+                    if (annotation_allows_none(an, fn_extra)) oom_ok(fn_maybe_none.insert(tv.name(kw_args.data[ki])));
                 }
                 StrSet empty_s;
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) ||
                     !collect_scope_bindings(tmp, empty_s, fn_shadowed, fn_body_mutated, fn_except_derived)) return false;
-                fn_reassigned.add_all(fn_body_mutated);
-                fn_maybe_none.add_all(fn_body_mutated);
+                oom_ok(fn_reassigned.add_all(fn_body_mutated));
+                oom_ok(fn_maybe_none.add_all(fn_body_mutated));
                 StrSet fn_non_none;
-                for (size_t pi = 0; pi < pos_args.len; ++pi) fn_non_none.insert(tv.name(pos_args.data[pi]));
-                for (size_t ki = 0; ki < kw_args.len; ++ki) fn_non_none.insert(tv.name(kw_args.data[ki]));
-                fn_non_none.add_all(fn_except_derived);
+                for (size_t pi = 0; pi < pos_args.len; ++pi) oom_ok(fn_non_none.insert(tv.name(pos_args.data[pi])));
+                for (size_t ki = 0; ki < kw_args.len; ++ki) oom_ok(fn_non_none.insert(tv.name(kw_args.data[ki])));
+                oom_ok(fn_non_none.add_all(fn_except_derived));
                 fn_non_none.sub_all(fn_maybe_none);
                 if (!walk(tmp, fn_shadowed, fn_non_none, fn_reassigned, false, fn_extra, depth + 1u)) return false;
-                if (expr_or_stmt_suspends(tv, st)) cur_guard = false;
+                if (expr_or_stmt_suspends(tv, st, &oom)) cur_guard = false;
                 continue;
             }
             if (k == PRISM_AST_CLASS_DEF) {
@@ -532,11 +540,11 @@ struct SysExcGuardAnalyzer {
                 if (!cls_extra.copy_from(extra_nullable)) return false;
                 tv.each_role(st, PRISM_ROLE_TYPE_PARAMS, [&](uint32_t tp) noexcept {
                     ByteSpan tpn = tv.name(tp);
-                    if (tpn.len > 0) cls_extra.insert(tpn);
+                    if (tpn.len > 0) oom_ok(cls_extra.insert(tpn));
                 });
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) ||
                     !walk(tmp, shadowed, empty_nn, empty_ra, false, cls_extra, depth + 1u)) return false;
-                if (expr_or_stmt_suspends(tv, st)) cur_guard = false;
+                if (expr_or_stmt_suspends(tv, st, &oom)) cur_guard = false;
                 continue;
             }
             if (k == PRISM_AST_RAISE && tv.first_role(st, PRISM_ROLE_EXC) == PRISM_NONE_U32 && cur_guard) {
@@ -545,7 +553,7 @@ struct SysExcGuardAnalyzer {
             }
             if (k == PRISM_AST_IF) {
                 uint32_t test = tv.first_role(st, PRISM_ROLE_TEST);
-                bool test_susp = expr_or_stmt_suspends(tv, test);
+                bool test_susp = expr_or_stmt_suspends(tv, test, &oom);
                 bool guard_here = (!test_susp) && (cur_guard || is_active_exc_guard_test(test, shadowed, non_none_names, reassigned));
                 StrSet body_nn;
                 if (!body_nn.copy_from(non_none_names)) return false;
@@ -553,7 +561,7 @@ struct SysExcGuardAnalyzer {
                     StrSet added;
                     if (!extract_non_none_guard_names(tv, test, added)) return false;
                     added.sub_all(reassigned);
-                    body_nn.add_all(added);
+                    oom_ok(body_nn.add_all(added));
                 }
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) ||
                     !walk(tmp, shadowed, body_nn, reassigned, guard_here, extra_nullable, depth + 1u)) return false;
@@ -561,29 +569,29 @@ struct SysExcGuardAnalyzer {
                     !walk(tmp2, shadowed, non_none_names, reassigned, cur_guard && !test_susp, extra_nullable, depth + 1u)) return false;
             } else if (tv.is_try_node(st)) {
                 Buf<uint32_t> body, handlers, orelse, finalb;
-                tv.role_children(st, PRISM_ROLE_BODY, body);
-                tv.role_children(st, PRISM_ROLE_HANDLERS, handlers);
-                tv.role_children(st, PRISM_ROLE_ORELSE, orelse);
-                tv.role_children(st, PRISM_ROLE_FINALBODY, finalb);
+                oom_ok(tv.role_children(st, PRISM_ROLE_BODY, body));
+                oom_ok(tv.role_children(st, PRISM_ROLE_HANDLERS, handlers));
+                oom_ok(tv.role_children(st, PRISM_ROLE_ORELSE, orelse));
+                oom_ok(tv.role_children(st, PRISM_ROLE_FINALBODY, finalb));
                 bool try_susp = false;
-                for (size_t j = 0; j < body.len; ++j) if (expr_or_stmt_suspends(tv, body.data[j])) { try_susp = true; break; }
+                for (size_t j = 0; j < body.len; ++j) if (expr_or_stmt_suspends(tv, body.data[j], &oom)) { try_susp = true; break; }
                 bool any_h_susp = false;
                 for (size_t hi = 0; hi < handlers.len && !any_h_susp; ++hi) {
                     uint32_t h = handlers.data[hi];
                     uint32_t ht = tv.first_role(h, PRISM_ROLE_EXC_TYPE);
-                    if (ht != PRISM_NONE_U32 && expr_or_stmt_suspends(tv, ht)) { any_h_susp = true; break; }
-                    tv.role_children(h, PRISM_ROLE_BODY, tmp);
-                    for (size_t j = 0; j < tmp.len; ++j) if (expr_or_stmt_suspends(tv, tmp.data[j])) { any_h_susp = true; break; }
+                    if (ht != PRISM_NONE_U32 && expr_or_stmt_suspends(tv, ht, &oom)) { any_h_susp = true; break; }
+                    oom_ok(tv.role_children(h, PRISM_ROLE_BODY, tmp));
+                    for (size_t j = 0; j < tmp.len; ++j) if (expr_or_stmt_suspends(tv, tmp.data[j], &oom)) { any_h_susp = true; break; }
                 }
                 bool orelse_susp = false;
-                for (size_t j = 0; j < orelse.len; ++j) if (expr_or_stmt_suspends(tv, orelse.data[j])) { orelse_susp = true; break; }
+                for (size_t j = 0; j < orelse.len; ++j) if (expr_or_stmt_suspends(tv, orelse.data[j], &oom)) { orelse_susp = true; break; }
                 if (!walk(body, shadowed, non_none_names, reassigned, cur_guard, extra_nullable, depth + 1u)) return false;
                 bool prior_ht_susp = false;
                 for (size_t hi = 0; hi < handlers.len; ++hi) {
                     uint32_t h = handlers.data[hi];
                     uint32_t ht = tv.first_role(h, PRISM_ROLE_EXC_TYPE);
-                    if (ht != PRISM_NONE_U32 && expr_or_stmt_suspends(tv, ht)) prior_ht_susp = true;
-                    tv.role_children(h, PRISM_ROLE_BODY, tmp);
+                    if (ht != PRISM_NONE_U32 && expr_or_stmt_suspends(tv, ht, &oom)) prior_ht_susp = true;
+                    oom_ok(tv.role_children(h, PRISM_ROLE_BODY, tmp));
                     if (!walk(tmp, shadowed, non_none_names, reassigned,
                               cur_guard && !try_susp && !prior_ht_susp, extra_nullable, depth + 1u)) return false;
                 }
@@ -591,7 +599,7 @@ struct SysExcGuardAnalyzer {
                 if (!walk(finalb, shadowed, non_none_names, reassigned,
                           cur_guard && !(try_susp || any_h_susp || orelse_susp), extra_nullable, depth + 1u)) return false;
             } else if (k == PRISM_AST_FOR || k == PRISM_AST_ASYNC_FOR || k == PRISM_AST_WHILE) {
-                bool lg = cur_guard && !expr_or_stmt_suspends(tv, st);
+                bool lg = cur_guard && !expr_or_stmt_suspends(tv, st, &oom);
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) ||
                     !walk(tmp, shadowed, non_none_names, reassigned, lg, extra_nullable, depth + 1u)) return false;
                 if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp2) ||
@@ -613,15 +621,15 @@ struct SysExcGuardAnalyzer {
                 for (size_t ci = 0; ci < cs.len; ++ci) {
                     uint32_t mc = cs.data[ci];
                     uint32_t mg = tv.first_role(mc, PRISM_ROLE_GUARD);
-                    if (mg != PRISM_NONE_U32 && expr_or_stmt_suspends(tv, mg)) prior_g_susp = true;
-                    tv.role_children(mc, PRISM_ROLE_BODY, tmp);
+                    if (mg != PRISM_NONE_U32 && expr_or_stmt_suspends(tv, mg, &oom)) prior_g_susp = true;
+                    oom_ok(tv.role_children(mc, PRISM_ROLE_BODY, tmp));
                     if (!walk(tmp, shadowed, non_none_names, reassigned,
                               cur_guard && !subj_susp && !prior_g_susp, extra_nullable, depth + 1u)) return false;
                 }
             }
-            if (expr_or_stmt_suspends(tv, st)) cur_guard = false;
+            if (expr_or_stmt_suspends(tv, st, &oom)) cur_guard = false;
         }
-        return true;
+        return !oom;
     }
 };
 
