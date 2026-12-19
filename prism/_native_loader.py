@@ -259,6 +259,8 @@ PARSE_FLAG_PY310_UNPARSE = 1 << 9
 PARSE_FLAG_MAX_PY310 = 1 << 10
 PARSE_FLAG_MAX_PY311 = 1 << 11
 PARSE_FLAG_MAX_PY312 = 1 << 12
+PARSE_FLAG_LEGACY_UNICODE = 1 << 13
+PARSE_FLAG_FUTURE_UNICODE = 1 << 14
 
 
 def host_py_parse_flags() -> int:
@@ -271,6 +273,29 @@ def host_py_parse_flags() -> int:
     if v < (3, 13):
         return PARSE_FLAG_MAX_PY312
     return 0
+
+
+_CACHED_POLY_UNI_FLAGS: Optional[int] = None
+
+
+def host_poly_unicode_flags() -> int:
+    """Return Stage 8c Unicode-version compatibility flags relative to embedded Unicode 17.0 tables."""
+    global _CACHED_POLY_UNI_FLAGS
+    if _CACHED_POLY_UNI_FLAGS is None:
+        import unicodedata
+
+        parts = unicodedata.unidata_version.split(".")
+        try:
+            ver = (int(parts[0]), int(parts[1])) if len(parts) >= 2 else (int(parts[0]), 0)
+        except ValueError:
+            ver = (0, 0)
+        if ver == (17, 0):
+            _CACHED_POLY_UNI_FLAGS = 0
+        elif ver < (17, 0):
+            _CACHED_POLY_UNI_FLAGS = PARSE_FLAG_LEGACY_UNICODE
+        else:
+            _CACHED_POLY_UNI_FLAGS = PARSE_FLAG_FUTURE_UNICODE
+    return _CACHED_POLY_UNI_FLAGS
 
 
 class PrismAbiInfo(ctypes.Structure):

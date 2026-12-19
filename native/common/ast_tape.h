@@ -408,6 +408,8 @@ PRISM_API void prism_free_seam_batch(PrismSeamEdgeBatchOut* out);
 #define PRISM_PARSE_FLAG_MAX_PY310          (1u << 10)
 #define PRISM_PARSE_FLAG_MAX_PY311          (1u << 11)
 #define PRISM_PARSE_FLAG_MAX_PY312          (1u << 12)
+#define PRISM_PARSE_FLAG_LEGACY_UNICODE     (1u << 13) /* Host Python Unicode < 17.0 (Py3.10..Py3.14) */
+#define PRISM_PARSE_FLAG_FUTURE_UNICODE     (1u << 14) /* Host Python Unicode > 17.0 (Py3.16+) */
 
 typedef struct PrismRawPyFileIn {
     uint32_t struct_size;

@@ -862,6 +862,83 @@ int main() {
         assert(null_batch_st == PRISM_ERR_INVALID_ARG);
         (void)null_batch_st;
 
+        // Review-fix regressions: CommonJS `exports = ...`, TS `async =>`, Rust `const mut :` + `extern "foo async bar"`,
+        // Go `func (s *0Foo) Bar()`, and cross-Python-version Unicode flags (LEGACY / FUTURE)
+        {
+            const std::string rp_cjs = "cjs.js";
+            const std::string rs_cjs = "exports = class Foo { m() {} }\nFoo.bar = async => 1;\nexport const f = async => async;\n";
+            PrismPolyFileIn pf_cjs{PFSZ, 0u, 0u, PRISM_POLY_LANG_TS, bs(rp_cjs), bs(rs_cjs)};
+            PrismSkelBatchOut ob_cjs{}; ob_cjs.struct_size = sizeof(ob_cjs);
+            PrismStatus st_cjs = prism_extract_poly_skeleton_raw(&pf_cjs, 0u, &ob_cjs);
+            assert(st_cjs == PRISM_OK && ob_cjs.count == 3u);
+            (void)st_cjs;
+            assert(std::string(reinterpret_cast<const char*>(ob_cjs.str_buf + ob_cjs.items[0].event_id_off), ob_cjs.items[0].event_id_len) == "cjs.js::Foo");
+            assert(std::string(reinterpret_cast<const char*>(ob_cjs.str_buf + ob_cjs.items[1].event_id_off), ob_cjs.items[1].event_id_len) == "cjs.js::Foo.bar");
+            assert(std::string(reinterpret_cast<const char*>(ob_cjs.str_buf + ob_cjs.items[1].kind_off), ob_cjs.items[1].kind_len) == "func");
+            assert(std::string(reinterpret_cast<const char*>(ob_cjs.str_buf + ob_cjs.items[2].event_id_off), ob_cjs.items[2].event_id_len) == "cjs.js::f");
+            assert(std::string(reinterpret_cast<const char*>(ob_cjs.str_buf + ob_cjs.items[2].kind_off), ob_cjs.items[2].kind_len) == "async_func");
+            prism_free_skel_batch(&ob_cjs);
+
+            const std::string rp_rs = "reg.rs";
+            const std::string rs_rs = "impl Foo {\n    const mut : i32 = 1;\n}\nextern \"foo async bar\" fn af() {}\n";
+            PrismPolyFileIn pf_rs{PFSZ, 0u, 0u, PRISM_POLY_LANG_RUST, bs(rp_rs), bs(rs_rs)};
+            PrismSkelBatchOut ob_rs{}; ob_rs.struct_size = sizeof(ob_rs);
+            PrismStatus st_rs = prism_extract_poly_skeleton_raw(&pf_rs, 0u, &ob_rs);
+            assert(st_rs == PRISM_OK && ob_rs.count == 3u);
+            (void)st_rs;
+            assert(std::string(reinterpret_cast<const char*>(ob_rs.str_buf + ob_rs.items[1].event_id_off), ob_rs.items[1].event_id_len) == "reg.rs::Foo.mut");
+            assert(std::string(reinterpret_cast<const char*>(ob_rs.str_buf + ob_rs.items[2].kind_off), ob_rs.items[2].kind_len) == "async_func");
+            prism_free_skel_batch(&ob_rs);
+
+            const std::string rp_go = "reg.go";
+            const std::string rs_go = "package p\nfunc (s *0Foo) Bar() {}\n";
+            PrismPolyFileIn pf_go{PFSZ, 0u, 0u, PRISM_POLY_LANG_GO, bs(rp_go), bs(rs_go)};
+            PrismSkelBatchOut ob_go{}; ob_go.struct_size = sizeof(ob_go);
+            PrismStatus st_go = prism_extract_poly_skeleton_raw(&pf_go, 0u, &ob_go);
+            assert(st_go == PRISM_OK && ob_go.count == 2u);
+            (void)st_go;
+            assert(std::string(reinterpret_cast<const char*>(ob_go.str_buf + ob_go.items[1].event_id_off), ob_go.items[1].event_id_len) == "reg.go::Foo.Bar");
+            prism_free_skel_batch(&ob_go);
+
+            // Unicode version flags:
+            // U+0870 (\xE0\xA1\xB0) added in Unicode 14.0 -> native on default (Py3.15), fail-closed on LEGACY (<17.0)
+            // U+00E9 (\xC3\xA9, 'é') < 0x0870 -> stays native on LEGACY, fail-closed on FUTURE (>17.0)
+            // U+0870 inside comment -> stays native even on LEGACY!
+            const std::string rp_uni = "u.hpp";
+            const std::string rs_u870 = "int \xE0\xA1\xB0" "fn() { return 1; }\n";
+            const std::string rs_u870_cmt = "// \xE0\xA1\xB0 comment\nint ok_fn() { return 1; }\n";
+            const std::string rs_ue9 = "int \xC3\xA9" "fn() { return 1; }\n";
+            PrismSkelBatchOut ob_u{}; ob_u.struct_size = sizeof(ob_u);
+
+            PrismPolyFileIn pf_u1{PFSZ, 0u, 0u, PRISM_POLY_LANG_CPP, bs(rp_uni), bs(rs_u870)};
+            PrismStatus st_u1 = prism_extract_poly_skeleton_raw(&pf_u1, 0u, &ob_u);
+            assert(st_u1 == PRISM_OK && ob_u.count == 1u);
+            (void)st_u1;
+            prism_free_skel_batch(&ob_u);
+
+            PrismPolyFileIn pf_u2{PFSZ, PRISM_PARSE_FLAG_LEGACY_UNICODE, 0u, PRISM_POLY_LANG_CPP, bs(rp_uni), bs(rs_u870)};
+            PrismStatus st_u2 = prism_extract_poly_skeleton_raw(&pf_u2, 0u, &ob_u);
+            assert(st_u2 == PRISM_ERR_UNSUPPORTED && ob_u.items == nullptr);
+            (void)st_u2;
+
+            PrismPolyFileIn pf_u3{PFSZ, PRISM_PARSE_FLAG_LEGACY_UNICODE, 0u, PRISM_POLY_LANG_CPP, bs(rp_uni), bs(rs_u870_cmt)};
+            PrismStatus st_u3 = prism_extract_poly_skeleton_raw(&pf_u3, 0u, &ob_u);
+            assert(st_u3 == PRISM_OK && ob_u.count == 1u);
+            (void)st_u3;
+            prism_free_skel_batch(&ob_u);
+
+            PrismPolyFileIn pf_u4{PFSZ, PRISM_PARSE_FLAG_LEGACY_UNICODE, 0u, PRISM_POLY_LANG_CPP, bs(rp_uni), bs(rs_ue9)};
+            PrismStatus st_u4 = prism_extract_poly_skeleton_raw(&pf_u4, 0u, &ob_u);
+            assert(st_u4 == PRISM_OK && ob_u.count == 1u);
+            (void)st_u4;
+            prism_free_skel_batch(&ob_u);
+
+            PrismPolyFileIn pf_u5{PFSZ, PRISM_PARSE_FLAG_FUTURE_UNICODE, 0u, PRISM_POLY_LANG_CPP, bs(rp_uni), bs(rs_ue9)};
+            PrismStatus st_u5 = prism_extract_poly_skeleton_raw(&pf_u5, 0u, &ob_u);
+            assert(st_u5 == PRISM_ERR_UNSUPPORTED && ob_u.items == nullptr);
+            (void)st_u5;
+        }
+
         // 8-thread concurrent polyglot extraction (TSan clean)
         std::vector<std::thread> pthreads;
         for (int tid = 0; tid < 8; ++tid) {

@@ -49,7 +49,7 @@ PY_FNS = {
 
 LANG_NAMES = {1: "cpp", 2: "rust", 3: "ts", 4: "go", 5: "zig", 6: "md"}
 LINE_ENDS = ["\n", "\r\n", "\r", "\x0c\n", "\u0085\n", "\u2028\n", "\u2029\n"]
-UNI_CHARS = ["é", "α", "变量", "\u0130", "\u0131", "\u017f", "\u212a", "🚀", "½"]
+UNI_CHARS = ["é", "α", "变量", "\u0130", "\u0131", "\u017f", "\u212a", "\u0870", "🚀", "½"]
 
 
 def _strip_timing(obj):
@@ -284,11 +284,18 @@ where
 {
     const A: usize = 1;
     const B: usize = 2;
+    const mut : usize = 3;
     cfg_if! {
         if #[cfg(unix)] { fn x() {} }
     }
     fn hi(&self) -> &'static str { "hi" }
 }
+
+const mut : i32 = {
+    1
+};
+
+extern "foo async bar" fn abi_async_edge() {}
 
 #[cfg(test)]
 mod tests {
@@ -360,6 +367,12 @@ ns.helper =
     return a + b;
   };
 
+ns.arrowAsyncParam = async => { return async; };
+ns.arrowAsyncTyped = async : number => async + 1;
+export const arrowConstAsyncParam = async => async + 1;
+exports = function cjsFn() { return 1; };
+exports = class CjsCls { m() { return 2; } };
+
 export default {
   a: 1,
   b: 2,
@@ -407,6 +420,8 @@ string with } brace`
     /* block } comment */
     return len(b.data)
 }
+
+func (s *0LeadDigitBox) OddRecv() int { return 0 }
 
 func TopFn(x int) int {
     return x +

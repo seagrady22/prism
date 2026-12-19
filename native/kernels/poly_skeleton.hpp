@@ -217,13 +217,64 @@ inline bool is_ts_id_cont(uint8_t c) noexcept {
     return prism::ds::is_ascii_alnum(c) || c == '_' || c == '$';
 }
 
-inline bool is_py_alnum_checked(uint32_t cp, bool* unsupported) noexcept {
-    if (cp < 0x80u) return prism::ds::is_ascii_alnum(static_cast<uint8_t>(cp));
-    if (is_py_alpha_cp(cp) || prism::ds::is_py_isdigit_cp(cp)) return true;
-    // Non-ASCII non-alpha non-digit could be Unicode isnumeric() (e.g. U+00BD '½'). Fail closed.
-    *unsupported = true;
-    return false;
-}
+// Unicode version mode relative to embedded Python 3.15 (Unicode 17.0) tables:
+//   0 = exact Py3.15 (Unicode 17.0)
+//   1 = legacy Python < 3.15 (Unicode 13.0..16.0; proven subset of 17.0 with 0 diffs < 0x0870)
+//   2 = future Python > 3.15 (Unicode > 17.0; fail closed on any non-ASCII >= 0x80 predicate hit)
+struct UniCheck {
+    uint8_t mode = 0u;
+    bool unsupported = false;
+
+    inline bool check_safe(uint32_t cp, bool positive) noexcept {
+        if (cp < 0x80u || mode == 0u) return true;
+        if (mode == 2u || (cp >= 0x0870u && positive)) {
+            unsupported = true;
+            return false;
+        }
+        return true;
+    }
+
+    inline bool is_word(uint32_t cp) noexcept {
+        if (cp < 0x80u) return prism::ds::is_ascii_word(static_cast<uint8_t>(cp));
+        bool w = prism::ds::is_py_word_cp(cp);
+        if (!check_safe(cp, w)) return false;
+        return w;
+    }
+
+    inline bool is_alpha(uint32_t cp) noexcept {
+        if (cp < 0x80u) return prism::ds::is_ascii_alpha(static_cast<uint8_t>(cp));
+        bool a = is_py_alpha_cp(cp);
+        if (!check_safe(cp, a)) return false;
+        return a;
+    }
+
+    inline bool is_isdigit(uint32_t cp) noexcept {
+        if (cp < 0x80u) return prism::ds::is_ascii_digit(static_cast<uint8_t>(cp));
+        bool d = prism::ds::is_py_isdigit_cp(cp);
+        if (!check_safe(cp, d)) return false;
+        return d;
+    }
+
+    inline bool is_decimal(uint32_t cp) noexcept {
+        if (cp < 0x80u) return prism::ds::is_ascii_digit(static_cast<uint8_t>(cp));
+        bool d = prism::ds::is_py_decimal_cp(cp);
+        if (!check_safe(cp, d)) return false;
+        return d;
+    }
+
+    inline bool is_alnum(uint32_t cp) noexcept {
+        if (cp < 0x80u) return prism::ds::is_ascii_alnum(static_cast<uint8_t>(cp));
+        bool a = is_py_alpha_cp(cp);
+        bool d = a ? false : prism::ds::is_py_isdigit_cp(cp);
+        if (a || d) {
+            if (!check_safe(cp, true)) return false;
+            return true;
+        }
+        // Non-ASCII non-alpha non-digit could be Unicode isnumeric() (e.g. U+00BD '½'). Fail closed.
+        unsupported = true;
+        return false;
+    }
+};
 
 inline uint32_t prev_utf8_cp(const uint8_t* p, size_t pos) noexcept {
     size_t st = pos - 1u;
@@ -1065,9 +1116,9 @@ inline bool go_match_spec_name(ByteSpan s, ByteSpan* out_name, size_t* out_end) 
     return true;
 }
 
-inline bool go_match_type_class(ByteSpan rest) noexcept {
+inline bool go_match_type_class(ByteSpan rest, UniCheck& uc) noexcept {
     // Matches r"\s*(?:\[.*\]\s*)?(?:=\s*)?(?:struct|interface)\b"
-    auto check_after = [](ByteSpan tail) noexcept -> bool {
+    auto check_after = [&](ByteSpan tail) noexcept -> bool {
         ByteSpan t = ltrim_py_space(tail);
         if (t.len > 0u && t.ptr[0] == '=') {
             t = ltrim_py_space(ByteSpan{t.ptr + 1u, t.len - 1u});
@@ -1079,7 +1130,7 @@ inline bool go_match_type_class(ByteSpan rest) noexcept {
         if (t.len == kw_len) return true;
         size_t p = kw_len;
         uint32_t cp = prism::ds::utf8_next(t.ptr, t.len, p);
-        return !prism::ds::is_py_word_cp(cp);
+        return !uc.is_word(cp);
     };
     ByteSpan t = ltrim_py_space(rest);
     if (check_after(t)) return true;
@@ -1145,7 +1196,9 @@ inline bool go_search_recv(ByteSpan recv, ByteSpan* out_type) noexcept {
     if (rt.len == 0u || !is_ascii_id_cont(rt.ptr[rt.len - 1u])) return false;
     size_t st = rt.len;
     while (st > 0u && is_ascii_id_cont(rt.ptr[st - 1u])) --st;
-    if (st < rt.len && is_ascii_id_start(rt.ptr[st])) {
+    // Python .search matches leftmost [A-Za-z_][A-Za-z0-9_]* ending at rt.len (skip leading digits).
+    while (st < rt.len && !is_ascii_id_start(rt.ptr[st])) ++st;
+    if (st < rt.len) {
         *out_type = ByteSpan{rt.ptr + st, rt.len - st};
         return true;
     }
@@ -1158,6 +1211,7 @@ inline PrismStatus extract_go_poly(
     const Buf<LineSpan>& lines,
     bool src_all_lf,
     int8_t explicit_band,
+    UniCheck& uc,
     PolyBuilder& b
 ) noexcept {
     if (lines.len == 0u) return PRISM_OK;
@@ -1175,7 +1229,8 @@ inline PrismStatus extract_go_poly(
     Buf<uint8_t> sig_buf, name_buf, head_buf, eid_buf;
 
     auto add_type = [&](ByteSpan name, ByteSpan rest, size_t first, size_t decl, uint32_t end) noexcept -> bool {
-        bool is_cls = go_match_type_class(rest);
+        bool is_cls = go_match_type_class(rest, uc);
+        if (uc.unsupported) return false;
         int8_t ev_band = (explicit_band >= 0) ? explicit_band : (is_cls ? static_cast<int8_t>(PRISM_BAND_TYPES) : static_cast<int8_t>(-1));
         if (!build_slash_sig(src, lines, first, decl, ByteSpan{nullptr, 0}, false, sig_buf)) return false;
         if (!b.make_unique_colon_eid(path, name, static_cast<uint32_t>(first + 1u), eid_buf)) return false;
@@ -1329,14 +1384,18 @@ inline PrismStatus extract_go_poly(
                     size_t s_first = slash_doc_start(src, lines, sp.line, inner_floor);
                     uint32_t s_end = go_item_end(mspan, mlines, sp.line);
                     if (end > 0u && s_end > end - 1u) s_end = end - 1u;
-                    if (!add_type(sp.name, sp.rest, s_first, sp.line, s_end)) return PRISM_ERR_NOMEM;
+                    if (!add_type(sp.name, sp.rest, s_first, sp.line, s_end)) {
+                        return uc.unsupported ? PRISM_ERR_UNSUPPORTED : PRISM_ERR_NOMEM;
+                    }
                     inner_floor = s_end;
                 }
             } else if (span_eq_cstr(kw, "type") && !grouped) {
                 ByteSpan tn{nullptr, 0};
                 size_t te = 0u;
                 if (go_match_spec_name(rest, &tn, &te)) {
-                    if (!add_type(tn, ByteSpan{rest.ptr + te, rest.len - te}, first, i, end)) return PRISM_ERR_NOMEM;
+                    if (!add_type(tn, ByteSpan{rest.ptr + te, rest.len - te}, first, i, end)) {
+                        return uc.unsupported ? PRISM_ERR_UNSUPPORTED : PRISM_ERR_NOMEM;
+                    }
                 }
             } else {
                 head_buf.clear();
@@ -1492,7 +1551,7 @@ inline PrismStatus extract_go_poly(
 // 4. Zig extractor (extract_zig_skeleton)
 // ================================================================
 
-inline bool zig_prefix_is_error_or_container(ByteSpan prefix) noexcept {
+inline bool zig_prefix_is_error_or_container(ByteSpan prefix, UniCheck& uc) noexcept {
     // Matches r"\b(?:error|struct|enum|union)(?:\([^)]*\))?\s*$"
     ByteSpan rt = rtrim_py_space(prefix);
     if (rt.len > 0u && rt.ptr[rt.len - 1u] == ')') {
@@ -1510,10 +1569,10 @@ inline bool zig_prefix_is_error_or_container(ByteSpan prefix) noexcept {
     else return false;
     if (rt.len == kw_len) return true;
     uint32_t prev = prev_utf8_cp(rt.ptr, rt.len - kw_len);
-    return !prism::ds::is_py_word_cp(prev);
+    return !uc.is_word(prev);
 }
 
-inline uint32_t zig_item_end(ByteSpan mbuf, const Buf<LineSpan>& mlines, size_t start_idx, bool block_ends) noexcept {
+inline uint32_t zig_item_end(ByteSpan mbuf, const Buf<LineSpan>& mlines, size_t start_idx, bool block_ends, UniCheck& uc) noexcept {
     int32_t depth = 0;
     bool top_is_error_set = false;
     for (size_t idx = start_idx; idx < mlines.len; ++idx) {
@@ -1522,7 +1581,8 @@ inline uint32_t zig_item_end(ByteSpan mbuf, const Buf<LineSpan>& mlines, size_t 
             const uint8_t ch = ml.ptr[p];
             if (ch == '(' || ch == '[' || ch == '{') {
                 if (depth == 0) {
-                    top_is_error_set = (ch == '{') && zig_prefix_is_error_or_container(ByteSpan{ml.ptr, p});
+                    top_is_error_set = (ch == '{') && zig_prefix_is_error_or_container(ByteSpan{ml.ptr, p}, uc);
+                    if (uc.unsupported) return static_cast<uint32_t>(mlines.len);
                 }
                 ++depth;
             } else if (ch == ';') {
@@ -1606,7 +1666,7 @@ inline bool zig_match_decl(ByteSpan ml, ByteSpan* out_name, size_t* out_end) noe
     return false;
 }
 
-inline bool zig_search_container(ByteSpan ml, size_t start_pos) noexcept {
+inline bool zig_search_container(ByteSpan ml, size_t start_pos, UniCheck& uc) noexcept {
     // Matches r"=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\s*\(\s*)?(?:(?:packed|extern)\s+)?(?:struct|enum|union|opaque)\b"
     for (size_t pos = start_pos; pos < ml.len; ++pos) {
         if (ml.ptr[pos] != '=') continue;
@@ -1628,9 +1688,10 @@ inline bool zig_search_container(ByteSpan ml, size_t start_pos) noexcept {
             else return false;
             if (q + klen == ml.len) return true;
             size_t tmp = q + klen;
-            return !prism::ds::is_py_word_cp(prism::ds::utf8_next(ml.ptr, ml.len, tmp));
+            return !uc.is_word(prism::ds::utf8_next(ml.ptr, ml.len, tmp));
         };
         if (check_from(p)) return true;
+        if (uc.unsupported) return false;
         if (p < ml.len && is_ascii_id_start(ml.ptr[p])) {
             size_t j = p + 1u;
             while (j < ml.len && (is_ascii_id_cont(ml.ptr[j]) || ml.ptr[j] == '.')) ++j;
@@ -1638,6 +1699,7 @@ inline bool zig_search_container(ByteSpan ml, size_t start_pos) noexcept {
             if (j < ml.len && ml.ptr[j] == '(') {
                 j = skip_py_ws(ml, j + 1u);
                 if (check_from(j)) return true;
+                if (uc.unsupported) return false;
             }
         }
     }
@@ -1697,6 +1759,7 @@ inline bool zig_emit_container(
     uint32_t c_end,
     ByteSpan c_name,
     int max_depth,
+    UniCheck& uc,
     PolyBuilder& b
 ) noexcept {
     const uint32_t c_start = static_cast<uint32_t>(c_first + 1u);
@@ -1724,7 +1787,8 @@ inline bool zig_emit_container(
         if (base_depth > 0 && depth == base_depth) {
             ByteSpan mn{nullptr, 0};
             if (zig_match_fn(ml_j, &mn)) {
-                uint32_t m_end = zig_item_end(mspan, mlines, j, true);
+                uint32_t m_end = zig_item_end(mspan, mlines, j, true, uc);
+                if (uc.unsupported) return false;
                 if (c_end > 0u && m_end > c_end - 1u) m_end = c_end - 1u;
                 size_t m_first = slash_doc_start(src, lines, j, prev_end);
                 if (!zig_resolve_name(mn, line_at(src, lines, j), "fn_L", static_cast<uint32_t>(j + 1u), tmp_name)) return false;
@@ -1739,17 +1803,22 @@ inline bool zig_emit_container(
                 ByteSpan ml_sub = ltrim_py_space(ml_j);
                 ByteSpan sn{nullptr, 0};
                 size_t se = 0u;
-                if (zig_match_decl(ml_sub, &sn, &se) && zig_search_container(ml_sub, se)) {
-                    uint32_t m_end = zig_item_end(mspan, mlines, j, false);
-                    if (c_end > 0u && m_end > c_end - 1u) m_end = c_end - 1u;
-                    size_t m_first = slash_doc_start(src, lines, j, prev_end);
-                    if (!zig_resolve_name(sn, line_at(src, lines, j), "type_L", static_cast<uint32_t>(j + 1u), tmp_name)) return false;
-                    uint32_t noff = static_cast<uint32_t>(child_names.len);
-                    if (!str_append_bytes(child_names, tmp_name.data, tmp_name.len)) return false;
-                    if (!children.push(ZigChild{false, m_first, j, m_end, noff, static_cast<uint32_t>(tmp_name.len)})) return false;
-                    prev_end = m_end;
-                    j = (j + 1u > m_end) ? (j + 1u) : m_end;
-                    continue;
+                if (zig_match_decl(ml_sub, &sn, &se)) {
+                    bool is_ct = zig_search_container(ml_sub, se, uc);
+                    if (uc.unsupported) return false;
+                    if (is_ct) {
+                        uint32_t m_end = zig_item_end(mspan, mlines, j, false, uc);
+                        if (uc.unsupported) return false;
+                        if (c_end > 0u && m_end > c_end - 1u) m_end = c_end - 1u;
+                        size_t m_first = slash_doc_start(src, lines, j, prev_end);
+                        if (!zig_resolve_name(sn, line_at(src, lines, j), "type_L", static_cast<uint32_t>(j + 1u), tmp_name)) return false;
+                        uint32_t noff = static_cast<uint32_t>(child_names.len);
+                        if (!str_append_bytes(child_names, tmp_name.data, tmp_name.len)) return false;
+                        if (!children.push(ZigChild{false, m_first, j, m_end, noff, static_cast<uint32_t>(tmp_name.len)})) return false;
+                        prev_end = m_end;
+                        j = (j + 1u > m_end) ? (j + 1u) : m_end;
+                        continue;
+                    }
                 }
             }
         }
@@ -1797,7 +1866,7 @@ inline bool zig_emit_container(
             if (!zig_emit_container(path, src, lines, mspan, mlines, explicit_band,
                                     ch.m_first, ch.m_decl, ch.m_end,
                                     ByteSpan{child_full_name.data, child_full_name.len},
-                                    max_depth - 1, b)) {
+                                    max_depth - 1, uc, b)) {
                 return false;
             }
         }
@@ -1811,6 +1880,7 @@ inline PrismStatus extract_zig_poly(
     const Buf<LineSpan>& lines,
     bool src_all_lf,
     int8_t explicit_band,
+    UniCheck& uc,
     PolyBuilder& b
 ) noexcept {
     if (lines.len == 0u) return PRISM_OK;
@@ -1837,7 +1907,8 @@ inline PrismStatus extract_zig_poly(
 
         ByteSpan raw_fn{nullptr, 0};
         if (zig_match_fn(ml, &raw_fn)) {
-            uint32_t end = zig_item_end(mspan, mlines, i, true);
+            uint32_t end = zig_item_end(mspan, mlines, i, true, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (!zig_resolve_name(raw_fn, line_at(src, lines, i), "fn_L", static_cast<uint32_t>(i + 1u), name_buf)) {
                 return PRISM_ERR_NOMEM;
             }
@@ -1853,9 +1924,19 @@ inline PrismStatus extract_zig_poly(
         }
 
         // test\b
-        if (ml.starts_with("test", 4u) &&
-            (ml.len == 4u || !prism::ds::is_py_word_cp([&]() noexcept { size_t p = 4u; return prism::ds::utf8_next(ml.ptr, ml.len, p); }()))) {
-            uint32_t end = zig_item_end(mspan, mlines, i, true);
+        bool is_test_kw = false;
+        if (ml.starts_with("test", 4u)) {
+            if (ml.len == 4u) {
+                is_test_kw = true;
+            } else {
+                size_t tp = 4u;
+                is_test_kw = !uc.is_word(prism::ds::utf8_next(ml.ptr, ml.len, tp));
+                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+            }
+        }
+        if (is_test_kw) {
+            uint32_t end = zig_item_end(mspan, mlines, i, true, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             ByteSpan orig = line_at(src, lines, i);
             ByteSpan label{nullptr, 0};
             if (orig.starts_with("test", 4u)) {
@@ -1918,7 +1999,8 @@ inline PrismStatus extract_zig_poly(
         if (ml.starts_with("comptime", 8u)) {
             size_t p = skip_py_ws(ml, 8u);
             if (p < ml.len && ml.ptr[p] == '{') {
-                uint32_t end = zig_item_end(mspan, mlines, i, true);
+                uint32_t end = zig_item_end(mspan, mlines, i, true, uc);
+                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 name_buf.clear();
                 if (!str_append_cstr(name_buf, "comptime@L") || !str_append_u32_dec(name_buf, static_cast<uint32_t>(i + 1u))) {
                     return PRISM_ERR_NOMEM;
@@ -1941,11 +2023,14 @@ inline PrismStatus extract_zig_poly(
             ++i;
             continue;
         }
-        uint32_t end = zig_item_end(mspan, mlines, i, false);
+        uint32_t end = zig_item_end(mspan, mlines, i, false, uc);
+        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
         if (!zig_resolve_name(decl_name, line_at(src, lines, i), "decl_L", static_cast<uint32_t>(i + 1u), name_buf)) {
             return PRISM_ERR_NOMEM;
         }
-        if (!zig_search_container(ml, decl_end)) {
+        bool is_ct = zig_search_container(ml, decl_end, uc);
+        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+        if (!is_ct) {
             head_buf.clear();
             if (!str_append_span(head_buf, trim_py_space(line_at(src, lines, i)))) return PRISM_ERR_NOMEM;
             if (end > i + 1u && !str_append_cstr(head_buf, " ...")) return PRISM_ERR_NOMEM;
@@ -1963,8 +2048,8 @@ inline PrismStatus extract_zig_poly(
         }
 
         if (!zig_emit_container(path, src, lines, mspan, mlines, explicit_band,
-                                first, i, end, ByteSpan{name_buf.data, name_buf.len}, 4, b)) {
-            return PRISM_ERR_NOMEM;
+                                first, i, end, ByteSpan{name_buf.data, name_buf.len}, 4, uc, b)) {
+            return uc.unsupported ? PRISM_ERR_UNSUPPORTED : PRISM_ERR_NOMEM;
         }
         floor = end;
         i = end;
@@ -2065,26 +2150,29 @@ inline bool rust_match_const(ByteSpan s, ByteSpan* out_name) noexcept {
     } else {
         return false;
     }
+    auto try_name_colon = [&](size_t pos) noexcept -> bool {
+        if (pos >= s.len || !is_ascii_id_start(s.ptr[pos])) return false;
+        size_t j = pos + 1u;
+        while (j < s.len && is_ascii_id_cont(s.ptr[j])) ++j;
+        size_t k = skip_py_ws(s, j);
+        if (k < s.len && s.ptr[k] == ':') {
+            *out_name = ByteSpan{s.ptr + pos, j - pos};
+            return true;
+        }
+        return false;
+    };
     if (s.len - p >= 3u && prism::rt::mem_cmp(s.ptr + p, "mut", 3u) == 0) {
         size_t q = skip_py_ws(s, p + 3u);
-        if (q > p + 3u) p = q;
+        if (q > p + 3u && try_name_colon(q)) return true;
     }
-    if (p >= s.len || !is_ascii_id_start(s.ptr[p])) return false;
-    size_t j = p + 1u;
-    while (j < s.len && is_ascii_id_cont(s.ptr[j])) ++j;
-    size_t k = skip_py_ws(s, j);
-    if (k < s.len && s.ptr[k] == ':') {
-        *out_name = ByteSpan{s.ptr + p, j - p};
-        return true;
-    }
-    return false;
+    return try_name_colon(p);
 }
 
 inline bool rust_match_fn(ByteSpan s, bool* out_is_async, ByteSpan* out_name) noexcept {
     // Matches r"^\s*" + _RUST_VIS + r"((?:(?:default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*)fn\s+([A-Za-z_][A-Za-z0-9_]*)"
     size_t p = skip_py_ws(s, 0u);
     p = rust_skip_vis(s, p);
-    bool is_async = false;
+    const size_t mod_start = p;
     for (;;) {
         ByteSpan tail{s.ptr + p, s.len - p};
         if (tail.starts_with("default", 7u) && skip_py_ws(s, p + 7u) > p + 7u) {
@@ -2092,7 +2180,6 @@ inline bool rust_match_fn(ByteSpan s, bool* out_is_async, ByteSpan* out_name) no
         } else if (tail.starts_with("const", 5u) && skip_py_ws(s, p + 5u) > p + 5u) {
             p = skip_py_ws(s, p + 5u);
         } else if (tail.starts_with("async", 5u) && skip_py_ws(s, p + 5u) > p + 5u) {
-            is_async = true;
             p = skip_py_ws(s, p + 5u);
         } else if (tail.starts_with("unsafe", 6u) && skip_py_ws(s, p + 6u) > p + 6u) {
             p = skip_py_ws(s, p + 6u);
@@ -2117,6 +2204,29 @@ inline bool rust_match_fn(ByteSpan s, bool* out_is_async, ByteSpan* out_name) no
     if (q == p + 2u || q >= s.len || !is_ascii_id_start(s.ptr[q])) return false;
     size_t j = q + 1u;
     while (j < s.len && is_ascii_id_cont(s.ptr[j])) ++j;
+    // Match Python `"async" in m_fn.group(1).split()` identically
+    bool is_async = false;
+    {
+        size_t wp = mod_start;
+        while (wp < p) {
+            size_t w0 = wp;
+            while (wp < p) {
+                if (s.ptr[wp] < 0x80u) {
+                    if (prism::ds::is_py_space(s.ptr[wp])) break;
+                    ++wp;
+                } else {
+                    size_t nxt = wp;
+                    if (prism::ds::is_py_space(prism::ds::utf8_next(s.ptr, p, nxt))) break;
+                    wp = nxt;
+                }
+            }
+            if (wp - w0 == 5u && prism::rt::mem_cmp(s.ptr + w0, "async", 5u) == 0) {
+                is_async = true;
+                break;
+            }
+            wp = skip_py_ws(ByteSpan{s.ptr, p}, wp);
+        }
+    }
     *out_is_async = is_async;
     *out_name = ByteSpan{s.ptr + q, j - q};
     return true;
@@ -2183,7 +2293,7 @@ inline bool rust_match_extern(ByteSpan s, ByteSpan* out_abi) noexcept {
     return false;
 }
 
-inline bool rust_match_impl(ByteSpan s) noexcept {
+inline bool rust_match_impl(ByteSpan s, UniCheck& uc) noexcept {
     // Matches r"^(?:unsafe\s+)?impl\b"
     size_t p = 0u;
     if (s.starts_with("unsafe", 6u)) {
@@ -2193,7 +2303,7 @@ inline bool rust_match_impl(ByteSpan s) noexcept {
     if (s.len - p < 4u || prism::rt::mem_cmp(s.ptr + p, "impl", 4u) != 0) return false;
     if (p + 4u == s.len) return true;
     size_t tmp = p + 4u;
-    return !prism::ds::is_py_word_cp(prism::ds::utf8_next(s.ptr, s.len, tmp));
+    return !uc.is_word(prism::ds::utf8_next(s.ptr, s.len, tmp));
 }
 
 inline bool rust_match_decl(ByteSpan s, ByteSpan* out_kw, ByteSpan* out_name) noexcept {
@@ -2281,7 +2391,7 @@ inline uint32_t rust_item_end(
     const Buf<LineSpan>& lines,
     size_t start_idx,
     bool need_semi,
-    bool* unsupported
+    UniCheck& uc
 ) noexcept {
     int32_t depth = 0;
     int32_t block_comment = 0;
@@ -2343,8 +2453,8 @@ inline uint32_t rust_item_end(
                 bool prev_ident = false;
                 if (c > 0u) {
                     uint32_t pcp = prev_utf8_cp(ln.ptr, c);
-                    prev_ident = (pcp == '_') || is_py_alnum_checked(pcp, unsupported);
-                    if (*unsupported) return static_cast<uint32_t>(lines.len);
+                    prev_ident = (pcp == '_') || uc.is_alnum(pcp);
+                    if (uc.unsupported) return static_cast<uint32_t>(lines.len);
                 }
                 if (!prev_ident) {
                     size_t end_raw = 0u;
@@ -2393,7 +2503,8 @@ inline bool rust_impl_header(
     size_t start_idx,
     size_t* out_open_idx,
     Buf<uint8_t>& out_header,
-    Buf<uint8_t>& out_clean
+    Buf<uint8_t>& out_clean,
+    UniCheck& uc
 ) noexcept {
     size_t open_idx = start_idx;
     Buf<uint8_t> raw_parts;
@@ -2455,10 +2566,12 @@ inline bool rust_impl_header(
     size_t name_len = no_angles.len;
     for (size_t p = 0u; p + 5u <= no_angles.len; ++p) {
         if (prism::rt::mem_cmp(no_angles.data + p, "where", 5u) == 0) {
-            bool left_ok = (p == 0u) || !prism::ds::is_py_word_cp(prev_utf8_cp(no_angles.data, p));
-            bool right_ok = (p + 5u == no_angles.len) || !prism::ds::is_py_word_cp([&]() noexcept {
+            bool left_ok = (p == 0u) || !uc.is_word(prev_utf8_cp(no_angles.data, p));
+            if (uc.unsupported) return false;
+            bool right_ok = (p + 5u == no_angles.len) || !uc.is_word([&]() noexcept {
                 size_t t = p + 5u; return prism::ds::utf8_next(no_angles.data, no_angles.len, t);
             }());
+            if (uc.unsupported) return false;
             if (left_ok && right_ok) {
                 name_len = p;
                 break;
@@ -2576,10 +2689,10 @@ inline PrismStatus rust_scan_scope(
     ByteSpan prefix,
     size_t indent_cps,
     uint32_t nest_depth,
+    UniCheck& uc,
     PolyBuilder& b
 ) noexcept {
     if (nest_depth > kMaxNestDepth) return PRISM_ERR_UNSUPPORTED;
-    bool unsupported = false;
     Buf<uint8_t> eid_buf, sig_buf, head_buf, hdr_buf, clean_buf, base_buf, sub_pfx;
 
     auto make_prefixed_eid = [&](ByteSpan name, uint32_t start, Buf<uint8_t>& out_eid) noexcept -> bool {
@@ -2652,8 +2765,8 @@ inline PrismStatus rust_scan_scope(
 
         // use / pub use coalescing
         if (rust_match_use(raw_ln)) {
-            uint32_t end = rust_item_end(src, lines, i, true, &unsupported);
-            if (unsupported) return PRISM_ERR_UNSUPPORTED;
+            uint32_t end = rust_item_end(src, lines, i, true, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             size_t j = end;
             while (j < hi && (j < static_cast<size_t>(start) + 160u)) {
                 ByteSpan lj = line_at(src, lines, j);
@@ -2681,8 +2794,8 @@ inline PrismStatus rust_scan_scope(
                             ByteSpan lk = line_at(src, lines, k);
                             leading_space_info(lk, &kb, &kc);
                             if (kc == indent_cps && rust_match_use(ByteSpan{lk.ptr + kb, lk.len - kb})) {
-                                end = rust_item_end(src, lines, k, true, &unsupported);
-                                if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                                end = rust_item_end(src, lines, k, true, uc);
+                                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                                 j = end;
                                 continue;
                             }
@@ -2690,8 +2803,8 @@ inline PrismStatus rust_scan_scope(
                         break;
                     }
                     if (rust_match_use(nxt)) {
-                        end = rust_item_end(src, lines, j, true, &unsupported);
-                        if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                        end = rust_item_end(src, lines, j, true, uc);
+                        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                         j = end;
                         continue;
                     }
@@ -2712,8 +2825,8 @@ inline PrismStatus rust_scan_scope(
         // const / static
         ByteSpan cname{nullptr, 0};
         if (rust_match_const(raw_ln, &cname)) {
-            uint32_t end = rust_item_end(src, lines, i, true, &unsupported);
-            if (unsupported) return PRISM_ERR_UNSUPPORTED;
+            uint32_t end = rust_item_end(src, lines, i, true, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (!make_prefixed_eid(cname, start, eid_buf)) return PRISM_ERR_NOMEM;
             head_buf.clear();
             if (!str_append_span(head_buf, trim_py_space(raw_ln))) return PRISM_ERR_NOMEM;
@@ -2732,8 +2845,8 @@ inline PrismStatus rust_scan_scope(
         bool fn_async = false;
         ByteSpan fname{nullptr, 0};
         if (rust_match_fn(raw_ln, &fn_async, &fname)) {
-            uint32_t end = rust_item_end(src, lines, i, false, &unsupported);
-            if (unsupported) return PRISM_ERR_UNSUPPORTED;
+            uint32_t end = rust_item_end(src, lines, i, false, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (!make_prefixed_eid(fname, start, eid_buf)) return PRISM_ERR_NOMEM;
             if (!rust_sig_of(src, lines, raw_ln, attr_start, i, sig_buf)) return PRISM_ERR_NOMEM;
             if (!b.push_raw(ByteSpan{eid_buf.data, eid_buf.len},
@@ -2749,8 +2862,8 @@ inline PrismStatus rust_scan_scope(
         // macro_rules! / pub macro
         ByteSpan mname{nullptr, 0};
         if (rust_match_macro_def(raw_ln, &mname)) {
-            uint32_t end = rust_item_end(src, lines, i, false, &unsupported);
-            if (unsupported) return PRISM_ERR_UNSUPPORTED;
+            uint32_t end = rust_item_end(src, lines, i, false, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (!make_prefixed_eid(mname, start, eid_buf)) return PRISM_ERR_NOMEM;
             if (!rust_sig_of(src, lines, raw_ln, attr_start, i, sig_buf)) return PRISM_ERR_NOMEM;
             if (!b.push_raw(ByteSpan{eid_buf.data, eid_buf.len}, prism::ds::cspan("func"),
@@ -2765,8 +2878,8 @@ inline PrismStatus rust_scan_scope(
         // extern "ABI" { ... }
         ByteSpan abi_raw{nullptr, 0};
         if (rust_match_extern(raw_ln, &abi_raw)) {
-            uint32_t end = rust_item_end(src, lines, i, false, &unsupported);
-            if (unsupported) return PRISM_ERR_UNSUPPORTED;
+            uint32_t end = rust_item_end(src, lines, i, false, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             clean_buf.clear();
             if (!append_clean_slug(abi_raw.len > 0u ? abi_raw : prism::ds::cspan("C"), true, false, '_', clean_buf)) {
                 return PRISM_ERR_NOMEM;
@@ -2788,8 +2901,8 @@ inline PrismStatus rust_scan_scope(
                 bool ma = false;
                 ByteSpan mn{nullptr, 0};
                 if (!rust_match_fn(line_at(src, lines, k), &ma, &mn)) { ++k; continue; }
-                uint32_t m_end = rust_item_end(src, lines, k, false, &unsupported);
-                if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                uint32_t m_end = rust_item_end(src, lines, k, false, uc);
+                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 if (end > 0u && m_end > end - 1u) m_end = end - 1u;
                 size_t m_first = rust_attr_start_of(src, lines, k, m_floor);
                 if (!methods.push(RustMeth{m_first, k, m_end, mn})) return PRISM_ERR_NOMEM;
@@ -2831,11 +2944,15 @@ inline PrismStatus rust_scan_scope(
         }
 
         // impl block
-        if (rust_match_impl(raw_ln)) {
+        bool is_impl_blk = rust_match_impl(raw_ln, uc);
+        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+        if (is_impl_blk) {
             size_t open_idx = i;
-            if (!rust_impl_header(src, lines, i, &open_idx, hdr_buf, clean_buf)) return PRISM_ERR_NOMEM;
-            uint32_t end = rust_item_end(src, lines, i, false, &unsupported);
-            if (unsupported) return PRISM_ERR_UNSUPPORTED;
+            if (!rust_impl_header(src, lines, i, &open_idx, hdr_buf, clean_buf, uc)) {
+                return uc.unsupported ? PRISM_ERR_UNSUPPORTED : PRISM_ERR_NOMEM;
+            }
+            uint32_t end = rust_item_end(src, lines, i, false, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (clean_buf.len == 0u) {
                 if (!str_append_cstr(clean_buf, "impl@L") || !str_append_u32_dec(clean_buf, static_cast<uint32_t>(i + 1u))) {
                     return PRISM_ERR_NOMEM;
@@ -2876,8 +2993,8 @@ inline PrismStatus rust_scan_scope(
                 bool ma = false;
                 ByteSpan mn{nullptr, 0};
                 if (rust_match_fn(lk, &ma, &mn)) {
-                    uint32_t m_end = rust_item_end(src, lines, k, false, &unsupported);
-                    if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                    uint32_t m_end = rust_item_end(src, lines, k, false, uc);
+                    if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                     if (end > 0u && m_end > end - 1u) m_end = end - 1u;
                     size_t m_first = rust_attr_start_of(src, lines, k, m_floor);
                     uint32_t noff = static_cast<uint32_t>(mnames.len);
@@ -2896,8 +3013,8 @@ inline PrismStatus rust_scan_scope(
                     ByteSpan mc_name{nullptr, 0};
                     uint8_t mc_delim = 0u;
                     if (rust_match_macro_call(k_lstrip, &mc_name, &mc_delim)) {
-                        uint32_t m_end = rust_item_end(src, lines, k, mc_delim != '{', &unsupported);
-                        if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                        uint32_t m_end = rust_item_end(src, lines, k, mc_delim != '{', uc);
+                        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                         if (end > 0u && m_end > end - 1u) m_end = end - 1u;
                         size_t m_first = rust_attr_start_of(src, lines, k, m_floor);
                         uint32_t noff = static_cast<uint32_t>(mnames.len);
@@ -2912,8 +3029,8 @@ inline PrismStatus rust_scan_scope(
                     ByteSpan ac_name{nullptr, 0};
                     if (rust_match_const(k_lstrip, &ac_name)) {
                         size_t m_first = rust_attr_start_of(src, lines, k, m_floor);
-                        uint32_t m_end = rust_item_end(src, lines, k, true, &unsupported);
-                        if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                        uint32_t m_end = rust_item_end(src, lines, k, true, uc);
+                        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                         if (end > 0u && m_end > end - 1u) m_end = end - 1u;
                         size_t c_scan = m_end;
                         while (c_scan + 1u < static_cast<size_t>(end)) {
@@ -2934,8 +3051,8 @@ inline PrismStatus rust_scan_scope(
                             ByteSpan p_ls{lp.ptr + pb, lp.len - pb};
                             ByteSpan dummy_c{nullptr, 0};
                             if (pc == impl_item_indent && rust_match_const(p_ls, &dummy_c)) {
-                                uint32_t n_end = rust_item_end(src, lines, p, true, &unsupported);
-                                if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                                uint32_t n_end = rust_item_end(src, lines, p, true, uc);
+                                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                                 if (end > 0u && n_end > end - 1u) n_end = end - 1u;
                                 if (n_end <= m_first + 160u) {
                                     m_end = n_end;
@@ -2998,8 +3115,8 @@ inline PrismStatus rust_scan_scope(
             ByteSpan mc_name{nullptr, 0};
             uint8_t mc_delim = 0u;
             if (rust_match_macro_call(raw_ln, &mc_name, &mc_delim)) {
-                uint32_t end = rust_item_end(src, lines, i, mc_delim != '{', &unsupported);
-                if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                uint32_t end = rust_item_end(src, lines, i, mc_delim != '{', uc);
+                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 head_buf.clear();
                 if (!str_append_span(head_buf, mc_name) || !head_buf.push('!')) return PRISM_ERR_NOMEM;
                 if (!make_prefixed_eid(ByteSpan{head_buf.data, head_buf.len}, start, eid_buf)) return PRISM_ERR_NOMEM;
@@ -3016,8 +3133,8 @@ inline PrismStatus rust_scan_scope(
             continue;
         }
 
-        uint32_t end = rust_item_end(src, lines, i, false, &unsupported);
-        if (unsupported) return PRISM_ERR_UNSUPPORTED;
+        uint32_t end = rust_item_end(src, lines, i, false, uc);
+        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
         floor = end;
         if (!make_prefixed_eid(dname, start, eid_buf)) return PRISM_ERR_NOMEM;
         Buf<uint8_t> decl_eid;
@@ -3040,8 +3157,8 @@ inline PrismStatus rust_scan_scope(
                 bool ma = false;
                 ByteSpan mn{nullptr, 0};
                 if (!rust_match_fn(line_at(src, lines, k), &ma, &mn)) { ++k; continue; }
-                uint32_t m_end = rust_item_end(src, lines, k, false, &unsupported);
-                if (unsupported) return PRISM_ERR_UNSUPPORTED;
+                uint32_t m_end = rust_item_end(src, lines, k, false, uc);
+                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 if (end > 0u && m_end > end - 1u) m_end = end - 1u;
                 size_t m_first = rust_attr_start_of(src, lines, k, m_floor);
                 if (!tm.push(TraitMeth{m_first, k, m_end, mn})) return PRISM_ERR_NOMEM;
@@ -3104,7 +3221,7 @@ inline PrismStatus rust_scan_scope(
                 PrismStatus st = rust_scan_scope(
                     path, src, lines, explicit_band, i + 1u,
                     end > 0u ? static_cast<size_t>(end - 1u) : 0u,
-                    ByteSpan{sub_pfx.data, sub_pfx.len}, child_indent, nest_depth + 1u, b
+                    ByteSpan{sub_pfx.data, sub_pfx.len}, child_indent, nest_depth + 1u, uc, b
                 );
                 if (st != PRISM_OK) return st;
             }
@@ -3146,10 +3263,11 @@ inline PrismStatus extract_rust_poly(
     ByteSpan src,
     const Buf<LineSpan>& lines,
     int8_t explicit_band,
+    UniCheck& uc,
     PolyBuilder& b
 ) noexcept {
     if (lines.len == 0u) return PRISM_OK;
-    PrismStatus st = rust_scan_scope(path, src, lines, explicit_band, 0u, lines.len, ByteSpan{nullptr, 0}, 0u, 0u, b);
+    PrismStatus st = rust_scan_scope(path, src, lines, explicit_band, 0u, lines.len, ByteSpan{nullptr, 0}, 0u, 0u, uc, b);
     if (st != PRISM_OK) return st;
 
     size_t cov_lines = 0u;
@@ -3185,7 +3303,7 @@ inline PrismStatus extract_rust_poly(
                     }
                 }
                 if (min_ind != static_cast<size_t>(-1)) {
-                    st = rust_scan_scope(path, src, lines, explicit_band, g_start, g_end, ByteSpan{nullptr, 0}, min_ind, 0u, b);
+                    st = rust_scan_scope(path, src, lines, explicit_band, g_start, g_end, ByteSpan{nullptr, 0}, min_ind, 0u, uc, b);
                     if (st != PRISM_OK) return st;
                 }
             }
@@ -3317,13 +3435,16 @@ struct TsScanner {
     int32_t tpl_inner_depth = 0;
     ByteSpan prev_tok{nullptr, 0};
     uint8_t prev_ch_buf[4]{};
+    UniCheck* uc = nullptr;
 
     TsScanner() noexcept = default;
     ~TsScanner() noexcept = default;
     TsScanner(const TsScanner&) = delete;
     TsScanner& operator=(const TsScanner&) = delete;
+    TsScanner(TsScanner&&) noexcept = default;
+    TsScanner& operator=(TsScanner&&) noexcept = default;
 
-    void init(ByteSpan s, const Buf<LineSpan>& ls, size_t start_idx) noexcept {
+    void init(ByteSpan s, const Buf<LineSpan>& ls, size_t start_idx, UniCheck* u) noexcept {
         src = s;
         lines = &ls;
         li = start_idx;
@@ -3333,6 +3454,7 @@ struct TsScanner {
         tpl_brace_stack.clear();
         tpl_inner_depth = 0;
         prev_tok = ByteSpan{nullptr, 0};
+        uc = u;
     }
 
     // Returns 1=token emitted, 0=EOF, -1=OOM, -2=UNSUPPORTED
@@ -3419,9 +3541,8 @@ struct TsScanner {
                 if (ch == '\'') {
                     bool prev_alnum = false;
                     if (pos > 0u) {
-                        bool unsup = false;
-                        prev_alnum = is_py_alnum_checked(prev_utf8_cp(ln.ptr, pos), &unsup);
-                        if (unsup) return -2;
+                        prev_alnum = uc->is_alnum(prev_utf8_cp(ln.ptr, pos));
+                        if (uc->unsupported) return -2;
                     }
                     if (!prev_alnum) {
                         ++pos;
@@ -3467,7 +3588,9 @@ struct TsScanner {
                                 ++pos;
                             } else {
                                 size_t nxt = pos;
-                                if (!is_py_alpha_cp(prism::ds::utf8_next(ln.ptr, n, nxt))) break;
+                                bool a = uc->is_alpha(prism::ds::utf8_next(ln.ptr, n, nxt));
+                                if (uc->unsupported) return -2;
+                                if (!a) break;
                                 pos = nxt;
                             }
                         }
@@ -3510,7 +3633,9 @@ struct TsScanner {
                 size_t cp_end = pos;
                 uint32_t cp0 = (ch < 0x80u) ? (cp_end = pos + 1u, static_cast<uint32_t>(ch))
                                             : prism::ds::utf8_next(ln.ptr, n, cp_end);
-                if (is_py_alpha_cp(cp0) || cp0 == '_' || cp0 == '$') {
+                bool cp0_alpha = uc->is_alpha(cp0);
+                if (uc->unsupported) return -2;
+                if (cp0_alpha || cp0 == '_' || cp0 == '$') {
                     size_t eid = cp_end;
                     while (eid < n) {
                         if (ln.ptr[eid] < 0x80u) {
@@ -3519,9 +3644,8 @@ struct TsScanner {
                         } else {
                             size_t nxt = eid;
                             uint32_t cp = prism::ds::utf8_next(ln.ptr, n, nxt);
-                            bool unsup = false;
-                            if (!is_py_alnum_checked(cp, &unsup)) {
-                                if (unsup) return -2;
+                            if (!uc->is_alnum(cp)) {
+                                if (uc->unsupported) return -2;
                                 break;
                             }
                             eid = nxt;
@@ -3534,7 +3658,9 @@ struct TsScanner {
                     *out_tok = word;
                     return 1;
                 }
-                if (prism::ds::is_py_isdigit_cp(cp0)) {
+                bool cp0_digit = uc->is_isdigit(cp0);
+                if (uc->unsupported) return -2;
+                if (cp0_digit) {
                     size_t enum_end = cp_end;
                     while (enum_end < n) {
                         if (ln.ptr[enum_end] < 0x80u) {
@@ -3544,9 +3670,8 @@ struct TsScanner {
                         } else {
                             size_t nxt = enum_end;
                             uint32_t cp = prism::ds::utf8_next(ln.ptr, n, nxt);
-                            bool unsup = false;
-                            if (!is_py_alnum_checked(cp, &unsup)) {
-                                if (unsup) return -2;
+                            if (!uc->is_alnum(cp)) {
+                                if (uc->unsupported) return -2;
                                 break;
                             }
                             enum_end = nxt;
@@ -3600,9 +3725,9 @@ inline int ts_match_balanced(TsScanner& sc, uint8_t open_ch, uint8_t close_ch, s
     return 0;
 }
 
-inline int ts_decorator_end(ByteSpan src, const Buf<LineSpan>& lines, size_t start_idx, uint32_t* out_end) noexcept {
+inline int ts_decorator_end(ByteSpan src, const Buf<LineSpan>& lines, size_t start_idx, UniCheck& uc, uint32_t* out_end) noexcept {
     TsScanner sc;
-    sc.init(src, lines, start_idx);
+    sc.init(src, lines, start_idx, &uc);
     int32_t depth = 0;
     bool seen_open = false;
     size_t li = 0u;
@@ -3635,10 +3760,11 @@ inline int ts_find_decl_end(
     const Buf<LineSpan>& lines,
     size_t start_idx,
     ByteSpan kw,
+    UniCheck& uc,
     uint32_t* out_end
 ) noexcept {
     TsScanner sc;
-    sc.init(src, lines, start_idx);
+    sc.init(src, lines, start_idx, &uc);
     size_t li = 0u;
     ByteSpan tok{nullptr, 0};
 
@@ -3857,14 +3983,16 @@ inline bool ts_clean_comment_line_lines(
     return false;
 }
 
-inline bool ts_match_import_rx(ByteSpan ln) noexcept {
+inline bool ts_match_import_rx(ByteSpan ln, UniCheck& uc) noexcept {
     // Matches r"^(?:import(?:\s+type\b|\s*[{*]|\s+[A-Za-z_$]|\s*[\"'])|goog\.(?:provide|require|module)\s*\()"
     if (ln.starts_with("import", 6u)) {
         size_t q = skip_py_ws(ln, 6u);
         if (q > 6u && ln.len - q >= 4u && prism::rt::mem_cmp(ln.ptr + q, "type", 4u) == 0) {
             if (q + 4u == ln.len) return true;
             size_t tmp = q + 4u;
-            if (!prism::ds::is_py_word_cp(prism::ds::utf8_next(ln.ptr, ln.len, tmp))) return true;
+            bool w = uc.is_word(prism::ds::utf8_next(ln.ptr, ln.len, tmp));
+            if (uc.unsupported) return false;
+            if (!w) return true;
         }
         if (q < ln.len && (ln.ptr[q] == '{' || ln.ptr[q] == '*' || ln.ptr[q] == '"' || ln.ptr[q] == '\'')) return true;
         if (q > 6u && q < ln.len && is_ts_id_start(ln.ptr[q])) return true;
@@ -3952,16 +4080,13 @@ inline uint32_t ts_import_end(ByteSpan src, const Buf<LineSpan>& lines, size_t s
 inline bool ts_match_decl_rx(ByteSpan s, bool* out_async, ByteSpan* out_kw, ByteSpan* out_name) noexcept {
     // Matches _TS_DECL_RX
     size_t p = 0u;
-    if (s.starts_with("export", 6u)) {
-        size_t q = skip_py_ws(s, 6u);
-        if (q > 6u) {
-            p = q;
-            if (s.len - p >= 7u && prism::rt::mem_cmp(s.ptr + p, "default", 7u) == 0) {
-                size_t q2 = skip_py_ws(s, p + 7u);
-                if (q2 > p + 7u) p = q2;
-            } else if (p < s.len && s.ptr[p] == '=') {
-                p = skip_py_ws(s, p + 1u);
-            }
+    if (s.starts_with("export", 6u) && skip_py_ws(s, 6u) > 6u) {
+        p = skip_py_ws(s, 6u);
+        if (s.len - p >= 7u && prism::rt::mem_cmp(s.ptr + p, "default", 7u) == 0) {
+            size_t q2 = skip_py_ws(s, p + 7u);
+            if (q2 > p + 7u) p = q2;
+        } else if (p < s.len && s.ptr[p] == '=') {
+            p = skip_py_ws(s, p + 1u);
         }
     } else {
         size_t ep = 0u;
@@ -4123,7 +4248,7 @@ inline bool ts_match_suite_rx(ByteSpan s, ByteSpan* out_head) noexcept {
     return false;
 }
 
-inline bool ts_match_ns_assign_rx(ByteSpan s, ByteSpan* out_lhs, bool* out_async, ByteSpan* out_kw) noexcept {
+inline bool ts_match_ns_assign_rx(ByteSpan s, ByteSpan* out_lhs, bool* out_async, ByteSpan* out_kw, UniCheck& uc) noexcept {
     // Matches r"^([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)\s*=\s*(?:(async)\s+)?(?:(class|function)\b|(?:<[^>]*>\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=>)"
     if (s.len == 0u || !is_ts_id_start(s.ptr[0])) return false;
     size_t p = 1u;
@@ -4139,48 +4264,57 @@ inline bool ts_match_ns_assign_rx(ByteSpan s, ByteSpan* out_lhs, bool* out_async
     ByteSpan lhs{s.ptr, p};
     p = skip_py_ws(s, p);
     if (p >= s.len || s.ptr[p] != '=') return false;
-    p = skip_py_ws(s, p + 1u);
-    bool is_async = false;
-    if (s.len - p >= 5u && prism::rt::mem_cmp(s.ptr + p, "async", 5u) == 0) {
-        size_t q = skip_py_ws(s, p + 5u);
-        if (q > p + 5u) { is_async = true; p = q; }
-    }
-    auto check_word_at = [&](const char* w, size_t wl) noexcept -> bool {
-        if (s.len - p < wl || prism::rt::mem_cmp(s.ptr + p, w, wl) != 0) return false;
-        if (p + wl == s.len) return true;
-        size_t t = p + wl;
-        return !prism::ds::is_py_word_cp(prism::ds::utf8_next(s.ptr, s.len, t));
-    };
-    if (check_word_at("class", 5u)) {
-        *out_lhs = lhs; *out_async = is_async; *out_kw = prism::ds::cspan("class"); return true;
-    }
-    if (check_word_at("function", 8u)) {
-        *out_lhs = lhs; *out_async = is_async; *out_kw = prism::ds::cspan("function"); return true;
-    }
-    if (p < s.len && s.ptr[p] == '<') {
-        size_t cl = find_byte(s, '>', p + 1u);
-        if (cl != static_cast<size_t>(-1)) p = skip_py_ws(s, cl + 1u);
-    }
-    if (p < s.len && s.ptr[p] == '(') {
-        size_t cl = find_byte(s, ')', p + 1u);
-        if (cl == static_cast<size_t>(-1)) return false;
-        p = skip_py_ws(s, cl + 1u);
-    } else if (p < s.len && is_ts_id_start(s.ptr[p])) {
-        ++p;
-        while (p < s.len && is_ts_id_cont(s.ptr[p])) ++p;
-        p = skip_py_ws(s, p);
-    } else {
+    const size_t rhs_start = skip_py_ws(s, p + 1u);
+
+    auto try_rhs = [&](size_t pos, bool async_kw) noexcept -> bool {
+        auto check_word_at = [&](const char* w, size_t wl) noexcept -> bool {
+            if (s.len - pos < wl || prism::rt::mem_cmp(s.ptr + pos, w, wl) != 0) return false;
+            if (pos + wl == s.len) return true;
+            size_t t = pos + wl;
+            return !uc.is_word(prism::ds::utf8_next(s.ptr, s.len, t));
+        };
+        if (check_word_at("class", 5u)) {
+            *out_lhs = lhs; *out_async = async_kw; *out_kw = prism::ds::cspan("class"); return true;
+        }
+        if (uc.unsupported) return false;
+        if (check_word_at("function", 8u)) {
+            *out_lhs = lhs; *out_async = async_kw; *out_kw = prism::ds::cspan("function"); return true;
+        }
+        if (uc.unsupported) return false;
+        if (pos < s.len && s.ptr[pos] == '<') {
+            size_t cl = find_byte(s, '>', pos + 1u);
+            if (cl != static_cast<size_t>(-1)) pos = skip_py_ws(s, cl + 1u);
+        }
+        if (pos < s.len && s.ptr[pos] == '(') {
+            size_t cl = find_byte(s, ')', pos + 1u);
+            if (cl == static_cast<size_t>(-1)) return false;
+            pos = skip_py_ws(s, cl + 1u);
+        } else if (pos < s.len && is_ts_id_start(s.ptr[pos])) {
+            ++pos;
+            while (pos < s.len && is_ts_id_cont(s.ptr[pos])) ++pos;
+            pos = skip_py_ws(s, pos);
+        } else {
+            return false;
+        }
+        if (pos < s.len && s.ptr[pos] == ':') {
+            size_t q = pos + 1u;
+            while (q < s.len && s.ptr[q] != '=') ++q;
+            if (q > pos + 1u) pos = q;
+        }
+        if (pos + 1u < s.len && s.ptr[pos] == '=' && s.ptr[pos + 1u] == '>') {
+            *out_lhs = lhs; *out_async = async_kw; *out_kw = ByteSpan{nullptr, 0}; return true;
+        }
         return false;
+    };
+
+    if (s.len - rhs_start >= 5u && prism::rt::mem_cmp(s.ptr + rhs_start, "async", 5u) == 0) {
+        size_t q = skip_py_ws(s, rhs_start + 5u);
+        if (q > rhs_start + 5u) {
+            if (try_rhs(q, true)) return true;
+            if (uc.unsupported) return false;
+        }
     }
-    if (p < s.len && s.ptr[p] == ':') {
-        size_t q = p + 1u;
-        while (q < s.len && s.ptr[q] != '=') ++q;
-        if (q > p + 1u) p = q;
-    }
-    if (p + 1u < s.len && s.ptr[p] == '=' && s.ptr[p + 1u] == '>') {
-        *out_lhs = lhs; *out_async = is_async; *out_kw = ByteSpan{nullptr, 0}; return true;
-    }
-    return false;
+    return try_rhs(rhs_start, false);
 }
 
 inline bool ts_match_ns_assign_head_rx(ByteSpan s) noexcept {
@@ -4205,7 +4339,7 @@ inline bool ts_match_ns_assign_head_rx(ByteSpan s) noexcept {
     return p == s.len || s.ptr[p] == '(' || s.ptr[p] == '<';
 }
 
-inline bool ts_match_iife_rx(ByteSpan s) noexcept {
+inline bool ts_match_iife_rx(ByteSpan s, UniCheck& uc) noexcept {
     // Matches r"^(?:(?:(?:void|await)\s+|[!;~+-]\s*)?\(\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)|angular\.module\s*\(|\$\s*\()"
     if (s.starts_with("angular.module", 14u)) {
         size_t q = skip_py_ws(s, 14u);
@@ -4230,7 +4364,9 @@ inline bool ts_match_iife_rx(ByteSpan s) noexcept {
     if (s.len - p >= 8u && prism::rt::mem_cmp(s.ptr + p, "function", 8u) == 0) {
         if (p + 8u == s.len) return true;
         size_t tmp = p + 8u;
-        if (!prism::ds::is_py_word_cp(prism::ds::utf8_next(s.ptr, s.len, tmp))) return true;
+        bool w = uc.is_word(prism::ds::utf8_next(s.ptr, s.len, tmp));
+        if (uc.unsupported) return false;
+        if (!w) return true;
     }
     if (p < s.len && s.ptr[p] == '(') {
         size_t cl = find_byte(s, ')', p + 1u);
@@ -4287,7 +4423,7 @@ inline bool ts_search_quoted_label(ByteSpan s, bool allow_bt, size_t max_cp, boo
     return false;
 }
 
-inline bool ts_search_eq_class(ByteSpan s) noexcept {
+inline bool ts_search_eq_class(ByteSpan s, UniCheck& uc) noexcept {
     // Matches r"=\s*(?:abstract\s+)?class\b"
     for (size_t i = 0u; i < s.len; ++i) {
         if (s.ptr[i] != '=') continue;
@@ -4299,40 +4435,40 @@ inline bool ts_search_eq_class(ByteSpan s) noexcept {
         if (s.len - p >= 5u && prism::rt::mem_cmp(s.ptr + p, "class", 5u) == 0) {
             if (p + 5u == s.len) return true;
             size_t tmp = p + 5u;
-            if (!prism::ds::is_py_word_cp(prism::ds::utf8_next(s.ptr, s.len, tmp))) return true;
+            bool w = uc.is_word(prism::ds::utf8_next(s.ptr, s.len, tmp));
+            if (uc.unsupported) return false;
+            if (!w) return true;
         }
     }
     return false;
 }
 
-inline bool ts_search_word(ByteSpan s, const char* w, size_t wl) noexcept {
+inline bool ts_search_word(ByteSpan s, const char* w, size_t wl, UniCheck& uc) noexcept {
     for (size_t i = 0u; i + wl <= s.len; ++i) {
         if (prism::rt::mem_cmp(s.ptr + i, w, wl) == 0) {
-            bool l_ok = (i == 0u) || !prism::ds::is_py_word_cp(prev_utf8_cp(s.ptr, i));
-            bool r_ok = (i + wl == s.len) || !prism::ds::is_py_word_cp([&]() noexcept {
+            bool l_ok = (i == 0u) || !uc.is_word(prev_utf8_cp(s.ptr, i));
+            if (uc.unsupported) return false;
+            bool r_ok = (i + wl == s.len) || !uc.is_word([&]() noexcept {
                 size_t t = i + wl; return prism::ds::utf8_next(s.ptr, s.len, t);
             }());
+            if (uc.unsupported) return false;
             if (l_ok && r_ok) return true;
         }
     }
     return false;
 }
 
-inline bool ts_search_eq_fn_val(ByteSpan s) noexcept {
+inline bool ts_search_eq_fn_val(ByteSpan s, UniCheck& uc) noexcept {
     // Matches r"=\s*(?:async\s+)?(?:function\b|\(|<[^>]*>\s*\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)"
-    for (size_t i = 0u; i < s.len; ++i) {
-        if (s.ptr[i] != '=') continue;
-        size_t p = skip_py_ws(s, i + 1u);
-        if (s.len - p >= 5u && prism::rt::mem_cmp(s.ptr + p, "async", 5u) == 0) {
-            size_t q = skip_py_ws(s, p + 5u);
-            if (q > p + 5u) p = q;
-        }
-        if (p >= s.len) continue;
+    auto try_fn_rhs = [&](size_t p) noexcept -> bool {
+        if (p >= s.len) return false;
         if (s.ptr[p] == '(') return true;
         if (s.len - p >= 8u && prism::rt::mem_cmp(s.ptr + p, "function", 8u) == 0) {
             if (p + 8u == s.len) return true;
             size_t tmp = p + 8u;
-            if (!prism::ds::is_py_word_cp(prism::ds::utf8_next(s.ptr, s.len, tmp))) return true;
+            bool w = uc.is_word(prism::ds::utf8_next(s.ptr, s.len, tmp));
+            if (uc.unsupported) return false;
+            if (!w) return true;
         }
         if (s.ptr[p] == '<') {
             size_t cl = find_byte(s, '>', p + 1u);
@@ -4347,18 +4483,34 @@ inline bool ts_search_eq_fn_val(ByteSpan s) noexcept {
             j = skip_py_ws(s, j);
             if (j + 1u < s.len && s.ptr[j] == '=' && s.ptr[j + 1u] == '>') return true;
         }
+        return false;
+    };
+    for (size_t i = 0u; i < s.len; ++i) {
+        if (s.ptr[i] != '=') continue;
+        size_t p0 = skip_py_ws(s, i + 1u);
+        if (s.len - p0 >= 5u && prism::rt::mem_cmp(s.ptr + p0, "async", 5u) == 0) {
+            size_t q = skip_py_ws(s, p0 + 5u);
+            if (q > p0 + 5u) {
+                if (try_fn_rhs(q)) return true;
+                if (uc.unsupported) return false;
+            }
+        }
+        if (try_fn_rhs(p0)) return true;
+        if (uc.unsupported) return false;
     }
     return false;
 }
 
-inline bool ts_search_eq_async(ByteSpan s) noexcept {
+inline bool ts_search_eq_async(ByteSpan s, UniCheck& uc) noexcept {
     for (size_t i = 0u; i < s.len; ++i) {
         if (s.ptr[i] != '=') continue;
         size_t p = skip_py_ws(s, i + 1u);
         if (s.len - p >= 5u && prism::rt::mem_cmp(s.ptr + p, "async", 5u) == 0) {
             if (p + 5u == s.len) return true;
             size_t tmp = p + 5u;
-            if (!prism::ds::is_py_word_cp(prism::ds::utf8_next(s.ptr, s.len, tmp))) return true;
+            bool w = uc.is_word(prism::ds::utf8_next(s.ptr, s.len, tmp));
+            if (uc.unsupported) return false;
+            if (!w) return true;
         }
     }
     return false;
@@ -4377,11 +4529,12 @@ inline int ts_extract_obj_methods(
     const Buf<LineSpan>& lines,
     size_t start_idx,
     uint32_t end_line,
+    UniCheck& uc,
     Buf<TsObjProp>& out_props
 ) noexcept {
     out_props.clear();
     TsScanner sc;
-    sc.init(src, lines, start_idx);
+    sc.init(src, lines, start_idx, &uc);
     bool seen_eq = false;
     bool has_open = false;
     size_t open_li = 0u;
@@ -4478,12 +4631,12 @@ inline int ts_extract_obj_methods(
     }
 done_scan:
 
-    auto is_id = [](ByteSpan t) noexcept -> bool {
+    auto is_id = [&](ByteSpan t) noexcept -> bool {
         if (t.len == 0u) return false;
         if (span_eq_cstr(t, "STR") || span_eq_cstr(t, "NUM") || span_eq_cstr(t, "REGEX")) return false;
         size_t tmp = 0u;
         uint32_t cp = prism::ds::utf8_next(t.ptr, t.len, tmp);
-        return is_py_alpha_cp(cp) || cp == '_' || cp == '$';
+        return uc.is_alpha(cp) || cp == '_' || cp == '$';
     };
     auto is_skip_kw = [](ByteSpan t) noexcept -> bool {
         return span_eq_cstr(t, "if") || span_eq_cstr(t, "for") || span_eq_cstr(t, "while") ||
@@ -4555,6 +4708,7 @@ done_scan:
             return -1;
         }
     }
+    if (uc.unsupported) return -2;
     if (method_cnt < 3u || out_props.len == 0u) {
         out_props.clear();
     }
@@ -4566,6 +4720,7 @@ inline PrismStatus extract_ts_poly(
     ByteSpan src,
     const Buf<LineSpan>& lines,
     int8_t explicit_band,
+    UniCheck& uc,
     PolyBuilder& b
 ) noexcept {
     if (lines.len == 0u) return PRISM_OK;
@@ -4636,7 +4791,9 @@ inline PrismStatus extract_ts_poly(
 
         const bool starts_ws = first_cp_is_space(raw_ln);
         const bool is_reexport = (!starts_ws && ts_match_reexport_rx(raw_ln));
-        if ((!starts_ws && ts_match_import_rx(raw_ln)) || is_reexport) {
+        const bool is_import_ln = (!starts_ws && ts_match_import_rx(raw_ln, uc));
+        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+        if (is_import_ln || is_reexport) {
             has_pending_dec = false;
             const uint32_t imp_start = static_cast<uint32_t>(i + 1u);
             uint32_t imp_end = imp_start;
@@ -4656,14 +4813,18 @@ inline PrismStatus extract_ts_poly(
                     }
                     if (nxt < lines.len) {
                         ByteSpan lnxt = line_at(src, lines, nxt);
-                        if (!first_cp_is_space(lnxt) && (ts_match_import_rx(lnxt) || ts_match_reexport_rx(lnxt))) {
+                        bool nxt_imp = !first_cp_is_space(lnxt) && (ts_match_import_rx(lnxt, uc) || ts_match_reexport_rx(lnxt));
+                        if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+                        if (nxt_imp) {
                             k = nxt;
                             continue;
                         }
                     }
                     break;
                 }
-                if (!first_cp_is_space(lk) && (ts_match_import_rx(lk) || ts_match_reexport_rx(lk))) {
+                bool k_imp = !first_cp_is_space(lk) && (ts_match_import_rx(lk, uc) || ts_match_reexport_rx(lk));
+                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+                if (k_imp) {
                     uint32_t one_end = ts_import_end(src, lines, k);
                     chunk_buf.clear();
                     for (size_t c = k; c < static_cast<size_t>(one_end) && c < lines.len; ++c) {
@@ -4694,7 +4855,7 @@ inline PrismStatus extract_ts_poly(
                 }
                 break;
             }
-            const char* label = (is_reexport && !ts_match_import_rx(raw_ln)) ? "exports" : "imports";
+            const char* label = (is_reexport && !is_import_ln) ? "exports" : "imports";
             if (mod_slices.len > 0u) {
                 tmp_buf.clear();
                 if (!str_append_cstr(tmp_buf, label) || !str_append_cstr(tmp_buf, ": ")) return PRISM_ERR_NOMEM;
@@ -4783,7 +4944,9 @@ inline PrismStatus extract_ts_poly(
                             ++q;
                         } else {
                             size_t nxt = q;
-                            if (!prism::ds::is_py_word_cp(prism::ds::utf8_next(decl_ln.ptr, decl_ln.len, nxt))) break;
+                            bool w = uc.is_word(prism::ds::utf8_next(decl_ln.ptr, decl_ln.len, nxt));
+                            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+                            if (!w) break;
                             q = nxt;
                         }
                     }
@@ -4813,9 +4976,9 @@ inline PrismStatus extract_ts_poly(
                         pending_dec_start = i;
                     }
                     uint32_t dend = 0u;
-                    int dr = ts_decorator_end(src, lines, i, &dend);
+                    int dr = ts_decorator_end(src, lines, i, uc, &dend);
                     if (dr == -1) return PRISM_ERR_NOMEM;
-                    if (dr == -2) return PRISM_ERR_UNSUPPORTED;
+                    if (dr == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                     i = (i + 1u > dend) ? (i + 1u) : dend;
                     continue;
                 }
@@ -4831,9 +4994,9 @@ inline PrismStatus extract_ts_poly(
                 uint32_t start = 0u, end = 0u;
                 ByteSpan doc{nullptr, 0};
                 if (!attached_comment_start(i, floor, &start, &doc)) return PRISM_ERR_NOMEM;
-                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), &end);
+                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), uc, &end);
                 if (er == -1) return PRISM_ERR_NOMEM;
-                if (er == -2) return PRISM_ERR_UNSUPPORTED;
+                if (er == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 tmp_buf.clear();
                 if (!str_append_span(tmp_buf, stripped)) return PRISM_ERR_NOMEM;
                 if (doc.len > 0u && (!str_append_cstr(tmp_buf, "  // ") || !str_append_span(tmp_buf, doc))) return PRISM_ERR_NOMEM;
@@ -4851,9 +5014,9 @@ inline PrismStatus extract_ts_poly(
                 uint32_t start = 0u, end = 0u;
                 ByteSpan doc{nullptr, 0};
                 if (!attached_comment_start(i, floor, &start, &doc)) return PRISM_ERR_NOMEM;
-                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("namespace"), &end);
+                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("namespace"), uc, &end);
                 if (er == -1) return PRISM_ERR_NOMEM;
-                if (er == -2) return PRISM_ERR_UNSUPPORTED;
+                if (er == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 if (!append_clean_slug(amb_raw.len > 0u ? amb_raw : prism::ds::cspan("ambient"), true, false, '_', slug_buf)) {
                     return PRISM_ERR_NOMEM;
                 }
@@ -4880,9 +5043,9 @@ inline PrismStatus extract_ts_poly(
                 uint32_t start = 0u, end = 0u;
                 ByteSpan doc{nullptr, 0};
                 if (!attached_comment_start(i, floor, &start, &doc)) return PRISM_ERR_NOMEM;
-                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), &end);
+                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), uc, &end);
                 if (er == -1) return PRISM_ERR_NOMEM;
-                if (er == -2) return PRISM_ERR_UNSUPPORTED;
+                if (er == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 ByteSpan lbl_raw{nullptr, 0};
                 slug_buf.clear();
                 if (ts_search_quoted_label(raw_ln, true, 40u, false, &lbl_raw)) {
@@ -4908,7 +5071,8 @@ inline PrismStatus extract_ts_poly(
             }
             ByteSpan ns_lhs{nullptr, 0}, ns_kw{nullptr, 0};
             bool ns_async = false;
-            bool matched_ns = ts_match_ns_assign_rx(raw_ln, &ns_lhs, &ns_async, &ns_kw);
+            bool matched_ns = ts_match_ns_assign_rx(raw_ln, &ns_lhs, &ns_async, &ns_kw, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             ByteSpan ns_sig_ln = stripped;
             if (!matched_ns && ts_match_ns_assign_head_rx(rtrim_py_space(split_before_slash2(raw_ln)))) {
                 hdr_buf.clear();
@@ -4922,11 +5086,12 @@ inline PrismStatus extract_ts_poly(
                     bool lead_ok = (nxt_c.ptr[0] == ')' || nxt_c.ptr[0] == '>' || nxt_c.starts_with("=>", 2u));
                     if (!ind && !lead_ok) break;
                     if (!hdr_buf.push(' ') || !str_append_span(hdr_buf, nxt_c)) return PRISM_ERR_NOMEM;
-                    if (ts_match_ns_assign_rx(ByteSpan{hdr_buf.data, hdr_buf.len}, &ns_lhs, &ns_async, &ns_kw)) {
+                    if (ts_match_ns_assign_rx(ByteSpan{hdr_buf.data, hdr_buf.len}, &ns_lhs, &ns_async, &ns_kw, uc)) {
                         matched_ns = true;
                         ns_sig_ln = ByteSpan{hdr_buf.data, hdr_buf.len};
                         break;
                     }
+                    if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                     if (find_byte(nxt_c, ';', 0u) != static_cast<size_t>(-1) ||
                         find_byte(nxt_c, '{', 0u) != static_cast<size_t>(-1)) {
                         break;
@@ -4939,9 +5104,9 @@ inline PrismStatus extract_ts_poly(
                 ByteSpan doc{nullptr, 0};
                 if (!attached_comment_start(i, floor, &start, &doc)) return PRISM_ERR_NOMEM;
                 ByteSpan n_kw = ns_kw.len > 0u ? ns_kw : prism::ds::cspan("const");
-                int er = ts_find_decl_end(src, lines, i, n_kw, &end);
+                int er = ts_find_decl_end(src, lines, i, n_kw, uc, &end);
                 if (er == -1) return PRISM_ERR_NOMEM;
-                if (er == -2) return PRISM_ERR_UNSUPPORTED;
+                if (er == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 const char* n_kind = span_eq_cstr(ns_kw, "class") ? "class" : (ns_async ? "async_func" : "func");
                 tmp_buf.clear();
                 if (!str_append_span(tmp_buf, ns_sig_ln)) return PRISM_ERR_NOMEM;
@@ -4954,14 +5119,16 @@ inline PrismStatus extract_ts_poly(
                 i = (i + 1u > end) ? (i + 1u) : end;
                 continue;
             }
-            if (ts_match_iife_rx(raw_ln)) {
+            bool matched_iife = ts_match_iife_rx(raw_ln, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+            if (matched_iife) {
                 seen_code_decl = true;
                 uint32_t start = 0u, end = 0u;
                 ByteSpan doc{nullptr, 0};
                 if (!attached_comment_start(i, floor, &start, &doc)) return PRISM_ERR_NOMEM;
-                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), &end);
+                int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), uc, &end);
                 if (er == -1) return PRISM_ERR_NOMEM;
-                if (er == -2) return PRISM_ERR_UNSUPPORTED;
+                if (er == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 ByteSpan lbl_raw{nullptr, 0};
                 slug_buf.clear();
                 if (ts_search_quoted_label(raw_ln, false, 36u, true, &lbl_raw)) {
@@ -4994,9 +5161,9 @@ inline PrismStatus extract_ts_poly(
                                  (i + 1u < lines.len && ltrim_py_space(line_at(src, lines, i + 1u)).starts_with(".", 1u));
                 if (is_fluent) {
                     uint32_t end = 0u;
-                    int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), &end);
+                    int er = ts_find_decl_end(src, lines, i, prism::ds::cspan("call"), uc, &end);
                     if (er == -1) return PRISM_ERR_NOMEM;
-                    if (er == -2) return PRISM_ERR_UNSUPPORTED;
+                    if (er == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                     if (end >= i + 5u) {
                         seen_code_decl = true;
                         uint32_t start = 0u;
@@ -5069,11 +5236,12 @@ inline PrismStatus extract_ts_poly(
                 decl_ln.starts_with("export ", 7u) ||
                 find_bytes(decl_ln, "=>", 2u, 0u) != static_cast<size_t>(-1) ||
                 find_bytes(decl_ln, "function", 8u, 0u) != static_cast<size_t>(-1) ||
-                ts_search_eq_class(decl_ln) ||
+                ts_search_eq_class(decl_ln, uc) ||
                 ends_open || ends_eq_next || fluent_next ||
                 ((bt_cnt & 1u) != 0u) ||
                 name_isupper ||
                 (prism::ds::is_ascii_upper(name.ptr[0]) && find_byte(raw_ln, '=', 0u) != static_cast<size_t>(-1));
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (!is_interesting) {
                 has_pending_dec = false;
                 ++i;
@@ -5089,9 +5257,9 @@ inline PrismStatus extract_ts_poly(
         uint32_t start = 0u, end = 0u;
         ByteSpan doc{nullptr, 0};
         if (!attached_comment_start(anchor_idx, floor, &start, &doc)) return PRISM_ERR_NOMEM;
-        int er = ts_find_decl_end(src, lines, i, kw, &end);
+        int er = ts_find_decl_end(src, lines, i, kw, uc, &end);
         if (er == -1) return PRISM_ERR_NOMEM;
-        if (er == -2) return PRISM_ERR_UNSUPPORTED;
+        if (er == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
 
         const char* kind = "func";
         if (span_eq_cstr(kw, "class") || span_eq_cstr(kw, "namespace")) {
@@ -5106,11 +5274,17 @@ inline PrismStatus extract_ts_poly(
                 if (!str_append_span(hdr_buf, split_before_slash2(line_at(src, lines, k)))) return PRISM_ERR_NOMEM;
             }
             ByteSpan htxt{hdr_buf.data, hdr_buf.len};
-            bool is_cls_v = ts_search_eq_class(htxt);
-            bool is_fn_v = ts_search_eq_fn_val(htxt) &&
-                           (find_bytes(htxt, "=>", 2u, 0u) != static_cast<size_t>(-1) || ts_search_word(htxt, "function", 8u));
+            bool is_cls_v = ts_search_eq_class(htxt, uc);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+            bool is_fn_v = ts_search_eq_fn_val(htxt, uc) &&
+                           (find_bytes(htxt, "=>", 2u, 0u) != static_cast<size_t>(-1) || ts_search_word(htxt, "function", 8u, uc));
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (is_cls_v) kind = "class";
-            else if (is_fn_v) kind = ts_search_eq_async(htxt) ? "async_func" : "func";
+            else if (is_fn_v) {
+                bool eq_async = ts_search_eq_async(htxt, uc);
+                if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+                kind = eq_async ? "async_func" : "func";
+            }
             else kind = "const";
         } else {
             kind = is_async ? "async_func" : "func";
@@ -5127,9 +5301,9 @@ inline PrismStatus extract_ts_poly(
 
         if (span_eq_cstr(prism::ds::cspan(kind), "const") && is_var_decl &&
             end >= start && (end - start + 1u) >= 80u) {
-            int or_st = ts_extract_obj_methods(src, lines, i, end, obj_props);
+            int or_st = ts_extract_obj_methods(src, lines, i, end, uc, obj_props);
             if (or_st == -1) return PRISM_ERR_NOMEM;
-            if (or_st == -2) return PRISM_ERR_UNSUPPORTED;
+            if (or_st == -2 || uc.unsupported) return PRISM_ERR_UNSUPPORTED;
             if (obj_props.len > 0u && obj_props.data[0].s1 > start) {
                 if (!add_ev(name, "class", start, obj_props.data[0].s1 - 1u,
                             ByteSpan{sig_buf.data, sig_buf.len}, ev_band, end)) {
@@ -5303,7 +5477,7 @@ inline bool cpp_tokenize(
     ByteSpan norm,
     Buf<CppTok>& code_toks,
     Buf<CppTok>& comments,
-    bool* out_unsupported
+    UniCheck& uc
 ) noexcept {
     code_toks.clear();
     comments.clear();
@@ -5530,7 +5704,9 @@ inline bool cpp_tokenize(
                             else break;
                         } else {
                             size_t nxt = q;
-                            if (prism::ds::is_py_decimal_cp(prism::ds::utf8_next(s, n, nxt))) q = nxt;
+                            bool d = uc.is_decimal(prism::ds::utf8_next(s, n, nxt));
+                            if (uc.unsupported) return;
+                            if (d) q = nxt;
                             else break;
                         }
                     }
@@ -5540,12 +5716,15 @@ inline bool cpp_tokenize(
                     ++q; // followed by ASCII digit
                     ++q;
                     scan_dec_sep(q);
+                    if (uc.unsupported) return true;
                 } else {
                     ++q;
                     scan_dec_sep(q);
+                    if (uc.unsupported) return true;
                     if (q < n && s[q] == '.') {
                         ++q;
                         scan_dec_sep(q);
+                        if (uc.unsupported) return true;
                     }
                 }
                 if (q < n && (s[q] == 'e' || s[q] == 'E')) {
@@ -5553,6 +5732,7 @@ inline bool cpp_tokenize(
                     if (eq < n && (s[eq] == '+' || s[eq] == '-')) ++eq;
                     size_t d0 = eq;
                     scan_dec_sep(eq);
+                    if (uc.unsupported) return true;
                     if (eq > d0) q = eq;
                 }
                 while (q < n && is_ascii_id_cont(s[q])) ++q;
@@ -5571,7 +5751,9 @@ inline bool cpp_tokenize(
         size_t cp_end = pos;
         uint32_t cp0 = (ch < 0x80u) ? (cp_end = pos + 1u, static_cast<uint32_t>(ch))
                                     : prism::ds::utf8_next(s, n, cp_end);
-        if (is_py_alpha_cp(cp0) || cp0 == '_') {
+        bool id_start = (cp0 == '_') || uc.is_alpha(cp0);
+        if (uc.unsupported) return true;
+        if (id_start) {
             size_t j = cp_end;
             if (cp0 < 0x80u) {
                 while (j < n && is_ascii_id_cont(s[j])) ++j;
@@ -5583,8 +5765,8 @@ inline bool cpp_tokenize(
                     } else {
                         size_t nxt = j;
                         uint32_t cp = prism::ds::utf8_next(s, n, nxt);
-                        if (!is_py_alnum_checked(cp, out_unsupported)) {
-                            if (*out_unsupported) return true;
+                        if (!uc.is_alnum(cp)) {
+                            if (uc.unsupported) return true;
                             break;
                         }
                         j = nxt;
@@ -5942,7 +6124,7 @@ inline bool cpp_match_define_first(ByteSpan fl, ByteSpan* out_name, ByteSpan* ou
     return true;
 }
 
-inline bool cpp_match_ifndef(ByteSpan text, ByteSpan* out_name) noexcept {
+inline bool cpp_match_ifndef(ByteSpan text, UniCheck& uc, ByteSpan* out_name) noexcept {
     // Matches r"^#\s*ifndef\s+([A-Za-z_][A-Za-z0-9_]*)\b"
     if (text.len == 0u || text.ptr[0] != '#') return false;
     size_t p = skip_py_ws(text, 1u);
@@ -5953,7 +6135,8 @@ inline bool cpp_match_ifndef(ByteSpan text, ByteSpan* out_name) noexcept {
     while (j < text.len && is_ascii_id_cont(text.ptr[j])) ++j;
     if (j < text.len) {
         size_t tmp = j;
-        if (prism::ds::is_py_word_cp(prism::ds::utf8_next(text.ptr, text.len, tmp))) return false;
+        bool w = uc.is_word(prism::ds::utf8_next(text.ptr, text.len, tmp));
+        if (uc.unsupported || w) return false;
     }
     *out_name = ByteSpan{text.ptr + q, j - q};
     return true;
@@ -6215,6 +6398,7 @@ struct CppCtx {
     int8_t default_band;
     int8_t type_band;
     ByteSpan guard_name;
+    UniCheck& uc;
     PolyBuilder& b;
     bool unsupported = false;
 
@@ -7520,7 +7704,8 @@ struct CppCtx {
                 bool has_alpha = false;
                 for (size_t c = 0u; c < ms.len;) {
                     uint32_t cp = (ms.ptr[c] < 0x80u) ? static_cast<uint32_t>(ms.ptr[c++]) : prism::ds::utf8_next(ms.ptr, ms.len, c);
-                    if (is_py_alpha_cp(cp)) { has_alpha = true; break; }
+                    if (uc.is_alpha(cp)) { has_alpha = true; break; }
+                    if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
                 }
                 bool bad_nxt = span_eq_cstr(nxt_text, ";") || span_eq_cstr(nxt_text, "{") || span_eq_cstr(nxt_text, "=") ||
                                span_eq_cstr(nxt_text, "->") || span_eq_cstr(nxt_text, ":") || span_eq_cstr(nxt_text, "&") ||
@@ -7750,6 +7935,7 @@ inline PrismStatus extract_cpp_poly(
     const Buf<LineSpan>& lines,
     bool src_all_lf,
     int8_t explicit_band,
+    UniCheck& uc,
     PolyBuilder& b
 ) noexcept {
     if (lines.len == 0u) return PRISM_OK;
@@ -7758,9 +7944,8 @@ inline PrismStatus extract_cpp_poly(
     if (!build_norm_lf_source(src, lines, src_all_lf, norm_owned, &norm)) return PRISM_ERR_NOMEM;
 
     Buf<CppTok> code_toks, comments;
-    bool tok_unsup = false;
-    if (!cpp_tokenize(norm, code_toks, comments, &tok_unsup)) return PRISM_ERR_NOMEM;
-    if (tok_unsup) return PRISM_ERR_UNSUPPORTED;
+    if (!cpp_tokenize(norm, code_toks, comments, uc)) return PRISM_ERR_NOMEM;
+    if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
 
     Buf<uint8_t> has_code_line;
     if (!has_code_line.resize_zero(lines.len + 1u)) return PRISM_ERR_NOMEM;
@@ -7811,7 +7996,9 @@ inline PrismStatus extract_cpp_poly(
         if (span_eq_cstr(d, "ifndef") && guard_name.len == 0u && first_non_pre + 1u < code_toks.len) {
             ByteSpan ifn{nullptr, 0};
             const CppTok& nxt = code_toks.data[first_non_pre + 1u];
-            if (cpp_match_ifndef(cpp_tok_text(norm, t), &ifn) &&
+            bool ifn_ok = cpp_match_ifndef(cpp_tok_text(norm, t), uc, &ifn);
+            if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
+            if (ifn_ok &&
                 nxt.kind == CPP_TOK_PREPROC && span_eq_cstr(cpp_preproc_kind(norm, nxt), "define")) {
                 ByteSpan nt = cpp_tok_text(norm, nxt);
                 size_t nl_p = find_byte(nt, '\n', 0u);
@@ -7827,7 +8014,7 @@ inline PrismStatus extract_cpp_poly(
         break;
     }
 
-    CppCtx ctx{path, src, lines, norm, code_toks, comments, comment_by_end, default_band, type_band, guard_name, b, false};
+    CppCtx ctx{path, src, lines, norm, code_toks, comments, comment_by_end, default_band, type_band, guard_name, uc, b, false};
 
     uint32_t boundary_line = (first_non_pre < code_toks.len)
         ? code_toks.data[first_non_pre].start_line
@@ -7986,23 +8173,31 @@ inline PrismStatus extract_poly_skeleton_reused(
     if (!split_lines_strict(src, lines, &all_lf, &has_extra)) return PRISM_ERR_NOMEM;
     if (lines.len == 0u) return PRISM_OK;
 
+    uint8_t uni_mode = 0u;
+    if (file->flags & PRISM_PARSE_FLAG_FUTURE_UNICODE) {
+        uni_mode = 2u;
+    } else if (file->flags & PRISM_PARSE_FLAG_LEGACY_UNICODE) {
+        uni_mode = 1u;
+    }
+    UniCheck uc{uni_mode, false};
+
     b.clear();
     PrismStatus st = PRISM_ERR_UNSUPPORTED;
     switch (lang) {
         case PRISM_POLY_LANG_CPP:
-            st = extract_cpp_poly(path, src, lines, all_lf, explicit_band, b);
+            st = extract_cpp_poly(path, src, lines, all_lf, explicit_band, uc, b);
             break;
         case PRISM_POLY_LANG_RUST:
-            st = extract_rust_poly(path, src, lines, explicit_band, b);
+            st = extract_rust_poly(path, src, lines, explicit_band, uc, b);
             break;
         case PRISM_POLY_LANG_TS:
-            st = extract_ts_poly(path, src, lines, explicit_band, b);
+            st = extract_ts_poly(path, src, lines, explicit_band, uc, b);
             break;
         case PRISM_POLY_LANG_GO:
-            st = extract_go_poly(path, src, lines, all_lf, explicit_band, b);
+            st = extract_go_poly(path, src, lines, all_lf, explicit_band, uc, b);
             break;
         case PRISM_POLY_LANG_ZIG:
-            st = extract_zig_poly(path, src, lines, all_lf, explicit_band, b);
+            st = extract_zig_poly(path, src, lines, all_lf, explicit_band, uc, b);
             break;
         case PRISM_POLY_LANG_MD:
             st = extract_markdown_poly(path, src, lines, explicit_band, b);
@@ -8011,6 +8206,7 @@ inline PrismStatus extract_poly_skeleton_reused(
             return PRISM_ERR_UNSUPPORTED;
     }
     if (st != PRISM_OK) return st;
+    if (uc.unsupported) return PRISM_ERR_UNSUPPORTED;
 
     return b.finalize(path, src, lines, all_lf, has_extra, options, sc, out);
 }

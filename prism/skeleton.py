@@ -691,13 +691,14 @@ def _extract_poly_skeleton_native(
         PrismPolyFileIn,
         PrismSkelBatchOut,
         get_stage4_lib,
+        host_poly_unicode_flags,
         make_prism_bytes,
     )
 
     lib = get_stage4_lib()
     if lib is None or not hasattr(lib, "prism_extract_poly_skeleton_raw"):
         return None
-    flags = 0
+    flags = host_poly_unicode_flags()
     exp_band_id = 0
     if band is not None:
         bid = SE_BAND_TO_ID.get(band)
@@ -744,6 +745,7 @@ def _extract_poly_skeletons_batch(
         SKEL_OPT_LLM_BAND,
         PrismSkelBatchOut,
         get_stage4_lib,
+        host_poly_unicode_flags,
         pack_poly_files,
     )
 
@@ -752,7 +754,7 @@ def _extract_poly_skeletons_batch(
         if out_llm_bands is not None and want_llm_bands:
             out_llm_bands.clear()
         return {}
-    files_arr, keep, ok_idx, fail_idx = pack_poly_files(poly_items)
+    files_arr, keep, ok_idx, fail_idx = pack_poly_files(poly_items, flags=host_poly_unicode_flags())
     m = len(ok_idx)
     if m == 0:
         if out_llm_bands is not None and want_llm_bands:
@@ -781,12 +783,17 @@ def _extract_poly_skeletons_batch(
         for i in range(m):
             p = poly_items[ok_idx[i]][0]
             if status_arr[i] != 0:
+                res.pop(p, None)
+                if lmap is not None:
+                    lmap.pop(p, None)
                 continue
             evs = _materialize_skel_batch(out_arr[i], p, out_llm_bands=lmap)
             if evs is not None:
                 res[p] = evs
-            elif lmap is not None:
-                lmap.pop(p, None)
+            else:
+                res.pop(p, None)
+                if lmap is not None:
+                    lmap.pop(p, None)
     finally:
         lib.prism_free_skel_batches(out_arr, m)
     return res

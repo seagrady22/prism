@@ -487,14 +487,14 @@ def _init_xray_fused(
             py_paths = [py_items[i][0] for i in ok_idx]
             py_sources = [py_items[i][1] for i in ok_idx]
             status_arr = (ctypes.c_uint8 * m)()
-            st = lib.prism_parse_py_batch_fused(files_arr, m, ctypes.byref(batch_ptr), status_arr)
-            _ = keep
-            if st != PRISM_OK or not batch_ptr.value:
-                if batch_ptr.value:
-                    lib.prism_free_parsed_batch(batch_ptr)
-                    batch_ptr = ctypes.c_void_p()
-            else:
-                try:
+            try:
+                st = lib.prism_parse_py_batch_fused(files_arr, m, ctypes.byref(batch_ptr), status_arr)
+                _ = keep
+                if st != PRISM_OK or not batch_ptr.value:
+                    if batch_ptr.value:
+                        lib.prism_free_parsed_batch(batch_ptr)
+                        batch_ptr = ctypes.c_void_p()
+                else:
                     py_idx_map = {p: i for i, p in enumerate(py_paths)}
                     fused_ctx = (batch_ptr, py_paths, py_idx_map)
                     py_llm: dict[str, tuple[str, ...]] | None = {} if out_llm_bands is not None else None
@@ -508,9 +508,10 @@ def _init_xray_fused(
                     )
                     _ingest_skl(raw_py_skl, py_llm)
                     imp_map = _extract_py_imports_from_fused(batch_ptr, py_paths)
-                except BaseException:
+            except BaseException:
+                if batch_ptr.value:
                     lib.prism_free_parsed_batch(batch_ptr)
-                    raise
+                raise
 
     try:
         if poly_items:

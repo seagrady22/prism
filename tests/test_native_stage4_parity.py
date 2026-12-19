@@ -964,3 +964,46 @@ def test_stage8c_polyglot_native_parity(monkeypatch, tmp_path):
     py_xray.pop("elapsed_ms", None)
     assert nat_xray == py_xray
 
+    # 4) Stage 8c review-fix regressions: all 7 parser/regex/Unicode parity bugs + duplicate-path batch eviction
+    reg_cases = [
+        # Bug #1: TS/JS CommonJS `exports = ...`
+        ("cjs_fn.js", extract_ts_skeleton, "exports = function foo() { return 1; }\n"),
+        ("cjs_cls.js", extract_ts_skeleton, "exports = class Foo {\n  m() { return 1; }\n}\n"),
+        # Bug #2: TS/JS namespace assign with `async` arrow parameter (with and without return type)
+        ("ns_async.ts", extract_ts_skeleton, "Foo.bar = async => { return async; };\nFoo.baz = async : number => 1;\n"),
+        # Bug #3: TS/JS `export const f = async => ...`
+        ("const_async.ts", extract_ts_skeleton, "export const f = async => async + 1;\n"),
+        # Bug #4: Rust `const mut : T = ...` inside impl and top-level
+        ("const_mut.rs", extract_rust_skeleton, "impl Foo {\n    const mut : i32 = 1;\n}\nconst mut : i32 = {\n    1\n};\n"),
+        # Bug #5: Rust `extern "... async ..." fn`
+        ("extern_async.rs", extract_rust_skeleton, 'extern "foo async bar" fn f() {}\n'),
+        # Bug #6: Go receiver type with leading digit before identifier
+        ("recv_digit.go", extract_go_skeleton, "package p\nfunc (s *0Foo) Bar() {}\n"),
+        # Bug #7: Unicode 14+ codepoint U+0870 across all 5 code languages (exact parity on both Py3.10 & Py3.15+)
+        ("u870.hpp", extract_cpp_skeleton, "int \u0870fn() { return 1; }\n"),
+        ("u870.rs", extract_rust_skeleton, "impl\u0870 Foo {}\n"),
+        ("u870.ts", extract_ts_skeleton, "@A\u0870 export class Foo {}\n"),
+        ("u870.go", extract_go_skeleton, "package p\ntype A struct\u0870\n"),
+        ("u870.zig", extract_zig_skeleton, "test\u0870 {}\n"),
+    ]
+    for rel, fn, src in reg_cases:
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        nat = fn(src, rel)
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        py = fn(src, rel)
+        assert nat == py, f"Review-fix regression mismatch on {rel}:\n  nat={nat}\n  py ={py}"
+        assert [e.container_end_line for e in nat] == [e.container_end_line for e in py]
+        assert [e.body_terms for e in nat] == [e.body_terms for e in py]
+
+    # Duplicate-path batch eviction: second failing entry must evict earlier succeeding entry for same path
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    dup_llm: dict[str, tuple[str, ...]] = {}
+    dup_res = _extract_poly_skeletons_batch(
+        [("dup.hpp", "int ok() { return 1; }\n", 1), ("dup.hpp", "\ufeffint bom() { return 2; }\n", 1)],
+        want_llm_bands=True,
+        out_llm_bands=dup_llm,
+    )
+    assert "dup.hpp" not in dup_res
+    assert "dup.hpp" not in dup_llm
+
+

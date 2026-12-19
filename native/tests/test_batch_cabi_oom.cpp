@@ -793,11 +793,11 @@ int main() {
         big_cpp_cmt[big_cpp_cmt.size() - 2u] = '*'; big_cpp_cmt[big_cpp_cmt.size() - 1u] = '/';
         {
             prism::poly_skel::Buf<prism::poly_skel::CppTok> ct, cm;
-            bool unsup = false;
+            prism::poly_skel::UniCheck uc{};
             bool ok = prism::poly_skel::cpp_tokenize(
-                prism::ds::ByteSpan{big_cpp_cmt.data(), big_cpp_cmt.size()}, ct, cm, &unsup
+                prism::ds::ByteSpan{big_cpp_cmt.data(), big_cpp_cmt.size()}, ct, cm, uc
             );
-            if (!ok || unsup || ct.cap > 16384u || cm.len != 1u) {
+            if (!ok || uc.unsupported || ct.cap > 16384u || cm.len != 1u) {
                 std::fprintf(stderr, "[poly_cpp_cmt_guard] 2MB comment bloated ct.cap=%zu cm.len=%zu\n", ct.cap, cm.len);
                 return 1;
             }
