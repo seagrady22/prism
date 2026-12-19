@@ -805,6 +805,7 @@ def run_tag_team(
         if not all(r["ok"] for r in stage_res):
             halted_stage = st
             break
+    workers.stop()  # all have ended. On Windows, what they left running would otherwise end with Prism
 
     results.sort(key=lambda r: (r["stage"], r["worker_id"]))
     baton = build_relay_baton(base_state)

@@ -208,7 +208,10 @@ def stop_worker(proc: subprocess.Popen[Any]) -> None:
 
 
 class _Job:
-    """A Windows job. Windows ends what is in it as soon as Prism's process is gone, even if Prism was killed."""
+    """A Windows job. Windows ends what is in it as soon as Prism's process is gone, even if Prism was killed.
+
+    What a worker starts is in it too, unless the worker is a Python from the Microsoft Store.
+    """
 
     def __init__(self) -> None:
         self._handle = None
