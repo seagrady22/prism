@@ -567,7 +567,8 @@ def _read_only(lines: int, cwd: Path, *argv: str) -> tuple[int, bytes]:
         finally:
             if w_fd >= 0:
                 os.close(w_fd)
-    with subprocess.Popen([sys.executable, *argv], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+    # bufsize=0: take these lines and no more. Python 3.14 reads 128 KB ahead otherwise.
+    with subprocess.Popen([sys.executable, *argv], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as proc:
         assert proc.stdout is not None and proc.stderr is not None
         assert all(proc.stdout.readline() for _ in range(lines))
         proc.stdout.close()
@@ -578,11 +579,17 @@ def _read_only(lines: int, cwd: Path, *argv: str) -> tuple[int, bytes]:
 @pytest.mark.parametrize("lines", [0, 1], ids=["already gone", "after one line"])
 def test_a_reader_may_leave_before_the_end(tmp_path: Path, lines: int) -> None:
     """``prism . | head`` is how people look at a large map."""
-    # 600 KB: far more than a pipe and Python's own buffers hold (128 KB each since 3.14), so it is still printing.
-    functions = "".join(f"def function_{n}_{'x' * 100}(value):\n    return value\n" for n in range(4000))
+    functions = "".join(f"def function_{n}(value):\n    return value\n" for n in range(4000))
     (tmp_path / "large.py").write_text(functions, encoding="utf-8")
 
     assert _read_only(lines, tmp_path, "-m", "prism", ".") == (1, b"")
+
+
+@pytest.mark.parametrize("result, ends_with", [(0, 1), (2, 2)], ids=["success", "a finding"])
+def test_output_still_in_the_buffer_that_nobody_reads_is_no_success(tmp_path: Path, result: int, ends_with: int) -> None:
+    """The command is done, and its last lines are in Python's buffer: up to 8 KB, and 128 KB since 3.14."""
+    command = f"from prism._safe_io import ends_quietly\n@ends_quietly\ndef main():\n    print('done')\n    return {result}\nraise SystemExit(main())\n"
+    assert _read_only(0, tmp_path, "-c", command) == (ends_with, b"")
 
 
 def test_a_check_keeps_its_result_though_nobody_reads_the_report(project: Path) -> None:
