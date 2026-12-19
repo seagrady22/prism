@@ -235,12 +235,10 @@ def _iter_repo_files(
         if not base.exists():
             continue
         for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith(".")):
-            if not fp.is_file() or fp.is_symlink():
+            if fp.suffix.lower() not in _SUPPORTED_GRAPH_EXTS or not fp.is_file() or fp.is_symlink():
                 continue
             rel_parts = fp.relative_to(root).parts
             if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):
-                continue
-            if fp.suffix.lower() not in _SUPPORTED_GRAPH_EXTS:
                 continue
             res = fp.resolve()
             if res in seen:

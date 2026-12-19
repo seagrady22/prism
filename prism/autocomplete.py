@@ -357,8 +357,6 @@ def _collect_blind_sources(
         if not base.exists():
             continue
         for fp in files_below(base, lambda name: name.lower() in BLIND_EXCLUDE_DIRS or name.startswith(".")):
-            if not fp.is_file() or fp.is_symlink():
-                continue
             rel = fp.relative_to(root).as_posix()
             parts_lower = [pt.lower() for pt in fp.relative_to(root).parts]
             if any(pt in BLIND_EXCLUDE_DIRS or pt.startswith(".") for pt in parts_lower[:-1]):
@@ -368,6 +366,8 @@ def _collect_blind_sources(
                 continue
             suf = fp.suffix.lower()
             if suf not in SUPPORTED_SKELETON_SUFFIXES or suf in (".md", ".markdown"):
+                continue
+            if not fp.is_file() or fp.is_symlink():
                 continue
             try:
                 sz = fp.stat().st_size

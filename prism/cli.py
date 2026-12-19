@@ -114,9 +114,9 @@ def _collect_xray_sources(
             dp = Path(dirpath)
             for fname in filenames:
                 fp = dp / fname
-                if fp.is_symlink():
-                    continue
                 if fp.suffix.lower() not in _XRAY_EXTS and not fp.name.lower().endswith(".wp.txt"):
+                    continue
+                if fp.is_symlink():
                     continue
                 try:
                     sz = fp.stat().st_size
