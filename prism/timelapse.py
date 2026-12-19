@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from prism._safe_io import GIT_PLAIN_NAMES
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES
 from prism.defects import scan_python_defects
 from prism.bands import _compute_text_spectrum
 from prism.skeleton import infer_se_band
@@ -74,6 +74,7 @@ def _parse_file_history_with_paths(repo_dir: Path, rel_path: str, max_commits: i
         repo_dir,
         [
             "log",
+            "--root",
             "--follow",
             "-m",
             "--name-status",
@@ -179,14 +180,14 @@ def _extract_symbol_node(src: str, symbol: str) -> tuple[str | None, str | None,
 
 def _extract_blame_ancestors(repo_dir: Path, fix_sha: str, file_path: str) -> dict[str, int]:
     """Run ``git blame`` on ``<fix_sha>^1`` for the exact hunk lines modified by ``fix_sha``."""
-    diff_out = _git_run(repo_dir, ["diff", "-U0", f"{fix_sha}^1", fix_sha, "--", file_path])
+    diff_out = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{fix_sha}^1", fix_sha, "--", file_path])
     actual_path = file_path
     if not diff_out:
         names = _git_run(repo_dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", fix_sha]).splitlines()
         cand = [n for n in names if Path(n).name == Path(file_path).name]
         if cand:
             actual_path = cand[0]
-            diff_out = _git_run(repo_dir, ["diff", "-U0", f"{fix_sha}^1", fix_sha, "--", actual_path])
+            diff_out = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{fix_sha}^1", fix_sha, "--", actual_path])
     if not diff_out:
         return {}
 
@@ -209,11 +210,13 @@ def _extract_blame_ancestors(repo_dir: Path, fix_sha: str, file_path: str) -> di
     for s, e in ranges[:12]:
         bout = _git_run(
             repo_dir,
-            ["blame", "-l", "-w", "-M", "-L", f"{s},{e}", f"{fix_sha}^1", "--", actual_path],
+            ["blame", "--line-porcelain", "-w", "-M", "-L", f"{s},{e}", f"{fix_sha}^1", "--", actual_path],
         )
         for bl in bout.splitlines():
-            tok = bl.split(" ", 1)[0].lstrip("^")
-            if _FULL_SHA_RX.match(tok):
+            if bl.startswith("\t"):
+                continue
+            tok = bl.split(" ", 1)[0]
+            if _FULL_SHA_RX.match(tok) and tok != "0" * 40:
                 blamed[tok] = blamed.get(tok, 0) + 1
     return blamed
 
@@ -530,7 +533,7 @@ def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str
     found: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for path in prod_py:
-        diff = _git_run(repo_dir, ["diff", "-U0", f"{sha}^1", sha, "--", path])
+        diff = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{sha}^1", sha, "--", path])
         src = _git_run(repo_dir, ["show", f"{sha}:{path}"])
         if not diff or not src:
             continue
