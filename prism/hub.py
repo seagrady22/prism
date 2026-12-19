@@ -822,11 +822,19 @@ def make_http_server(
         def _skip_body(self) -> None:
             """Read what is left of a refused request. If it arrives after we hang up, Windows drops our answer."""
             stop = time.monotonic() + 2
+            max_drain = max(MAX_BODY_BYTES + 65_536, 4 * 1024 * 1024)
+            drained = 0
             try:
                 self.connection.shutdown(socket.SHUT_WR)
-                self.connection.settimeout(2)
-                while time.monotonic() < stop and self.rfile.read1(65_536):
-                    pass
+                while drained < max_drain:
+                    rem = stop - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self.connection.settimeout(rem)
+                    chunk = self.rfile.read1(65_536)
+                    if not chunk:
+                        break
+                    drained += len(chunk)
             except OSError:
                 pass
 

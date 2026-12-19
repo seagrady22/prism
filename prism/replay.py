@@ -427,15 +427,23 @@ def _run_check(command: str, cwd: Path, env: Mapping[str, str]) -> tuple[int, st
     try:
         out, _ = proc.communicate(timeout=_CHECK_SECONDS)
         return proc.returncode, out
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         stop_worker(proc)
         try:
             out, _ = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            out = ""
+        except subprocess.TimeoutExpired as exc2:
+            raw = exc2.output if exc2.output is not None else exc.output
+            out = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
+        except (OSError, ValueError):
+            raw = exc.output
+            out = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
         return 124, f"{out}\nstopped after {_CHECK_SECONDS} seconds"
     except BaseException:
         stop_worker(proc)
+        try:
+            proc.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
         raise
 
 

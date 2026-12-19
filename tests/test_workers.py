@@ -394,8 +394,10 @@ def test_a_replay_check_past_its_limit_is_stopped(tmp_path: Path, monkeypatch: p
     """A check runs through a shell. On Windows the limit stopped the shell alone, then waited for what it had started."""
     script = _touch(tmp_path / "tree.py", TREE)
     links: list[socket.socket] = []
+    procs: list[subprocess.Popen] = []
 
     def note_then_stop(proc):
+        procs.append(proc)
         try:
             links.extend(server.accept()[0] for _ in range(2))
         finally:
@@ -408,8 +410,33 @@ def test_a_replay_check_past_its_limit_is_stopped(tmp_path: Path, monkeypatch: p
         assert (code, out.splitlines()) == (124, ["halfway", "", "stopped after 1 seconds"])
         assert [_ended(link) for link in links] == [True, True]
     finally:
+        for p in procs:
+            stop_worker(p)
         for link in links:
             link.close()
+
+
+def test_run_check_preserves_partial_output_on_post_kill_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for second_exc, expected in (
+        (subprocess.TimeoutExpired(cmd="c", timeout=5, output=b"part1\npart2\n"), "part1\npart2"),
+        (OSError("pipe closed"), "part1"),
+    ):
+        calls = {"n": 0}
+
+        class _FakeCheckProc:
+            returncode = -9
+
+            def communicate(self, timeout=None):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise subprocess.TimeoutExpired(cmd="c", timeout=timeout, output=b"part1\n")
+                raise second_exc
+
+        monkeypatch.setattr("prism.replay.subprocess.Popen", lambda *a, **k: _FakeCheckProc())
+        monkeypatch.setattr("prism.replay.stop_worker", lambda proc: None)
+        code, out = _run_check("echo hi", tmp_path, os.environ)
+        assert code == 124
+        assert expected in out and "stopped after" in out
 
 
 @pytest.mark.skipif(os.name != "nt", reason="elsewhere a backslash quotes the next letter")

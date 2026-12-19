@@ -221,8 +221,13 @@ def test_a_refusal_reaches_a_client_that_is_still_sending(hub):
             client.sendall(f"POST /nodes HTTP/1.1\r\nHost: 127.0.0.1:{srv.server_address[1]}\r\n{head}\r\n".encode())
             time.sleep(0.2)  # by now the hub has answered
             client.sendall(body)
-            time.sleep(0.1)
-            assert client.recv(12) == b"HTTP/1.0 " + code
+            reply = b""
+            while b"\r\n" not in reply and len(reply) < 64:
+                chunk = client.recv(64)
+                if not chunk:
+                    break
+                reply += chunk
+            assert reply.startswith(b"HTTP/1.0 " + code), reply
 
 
 def test_tmux_session_injection_and_session_pinning_are_refused(tmp_path):
