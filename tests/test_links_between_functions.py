@@ -185,3 +185,42 @@ def test_xray_sees_that_only_a_type_is_imported(name: str, line: str) -> None:
     assert _links_between_files({**sources, "a.ts": sources["a.ts"].replace("type ", "")}) == {("a.ts", "types.ts")}
     passed_on = {**sources, "index.ts": f"export type {{ {name} }} from './types';\n", "a.ts": sources["a.ts"].replace("./types", "./index")}
     assert not _links_between_files(passed_on)
+
+
+def test_combining_marks_in_signed_names_and_python_nfd() -> None:
+    hi_ps = "function Get-हिंदी($a) {\n    $a\n}\n\nfunction Write-Report($a) {\n    Get-हिंदी $a\n}\n"
+    assert _links({"hi.ps1": hi_ps}) == {("hi.ps1::Write-Report", "hi.ps1::Get-हिंदी")}
+
+    nfd_ps = normalize("NFD", "Get-Überstunden")
+    ps = f"function {nfd_ps}($a) {{\n    $a\n}}\n\nfunction Write-Bericht($a) {{\n    {nfd_ps} $a\n}}\n"
+    assert _links({"nfd.ps1": ps}) == {("nfd.ps1::Write-Bericht", f"nfd.ps1::{nfd_ps}")}
+
+    cafe_nfd = normalize("NFD", "Get-Café")
+    prefix_ps = f"function Get-Cafe($a) {{\n    $a\n}}\n\nfunction Write-Report($a) {{\n    {cafe_nfd} $a\n}}\n"
+    assert not _links({"p.ps1": prefix_ps})
+
+    rb = "class Order\n  def हिंदी?\n    true\n  end\n\n  def save!\n    raise unless हिंदी?\n  end\nend\n"
+    assert _links({"order.rb": rb}) == {("order.rb::Order.save!", "order.rb::Order.हिंदी?")}
+
+    nfd_py = normalize("NFD", "café")
+    py = f"def {nfd_py}():\n    return 1\n\n\ndef run():\n    return {nfd_py}()\n"
+    assert _links({"a.py": py}) == {("a.py::run", "a.py::café")}
+
+
+def test_signed_names_do_not_hijack_operators_or_other_languages() -> None:
+    rb = "class Order\n  def save\n    1\n  end\n\n  def save!\n    2\n  end\n\n  def run\n    return if save!=nil || save!!\n  end\nend\n"
+    assert _links({"order.rb": rb}) == {("order.rb::Order.run", "order.rb::Order.save")}
+
+    poly_js = {
+        "order.rb": "class Order\n  def ready?\n    true\n  end\nend\n",
+        "a.js": "function ready() {\n  return 1;\n}\n\nfunction caller() {\n  return ready?.() || (ready? 1 : 0);\n}\n",
+    }
+    assert _links(poly_js) == {("a.js::caller", "a.js::ready")}
+    assert not _links_between_files(poly_js)
+
+    poly_py = {
+        "a.ps1": "function total-count {\n    1\n}\n",
+        "b.py": "def total():\n    return 2\n\n\ndef count():\n    return 1\n\n\ndef diff():\n    return total-count\n",
+    }
+    assert _links(poly_py) == {("b.py::diff", "b.py::total"), ("b.py::diff", "b.py::count")}
+    assert not _links_between_files(poly_py)

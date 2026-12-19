@@ -39,7 +39,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
-from prism._plain_names import name_in_code, names_in, names_with_signs
+from prism._plain_names import _any_word_rx, has_signed_names, name_in_code, names_in, names_with_signs
 from prism._safe_io import _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
@@ -516,9 +516,16 @@ def extract_call_edges(
     lines_by_path: dict[str, list[str]] = {
         path: split_source_lines(src) for path, src in sources_by_path.items() if src
     }
-    file_idents_by_path: dict[str, set[str]] = {
-        path: set(names_in(src, _FILE_IDENT_RX)) for path, src in sources_by_path.items() if src
-    }
+    file_idents_by_path: dict[str, set[str]] = {}
+    for path, src in sources_by_path.items():
+        if not src:
+            continue
+        idents = names_in(src, _FILE_IDENT_RX)
+        if not src.isascii() and path.lower().endswith((".py", ".pyi", ".pyw")):
+            from unicodedata import normalize
+            file_idents_by_path[path] = {t if t.isascii() else normalize("NFKC", t) for t in idents}
+        else:
+            file_idents_by_path[path] = set(idents)
     # Derive importable module reference keys (supports pkg/__init__.py, pkg/index.ts, io.py, date-utils.ts)
     mod_keys_by_path: dict[str, tuple[str, ...]] = {}
     for path in sources_by_path:
@@ -555,6 +562,7 @@ def extract_call_edges(
         own_is_itself = own_short in with_signs or (ev.kind != "class" and f":{own_raw}" in ev.event_id.rsplit("::", 1)[-1])
         ev_lines = file_lines[ev.start_line - 1 : ev.end_line]
         is_py_ev = ev.path.lower().endswith((".py", ".pyi", ".pyw"))
+        ev_with_signs = with_signs if (with_signs and has_signed_names(ev.path)) else ()
         # Strip own declared symbol from its declaration line(s) and strip comments so
         # two unrelated `def main()` functions or `// hit();` comments never fabricate call edges.
         tokens: set[str] = set()
@@ -563,13 +571,28 @@ def extract_call_edges(
             code_ln, in_blk = _strip_line_comments_for_edges(ln, is_py_ev, in_blk)
             if not code_ln:
                 continue
-            ln_toks = set(names_in(code_ln, _WORD_RX, with_signs))
+            raw_toks = names_in(code_ln, _WORD_RX, ev_with_signs)
+            if is_py_ev and not code_ln.isascii():
+                from unicodedata import normalize
+                ln_toks = {t if t.isascii() else normalize("NFKC", t) for t in raw_toks}
+            else:
+                ln_toks = set(raw_toks)
             if own_short and own_short in ln_toks:
                 m_decl = _CALL_EDGE_DECL_RX.match(code_ln)
-                # An accent of its own, as in `e` + U+0301, ends `\w`: then the line tells
-                declared = m_decl is not None and (
-                    m_decl.group(1) == own_short or (not own_short.isascii() and code_ln.startswith(own_short, m_decl.start(1)))
-                )
+                # An accent of its own, as in `e` + U+0301, ends `\w`: read the full word at the declaration site
+                declared = False
+                if m_decl is not None:
+                    decl_name = m_decl.group(1)
+                    if decl_name == own_short:
+                        declared = True
+                    elif not own_short.isascii():
+                        m_full = _any_word_rx().match(code_ln, m_decl.start(1))
+                        if m_full is not None:
+                            full_name = m_full.group(0)
+                            if is_py_ev and not full_name.isascii():
+                                from unicodedata import normalize
+                                full_name = normalize("NFKC", full_name)
+                            declared = full_name == own_short
                 if declared or own_is_itself:
                     ln_toks -= own_syms
             tokens |= ln_toks

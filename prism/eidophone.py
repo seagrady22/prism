@@ -33,7 +33,7 @@ import re
 import subprocess
 from typing import Any, Mapping, Sequence
 
-from prism._plain_names import name_in_code, names_in, names_with_signs
+from prism._plain_names import has_signed_names, name_in_code, names_in, names_with_signs
 from prism._safe_io import GIT_PLAIN_NAMES, files_below, read_text_file
 
 __all__ = [
@@ -1338,7 +1338,13 @@ def build_code_graph_from_sources(
         if unique_sym_owners:
             sym_scan_txt = _strip_js_type_only_imports(txt) if suf in (".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx") else txt
             skip_targets = type_only_js_targets - runtime_js_targets
-            words = set(names_in(sym_scan_txt, _SYM_WORD_RX, with_signs)) - type_only_js_syms
+            rel_with_signs = with_signs if (with_signs and has_signed_names(rel)) else ()
+            raw_words = names_in(sym_scan_txt, _SYM_WORD_RX, rel_with_signs)
+            if suf in (".py", ".pyi", ".pyw") and not sym_scan_txt.isascii():
+                from unicodedata import normalize
+                words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words} - type_only_js_syms
+            else:
+                words = set(raw_words) - type_only_js_syms
             for w in words:
                 owners = unique_sym_owners.get(w)
                 if not owners:
@@ -1408,7 +1414,14 @@ def _build_symbol_graph(
         src_lines = lines_cache.get(p, ())
         body = "\n".join(src_lines[max(0, ev.start_line - 1) : ev.end_line])
         own = short_names[i]
-        for w in set(names_in(body, _SYM_WORD_RX, with_signs)):
+        p_with_signs = with_signs if (with_signs and has_signed_names(p)) else ()
+        raw_words = names_in(body, _SYM_WORD_RX, p_with_signs)
+        if p.lower().endswith((".py", ".pyi", ".pyw")) and not body.isascii():
+            from unicodedata import normalize
+            body_words = {w if w.isascii() else normalize("NFKC", w) for w in raw_words}
+        else:
+            body_words = set(raw_words)
+        for w in body_words:
             if w == own:
                 continue
             targets = sym_to_idxs.get(w)

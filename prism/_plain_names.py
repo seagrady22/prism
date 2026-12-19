@@ -17,7 +17,14 @@ from prism.skeleton_types import SkeletonEvent, _make_event, _script_mark_class,
 # A stretch without plain spaces or signs that has other letters in it. Quick to find: `_other_word_rx` is slow at each plain space
 _STRETCH_RX = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z0-9_]*[^\x00-\x7f][A-Za-z0-9_\x80-\U0010ffff]*")
 _WORD_RX = re.compile(r"\w+")
-_NAME_WITH_SIGN_RX = re.compile(r"(?<![\w-])\w+(?:(?:-+\w+)+[?!]?|[?!])(?![\w-])")  # Get-Total, valid?, save!
+_NAME_WITH_SIGN_RX = re.compile(r"(?<![\w-])\w+(?:(?:-+\w+)+(?:[?!](?![=?!]))?|[?!](?![=?!]))(?![\w-])")  # Get-Total, valid?, save!
+_NO_SIGN_NAME_SUFFIXES = frozenset({
+    ".py", ".pyi", ".pyw",
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
+    ".java", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx",
+    ".cs", ".go", ".php", ".vb", ".bas", ".cls", ".frm",
+    ".swift", ".kt", ".kts", ".dart", ".lua", ".sql", ".scala", ".m", ".mm",
+})
 _JOINT_RX = re.compile(r"([\d_]+)")
 _LINE_TAG_RX = re.compile(r"l\d+")  # avoid colliding with parser-generated @L2 / stmt_L5 suffixes
 _ONLY_LETTERS = bytes(c if chr(c) in ascii_lowercase else 32 for c in range(256))  # the rest becomes a space
@@ -50,6 +57,18 @@ def _any_word_rx() -> re.Pattern[str]:
 
 
 @functools.lru_cache(maxsize=1)
+def _any_name_with_sign_rx() -> re.Pattern[str]:
+    letter = _letters()
+    return re.compile(rf"(?<![{letter}-])[{letter}]+(?:(?:-+[{letter}]+)+(?:[?!](?![=?!]))?|[?!](?![=?!]))(?![{letter}-])")
+
+
+def has_signed_names(path: str) -> bool:
+    """Whether ``path`` belongs to a language where `-`, `?` or `!` can appear in a function name."""
+    dot = path.rfind(".")
+    return dot < 0 or path[dot:].lower() not in _NO_SIGN_NAME_SUFFIXES
+
+
+@functools.lru_cache(maxsize=1)
 def _other_word_rx() -> re.Pattern[str]:
     """Match words containing any non-ASCII letter or Unicode combining mark (Mn/Mc)."""
     letter = _letters()
@@ -67,21 +86,27 @@ def name_in_code(ev: Any) -> str:
 
 def names_with_signs(names: Iterable[str]) -> frozenset[str]:
     """Those of ``names`` that `names_in` finds only when it is told about them: elsewhere `a-b` is a subtraction."""
-    return frozenset(name for name in names if _NAME_WITH_SIGN_RX.fullmatch(name))
+    return frozenset(name for name in names if (_NAME_WITH_SIGN_RX if name.isascii() else _any_name_with_sign_rx()).fullmatch(name))
 
 
 def names_in(text: str, plain_rx: re.Pattern[str], with_signs: Collection[str] = ()) -> list[str]:
     """What ``plain_rx`` finds, and whole names that it would cut: with other letters, two are enough as in `合計`, and ``with_signs``."""
     found: list[str] = []
-    if with_signs:
-        text = _NAME_WITH_SIGN_RX.sub(lambda m: found.append(m[0]) or " " if m[0] in with_signs else m[0], text)
     if text.isascii():
+        if with_signs:
+            text = _NAME_WITH_SIGN_RX.sub(lambda m: found.append(m[0]) or " " if m[0] in with_signs else m[0], text)
         return found + plain_rx.findall(text)
     lines = text.splitlines()
-    found += plain_rx.findall("\n".join(line for line in lines if line.isascii()))
+    ascii_lines = "\n".join(line for line in lines if line.isascii())
+    if with_signs and ascii_lines:
+        ascii_lines = _NAME_WITH_SIGN_RX.sub(lambda m: found.append(m[0]) or " " if m[0] in with_signs else m[0], ascii_lines)
+    found += plain_rx.findall(ascii_lines)
+    sign_rx = _any_name_with_sign_rx() if with_signs else None
     for line in lines:
         if line.isascii():
             continue
+        if sign_rx is not None:
+            line = sign_rx.sub(lambda m: found.append(m[0]) or " " if m[0] in with_signs else m[0], line)
         found += plain_rx.findall(_STRETCH_RX.sub(" ", line))
         for stretch in _STRETCH_RX.findall(line):
             for word in _any_word_rx().findall(stretch):
