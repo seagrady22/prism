@@ -23,6 +23,7 @@ def _run(folder: Path, *command: str) -> subprocess.CompletedProcess[str]:
     [
         "-m prism src",
         "-mprism src",
+        "-umprism src",
         "-m prism xray src",
         "-m prism.mcp_server --help",
         "-m prism.tag_team plan --root . --paths src --task pay",
@@ -51,7 +52,10 @@ def test_a_program_that_uses_prism_keeps_its_folder(tmp_path: Path) -> None:
     ("argv", "started_as", "leaves"),
     [
         (["-m"], ["python", "-m", "prism"], True),
+        (["-m"], ["python", "-umprism"], True),
+        (["-m"], ["python", "-Bmprism.hub"], True),
         (["-m", "-m", "x"], ["python", "-X", "utf8", "-um", "prism.hub", "-m", "x"], True),
+        (["-m", "a", "b"], ["-mprism"], False),
         (["-m"], ["python", "-m", "prismatic"], False),
         (["-m", "prism"], ["python", "-m", "tool", "prism"], False),
         (["-m", "a", "b"], ["host.exe"], False),
@@ -73,9 +77,41 @@ def test_only_prism_itself_leaves_the_folder(
         exec(compile(start.read_bytes(), str(start), "exec"), {"__name__": "prism", "__file__": str(start)})
         return sys.path == [first, *before]
 
+    def _flags(**overrides: object) -> SimpleNamespace:
+        vals = {k: getattr(sys.flags, k) for k in dir(sys.flags) if not k.startswith("_") and not callable(getattr(sys.flags, k))}
+        vals.update(overrides)
+        return SimpleNamespace(**vals)
+
     before = list(sys.path)
     assert stays(tmp_path) is not leaves
     assert stays(PRISM_ROOT)
     assert stays(tmp_path, first=str(tmp_path / "another"))
-    monkeypatch.setattr(sys, "flags", SimpleNamespace(safe_path=True))  # python -P adds no folder, so the first one is wanted
+    monkeypatch.setattr(sys, "flags", _flags(safe_path=True))  # python -P adds no folder, so the first one is wanted
     assert stays(tmp_path)
+    no_safe = _flags(isolated=True)
+    if hasattr(no_safe, "safe_path"):
+        delattr(no_safe, "safe_path")
+    monkeypatch.setattr(sys, "flags", no_safe)  # python -I on 3.10 has no safe_path flag
+    assert stays(tmp_path)
+
+
+def test_dash_m_guard_handles_missing_cwd_and_repo_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start = PRISM_ROOT / "prism" / "__init__.py"
+    before = list(sys.path)
+    vals = {k: getattr(sys.flags, k) for k in dir(sys.flags) if not k.startswith("_") and not callable(getattr(sys.flags, k))}
+    vals.update(safe_path=False, isolated=False)
+    monkeypatch.setattr(sys, "argv", ["-m"])
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "prism"])
+    monkeypatch.setattr(sys, "flags", SimpleNamespace(**vals))
+    # Deleted/unreadable cwd must not abort import
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *before])
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getcwd", lambda: (_ for _ in ()).throw(FileNotFoundError(2, "no cwd")))
+        exec(compile(start.read_bytes(), str(start), "exec"), {"__name__": "prism", "__file__": str(start)})
+    assert sys.path == [str(tmp_path), *before]
+    # Different-case or aliased repo root path still stays on sys.path (samefile)
+    monkeypatch.chdir(PRISM_ROOT)
+    alias_file = str(start).upper() if os.path.exists(str(start).upper()) else str(start)
+    monkeypatch.setattr(sys, "path", [os.getcwd(), *before])
+    exec(compile(start.read_bytes(), str(start), "exec"), {"__name__": "prism", "__file__": alias_file})
+    assert sys.path == [os.getcwd(), *before]
