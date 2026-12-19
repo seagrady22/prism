@@ -35,13 +35,15 @@ import os
 import re
 import stat
 import sys
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from prism._plain_names import _any_word_rx, has_signed_names, name_in_code, names_in, names_with_signs
+from prism._comments import language_of, without_comments_and_strings
+from prism._plain_names import _any_word_rx, calls_in_one_case, has_signed_names, in_one_case, name_in_code, names_in, names_with_signs
 from prism._safe_io import _first_names, _is_missing_path_error, _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
@@ -399,6 +401,7 @@ _CALL_EDGE_DECL_RX = re.compile(
 
 
 _FILE_IDENT_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
+_CALLABLE_IN_ANY_CASE: Mapping[str, tuple[str, ...]] = MappingProxyType({"powershell": ("func",), "vb": ("func", "function", "method")})
 _PATH_PART_SPLIT_RX = re.compile(r"[-.]+")
 
 
@@ -538,6 +541,18 @@ def extract_call_edges(
     if not all_syms:
         return {}
     with_signs = names_with_signs(all_syms)
+    # To PowerShell and VB `get-total` is `Get-Total`: how the functions of each are spelled, and which lines call one in whatever case
+    no_case = {path: lang for path, src in sources_by_path.items() if src and (lang := language_of(path, src)) in _CALLABLE_IN_ANY_CASE}
+    spellings: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for ev in events:
+        if ev.kind in _CALLABLE_IN_ANY_CASE.get(no_case.get(ev.path, ""), ()):
+            sym = name_in_code(ev).rsplit(".", 1)[-1]
+            if sym in all_syms:
+                spellings[no_case[ev.path], in_one_case(sym)].add(sym)
+    calls_at: dict[str, list[tuple[int, str]]] = {}
+    for path, lang in no_case.items():
+        code = without_comments_and_strings(sources_by_path[path], path, string=" " if lang == "vb" else None)
+        calls_at[path] = [(line, name) for line, name in calls_in_one_case(code or "", lang) if (lang, name) in spellings]
 
     lines_by_path: dict[str, list[str]] = {
         path: split_source_lines(src) for path, src in sources_by_path.items() if src
@@ -609,6 +624,9 @@ def extract_call_edges(
                 declared = False
                 if m_decl is not None:
                     decl_name = m_decl.group(1)
+                    if is_py_ev and not decl_name.isascii():  # to Python `ｆｏｏ` is `foo`
+                        from unicodedata import normalize
+                        decl_name = normalize("NFKC", decl_name)
                     if decl_name == own_short:
                         declared = True
                     elif not own_short.isascii():
@@ -622,6 +640,13 @@ def extract_call_edges(
                 if declared or own_is_itself:
                     ln_toks -= own_syms
             tokens |= ln_toks
+        calls = calls_at.get(ev.path, [])
+        for called in {name for _line, name in calls[bisect_left(calls, (ev.start_line, "")) : bisect_left(calls, (ev.end_line + 1, ""))]}:
+            spelled = spellings[no_case[ev.path], called]
+            here = {s for s in spelled if (s, ev.path) in sym_by_path_nonmethod or (s, ev.path) in sym_by_path_methods}
+            tokens -= spelled
+            if called != in_one_case(own_short):  # otherwise it calls itself
+                tokens |= here or spelled
         caller_file_idents = file_idents_by_path.get(ev.path, set())
 
         for tok in tokens:
@@ -941,8 +966,9 @@ def extract_ast_seam_edges(
     package precedence, method-scope isolation, and parameter/local/lambda/comprehension
     shadowing) and same-language-family fallback via hardened `extract_call_edges` for
     non-Python files. Returns `(out_edges, in_edges)`."""
-    sorted_known_paths = sorted(sources_by_path.keys())
-    known_paths_set = set(sorted_known_paths)
+    # An import is looked up with `/`, so `pkg\\helper.pyw` counts as `pkg/helper.pyw` here
+    known_paths_set = {p.replace("\\", "/") for p in sources_by_path}
+    sorted_known_paths = sorted(known_paths_set)
     by_path_name: dict[tuple[str, str], str] = {}
     py_events_by_path: dict[str, list[SkeletonEvent]] = defaultdict(list)
     non_py_events: list[SkeletonEvent] = []
@@ -953,7 +979,7 @@ def extract_ast_seam_edges(
     # Bind last definition in ascending line order (matches Python's runtime module binding!)
     for ev in sorted(events, key=lambda e: (e.path, e.start_line, e.event_id)):
         if ev.kind in callable_kinds:
-            by_path_name[(ev.path, _seam_short_name(ev))] = ev.event_id
+            by_path_name[(ev.path.replace("\\", "/"), _seam_short_name(ev))] = ev.event_id
         if Path(ev.path).suffix.lower() in (".py", ".pyw", ".pyi"):
             py_events_by_path[ev.path].append(ev)
         else:
@@ -971,8 +997,8 @@ def extract_ast_seam_edges(
 
     # 1) Exact AST parse ONCE per Python file
     fallback_py_events: list[SkeletonEvent] = []
-    for path, p_evs in sorted(py_events_by_path.items()):
-        src = sources_by_path.get(path, "")
+    for path, p_evs in sorted(((p.replace("\\", "/"), evs) for p, evs in py_events_by_path.items()), key=lambda item: item[0]):
+        src = sources_by_path.get(p_evs[0].path, "")
         try:
             tree = ast.parse(src)
         except (SyntaxError, RecursionError, ValueError, MemoryError):
