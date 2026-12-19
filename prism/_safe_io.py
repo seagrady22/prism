@@ -205,7 +205,7 @@ def ends_quietly(command: Callable[..., int]) -> Callable[..., int]:
             if not _reader_has_left(exc):
                 raise
             _silence_stdout()
-            return code
+            return code or 1  # part of the output reached nobody; a check's own finding stays
 
     return run
 
