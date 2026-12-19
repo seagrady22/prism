@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -167,6 +168,20 @@ def test_summary_cache_closes_its_database(tmp_path: Path, monkeypatch: pytest.M
             raise RuntimeError("boom")
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         opened[-1].execute("SELECT 1")
+
+
+def test_a_cache_that_another_prism_is_just_creating_opens(tmp_path: Path) -> None:
+    """SQLite does not wait when it switches to its write-ahead log, so the second of two servers did not start."""
+    db = tmp_path / "summary.sqlite3"
+    other = sqlite3.connect(db, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    done = threading.Timer(0.5, other.rollback)
+    done.start()
+    try:
+        SummaryBlockCache(db)
+    finally:
+        done.join()
+        other.close()
 
 
 def test_pocl_audacity_sqlite_minmaxrms_cache_and_negative_gap_runs(tmp_path: Path) -> None:

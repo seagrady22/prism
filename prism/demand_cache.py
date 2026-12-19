@@ -27,7 +27,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
@@ -649,7 +649,8 @@ class SummaryBlockCache:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         """Commit, then close: a connection's own ``with`` only commits, and Windows cannot delete an open file."""
         with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
+            with suppress(sqlite3.OperationalError):  # SQLite does not wait here for another Prism that does the same
+                conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             yield conn
 
