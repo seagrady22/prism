@@ -1606,8 +1606,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_help()
         return 0
     if raw[0] in ("-V", "--version"):
-        from prism import __version__
-        print(f"prism {__version__}")
+        from prism.mcp_server import SERVER_VERSION  # the package itself imports this file, so this would be a cycle
+
+        print(f"prism {SERVER_VERSION}")
         return 0
 
     cmd, rest = raw[0], raw[1:]
