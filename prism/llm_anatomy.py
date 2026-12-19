@@ -43,6 +43,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import files_below
 from prism.autocomplete import scan_open_triads
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -1792,7 +1793,7 @@ def audit_yaml_task_saturation(tasks_root: str | Path) -> dict[str, Any]:
     res_counts: Counter[str] = Counter()
     families: Counter[str] = Counter()
 
-    for fp in root_p.rglob("*"):
+    for fp in files_below(root_p):
         if not fp.is_file() or fp.suffix.lower() not in _YAML_SUFFIXES:
             continue
         rel = fp.relative_to(root_p).as_posix()

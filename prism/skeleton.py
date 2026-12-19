@@ -39,7 +39,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, read_text_file
+from prism._safe_io import _utf8_output, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
@@ -1943,7 +1943,7 @@ def _walk(path: Path) -> Iterator[Path]:
         return
     try:
         root_res = path.resolve()
-        candidates = sorted(path.rglob("*"))
+        candidates = sorted(files_below(path))
     except OSError:
         return
     for p in candidates:

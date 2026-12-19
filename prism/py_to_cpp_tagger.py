@@ -22,7 +22,7 @@ import pathlib
 import re
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import read_text_file
+from prism._safe_io import files_below, read_text_file
 from prism.recursive import POLES_12, compute_file_12x12_matrix, hermitian_purity
 from prism.skeleton import estimate_tokens
 
@@ -324,7 +324,7 @@ def tag_repo_for_py_to_cpp(
     else:
         all_rel = sorted(
             str(p.relative_to(root).as_posix())
-            for p in root.rglob("*")
+            for p in files_below(root)
             if p.is_file() and ".git" not in p.parts and "__pycache__" not in p.parts
         )
 

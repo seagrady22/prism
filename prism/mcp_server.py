@@ -38,7 +38,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
-from prism._safe_io import _utf8_output, _utf8_stdio
+from prism._safe_io import _utf8_output, _utf8_stdio, walk_folders
 from prism.audit_ledger import PrismAuditLedger
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -1369,7 +1369,7 @@ class PrismMCPServer:
         if not os.path.isdir(real):
             return [raw_path]
         found: list[str] = []
-        for dirpath, dirnames, filenames in os.walk(real, followlinks=False):
+        for dirpath, dirnames, filenames in walk_folders(real):
             rel_parts = set(Path(os.path.relpath(dirpath, real)).parts)
             inside_src = bool(rel_parts & _DIR_EXPAND_SOURCE_ANCESTORS)
             # Prune hidden/build/denied directories in-place before descending
