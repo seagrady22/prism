@@ -3800,6 +3800,7 @@ class PrismMCPServer:
         # Final hard safety clip if a single huge pinned entry still pushed past budget
         max_body_chars = max(256, body_budget * 4)
         pre_clip_bytes = len(body.encode("utf-8"))
+        body_clipped = False
         if pre_clip_bytes > max_body_chars:
             lines_clipped: list[str] = []
             used_bytes = 0
@@ -3811,6 +3812,14 @@ class PrismMCPServer:
                 used_bytes += ln_b
             body = "\n".join(lines_clipped) + "\n... [clipped to budget]"
             truncated = True
+            body_clipped = True
+            if included_ids and not blind_mode and skel_events and not pt_text:
+                kept_ids = [eid for eid in included_ids if eid in body]
+                dropped_ids = [eid for eid in included_ids if eid not in body]
+                if dropped_ids:
+                    included_ids = kept_ids
+                    existing_omitted = set(omitted_ids)
+                    omitted_ids = [*omitted_ids, *(eid for eid in dropped_ids if eid not in existing_omitted)]
             if thermo_meta is not None and pre_clip_bytes > 0:
                 clip_frac = min(1.0, max(0.0, used_bytes / pre_clip_bytes))
                 adj_ret = round(thermo_meta["retained_bits_pct"] * clip_frac, 2)
@@ -3857,6 +3866,7 @@ class PrismMCPServer:
             "savings_pct": savings_pct,
             "shared_bus_active": shared_bus_active,
             "truncated": truncated,
+            **({"body_clipped": True} if body_clipped else {}),
             "included_events": len(included_ids),
             "omitted_events": omitted_count,
             "omitted_event_ids": omitted_ids[:50],
@@ -3872,6 +3882,7 @@ class PrismMCPServer:
                 "compression_ratio": ratio,
                 "savings_pct": savings_pct,
                 "truncated": truncated,
+                **({"body_clipped": True} if body_clipped else {}),
                 "omitted_events": omitted_count,
                 "packet": packet,
             }

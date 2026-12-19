@@ -8,6 +8,7 @@ from typing import Any
 from prism import _tree_walk
 from prism._defects_flow import _PythonFlowState, _iter_func_body_nodes
 from prism._defects_regex import (
+    MAX_REDOS_PATTERN_CHARS,
     _PATH_PREFIX_HINTS,
     _RE_FUNCS,
     _UNANCHORED_RE_FUNCS,
@@ -321,7 +322,15 @@ def _check_call_regex_and_str(node: ast.Call, flow: _PythonFlowState) -> None:
                         "Non-raw string literal in regex contains `\\b` parsed as ASCII backspace `\\x08` instead of word boundary `r'\\b'`",
                         "isolated_hook_and_boundary_tests",
                     )
-            if _has_nested_quantifier_redos(pat_val) and not (
+            if len(pat_val) > MAX_REDOS_PATTERN_CHARS and any(q in pat_val for q in ("+", "*", "{")):
+                flow.add(
+                    "redos_pattern_too_long_to_analyze",
+                    "low",
+                    node.lineno,
+                    f"Regex pattern ({len(pat_val):,} chars > {MAX_REDOS_PATTERN_CHARS:,} cap) was skipped by static ReDoS analysis; verify complexity directly",
+                    "safe_eval_and_parsers",
+                )
+            elif _has_nested_quantifier_redos(pat_val) and not (
                 fn.attr in _UNANCHORED_RE_FUNCS and _is_tailfree_single_atomic_group(pat_val)
             ):
                 flow.add(
