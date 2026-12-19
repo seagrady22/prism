@@ -803,6 +803,7 @@ struct Lexer {
                     if (col > 0u) return PRISM_ERR_UNSUPPORTED;
                     ++pos;
                     advance_newline();
+                    if (pos >= len) return PRISM_ERR_UNSUPPORTED;
                     continue;
                 }
                 if (saw_sp && saw_tab) return PRISM_ERR_UNSUPPORTED;
@@ -855,6 +856,7 @@ struct Lexer {
                 ++pos;
                 if (pos >= len || (src[pos] != '\r' && src[pos] != '\n')) return PRISM_ERR_UNSUPPORTED;
                 advance_newline();
+                if (pos >= len) return PRISM_ERR_UNSUPPORTED;
                 continue;
             }
 
@@ -863,7 +865,7 @@ struct Lexer {
                 if (fstr_stack.len > 0 && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                 advance_newline();
                 if (paren_depth == 0 && (fstr_stack.len == 0)) {
-                    if (saw_non_ws_on_logical_line && !is_eval_mode) {
+                    if (saw_non_ws_on_logical_line) {
                         if (!emit(TokKind::NEWLINE, s0, static_cast<uint32_t>(pos), l0, l0)) return PRISM_ERR_NOMEM;
                     }
                     at_line_start = true;

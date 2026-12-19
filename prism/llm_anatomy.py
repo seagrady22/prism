@@ -44,6 +44,8 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from prism import _native_loader
+
 from prism.autocomplete import scan_open_triads
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -580,9 +582,7 @@ def extract_llm_skeleton(
                 else:
                     # Keep _ast_cache lazy when Stage 4 C++20 is loaded so extract_python_skeleton
                     # hits native C++20 directly instead of eagerly paying Python ast.parse() up front.
-                    from prism._native_loader import get_stage4_lib
-
-                    if get_stage4_lib() is None:
+                    if _native_loader.get_stage4_lib() is None:
                         try:
                             tree = ast.parse(source, filename=path)
                         except (SyntaxError, ValueError):

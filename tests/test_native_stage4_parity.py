@@ -478,6 +478,10 @@ def test_stage5_fuzz_regressions_and_depth_fallback(monkeypatch):
         "pkg/cr_noqa.py": "import yaml\ryaml.load(x)  # noqa: S506\r",
         "pkg/deep_tar.py": "import tarfile\ndef f(x=" + "+".join(["1"] * 258) + "):\n    tarfile.open(x).extractall()\n",
         "pkg/good_yaml.py": "import yaml\na = yaml.load(x)\nb = yaml.load(y)\n",
+        "pkg/eval_nl.py": "import sys\ndef f(x: 'int\\n+ 1'):\n    if x is sys.exc_info()[1]:\n        raise\n",
+        "pkg/eval_cr.py": "import sys\ndef f(x: 'int\\r+ 1'):\n    if x is sys.exc_info()[1]:\n        raise\n",
+        "pkg/eval_ff.py": "import sys\ndef f(x: 'int\\n\\f+ 1'):\n    if x is sys.exc_info()[1]:\n        raise\n",
+        "pkg/eval_bs_eof.py": "import sys\ndef f(x: '\\nint \\\\\\r'):\n    if x is sys.exc_info()[1]:\n        raise\n",
     }
     if sys.version_info < (3, 12):
         fb_cases["pkg/pep701_cmt.py"] = "x = f'{a # c\n + 1}'\n"
@@ -493,6 +497,10 @@ def test_stage5_fuzz_regressions_and_depth_fallback(monkeypatch):
         assert last_st["pkg/bom_yaml.py"] != 0
         assert last_st["pkg/bs_ind.py"] != 0
         assert last_st["pkg/cr_noqa.py"] != 0
+        assert last_st["pkg/eval_nl.py"] != 0
+        assert last_st["pkg/eval_cr.py"] != 0
+        assert last_st["pkg/eval_ff.py"] != 0
+        assert last_st["pkg/eval_bs_eof.py"] != 0
         if sys.version_info < (3, 12):
             assert last_st["pkg/pep701_cmt.py"] != 0
             assert last_st["pkg/pep701_bs.py"] != 0
@@ -530,6 +538,7 @@ def test_stage5_fuzz_regressions_and_depth_fallback(monkeypatch):
     imp_cases = [
         ("pkg/sub/__init__.py", "from . import mod\nfrom .. import top\nfrom . import *\nfrom ...out import x\n"),
         ("pkg/ctrl.py", "try:\n    import a\nexcept Exception:\n    import b\nelse:\n    import c\nfinally:\n    import d\nmatch z:\n    case 1:\n        import e\n"),
+        ("pkg/a.b.", "from . import sib\n"),
         ("pkg/bad_exc.py", "try:\n    import a\nexcept e := ValueError:\n    pass\n"),
     ]
     if sys.version_info >= (3, 11):

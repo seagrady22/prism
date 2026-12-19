@@ -25,7 +25,8 @@ from typing import Any
 from prism import _native_loader
 from prism._defects_regex import _comment_noqa_s506_lines
 from prism.defects import scan_python_defects
-from prism.skeleton import extract_python_skeleton
+from prism.eidophone import _extract_py_imports_ast, _extract_py_imports_batch_stage4_native
+from prism.skeleton import extract_python_skeleton, extract_skeleton
 from prism.skeleton_types import strip_py_comments
 
 
@@ -231,8 +232,14 @@ def _gen_lexer_torture(rng: random.Random) -> str:
     if mode == 5:
         # Eval-mode annotation strings in function signatures (with sys.exc_info()[1] bare raise to trigger eval-ann!)
         lead = rng.choice(["", " ", "  ", "\t", "\f", " \f", "\f ", "\n", " \n", "#c\n", "  #c\n", "\f#c\n", "\ufeff", "\\\n", " \\\n"])
-        ann_body = rng.choice(["int", "int | None", "list[int]", "x + y", "1\n2", "t'a'", "f'{x}'", "int\n int", "int\n#c\n", "int\n  ", "int\n\f", "int\n\f ", "int\n \f", "int \\\n+ str", "int \\"])
-        trail = rng.choice(["", " ", "  ", "\t", "\f", "\n", "\n  ", "\n  #c\n", "\n\f", "\n\f  ", "\n \f", "\r\n", "\r"])
+        ann_body = rng.choice([
+            "int", "int | None", "list[int]", "x + y", "1\n2", "t'a'", "f'{x}'",
+            "int\n int", "int\n#c\n", "int\n# c", "int\n+ 1", "int\r+ 1", "int\n\f+ 1",
+            "int\n#c\n+ 1", "int\n  + 1", "int\n  #c\n+ 1", "int\n  ", "int\n\f",
+            "int\n\f ", "int\n \f", "int \\\n+ str", "int \\", "int #c\n  ",
+            "u'a' f'{x}'", "f'{x}' u'a'", "(int\n+ 1)", "int; str",
+        ])
+        trail = rng.choice(["", " ", "  ", "\t", "\f", "\n", "\n  ", "\n  #c\n", "\n\f", "\n\f  ", "\n \f", "\r\n", "\r", "\n+ 1"])
         ann = (lead + ann_body + trail)
         # Use repr so escapes remain literal inside Python source string
         return f"{bom}import sys{eol}def f(x: {ann!r}):{eol}    if x is sys.exc_info()[1]:{eol}        raise{eol}"
@@ -260,7 +267,8 @@ def _gen_lexer_torture(rng: random.Random) -> str:
         lit = rng.choice([
             "'\\x00'", "b'\\x00'", "'\\ud800'", "'\\u0041'", "'\\U0001f600'",
             "'\\N{SNOWMAN}'", "'\\101'", "'\\777'", "r'\\'", "r'\\\\'",
-            "b'é'", "u'\\u00e9'", "ur'a'", "br'a\\n'", "rb'a\\n'", "'''a\r\nb'''",
+            "b'é'", "u'\\u00e9'", "U'\\u00e9'", "u'a' 'b'", "'a' u'b'", "U'a' 'b'",
+            "u'a' f'{x}'", "f'{x}' u'a'", "ur'a'", "br'a\\n'", "rb'a\\n'", "'''a\r\nb'''",
             '"""a\rb"""', "'\\x1f'", "'\\x7f'", "'\\a\\b\\f\\n\\r\\t\\v'",
             "'\x00'", "'a' 'b'", "'a'\n'b'", "(\n  'a' # c\n  'b'\n)",
         ])
@@ -379,6 +387,14 @@ def _check_one(lib: Any, hf: int, src: str, idx: int, stats: dict[str, int], mis
             if nat_s != py_s:
                 mismatches.append(f"[#{idx} skeleton MISMATCH]\nsrc={src!r}\nnat={nat_s!r}\npy ={py_s!r}")
                 return
+            if src.startswith("\ufeff"):
+                nat_es = extract_skeleton(src, "fuzz.py")
+                os.environ["PRISM_DISABLE_NATIVE"] = "1"
+                py_es = extract_skeleton(src, "fuzz.py")
+                os.environ.pop("PRISM_DISABLE_NATIVE", None)
+                if nat_es != py_es:
+                    mismatches.append(f"[#{idx} extract_skeleton BOM MISMATCH]\nsrc={src!r}\nnat={nat_es!r}\npy ={py_es!r}")
+                    return
 
 
 def main() -> int:
@@ -406,11 +422,73 @@ def main() -> int:
         if len(mismatches) >= args.max_failures:
             break
 
+    # 4) Differential fuzz prism_extract_py_imports_raw_batch vs _extract_py_imports_ast
+    imp_stmts = [
+        "import os", "import os as o", "import a.b.c", "import os, sys as s",
+        "from . import a", "from . import a as b, c", "from . import *", "from .. import a",
+        "from ..sub import a, b as c", "from ...deep.x import y", "from pkg import *",
+        "from pkg.sub import a, b", "from __future__ import annotations", "import a; import b",
+        "from . import (\n  a,\n  b as c,\n)",
+    ]
+    imp_rels = [
+        "mod.py", "__init__.py", "pkg/__init__.py", "pkg/mod.py",
+        "pkg/sub/deep/mod.py", "pkg/a.b.py", "pkg/a.b.", "pkg/.hidden.py", "pkg/.py", "foo.",
+    ]
+
+    def _gen_imp_block(d: int = 0) -> list[str]:
+        ind = "    " * d
+        lines: list[str] = []
+        for _ in range(rng.randint(1, 3)):
+            if d < 2 and rng.random() < 0.55:
+                kind = rng.choice(["if", "for", "while", "def", "async_def", "class", "with", "try", "match"] + (["try_star"] if sys.version_info >= (3, 11) else []))
+                if kind == "if":
+                    lines.extend([f"{ind}if cond:", *_gen_imp_block(d + 1)])
+                    if rng.random() < 0.5:
+                        lines.extend([f"{ind}else:", *_gen_imp_block(d + 1)])
+                elif kind in ("for", "while"):
+                    hdr = "for x in xs:" if kind == "for" else "while cond:"
+                    lines.extend([f"{ind}{hdr}", *_gen_imp_block(d + 1)])
+                    if rng.random() < 0.4:
+                        lines.extend([f"{ind}else:", *_gen_imp_block(d + 1)])
+                elif kind in ("def", "async_def", "class"):
+                    hdr = f"{'async ' if kind == 'async_def' else ''}def fn{rng.randint(0,9)}():" if kind != "class" else f"class C{rng.randint(0,9)}:"
+                    lines.extend([f"{ind}{hdr}", *_gen_imp_block(d + 1)])
+                elif kind == "with":
+                    lines.extend([f"{ind}with ctx():", *_gen_imp_block(d + 1)])
+                elif kind in ("try", "try_star"):
+                    kw = "except*" if kind == "try_star" else "except"
+                    lines.extend([f"{ind}try:", *_gen_imp_block(d + 1), f"{ind}{kw} ValueError:", *_gen_imp_block(d + 1)])
+                    if rng.random() < 0.5:
+                        lines.extend([f"{ind}{kw} TypeError:", *_gen_imp_block(d + 1)])
+                    if kind == "try" and rng.random() < 0.5:
+                        lines.extend([f"{ind}else:", *_gen_imp_block(d + 1)])
+                    if rng.random() < 0.5:
+                        lines.extend([f"{ind}finally:", *_gen_imp_block(d + 1)])
+                elif kind == "match":
+                    lines.extend([f"{ind}match x:", f"{ind}    case 1:", *_gen_imp_block(d + 2), f"{ind}    case _:", *_gen_imp_block(d + 2)])
+            else:
+                st = rng.choice(imp_stmts)
+                lines.extend(ind + sl for sl in st.splitlines())
+        return lines or [f"{ind}pass"]
+
+    imp_items = [(f"d{j}/{rng.choice(imp_rels)}", "\n".join(_gen_imp_block(0)) + "\n") for j in range(max(100, args.iters // 10))]
+    imp_nat = _extract_py_imports_batch_stage4_native(imp_items) or {}
+    imp_ok = 0
+    for rel, isrc in imp_items:
+        py_imp = _extract_py_imports_ast(isrc, rel)
+        if rel not in imp_nat:
+            mismatches.append(f"[imports unexpected fallback] {rel}\nsrc={isrc!r}")
+            break
+        imp_ok += 1
+        if imp_nat[rel] != py_imp:
+            mismatches.append(f"[imports MISMATCH] {rel}\nnat={imp_nat[rel]!r}\npy ={py_imp!r}\nsrc={isrc!r}")
+            break
+
     print(
         f"Python {sys.version.split()[0]} seed={args.seed} "
         f"total={stats['total']} def_ok={stats['def_ok']} def_fb={stats['def_fb']} def_inv_rej={stats['def_inv_rejected']} "
         f"skl_ok={stats['skl_ok']} skl_fb={stats['skl_fb']} skl_inv_rej={stats['skl_inv_rejected']} "
-        f"mismatches={len(mismatches)}"
+        f"imp_ok={imp_ok}/{len(imp_items)} mismatches={len(mismatches)}"
     )
     for m in mismatches:
         print("--- MISMATCH ---")

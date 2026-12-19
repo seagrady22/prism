@@ -12,6 +12,7 @@
 #include "ast_defects.hpp"
 #include "ast_skeleton.hpp"
 #include "py_emit_tape.hpp"
+#include "py_imports.hpp"
 
 namespace {
 
@@ -568,6 +569,115 @@ static int sweep_tarfile_and_stage4_oom() {
             }
             if (fails > 0) rc = 1;
             else std::printf("[stage4_seam] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", sm_allocs, sm_allocs);
+        }
+    }
+    // 5) Stage 5 Python import extraction sweep (multi-file relative + try/except*/match + syntax fallback)
+    {
+        const std::string p0 = "pkg/sub/mod.py";
+        const std::string s0 =
+            "import os, sys as s\n"
+            "from ..core import util, helper as h\n"
+            "from . import sibling, *\n"
+            "from . import *\n"
+            "def f():\n"
+            "    from json import loads\n";
+        const std::string p1 = "pkg/ctrl.py";
+        const std::string s1 =
+            "try:\n    import a\nexcept* ValueError:\n    import b\nelse:\n    import c\nfinally:\n    import d\n"
+            "match x:\n    case 1:\n        import e\n";
+        const std::string p2 = "pkg/bad.py";
+        const std::string s2 = "def (:\n";
+        const std::string p3 = "pkg/a.b.";
+        const std::string s3 = "from . import sib\n";
+        auto pb = [](const std::string& x) { return PrismBytes{reinterpret_cast<const uint8_t*>(x.data()), x.size()}; };
+        PrismRawPyFileIn files[4] = {
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(p0), pb(s0)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(p1), pb(s1)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(p2), pb(s2)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(p3), pb(s3)},
+        };
+        uint8_t fst[4]{9, 9, 9, 9};
+        st = {false, 0, 0};
+        PrismPyImportBatchOut ib{}; ib.struct_size = sizeof(ib);
+        PrismStatus bim = prism::py::extract_py_imports_raw_batch(files, 4, &ib, fst);
+        size_t imp_allocs = st.count;
+        size_t imp_cnt = ib.count;
+        if (ib.items) prism::rt::free_bytes(ib.items);
+        if (ib.str_buf) prism::rt::free_bytes(ib.str_buf);
+        if (bim != PRISM_OK || imp_allocs == 0 || imp_cnt == 0 || fst[2] != 1u || fst[3] != 0u) {
+            std::fprintf(stderr, "[stage5_imports] bad baseline: st=%d allocs=%zu cnt=%zu fst2=%u fst3=%u\n",
+                         static_cast<int>(bim), imp_allocs, imp_cnt, fst[2], fst[3]);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < imp_allocs; ++i) {
+                st = {true, i, 0};
+                ib = {}; ib.struct_size = sizeof(ib);
+                std::memset(fst, 9, sizeof(fst));
+                PrismStatus s = prism::py::extract_py_imports_raw_batch(files, 4, &ib, fst);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || ib.items != nullptr || ib.str_buf != nullptr || ib.count != 0 || ib.str_len != 0) {
+                    std::fprintf(stderr, "[stage5_imports] OOM LEAK/DIRTY at #%zu/%zu: st=%d items=%p cnt=%zu\n",
+                                 i, imp_allocs, static_cast<int>(s), static_cast<void*>(ib.items), ib.count);
+                    ++fails;
+                }
+                if (ib.items) prism::rt::free_bytes(ib.items);
+                if (ib.str_buf) prism::rt::free_bytes(ib.str_buf);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage5_imports] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", imp_allocs, imp_allocs);
+        }
+    }
+
+    // 6) Stage 5 per-file depth_exceeded fallback + cap-deferral batch sweep
+    {
+        const std::string gp = "pkg/good.py";
+        const std::string gs = "import yaml\na = yaml.load(x)\nb = yaml.load(y)\n";
+        const std::string dp = "pkg/deep_tar.py";
+        std::string dexpr;
+        for (int i = 0; i < 257; ++i) dexpr += "1+";
+        dexpr += "1";
+        const std::string ds = "import tarfile\ndef f(x=" + dexpr + "):\n    tarfile.open(x).extractall()\n";
+        prism::py::OwnedPrismTape gt, dt;
+        st = {false, 0, 0};
+        if (prism::py::parse_py_to_owned_tape({reinterpret_cast<const uint8_t*>(gp.data()), gp.size()},
+                                              {reinterpret_cast<const uint8_t*>(gs.data()), gs.size()},
+                                              PRISM_PARSE_FLAG_DEFECTS, 0u, gt) != PRISM_OK ||
+            prism::py::parse_py_to_owned_tape({reinterpret_cast<const uint8_t*>(dp.data()), dp.size()},
+                                              {reinterpret_cast<const uint8_t*>(ds.data()), ds.size()},
+                                              PRISM_PARSE_FLAG_DEFECTS, 0u, dt) != PRISM_OK) {
+            std::fprintf(stderr, "[stage5_depth_batch] failed to parse baseline fixtures\n");
+            return 1;
+        }
+        PrismAstTape tapes[2] = {gt.tape, dt.tape};
+        uint8_t fst[2]{9, 9};
+        st = {false, 0, 0};
+        PrismDefectBatchOut out{}; out.struct_size = sizeof(out);
+        PrismStatus base = prism::ast_def::scan_python_defects_tape_batch_ex(tapes, 2, 1u, &out, fst);
+        size_t allocs = st.count;
+        size_t cnt = out.count;
+        free_batch(&out);
+        if (base != PRISM_OK || allocs == 0 || cnt != 2u || fst[0] != 0u || fst[1] != 1u) {
+            std::fprintf(stderr, "[stage5_depth_batch] bad baseline: st=%d allocs=%zu cnt=%zu fst=%u,%u\n",
+                         static_cast<int>(base), allocs, cnt, fst[0], fst[1]);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < allocs; ++i) {
+                st = {true, i, 0};
+                out = {}; out.struct_size = sizeof(out);
+                std::memset(fst, 9, sizeof(fst));
+                PrismStatus s = prism::ast_def::scan_python_defects_tape_batch_ex(tapes, 2, 1u, &out, fst);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || out.items != nullptr || out.str_buf != nullptr || out.count != 0 || out.str_len != 0) {
+                    std::fprintf(stderr, "[stage5_depth_batch] OOM LEAK/DIRTY at #%zu/%zu: st=%d items=%p cnt=%zu\n",
+                                 i, allocs, static_cast<int>(s), static_cast<void*>(out.items), out.count);
+                    ++fails;
+                }
+                free_batch(&out);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage5_depth_batch] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", allocs, allocs);
         }
     }
     return rc;
