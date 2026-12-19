@@ -1,14 +1,17 @@
 """Workers start and stop the same way on Windows and POSIX. Harmless stand-ins: no AI tool is called."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -692,6 +695,42 @@ def test_a_batch_file_gets_its_arguments_unchanged_on_windows(tmp_path: Path, mo
     broker.add_node("N1", "t", agent="claude")
     assert broker.dispatch_node("N1", timeout=60)["status"] == "done"
     assert '[["-p", "--output-format", "text"]' in broker.nodes["N1"].output_tail
+
+
+def test_a_worker_gets_a_network_folder_by_its_drive_letter(monkeypatch: pytest.MonkeyPatch) -> None:
+    r"""Prism resolves ``Z:\shop`` to ``\\server\share\shop``. Started there, ``cmd.exe`` goes to the Windows folder instead."""
+    started: list[dict[str, object]] = []
+    workers = Workers()
+    workers._job = None
+
+    def no_such_library(name: str) -> None:
+        raise OSError(f"{name} not found")
+
+    monkeypatch.setattr(ctypes, "WinDLL", no_such_library, raising=False)
+    assert _workers._network_drives() == []
+    monkeypatch.setattr(_workers, "_WINDOWS", True)
+    monkeypatch.setattr(_workers, "_network_drives", lambda: [("X:", r"\\server\crew\north"), ("Y:", r"\\server\sha"), ("Z:", r"\\Server\Share")])
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **options: started.append(options) or SimpleNamespace(returncode=0))
+    for argv in (["tool.exe"], '"tool.cmd"'):  # resolve_argv returns text for a batch file
+        for folder, letter in ((r"\\server\share\shop\src", r"Z:\shop\src"), (r"\\SERVER\crew\north", "X:\\"), (r"C:\shop", r"C:\shop")):
+            workers.start(argv, cwd=folder)
+            assert started.pop()["cwd"] == letter
+        workers.start(argv)
+        assert "cwd" not in started.pop()
+    workers.start(["tool.exe"], cwd=r"\\server\shared\shop")  # no letter, and this one can work there without
+    assert started.pop()["cwd"] == r"\\server\shared\shop"
+    with pytest.raises(OSError, match=re.escape(r'net use * "\\server\shared"')):
+        workers.start('"tool.cmd"', cwd=r"\\server\shared\shop")
+    assert started == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="runs a real batch file")
+def test_a_batch_file_works_in_the_project_not_in_the_windows_folder(tmp_path: Path) -> None:
+    tool = _touch(tmp_path / "where.cmd", "@cd\r\n")
+    proc = Workers().start(resolve_argv([str(tool)]), cwd="\\\\?\\" + str(tmp_path), stdout=subprocess.PIPE, encoding="oem")
+    assert os.path.samefile(proc.communicate(timeout=60)[0].strip(), tmp_path)
+    for letter, folder in _workers._network_drives():  # those of this PC, if it has any
+        assert re.fullmatch("[A-Z]:", letter) and folder.startswith("\\\\")
 
 
 def test_split_windows_handles_list2cmdline_roundtrips_and_unclosed_backslashes() -> None:

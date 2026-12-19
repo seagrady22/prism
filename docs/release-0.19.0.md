@@ -27,6 +27,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Windows paths in text:** when `prism replay` starts a second worker, it knows which files the first one used. The prompt linter counts `src\Pay.cs` as a named file. Both knew only `/`.
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
 - **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism. Claude Code has PowerShell next to Bash on Windows, and its workers may now use both.
+- **Network drives:** a worker that is a batch file now works in the project when that lies on a network drive. It used to work in the Windows folder, which is where `cmd.exe` goes when it is started in `\\server\share`. And a project opened as `\\?\C:\shop`, the way some programs spell it, is read like any other: `prism .` found nothing there.
 - **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction. `python -m prism` no longer runs a `secrets.py`, `random.py` or `lab` folder of the project in place of Python's and Prism's own.
 - **When git can't read a project,** for example because another account owns the folder, the commands say why. They used to show an empty history.
 - **Python 3.15, 32-bit Python and Windows on ARM** work too.

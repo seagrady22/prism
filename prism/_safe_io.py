@@ -78,6 +78,34 @@ def _allow_long_paths() -> None:
         pass
 
 
+def _plain_form(folder: str) -> str:
+    r"""``\\?\C:\shop`` as ``C:\shop``, and ``\\?\UNC\server\share`` as ``\\server\share``, if that is the same folder."""
+    if folder[:8].upper() == "\\\\?\\UNC\\":
+        plain = "\\\\" + folder[8:]
+    elif folder.startswith("\\\\?\\") and folder[5:7] == ":\\":
+        plain = folder[4:]
+    else:
+        return folder
+    try:
+        return plain if os.path.samefile(folder, plain) else folder
+    except OSError:
+        return folder  # too long, or a name that only the first form can spell
+
+
+def _leave_the_long_form() -> None:
+    r"""Go on in ``C:\shop`` if this was started in ``\\?\C:\shop``, which is how Rust's ``canonicalize`` spells a folder.
+
+    There Windows takes ``.`` and ``..`` for names, and finds nothing.
+    """
+    here = os.getcwd() if os.name == "nt" else ""
+    plain = _plain_form(here)
+    if plain != here:
+        try:
+            os.chdir(plain)
+        except OSError:
+            pass
+
+
 def _start_programs_from_path_only() -> None:
     """Keep Windows from starting a ``git.exe`` that lies in the project: it looks in the current folder before PATH.
 
@@ -200,6 +228,7 @@ def _utf8_output() -> None:
     What else a command needs from Windows is set here too, since every command passes through.
     """
     _start_programs_from_path_only()
+    _leave_the_long_form()
     _mend_folder_arguments()
     _expand_arguments()
     for stream in (sys.stdout, sys.stderr):

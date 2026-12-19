@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from prism._safe_io import _plain_form
+
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="only Windows has this limit")
 
 PRISM_ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +41,37 @@ def test_commands_read_a_file_with_a_long_path(project: Path) -> None:
     assert "::far" in _run(project, "prism", ".")
     assert "(2 files" in _run(project, "prism", "xray", ".")
     assert "far" in _run(project, "prism", "primes", ".")  # one unreadable file used to stop this one
+
+
+def test_a_project_opened_in_the_long_form_is_read_like_any_other(project: Path) -> None:
+    r"""Rust's ``canonicalize`` returns ``\\?\C:\shop``. A program started in a folder of that form finds neither ``.`` nor ``..``."""
+    opened = Path("\\\\?\\" + str(project))
+    for argv in (["prism", "."], ["prism", f"..\\{project.name}\\app.py"], ["prism", f"..\\{project.name}\\*.py"], ["prism", "mcp-config"]):
+        assert _run(opened, *argv) == _run(project, *argv)
+
+
+def test_a_folder_only_the_long_form_can_spell_is_not_mistaken_for_its_neighbour(tmp_path: Path) -> None:
+    shop = "\\\\?\\" + str(tmp_path / "shop")
+    os.mkdir(shop)
+    os.mkdir(shop + ".")  # Windows drops a dot at the end, so C:\shop. is C:\shop
+    try:
+        assert _plain_form(shop) == str(tmp_path / "shop")
+        assert _plain_form(shop + ".") == shop + "."
+        assert _plain_form(str(tmp_path)) == str(tmp_path)
+    finally:
+        os.rmdir(shop + ".")
+
+
+def test_a_network_folder_in_the_long_form_is_the_one_on_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No server is asked here: the answer Windows would give is made up."""
+    monkeypatch.setattr(os.path, "samefile", lambda one, other: True)
+    assert _plain_form(r"\\?\UNC\server\share\shop") == r"\\server\share\shop"
+
+    def out_of_reach(one: str, other: str) -> bool:
+        raise FileNotFoundError(one)
+
+    monkeypatch.setattr(os.path, "samefile", out_of_reach)
+    assert _plain_form(r"\\?\UNC\server\share\shop") == r"\\?\UNC\server\share\shop"
 
 
 def test_the_server_reads_a_file_with_a_long_path(project: Path) -> None:
