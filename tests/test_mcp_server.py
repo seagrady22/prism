@@ -1403,6 +1403,7 @@ def test_canonical_prism_skill_contract() -> None:
     assert len(lines) <= 40, f"SKILL.md too long: {len(lines)} lines (> 40)"
     assert len(text) < 3500, f"SKILL.md too large: {len(text)} chars (>= 3500)"
     for required in (
+        "mcp__prism__*",  # `prism mcp-config` names the server `prism`
         "prism_skeleton",
         "prism_hydrate",
         "prism_session",

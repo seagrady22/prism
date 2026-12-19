@@ -22,7 +22,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Links between files** are found. On Windows, imports used to lead nowhere.
 - **C#, Java, PowerShell, VBA, Delphi and many more:** `prism focus`, `prism furnace` and the tag team see the programming languages that the map reads.
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
-- **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism.
+- **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism. Claude Code has PowerShell next to Bash on Windows, and its workers may now use both.
 - **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction.
 - **When git can't read a project,** for example because another account owns the folder, the commands say why. They used to show an empty history.
 - **Python 3.15, 32-bit Python and Windows on ARM** work too.
