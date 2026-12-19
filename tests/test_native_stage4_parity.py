@@ -62,6 +62,10 @@ def _instrument_stage4(monkeypatch, lib):
         "posture": 0,
         "imports_raw_batch": 0,
         "imports_files_native": 0,
+        "fused_parse": 0,
+        "fused_skel": 0,
+        "fused_defects": 0,
+        "fused_imports": 0,
     }
     orig_d = lib.prism_scan_python_defects_raw_batch
     orig_sk = lib.prism_extract_python_skeleton_raw
@@ -70,6 +74,10 @@ def _instrument_stage4(monkeypatch, lib):
     orig_s3k = lib.prism_extract_python_skeleton_tape
     orig_po = lib.prism_assess_security_posture
     orig_imp = getattr(lib, "prism_extract_py_imports_raw_batch", None)
+    orig_fp = getattr(lib, "prism_parse_py_batch_fused", None)
+    orig_fsk = getattr(lib, "prism_batch_extract_skeleton", None)
+    orig_fdf = getattr(lib, "prism_batch_scan_defects", None)
+    orig_fim = getattr(lib, "prism_batch_extract_imports", None)
 
     def wrap_d(files, file_count, max_findings, out, status_arr):
         counts["defects_raw_batch"] += 1
@@ -123,6 +131,26 @@ def _instrument_stage4(monkeypatch, lib):
                 counts["imports_files_native"] += sum(1 for i in range(file_count) if status_arr[i] == 0)
             return st
         monkeypatch.setattr(lib, "prism_extract_py_imports_raw_batch", wrap_imp)
+    if orig_fp is not None:
+        def wrap_fp(*args):
+            counts["fused_parse"] += 1
+            return orig_fp(*args)
+        monkeypatch.setattr(lib, "prism_parse_py_batch_fused", wrap_fp)
+    if orig_fsk is not None:
+        def wrap_fsk(*args):
+            counts["fused_skel"] += 1
+            return orig_fsk(*args)
+        monkeypatch.setattr(lib, "prism_batch_extract_skeleton", wrap_fsk)
+    if orig_fdf is not None:
+        def wrap_fdf(*args):
+            counts["fused_defects"] += 1
+            return orig_fdf(*args)
+        monkeypatch.setattr(lib, "prism_batch_scan_defects", wrap_fdf)
+    if orig_fim is not None:
+        def wrap_fim(*args):
+            counts["fused_imports"] += 1
+            return orig_fim(*args)
+        monkeypatch.setattr(lib, "prism_batch_extract_imports", wrap_fim)
     return counts
 
 
@@ -429,7 +457,8 @@ def test_stage4_run_repo_xray_parity(monkeypatch, target, max_files):
     monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
     monkeypatch.delenv("PRISM_ENABLE_STAGE3_TAPE", raising=False)
     nat = run_repo_xray(root, max_files=max_files)
-    assert counts["defects_raw_batch"] >= 1
+    assert counts["fused_parse"] >= 1 or counts["defects_raw_batch"] >= 1
+    assert counts["fused_defects"] >= 1 or counts["defects_raw_batch"] >= 1
     assert counts["posture"] >= 1
     assert counts["defects_s3_tape"] == 0
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")

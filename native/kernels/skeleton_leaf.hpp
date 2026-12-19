@@ -177,30 +177,42 @@ inline bool stem_word_buf(ByteSpan word, uint8_t* out_buf, size_t out_cap, size_
     return true;
 }
 
-inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
-    *ok = true;
-    if (src.len == 0) return 0.0;
-
-    // Fast hash-set of unique lowercased words backed by a single contiguous arena (no full-file copy).
+struct NoveltyScratch {
     struct HashSlot {
         uint64_t hash;
         uint32_t off;
         uint32_t len;
-        uint8_t used;
+        uint32_t gen;
     };
-    size_t cap = 256u;
-    size_t mask = cap - 1u;
-    HashSlot* table = static_cast<HashSlot*>(prism::rt::alloc_bytes(cap * sizeof(HashSlot)));
-    if (!table) { *ok = false; return 0.0; }
-    prism::rt::mem_set(table, 0, cap * sizeof(HashSlot));
+    HashSlot* table = nullptr;
+    size_t cap = 0;
+    uint32_t cur_gen = 0;
     Buf<uint8_t> arena;
-    if (!arena.reserve(src.len < 4096u ? src.len : 4096u)) {
-        prism::rt::free_bytes(table);
-        *ok = false;
-        return 0.0;
+    Buf<uint8_t> heap_w;
+
+    ~NoveltyScratch() noexcept {
+        if (table) prism::rt::free_bytes(table);
     }
 
-    auto grow_table = [&]() noexcept -> bool {
+    bool reset_gen() noexcept {
+        if (cap == 0) {
+            cap = 256u;
+            table = static_cast<HashSlot*>(prism::rt::alloc_bytes(cap * sizeof(HashSlot)));
+            if (!table) { cap = 0; return false; }
+            prism::rt::mem_set(table, 0, cap * sizeof(HashSlot));
+            cur_gen = 1u;
+        } else {
+            ++cur_gen;
+            if (cur_gen == 0u) {
+                prism::rt::mem_set(table, 0, cap * sizeof(HashSlot));
+                cur_gen = 1u;
+            }
+        }
+        arena.clear();
+        return true;
+    }
+
+    bool grow() noexcept {
         size_t ncap = cap * 2u;
         if (ncap <= cap || ncap > (size_t(-1) / sizeof(HashSlot))) return false;
         HashSlot* nt = static_cast<HashSlot*>(prism::rt::alloc_bytes(ncap * sizeof(HashSlot)));
@@ -208,23 +220,27 @@ inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
         prism::rt::mem_set(nt, 0, ncap * sizeof(HashSlot));
         size_t nmask = ncap - 1u;
         for (size_t s = 0; s < cap; ++s) {
-            if (!table[s].used) continue;
+            if (table[s].gen != cur_gen) continue;
             size_t slot = static_cast<size_t>(table[s].hash) & nmask;
-            while (nt[slot].used) slot = (slot + 1u) & nmask;
+            while (nt[slot].gen == cur_gen) slot = (slot + 1u) & nmask;
             nt[slot] = table[s];
         }
         prism::rt::free_bytes(table);
         table = nt;
         cap = ncap;
-        mask = nmask;
         return true;
-    };
+    }
+};
 
+inline double novelty_crest_bytes_scratch(ByteSpan src, NoveltyScratch& sc, bool* ok) noexcept {
+    *ok = true;
+    if (src.len == 0) return 0.0;
+    if (!sc.reset_gen()) { *ok = false; return 0.0; }
+    size_t mask = sc.cap - 1u;
     size_t total_kept = 0;
     size_t long_kept = 0;
     size_t unique_kept = 0;
     uint8_t stack_w[128];
-    Buf<uint8_t> heap_w;
     size_t i = 0;
     while (i < src.len) {
         const uint8_t c = src.ptr[i];
@@ -235,8 +251,8 @@ inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
             if (wlen >= 3u) {
                 uint8_t* wp = stack_w;
                 if (wlen > sizeof(stack_w)) {
-                    if (!heap_w.reserve(wlen)) { prism::rt::free_bytes(table); *ok = false; return 0.0; }
-                    wp = heap_w.data;
+                    if (!sc.heap_w.reserve(wlen)) { *ok = false; return 0.0; }
+                    wp = sc.heap_w.data;
                 }
                 uint64_t h = 14695981039346656037ULL;
                 for (size_t k = 0; k < wlen; ++k) {
@@ -248,14 +264,15 @@ inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
                 if (!is_common_stop(ByteSpan{wp, wlen})) {
                     total_kept += 1u;
                     if (wlen >= 8u) long_kept += 1u;
-                    if ((unique_kept + 1u) * 10u >= cap * 7u && !grow_table()) {
-                        prism::rt::free_bytes(table); *ok = false; return 0.0;
+                    if ((unique_kept + 1u) * 10u >= sc.cap * 7u) {
+                        if (!sc.grow()) { *ok = false; return 0.0; }
+                        mask = sc.cap - 1u;
                     }
                     size_t slot = static_cast<size_t>(h) & mask;
                     bool found = false;
-                    while (table[slot].used) {
-                        if (table[slot].hash == h && table[slot].len == wlen &&
-                            prism::rt::mem_cmp(arena.data + table[slot].off, wp, wlen) == 0) {
+                    while (sc.table[slot].gen == sc.cur_gen) {
+                        if (sc.table[slot].hash == h && sc.table[slot].len == wlen &&
+                            prism::rt::mem_cmp(sc.arena.data + sc.table[slot].off, wp, wlen) == 0) {
                             found = true;
                             break;
                         }
@@ -263,16 +280,14 @@ inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
                     }
                     if (!found) {
                         if (wlen > static_cast<size_t>(UINT32_MAX) ||
-                            arena.len > static_cast<size_t>(UINT32_MAX) - wlen) {
-                            prism::rt::free_bytes(table); *ok = false; return 0.0;
+                            sc.arena.len > static_cast<size_t>(UINT32_MAX) - wlen) {
+                            *ok = false; return 0.0;
                         }
-                        const uint32_t off = static_cast<uint32_t>(arena.len);
-                        if (!arena.reserve(arena.len + wlen)) {
-                            prism::rt::free_bytes(table); *ok = false; return 0.0;
-                        }
-                        prism::rt::mem_copy(arena.data + off, wp, wlen);
-                        arena.len += wlen;
-                        table[slot] = HashSlot{h, off, static_cast<uint32_t>(wlen), 1u};
+                        const uint32_t off = static_cast<uint32_t>(sc.arena.len);
+                        if (!sc.arena.reserve(sc.arena.len + wlen)) { *ok = false; return 0.0; }
+                        prism::rt::mem_copy(sc.arena.data + off, wp, wlen);
+                        sc.arena.len += wlen;
+                        sc.table[slot] = NoveltyScratch::HashSlot{h, off, static_cast<uint32_t>(wlen), sc.cur_gen};
                         unique_kept += 1u;
                     }
                 }
@@ -282,7 +297,6 @@ inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
             ++i;
         }
     }
-    prism::rt::free_bytes(table);
     if (total_kept == 0) return 0.0;
     const double n = static_cast<double>(total_kept);
     const double unique_ratio = static_cast<double>(unique_kept) / n;
@@ -292,94 +306,167 @@ inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
     return prism::rt::round_ndigits(val, 4);
 }
 
-// Extract sorted unique newline-separated terms matching prism.skeleton_types._terms().
-inline PrismStatus extract_terms(ByteSpan src, PrismOutBuf* out) noexcept {
-    if (!out) return PRISM_ERR_INVALID_ARG;
-    if (src.len == 0) {
-        out->len = 0;
-        return PRISM_OK;
-    }
-    if (!src.ptr) return PRISM_ERR_INVALID_ARG;
+inline double novelty_crest_bytes(ByteSpan src, bool* ok) noexcept {
+    NoveltyScratch sc;
+    return novelty_crest_bytes_scratch(src, sc, ok);
+}
 
-    if (src.len > (static_cast<size_t>(-1) - 64u) / 2u) return PRISM_ERR_OVERFLOW;
+struct TermsScratch {
+    struct IdentSlot { uint64_t hash; const uint8_t* ptr; size_t len; uint32_t gen; };
+    struct TermSlot { uint64_t hash; size_t off; size_t len; uint32_t gen; };
+    struct Slice { size_t off; size_t len; };
 
-    SpanMap<uint8_t> seen_idents;
-    if (!seen_idents.init(64u)) return PRISM_ERR_NOMEM;
-
-    // Backing arena for lowercased stemmed terms. Offset-based hash table keeps entries
-    // immune to arena reallocation (never stores raw pointers into `arena.data`).
+    IdentSlot* id_table = nullptr;
+    size_t id_cap = 0;
+    size_t id_count = 0;
+    TermSlot* t_table = nullptr;
+    size_t t_cap = 0;
+    size_t t_count = 0;
+    uint32_t cur_gen = 0;
     Buf<uint8_t> arena;
-    if (!arena.reserve(src.len * 2u + 64u)) return PRISM_ERR_NOMEM;
-    struct TermSlot { uint64_t hash; size_t off; size_t len; uint8_t used; };
-    size_t t_cap = 64u;
-    size_t t_mask = t_cap - 1u;
-    size_t t_count = 0u;
-    TermSlot* t_table = static_cast<TermSlot*>(prism::rt::alloc_bytes(t_cap * sizeof(TermSlot)));
-    if (!t_table) return PRISM_ERR_NOMEM;
-    prism::rt::mem_set(t_table, 0, t_cap * sizeof(TermSlot));
-    struct FreeTable {
-        TermSlot*& p;
-        ~FreeTable() noexcept { if (p) prism::rt::free_bytes(p); }
-    } t_guard{t_table};
+    Buf<Slice> term_slices;
+    Buf<uint8_t> tmp;
+    Buf<ByteSpan> sorted;
 
-    auto grow_terms = [&]() noexcept -> bool {
+    ~TermsScratch() noexcept {
+        if (id_table) prism::rt::free_bytes(id_table);
+        if (t_table) prism::rt::free_bytes(t_table);
+    }
+
+    bool reset_gen() noexcept {
+        if (id_cap == 0) {
+            id_cap = 64u;
+            id_table = static_cast<IdentSlot*>(prism::rt::alloc_bytes(id_cap * sizeof(IdentSlot)));
+            if (!id_table) { id_cap = 0; return false; }
+            prism::rt::mem_set(id_table, 0, id_cap * sizeof(IdentSlot));
+        }
+        if (t_cap == 0) {
+            t_cap = 64u;
+            t_table = static_cast<TermSlot*>(prism::rt::alloc_bytes(t_cap * sizeof(TermSlot)));
+            if (!t_table) { t_cap = 0; return false; }
+            prism::rt::mem_set(t_table, 0, t_cap * sizeof(TermSlot));
+        }
+        ++cur_gen;
+        if (cur_gen == 0u) {
+            prism::rt::mem_set(id_table, 0, id_cap * sizeof(IdentSlot));
+            prism::rt::mem_set(t_table, 0, t_cap * sizeof(TermSlot));
+            cur_gen = 1u;
+        }
+        id_count = 0;
+        t_count = 0;
+        arena.clear();
+        term_slices.clear();
+        sorted.clear();
+        return true;
+    }
+
+    bool grow_idents() noexcept {
+        size_t ncap = id_cap * 2u;
+        if (ncap <= id_cap || ncap > (size_t(-1) / sizeof(IdentSlot))) return false;
+        IdentSlot* nt = static_cast<IdentSlot*>(prism::rt::alloc_bytes(ncap * sizeof(IdentSlot)));
+        if (!nt) return false;
+        prism::rt::mem_set(nt, 0, ncap * sizeof(IdentSlot));
+        size_t nmask = ncap - 1u;
+        for (size_t s = 0; s < id_cap; ++s) {
+            if (id_table[s].gen != cur_gen) continue;
+            size_t slot = static_cast<size_t>(id_table[s].hash) & nmask;
+            while (nt[slot].gen == cur_gen) slot = (slot + 1u) & nmask;
+            nt[slot] = id_table[s];
+        }
+        prism::rt::free_bytes(id_table);
+        id_table = nt;
+        id_cap = ncap;
+        return true;
+    }
+
+    bool grow_terms() noexcept {
         size_t ncap = t_cap * 2u;
-        if (ncap <= t_cap || ncap > (static_cast<size_t>(-1) / sizeof(TermSlot))) return false;
+        if (ncap <= t_cap || ncap > (size_t(-1) / sizeof(TermSlot))) return false;
         TermSlot* nt = static_cast<TermSlot*>(prism::rt::alloc_bytes(ncap * sizeof(TermSlot)));
         if (!nt) return false;
         prism::rt::mem_set(nt, 0, ncap * sizeof(TermSlot));
         size_t nmask = ncap - 1u;
         for (size_t s = 0; s < t_cap; ++s) {
-            if (!t_table[s].used) continue;
+            if (t_table[s].gen != cur_gen) continue;
             size_t slot = static_cast<size_t>(t_table[s].hash) & nmask;
-            while (nt[slot].used) slot = (slot + 1u) & nmask;
+            while (nt[slot].gen == cur_gen) slot = (slot + 1u) & nmask;
             nt[slot] = t_table[s];
         }
         prism::rt::free_bytes(t_table);
         t_table = nt;
         t_cap = ncap;
-        t_mask = nmask;
+        return true;
+    }
+};
+
+// Extract sorted unique newline-separated terms matching prism.skeleton_types._terms(),
+// reusing heap scratch buffers across events.
+inline PrismStatus extract_terms_scratch(ByteSpan src, TermsScratch& sc, Buf<uint8_t>& out_buf) noexcept {
+    out_buf.clear();
+    if (src.len == 0) return PRISM_OK;
+    if (!src.ptr) return PRISM_ERR_INVALID_ARG;
+    if (src.len > (static_cast<size_t>(-1) - 64u) / 2u) return PRISM_ERR_OVERFLOW;
+    if (!sc.reset_gen()) return PRISM_ERR_NOMEM;
+    if (!sc.tmp.reserve(256u)) return PRISM_ERR_NOMEM;
+
+    auto seen_or_insert_ident = [&](const uint8_t* ptr, size_t len, bool* was_seen) noexcept -> bool {
+        uint64_t h = prism::ds::fnv1a_bytes(ptr, len);
+        size_t mask = sc.id_cap - 1u;
+        size_t slot = static_cast<size_t>(h) & mask;
+        while (sc.id_table[slot].gen == sc.cur_gen) {
+            if (sc.id_table[slot].hash == h && sc.id_table[slot].len == len &&
+                prism::rt::mem_cmp(sc.id_table[slot].ptr, ptr, len) == 0) {
+                *was_seen = true;
+                return true;
+            }
+            slot = (slot + 1u) & mask;
+        }
+        *was_seen = false;
+        if ((sc.id_count + 1u) * 10u >= sc.id_cap * 7u) {
+            if (!sc.grow_idents()) return false;
+            mask = sc.id_cap - 1u;
+            slot = static_cast<size_t>(h) & mask;
+            while (sc.id_table[slot].gen == sc.cur_gen) slot = (slot + 1u) & mask;
+        }
+        sc.id_table[slot] = TermsScratch::IdentSlot{h, ptr, len, sc.cur_gen};
+        ++sc.id_count;
         return true;
     };
 
-    struct Slice { size_t off; size_t len; };
-    Buf<Slice> term_slices;
-    Buf<uint8_t> tmp;
-    if (!tmp.reserve(256u)) return PRISM_ERR_NOMEM;
-
     auto add_candidate = [&](const uint8_t* ptr, size_t len) noexcept -> bool {
-        // Strip leading & trailing underscores.
         while (len > 0 && ptr[0] == '_') { ++ptr; --len; }
         while (len > 0 && ptr[len - 1] == '_') { --len; }
         if (len < 3u) return true;
-        if (!tmp.reserve(len + 4u)) return false;
-        for (size_t k = 0; k < len; ++k) tmp.data[k] = prism::ds::ascii_lower(ptr[k]);
-        ByteSpan lw{tmp.data, len};
+        if (!sc.tmp.reserve(len + 4u)) return false;
+        for (size_t k = 0; k < len; ++k) sc.tmp.data[k] = prism::ds::ascii_lower(ptr[k]);
+        ByteSpan lw{sc.tmp.data, len};
         if (is_task_stop(lw)) return true;
 
         size_t st_len = 0;
-        const size_t base_off = arena.len;
+        const size_t base_off = sc.arena.len;
         if (base_off > static_cast<size_t>(-1) - (len + 4u)) return false;
-        if (!arena.reserve(base_off + len + 4u)) return false;
-        if (!stem_word_buf(lw, arena.data + base_off, len + 4u, &st_len)) return false;
-        const uint64_t h = prism::ds::fnv1a_bytes(arena.data + base_off, st_len);
-        size_t slot = static_cast<size_t>(h) & t_mask;
-        while (t_table[slot].used) {
-            if (t_table[slot].hash == h && t_table[slot].len == st_len &&
-                (st_len == 0 || prism::rt::mem_cmp(arena.data + t_table[slot].off, arena.data + base_off, st_len) == 0)) {
+        if (!sc.arena.reserve(base_off + len + 4u)) return false;
+        if (!stem_word_buf(lw, sc.arena.data + base_off, len + 4u, &st_len)) return false;
+        const uint64_t h = prism::ds::fnv1a_bytes(sc.arena.data + base_off, st_len);
+        size_t mask = sc.t_cap - 1u;
+        size_t slot = static_cast<size_t>(h) & mask;
+        while (sc.t_table[slot].gen == sc.cur_gen) {
+            if (sc.t_table[slot].hash == h && sc.t_table[slot].len == st_len &&
+                (st_len == 0 || prism::rt::mem_cmp(sc.arena.data + sc.t_table[slot].off, sc.arena.data + base_off, st_len) == 0)) {
                 return true;
             }
-            slot = (slot + 1u) & t_mask;
+            slot = (slot + 1u) & mask;
         }
-        if ((t_count + 1u) * 10u >= t_cap * 7u) {
-            if (!grow_terms()) return false;
-            slot = static_cast<size_t>(h) & t_mask;
-            while (t_table[slot].used) slot = (slot + 1u) & t_mask;
+        if ((sc.t_count + 1u) * 10u >= sc.t_cap * 7u) {
+            if (!sc.grow_terms()) return false;
+            mask = sc.t_cap - 1u;
+            slot = static_cast<size_t>(h) & mask;
+            while (sc.t_table[slot].gen == sc.cur_gen) slot = (slot + 1u) & mask;
         }
-        t_table[slot] = TermSlot{h, base_off, st_len, 1u};
-        ++t_count;
-        arena.len = base_off + st_len;
-        return term_slices.push(Slice{base_off, st_len});
+        sc.t_table[slot] = TermsScratch::TermSlot{h, base_off, st_len, sc.cur_gen};
+        ++sc.t_count;
+        sc.arena.len = base_off + st_len;
+        return sc.term_slices.push(TermsScratch::Slice{base_off, st_len});
     };
 
     size_t i = 0;
@@ -389,11 +476,10 @@ inline PrismStatus extract_terms(ByteSpan src, PrismOutBuf* out) noexcept {
             size_t j = i + 1;
             while (j < src.len && prism::ds::is_ascii_word(src.ptr[j])) ++j;
             const size_t ilen = j - i;
-            if (!seen_idents.find(src.ptr + i, ilen)) {
-                if (!seen_idents.upsert(src.ptr + i, ilen)) return PRISM_ERR_NOMEM;
-                // 1. Whole ident
+            bool was_seen = false;
+            if (!seen_or_insert_ident(src.ptr + i, ilen, &was_seen)) return PRISM_ERR_NOMEM;
+            if (!was_seen) {
                 if (!add_candidate(src.ptr + i, ilen)) return PRISM_ERR_NOMEM;
-                // 2. Parts split on `_+|(?<=[a-z0-9])(?=[A-Z])`
                 size_t p_start = i;
                 size_t k = i;
                 while (k < j) {
@@ -421,32 +507,51 @@ inline PrismStatus extract_terms(ByteSpan src, PrismOutBuf* out) noexcept {
         }
     }
 
-    // Because arena reallocates, reconstruct stable ByteSpans after collection.
-    Buf<ByteSpan> sorted;
-    if (!sorted.reserve(term_slices.len)) return PRISM_ERR_NOMEM;
-    for (size_t idx = 0; idx < term_slices.len; ++idx) {
-        sorted.push(ByteSpan{arena.data + term_slices[idx].off, term_slices[idx].len});
+    if (sc.term_slices.len == 0) return PRISM_OK;
+    if (!sc.sorted.reserve(sc.term_slices.len)) return PRISM_ERR_NOMEM;
+    for (size_t idx = 0; idx < sc.term_slices.len; ++idx) {
+        sc.sorted.push(ByteSpan{sc.arena.data + sc.term_slices[idx].off, sc.term_slices[idx].len});
     }
-    prism::ds::sort_span(sorted.span(), [](ByteSpan a, ByteSpan b) {
+    prism::ds::sort_span(sc.sorted.span(), [](ByteSpan a, ByteSpan b) {
         return prism::ds::cmp_bytes(a, b) < 0;
     });
 
     size_t needed = 0;
-    for (size_t idx = 0; idx < sorted.len; ++idx) {
+    for (size_t idx = 0; idx < sc.sorted.len; ++idx) {
         if (idx > 0) ++needed;
-        needed += sorted[idx].len;
+        needed += sc.sorted[idx].len;
     }
-    out->len = needed;
-    if (!out->ptr || out->cap < needed) {
+    if (!out_buf.reserve(needed)) return PRISM_ERR_NOMEM;
+    size_t pos = 0;
+    for (size_t idx = 0; idx < sc.sorted.len; ++idx) {
+        if (idx > 0) out_buf.data[pos++] = '\n';
+        if (sc.sorted[idx].len > 0) {
+            prism::rt::mem_copy(out_buf.data + pos, sc.sorted[idx].ptr, sc.sorted[idx].len);
+            pos += sc.sorted[idx].len;
+        }
+    }
+    out_buf.len = pos;
+    return PRISM_OK;
+}
+
+// Extract sorted unique newline-separated terms matching prism.skeleton_types._terms().
+inline PrismStatus extract_terms(ByteSpan src, PrismOutBuf* out) noexcept {
+    if (!out) return PRISM_ERR_INVALID_ARG;
+    if (src.len == 0) {
+        out->len = 0;
+        return PRISM_OK;
+    }
+    if (!src.ptr) return PRISM_ERR_INVALID_ARG;
+    TermsScratch sc;
+    Buf<uint8_t> buf;
+    PrismStatus st = extract_terms_scratch(src, sc, buf);
+    if (st != PRISM_OK) return st;
+    out->len = buf.len;
+    if (!out->ptr || out->cap < buf.len) {
         return PRISM_ERR_BUFFER_TOO_SMALL;
     }
-    size_t pos = 0;
-    for (size_t idx = 0; idx < sorted.len; ++idx) {
-        if (idx > 0) out->ptr[pos++] = '\n';
-        if (sorted[idx].len > 0) {
-            prism::rt::mem_copy(out->ptr + pos, sorted[idx].ptr, sorted[idx].len);
-            pos += sorted[idx].len;
-        }
+    if (buf.len > 0) {
+        prism::rt::mem_copy(out->ptr, buf.data, buf.len);
     }
     return PRISM_OK;
 }
@@ -477,10 +582,15 @@ inline bool dirs_intersect(prism::ds::Span<const ByteSpan> dirs, prism::ds::Span
     return false;
 }
 
-inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept {
-    *ok = true;
+struct PathBandInfo {
+    uint8_t base_band = PRISM_BAND_MODEL;
+    bool fixed = false;
+};
+
+inline bool init_path_band_info(ByteSpan path, PathBandInfo* out) noexcept {
+    *out = PathBandInfo{};
     Buf<uint8_t> low_buf;
-    if (!low_buf.reserve(path.len)) { *ok = false; return PRISM_BAND_MODEL; }
+    if (!low_buf.reserve(path.len)) return false;
     for (size_t i = 0; i < path.len; ++i) {
         uint8_t c = path.ptr[i];
         if (c == '\\') c = '/';
@@ -489,16 +599,14 @@ inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept
     low_buf.len = path.len;
     ByteSpan low{low_buf.data, low_buf.len};
 
-    // Split into path parts on '/'
     Buf<ByteSpan> parts;
     size_t ps = 0;
     for (size_t i = 0; i <= low.len; ++i) {
         if (i == low.len || low.ptr[i] == '/') {
-            if (!parts.push(ByteSpan{low.ptr + ps, i - ps})) { *ok = false; return PRISM_BAND_MODEL; }
+            if (!parts.push(ByteSpan{low.ptr + ps, i - ps})) return false;
             ps = i + 1;
         }
     }
-    // Split into words on [^a-z0-9]+
     Buf<ByteSpan> words;
     size_t wi = 0;
     while (wi < low.len) {
@@ -506,7 +614,7 @@ inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
             size_t wj = wi + 1;
             while (wj < low.len && ((low.ptr[wj] >= 'a' && low.ptr[wj] <= 'z') || (low.ptr[wj] >= '0' && low.ptr[wj] <= '9'))) ++wj;
-            if (!words.push(ByteSpan{low.ptr + wi, wj - wi})) { *ok = false; return PRISM_BAND_MODEL; }
+            if (!words.push(ByteSpan{low.ptr + wi, wj - wi})) return false;
             wi = wj;
         } else {
             ++wi;
@@ -517,12 +625,18 @@ inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept
         static constexpr const char* kDevops[] = {"deploy", "infra", "ci", "devops"};
         static constexpr const char* kProc[] = {"backlog", "process", "agreement", "agents", "skill"};
         static constexpr const char* kInter[] = {"frontend", "design", "ui"};
-        if (words_has_any(words.span(), kDevops)) return PRISM_BAND_DEVOPS;
-        if (words_has_any(words.span(), kProc)) return PRISM_BAND_PROCESS;
-        if (words_has_any(words.span(), kInter)) return PRISM_BAND_INTERACTION;
-        return PRISM_BAND_ARCH;
+        out->fixed = true;
+        if (words_has_any(words.span(), kDevops)) out->base_band = PRISM_BAND_DEVOPS;
+        else if (words_has_any(words.span(), kProc)) out->base_band = PRISM_BAND_PROCESS;
+        else if (words_has_any(words.span(), kInter)) out->base_band = PRISM_BAND_INTERACTION;
+        else out->base_band = PRISM_BAND_ARCH;
+        return true;
     }
-    if (low.ends_with(".sql", 4)) return PRISM_BAND_TYPES;
+    if (low.ends_with(".sql", 4)) {
+        out->fixed = true;
+        out->base_band = PRISM_BAND_TYPES;
+        return true;
+    }
 
     ByteSpan name = parts[parts.len - 1];
     prism::ds::Span<const ByteSpan> dirs(parts.data, parts.len > 0 ? parts.len - 1 : 0);
@@ -548,14 +662,18 @@ inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept
         dirs_intersect(dirs, kTestDirs);
     if (is_test) {
         static constexpr const char* kInt[] = {"e2e", "smoke", "integration"};
-        return words_has_any(words.span(), kInt) ? PRISM_BAND_INTEGRATION : PRISM_BAND_UNIT;
+        out->fixed = true;
+        out->base_band = words_has_any(words.span(), kInt) ? PRISM_BAND_INTEGRATION : PRISM_BAND_UNIT;
+        return true;
     }
 
     static constexpr const char* kTypes[] = {"schema", "types", "contract", "protocol", "typedef"};
-    if (words_has_any(words.span(), kTypes)) return PRISM_BAND_TYPES;
+    if (words_has_any(words.span(), kTypes)) {
+        out->fixed = true;
+        out->base_band = PRISM_BAND_TYPES;
+        return true;
+    }
 
-    bool fixed = false;
-    uint8_t band = PRISM_BAND_MODEL;
     static constexpr const char* kContract[] = {"router", "route", "endpoint", "openapi"};
     static constexpr const char* kViewDirs[] = {"ui", "web", "frontend"};
     static constexpr const char* kArchDirs[] = {
@@ -570,23 +688,20 @@ inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept
     static constexpr const char* kCtrlNames[] = {"cli.py", "__main__.py", "server.py"};
     static constexpr const char* kDevDirs[] = {".github", "ci", "deploy", "infra", "packaging", "scripts", "hooks"};
 
-    if (words_has_any(words.span(), kContract)) {
-        band = PRISM_BAND_CONTRACT;
-    } else if (dirs_intersect(dirs, kViewDirs) || low.ends_with(".tsx", 4) || low.ends_with(".jsx", 4)) {
-        band = PRISM_BAND_VIEW;
-    } else if (dirs_intersect(dirs, kArchDirs) || words_has_any(words.span(), kArchWords) || span_in(name, kArchNames)) {
-        band = PRISM_BAND_ARCH;
-    } else if (dirs_intersect(dirs, kCtrlDirs) || span_in(name, kCtrlNames)) {
-        band = PRISM_BAND_CONTROLLER;
-    } else if (dirs_intersect(dirs, kDevDirs) || name == prism::ds::cspan("setup.py")) {
-        band = PRISM_BAND_DEVOPS;
-    } else {
-        band = PRISM_BAND_MODEL;
-    }
+    if (words_has_any(words.span(), kContract)) out->base_band = PRISM_BAND_CONTRACT;
+    else if (dirs_intersect(dirs, kViewDirs) || low.ends_with(".tsx", 4) || low.ends_with(".jsx", 4)) out->base_band = PRISM_BAND_VIEW;
+    else if (dirs_intersect(dirs, kArchDirs) || words_has_any(words.span(), kArchWords) || span_in(name, kArchNames)) out->base_band = PRISM_BAND_ARCH;
+    else if (dirs_intersect(dirs, kCtrlDirs) || span_in(name, kCtrlNames)) out->base_band = PRISM_BAND_CONTROLLER;
+    else if (dirs_intersect(dirs, kDevDirs) || name == prism::ds::cspan("setup.py")) out->base_band = PRISM_BAND_DEVOPS;
+    else out->base_band = PRISM_BAND_MODEL;
+    return true;
+}
 
-    if (fixed || sig.len == 0) return band;
-    Buf<uint8_t> sig_low;
-    if (!sig_low.reserve(sig.len)) { *ok = false; return band; }
+inline uint8_t infer_se_band_with_path(const PathBandInfo& pinfo, ByteSpan sig, Buf<uint8_t>& sig_low, bool* ok) noexcept {
+    *ok = true;
+    if (pinfo.fixed || sig.len == 0) return pinfo.base_band;
+    sig_low.clear();
+    if (!sig_low.reserve(sig.len)) { *ok = false; return pinfo.base_band; }
     for (size_t i = 0; i < sig.len; ++i) sig_low.data[i] = prism::ds::ascii_lower(sig.ptr[i]);
     ByteSpan sl{sig_low.data, sig.len};
     if (sl.contains("dataclass", 9) || sl.contains("typeddict", 9) || sl.contains("namedtuple", 10)) {
@@ -595,7 +710,14 @@ inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept
     if (sl.contains("@router.", 8)) {
         return PRISM_BAND_CONTRACT;
     }
-    return band;
+    return pinfo.base_band;
+}
+
+inline uint8_t infer_se_band_one(ByteSpan path, ByteSpan sig, bool* ok) noexcept {
+    PathBandInfo pinfo;
+    if (!init_path_band_info(path, &pinfo)) { *ok = false; return PRISM_BAND_MODEL; }
+    Buf<uint8_t> sig_low;
+    return infer_se_band_with_path(pinfo, sig, sig_low, ok);
 }
 
 } // namespace prism::skel

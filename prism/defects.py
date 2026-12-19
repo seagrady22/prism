@@ -149,42 +149,70 @@ def _scan_defects_stage4_native(
     *,
     max_findings: int,
     guard_ledger: Any,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]] | None:
     import ctypes
     from prism._native_loader import (
         PARSE_FLAG_DEFECTS,
         PRISM_OK,
         PrismDefectBatchOut,
-        PrismRawPyFileIn,
         get_stage4_lib,
         host_py_parse_flags,
-        make_prism_bytes,
+        pack_raw_py_files,
     )
 
     lib = get_stage4_lib()
     if lib is None or not eligible:
         return None
-    n = len(eligible)
-    base_flags = PARSE_FLAG_DEFECTS | host_py_parse_flags() | _guard_disq_parse_flags(guard_ledger)
-    raw_sz = ctypes.sizeof(PrismRawPyFileIn)
-    files_arr = (PrismRawPyFileIn * n)()
-    keep: list[Any] = []
-    enc_ok_idx: list[int] = []
-    untaped: list[tuple[str, str]] = []
-    for i, (path, src) in enumerate(eligible):
-        try:
-            pb, pk = make_prism_bytes(path.encode("utf-8"))
-            sb, sk = make_prism_bytes(src.encode("utf-8"))
-        except UnicodeEncodeError:
-            untaped.append((path, src))
-            continue
-        k = len(enc_ok_idx)
-        files_arr[k] = PrismRawPyFileIn(
-            struct_size=raw_sz, flags=base_flags, explicit_band_id=0, reserved=0, path=pb, src=sb
-        )
-        keep.append(pk)
-        keep.append(sk)
-        enc_ok_idx.append(i)
+    disq_flags = _guard_disq_parse_flags(guard_ledger)
+    # Fast fused path: reuse already-parsed PyAstArena batch when ALL eligible files are present.
+    if _fused_ctx is not None and hasattr(lib, "prism_batch_scan_defects"):
+        py_batch, py_paths, py_idx_map = _fused_ctx
+        if all(p in py_idx_map for p, _ in eligible):
+            m = len(py_paths)
+            status_arr = (ctypes.c_uint8 * m)()
+            out = PrismDefectBatchOut(struct_size=ctypes.sizeof(PrismDefectBatchOut))
+            elig_set = {p for p, _ in eligible}
+            elig_src = {p: s for p, s in eligible}
+            st = lib.prism_batch_scan_defects(py_batch, disq_flags, 0, ctypes.byref(out), status_arr)
+            if st == PRISM_OK:
+                findings: list[dict[str, Any]] = []
+                untaped: list[tuple[str, str]] = []
+                try:
+                    sbuf = out.str_buf
+                    slen = int(out.str_len)
+                    raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+                    for i in range(out.count):
+                        it = out.items[i]
+                        if status_arr[it.file_index] != 0:
+                            continue
+                        orig_path = py_paths[it.file_index]
+                        if orig_path not in elig_set:
+                            continue
+                        findings.append({
+                            "scar_type": raw[it.scar_type_off : it.scar_type_off + it.scar_type_len].decode("utf-8"),
+                            "severity": raw[it.severity_off : it.severity_off + it.severity_len].decode("utf-8"),
+                            "file": orig_path,
+                            "line": int(it.line),
+                            "detail": raw[it.detail_off : it.detail_off + it.detail_len].decode("utf-8"),
+                            "recipe_id": raw[it.recipe_off : it.recipe_off + it.recipe_len].decode("utf-8"),
+                            "snippet": raw[it.snippet_off : it.snippet_off + it.snippet_len].decode("utf-8"),
+                        })
+                finally:
+                    lib.prism_free_defect_batch(ctypes.byref(out))
+                for k in range(m):
+                    if status_arr[k] != 0 and py_paths[k] in elig_set:
+                        untaped.append((py_paths[k], elig_src[py_paths[k]]))
+                if not untaped:
+                    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+                    findings.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
+                    return findings[:max_findings], []
+                return findings, untaped
+            lib.prism_free_defect_batch(ctypes.byref(out))
+
+    base_flags = PARSE_FLAG_DEFECTS | host_py_parse_flags() | disq_flags
+    files_arr, keep, enc_ok_idx, enc_fail_idx = pack_raw_py_files(eligible, base_flags)
+    untaped = [eligible[i] for i in enc_fail_idx]
     m = len(enc_ok_idx)
     if m == 0:
         return [], untaped
@@ -195,23 +223,26 @@ def _scan_defects_stage4_native(
     if st != PRISM_OK:
         lib.prism_free_defect_batch(ctypes.byref(out))
         return None
-    findings: list[dict[str, Any]] = []
+    findings = []
     try:
-        sb = out.str_buf
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
         for i in range(out.count):
             it = out.items[i]
             orig_path = eligible[enc_ok_idx[it.file_index]][0]
             findings.append({
-                "scar_type": _decode_cstr_slice(sb, it.scar_type_off, it.scar_type_len),
-                "severity": _decode_cstr_slice(sb, it.severity_off, it.severity_len),
+                "scar_type": raw[it.scar_type_off : it.scar_type_off + it.scar_type_len].decode("utf-8"),
+                "severity": raw[it.severity_off : it.severity_off + it.severity_len].decode("utf-8"),
                 "file": orig_path,
                 "line": int(it.line),
-                "detail": _decode_cstr_slice(sb, it.detail_off, it.detail_len),
-                "recipe_id": _decode_cstr_slice(sb, it.recipe_off, it.recipe_len),
-                "snippet": _decode_cstr_slice(sb, it.snippet_off, it.snippet_len),
+                "detail": raw[it.detail_off : it.detail_off + it.detail_len].decode("utf-8"),
+                "recipe_id": raw[it.recipe_off : it.recipe_off + it.recipe_len].decode("utf-8"),
+                "snippet": raw[it.snippet_off : it.snippet_off + it.snippet_len].decode("utf-8"),
             })
     finally:
         lib.prism_free_defect_batch(ctypes.byref(out))
+    _ = keep
     for k in range(m):
         if status_arr[k] != 0:
             untaped.append(eligible[enc_ok_idx[k]])
@@ -300,6 +331,7 @@ def scan_python_defects(
     max_findings: int = 40,
     guard_ledger: Any = None,
     _ast_cache: dict[str, ast.Module | None] | None = None,
+    _fused_ctx: tuple[Any, list[str], dict[str, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 deterministic Python AST defect & security-boundary scar scanner.
 
@@ -321,6 +353,7 @@ def scan_python_defects(
         eligible,
         max_findings=max_findings,
         guard_ledger=guard_ledger,
+        _fused_ctx=_fused_ctx,
     )
     if native_res is None:
         native_res = _scan_defects_native(
@@ -380,11 +413,11 @@ def _assess_posture_native(
         POLE_NAMES,
         PRISM_OK,
         SE_BAND_NAMES,
+        PackedBytesArena,
         PrismBytes,
         PrismPostureHotspot,
         PrismPostureResult,
         get_native_lib,
-        make_prism_bytes,
     )
 
     lib = get_native_lib()
@@ -397,23 +430,23 @@ def _assess_posture_native(
         f = str(d.get("file", ""))
         if f:
             defects_by_file[f] += 1
-    paths_arr = (PrismBytes * n)()
-    srcs_arr = (PrismBytes * n)()
+    arena = PackedBytesArena()
+    pairs: list[tuple[int, int]] = []
     dcounts_arr = (ctypes.c_uint32 * n)()
-    keep: list[Any] = []
     sorted_paths: list[str] = []
     try:
         for i, (path, src) in enumerate(items):
-            pb, pk = make_prism_bytes(path.encode("utf-8"))
-            sb, sk = make_prism_bytes(src.encode("utf-8"))
-            paths_arr[i] = pb
-            srcs_arr[i] = sb
+            pairs.append((arena.add(path.encode("utf-8")), arena.add(src.encode("utf-8"))))
             dcounts_arr[i] = defects_by_file.get(path, 0)
-            keep.append(pk)
-            keep.append(sk)
             sorted_paths.append(path)
     except UnicodeEncodeError:
         return None
+    spans, keep = arena.finalize()
+    paths_arr = (PrismBytes * n)()
+    srcs_arr = (PrismBytes * n)()
+    for i, (pi, si) in enumerate(pairs):
+        paths_arr[i] = spans[pi]
+        srcs_arr[i] = spans[si]
     h_cap = max(0, int(top_hotspots))
     hs_arr = (PrismPostureHotspot * h_cap)() if h_cap > 0 else None
     tb_arr = (PrismPostureHotspot * h_cap)() if h_cap > 0 else None

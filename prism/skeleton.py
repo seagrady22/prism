@@ -368,6 +368,56 @@ def _extract_python_skeleton_native(
     return tuple(evs)
 
 
+def _materialize_skel_batch(out: Any, path: str) -> tuple[SkeletonEvent, ...] | None:
+    import ctypes
+    from prism._native_loader import SE_BAND_NAMES
+
+    cnt = int(out.count)
+    if cnt == 0:
+        return ()
+    sbuf_ptr = out.str_buf
+    slen = int(out.str_len)
+    raw = ctypes.string_at(sbuf_ptr, slen) if (sbuf_ptr and slen > 0) else b""
+    items = out.items
+    evs: list[SkeletonEvent] = []
+    _ev_cls = SkeletonEvent
+    _band_names = SE_BAND_NAMES
+    _empty_fs: frozenset[str] = frozenset()
+    try:
+        for i in range(cnt):
+            it = items[i]
+            eid = raw[it.event_id_off : it.event_id_off + it.event_id_len].decode("utf-8")
+            kind = raw[it.kind_off : it.kind_off + it.kind_len].decode("utf-8")
+            sig = raw[it.sig_off : it.sig_off + it.sig_len].decode("utf-8")
+            tlen = it.terms_len
+            if tlen:
+                terms_s = raw[it.terms_off : it.terms_off + tlen].decode("utf-8")
+                terms = frozenset(terms_s.split("\n"))
+            else:
+                terms = _empty_fs
+            evs.append(
+                _ev_cls(
+                    event_id=eid,
+                    path=path,
+                    start_line=int(it.start_line),
+                    end_line=int(it.end_line),
+                    kind=kind,
+                    band=_band_names[it.band_id],
+                    signature=sig,
+                    raw_tokens=int(it.raw_tokens),
+                    stub_tokens=int(it.stub_tokens),
+                    addr_tokens=int(it.addr_tokens),
+                    novelty_crest=float(it.novelty_crest),
+                    section_progress=float(it.section_progress),
+                    full_tokens=int(it.full_tokens),
+                    body_terms=terms,
+                )
+            )
+    except (UnicodeDecodeError, IndexError):
+        return None
+    return tuple(evs)
+
+
 def _extract_python_skeleton_stage4_native(
     source: str,
     path: str,
@@ -378,7 +428,6 @@ def _extract_python_skeleton_stage4_native(
         PARSE_FLAG_HAS_EXPLICIT_BAND,
         PARSE_FLAG_SKELETON,
         PRISM_OK,
-        SE_BAND_NAMES,
         SE_BAND_TO_ID,
         SKEL_OPT_COMPUTE_TERMS,
         PrismRawPyFileIn,
@@ -417,40 +466,51 @@ def _extract_python_skeleton_stage4_native(
     if st != PRISM_OK:
         lib.prism_free_skel_batch(ctypes.byref(out))
         return None
-    evs: list[SkeletonEvent] = []
     try:
-        sbuf = out.str_buf
-        for i in range(out.count):
-            it = out.items[i]
-            eid = ctypes.string_at(sbuf + it.event_id_off, it.event_id_len).decode("utf-8")
-            kind = ctypes.string_at(sbuf + it.kind_off, it.kind_len).decode("utf-8")
-            sig = ctypes.string_at(sbuf + it.sig_off, it.sig_len).decode("utf-8")
-            terms_s = ctypes.string_at(sbuf + it.terms_off, it.terms_len).decode("utf-8") if it.terms_len else ""
-            terms = frozenset(terms_s.split("\n")) if terms_s else frozenset()
-            evs.append(
-                SkeletonEvent(
-                    event_id=eid,
-                    path=path,
-                    start_line=int(it.start_line),
-                    end_line=int(it.end_line),
-                    kind=kind,
-                    band=SE_BAND_NAMES[it.band_id],
-                    signature=sig,
-                    raw_tokens=int(it.raw_tokens),
-                    stub_tokens=int(it.stub_tokens),
-                    addr_tokens=int(it.addr_tokens),
-                    novelty_crest=float(it.novelty_crest),
-                    section_progress=float(it.section_progress),
-                    full_tokens=int(it.full_tokens),
-                    body_terms=terms,
-                )
-            )
-    except (UnicodeDecodeError, IndexError):
-        return None
+        evs = _materialize_skel_batch(out, path)
     finally:
         lib.prism_free_skel_batch(ctypes.byref(out))
     _ = (pk, sk)
-    return tuple(evs)
+    return evs
+
+
+def _extract_python_skeletons_from_fused(
+    py_batch: Any,
+    py_paths: list[str],
+    py_sources: list[str],
+) -> dict[str, tuple[SkeletonEvent, ...]]:
+    import ctypes
+    from prism._native_loader import (
+        PRISM_OK,
+        SKEL_OPT_COMPUTE_TERMS,
+        PrismSkelBatchOut,
+        get_stage4_lib,
+    )
+
+    lib = get_stage4_lib()
+    m = len(py_paths)
+    if lib is None or m == 0 or not hasattr(lib, "prism_batch_extract_skeleton"):
+        return {}
+    bsz = ctypes.sizeof(PrismSkelBatchOut)
+    out_arr = (PrismSkelBatchOut * m)()
+    for i in range(m):
+        out_arr[i].struct_size = bsz
+    status_arr = (ctypes.c_uint8 * m)()
+    st = lib.prism_batch_extract_skeleton(py_batch, SKEL_OPT_COMPUTE_TERMS, out_arr, status_arr)
+    if st != PRISM_OK:
+        lib.prism_free_skel_batches(out_arr, m)
+        return {}
+    try:
+        res: dict[str, tuple[SkeletonEvent, ...]] = {}
+        for i in range(m):
+            if status_arr[i] != 0:
+                continue
+            evs = _materialize_skel_batch(out_arr[i], py_paths[i])
+            if evs is not None and len(evs) > 0:
+                res[py_paths[i]] = evs
+    finally:
+        lib.prism_free_skel_batches(out_arr, m)
+    return res
 
 
 def extract_python_skeleton(
@@ -464,13 +524,15 @@ def extract_python_skeleton(
 
     A file that does not parse becomes a single `path::__file__` entry covering all of it.
     """
-    lines = _split_lines_lf(source)
-    if not lines:
+    if not source:
         return ()
     evs: tuple[SkeletonEvent, ...] | None = None
     if tree is None:
         evs = _extract_python_skeleton_stage4_native(source, path, band)
     if evs is None:
+        lines = _split_lines_lf(source)
+        if not lines:
+            return ()
         if tree is None:
             try:
                 tree = ast.parse(source)
@@ -482,6 +544,7 @@ def extract_python_skeleton(
         native_evs = _extract_python_skeleton_native(source, path, tree, band)
         evs = native_evs if native_evs is not None else tuple(_statement_events(tree.body, path, lines, band))
     if not evs:
+        lines = _split_lines_lf(source)
         nonblank = [idx for idx, ln in enumerate(lines) if ln.strip()]
         if nonblank:
             first_ln = lines[nonblank[0]].strip()
@@ -1717,13 +1780,34 @@ def assign_relative_tiers(events: Sequence[SkeletonEvent]) -> tuple[SkeletonEven
     """Rank events against each other into high/mid/low thirds by novelty (no fixed thresholds)."""
     if not events:
         return ()
-    order = sorted(range(len(events)), key=lambda i: events[i].novelty_crest)
     n = len(events)
-    tier_by_idx: dict[int, str] = {}
+    order = sorted(range(n), key=lambda i: events[i].novelty_crest)
+    tiers = [""] * n
     for rank, idx in enumerate(order):
         frac = (rank + 1) / n
-        tier_by_idx[idx] = "low" if frac <= 1 / 3 else "mid" if frac <= 2 / 3 else "high"
-    return tuple(replace(e, relative_tier=tier_by_idx[i]) for i, e in enumerate(events))
+        tiers[idx] = "low" if frac <= 1 / 3 else "mid" if frac <= 2 / 3 else "high"
+    _ev_cls = SkeletonEvent
+    return tuple(
+        _ev_cls(
+            event_id=e.event_id,
+            path=e.path,
+            start_line=e.start_line,
+            end_line=e.end_line,
+            kind=e.kind,
+            band=e.band,
+            signature=e.signature,
+            raw_tokens=e.raw_tokens,
+            stub_tokens=e.stub_tokens,
+            addr_tokens=e.addr_tokens,
+            novelty_crest=e.novelty_crest,
+            section_progress=e.section_progress,
+            full_tokens=e.full_tokens,
+            relative_tier=tiers[i],
+            body_terms=e.body_terms,
+            container_end_line=e.container_end_line,
+        )
+        for i, e in enumerate(events)
+    )
 
 
 def _named(eid: str, ids: set[str]) -> bool:

@@ -13,6 +13,7 @@
 #include "ast_skeleton.hpp"
 #include "py_emit_tape.hpp"
 #include "py_imports.hpp"
+#include "scar_scanners.hpp"
 
 namespace {
 
@@ -678,6 +679,306 @@ static int sweep_tarfile_and_stage4_oom() {
             }
             if (fails > 0) rc = 1;
             else std::printf("[stage5_depth_batch] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", allocs, allocs);
+        }
+    }
+    // 7) Stage 6 float-default skeleton + scar scanners (na, pol, ds, eval) OOM sweeps
+    {
+        auto pb = [](const std::string& x) { return PrismBytes{reinterpret_cast<const uint8_t*>(x.data()), x.size()}; };
+        auto bsp = [](const std::string& x) { return prism::ds::ByteSpan{reinterpret_cast<const uint8_t*>(x.data()), x.size()}; };
+        // 7a. Float default unparse in skeleton
+        const std::string fp = "pkg/floats.py";
+        const std::string fs =
+            "def f(a=0.0, b=0.5, c=900.0, d=1e-10, e=1e+16, g=0.0001, h=1e-05):\n"
+            "    return a + b + c + d + e + g + h\n";
+        st = {false, 0, 0};
+        prism::py::OwnedPrismTape ft;
+        PrismStatus fbase = prism::py::parse_py_to_owned_tape(bsp(fp), bsp(fs), PRISM_PARSE_FLAG_SKELETON, 0u, ft);
+        size_t fallocs = st.count;
+        if (fbase != PRISM_OK || fallocs == 0) {
+            std::fprintf(stderr, "[stage6_float_skel] bad baseline: st=%d allocs=%zu\n", static_cast<int>(fbase), fallocs);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < fallocs; ++i) {
+                st = {true, i, 0};
+                prism::py::OwnedPrismTape tmp;
+                PrismStatus s = prism::py::parse_py_to_owned_tape(bsp(fp), bsp(fs), PRISM_PARSE_FLAG_SKELETON, 0u, tmp);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM) {
+                    std::fprintf(stderr, "[stage6_float_skel] OOM #%zu/%zu returned %d\n", i, fallocs, static_cast<int>(s));
+                    ++fails;
+                }
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage6_float_skel] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", fallocs, fallocs);
+        }
+
+        // 7b. Non-atomic multi-write scanner
+        const std::string nap = "pkg/repo.py";
+        const std::string nas = "def save(c):\n    insert_row(c)\n    update_row(c)\n";
+        PrismRawPyFileIn na_files[1] = {{sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(nap), pb(nas)}};
+        PrismNonAtomicEventIn na_evs[1] = {{0u, 0u, 1u, 3u}};
+        uint8_t fst1[1]{9};
+        st = {false, 0, 0};
+        PrismNonAtomicBatchOut nabo{}; nabo.struct_size = sizeof(nabo);
+        PrismStatus nabase = prism::scar::scan_non_atomic_writes_batch(na_files, 1, na_evs, 1, &nabo, fst1);
+        size_t na_allocs = st.count;
+        size_t na_cnt = nabo.count;
+        if (nabo.items) prism::rt::free_bytes(nabo.items);
+        if (nabase != PRISM_OK || na_allocs == 0 || na_cnt != 1u) {
+            std::fprintf(stderr, "[stage6_na] bad baseline: st=%d allocs=%zu cnt=%zu\n", static_cast<int>(nabase), na_allocs, na_cnt);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < na_allocs; ++i) {
+                st = {true, i, 0};
+                nabo = {}; nabo.struct_size = sizeof(nabo);
+                PrismStatus s = prism::scar::scan_non_atomic_writes_batch(na_files, 1, na_evs, 1, &nabo, fst1);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || nabo.items != nullptr || nabo.count != 0) {
+                    std::fprintf(stderr, "[stage6_na] OOM #%zu/%zu st=%d cnt=%zu\n", i, na_allocs, static_cast<int>(s), nabo.count);
+                    ++fails;
+                }
+                if (nabo.items) prism::rt::free_bytes(nabo.items);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage6_na] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", na_allocs, na_allocs);
+        }
+
+        // 7c. Policy scar scanner
+        const std::string pp0 = "pkg/pol.py";
+        const std::string ps0 = "BLOCKED_IPS = {'1.2.3.4'}\nr = r\"/https:\\/\\/github\\.com\\/a\\/b(\\.git)?$/\"\n";
+        const std::string pp1 = "web/srv.js";
+        const std::string ps1 = "req.on('data', c => { if (n > 1) throw new Error('too large'); });\n";
+        PrismRawPyFileIn pol_files[2] = {
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(pp0), pb(ps0)},
+            {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(pp1), pb(ps1)},
+        };
+        uint8_t fst2[2]{9, 9};
+        st = {false, 0, 0};
+        PrismPolicyBatchOut pbo{}; pbo.struct_size = sizeof(pbo);
+        PrismStatus pbase = prism::scar::scan_policy_scars_impl(pol_files, 2, nullptr, nullptr, &pbo, fst2);
+        size_t p_allocs = st.count;
+        size_t p_cnt = pbo.count;
+        if (pbo.items) prism::rt::free_bytes(pbo.items);
+        if (pbo.str_buf) prism::rt::free_bytes(pbo.str_buf);
+        if (pbase != PRISM_OK || p_allocs == 0 || p_cnt != 3u) {
+            std::fprintf(stderr, "[stage6_pol] bad baseline: st=%d allocs=%zu cnt=%zu\n", static_cast<int>(pbase), p_allocs, p_cnt);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < p_allocs; ++i) {
+                st = {true, i, 0};
+                pbo = {}; pbo.struct_size = sizeof(pbo);
+                PrismStatus s = prism::scar::scan_policy_scars_impl(pol_files, 2, nullptr, nullptr, &pbo, fst2);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || pbo.items != nullptr || pbo.str_buf != nullptr || pbo.count != 0) {
+                    std::fprintf(stderr, "[stage6_pol] OOM #%zu/%zu st=%d cnt=%zu\n", i, p_allocs, static_cast<int>(s), pbo.count);
+                    ++fails;
+                }
+                if (pbo.items) prism::rt::free_bytes(pbo.items);
+                if (pbo.str_buf) prism::rt::free_bytes(pbo.str_buf);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage6_pol] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", p_allocs, p_allocs);
+        }
+
+        // 7d. Dataset pipeline scar scanner
+        const std::string dp0 = "data_pipeline/pii_scrub.py";
+        const std::string ds0 = "import re\nRX = re.compile(\"email\\b\")\nx = 'synthetic_data'\n";
+        PrismRawPyFileIn ds_files[1] = {{sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(dp0), pb(ds0)}};
+        st = {false, 0, 0};
+        PrismDatasetBatchOut dbo{}; dbo.struct_size = sizeof(dbo);
+        PrismStatus dbase = prism::scar::scan_dataset_scars_impl(ds_files, 1, nullptr, nullptr, &dbo, fst1);
+        size_t d_allocs = st.count;
+        size_t d_cnt = dbo.count;
+        if (dbo.items) prism::rt::free_bytes(dbo.items);
+        if (dbo.str_buf) prism::rt::free_bytes(dbo.str_buf);
+        if (dbase != PRISM_OK || d_allocs == 0 || d_cnt != 3u) {
+            std::fprintf(stderr, "[stage6_ds] bad baseline: st=%d allocs=%zu cnt=%zu\n", static_cast<int>(dbase), d_allocs, d_cnt);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < d_allocs; ++i) {
+                st = {true, i, 0};
+                dbo = {}; dbo.struct_size = sizeof(dbo);
+                PrismStatus s = prism::scar::scan_dataset_scars_impl(ds_files, 1, nullptr, nullptr, &dbo, fst1);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || dbo.items != nullptr || dbo.str_buf != nullptr || dbo.count != 0) {
+                    std::fprintf(stderr, "[stage6_ds] OOM #%zu/%zu st=%d cnt=%zu\n", i, d_allocs, static_cast<int>(s), dbo.count);
+                    ++fails;
+                }
+                if (dbo.items) prism::rt::free_bytes(dbo.items);
+                if (dbo.str_buf) prism::rt::free_bytes(dbo.str_buf);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage6_ds] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", d_allocs, d_allocs);
+        }
+
+        // 7e. Eval grader scar scanner
+        const std::string ep0 = "evals/grade.py";
+        const std::string es0 = "def grade(completion):\n    temperature = 0.7\n    exec(completion)\n    return completion.strip().lower() == 'Final Answer:'\n";
+        PrismRawPyFileIn ev_files[1] = {{sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(ep0), pb(es0)}};
+        st = {false, 0, 0};
+        PrismEvalBatchOut ebo{}; ebo.struct_size = sizeof(ebo);
+        PrismStatus ebase = prism::scar::scan_eval_scars_impl(ev_files, 1, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, nullptr, nullptr, &ebo, fst1);
+        size_t e_allocs = st.count;
+        size_t e_cnt = ebo.count;
+        if (ebo.items) prism::rt::free_bytes(ebo.items);
+        if (ebo.str_buf) prism::rt::free_bytes(ebo.str_buf);
+        if (ebase != PRISM_OK || e_allocs == 0 || e_cnt != 4u) {
+            std::fprintf(stderr, "[stage6_eval] bad baseline: st=%d allocs=%zu cnt=%zu\n", static_cast<int>(ebase), e_allocs, e_cnt);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < e_allocs; ++i) {
+                st = {true, i, 0};
+                ebo = {}; ebo.struct_size = sizeof(ebo);
+                PrismStatus s = prism::scar::scan_eval_scars_impl(ev_files, 1, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, nullptr, nullptr, &ebo, fst1);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || ebo.items != nullptr || ebo.str_buf != nullptr || ebo.count != 0) {
+                    std::fprintf(stderr, "[stage6_eval] OOM #%zu/%zu st=%d cnt=%zu\n", i, e_allocs, static_cast<int>(s), ebo.count);
+                    ++fails;
+                }
+                if (ebo.items) prism::rt::free_bytes(ebo.items);
+                if (ebo.str_buf) prism::rt::free_bytes(ebo.str_buf);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage6_eval] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", e_allocs, e_allocs);
+        }
+
+        // 7f. Fused arena_lookup path (pol/ds/eval) + non-ASCII pol + eval '#' guard fallback + BOM/syntax
+        //     + emit_arena_to_owned_tape -> extract_python_skeleton_tape + extract_py_imports_from_arena
+        {
+            const std::string fp_pol = "pkg/pol_u.py";
+            const std::string fs_pol = "BLOCKED_IPS = {'1.2.3.4'}\nx = '\xc3\xa9'\n";
+            const std::string fp_ds = "data_pipeline/ds_u.py";
+            const std::string fs_ds = "import re\nRX = re.compile(\"email\\b\")\nx = 'synthetic_data'\n";
+            const std::string fp_ev = "evals/ev_u.py";
+            const std::string fs_ev = "def grade(completion):\n    temperature = 0.7\n    exec(completion)\n    return completion.strip().lower() == 'Final Answer:'\n";
+            const std::string fp_evg = "evals/ev_guard.py";
+            const std::string fs_evg = "# docker sandbox\nexec(code)\n";
+            const std::string fp_bom = "pkg/bom.py";
+            const std::string fs_bom = "\xef\xbb\xbf" "BLOCKED_IPS = {'1'}\n";
+            prism::py::LexResult lr_p, lr_d, lr_e;
+            prism::py::PyAstArena ar_p, ar_d, ar_e;
+            uint32_t rt_p = PRISM_NONE_U32, rt_d = PRISM_NONE_U32, rt_e = PRISM_NONE_U32;
+            st = {false, 0, 0};
+            if (prism::py::parse_py_source(bsp(fs_pol), false, false, false, lr_p, ar_p, &rt_p) != PRISM_OK ||
+                prism::py::parse_py_source(bsp(fs_ds), false, false, false, lr_d, ar_d, &rt_d) != PRISM_OK ||
+                prism::py::parse_py_source(bsp(fs_ev), false, false, false, lr_e, ar_e, &rt_e) != PRISM_OK) {
+                std::fprintf(stderr, "[stage6_fused] failed to parse baseline arenas\n");
+                return 1;
+            }
+            struct LocalCtx {
+                const prism::py::PyAstArena* ar[3];
+                uint32_t rt[3];
+            } lctx{{&ar_p, &ar_d, &ar_e}, {rt_p, rt_d, rt_e}};
+            auto lk = [](const void* c, size_t idx, const prism::py::PyAstArena** oa, uint32_t* ort) noexcept -> bool {
+                const auto* lc = static_cast<const LocalCtx*>(c);
+                if (idx >= 3u) return false;
+                *oa = lc->ar[idx];
+                *ort = lc->rt[idx];
+                return true;
+            };
+            PrismRawPyFileIn ff[5] = {
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(fp_pol), pb(fs_pol)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(fp_ds), pb(fs_ds)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(fp_ev), pb(fs_ev)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(fp_evg), pb(fs_evg)},
+                {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(fp_bom), pb(fs_bom)},
+            };
+            uint8_t fst5[5]{};
+            // Fused emit -> skeleton + imports sweep
+            auto run_fused_pipe = [&]() -> PrismStatus {
+                prism::py::OwnedPrismTape ot;
+                PrismStatus s = prism::py::emit_arena_to_owned_tape(
+                    bsp(fp_ds), bsp(fs_ds), ar_d, rt_d,
+                    lr_d.has_code_no_comments,
+                    prism::ds::ByteSpan{lr_d.code_no_comments.data, lr_d.code_no_comments.len},
+                    lr_d.noqa_s506_lines.data, lr_d.noqa_s506_lines.len,
+                    PRISM_PARSE_FLAG_SKELETON, 0u, ot
+                );
+                if (s != PRISM_OK) return s;
+                PrismSkelBatchOut sko{}; sko.struct_size = sizeof(sko);
+                s = prism::ast_skel::extract_python_skeleton_tape(&ot.tape, PRISM_SKEL_OPT_COMPUTE_TERMS, &sko);
+                if (sko.items) prism::rt::free_bytes(sko.items);
+                if (sko.str_buf) prism::rt::free_bytes(sko.str_buf);
+                if (s != PRISM_OK) return s;
+                prism::ds::Buf<PrismPyImportItem> ii;
+                prism::ds::Buf<uint8_t> ip;
+                if (!prism::py::extract_py_imports_from_arena(ar_d, rt_d, bsp(fp_ds), 0u, ii, ip)) {
+                    return PRISM_ERR_NOMEM;
+                }
+                return PRISM_OK;
+            };
+            st = {false, 0, 0};
+            PrismStatus fpb = run_fused_pipe();
+            size_t fp_allocs = st.count;
+            if (fpb != PRISM_OK || fp_allocs == 0) {
+                std::fprintf(stderr, "[stage6_fused_pipe] bad baseline: st=%d allocs=%zu\n", static_cast<int>(fpb), fp_allocs);
+                rc = 1;
+            } else {
+                size_t fails = 0;
+                for (size_t i = 0; i < fp_allocs; ++i) {
+                    st = {true, i, 0};
+                    PrismStatus s = run_fused_pipe();
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM) {
+                        std::fprintf(stderr, "[stage6_fused_pipe] OOM #%zu/%zu st=%d\n", i, fp_allocs, static_cast<int>(s));
+                        ++fails;
+                    }
+                }
+                if (fails > 0) rc = 1;
+                else std::printf("[stage6_fused_pipe] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", fp_allocs, fp_allocs);
+            }
+            // Fused policy + dataset + eval (including BOM + '#' guard fallback)
+            st = {false, 0, 0};
+            PrismPolicyBatchOut pbo{}; pbo.struct_size = sizeof(pbo);
+            PrismStatus pfs = prism::scar::scan_policy_scars_impl(ff, 5, &lctx, lk, &pbo, fst5);
+            size_t pf_allocs = st.count;
+            if (pbo.items) prism::rt::free_bytes(pbo.items);
+            if (pbo.str_buf) prism::rt::free_bytes(pbo.str_buf);
+            if (pfs != PRISM_OK || pf_allocs == 0 || fst5[4] != 1u) {
+                std::fprintf(stderr, "[stage6_fused_pol] bad baseline: st=%d allocs=%zu fst4=%u\n", static_cast<int>(pfs), pf_allocs, fst5[4]);
+                rc = 1;
+            } else {
+                size_t fails = 0;
+                for (size_t i = 0; i < pf_allocs; ++i) {
+                    st = {true, i, 0};
+                    pbo = {}; pbo.struct_size = sizeof(pbo);
+                    PrismStatus s = prism::scar::scan_policy_scars_impl(ff, 5, &lctx, lk, &pbo, fst5);
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM || pbo.items != nullptr || pbo.str_buf != nullptr) { ++fails; }
+                    if (pbo.items) prism::rt::free_bytes(pbo.items);
+                    if (pbo.str_buf) prism::rt::free_bytes(pbo.str_buf);
+                }
+                if (fails > 0) rc = 1;
+                else std::printf("[stage6_fused_pol] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", pf_allocs, pf_allocs);
+            }
+            st = {false, 0, 0};
+            PrismEvalBatchOut ebo{}; ebo.struct_size = sizeof(ebo);
+            PrismStatus efs = prism::scar::scan_eval_scars_impl(ff, 5, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, &lctx, lk, &ebo, fst5);
+            size_t ef_allocs = st.count;
+            if (ebo.items) prism::rt::free_bytes(ebo.items);
+            if (ebo.str_buf) prism::rt::free_bytes(ebo.str_buf);
+            if (efs != PRISM_OK || ef_allocs == 0 || fst5[3] != 1u) {
+                std::fprintf(stderr, "[stage6_fused_eval] bad baseline: st=%d allocs=%zu fst3=%u\n", static_cast<int>(efs), ef_allocs, fst5[3]);
+                rc = 1;
+            } else {
+                size_t fails = 0;
+                for (size_t i = 0; i < ef_allocs; ++i) {
+                    st = {true, i, 0};
+                    ebo = {}; ebo.struct_size = sizeof(ebo);
+                    PrismStatus s = prism::scar::scan_eval_scars_impl(ff, 5, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, &lctx, lk, &ebo, fst5);
+                    st.active = false;
+                    if (s != PRISM_ERR_NOMEM || ebo.items != nullptr || ebo.str_buf != nullptr) { ++fails; }
+                    if (ebo.items) prism::rt::free_bytes(ebo.items);
+                    if (ebo.str_buf) prism::rt::free_bytes(ebo.str_buf);
+                }
+                if (fails > 0) rc = 1;
+                else std::printf("[stage6_fused_eval] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", ef_allocs, ef_allocs);
+            }
         }
     }
     return rc;

@@ -40,21 +40,38 @@ inline int bsearch_word_band(ByteSpan w) noexcept {
 // See `prism::ds::fold_py_llm_char` for exact supported code-point blocks.
 inline bool fold_utf8(ByteSpan src, Buf<uint8_t>& out, size_t max_codepoints = 0) noexcept {
     out.clear();
-    if (!out.reserve(src.len + 4u)) return false;
+    if (!out.reserve(src.len)) return false;
+    const uint8_t* p = src.ptr;
+    const size_t n = src.len;
     size_t pos = 0;
     size_t cps = 0;
-    while (pos < src.len) {
-        if (max_codepoints > 0 && cps >= max_codepoints) break;
-        const uint8_t b = src.ptr[pos];
-        if (b < 0x80u) {
-            if (!out.push(prism::ds::ascii_lower(b))) return false;
-            ++pos;
-        } else {
-            uint32_t cp = prism::ds::utf8_next(src.ptr, src.len, pos);
-            uint32_t fc = prism::ds::fold_py_llm_char(cp);
-            if (!prism::ds::utf8_append(out, fc)) return false;
+    if (max_codepoints == 0) {
+        while (pos < n) {
+            const uint8_t b = p[pos];
+            if (b < 0x80u) {
+                out.data[out.len++] = (b >= 'A' && b <= 'Z') ? static_cast<uint8_t>(b + 32u) : b;
+                ++pos;
+            } else {
+                uint32_t cp = prism::ds::utf8_next(p, n, pos);
+                if (!prism::ds::utf8_append(out, prism::ds::fold_py_llm_char(cp))) return false;
+                const size_t rem = n - pos;
+                if (rem > static_cast<size_t>(-1) - out.len || !out.reserve(out.len + rem)) return false;
+            }
         }
-        ++cps;
+    } else {
+        while (pos < n && cps < max_codepoints) {
+            const uint8_t b = p[pos];
+            if (b < 0x80u) {
+                out.data[out.len++] = (b >= 'A' && b <= 'Z') ? static_cast<uint8_t>(b + 32u) : b;
+                ++pos;
+            } else {
+                uint32_t cp = prism::ds::utf8_next(p, n, pos);
+                if (!prism::ds::utf8_append(out, prism::ds::fold_py_llm_char(cp))) return false;
+                const size_t rem = n - pos;
+                if (rem > static_cast<size_t>(-1) - out.len || !out.reserve(out.len + rem)) return false;
+            }
+            ++cps;
+        }
     }
     return true;
 }
@@ -162,76 +179,102 @@ inline size_t match_residual_at(const uint8_t* p, size_t len, size_t pos, int* o
     return 0;
 }
 
-inline PrismStatus count_llm_content_hits(ByteSpan src, uint32_t out_counts[12], size_t max_codepoints = 0) noexcept {
+inline PrismStatus count_llm_content_hits_scratch(
+    ByteSpan src,
+    uint32_t out_counts[12],
+    size_t max_codepoints,
+    Buf<uint8_t>& low
+) noexcept {
     prism::rt::mem_set(out_counts, 0, 12 * sizeof(uint32_t));
     if (src.len == 0) return PRISM_OK;
     if (!src.ptr) return PRISM_ERR_INVALID_ARG;
 
-    Buf<uint8_t> low;
     if (!fold_utf8(src, low, max_codepoints)) return PRISM_ERR_NOMEM;
     ByteSpan ls{low.data, low.len};
 
-    SpanMap<uint32_t> wc;
-    if (!wc.init(128u)) return PRISM_ERR_NOMEM;
-
+    // Direct binary search + prefix check avoids allocating a hash map per event.
+    // Note: has_pref/has_res computed opportunistically via prefix word starts.
+    bool may_pref = false;
+    bool may_res = false;
     size_t i = 0;
     while (i < ls.len) {
         size_t next = i;
-        uint32_t cp = (ls.ptr[i] < 0x80u) ? (next = i + 1, ls.ptr[i]) : prism::ds::utf8_next(ls.ptr, ls.len, next);
-        if (prism::ds::is_py_word_cp(cp)) {
-            size_t j = next;
-            while (j < ls.len) {
-                size_t jn = j;
-                uint32_t cj = (ls.ptr[j] < 0x80u) ? (jn = j + 1, ls.ptr[j]) : prism::ds::utf8_next(ls.ptr, ls.len, jn);
+        uint8_t b0 = ls.ptr[i];
+        if (b0 < 0x80u) {
+            next = i + 1u;
+            if (b0 == '@') may_res = true;
+            if (!prism::ds::is_ascii_word(b0)) { i = next; continue; }
+        } else {
+            uint32_t cp = prism::ds::utf8_next(ls.ptr, ls.len, next);
+            if (!prism::ds::is_py_word_cp(cp)) { i = next; continue; }
+        }
+        size_t j = next;
+        while (j < ls.len) {
+            size_t jn = j;
+            if (ls.ptr[j] < 0x80u) {
+                if (!prism::ds::is_ascii_word(ls.ptr[j])) break;
+                j = j + 1u;
+            } else {
+                uint32_t cj = prism::ds::utf8_next(ls.ptr, ls.len, jn);
                 if (!prism::ds::is_py_word_cp(cj)) break;
                 j = jn;
             }
-            uint32_t* slot = wc.upsert(ls.ptr + i, j - i);
-            if (!slot) return PRISM_ERR_NOMEM;
-            *slot += 1u;
-            i = j;
-        } else {
-            i = next;
         }
-    }
-
-    const bool has_pref = ls.contains("quantiz", 7) || ls.contains("deduplicat", 10) ||
-                          ls.contains("redact", 6) || ls.contains("reproducib", 10);
-    for (size_t s = 0; s < wc.cap; ++s) {
-        if (!wc.table[s].used) continue;
-        ByteSpan w{wc.table[s].ptr, wc.table[s].len};
-        const uint32_t cnt = wc.table[s].val;
+        ByteSpan w{ls.ptr + i, j - i};
         int bi = bsearch_word_band(w);
-        if (bi >= 0) out_counts[bi] += cnt;
-        if (has_pref) {
+        if (bi >= 0) out_counts[bi] += 1u;
+        uint8_t wc0 = w.ptr[0];
+        if (!may_pref && (wc0 == 'q' || wc0 == 'd' || wc0 == 'r')) {
+            if ((wc0 == 'q' && w.len >= 7u && w.starts_with("quantiz", 7)) ||
+                (wc0 == 'd' && w.len >= 10u && w.starts_with("deduplicat", 10)) ||
+                (wc0 == 'r' && ((w.len >= 6u && w.starts_with("redact", 6)) ||
+                                (w.len >= 10u && w.starts_with("reproducib", 10))))) {
+                may_pref = true;
+            }
+        }
+        if (may_pref && (wc0 == 'q' || wc0 == 'd' || wc0 == 'r')) {
             for (const auto& pr : prism::llm_data::kContentPrefixes) {
                 if (w.starts_with(pr.prefix, pr.len)) {
-                    out_counts[pr.band_idx] += cnt;
+                    out_counts[pr.band_idx] += 1u;
                     break;
                 }
             }
         }
+        if (!may_res && (wc0 == 's' || wc0 == 'h' || wc0 == 'm' || wc0 == 'j' || wc0 == 't' || wc0 == 'a' || wc0 == 'c' || wc0 == 'r')) {
+            may_res = true;
+        }
+        i = j;
     }
 
-    const bool has_res = ls.contains_byte('@') || ls.contains("swe", 3) || ls.contains("humaneval", 9) ||
-                         ls.contains("mbpp", 4) || ls.contains("system", 6) || ls.contains("jsonl", 5) ||
-                         ls.contains("triton", 6) || ls.contains("apache", 6) || ls.contains("cc-", 3) ||
-                         ls.contains("cc ", 3) || ls.contains("red-", 4) || ls.contains("red ", 4) ||
-                         ls.contains("redteam", 7);
-    if (has_res) {
-        size_t pos = 0;
-        while (pos < ls.len) {
-            int band = -1;
-            size_t end = match_residual_at(ls.ptr, ls.len, pos, &band);
-            if (end > pos && band >= 0) {
-                out_counts[band] += 1u;
-                pos = end;
-            } else {
+    if (may_res) {
+        const bool has_res = ls.contains_byte('@') || ls.contains("swe", 3) || ls.contains("humaneval", 9) ||
+                             ls.contains("mbpp", 4) || ls.contains("system", 6) || ls.contains("jsonl", 5) ||
+                             ls.contains("triton", 6) || ls.contains("apache", 6) || ls.contains("cc-", 3) ||
+                             ls.contains("cc ", 3) || ls.contains("red-", 4) || ls.contains("red ", 4) ||
+                             ls.contains("redteam", 7);
+        if (has_res) {
+            size_t pos = 0;
+            while (pos < ls.len) {
+                uint8_t c = ls.ptr[pos];
+                if (c == 'p' || c == 's' || c == 'h' || c == 'm' || c == 'r' || c == 'j' || c == 't' || c == 'a' || c == 'c') {
+                    int band = -1;
+                    size_t end = match_residual_at(ls.ptr, ls.len, pos, &band);
+                    if (end > pos && band >= 0) {
+                        out_counts[band] += 1u;
+                        pos = end;
+                        continue;
+                    }
+                }
                 ++pos;
             }
         }
     }
     return PRISM_OK;
+}
+
+inline PrismStatus count_llm_content_hits(ByteSpan src, uint32_t out_counts[12], size_t max_codepoints = 0) noexcept {
+    Buf<uint8_t> low;
+    return count_llm_content_hits_scratch(src, out_counts, max_codepoints, low);
 }
 
 // Helper for exact `_LLM_PATH_RXS` delimiter checks: `(?:^|[/_.-])(?:...)(?:[/_.-]|$)`.
@@ -546,22 +589,50 @@ inline uint32_t count_path_hits(ByteSpan folded, int band_idx) noexcept {
     return hits;
 }
 
-inline PrismStatus infer_llm_band_one(
+struct LlmBandScratch {
+    Buf<uint8_t> p_norm;
+    Buf<uint8_t> p_fold;
+    Buf<uint8_t> t_fold;
+    Buf<uint8_t> low;
+    Buf<uint8_t> vh;
+    Buf<uint8_t> prev_path;
+    bool has_prev_path = false;
+    uint32_t prev_path_hits[12]{};
+};
+
+inline PrismStatus infer_llm_band_one_scratch(
     ByteSpan path,
     ByteSpan src,
     ByteSpan title,
     ByteSpan vertex_hint,
+    LlmBandScratch& sc,
     uint8_t* out_band_id
 ) noexcept {
     if (!out_band_id) return PRISM_ERR_INVALID_ARG;
-    Buf<uint8_t> p_norm;
-    if (!p_norm.reserve(path.len)) return PRISM_ERR_NOMEM;
-    for (size_t i = 0; i < path.len; ++i) {
-        p_norm.data[i] = (path.ptr[i] == '\\') ? '/' : path.ptr[i];
+    const uint32_t* ph_ptr = nullptr;
+    if (sc.has_prev_path && path == ByteSpan{sc.prev_path.data, sc.prev_path.len}) {
+        ph_ptr = sc.prev_path_hits;
+    } else {
+        sc.has_prev_path = false;
+        sc.p_norm.clear();
+        if (!sc.p_norm.reserve(path.len)) return PRISM_ERR_NOMEM;
+        for (size_t i = 0; i < path.len; ++i) {
+            sc.p_norm.data[i] = (path.ptr[i] == '\\') ? '/' : path.ptr[i];
+        }
+        sc.p_norm.len = path.len;
+        if (!fold_utf8(ByteSpan{sc.p_norm.data, sc.p_norm.len}, sc.p_fold)) return PRISM_ERR_NOMEM;
+        for (int idx = 0; idx < 12; ++idx) {
+            sc.prev_path_hits[idx] = count_path_hits(ByteSpan{sc.p_fold.data, sc.p_fold.len}, idx);
+        }
+        sc.prev_path.clear();
+        if (path.len > 0) {
+            if (!sc.prev_path.reserve(path.len)) return PRISM_ERR_NOMEM;
+            prism::rt::mem_copy(sc.prev_path.data, path.ptr, path.len);
+            sc.prev_path.len = path.len;
+        }
+        sc.has_prev_path = true;
+        ph_ptr = sc.prev_path_hits;
     }
-    p_norm.len = path.len;
-    Buf<uint8_t> p_fold;
-    if (!fold_utf8(ByteSpan{p_norm.data, p_norm.len}, p_fold)) return PRISM_ERR_NOMEM;
 
     const bool has_title = title.len > 0;
     const uint32_t path_w = has_title ? 2u : 4u;
@@ -570,25 +641,24 @@ inline PrismStatus infer_llm_band_one(
 
     uint32_t scores[12] = {0};
     for (int idx = 0; idx < 12; ++idx) {
-        uint32_t ph = count_path_hits(ByteSpan{p_fold.data, p_fold.len}, idx);
+        uint32_t ph = ph_ptr[idx];
         if (ph > 0) scores[idx] += path_w * (ph > path_cap ? path_cap : ph);
     }
 
     if (has_title) {
         uint32_t tc[12] = {0};
-        PrismStatus st = count_llm_content_hits(title, tc, 0);
+        PrismStatus st = count_llm_content_hits_scratch(title, tc, 0, sc.low);
         if (st != PRISM_OK) return st;
-        Buf<uint8_t> t_fold;
-        if (!fold_utf8(title, t_fold)) return PRISM_ERR_NOMEM;
+        if (!fold_utf8(title, sc.t_fold)) return PRISM_ERR_NOMEM;
         for (int idx = 0; idx < 12; ++idx) {
-            uint32_t th = tc[idx] + count_path_hits(ByteSpan{t_fold.data, t_fold.len}, idx);
+            uint32_t th = tc[idx] + count_path_hits(ByteSpan{sc.t_fold.data, sc.t_fold.len}, idx);
             if (th > 0) scores[idx] += title_w * (th > 3u ? 3u : th);
         }
     }
 
     if (src.len > 0) {
         uint32_t cc[12] = {0};
-        PrismStatus st = count_llm_content_hits(src, cc, 3500u);
+        PrismStatus st = count_llm_content_hits_scratch(src, cc, 3500u, sc.low);
         if (st != PRISM_OK) return st;
         for (int idx = 0; idx < 12; ++idx) {
             if (cc[idx] > 0) scores[idx] += (cc[idx] > 6u ? 6u : cc[idx]);
@@ -602,40 +672,40 @@ inline PrismStatus infer_llm_band_one(
     if (best == 0) {
         // UTF-8 code-point aware trim + plain lowercase (NO _RE_ICASE_NONASCII_TRANS;
         // matches Python `vertex_hint.strip().lower() in ("eval", "dataset")`).
-        Buf<uint8_t> vh;
-        if (!vh.reserve(vertex_hint.len + 4u)) return PRISM_ERR_NOMEM;
+        sc.vh.clear();
+        if (!sc.vh.reserve(vertex_hint.len + 4u)) return PRISM_ERR_NOMEM;
         size_t pos = 0;
         while (pos < vertex_hint.len) {
             const uint8_t b = vertex_hint.ptr[pos];
             if (b < 0x80u) {
-                if (!vh.push(prism::ds::ascii_lower(b))) return PRISM_ERR_NOMEM;
+                if (!sc.vh.push(prism::ds::ascii_lower(b))) return PRISM_ERR_NOMEM;
                 ++pos;
             } else {
                 uint32_t cp = prism::ds::utf8_next(vertex_hint.ptr, vertex_hint.len, pos);
-                if (!prism::ds::utf8_append(vh, cp)) return PRISM_ERR_NOMEM;
+                if (!prism::ds::utf8_append(sc.vh, cp)) return PRISM_ERR_NOMEM;
             }
         }
         size_t s = 0;
-        while (s < vh.len) {
+        while (s < sc.vh.len) {
             size_t next = s;
-            uint32_t cp = (vh.data[s] < 0x80u) ? (next = s + 1, vh.data[s])
-                                               : prism::ds::utf8_next(vh.data, vh.len, next);
+            uint32_t cp = (sc.vh.data[s] < 0x80u) ? (next = s + 1, sc.vh.data[s])
+                                                  : prism::ds::utf8_next(sc.vh.data, sc.vh.len, next);
             if (prism::ds::is_py_space(cp)) s = next;
             else break;
         }
-        size_t e = vh.len;
+        size_t e = sc.vh.len;
         while (e > s) {
             size_t st = e - 1;
-            if (vh.data[st] >= 0x80u) {
-                while (st > s && (vh.data[st] & 0xC0u) == 0x80u) --st;
+            if (sc.vh.data[st] >= 0x80u) {
+                while (st > s && (sc.vh.data[st] & 0xC0u) == 0x80u) --st;
             }
             size_t tmp = st;
-            uint32_t cp = (vh.data[st] < 0x80u) ? (tmp = st + 1, vh.data[st])
-                                                : prism::ds::utf8_next(vh.data, e, tmp);
+            uint32_t cp = (sc.vh.data[st] < 0x80u) ? (tmp = st + 1, sc.vh.data[st])
+                                                   : prism::ds::utf8_next(sc.vh.data, e, tmp);
             if (tmp == e && prism::ds::is_py_space(cp)) e = st;
             else break;
         }
-        ByteSpan vhs{vh.data + s, e - s};
+        ByteSpan vhs{sc.vh.data + s, e - s};
         if (vhs == prism::ds::cspan("eval")) { *out_band_id = PRISM_BAND_INTEGRATION; return PRISM_OK; }
         if (vhs == prism::ds::cspan("dataset")) { *out_band_id = PRISM_BAND_CONTROLLER; return PRISM_OK; }
         *out_band_id = PRISM_BAND_MODEL;
@@ -650,6 +720,17 @@ inline PrismStatus infer_llm_band_one(
     }
     *out_band_id = PRISM_BAND_MODEL;
     return PRISM_OK;
+}
+
+inline PrismStatus infer_llm_band_one(
+    ByteSpan path,
+    ByteSpan src,
+    ByteSpan title,
+    ByteSpan vertex_hint,
+    uint8_t* out_band_id
+) noexcept {
+    LlmBandScratch sc;
+    return infer_llm_band_one_scratch(path, src, title, vertex_hint, sc, out_band_id);
 }
 
 } // namespace prism::llm

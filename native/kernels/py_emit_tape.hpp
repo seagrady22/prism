@@ -180,7 +180,15 @@ inline bool append_u64_dec(Buf<uint8_t>& out, uint64_t v) noexcept {
     return true;
 }
 
-inline PrismStatus canonicalize_py_decimal_const(ByteSpan raw, bool is_imag, Buf<uint8_t>& out) noexcept {
+struct ParsedDecConst {
+    bool seen_nz = false;
+    char sig[16]{};
+    size_t sig_len = 0;
+    int64_t norm_exp = 0; // base-10 exponent of sig[0] (i.e. sig[0].sig[1..] * 10^norm_exp)
+};
+
+inline PrismStatus parse_py_decimal_const(ByteSpan raw, bool is_imag, ParsedDecConst* out) noexcept {
+    *out = ParsedDecConst{};
     if (raw.len == 0) return PRISM_ERR_UNSUPPORTED;
     size_t n = raw.len;
     if (is_imag) {
@@ -188,11 +196,8 @@ inline PrismStatus canonicalize_py_decimal_const(ByteSpan raw, bool is_imag, Buf
         --n;
     }
     if (n == 0) return PRISM_ERR_UNSUPPORTED;
-    // Stack buffer holds up to 15 significant digits (strictly injective into IEEE-754 binary64 for |exp| <= 300).
-    char sig[16];
-    size_t sig_len = 0;
+    // Stack buffer holds up to 15 significant digits (strictly injective into normal IEEE-754 binary64 for |exp| <= 300).
     size_t pending_zeros = 0;
-    bool seen_nz = false;
     bool seen_dot = false;
     int64_t frac_digits = 0;
     int64_t exp_after_nz = 0;
@@ -212,21 +217,21 @@ inline PrismStatus canonicalize_py_decimal_const(ByteSpan raw, bool is_imag, Buf
             if (++frac_digits > 10000) return PRISM_ERR_UNSUPPORTED;
         }
         if (c == '0') {
-            if (seen_nz) {
+            if (out->seen_nz) {
                 ++pending_zeros;
                 if (++exp_after_nz > 10000) return PRISM_ERR_UNSUPPORTED;
             }
         } else {
-            if (seen_nz) {
-                if (sig_len + pending_zeros >= 15u) return PRISM_ERR_UNSUPPORTED;
-                for (size_t z = 0; z < pending_zeros; ++z) sig[sig_len++] = '0';
+            if (out->seen_nz) {
+                if (out->sig_len + pending_zeros >= 15u) return PRISM_ERR_UNSUPPORTED;
+                for (size_t z = 0; z < pending_zeros; ++z) out->sig[out->sig_len++] = '0';
                 pending_zeros = 0;
                 if (++exp_after_nz > 10000) return PRISM_ERR_UNSUPPORTED;
             } else {
-                seen_nz = true;
+                out->seen_nz = true;
             }
-            if (sig_len >= 15u) return PRISM_ERR_UNSUPPORTED;
-            sig[sig_len++] = static_cast<char>(c);
+            if (out->sig_len >= 15u) return PRISM_ERR_UNSUPPORTED;
+            out->sig[out->sig_len++] = static_cast<char>(c);
         }
         ++i;
     }
@@ -247,16 +252,72 @@ inline PrismStatus canonicalize_py_decimal_const(ByteSpan raw, bool is_imag, Buf
         if (!any_e) return PRISM_ERR_UNSUPPORTED;
         if (neg) e_val = -e_val;
     }
-    if (!seen_nz) return out.push('0') ? PRISM_OK : PRISM_ERR_NOMEM;
-    int64_t norm_exp = e_val - frac_digits + exp_after_nz;
-    if (norm_exp < -300 || norm_exp > 300) return PRISM_ERR_UNSUPPORTED;
-    if (!str_append_bytes(out, reinterpret_cast<const uint8_t*>(sig), sig_len)) return PRISM_ERR_NOMEM;
-    if (!out.push('e')) return PRISM_ERR_NOMEM;
-    if (norm_exp < 0) {
-        if (!out.push('-')) return PRISM_ERR_NOMEM;
-        return append_u64_dec(out, static_cast<uint64_t>(-norm_exp)) ? PRISM_OK : PRISM_ERR_NOMEM;
+    if (out->seen_nz) {
+        out->norm_exp = e_val - frac_digits + exp_after_nz;
+        if (out->norm_exp < -300 || out->norm_exp > 300) return PRISM_ERR_UNSUPPORTED;
     }
-    return append_u64_dec(out, static_cast<uint64_t>(norm_exp)) ? PRISM_OK : PRISM_ERR_NOMEM;
+    return PRISM_OK;
+}
+
+inline PrismStatus canonicalize_py_decimal_const(ByteSpan raw, bool is_imag, Buf<uint8_t>& out) noexcept {
+    ParsedDecConst p{};
+    PrismStatus st = parse_py_decimal_const(raw, is_imag, &p);
+    if (st != PRISM_OK) return st;
+    if (!p.seen_nz) return out.push('0') ? PRISM_OK : PRISM_ERR_NOMEM;
+    if (!str_append_bytes(out, reinterpret_cast<const uint8_t*>(p.sig), p.sig_len)) return PRISM_ERR_NOMEM;
+    if (!out.push('e')) return PRISM_ERR_NOMEM;
+    if (p.norm_exp < 0) {
+        if (!out.push('-')) return PRISM_ERR_NOMEM;
+        return append_u64_dec(out, static_cast<uint64_t>(-p.norm_exp)) ? PRISM_OK : PRISM_ERR_NOMEM;
+    }
+    return append_u64_dec(out, static_cast<uint64_t>(p.norm_exp)) ? PRISM_OK : PRISM_ERR_NOMEM;
+}
+
+// Exact CPython `repr(float)` / `ast.unparse()` formatting for normal IEEE-754 decimal literals
+// with <= 15 significant digits and |norm_exp| <= 300 (zero libm, zero rounding-mode dependence).
+// Fails closed with PRISM_ERR_UNSUPPORTED outside that guaranteed-injective domain.
+inline PrismStatus format_py_float_const(ByteSpan raw, Buf<uint8_t>& out) noexcept {
+    ParsedDecConst p{};
+    PrismStatus st = parse_py_decimal_const(raw, false, &p);
+    if (st != PRISM_OK) return st;
+    if (!p.seen_nz) return str_append_cstr(out, "0.0") ? PRISM_OK : PRISM_ERR_NOMEM;
+    int64_t e = p.norm_exp;
+    if (e < -4 || e >= 16) {
+        if (!out.push(static_cast<uint8_t>(p.sig[0]))) return PRISM_ERR_NOMEM;
+        if (p.sig_len > 1u) {
+            if (!out.push('.') ||
+                !str_append_bytes(out, reinterpret_cast<const uint8_t*>(p.sig + 1u), p.sig_len - 1u)) {
+                return PRISM_ERR_NOMEM;
+            }
+        }
+        if (!out.push('e') || !out.push(e < 0 ? '-' : '+')) return PRISM_ERR_NOMEM;
+        uint64_t ae = static_cast<uint64_t>(e < 0 ? -e : e);
+        if (ae < 10u && !out.push('0')) return PRISM_ERR_NOMEM;
+        return append_u64_dec(out, ae) ? PRISM_OK : PRISM_ERR_NOMEM;
+    }
+    if (e >= static_cast<int64_t>(p.sig_len) - 1) {
+        if (!str_append_bytes(out, reinterpret_cast<const uint8_t*>(p.sig), p.sig_len)) return PRISM_ERR_NOMEM;
+        int64_t trailing = e - (static_cast<int64_t>(p.sig_len) - 1);
+        for (int64_t k = 0; k < trailing; ++k) {
+            if (!out.push('0')) return PRISM_ERR_NOMEM;
+        }
+        return str_append_cstr(out, ".0") ? PRISM_OK : PRISM_ERR_NOMEM;
+    }
+    if (e >= 0) {
+        size_t int_digs = static_cast<size_t>(e) + 1u;
+        if (!str_append_bytes(out, reinterpret_cast<const uint8_t*>(p.sig), int_digs) ||
+            !out.push('.') ||
+            !str_append_bytes(out, reinterpret_cast<const uint8_t*>(p.sig + int_digs), p.sig_len - int_digs)) {
+            return PRISM_ERR_NOMEM;
+        }
+        return PRISM_OK;
+    }
+    if (!str_append_cstr(out, "0.")) return PRISM_ERR_NOMEM;
+    int64_t lead_zeros = -e - 1;
+    for (int64_t k = 0; k < lead_zeros; ++k) {
+        if (!out.push('0')) return PRISM_ERR_NOMEM;
+    }
+    return str_append_bytes(out, reinterpret_cast<const uint8_t*>(p.sig), p.sig_len) ? PRISM_OK : PRISM_ERR_NOMEM;
 }
 
 // Parse Python integer literal bytes into uint64_t (returns false if > uint64_t).
@@ -605,7 +666,10 @@ struct TapeEmitter {
                 if (n.flags & PYF_CONST_BYTES) {
                     return append_py_bytes_repr_exact(buf, A.str(n.s1_off, n.s1_len)) ? PRISM_OK : PRISM_ERR_NOMEM;
                 }
-                return PRISM_ERR_UNSUPPORTED; // float/complex repr fallback
+                if (n.flags & PYF_CONST_FLOAT) {
+                    return format_py_float_const(A.str(n.s1_off, n.s1_len), buf);
+                }
+                return PRISM_ERR_UNSUPPORTED; // complex/other repr fallback
             }
             case PRISM_AST_ATTRIBUTE: {
                 uint32_t v = first_role_child(A, nid, PRISM_ROLE_VALUE);
@@ -1451,6 +1515,67 @@ struct TapeEmitter {
     }
 };
 
+// Emit OwnedPrismTape from an already-parsed PyAstArena (used by both one-shot & fused batch paths).
+inline PrismStatus emit_arena_to_owned_tape(
+    ByteSpan path,
+    ByteSpan src,
+    const PyAstArena& arena,
+    uint32_t py_root,
+    bool has_code_no_comments,
+    ByteSpan code_no_comments,
+    const uint32_t* noqa_lines,
+    size_t noqa_count,
+    uint32_t parse_flags,
+    uint32_t explicit_band_id,
+    OwnedPrismTape& out
+) noexcept {
+    const bool inc_defects = (parse_flags & PRISM_PARSE_F_DEFECTS) != 0u;
+    const bool inc_skeleton = (parse_flags & PRISM_PARSE_F_SKELETON) != 0u;
+    int max_py_minor = 15;
+    if (parse_flags & PRISM_PARSE_F_MAX_PY310) max_py_minor = 10;
+    else if (parse_flags & PRISM_PARSE_F_MAX_PY311) max_py_minor = 11;
+    else if (parse_flags & PRISM_PARSE_F_MAX_PY312) max_py_minor = 12;
+
+    if (path.len > 0) {
+        if (!out.path_buf.reserve(path.len)) return PRISM_ERR_NOMEM;
+        prism::rt::mem_copy(out.path_buf.data, path.ptr, path.len);
+        out.path_buf.len = path.len;
+    }
+    if (src.len > 0) {
+        if (!out.src_buf.reserve(src.len)) return PRISM_ERR_NOMEM;
+        prism::rt::mem_copy(out.src_buf.data, src.ptr, src.len);
+        out.src_buf.len = src.len;
+    }
+    if (has_code_no_comments && code_no_comments.len > 0) {
+        if (!out.code_no_comments.reserve(code_no_comments.len)) return PRISM_ERR_NOMEM;
+        prism::rt::mem_copy(out.code_no_comments.data, code_no_comments.ptr, code_no_comments.len);
+        out.code_no_comments.len = code_no_comments.len;
+    }
+    if (noqa_count > 0) {
+        if (!out.noqa_s506_lines.reserve(noqa_count)) return PRISM_ERR_NOMEM;
+        prism::rt::mem_copy(out.noqa_s506_lines.data, noqa_lines, noqa_count * sizeof(uint32_t));
+        out.noqa_s506_lines.len = noqa_count;
+    }
+
+    const bool py310_unparse = (parse_flags & PRISM_PARSE_F_PY310_UNPARSE) != 0u;
+    TapeEmitter em(out, inc_defects, inc_skeleton, py310_unparse, max_py_minor);
+    uint32_t tape_root = 0u;
+    PrismStatus st = em.emit_module(arena, py_root, &tape_root);
+    if (st != PRISM_OK) return st;
+
+    uint32_t tflags = 0u;
+    if (has_code_no_comments) tflags |= PRISM_TAPE_F_HAS_CODE_LINES;
+    if (parse_flags & PRISM_PARSE_F_DISQ_DATA_FILTER) tflags |= PRISM_TAPE_F_DISQ_DATA_FILTER_GUARD;
+    if (parse_flags & PRISM_PARSE_F_DISQ_HAND_TAR) tflags |= PRISM_TAPE_F_DISQ_HAND_TAR_GUARD;
+    if (parse_flags & PRISM_PARSE_F_DISQ_RUAMEL_SAFE) tflags |= PRISM_TAPE_F_DISQ_RUAMEL_SAFE_GUARD;
+    if (parse_flags & PRISM_PARSE_F_DISQ_NOQA_S506) tflags |= PRISM_TAPE_F_DISQ_NOQA_S506_GUARD;
+    if (parse_flags & PRISM_PARSE_F_HAS_EXPLICIT_BAND) tflags |= PRISM_TAPE_F_HAS_EXPLICIT_BAND;
+    if (parse_flags & PRISM_PARSE_F_NOT_IN_CORPUS) tflags |= PRISM_TAPE_F_NOT_IN_CORPUS;
+
+    out.finalize_views(tflags, tape_root, explicit_band_id);
+    return PRISM_OK;
+}
+
 // High-level one-shot: raw UTF-8 Python bytes -> OwnedPrismTape.
 inline PrismStatus parse_py_to_owned_tape(
     ByteSpan path,
@@ -1463,7 +1588,6 @@ inline PrismStatus parse_py_to_owned_tape(
     if (src.len > 0 && !src.ptr) return PRISM_ERR_INVALID_ARG;
 
     const bool inc_defects = (parse_flags & PRISM_PARSE_F_DEFECTS) != 0u;
-    const bool inc_skeleton = (parse_flags & PRISM_PARSE_F_SKELETON) != 0u;
     const bool want_strip = inc_defects && (src.contains("tarfile", 7) || src.contains("extract", 7));
     const bool want_noqa = inc_defects && src.contains("506", 3);
 
@@ -1478,41 +1602,19 @@ inline PrismStatus parse_py_to_owned_tape(
     PrismStatus st = parse_py_source(src, false, want_noqa, want_strip, lex_res, arena, &py_root, max_py_minor);
     if (st != PRISM_OK) return st;
 
-    // Copy path & src (note: keep raw src unmodified to match Python file text!)
-    if (path.len > 0) {
-        if (!out.path_buf.reserve(path.len)) return PRISM_ERR_NOMEM;
-        prism::rt::mem_copy(out.path_buf.data, path.ptr, path.len);
-        out.path_buf.len = path.len;
-    }
-    if (src.len > 0) {
-        if (!out.src_buf.reserve(src.len)) return PRISM_ERR_NOMEM;
-        prism::rt::mem_copy(out.src_buf.data, src.ptr, src.len);
-        out.src_buf.len = src.len;
-    }
-    if (lex_res.has_code_no_comments) {
-        out.code_no_comments = static_cast<Buf<uint8_t>&&>(lex_res.code_no_comments);
-    }
-    if (lex_res.noqa_s506_lines.len > 0) {
-        out.noqa_s506_lines = static_cast<Buf<uint32_t>&&>(lex_res.noqa_s506_lines);
-    }
-
-    const bool py310_unparse = (parse_flags & PRISM_PARSE_F_PY310_UNPARSE) != 0u;
-    TapeEmitter em(out, inc_defects, inc_skeleton, py310_unparse, max_py_minor);
-    uint32_t tape_root = 0u;
-    st = em.emit_module(arena, py_root, &tape_root);
-    if (st != PRISM_OK) return st;
-
-    uint32_t tflags = 0u;
-    if (lex_res.has_code_no_comments) tflags |= PRISM_TAPE_F_HAS_CODE_LINES;
-    if (parse_flags & PRISM_PARSE_F_DISQ_DATA_FILTER) tflags |= PRISM_TAPE_F_DISQ_DATA_FILTER_GUARD;
-    if (parse_flags & PRISM_PARSE_F_DISQ_HAND_TAR) tflags |= PRISM_TAPE_F_DISQ_HAND_TAR_GUARD;
-    if (parse_flags & PRISM_PARSE_F_DISQ_RUAMEL_SAFE) tflags |= PRISM_TAPE_F_DISQ_RUAMEL_SAFE_GUARD;
-    if (parse_flags & PRISM_PARSE_F_DISQ_NOQA_S506) tflags |= PRISM_TAPE_F_DISQ_NOQA_S506_GUARD;
-    if (parse_flags & PRISM_PARSE_F_HAS_EXPLICIT_BAND) tflags |= PRISM_TAPE_F_HAS_EXPLICIT_BAND;
-    if (parse_flags & PRISM_PARSE_F_NOT_IN_CORPUS) tflags |= PRISM_TAPE_F_NOT_IN_CORPUS;
-
-    out.finalize_views(tflags, tape_root, explicit_band_id);
-    return PRISM_OK;
+    return emit_arena_to_owned_tape(
+        path,
+        src,
+        arena,
+        py_root,
+        lex_res.has_code_no_comments,
+        ByteSpan{lex_res.code_no_comments.data, lex_res.code_no_comments.len},
+        lex_res.noqa_s506_lines.data,
+        lex_res.noqa_s506_lines.len,
+        parse_flags,
+        explicit_band_id,
+        out
+    );
 }
 
 } // namespace prism::py

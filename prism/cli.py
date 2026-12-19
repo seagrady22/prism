@@ -253,48 +253,52 @@ def run_repo_xray(
 
     sources = _collect_xray_sources(root, max_files=max_files)
     ast_cache: dict[str, ast.Module | None] = {}
-
-    # Structural & security scars — extract skeletons once and share read-only ASTs across passes
-    events_by_path = {
-        p: extract_llm_skeleton(src, p, reclassify_bands=False, _ast_cache=ast_cache)
-        for p, src in sources.items()
-    }
-    compression = measure_compression_density(
-        sources,
-        hydrate_sample_n=12,
-        raw_events_by_path=events_by_path,
-        _ast_cache=ast_cache,
-    )
-    non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
-    policy_scars = scan_policy_scars(sources, max_findings=10, _ast_cache=ast_cache)
-    ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger, _ast_cache=ast_cache)
-
-    # Dependency graph spectral audit (for directories)
-    spectral: dict[str, Any] | None = None
-    if root.is_dir():
-        spectral = audit_triad_repo_spectral(
-            root,
-            slug=root.name,
-            max_files=max(max_files, 1000),
-            min_degree=min_degree,
-            max_open_triads=10,
-            _sources_cache=sources,
+    _fx_lib, _fx_batch, _fx_ctx, _fx_skl, _fx_imp = _init_xray_fused(sources)
+    try:
+        events_by_path = {
+            p: (_fx_skl[p] if p in _fx_skl else extract_llm_skeleton(src, p, reclassify_bands=False, _ast_cache=ast_cache))
+            for p, src in sources.items()
+        }
+        compression = measure_compression_density(
+            sources,
+            hydrate_sample_n=12,
+            raw_events_by_path=events_by_path,
             _ast_cache=ast_cache,
         )
+        non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
+        policy_scars = scan_policy_scars(sources, max_findings=10, _ast_cache=ast_cache, _fused_ctx=_fx_ctx)
+        ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger, _ast_cache=ast_cache, _fused_ctx=_fx_ctx)
 
-    llm_active = bool(include_llm) if include_llm is not None else _detect_llm_repo(root, sources)
-    eval_scars: list[dict[str, Any]] = []
-    dataset_scars: list[dict[str, Any]] = []
-    yaml_saturation: dict[str, Any] | None = None
-    if llm_active:
-        eval_scars = scan_eval_grader_scars(sources, max_findings=25, guard_ledger=active_ledger, _ast_cache=ast_cache)
-        dataset_scars = scan_dataset_pipeline_scars(sources, max_findings=25, _ast_cache=ast_cache)
+        # Dependency graph spectral audit (for directories)
+        spectral: dict[str, Any] | None = None
         if root.is_dir():
-            tdir = _find_yaml_tasks_dir(root)
-            if tdir is not None:
-                sat = audit_yaml_task_saturation(tdir)
-                if sat["total_yaml_tasks"] >= 5:
-                    yaml_saturation = sat
+            spectral = audit_triad_repo_spectral(
+                root,
+                slug=root.name,
+                max_files=max(max_files, 1000),
+                min_degree=min_degree,
+                max_open_triads=10,
+                _sources_cache=sources,
+                _ast_cache=ast_cache,
+                _fused_imports=_fx_imp,
+            )
+
+        llm_active = bool(include_llm) if include_llm is not None else _detect_llm_repo(root, sources)
+        eval_scars: list[dict[str, Any]] = []
+        dataset_scars: list[dict[str, Any]] = []
+        yaml_saturation: dict[str, Any] | None = None
+        if llm_active:
+            eval_scars = scan_eval_grader_scars(sources, max_findings=25, guard_ledger=active_ledger, _ast_cache=ast_cache, _fused_ctx=_fx_ctx)
+            dataset_scars = scan_dataset_pipeline_scars(sources, max_findings=25, _ast_cache=ast_cache, _fused_ctx=_fx_ctx)
+            if root.is_dir():
+                tdir = _find_yaml_tasks_dir(root)
+                if tdir is not None:
+                    sat = audit_yaml_task_saturation(tdir)
+                    if sat["total_yaml_tasks"] >= 5:
+                        yaml_saturation = sat
+    finally:
+        if _fx_lib is not None and _fx_batch is not None:
+            _fx_lib.prism_free_parsed_batch(_fx_batch)
 
     all_scars = [*eval_scars, *dataset_scars, *policy_scars, *non_atomic, *ast_defects]
     security_posture = assess_security_posture(
@@ -366,6 +370,61 @@ def run_repo_xray(
         "guard_ledger": ledger_meta,
         "yaml_benchmark_saturation": yaml_saturation,
     }
+
+
+def _init_xray_fused(
+    sources: dict[str, str],
+) -> tuple[Any, Any, tuple[Any, list[str], dict[str, int]] | None, dict[str, Any], dict[str, Any] | None]:
+    """Parse all non-BOM `.py` sources ONCE into a C++20 `PrismParsedBatch` for X-Ray passes."""
+    import ctypes
+    from prism._native_loader import (
+        PARSE_FLAG_DEFECTS,
+        PRISM_OK,
+        get_stage4_lib,
+        host_py_parse_flags,
+        pack_raw_py_files,
+    )
+    from prism.eidophone import _extract_py_imports_from_fused
+    from prism.llm_anatomy import _enforce_disjoint_events
+    from prism.skeleton import _extract_python_skeletons_from_fused
+
+    lib = get_stage4_lib()
+    if lib is None or not hasattr(lib, "prism_parse_py_batch_fused"):
+        return None, None, None, {}, None
+    py_items = [
+        (p, s) for p, s in sorted(sources.items())
+        if p.lower().endswith(".py") and s and not s.startswith("\ufeff")
+    ]
+    if not py_items:
+        return None, None, None, {}, None
+    flags = PARSE_FLAG_DEFECTS | host_py_parse_flags()
+    files_arr, keep, ok_idx, _ = pack_raw_py_files(py_items, flags)
+    m = len(ok_idx)
+    if m == 0:
+        return None, None, None, {}, None
+    py_paths = [py_items[i][0] for i in ok_idx]
+    py_sources = [py_items[i][1] for i in ok_idx]
+    batch_ptr = ctypes.c_void_p()
+    status_arr = (ctypes.c_uint8 * m)()
+    st = lib.prism_parse_py_batch_fused(files_arr, m, ctypes.byref(batch_ptr), status_arr)
+    _ = keep
+    if st != PRISM_OK or not batch_ptr.value:
+        if batch_ptr.value:
+            lib.prism_free_parsed_batch(batch_ptr)
+        return None, None, None, {}, None
+    try:
+        py_idx_map = {p: i for i, p in enumerate(py_paths)}
+        fused_ctx = (batch_ptr, py_paths, py_idx_map)
+        raw_skl = _extract_python_skeletons_from_fused(batch_ptr, py_paths, py_sources)
+        skl_map = {
+            p: _enforce_disjoint_events(evs, len(sources[p].splitlines()))
+            for p, evs in raw_skl.items()
+        }
+        imp_map = _extract_py_imports_from_fused(batch_ptr, py_paths)
+        return lib, batch_ptr, fused_ctx, skl_map, imp_map
+    except BaseException:
+        lib.prism_free_parsed_batch(batch_ptr)
+        raise
 
 
 def format_xray_report(report: Mapping[str, Any]) -> str:

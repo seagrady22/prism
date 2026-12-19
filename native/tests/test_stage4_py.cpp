@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ast_tape.h"
+#include "prism_kernels.h"
 
 namespace {
 
@@ -315,13 +316,156 @@ int main() {
         assert(ib.items[9].file_index == 1u && slice(ib.str_buf, ib.items[9].base_off, ib.items[9].base_len) == "b");
         assert(ib.items[10].file_index == 1u && slice(ib.str_buf, ib.items[10].base_off, ib.items[10].base_len) == "c");
         assert(ib.items[11].file_index == 1u && slice(ib.str_buf, ib.items[11].base_off, ib.items[11].base_len) == "a");
-        // Trailing-dot relative path matches PurePosixPath("pkg/a.b.").with_suffix("").parts == ("pkg", "a.b.")
+        // Trailing-dot relative path: PurePosixPath("pkg/a.b.").with_suffix("").parts is
+        // ("pkg", "a.b.") on Py3.10 vs ("pkg", "a.b") on Py3.14+; either way level==1 drops the
+        // final segment, yielding base "pkg" and submodule "pkg.sib".
         assert(ib.items[12].file_index == 3u && slice(ib.str_buf, ib.items[12].base_off, ib.items[12].base_len) == "pkg");
         assert(slice(ib.str_buf, ib.items[12].subs_off, ib.items[12].subs_len) == "pkg.sib");
         prism_free_py_import_batch(&ib);
     }
 
-    // 11. ABI mismatch & null checks
+    // 11. Stage 6 float-default unparse, scar scanners, and fused batch smoke + ABI checks
+    {
+        std::string fp = "pkg/floats.py";
+        std::string fs = "def f(a=0.0, b=0.5, c=900.0, d=1e-10, e=1e16, g=0.0001, h=1e-05):\n    return a\n";
+        PrismRawPyFileIn ff{RFSZ, PRISM_PARSE_FLAG_SKELETON, 0u, 0u, bs(fp), bs(fs)};
+        PrismSkelBatchOut fsout{}; fsout.struct_size = sizeof(fsout);
+        PrismStatus fst_st = prism_extract_python_skeleton_raw(&ff, PRISM_SKEL_OPT_COMPUTE_TERMS, &fsout);
+        assert(fst_st == PRISM_OK);
+        assert(fsout.count == 1u);
+        std::string sig = slice(fsout.str_buf, fsout.items[0].sig_off, fsout.items[0].sig_len);
+        assert(sig == "def f(a=0.0, b=0.5, c=900.0, d=1e-10, e=1e+16, g=0.0001, h=1e-05)");
+        prism_free_skel_batch(&fsout);
+
+        // Overflowing float (>15 sig digits or |exp|>300) MUST fail closed with PRISM_ERR_UNSUPPORTED.
+        std::string fbad = "def f(a=1.0000000000000001):\n    return a\n";
+        PrismRawPyFileIn fbf{RFSZ, PRISM_PARSE_FLAG_SKELETON, 0u, 0u, bs(fp), bs(fbad)};
+        PrismSkelBatchOut fbsout{}; fbsout.struct_size = sizeof(fbsout);
+        PrismStatus fbst = prism_extract_python_skeleton_raw(&fbf, 0u, &fbsout);
+        assert(fbst == PRISM_ERR_UNSUPPORTED);
+        prism_free_skel_batch(&fbsout);
+
+        // Invalid UTF-8 expansion regressions (Stage 6 Triad w5 FAULTs #1 & #2): must not overflow under ASan.
+        {
+            std::string bad_llm(341, '\xff');
+            bad_llm.append(659, 'a');
+            uint32_t cc[12]{};
+            PrismStatus lst = prism_count_llm_content_hits(bs(bad_llm), cc);
+            assert(lst == PRISM_OK);
+            // Also exercise max_codepoints > 0 branch via prism_infer_llm_band_batch.
+            PrismBytes lbp[1] = {bs(fp)};
+            PrismBytes lbs[1] = {bs(bad_llm)};
+            PrismBytes lbt[1] = {bs(bad_llm)};
+            PrismBytes lbv[1] = {PrismBytes{nullptr, 0}};
+            uint8_t lbid[1]{255};
+            PrismStatus ibst = prism_infer_llm_band_batch(lbp, lbs, lbt, lbv, 1, lbid);
+            assert(ibst == PRISM_OK && lbid[0] < 12u);
+
+            std::string bad_scar(5, '\xff');
+            bad_scar.append(11, 'a');
+            PrismRawPyFileIn bsf[1] = {{RFSZ, 0u, 0u, 0u, bs(fp), bs(bad_scar)}};
+            PrismNonAtomicEventIn bnae[1] = {{0u, 0u, 1u, 1u}};
+            PrismNonAtomicBatchOut bnabo{}; bnabo.struct_size = sizeof(bnabo);
+            uint8_t bst1[1]{9};
+            PrismStatus bnst = prism_scan_non_atomic_writes_batch(bsf, 1, bnae, 1, &bnabo, bst1);
+            assert(bnst == PRISM_OK);
+            prism_free_non_atomic_batch(&bnabo);
+        }
+
+        // Fused batch smoke
+        std::string p_na = "pkg/db.py";
+        std::string s_na = "import os\ndef save(c):\n    insert_row(c)\n    update_row(c)\n";
+        std::string p_pol = "pkg/pol.py";
+        std::string s_pol = "BLOCKED_IPS = {'1.2.3.4'}\n";
+        std::string p_ds = "data_pipeline/pii.py";
+        std::string s_ds = "import re\nRX = re.compile(\"email\\b\")\nx = 'synthetic_data'\n";
+        std::string p_ev = "evals/g.py";
+        std::string s_ev = "def g(completion):\n    temperature = 0.5\n    exec(completion)\n    return completion.strip().lower() == 'Final Answer:'\n";
+        PrismRawPyFileIn fbatch[4] = {
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p_na), bs(s_na)},
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p_pol), bs(s_pol)},
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p_ds), bs(s_ds)},
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(p_ev), bs(s_ev)},
+        };
+        PrismParsedBatch* pb_ptr = nullptr;
+        uint8_t fst4[4]{9, 9, 9, 9};
+        PrismStatus pbp_st = prism_parse_py_batch_fused(fbatch, 4, &pb_ptr, fst4);
+        assert(pbp_st == PRISM_OK);
+        assert(pb_ptr != nullptr && fst4[0] == 0 && fst4[1] == 0 && fst4[2] == 0 && fst4[3] == 0);
+        uint32_t imap[4]{0u, 1u, 2u, 3u};
+
+        PrismSkelBatchOut sk4[4]{};
+        for (int i = 0; i < 4; ++i) sk4[i].struct_size = sizeof(PrismSkelBatchOut);
+        PrismStatus sk4_st = prism_batch_extract_skeleton(pb_ptr, PRISM_SKEL_OPT_COMPUTE_TERMS, sk4, fst4);
+        assert(sk4_st == PRISM_OK);
+        assert(sk4[0].count == 2u);
+        prism_free_skel_batches(sk4, 4);
+
+        PrismDefectBatchOut df4{}; df4.struct_size = sizeof(df4);
+        PrismStatus df4_st = prism_batch_scan_defects(pb_ptr, 0u, 20u, &df4, fst4);
+        assert(df4_st == PRISM_OK);
+        prism_free_defect_batch(&df4);
+
+        PrismPyImportBatchOut im4{}; im4.struct_size = sizeof(im4);
+        PrismStatus im4_st = prism_batch_extract_imports(pb_ptr, &im4, fst4);
+        assert(im4_st == PRISM_OK);
+        assert(im4.count == 2u);
+        prism_free_py_import_batch(&im4);
+
+        PrismNonAtomicEventIn nae[1] = {{0u, 0u, 2u, 4u}};
+        PrismNonAtomicBatchOut nabo{}; nabo.struct_size = sizeof(nabo);
+        PrismStatus na_st = prism_scan_non_atomic_writes_batch(fbatch, 4, nae, 1, &nabo, fst4);
+        assert(na_st == PRISM_OK);
+        assert(nabo.count == 1u && nabo.items[0].write_calls == 2u && nabo.items[0].is_cross_store == 0u);
+        prism_free_non_atomic_batch(&nabo);
+
+        PrismPolicyBatchOut pbo{}; pbo.struct_size = sizeof(pbo);
+        PrismStatus pol_st = prism_scan_policy_scars_fused(fbatch, 4, pb_ptr, imap, &pbo, fst4);
+        assert(pol_st == PRISM_OK);
+        assert(pbo.count == 1u && pbo.items[0].kind == 0u && slice(pbo.str_buf, pbo.items[0].sym_off, pbo.items[0].sym_len) == "BLOCKED_IPS");
+        prism_free_policy_batch(&pbo);
+
+        PrismDatasetBatchOut dbo{}; dbo.struct_size = sizeof(dbo);
+        PrismStatus ds_st = prism_scan_dataset_scars_fused(fbatch, 4, pb_ptr, imap, &dbo, fst4);
+        assert(ds_st == PRISM_OK);
+        assert(dbo.count == 3u && dbo.has_pipeline_file == 1u && dbo.first_pipeline_file_idx == 2u);
+        prism_free_dataset_batch(&dbo);
+
+        PrismEvalBatchOut ebo{}; ebo.struct_size = sizeof(ebo);
+        PrismStatus ev_st = prism_scan_eval_scars_fused(fbatch, 4, PRISM_EVAL_F_ROBUST_TRUSTED | PRISM_EVAL_F_OS_SANDBOX_TRUSTED, pb_ptr, imap, &ebo, fst4);
+        assert(ev_st == PRISM_OK);
+        assert(ebo.count == 4u);
+        prism_free_eval_batch(&ebo);
+
+        prism_free_parsed_batch(pb_ptr);
+
+        // Triad w6 FAULT regression: skeleton-only fused parse MUST fail closed (status=1) in defect scan
+        // so `# noqa: S506` / comment-stripped lines are never silently skipped.
+        {
+            std::string nq_p = "pkg/nq.py";
+            std::string nq_s = "import yaml\nyaml.load(data)  # noqa: S506\n";
+            PrismRawPyFileIn nqf[1] = {{RFSZ, PRISM_PARSE_FLAG_SKELETON, 0u, 0u, bs(nq_p), bs(nq_s)}};
+            PrismParsedBatch* nqb = nullptr;
+            uint8_t nqst[1]{9};
+            PrismStatus nq_pst = prism_parse_py_batch_fused(nqf, 1, &nqb, nqst);
+            assert(nq_pst == PRISM_OK && nqb != nullptr && nqst[0] == 0u);
+            PrismDefectBatchOut nqd{}; nqd.struct_size = sizeof(nqd);
+            nqst[0] = 9;
+            PrismStatus nq_dst = prism_batch_scan_defects(nqb, 0u, 10u, &nqd, nqst);
+            assert(nq_dst == PRISM_OK && nqst[0] == 1u && nqd.count == 0u);
+            prism_free_defect_batch(&nqd);
+            prism_free_parsed_batch(nqb);
+        }
+
+        // Null/ABI checks for Stage 6 entrypoints
+        PrismNonAtomicBatchOut bad_na{};
+        PrismStatus bad_na_st = prism_scan_non_atomic_writes_batch(fbatch, 1, nae, 1, &bad_na, fst4);
+        assert(bad_na_st == PRISM_ERR_ABI_MISMATCH);
+        PrismStatus bad_pb_st = prism_parse_py_batch_fused(fbatch, 1, nullptr, fst4);
+        assert(bad_pb_st == PRISM_ERR_INVALID_ARG);
+    }
+
+    // 12. ABI mismatch & null checks
     PrismDefectBatchOut bad_out{};
     assert(prism_scan_python_defects_raw_batch(files, 1, 10, &bad_out, status) == PRISM_ERR_ABI_MISMATCH);
     PrismRawPyFileIn bad_fin{};

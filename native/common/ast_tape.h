@@ -491,6 +491,166 @@ PRISM_API PrismStatus prism_extract_ast_seam_edges_raw(
     uint8_t* out_file_status
 );
 
+/* --- Stage 6: Scar scanners (`na`, `pol`, `ds`, `eval`) + Fused Parse-Once --- */
+
+typedef struct PrismNonAtomicEventIn {
+    uint32_t file_index;
+    uint32_t event_index;
+    uint32_t start_line;
+    uint32_t end_line;
+} PrismNonAtomicEventIn;
+
+typedef struct PrismNonAtomicItem {
+    uint32_t file_index;
+    uint32_t event_index;
+    uint32_t write_calls;
+    uint32_t is_cross_store;
+} PrismNonAtomicItem;
+
+typedef struct PrismNonAtomicBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismNonAtomicItem* items;
+    size_t count;
+} PrismNonAtomicBatchOut;
+
+PRISM_API PrismStatus prism_scan_non_atomic_writes_batch(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    const PrismNonAtomicEventIn* events,
+    size_t event_count,
+    PrismNonAtomicBatchOut* out,
+    uint8_t* out_file_status
+);
+PRISM_API void prism_free_non_atomic_batch(PrismNonAtomicBatchOut* out);
+
+typedef struct PrismPolicyItem {
+    uint32_t file_index;
+    uint32_t line;
+    uint8_t kind; /* 0=deny_list, 1=anchored_remote, 2=unhalted_oversize_stream */
+    uint8_t reserved[3];
+    uint32_t sym_off;
+    uint32_t sym_len;
+} PrismPolicyItem;
+
+typedef struct PrismPolicyBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismPolicyItem* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismPolicyBatchOut;
+
+typedef struct PrismDatasetItem {
+    uint32_t file_index;
+    uint32_t line;
+    uint8_t kind; /* 0=pii_gap, 1=pii_backspace, 2=untracked_synth */
+    uint8_t pii_present_mask;
+    uint8_t reserved[2];
+    uint32_t ev_off;
+    uint32_t ev_len;
+} PrismDatasetItem;
+
+typedef struct PrismDatasetBatchOut {
+    uint32_t struct_size;
+    uint8_t has_any_dedup;
+    uint8_t has_any_decontam;
+    uint8_t has_any_pii;
+    uint8_t reserved;
+    uint16_t decontam_bench_mask;
+    uint16_t reserved2;
+    uint32_t first_pipeline_file_idx;
+    uint32_t has_pipeline_file;
+    uint32_t reserved3;
+    PrismDatasetItem* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismDatasetBatchOut;
+
+#define PRISM_EVAL_F_ROBUST_TRUSTED     (1u << 0)
+#define PRISM_EVAL_F_OS_SANDBOX_TRUSTED (1u << 1)
+
+typedef struct PrismEvalItem {
+    uint32_t file_index;
+    uint32_t line;
+    uint8_t kind; /* 0=brittle, 1=inproc_monkeypatch, 2=unsandboxed_inproc, 3=unsandboxed_shell, 4=nondet, 5=format_trivia */
+    uint8_t note_flags; /* bit0=robust_note, bit1=sandbox_note */
+    uint8_t reserved[2];
+    uint32_t ev_off;
+    uint32_t ev_len;
+} PrismEvalItem;
+
+typedef struct PrismEvalBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismEvalItem* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismEvalBatchOut;
+
+typedef struct PrismParsedBatch PrismParsedBatch;
+
+PRISM_API PrismStatus prism_parse_py_batch_fused(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    PrismParsedBatch** out_batch,
+    uint8_t* out_file_status
+);
+PRISM_API void prism_free_parsed_batch(PrismParsedBatch* batch);
+
+PRISM_API PrismStatus prism_batch_extract_skeleton(
+    const PrismParsedBatch* batch,
+    uint32_t options,
+    PrismSkelBatchOut* out_batches,
+    uint8_t* out_file_status
+);
+PRISM_API PrismStatus prism_batch_scan_defects(
+    const PrismParsedBatch* batch,
+    uint32_t disq_flags,
+    size_t max_findings,
+    PrismDefectBatchOut* out,
+    uint8_t* out_file_status
+);
+PRISM_API PrismStatus prism_batch_extract_imports(
+    const PrismParsedBatch* batch,
+    PrismPyImportBatchOut* out,
+    uint8_t* out_file_status
+);
+
+PRISM_API PrismStatus prism_scan_policy_scars_fused(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    const PrismParsedBatch* py_batch,
+    const uint32_t* py_batch_idx,
+    PrismPolicyBatchOut* out,
+    uint8_t* out_file_status
+);
+PRISM_API void prism_free_policy_batch(PrismPolicyBatchOut* out);
+
+PRISM_API PrismStatus prism_scan_dataset_scars_fused(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    const PrismParsedBatch* py_batch,
+    const uint32_t* py_batch_idx,
+    PrismDatasetBatchOut* out,
+    uint8_t* out_file_status
+);
+PRISM_API void prism_free_dataset_batch(PrismDatasetBatchOut* out);
+
+PRISM_API PrismStatus prism_scan_eval_scars_fused(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    uint32_t ledger_flags,
+    const PrismParsedBatch* py_batch,
+    const uint32_t* py_batch_idx,
+    PrismEvalBatchOut* out,
+    uint8_t* out_file_status
+);
+PRISM_API void prism_free_eval_batch(PrismEvalBatchOut* out);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

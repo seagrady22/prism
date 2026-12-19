@@ -517,6 +517,121 @@ class PrismRawPyFileIn(ctypes.Structure):
     ]
 
 
+class PrismNonAtomicEventIn(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("event_index", ctypes.c_uint32),
+        ("start_line", ctypes.c_uint32),
+        ("end_line", ctypes.c_uint32),
+    ]
+
+
+class PrismNonAtomicItem(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("event_index", ctypes.c_uint32),
+        ("write_calls", ctypes.c_uint32),
+        ("is_cross_store", ctypes.c_uint32),
+    ]
+
+
+class PrismNonAtomicBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismNonAtomicItem)),
+        ("count", ctypes.c_size_t),
+    ]
+
+
+class PrismPolicyItem(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("line", ctypes.c_uint32),
+        ("kind", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 3),
+        ("sym_off", ctypes.c_uint32),
+        ("sym_len", ctypes.c_uint32),
+    ]
+
+
+class PrismPolicyBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismPolicyItem)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
+class PrismDatasetItem(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("line", ctypes.c_uint32),
+        ("kind", ctypes.c_uint8),
+        ("pii_present_mask", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 2),
+        ("ev_off", ctypes.c_uint32),
+        ("ev_len", ctypes.c_uint32),
+    ]
+
+
+class PrismDatasetBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("has_any_dedup", ctypes.c_uint8),
+        ("has_any_decontam", ctypes.c_uint8),
+        ("has_any_pii", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8),
+        ("decontam_bench_mask", ctypes.c_uint16),
+        ("reserved2", ctypes.c_uint16),
+        ("first_pipeline_file_idx", ctypes.c_uint32),
+        ("has_pipeline_file", ctypes.c_uint32),
+        ("reserved3", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismDatasetItem)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
+EVAL_F_ROBUST_TRUSTED = 1 << 0
+EVAL_F_OS_SANDBOX_TRUSTED = 1 << 1
+
+PII_CLASS_NAMES: tuple[str, ...] = (
+    "email", "ip_address", "phone", "ssn_gov_id", "api_key_secret", "credit_card",
+)
+CANONICAL_BENCH_NAMES: tuple[str, ...] = (
+    "HumanEval", "MBPP", "GSM8K", "MMLU", "SWE-bench", "LiveCodeBench",
+    "HellaSwag", "ARC", "WinoGrande", "MATH", "GPQA", "BigBench",
+)
+
+
+class PrismEvalItem(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("line", ctypes.c_uint32),
+        ("kind", ctypes.c_uint8),
+        ("note_flags", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 2),
+        ("ev_off", ctypes.c_uint32),
+        ("ev_len", ctypes.c_uint32),
+    ]
+
+
+class PrismEvalBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismEvalItem)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
 _load_lock = threading.Lock()
 _cached_attempted = False
 _cached_kern_lib: Optional[ctypes.CDLL] = None
@@ -696,6 +811,91 @@ def _bind_signatures(lib: ctypes.CDLL, flags: int) -> None:
             lib.prism_free_py_import_batch.argtypes = [ctypes.POINTER(PrismPyImportBatchOut)]
             lib.prism_free_py_import_batch.restype = None
 
+        if hasattr(lib, "prism_scan_non_atomic_writes_batch"):
+            lib.prism_scan_non_atomic_writes_batch.argtypes = [
+                ctypes.POINTER(PrismRawPyFileIn),
+                ctypes.c_size_t,
+                ctypes.POINTER(PrismNonAtomicEventIn),
+                ctypes.c_size_t,
+                ctypes.POINTER(PrismNonAtomicBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_scan_non_atomic_writes_batch.restype = ctypes.c_int
+            lib.prism_free_non_atomic_batch.argtypes = [ctypes.POINTER(PrismNonAtomicBatchOut)]
+            lib.prism_free_non_atomic_batch.restype = None
+
+        if hasattr(lib, "prism_parse_py_batch_fused"):
+            lib.prism_parse_py_batch_fused.argtypes = [
+                ctypes.POINTER(PrismRawPyFileIn),
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_parse_py_batch_fused.restype = ctypes.c_int
+            lib.prism_free_parsed_batch.argtypes = [ctypes.c_void_p]
+            lib.prism_free_parsed_batch.restype = None
+            lib.prism_batch_extract_skeleton.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                ctypes.POINTER(PrismSkelBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_batch_extract_skeleton.restype = ctypes.c_int
+            lib.prism_batch_scan_defects.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                ctypes.c_size_t,
+                ctypes.POINTER(PrismDefectBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_batch_scan_defects.restype = ctypes.c_int
+            lib.prism_batch_extract_imports.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(PrismPyImportBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_batch_extract_imports.restype = ctypes.c_int
+
+        if hasattr(lib, "prism_scan_policy_scars_fused"):
+            lib.prism_scan_policy_scars_fused.argtypes = [
+                ctypes.POINTER(PrismRawPyFileIn),
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.POINTER(PrismPolicyBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_scan_policy_scars_fused.restype = ctypes.c_int
+            lib.prism_free_policy_batch.argtypes = [ctypes.POINTER(PrismPolicyBatchOut)]
+            lib.prism_free_policy_batch.restype = None
+
+        if hasattr(lib, "prism_scan_dataset_scars_fused"):
+            lib.prism_scan_dataset_scars_fused.argtypes = [
+                ctypes.POINTER(PrismRawPyFileIn),
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.POINTER(PrismDatasetBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_scan_dataset_scars_fused.restype = ctypes.c_int
+            lib.prism_free_dataset_batch.argtypes = [ctypes.POINTER(PrismDatasetBatchOut)]
+            lib.prism_free_dataset_batch.restype = None
+
+        if hasattr(lib, "prism_scan_eval_scars_fused"):
+            lib.prism_scan_eval_scars_fused.argtypes = [
+                ctypes.POINTER(PrismRawPyFileIn),
+                ctypes.c_size_t,
+                ctypes.c_uint32,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.POINTER(PrismEvalBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_scan_eval_scars_fused.restype = ctypes.c_int
+            lib.prism_free_eval_batch.argtypes = [ctypes.POINTER(PrismEvalBatchOut)]
+            lib.prism_free_eval_batch.restype = None
+
 
 def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:
     global _cached_attempted, _cached_kern_lib, _cached_stage3_lib, _cached_stage4_lib
@@ -774,4 +974,78 @@ def make_prism_bytes(data: bytes) -> tuple[PrismBytes, Optional[ctypes.Array]]:
     if not data:
         return PrismBytes(ptr=None, len=0), None
     buf = ctypes.create_string_buffer(data, len(data))
-    return PrismBytes(ptr=ctypes.cast(buf, ctypes.c_void_p).value, len=len(data)), buf
+    return PrismBytes(ptr=ctypes.addressof(buf), len=len(data)), buf
+
+
+class PackedBytesArena:
+    """Pack many UTF-8 slices into ONE ctypes buffer so callers avoid thousands of malloc/cast crossings."""
+
+    __slots__ = ("_buf", "_spans", "_keep", "_base")
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._spans: list[tuple[int, int]] = []
+        self._keep: Optional[ctypes.Array] = None
+        self._base: int = 0
+
+    def add(self, data: bytes) -> int:
+        if not data:
+            idx = len(self._spans)
+            self._spans.append((0, 0))
+            return idx
+        off = len(self._buf)
+        self._buf.extend(data)
+        idx = len(self._spans)
+        self._spans.append((off, len(data)))
+        return idx
+
+    def finalize(self) -> tuple[list[PrismBytes], Optional[ctypes.Array]]:
+        if not self._buf:
+            return [PrismBytes(None, 0) for _ in self._spans], None
+        raw = bytes(self._buf)
+        cbuf = ctypes.create_string_buffer(raw, len(raw))
+        base = ctypes.addressof(cbuf)
+        self._keep = cbuf
+        self._base = base
+        out = [PrismBytes(base + off, ln) if ln else PrismBytes(None, 0) for off, ln in self._spans]
+        return out, cbuf
+
+
+def pack_raw_py_files(
+    items: list[tuple[str, str]],
+    flags: int,
+    explicit_band_id: int = 0,
+) -> tuple[ctypes.Array, Optional[ctypes.Array], list[int], list[int]]:
+    """Encode `(path, src)` pairs into a single-buffer `PrismRawPyFileIn[]` array.
+
+    Returns `(files_arr, keepalive, ok_orig_indices, failed_orig_indices)`.
+    """
+    arena = PackedBytesArena()
+    ok_idx: list[int] = []
+    fail_idx: list[int] = []
+    pairs: list[tuple[int, int]] = []
+    for i, (p, s) in enumerate(items):
+        try:
+            pb = p.encode("utf-8")
+            sb = s.encode("utf-8")
+        except UnicodeEncodeError:
+            fail_idx.append(i)
+            continue
+        pairs.append((arena.add(pb), arena.add(sb)))
+        ok_idx.append(i)
+    m = len(ok_idx)
+    if m == 0:
+        return (PrismRawPyFileIn * 0)(), None, ok_idx, fail_idx
+    spans, keep = arena.finalize()
+    arr = (PrismRawPyFileIn * m)()
+    rsz = ctypes.sizeof(PrismRawPyFileIn)
+    for k, (pi, si) in enumerate(pairs):
+        arr[k] = PrismRawPyFileIn(
+            struct_size=rsz,
+            flags=flags,
+            explicit_band_id=explicit_band_id,
+            reserved=0,
+            path=spans[pi],
+            src=spans[si],
+        )
+    return arr, keep, ok_idx, fail_idx

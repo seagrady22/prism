@@ -233,6 +233,18 @@ inline bool is_docstring_stmt(const TapeView& tv, uint32_t node) noexcept {
     return v != PRISM_NONE_U32 && tv.is_const_str(v);
 }
 
+struct SkelEventScratch {
+    prism::skel::PathBandInfo path_info;
+    prism::skel::NoveltyScratch novelty;
+    prism::skel::TermsScratch terms;
+    Buf<uint8_t> body;
+    Buf<uint8_t> addr_head;
+    Buf<uint8_t> stub_head;
+    Buf<uint8_t> full_head;
+    Buf<uint8_t> sig_low;
+    Buf<uint8_t> tbuf;
+};
+
 inline bool make_event(
     const TapeView& tv,
     ByteSpan eid,
@@ -241,65 +253,66 @@ inline bool make_event(
     uint32_t end,
     ByteSpan sig,
     uint32_t options,
+    SkelEventScratch& sc,
     Buf<PrismSkelItem>& items,
     Buf<uint8_t>& pool
 ) noexcept {
     // Build body = "\n".join(lines[start-1 : end])
-    Buf<uint8_t> body;
+    sc.body.clear();
     size_t nlines = tv.src_lines.len;
     if (start >= 1u && static_cast<size_t>(start) <= nlines) {
         size_t hi = end < nlines ? static_cast<size_t>(end) : nlines;
         for (size_t li = static_cast<size_t>(start) - 1u; li < hi; ++li) {
-            if (li > static_cast<size_t>(start) - 1u && !body.push('\n')) return false;
+            if (li > static_cast<size_t>(start) - 1u && !sc.body.push('\n')) return false;
             LineSpan ls = tv.src_lines.data[li];
-            if (!str_append_bytes(body, tv.src().ptr + ls.start, ls.end - ls.start)) return false;
+            if (!str_append_bytes(sc.body, tv.src().ptr + ls.start, ls.end - ls.start)) return false;
         }
     }
-    ByteSpan body_sp{body.data, body.len};
+    ByteSpan body_sp{sc.body.data, sc.body.len};
     uint8_t band_id = 0;
     if (tv.t->flags & PRISM_TAPE_F_HAS_EXPLICIT_BAND) {
         band_id = static_cast<uint8_t>(tv.t->explicit_band_id < 12u ? tv.t->explicit_band_id : 0u);
     } else {
         bool ok = true;
-        band_id = prism::skel::infer_se_band_one(tv.path(), sig, &ok);
+        band_id = prism::skel::infer_se_band_with_path(sc.path_info, sig, sc.sig_low, &ok);
         if (!ok) return false;
     }
     ByteSpan band_nm = prism::ds::cspan(kBandNames[band_id]);
     uint32_t raw_toks = prism::skel::estimate_tokens_bytes(body_sp);
 
-    Buf<uint8_t> addr_head;
-    if (!str_append_char(addr_head, '[') || !str_append_span(addr_head, band_nm) ||
-        !str_append_cstr(addr_head, ":addr] ") || !str_append_span(addr_head, eid) ||
-        !str_append_cstr(addr_head, " (L") || !str_append_u32_dec(addr_head, start) ||
-        !str_append_cstr(addr_head, "-L") || !str_append_u32_dec(addr_head, end) ||
-        !str_append_char(addr_head, ')')) {
+    sc.addr_head.clear();
+    if (!str_append_char(sc.addr_head, '[') || !str_append_span(sc.addr_head, band_nm) ||
+        !str_append_cstr(sc.addr_head, ":addr] ") || !str_append_span(sc.addr_head, eid) ||
+        !str_append_cstr(sc.addr_head, " (L") || !str_append_u32_dec(sc.addr_head, start) ||
+        !str_append_cstr(sc.addr_head, "-L") || !str_append_u32_dec(sc.addr_head, end) ||
+        !str_append_char(sc.addr_head, ')')) {
         return false;
     }
-    Buf<uint8_t> stub_head;
-    if (!str_append_char(stub_head, '[') || !str_append_span(stub_head, band_nm) ||
-        !str_append_cstr(stub_head, ":stub] ") || !str_append_span(stub_head, eid) ||
-        !str_append_cstr(stub_head, " (L") || !str_append_u32_dec(stub_head, start) ||
-        !str_append_cstr(stub_head, "-L") || !str_append_u32_dec(stub_head, end) ||
-        !str_append_char(stub_head, ')')) {
+    sc.stub_head.clear();
+    if (!str_append_char(sc.stub_head, '[') || !str_append_span(sc.stub_head, band_nm) ||
+        !str_append_cstr(sc.stub_head, ":stub] ") || !str_append_span(sc.stub_head, eid) ||
+        !str_append_cstr(sc.stub_head, " (L") || !str_append_u32_dec(sc.stub_head, start) ||
+        !str_append_cstr(sc.stub_head, "-L") || !str_append_u32_dec(sc.stub_head, end) ||
+        !str_append_char(sc.stub_head, ')')) {
         return false;
     }
     if (sig.len > 0) {
-        if (!str_append_cstr(stub_head, ": ") || !str_append_span(stub_head, sig)) return false;
+        if (!str_append_cstr(sc.stub_head, ": ") || !str_append_span(sc.stub_head, sig)) return false;
     }
-    Buf<uint8_t> full_head;
-    if (!str_append_char(full_head, '[') || !str_append_span(full_head, band_nm) ||
-        !str_append_cstr(full_head, ":full] ") || !str_append_span(full_head, eid) ||
-        !str_append_cstr(full_head, " (L") || !str_append_u32_dec(full_head, start) ||
-        !str_append_cstr(full_head, "-L") || !str_append_u32_dec(full_head, end) ||
-        !str_append_char(full_head, ')')) {
+    sc.full_head.clear();
+    if (!str_append_char(sc.full_head, '[') || !str_append_span(sc.full_head, band_nm) ||
+        !str_append_cstr(sc.full_head, ":full] ") || !str_append_span(sc.full_head, eid) ||
+        !str_append_cstr(sc.full_head, " (L") || !str_append_u32_dec(sc.full_head, start) ||
+        !str_append_cstr(sc.full_head, "-L") || !str_append_u32_dec(sc.full_head, end) ||
+        !str_append_char(sc.full_head, ')')) {
         return false;
     }
-    uint32_t full_bytes = static_cast<uint32_t>(2u + full_head.len + body.len);
+    uint32_t full_bytes = static_cast<uint32_t>(2u + sc.full_head.len + sc.body.len);
     double r_full = prism::rt::round_even_d(static_cast<double>(full_bytes) / 4.0);
     uint32_t full_toks = r_full < 1.0 ? 1u : static_cast<uint32_t>(r_full);
 
     bool ok_crest = true;
-    double crest = prism::skel::novelty_crest_bytes(body_sp, &ok_crest);
+    double crest = prism::skel::novelty_crest_bytes_scratch(body_sp, sc.novelty, &ok_crest);
     if (!ok_crest) return false;
     double prog = prism::rt::round_ndigits(
         static_cast<double>(start > 0 ? start - 1u : 0u) / static_cast<double>(nlines > 0 ? nlines : 1u), 3);
@@ -308,8 +321,8 @@ inline bool make_event(
     item.start_line = start;
     item.end_line = end;
     item.raw_tokens = raw_toks;
-    item.stub_tokens = prism::skel::estimate_tokens_bytes(ByteSpan{stub_head.data, stub_head.len});
-    item.addr_tokens = prism::skel::estimate_tokens_bytes(ByteSpan{addr_head.data, addr_head.len});
+    item.stub_tokens = prism::skel::estimate_tokens_bytes(ByteSpan{sc.stub_head.data, sc.stub_head.len});
+    item.addr_tokens = prism::skel::estimate_tokens_bytes(ByteSpan{sc.addr_head.data, sc.addr_head.len});
     item.full_tokens = full_toks;
     item.band_id = band_id;
     item.novelty_crest = crest;
@@ -319,20 +332,10 @@ inline bool make_event(
     if (!str_append_str_pool(pool, kind, &item.kind_off, &item.kind_len)) return false;
     if (!str_append_str_pool(pool, sig, &item.sig_off, &item.sig_len)) return false;
 
-    if ((options & PRISM_SKEL_OPT_COMPUTE_TERMS) != 0u && body.len > 0) {
-        size_t cap = body.len * 2u + 64u;
-        Buf<uint8_t> tbuf;
-        if (!tbuf.reserve(cap)) return false;
-        PrismOutBuf ob{tbuf.data, 0, cap};
-        PrismStatus st = prism::skel::extract_terms(body_sp, &ob);
-        if (st == PRISM_ERR_BUFFER_TOO_SMALL) {
-            cap = ob.len + 16u;
-            if (!tbuf.reserve(cap)) return false;
-            ob = PrismOutBuf{tbuf.data, 0, cap};
-            st = prism::skel::extract_terms(body_sp, &ob);
-        }
+    if ((options & PRISM_SKEL_OPT_COMPUTE_TERMS) != 0u && sc.body.len > 0) {
+        PrismStatus st = prism::skel::extract_terms_scratch(body_sp, sc.terms, sc.tbuf);
         if (st != PRISM_OK) return false;
-        if (!str_append_str_pool(pool, ByteSpan{ob.ptr, ob.len}, &item.terms_off, &item.terms_len)) return false;
+        if (!str_append_str_pool(pool, ByteSpan{sc.tbuf.data, sc.tbuf.len}, &item.terms_off, &item.terms_len)) return false;
     }
     return items.push(item);
 }
@@ -344,6 +347,7 @@ inline bool statement_events(
     uint32_t floor_line,
     uint32_t options,
     uint32_t depth,
+    SkelEventScratch& sc,
     Buf<PrismSkelItem>& items,
     Buf<uint8_t>& pool
 ) noexcept {
@@ -412,7 +416,7 @@ inline bool statement_events(
         uint32_t off = static_cast<uint32_t>(seen_arena.len);
         if (!str_append_bytes(seen_arena, out_eid.data, out_eid.len)) return false;
         if (!mark_seen(off, static_cast<uint32_t>(out_eid.len))) return false;
-        return make_event(tv, ByteSpan{out_eid.data, out_eid.len}, kind, start, end, sig, options, items, pool);
+        return make_event(tv, ByteSpan{out_eid.data, out_eid.len}, kind, start, end, sig, options, sc, items, pool);
     };
 
     size_t i = 0;
@@ -528,7 +532,7 @@ inline bool statement_events(
                 for (size_t k = first_idx; k < cbody.len; ++k) {
                     if (!tail.push(cbody.data[k])) return false;
                 }
-                if (!statement_events(tv, tail, ByteSpan{sub_prefix.data, sub_prefix.len}, member_floor, options, depth + 1u, items, pool)) {
+                if (!statement_events(tv, tail, ByteSpan{sub_prefix.data, sub_prefix.len}, member_floor, options, depth + 1u, sc, items, pool)) {
                     return false;
                 }
             }
@@ -618,11 +622,15 @@ inline PrismStatus extract_python_skeleton_tape(
     if (!tv.init(tape, &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
     if (tv.src_lines.len == 0) return PRISM_OK;
 
+    SkelEventScratch sc;
+    if (!(tv.t->flags & PRISM_TAPE_F_HAS_EXPLICIT_BAND)) {
+        if (!prism::skel::init_path_band_info(tv.path(), &sc.path_info)) return PRISM_ERR_NOMEM;
+    }
     Buf<PrismSkelItem> items;
     Buf<uint8_t> pool;
     Buf<uint32_t> body;
     if (!tv.role_children(tv.t->root_node, PRISM_ROLE_BODY, body)) return PRISM_ERR_NOMEM;
-    if (!statement_events(tv, body, ByteSpan{nullptr, 0}, 0u, options, 0u, items, pool)) return PRISM_ERR_NOMEM;
+    if (!statement_events(tv, body, ByteSpan{nullptr, 0}, 0u, options, 0u, sc, items, pool)) return PRISM_ERR_NOMEM;
 
     if (items.len == 0) {
         size_t first_nb = tv.src_lines.len, last_nb = 0;
@@ -640,7 +648,7 @@ inline PrismStatus extract_python_skeleton_tape(
             if (!clip_sig(fl, sig)) return PRISM_ERR_NOMEM;
             if (!make_event(tv, ByteSpan{eid.data, eid.len}, prism::ds::cspan("doc"),
                             static_cast<uint32_t>(first_nb + 1u), static_cast<uint32_t>(last_nb + 1u),
-                            ByteSpan{sig.data, sig.len}, options, items, pool)) {
+                            ByteSpan{sig.data, sig.len}, options, sc, items, pool)) {
                 return PRISM_ERR_NOMEM;
             }
         }

@@ -181,6 +181,7 @@ PRISM_API PrismStatus prism_infer_llm_band_batch(
 ) {
     if (count == 0) return PRISM_OK;
     if (!paths || !out_band_ids) return PRISM_ERR_INVALID_ARG;
+    prism::llm::LlmBandScratch sc;
     for (size_t i = 0; i < count; ++i) {
         if (paths[i].len > 0 && !paths[i].ptr) return PRISM_ERR_INVALID_ARG;
         prism::ds::ByteSpan s{}, t{}, v{};
@@ -196,8 +197,8 @@ PRISM_API PrismStatus prism_infer_llm_band_batch(
             if (vertex_hints[i].len > 0 && !vertex_hints[i].ptr) return PRISM_ERR_INVALID_ARG;
             v = prism::ds::ByteSpan{vertex_hints[i].ptr, vertex_hints[i].len};
         }
-        PrismStatus st = prism::llm::infer_llm_band_one(
-            prism::ds::ByteSpan{paths[i].ptr, paths[i].len}, s, t, v, &out_band_ids[i]);
+        PrismStatus st = prism::llm::infer_llm_band_one_scratch(
+            prism::ds::ByteSpan{paths[i].ptr, paths[i].len}, s, t, v, sc, &out_band_ids[i]);
         if (st != PRISM_OK) return st;
     }
     return PRISM_OK;

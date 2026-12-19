@@ -338,37 +338,20 @@ def _extract_py_imports_batch_stage4_native(
     from prism._native_loader import (
         PRISM_OK,
         PrismPyImportBatchOut,
-        PrismRawPyFileIn,
         get_stage4_lib,
         host_py_parse_flags,
-        make_prism_bytes,
+        pack_raw_py_files,
     )
 
     lib = get_stage4_lib()
     if lib is None or not hasattr(lib, "prism_extract_py_imports_raw_batch"):
         return None
-    n = len(py_items)
-    hf = host_py_parse_flags()
-    raw_sz = ctypes.sizeof(PrismRawPyFileIn)
-    files_arr = (PrismRawPyFileIn * n)()
-    keep: list[Any] = []
-    enc_rels: list[str] = []
-    for rel, txt in py_items:
-        try:
-            pb, pk = make_prism_bytes(rel.encode("utf-8"))
-            sb, sk = make_prism_bytes(txt.encode("utf-8"))
-        except UnicodeEncodeError:
-            continue
-        k = len(enc_rels)
-        files_arr[k] = PrismRawPyFileIn(
-            struct_size=raw_sz, flags=hf, explicit_band_id=0, reserved=0, path=pb, src=sb
-        )
-        keep.append(pk)
-        keep.append(sk)
-        enc_rels.append(rel)
-    m = len(enc_rels)
+    item_list = list(py_items)
+    files_arr, keep, enc_ok_idx, _ = pack_raw_py_files(item_list, host_py_parse_flags())
+    m = len(enc_ok_idx)
     if m == 0:
         return None
+    enc_rels = [item_list[i][0] for i in enc_ok_idx]
     status_arr = (ctypes.c_uint8 * m)()
     out = PrismPyImportBatchOut(struct_size=ctypes.sizeof(PrismPyImportBatchOut))
     st = lib.prism_extract_py_imports_raw_batch(files_arr, m, ctypes.byref(out), status_arr)
@@ -380,20 +363,65 @@ def _extract_py_imports_batch_stage4_native(
     }
     try:
         sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
         for i in range(out.count):
             it = out.items[i]
             rel = enc_rels[it.file_index]
             if rel not in result:
                 continue
-            base = ctypes.string_at(sbuf + it.base_off, it.base_len).decode("utf-8") if it.base_len else ""
+            base = raw[it.base_off : it.base_off + it.base_len].decode("utf-8") if it.base_len else ""
             if it.subs_len:
-                subs_s = ctypes.string_at(sbuf + it.subs_off, it.subs_len).decode("utf-8")
+                subs_s = raw[it.subs_off : it.subs_off + it.subs_len].decode("utf-8")
                 subs = tuple(subs_s.split("\n"))
             else:
                 subs = ()
             result[rel].append((base, subs))
     except (UnicodeDecodeError, IndexError):
         return None
+    finally:
+        lib.prism_free_py_import_batch(ctypes.byref(out))
+    _ = keep
+    return result
+
+
+def _extract_py_imports_from_fused(
+    py_batch: Any,
+    py_paths: list[str],
+) -> dict[str, list[tuple[str, tuple[str, ...]]]]:
+    import ctypes
+    from prism._native_loader import PRISM_OK, PrismPyImportBatchOut, get_stage4_lib
+
+    lib = get_stage4_lib()
+    m = len(py_paths)
+    if lib is None or m == 0 or not hasattr(lib, "prism_batch_extract_imports"):
+        return {}
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismPyImportBatchOut(struct_size=ctypes.sizeof(PrismPyImportBatchOut))
+    st = lib.prism_batch_extract_imports(py_batch, ctypes.byref(out), status_arr)
+    if st != PRISM_OK:
+        lib.prism_free_py_import_batch(ctypes.byref(out))
+        return {}
+    result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
+        py_paths[k]: [] for k in range(m) if status_arr[k] == 0
+    }
+    try:
+        sbuf = out.str_buf
+        slen = int(out.str_len)
+        raw = ctypes.string_at(sbuf, slen) if (sbuf and slen > 0) else b""
+        for i in range(out.count):
+            it = out.items[i]
+            rel = py_paths[it.file_index]
+            if rel not in result:
+                continue
+            base = raw[it.base_off : it.base_off + it.base_len].decode("utf-8") if it.base_len else ""
+            if it.subs_len:
+                subs = tuple(raw[it.subs_off : it.subs_off + it.subs_len].decode("utf-8").split("\n"))
+            else:
+                subs = ()
+            result[rel].append((base, subs))
+    except (UnicodeDecodeError, IndexError):
+        return {}
     finally:
         lib.prism_free_py_import_batch(ctypes.byref(out))
     return result
@@ -893,6 +921,7 @@ def build_code_graph(
     max_files: int = 2000,
     _sources_cache: Mapping[str, str] | None = None,
     _ast_cache: Mapping[str, ast.Module | None] | None = None,
+    _fused_imports: Mapping[str, list[tuple[str, tuple[str, ...]]]] | None = None,
 ) -> CodeGraph:
     """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust."""
     root_p = pathlib.Path(root).resolve()
@@ -952,7 +981,7 @@ def build_code_graph(
     }
 
     py_tmp_sources: dict[str, str] = {}
-    native_py_imports: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+    native_py_imports: dict[str, list[tuple[str, tuple[str, ...]]]] = dict(_fused_imports) if _fused_imports else {}
     py_batch_in: list[tuple[str, str]] = []
     seen_py_rels: set[str] = set()
     for fp, rel in (*zip(src_fps, nodes), *zip(test_fps, test_nodes)):
@@ -960,6 +989,8 @@ def build_code_graph(
             continue
         seen_py_rels.add(rel)
         if _ast_cache is not None and rel in _ast_cache:
+            continue
+        if rel in native_py_imports:
             continue
         if _sources_cache is not None and rel in _sources_cache:
             txt = _sources_cache[rel]
@@ -974,7 +1005,7 @@ def build_code_graph(
     if py_batch_in:
         got = _extract_py_imports_batch_stage4_native(py_batch_in)
         if got is not None:
-            native_py_imports = got
+            native_py_imports.update(got)
 
     def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()

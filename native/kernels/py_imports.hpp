@@ -44,7 +44,8 @@ inline bool extract_py_imports_from_arena(
             if (slen > 0u) {
                 if (i == rel_path.len && slen > 1u && rel_path.ptr[seg_start + slen - 1u] != '.') {
                     // Strip last suffix if it is not the entire segment and segment does not end with '.'
-                    // (matching PurePosixPath.with_suffix("")).
+                    // (Py3.10 PurePosixPath.with_suffix(""); Py3.14+ strips trailing '.' and keeps "..py",
+                    // yielding identical parent parts for level>=1 on normal .py and "pkg/a.b." paths).
                     for (size_t d = slen; d > 1u; --d) {
                         if (rel_path.ptr[seg_start + d - 1u] == '.') {
                             slen = d - 1u;
