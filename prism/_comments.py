@@ -98,9 +98,17 @@ def is_comment_only(stripped_line: str, comment_pattern: str) -> bool:
     return bool(stripped_line.strip()) and not _comment_rx(comment_pattern).sub("", stripped_line).strip()
 
 
-def without_comments_and_strings(text: str, path: str, *, string: str | None = " ") -> str | None:
+def without_comments_and_strings(
+    text: str,
+    path: str,
+    *,
+    string: str | None = " ",
+    keep_interpolated: bool = False,
+) -> str | None:
     """`text` with the same number of lines, without comments and with `string` for each string, or with the strings
-    as they are if that is None. The result is None for a language like C, Python or Rust."""
+    as they are if that is None. When `keep_interpolated` is True, double-quoted strings (which interpolate in
+    PowerShell) are kept while single-quoted verbatim strings are replaced by `string`. The result is None for a
+    language like C, Python or Rust."""
     found = comment_and_string(path, text)
     if found is None:
         return None
@@ -109,6 +117,8 @@ def without_comments_and_strings(text: str, path: str, *, string: str | None = "
         newlines = m.group().count("\n")
         if m.lastgroup == "comment":
             return "\n" * newlines if newlines else " "
-        return m.group() if string is None else string + "\n" * newlines
+        if string is None or (keep_interpolated and m.group().startswith(('"', '@"'))):
+            return m.group()
+        return string + "\n" * newlines
 
     return _either_rx(*found).sub(_repl, text)

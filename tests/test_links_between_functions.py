@@ -167,6 +167,7 @@ def _calls(suffix: str, function: str, line: str) -> bool:
         (".ps1", normalize("NFD", "Get-Météo"), normalize("NFD", "get-météo 5")),
         (".ps1", "Get-Οδός", "GET-ΟΔΌΣ 5"),
         (".ps1", "Get-Total", '"sum: $(get-total 5)"'),
+        (".ps1", "Get-Total", "\"don't $(get-total 5)\""),
         (".ps1", "Total", "total 5"),
         (".ps1", "Total", "$x = total 5"),
         (".ps1", "Total", "$x | total"),
@@ -186,12 +187,15 @@ def test_powershell_and_vb_find_a_function_in_any_letter_case(suffix: str, funct
     [
         (".ps1", "Get-Total", "# get-total"),
         (".ps1", "Get-Total", "<# get-total #> 5"),
+        (".ps1", "Get-Total", "$s = 'get-total'"),
+        (".ps1", "Get-Total", "Get-Total! 5"),
         (".ps1", "Get-Total", "& .\\get-total; tool --get-total"),
         (".ps1", "Total", "$total = $x.total; -total; 'total'"),
         (".ps1", "Total", "@{ total = 5 }"),
         (".ps1", "Total", "C:\\tools\\total.exe; total.exe 5"),
         (".ps1", "Foo", "ｆｏｏ 5"),  # full-width letters are other letters
         (".ps1", "Get-Maße", "Get-MASSE 5"),
+        (".vb", "Cafe", "Cafe\u0301 = 42"),
         *((suffix, "Total", line) for suffix in (".bas", ".vb", ".vbs")
           for line in ("' total(5)", 'y = "total(5)"', "Dim total(5)", "total = 5", "total.Text = 5")),
     ],
@@ -232,8 +236,53 @@ def test_a_windows_path_is_found_like_any_other(line: str, suffix: str) -> None:
 
     called, callers = links("/")
     assert {target for target, _why in called[f"pkg/main{suffix}::pay"]} == {f"pkg/helper{suffix}::rate", f"pkg/main{suffix}::twice"}
+    assert {caller for caller, _why in callers[f"pkg/helper{suffix}::rate"]} == {f"pkg/main{suffix}::pay"}
     for plain, windows in zip((called, callers), links("\\")):
         assert {a.replace("\\", "/"): [(b.replace("\\", "/"), why) for b, why in found] for a, found in windows.items()} == plain
+
+
+def test_qualified_vb_calls_combining_mark_speed_and_windows_dot_drive_seams() -> None:
+    import time
+    from prism._plain_names import calls_in_one_case
+
+    # Combining-mark runs must scan linearly (not O(N^2)) in PowerShell/VB
+    t0 = time.perf_counter()
+    assert list(calls_in_one_case("$a" + "\u0301" * 4_000, "powershell")) == []
+    assert time.perf_counter() - t0 < 0.5
+
+    # Explicit module-qualified VB calls reach the external target even when a same-file or self-named sub exists,
+    # while `Me.` stays scoped to the same-file sub.
+    vb_sources = {
+        "First.vb": (
+            "Sub Helper()\nEnd Sub\n\n"
+            "Sub RunTask()\n    Second.runtask()\n    Second.HELPER()\nEnd Sub\n\n"
+            "Sub LocalTask()\n    Me.HELPER()\nEnd Sub\n"
+        ),
+        "Second.vb": "Sub HELPER()\nEnd Sub\n\nSub runtask()\nEnd Sub\n",
+    }
+    assert _links(vb_sources) == {
+        ("First.vb::Sub:RunTask", "Second.vb::Sub:HELPER"),
+        ("First.vb::Sub:RunTask", "Second.vb::Sub:runtask"),
+        ("First.vb::Sub:LocalTask", "First.vb::Sub:Helper"),
+    }
+
+    # Leading `.\` prefers `.py` over `.pyw`, and mixed Windows drive-letter case still links
+    dot_sources = {
+        r".\pkg\caller.py": "from .target import rate\n\ndef pay():\n    return rate()\n",
+        r".\pkg\target.py": "def rate():\n    return 1\n",
+        r"pkg\target.pyw": "def rate():\n    return 2\n",
+    }
+    dot_entries = [e for found in _entries(dot_sources).values() for e in found]
+    dot_out, _ = extract_ast_seam_edges(dot_entries, dot_sources)
+    assert {dst for dst, _ in dot_out[r".\pkg\caller.py::pay"]} == {r".\pkg\target.py::rate"}
+
+    drive_sources = {
+        r"C:\pkg\caller.py": "from .target import rate\n\ndef pay():\n    return rate()\n",
+        r"c:\pkg\target.py": "def rate():\n    return 1\n",
+    }
+    drive_entries = [e for found in _entries(drive_sources).values() for e in found]
+    drive_out, _ = extract_ast_seam_edges(drive_entries, drive_sources)
+    assert {dst for dst, _ in drive_out[r"C:\pkg\caller.py::pay"]} == {r"c:\pkg\target.py::rate"}
 
 
 @pytest.mark.parametrize("module", ["overtime", "überstunden"])

@@ -549,10 +549,10 @@ def extract_call_edges(
             sym = name_in_code(ev).rsplit(".", 1)[-1]
             if sym in all_syms:
                 spellings[no_case[ev.path], in_one_case(sym)].add(sym)
-    calls_at: dict[str, list[tuple[int, str]]] = {}
+    calls_at: dict[str, list[tuple[int, str, bool]]] = {}
     for path, lang in no_case.items():
-        code = without_comments_and_strings(sources_by_path[path], path, string=" " if lang == "vb" else None)
-        calls_at[path] = [(line, name) for line, name in calls_in_one_case(code or "", lang) if (lang, name) in spellings]
+        code = without_comments_and_strings(sources_by_path[path], path, string=" ", keep_interpolated=(lang == "powershell"))
+        calls_at[path] = [(line, name, qualified) for line, name, qualified in calls_in_one_case(code or "", lang) if (lang, name) in spellings]
 
     lines_by_path: dict[str, list[str]] = {
         path: split_source_lines(src) for path, src in sources_by_path.items() if src
@@ -641,12 +641,20 @@ def extract_call_edges(
                     ln_toks -= own_syms
             tokens |= ln_toks
         calls = calls_at.get(ev.path, [])
-        for called in {name for _line, name in calls[bisect_left(calls, (ev.start_line, "")) : bisect_left(calls, (ev.end_line + 1, ""))]}:
+        span_calls = calls[bisect_left(calls, (ev.start_line, "", False)) : bisect_left(calls, (ev.end_line + 1, "", False))]
+        unqualified = {name for _line, name, qualified in span_calls if not qualified}
+        qualified_names = {name for _line, name, qualified in span_calls if qualified}
+        for called in unqualified:
             spelled = spellings[no_case[ev.path], called]
             here = {s for s in spelled if (s, ev.path) in sym_by_path_nonmethod or (s, ev.path) in sym_by_path_methods}
             tokens -= spelled
             if called != in_one_case(own_short):  # otherwise it calls itself
                 tokens |= here or spelled
+        for called in qualified_names:
+            spelled = spellings[no_case[ev.path], called]
+            here = {s for s in spelled if (s, ev.path) in sym_by_path_nonmethod or (s, ev.path) in sym_by_path_methods}
+            other = spelled - here
+            tokens |= other or spelled
         caller_file_idents = file_idents_by_path.get(ev.path, set())
 
         for tok in tokens:
@@ -957,6 +965,16 @@ def _extract_store_names(target: ast.AST) -> set[str]:
     return out
 
 
+def _norm_seam_path(p: str) -> str:
+    """Normalize Windows separators, leading `./`, and Windows drive-letter case for seam lookup."""
+    s = p.replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    if len(s) >= 2 and s[1] == ":" and s[0].isascii() and s[0].isalpha():
+        s = s[0].lower() + s[1:]
+    return s
+
+
 def extract_ast_seam_edges(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -967,7 +985,7 @@ def extract_ast_seam_edges(
     shadowing) and same-language-family fallback via hardened `extract_call_edges` for
     non-Python files. Returns `(out_edges, in_edges)`."""
     # An import is looked up with `/`, so `pkg\\helper.pyw` counts as `pkg/helper.pyw` here
-    known_paths_set = {p.replace("\\", "/") for p in sources_by_path}
+    known_paths_set = {_norm_seam_path(p) for p in sources_by_path}
     sorted_known_paths = sorted(known_paths_set)
     by_path_name: dict[tuple[str, str], str] = {}
     py_events_by_path: dict[str, list[SkeletonEvent]] = defaultdict(list)
@@ -979,7 +997,7 @@ def extract_ast_seam_edges(
     # Bind last definition in ascending line order (matches Python's runtime module binding!)
     for ev in sorted(events, key=lambda e: (e.path, e.start_line, e.event_id)):
         if ev.kind in callable_kinds:
-            by_path_name[(ev.path.replace("\\", "/"), _seam_short_name(ev))] = ev.event_id
+            by_path_name[(_norm_seam_path(ev.path), _seam_short_name(ev))] = ev.event_id
         if Path(ev.path).suffix.lower() in (".py", ".pyw", ".pyi"):
             py_events_by_path[ev.path].append(ev)
         else:
@@ -997,7 +1015,7 @@ def extract_ast_seam_edges(
 
     # 1) Exact AST parse ONCE per Python file
     fallback_py_events: list[SkeletonEvent] = []
-    for path, p_evs in sorted(((p.replace("\\", "/"), evs) for p, evs in py_events_by_path.items()), key=lambda item: item[0]):
+    for path, p_evs in sorted(((_norm_seam_path(p), evs) for p, evs in py_events_by_path.items()), key=lambda item: item[0]):
         src = sources_by_path.get(p_evs[0].path, "")
         try:
             tree = ast.parse(src)

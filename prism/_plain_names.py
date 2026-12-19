@@ -137,30 +137,42 @@ def _mark_rx() -> re.Pattern[str]:
 
 @functools.lru_cache(maxsize=None)
 def _call_rx(language: str, marks: bool) -> re.Pattern[str]:
-    word = f"[{_letters()}]+" if marks else r"\w+"
+    ch = _letters() if marks else r"\w"
+    word = f"[{ch}]+"
     if language == "powershell":  # `get-total` is a command wherever it stands, and `total` where one can begin
         pattern = (
-            rf"(?<![\w$.\\/-])(?P<sure>{word}(?:-{word})+)(?![\w.\\/-])"
-            rf"|(?:^|[|;&({{=])[ \t]*(?:return[ \t]+)?(?P<first>{word})(?![\w:.\\/(-])(?![ \t]*[=:,])"
+            rf"(?<![{ch}$.\\/-])(?P<sure>{word}(?:-{word})+)(?![{ch}.\\/!?-])"
+            rf"|(?:^|[|;&({{=])[ \t]*(?:return[ \t]+)?(?P<first>{word})(?![{ch}:.\\/(-])(?![ \t]*[=:,])"
         )
     else:  # VB: `total(5)`, `Call total`, `total 5`, but not `Dim total(5)` or `total = 5`
         pattern = (
-            rf"(?P<declared>\b{_VB_DECLARES}[ \t]+)?(?<!{word[:-1]})(?P<sure>{word})[ \t]*\("
-            rf"|(?:^|:|\b(?:Then|Else)\b)[ \t]*(?:Call[ \t]+)?(?!(?:{_VB_DECLARES}|Call)\b)(?P<first>{word})(?![\w.:=(])(?![ \t]*[=.:(])"
+            rf"(?P<declared>\b{_VB_DECLARES}[ \t]+)?(?<![{ch}])(?P<sure>{word})[ \t]*\("
+            rf"|(?:^|:|\b(?:Then|Else)\b)[ \t]*(?:Call[ \t]+)?(?!(?:{_VB_DECLARES}|Call)\b)(?P<first>{word})(?![{ch}.:=(])(?![ \t]*[=.:(])"
         )
     return re.compile(pattern, re.IGNORECASE | re.MULTILINE)
 
 
-def calls_in_one_case(code: str, language: str) -> Iterator[tuple[int, str]]:
-    """Line and name of what PowerShell or VB ``code`` without comments may call, the name as `in_one_case` writes it."""
+_VB_ME_DOT_RX = re.compile(r"(?i)\bme\.$")
+
+
+def calls_in_one_case(code: str, language: str) -> Iterator[tuple[int, str, bool]]:
+    """Line, folded name, and whether explicitly member-qualified for PowerShell or VB calls in ``code``."""
     line, at = 1, 0
     marks = not code.isascii() and _mark_rx().search(code) is not None  # only a mark of its own, `e` + U+0301, needs the slow pattern
     for m in _call_rx(language, marks).finditer(code):
         if language == "vb" and m["declared"]:
             continue
         group = "sure" if m["sure"] else "first"
-        line, at = line + code.count("\n", at, m.start(group)), m.start(group)
-        yield line, in_one_case(m[group])
+        pos = m.start(group)
+        line, at = line + code.count("\n", at, pos), pos
+        qualified = (
+            language == "vb"
+            and group == "sure"
+            and pos > 0
+            and code[pos - 1] == "."
+            and _VB_ME_DOT_RX.search(code, max(0, pos - 4), pos) is None
+        )
+        yield line, in_one_case(m[group]), qualified
 
 
 def plain_names(source: str) -> dict[str, str]:
