@@ -100,8 +100,19 @@ def test_a_walk_stays_out_of_python_packages(tmp_path: Path, walk: Callable[[Pat
         "shopenv/Scripts/activate_this.py",
         "py312/Lib/json/decoder.py",
         "python_embedded/Lib/site-packages/numpy/core.py",
+        "deb_python/lib/python3/dist-packages/pkg/mod.py",
+        "win_env/Lib/Site-Packages/pkg/mod.py",
+        "upper_venv/lib/mod.py",
+        "upper_conda/lib/mod.py",
     ]
-    for file in [*written, *installed, "shopenv/pyvenv.cfg", "py312/conda-meta/history"]:
+    for file in [
+        *written,
+        *installed,
+        "shopenv/pyvenv.cfg",
+        "py312/conda-meta/history",
+        "upper_venv/PYVENV.CFG",
+        "upper_conda/CONDA-META/history",
+    ]:
         (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / file).write_text("x = 1\n", encoding="utf-8")
     assert sorted(_rel_posix(tmp_path, file) for file in walk(tmp_path) if str(file).endswith(".py")) == written
@@ -112,9 +123,19 @@ def test_a_walk_stays_out_of_python_packages(tmp_path: Path, walk: Callable[[Pat
 
 
 def test_chem_looks_at_the_projects_own_code(tmp_path: Path) -> None:
-    for file in ("pay.py", ".venv/pip.py", ".git/hook.py", "node_modules/gyp/input.py", "build/lib/pay.py", "__pycache__/pay.py"):
+    for file in (
+        "pay.py",
+        ".venv/pip.py",
+        ".git/hook.py",
+        "node_modules/gyp/input.py",
+        "build/lib/pay.py",
+        "DIST/lib/pay.py",
+        "__pycache__/pay.py",
+        "shopenv/Lib/site-packages/pip/main.py",
+    ):
         (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / file).write_text("def pay(x):\n    return x + 1\n", encoding="utf-8")
+    (tmp_path / "shopenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
     assert func_chem.analyze_paths_chemistry([tmp_path])["molecule_count"] == 1
     assert func_chem.analyze_paths_chemistry([tmp_path / "build"])["molecule_count"] == 1
 
