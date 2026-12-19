@@ -165,6 +165,27 @@ def test_a_replay_leaves_nothing_in_the_temp_folder(tmp_path: Path, monkeypatch:
         os.chmod(victim, 0o644)
 
 
+@pytest.mark.parametrize("backend", ["claude", "codex", "agy"])
+def test_a_long_prompt_reaches_the_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
+    """Windows takes no command line over 32,767 characters, and Linux no argument over 128 KiB."""
+    repo, base_sha, _ = _init_mini_repo(tmp_path)
+    got = tmp_path / "got"
+    got_argv = tmp_path / "argv"
+    tool = tmp_path / "tool.py"
+    tool.write_text(
+        f"import json, pathlib, sys\n"
+        f"pathlib.Path({str(got)!r}).write_bytes(sys.stdin.buffer.read())\n"
+        f"pathlib.Path({str(got_argv)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("prism.replay.find_program", lambda name: name)
+    monkeypatch.setattr("prism.replay.resolve_argv", lambda argv: [sys.executable, str(tool), *argv])
+    prompt = "start é " + "x" * 200_000 + " end"
+    run_replay_suite(repo, base_sha, [ReplayArm(name="a", prompt=prompt)], verify_cmd="exit 0", agent_backend=backend, verbose=False)
+    assert got.read_text(encoding="utf-8") == prompt
+    assert all(len(a) < 1000 for a in json.loads(got_argv.read_text(encoding="utf-8")))
+
+
 def test_replay_hermetic_snapshot_blocks_future_git_leak(tmp_path: Path) -> None:
     repo, base_sha, gold_sha = _init_mini_repo(tmp_path)
     # Agent tries to cheat by running `git show <gold_sha>:calc.py` inside the sandbox
