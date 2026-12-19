@@ -123,6 +123,12 @@ class CodeGraph:
     isolated_indices: tuple[int, ...]  # zero-degree source nodes
 
 
+#: Languages whose test files end in CamelCase Test/Tests (PowerShell also uses .Tests.ps1 / .tests.ps1).
+_CAMEL_TEST_SUFFIXES: frozenset[str] = frozenset(
+    {".swift", ".cs", ".vb", ".fs", ".java", ".kt", ".scala", ".php", ".ps1"}
+)
+
+
 def _is_test_rel(rel: str) -> bool:
     raw_parts = rel.replace("\\", "/").split("/")
     parts = [p.lower() for p in raw_parts]
@@ -132,6 +138,8 @@ def _is_test_rel(rel: str) -> bool:
         return True
     if any(rp.endswith("Tests") for rp in raw_parts[:-1]):
         return True
+    raw_stem, dot, raw_ext = raw_name.rpartition(".")
+    ext_low = f".{raw_ext.lower()}" if dot else ""
     if (
         name.startswith("test_")
         or name.endswith(("_test.py", "_test.go", "_test.rs"))
@@ -149,9 +157,10 @@ def _is_test_rel(rel: str) -> bool:
                 ".spec.jsx",
                 ".spec.ts",
                 ".spec.tsx",
+                ".tests.ps1",
             )
         )
-        or raw_name.endswith(("Tests.swift", "Test.swift"))
+        or (ext_low in _CAMEL_TEST_SUFFIXES and raw_stem.endswith(("Tests", "Test")))
     ):
         return True
     return False
@@ -227,6 +236,7 @@ def _iter_repo_files(
     root: pathlib.Path,
     include_subdirs: Sequence[str] | None,
     max_files: int,
+    suffixes: frozenset[str] = _SUPPORTED_GRAPH_EXTS,
 ) -> list[pathlib.Path]:
     bases = [root / s for s in include_subdirs] if include_subdirs else [root]
     found: list[pathlib.Path] = []
@@ -235,7 +245,7 @@ def _iter_repo_files(
         if not base.exists():
             continue
         for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith(".")):
-            if fp.suffix.lower() not in _SUPPORTED_GRAPH_EXTS or not fp.is_file() or fp.is_symlink():
+            if fp.suffix.lower() not in suffixes or not fp.is_file() or fp.is_symlink():
                 continue
             rel_parts = fp.relative_to(root).parts
             if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):
