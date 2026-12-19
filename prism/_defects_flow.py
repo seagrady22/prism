@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from typing import Any
 
+from prism import _tree_walk
 from prism._defects_regex import _comment_noqa_s506_lines, _ruamel_yaml_ctor_safety
 from prism._defects_sys_exc import collect_sys_guarded_bare_raise_lines
 from prism._defects_tarfile import analyze_tarfile_scopes
@@ -81,7 +82,7 @@ def _iter_func_body_nodes(stmts: list[ast.AST], *, yield_nested_defs: bool = Fal
                 yield cur
             continue
         yield cur
-        stack.extend(ast.iter_child_nodes(cur))
+        stack.extend(_tree_walk.iter_child_nodes(cur))
 
 
 def _always_returns_or_raises(stmts: list[ast.stmt]) -> bool:
@@ -146,7 +147,7 @@ def _contains_yield_in_frame(fdef: ast.FunctionDef) -> bool:
             stack.extend(cur.args.defaults)
             stack.extend(d for d in cur.args.kw_defaults if d is not None)
             continue
-        stack.extend(ast.iter_child_nodes(cur))
+        stack.extend(_tree_walk.iter_child_nodes(cur))
     return False
 
 
@@ -254,21 +255,21 @@ def _collect_local_bound_and_reassigned(fdef: ast.FunctionDef | ast.AsyncFunctio
             reassigned.add(sub.name)
         elif isinstance(sub, ast.Assign):
             for t in sub.targets:
-                for inner in ast.walk(t):
+                for inner in _tree_walk.walk(t):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         reassigned.add(inner.id)
         elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            for inner in ast.walk(sub.target):
+            for inner in _tree_walk.walk(sub.target):
                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                     reassigned.add(inner.id)
         elif isinstance(sub, (ast.For, ast.AsyncFor)):
-            for inner in ast.walk(sub.target):
+            for inner in _tree_walk.walk(sub.target):
                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                     reassigned.add(inner.id)
         elif isinstance(sub, (ast.With, ast.AsyncWith)):
             for item in sub.items:
                 if item.optional_vars is not None:
-                    for inner in ast.walk(item.optional_vars):
+                    for inner in _tree_walk.walk(item.optional_vars):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             reassigned.add(inner.id)
         elif isinstance(sub, ast.ExceptHandler) and sub.name:
@@ -475,24 +476,24 @@ class _PythonFlowState:
                     simple_assigns.append(([t.id for t in sub.targets if isinstance(t, ast.Name)], sub.value))
                 else:
                     for t in sub.targets:
-                        for inner in ast.walk(t):
+                        for inner in _tree_walk.walk(t):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 unsafe_locals.add(inner.id)
             elif isinstance(sub, ast.AnnAssign):
                 if isinstance(sub.target, ast.Name) and sub.value is not None:
                     simple_assigns.append(([sub.target.id], sub.value))
                 else:
-                    for inner in ast.walk(sub.target):
+                    for inner in _tree_walk.walk(sub.target):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             unsafe_locals.add(inner.id)
             elif isinstance(sub, (ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
-                for inner in ast.walk(sub.target):
+                for inner in _tree_walk.walk(sub.target):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         unsafe_locals.add(inner.id)
             elif isinstance(sub, (ast.With, ast.AsyncWith)):
                 for item in sub.items:
                     if item.optional_vars is not None:
-                        for inner in ast.walk(item.optional_vars):
+                        for inner in _tree_walk.walk(item.optional_vars):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 unsafe_locals.add(inner.id)
             elif isinstance(sub, ast.ExceptHandler) and sub.name:
@@ -513,7 +514,7 @@ class _PythonFlowState:
                 for alias in sub.names:
                     unsafe_locals.add(alias.asname or alias.name.split(".", 1)[0])
             elif isinstance(sub, ast.comprehension):
-                for inner in ast.walk(sub.target):
+                for inner in _tree_walk.walk(sub.target):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         unsafe_locals.add(inner.id)
             elif hasattr(ast, "MatchAs") and isinstance(sub, ast.MatchAs) and sub.name:
@@ -550,7 +551,7 @@ class _PythonFlowState:
         return all(r.value is not None and self.is_safe_loader_value(r.value, effective_safe) for r in returns)
 
     def _collect_ast_facts(self) -> None:
-        for node in ast.walk(self.tree):
+        for node in _tree_walk.walk(self.tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "ruamel.yaml" or alias.name.startswith("ruamel.yaml."):
@@ -559,9 +560,9 @@ class _PythonFlowState:
                 if node.module and (node.module == "ruamel.yaml" or node.module.startswith("ruamel.yaml.")):
                     self.has_ruamel_import = True
 
-        for node in ast.walk(self.tree):
+        for node in _tree_walk.walk(self.tree):
             if isinstance(node, ast.ExceptHandler):
-                for sub in ast.walk(node):
+                for sub in _tree_walk.walk(node):
                     ln = getattr(sub, "lineno", None)
                     if ln is not None:
                         self.except_lines.add(ln)
@@ -586,11 +587,11 @@ class _PythonFlowState:
                     if isinstance(item.optional_vars, ast.Name) and _is_tarfile_open_call(item.context_expr):
                         self.tarfile_vars.add(item.optional_vars.id)
                     elif item.optional_vars is not None:
-                        for inner in ast.walk(item.optional_vars):
+                        for inner in _tree_walk.walk(item.optional_vars):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 self.module_unsafe_names.add(inner.id)
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.AugAssign, ast.NamedExpr)):
-                for inner in ast.walk(node.target):
+                for inner in _tree_walk.walk(node.target):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         self.module_unsafe_names.add(inner.id)
             elif hasattr(ast, "MatchAs") and isinstance(node, ast.MatchAs) and node.name:
@@ -715,17 +716,17 @@ class _PythonFlowState:
         for mst in _collect_module_scope_stmts(self.tree.body):
             if isinstance(mst, ast.Assign):
                 for t in mst.targets:
-                    for inner in ast.walk(t):
+                    for inner in _tree_walk.walk(t):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             self.module_rebound_yaml_names.add(inner.id)
             elif isinstance(mst, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
-                for inner in ast.walk(mst.target):
+                for inner in _tree_walk.walk(mst.target):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         self.module_rebound_yaml_names.add(inner.id)
             elif isinstance(mst, (ast.With, ast.AsyncWith)):
                 for item in mst.items:
                     if item.optional_vars is not None:
-                        for inner in ast.walk(item.optional_vars):
+                        for inner in _tree_walk.walk(item.optional_vars):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 self.module_rebound_yaml_names.add(inner.id)
             elif isinstance(mst, _TRY_TYPES):
@@ -740,7 +741,7 @@ class _PythonFlowState:
                 if isinstance(sub, ast.Global):
                     self.module_rebound_yaml_names.update(sub.names)
         for mst in _collect_module_scope_stmts(self.tree.body):
-            for inner in ast.walk(mst):
+            for inner in _tree_walk.walk(mst):
                 if isinstance(inner, ast.NamedExpr) and isinstance(inner.target, ast.Name):
                     self.module_rebound_yaml_names.add(inner.target.id)
                 elif hasattr(ast, "MatchAs") and isinstance(inner, ast.MatchAs) and inner.name:
@@ -751,7 +752,7 @@ class _PythonFlowState:
                     self.module_rebound_yaml_names.add(inner.rest)
 
         has_any_pyyaml_or_ruamel_import = self.has_ruamel_import or bool(explicit_pyyaml_aliases)
-        for node_imp in ast.walk(self.tree):
+        for node_imp in _tree_walk.walk(self.tree):
             if isinstance(node_imp, ast.Import):
                 for alias in node_imp.names:
                     if alias.name == "yaml" or alias.name.startswith(("yaml.", "ruamel.")):
@@ -824,7 +825,7 @@ class _PythonFlowState:
         for mst in _collect_module_scope_stmts(self.tree.body):
             if mst is sole_ctor_node:
                 continue
-            for inner in ast.walk(mst):
+            for inner in _tree_walk.walk(mst):
                 if isinstance(inner, ast.Name) and inner.id == "yaml" and isinstance(inner.ctx, (ast.Store, ast.Del)):
                     return False
                 if isinstance(inner, ast.Import):
@@ -1021,13 +1022,13 @@ class _PythonFlowState:
                         self.stdlib_cb_rebound_names.add(alias.asname or alias.name)
             elif isinstance(mst, ast.Delete):
                 for dt in mst.targets:
-                    for inner in ast.walk(dt):
+                    for inner in _tree_walk.walk(dt):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Del):
                             self.stdlib_cb_rebound_names.add(inner.id)
                         elif isinstance(inner, ast.Attribute) and isinstance(inner.ctx, ast.Del):
                             self.stdlib_cb_mutated_attrs.add(inner.attr)
 
-        for scope_node in ast.walk(self.tree):
+        for scope_node in _tree_walk.walk(self.tree):
             if isinstance(scope_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 g_names: set[str] = set()
                 for sub_g in _iter_func_body_nodes(scope_node.body):
@@ -1051,7 +1052,7 @@ class _PythonFlowState:
                                 pv = getattr(sub_g, pat_attr, None)
                                 if isinstance(pv, str) and pv in g_names and type(sub_g).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
                                     self.stdlib_cb_rebound_names.add(pv)
-        for node_mut in ast.walk(self.tree):
+        for node_mut in _tree_walk.walk(self.tree):
             if isinstance(node_mut, ast.Attribute) and isinstance(node_mut.ctx, (ast.Store, ast.Del)):
                 self.stdlib_cb_mutated_attrs.add(node_mut.attr)
             elif (
@@ -1171,7 +1172,7 @@ class _PythonFlowState:
         call_site_lines_by_name: dict[str, set[int]] = {}
         handle_error_ref_lines: set[int] = set()
         server_handle_error_ref_lines: set[int] = set()
-        for node in ast.walk(self.tree):
+        for node in _tree_walk.walk(self.tree):
             if isinstance(node, ast.Attribute):
                 if node.attr == "handleError":
                     handle_error_ref_lines.add(node.lineno)
@@ -1234,7 +1235,7 @@ class _PythonFlowState:
                     except_ctx_lines.add(ln)
             elif "exc_info" in arg_names or fdef.name in rmtree_error_callbacks:
                 added_helper_ids.add(id(fdef))
-                for sub in ast.walk(fdef):
+                for sub in _tree_walk.walk(fdef):
                     ln = getattr(sub, "lineno", None)
                     if ln is not None:
                         self.except_helper_lines.add(ln)
@@ -1249,13 +1250,13 @@ class _PythonFlowState:
                 if sites and sites.issubset(except_ctx_lines):
                     added_helper_ids.add(id(fdef))
                     changed_exc = True
-                    for sub in ast.walk(fdef):
+                    for sub in _tree_walk.walk(fdef):
                         ln = getattr(sub, "lineno", None)
                         if ln is not None:
                             self.except_helper_lines.add(ln)
                             except_ctx_lines.add(ln)
 
-        for sub_n in ast.walk(self.tree):
+        for sub_n in _tree_walk.walk(self.tree):
             if isinstance(sub_n, ast.ImportFrom) and sub_n.level == 0 and sub_n.module in ("typing", "typing_extensions"):
                 for al in sub_n.names:
                     if al.name in ("Optional", "Any", "Union"):
@@ -1266,7 +1267,7 @@ class _PythonFlowState:
                         self.nullable_type_names.add(al.asname or al.name)
             elif isinstance(sub_n, ast.Assign):
                 for tgt in sub_n.targets:
-                    for inner in ast.walk(tgt):
+                    for inner in _tree_walk.walk(tgt):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             self.nullable_type_names.add(inner.id)
                         elif isinstance(inner, ast.Attribute) and isinstance(inner.ctx, ast.Store):
@@ -1329,7 +1330,7 @@ class _PythonFlowState:
                                 next_safe.add(tgt.id)
                     else:
                         for tgt in anode.targets:
-                            for inner in ast.walk(tgt):
+                            for inner in _tree_walk.walk(tgt):
                                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                     next_unsafe.add(inner.id)
                 elif isinstance(anode, ast.AnnAssign):
@@ -1340,7 +1341,7 @@ class _PythonFlowState:
                     ):
                         next_safe.add(anode.target.id)
                     elif anode.value is not None:
-                        for inner in ast.walk(anode.target):
+                        for inner in _tree_walk.walk(anode.target):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 next_unsafe.add(inner.id)
             next_safe -= next_unsafe
@@ -1365,7 +1366,7 @@ class _PythonFlowState:
         for anode in self.module_assign_nodes:
             targets = anode.targets if isinstance(anode, ast.Assign) else [anode.target]
             for tgt in targets:
-                for inner in ast.walk(tgt):
+                for inner in _tree_walk.walk(tgt):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         unsafe_top_level_funcs.add(inner.id)
         self.rebound_top_level_names = set(unsafe_top_level_funcs) | self.safe_yaml_loaders
@@ -1408,7 +1409,7 @@ class _PythonFlowState:
                 always_raising_top_funcs.add(stmt.name)
 
         shadowed_builtin_decs: set[str] = set()
-        for n_any in ast.walk(self.tree):
+        for n_any in _tree_walk.walk(self.tree):
             if isinstance(n_any, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 if n_any.name in ("staticmethod", "classmethod"):
                     shadowed_builtin_decs.add(n_any.name)
@@ -1435,7 +1436,7 @@ class _PythonFlowState:
         non_raising_class_method_names: set[str] = set()
         mutated_attr_names: set[str] = {attr for _, attr in self.monkeypatched_yaml_attrs}
         cls_candidate_methods: dict[int, set[str]] = {}
-        for node_cls in ast.walk(self.tree):
+        for node_cls in _tree_walk.walk(self.tree):
             if isinstance(node_cls, ast.ClassDef):
                 m_counts: dict[str, int] = {}
                 cls_assigned: set[str] = set()
@@ -1448,11 +1449,11 @@ class _PythonFlowState:
                         cls_assigned.add(st.name)
                     elif isinstance(st, ast.Assign):
                         for t in st.targets:
-                            for inner in ast.walk(t):
+                            for inner in _tree_walk.walk(t):
                                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                     cls_assigned.add(inner.id)
                     elif isinstance(st, (ast.AnnAssign, ast.AugAssign)):
-                        for inner in ast.walk(st.target):
+                        for inner in _tree_walk.walk(st.target):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 cls_assigned.add(inner.id)
                     elif isinstance(st, (ast.Import, ast.ImportFrom)):
@@ -1618,17 +1619,17 @@ class _PythonFlowState:
                     loc_rebound_names.add(sub.name)
                 elif isinstance(sub, ast.Assign):
                     for t in sub.targets:
-                        for inner in ast.walk(t):
+                        for inner in _tree_walk.walk(t):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 loc_rebound_names.add(inner.id)
                 elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
-                    for inner in ast.walk(sub.target):
+                    for inner in _tree_walk.walk(sub.target):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             loc_rebound_names.add(inner.id)
                 elif isinstance(sub, (ast.With, ast.AsyncWith)):
                     for item in sub.items:
                         if item.optional_vars is not None:
-                            for inner in ast.walk(item.optional_vars):
+                            for inner in _tree_walk.walk(item.optional_vars):
                                 if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                     loc_rebound_names.add(inner.id)
                 elif isinstance(sub, ast.ExceptHandler) and sub.name:
@@ -1655,7 +1656,7 @@ class _PythonFlowState:
                         for alias in sub.names:
                             if alias.name == "yaml":
                                 loc_pyyaml_aliases.add(alias.asname or alias.name)
-            for nested_sub in ast.walk(node_cur):
+            for nested_sub in _tree_walk.walk(node_cur):
                 if nested_sub is node_cur:
                     continue
                 if isinstance(nested_sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1726,11 +1727,11 @@ class _PythonFlowState:
             for st, _ in _collect_cls_body_stmts(node_cur.body, direct=True):
                 if isinstance(st, ast.Assign):
                     for t in st.targets:
-                        for inner in ast.walk(t):
+                        for inner in _tree_walk.walk(t):
                             if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                                 cls_unsafe.add(inner.id)
                 elif isinstance(st, (ast.AnnAssign, ast.AugAssign)):
-                    for inner in ast.walk(st.target):
+                    for inner in _tree_walk.walk(st.target):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                             cls_unsafe.add(inner.id)
                 elif isinstance(st, ast.Import):
@@ -1764,12 +1765,12 @@ class _PythonFlowState:
         if isinstance(node_cur, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             comp_unsafe: set[str] = set()
             for gen in node_cur.generators:
-                for inner in ast.walk(gen.target):
+                for inner in _tree_walk.walk(gen.target):
                     if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
                         comp_unsafe.add(inner.id)
             comp_yaml_aliases = cur_yaml_aliases | ({"yaml"} & comp_unsafe)
             next_comp_bound = set(cur_comp_bound) | comp_unsafe
-            for child in ast.iter_child_nodes(node_cur):
+            for child in _tree_walk.iter_child_nodes(node_cur):
                 self._walk_scope_for_calls(
                     child,
                     cur_safe - comp_unsafe,
@@ -1813,7 +1814,7 @@ class _PythonFlowState:
             self.call_scope_yaml_direct[id(node_cur)] = cur_yaml_direct
             if cur_comp_bound:
                 self.call_scope_comp_bound[id(node_cur)] = set(cur_comp_bound)
-        for child in ast.iter_child_nodes(node_cur):
+        for child in _tree_walk.iter_child_nodes(node_cur):
             self._walk_scope_for_calls(
                 child, cur_safe, cur_unsafe, cur_yaml_aliases, cur_yaml_direct, method_enclosing, cur_comp_bound
             )
