@@ -390,7 +390,11 @@ def test_xray_reads_each_skeleton_once(tmp_path: Path, monkeypatch: pytest.Monke
     events = {path: llm_anatomy.extract_llm_skeleton(text, path, reclassify_bands=False) for path, text in sources.items()}
     density = llm_anatomy.measure_compression_density
     for hint in ("", "eval"):
-        assert density(sources, vertex_hint=hint, events_by_path=events) == density(sources, vertex_hint=hint)
+        expected = density(sources, vertex_hint=hint)
+        assert density(sources, vertex_hint=hint, events_by_path=events) == expected
+        # Partial or empty caches fall back cleanly instead of raising KeyError
+        assert density(sources, vertex_hint=hint, events_by_path={}) == expected
+        assert density(sources, vertex_hint=hint, events_by_path={"empty.py": events["empty.py"]}) == expected
 
 
 def test_the_spectrum_classifies_each_word_once(monkeypatch: pytest.MonkeyPatch) -> None:

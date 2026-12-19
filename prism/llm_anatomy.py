@@ -1581,10 +1581,11 @@ def measure_compression_density(
     band_events: Counter[str] = Counter()
 
     for path, src in sorted(sources_by_path.items()):
-        if events_by_path is None:
-            evs = extract_llm_skeleton(src, path, vertex_hint=vertex_hint)
+        if events_by_path is not None and path in events_by_path:
+            pre = events_by_path[path]
+            evs = _with_llm_bands(pre, src.splitlines(), path, vertex_hint) if pre else ()
         else:
-            evs = _with_llm_bands(events_by_path[path], src.splitlines(), path, vertex_hint)
+            evs = extract_llm_skeleton(src, path, vertex_hint=vertex_hint)
         if not evs:
             skipped_files += 1
             continue
