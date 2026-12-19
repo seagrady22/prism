@@ -65,7 +65,11 @@ _WARNING_DIAG_RE = re.compile(
     re.IGNORECASE,
 )
 # Tests that passed, whatever their names say, and what CMake reports as it looks around
-_PASSED_RE = re.compile(r"^\s*(?:[✔✓√]|\[\+\]|ok\s+\S|Passed \w|--- PASS)|(?:\.\.\. ok| PASSED(?: +\[ *\d+%\])?|\b0 failed)$|^-- (?!Configuring incomplete)")
+_PASSED_RE = re.compile(
+    r"^\s*(?:[✔✓√]|\[\+\]|ok\s+\S|Passed \w|--- PASS)|"
+    r"(?:\.\.\. ok| PASSED(?: +\[ *\d+%\])?|\b0 failed)$|"
+    r"^-- (?!Configuring incomplete|(?i:.*\b(?:error|errors|failed|fail|fatal|panic)\b))"
+)
 _HARD_FAILURE_OVERRIDE_RE = re.compile(
     r"^\s*(?:FAILED|ERROR|FATAL|fatal)(?::|[ \t]\S)|^(?=.*\b0 failed$).*?\b[1-9]\d*\s+errors?\b"  # but not "ok 3 - finds 1 error"
 )
@@ -149,20 +153,21 @@ def _is_passed_line(line: str) -> bool:
 
 def _message_above(lines: list[str], i: int) -> int:
     """Where an error begins that has "+ CategoryInfo", "Line |" or "--> file:1:2" at `i`: what it says stands above that."""
+    floor = max(0, i - 12)
 
     def over_the_code(below: int) -> int:
         top = below
-        while top > 0 and lines[top - 1].startswith("+ "):
+        while top > floor and lines[top - 1].startswith("+ "):
             top -= 1
-        return top - 1 if 0 < top < below else top  # and "At build.ps1:4 char:1", in the language of Windows
+        return top - 1 if floor < top < below else top  # and "At build.ps1:4 char:1", in the language of Windows
 
     if "+ CategoryInfo " not in lines[i]:
         return i - 1 if i > 0 and lines[i - 1].strip() else i
     top = over_the_code(i)
-    while top > 0 and lines[top - 1].strip() and not lines[top - 1].startswith("+ "):
+    while top > floor and lines[top - 1].strip() and not lines[top - 1].startswith("+ "):
         top -= 1
         # A long message is broken at the width of the window, so each line of it but the last is long
-        if " : " in lines[top] or top == 0 or len(lines[top - 1]) < 60:
+        if " : " in lines[top] or top == floor or len(lines[top - 1]) < 60:
             break
     return over_the_code(top)  # for a syntax error the code stands above the message
 
@@ -246,6 +251,7 @@ def _compress_compiler(lines: list[str]) -> tuple[list[str], int]:
     dropped = 0
     seen_warnings: dict[str, int] = {}
     keep_next = 0
+    about_failures = _about_failures(lines)
     for idx, ln in enumerate(lines):
         stripped = ln.strip()
         if not stripped:
@@ -259,6 +265,9 @@ def _compress_compiler(lines: list[str]) -> tuple[list[str], int]:
                     continue
             kept.append(ln)
             keep_next = 3  # keep caret/source context lines immediately following error/warning
+            continue
+        if idx in about_failures:
+            kept.append(ln)
             continue
         if keep_next > 0:
             kept.append(ln)

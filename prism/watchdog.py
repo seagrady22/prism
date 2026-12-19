@@ -222,13 +222,20 @@ class TrajectoryWatchdog:
         elif norm_role in ("tool", "tool_result", "observation"):
             self._tool_turns += 1
             stripped = (text or "").strip()
-            # Short Edit/Write success receipts are forward progress, never stuck error loops
-            is_progress_receipt = len(stripped) < 280 and bool(_PROGRESS_TOOL_RECEIPT_RX.match(stripped))
-            if _EDIT_RECEIPT_RX.match(stripped):
-                for efp in self._files_in(stripped):
-                    if efp not in self._edited_set and len(self._edited_files) < 24:
-                        self._edited_set.add(efp)
-                        self._edited_files.append(efp)
+            lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+            # Short Edit/Write success receipts are forward progress, never stuck error loops;
+            # mixed messages containing a receipt alongside an error must still be checked for loops.
+            is_progress_receipt = (
+                bool(lines)
+                and len(stripped) < 280
+                and all(_PROGRESS_TOOL_RECEIPT_RX.match(ln) for ln in lines)
+            )
+            for ln in lines:
+                if _EDIT_RECEIPT_RX.match(ln):
+                    for efp in self._files_in(ln):
+                        if efp not in self._edited_set and len(self._edited_files) < 24:
+                            self._edited_set.add(efp)
+                            self._edited_files.append(efp)
             ws = _content_words(text)
             if not is_progress_receipt:
                 if self._prev_tool_words and ws:
@@ -238,7 +245,6 @@ class TrajectoryWatchdog:
                         stuck_hit = True
                 self._prev_tool_words = ws
             # Keep the last non-empty error/result line for the state packet
-            lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
             if lines:
                 self._last_tool_snippet = lines[-1][:160]
         elif norm_role in ("user", "human") and not self.goal and text.strip():

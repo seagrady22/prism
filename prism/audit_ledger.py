@@ -19,6 +19,7 @@ Security / Blue-Team properties:
 from __future__ import annotations
 
 from collections import Counter
+import codecs
 from dataclasses import dataclass
 import datetime
 import hashlib
@@ -35,7 +36,7 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
     import msvcrt
 
-from prism._safe_io import open_text
+from prism._safe_io import _encoding_of, open_text
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
@@ -262,26 +263,29 @@ class PrismAuditLedger:
             "visibility": self.visibility,
         }
 
-    def _read_tail_state(self, fobj: Any) -> tuple[int, str]:
-        """Read current `(last_seq, last_entry_sha256)` under exclusive file lock."""
+    def _read_tail_state(self, fobj: Any) -> tuple[int, str, bool]:
+        """Read current `(last_seq, last_entry_sha256, ends_with_newline)` under exclusive file lock."""
         fobj.seek(0)
         last_line = ""
         line_count = 0
+        last_raw = ""
         for raw in fobj:
-            s = raw.strip()
+            last_raw = raw
+            s = raw.strip().lstrip("\ufeff")
             if s:
                 last_line = s
                 line_count += 1
+        ends_nl = not last_raw or last_raw.endswith(("\n", "\r"))
         if not last_line:
-            return 0, GENESIS_HASH
+            return 0, GENESIS_HASH, True
         try:
             prev = json.loads(last_line)
             if isinstance(prev, dict) and isinstance(prev.get("entry_sha256"), str):
                 prev_seq = int(prev.get("seq") or line_count)
-                return prev_seq, prev["entry_sha256"]
+                return prev_seq, prev["entry_sha256"], ends_nl
         except (ValueError, TypeError):
             pass
-        return line_count, hashlib.sha256(last_line.encode("utf-8", errors="replace")).hexdigest()
+        return line_count, hashlib.sha256(last_line.encode("utf-8", errors="replace")).hexdigest(), ends_nl
 
     def record_tool_call(
         self,
@@ -347,7 +351,7 @@ class PrismAuditLedger:
             self._write_errors += 1
             raise ValueError(f"Refusing to write audit ledger through symlink: {self.path}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_CREAT | os.O_RDWR
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         fd = os.open(str(self.path), flags, 0o600)
@@ -360,19 +364,40 @@ class PrismAuditLedger:
                     pass
             _lock_file(fd)
             locked = True
-            with os.fdopen(fd, "r+", encoding="utf-8", closefd=False) as fobj:
-                last_seq, prev_hash = self._read_tail_state(fobj)
-                entry_body["seq"] = last_seq + 1
-                entry_body["prev_sha256"] = prev_hash
-                entry_body["entry_sha256"] = compute_entry_hash(entry_body)
-                line = json.dumps(entry_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-                fobj.seek(0, os.SEEK_END)
-                fobj.write(line + "\n")
-                fobj.flush()
-                try:
-                    os.fsync(fd)
-                except OSError:
-                    pass
+            os.lseek(fd, 0, os.SEEK_SET)
+            head = os.read(fd, 4)
+            read_enc = _encoding_of(head)
+            if head[:4] == codecs.BOM_UTF32_LE:
+                write_enc = "utf-32-le"
+            elif head[:4] == codecs.BOM_UTF32_BE:
+                write_enc = "utf-32-be"
+            elif head[:2] == codecs.BOM_UTF16_LE:
+                write_enc = "utf-16-le"
+            elif head[:2] == codecs.BOM_UTF16_BE:
+                write_enc = "utf-16-be"
+            else:
+                write_enc = "utf-8"
+            os.lseek(fd, 0, os.SEEK_SET)
+            with os.fdopen(fd, "r", encoding=read_enc, errors="replace", closefd=False) as fobj:
+                last_seq, prev_hash, ends_nl = self._read_tail_state(fobj)
+            entry_body["seq"] = last_seq + 1
+            entry_body["prev_sha256"] = prev_hash
+            entry_body["entry_sha256"] = compute_entry_hash(entry_body)
+            line = json.dumps(entry_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            prefix = "" if ends_nl else "\n"
+            payload = (prefix + line + "\n").encode(write_enc)
+            os.lseek(fd, 0, os.SEEK_END)
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("short write while appending audit ledger entry")
+                written += n
+            try:
+                os.fsync(fd)
+            except OSError:
+                pass
             return dict(entry_body)
         except Exception:
             self._write_errors += 1

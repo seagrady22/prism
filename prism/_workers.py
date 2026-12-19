@@ -158,7 +158,7 @@ def _split_windows(text: str) -> list[str]:
                 buf = []
             in_double = True
             i += 1
-        elif ch == "'":
+        elif ch == "'" and (i == 0 or not text[i - 1].isalnum()):
             if buf is None:
                 buf = []
             in_single = True
@@ -254,6 +254,16 @@ class _Job:
         if handle and self._limit(0, handle):
             self._api.CloseHandle(handle)
 
+    def close_and_kill(self) -> None:
+        """Close the job with KILL_ON_JOB_CLOSE still active so orphaned grandchildren exit too."""
+        handle, self._handle = self._handle, None
+        if not handle:
+            return
+        try:
+            self._api.CloseHandle(handle)
+        except OSError:
+            pass
+
 
 class Workers:
     """The workers of one run. Each costs money for as long as it runs, so whoever ends the run stops them all."""
@@ -276,7 +286,7 @@ class Workers:
                 self._job.add(proc)
             return proc
 
-    def stop(self) -> None:
+    def stop(self, *, abort: bool = False) -> None:
         """Stop those that run, with everything they started, and let no other start."""
         with self._lock:
             self.stopped = True
@@ -291,4 +301,7 @@ class Workers:
                 stop.join()
         finally:
             if job:
-                job.let_go()
+                if abort:
+                    job.close_and_kill()
+                else:
+                    job.let_go()

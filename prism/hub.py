@@ -1298,6 +1298,9 @@ def main(argv: list[str] | None = None) -> int:
             "tmux_session": args.tmux,
         }, token=token)
         print(json.dumps(res, indent=2))
+        rc = res.get("returncode") if isinstance(res, dict) else 0
+        if isinstance(res, dict) and (res.get("status") == "error" or (isinstance(rc, int) and rc != 0)):
+            return rc if isinstance(rc, int) and rc > 0 else 1
         return 0
     if args.cmd == "ask":
         res = _api(args.port, "POST", "/asks", {"node_id": args.node_id, "question": args.question}, token=token)

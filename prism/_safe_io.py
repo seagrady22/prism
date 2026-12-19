@@ -141,6 +141,9 @@ _NON_PATH_VALUE_OPTS: frozenset[str] = frozenset({
     "--max-files", "--top-k", "--timeout", "--workers", "--concurrency",
     "--max-commits", "--max-symbols", "--min-degree", "--max-turns",
     "--max-stuck", "--min-novelty", "--max-card-tokens", "--port",
+    "--query", "--seed", "--program", "--items", "--equations",
+    "--laser", "--freq-mode", "--sizes", "--branch", "--flavor",
+    "--min-delta", "--top", "--goal", "--pattern", "--exclude", "--include",
 })
 
 
@@ -212,13 +215,35 @@ _PIPE_ERRNOS = (errno.EPIPE, errno.EINVAL) if os.name == "nt" else (errno.EPIPE,
 
 def _reader_has_left(exc: OSError) -> bool:
     """Whether ``exc`` is from the program reading our stdout having gone, as ``head`` does once it has its lines."""
-    if exc.errno not in _PIPE_ERRNOS:
+    if exc.errno not in _PIPE_ERRNOS or exc.filename is not None:
         return False
     try:
         sys.stdout.flush()
-        print(flush=True)
+        fd = sys.stdout.fileno()
     except OSError as probe:
         return probe.errno in _PIPE_ERRNOS  # Windows says EINVAL if it left between two writes
+    except (AttributeError, ValueError):
+        return False
+    try:
+        os.write(fd, b"")
+    except OSError as probe:
+        return probe.errno in _PIPE_ERRNOS
+    if os.name != "nt":
+        try:
+            import select
+
+            poll = getattr(select, "poll", None)
+            if poll is not None:
+                p = poll()
+                p.register(fd, select.POLLERR | select.POLLHUP)
+                if any(ev & (select.POLLERR | select.POLLHUP) for _, ev in p.poll(0)):
+                    return True
+        except (ImportError, OSError, ValueError):
+            pass
+    try:
+        print(flush=True)
+    except OSError as probe:
+        return probe.errno in _PIPE_ERRNOS
     return False
 
 
