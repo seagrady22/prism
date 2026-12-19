@@ -315,6 +315,9 @@ _PRISM_MCP_READONLY_TOOLS: str = (
 
 _ALLOWED_PERMISSION_MODES: frozenset[str] = frozenset({"plan", "acceptEdits", "auto", "dontAsk"})
 
+# On Windows, Claude Code has PowerShell beside Bash, or in its place without Git Bash. A rule for one doesn't count for the other
+_SHELL_TOOLS: str = "Bash,PowerShell" if os.name == "nt" else "Bash"
+
 
 def build_claude_argv(
     *,
@@ -338,7 +341,7 @@ def build_claude_argv(
     if readonly or permission_mode == "plan":
         allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob"
     else:
-        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,Bash"
+        allowed = f"{_PRISM_MCP_READONLY_TOOLS},Read,Grep,Glob,Edit,Write,{_SHELL_TOOLS}"
     argv: list[str] = [
         "claude",
         "-p",
