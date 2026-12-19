@@ -357,7 +357,8 @@ def test_skeptic_fifo_nonblocking_walk_and_tag_team_partial_isolation(tmp_path: 
     fifo_p = tmp_path / "blocked_pipe.py"
     real_p = tmp_path / "real_mod.py"
     real_p.write_text("def ok():\n    return 1\n", encoding="utf-8")
-    os.mkfifo(fifo_p)
+    if hasattr(os, "mkfifo"):  # Windows has no named pipes in folders
+        os.mkfifo(fifo_p)
     rep = analyze_paths_psycho([tmp_path], budget_tokens=500)
     assert rep["ok"] is True
     assert rep["files_analyzed"] == 1

@@ -148,7 +148,8 @@ def test_resonance_cli_exports_and_all_six_walkers_skip_fifos(
     )
     # Named pipe (FIFO) with .py suffix MUST be skipped by ALL 6 scientific walkers (zero hang!)
     fifo_py = tmp_path / "trap_fifo.py"
-    os.mkfifo(fifo_py)
+    if hasattr(os, "mkfifo"):  # Windows has no named pipes in folders
+        os.mkfifo(fifo_py)
 
     for fn in (
         analyze_paths_harmonics,
@@ -269,12 +270,13 @@ def test_skeptic_safe_io_symlinks_bare_str_field_errors_and_kinetics_bonus(
     rep_sym = analyze_paths_resonance([link_ok])
     assert rep_sym["ok"] is True and rep_sym["files_analyzed"] == 1
 
-    fifo_f = tmp_path / "p.fifo"
-    os.mkfifo(fifo_f)
-    link_fifo = tmp_path / "link_fifo.py"
-    link_fifo.symlink_to(fifo_f)
-    rep_lf = analyze_paths_resonance([link_fifo])
-    assert rep_lf["ok"] is False and rep_lf["files_analyzed"] == 0
+    if hasattr(os, "mkfifo"):  # Windows has no named pipes in folders
+        fifo_f = tmp_path / "p.fifo"
+        os.mkfifo(fifo_f)
+        link_fifo = tmp_path / "link_fifo.py"
+        link_fifo.symlink_to(fifo_f)
+        rep_lf = analyze_paths_resonance([link_fifo])
+        assert rep_lf["ok"] is False and rep_lf["files_analyzed"] == 0
 
     # 4. Bounded read enforces max_bytes strictly on open descriptor
     txt_cap, _ino, err_cap = safe_read_regular_file(real_f, max_bytes=4, follow_symlink=True)
