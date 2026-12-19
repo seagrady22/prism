@@ -1,14 +1,17 @@
 """Workers start and stop the same way on Windows and POSIX. Harmless stand-ins: no AI tool is called."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -692,6 +695,72 @@ def test_a_batch_file_gets_its_arguments_unchanged_on_windows(tmp_path: Path, mo
     broker.add_node("N1", "t", agent="claude")
     assert broker.dispatch_node("N1", timeout=60)["status"] == "done"
     assert '[["-p", "--output-format", "text"]' in broker.nodes["N1"].output_tail
+
+
+def test_a_worker_gets_a_network_folder_by_its_drive_letter(monkeypatch: pytest.MonkeyPatch) -> None:
+    r"""Prism resolves ``Z:\shop`` to ``\\server\share\shop``. Started there, ``cmd.exe`` goes to the Windows folder instead."""
+    started: list[dict[str, object]] = []
+    workers = Workers()
+    workers._job = None
+
+    def no_such_library(name: str) -> None:
+        raise OSError(f"{name} not found")
+
+    monkeypatch.setattr(ctypes, "WinDLL", no_such_library, raising=False)
+    assert _workers._network_drives() == []
+    monkeypatch.setattr(_workers, "_WINDOWS", True)
+    monkeypatch.setattr(_workers, "_network_drives", lambda: [("X:", r"\\server\crew\north"), ("Y:", r"\\server\sha"), ("Z:", r"\\Server\Share")])
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **options: started.append(options) or SimpleNamespace(returncode=0))
+    for argv in (["tool.exe"], '"tool.cmd"'):  # resolve_argv returns text for a batch file
+        for folder, letter in ((r"\\server\share\shop\src", r"Z:\shop\src"), (r"\\SERVER\crew\north", "X:\\"), (r"C:\shop", r"C:\shop")):
+            workers.start(argv, cwd=folder)
+            assert started.pop()["cwd"] == letter
+        workers.start(argv)
+        assert "cwd" not in started.pop()
+    workers.start(["tool.exe"], cwd=r"\\server\shared\shop")  # no letter, and this one can work there without
+    assert started.pop()["cwd"] == r"\\server\shared\shop"
+    with pytest.raises(OSError, match=re.escape(r'net use * "\\server\shared"')):
+        workers.start('"tool.cmd"', cwd=r"\\server\shared\shop")
+    assert started == []
+
+
+def test_network_folder_edge_cases_and_plain_form_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prism import _safe_io
+
+    # _plain_form requires an ASCII drive letter and _leave_the_long_form tolerates OSError from getcwd()
+    monkeypatch.setattr(os.path, "samefile", lambda one, other: True)
+    assert _safe_io._plain_form(r"\\?\1:\shop") == r"\\?\1:\shop"
+    assert _safe_io._plain_form("\\\\?\\é:\\shop") == "\\\\?\\é:\\shop"
+    assert _safe_io._plain_form(r"\\?\unc\server\share\shop") == r"\\server\share\shop"
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "name", "nt")
+        mp.setattr(os, "getcwd", lambda: (_ for _ in ()).throw(OSError("cwd gone")))
+        _safe_io._leave_the_long_form()
+
+    # Local extended-length \\?\C:\shop. must NOT be misclassified as an unmapped UNC network share
+    monkeypatch.setattr(os.path, "samefile", lambda one, other: False)
+    monkeypatch.setattr(
+        _workers,
+        "_network_drives",
+        lambda: [("Y:", r"\\server\share\\"), ("Z:", r"\\server\share\sub")],
+    )
+    assert _workers._folder_to_work_in(r"\\?\C:\shop.", batch_file=True) == r"\\?\C:\shop."
+    # Longest-prefix match + trailing backslash normalization + forward-slash UNC + long-form UNC fallback
+    assert _workers._folder_to_work_in(r"\\server\share\sub\app", batch_file=True) == r"Z:\app"
+    assert _workers._folder_to_work_in(r"\\server\share\other", batch_file=True) == r"Y:\other"
+    assert _workers._folder_to_work_in("//server/share/sub/app", batch_file=True) == r"Z:\app"
+    assert _workers._folder_to_work_in(r"\\?\UNC\server\share\sub\app", batch_file=True) == r"Z:\app"
+    with pytest.raises(OSError, match=re.escape(r'net use * "\\other\share"')):
+        _workers._folder_to_work_in(r"\\?\UNC\other\share\app", batch_file=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="runs a real batch file")
+def test_a_batch_file_works_in_the_project_not_in_the_windows_folder(tmp_path: Path) -> None:
+    tool = _touch(tmp_path / "where.cmd", "@cd\r\n")
+    proc = Workers().start(resolve_argv([str(tool)]), cwd="\\\\?\\" + str(tmp_path), stdout=subprocess.PIPE, encoding="oem")
+    assert os.path.samefile(proc.communicate(timeout=60)[0].strip(), tmp_path)
+    for letter, folder in _workers._network_drives():  # those of this PC, if it has any
+        assert re.fullmatch("[A-Z]:", letter) and folder.startswith("\\\\")
 
 
 def test_split_windows_handles_list2cmdline_roundtrips_and_unclosed_backslashes() -> None:
