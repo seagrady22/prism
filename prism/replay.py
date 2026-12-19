@@ -614,6 +614,7 @@ def _materialize_hermetic_snapshot(
         ("user.name", "Prism Replay"),
         ("commit.gpgsign", "false"),  # the person's key is not for this user
         ("core.hooksPath", "/dev/null"),  # nor are their hooks
+        ("core.longpaths", "true"),  # the copy lies deeper than the repository, and Windows' git stops at 260 characters
     ):
         subprocess.run(["git", "-C", str(dest), "config", key, value], check=True)
     subprocess.run(["git", "-C", str(dest), "add", "-f", "-A"], check=True)

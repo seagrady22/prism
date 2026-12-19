@@ -732,3 +732,22 @@ def test_eidophone_surfaces_fiedler_convergence_and_timelapse_honesty(tmp_path: 
     no_fix = trace_security_timelapse(repo, "app.py", "load", fix_shas=[])
     assert no_fix["archetype"] == "NO_FIX_SPECIFIED"
     assert no_fix["first_fix_date"] is None
+
+
+def test_a_failed_worktree_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """git names the path first and the reason last, so a long path must not push the reason out."""
+    monkeypatch.setattr("prism.tag_team.validate_worktree_base", lambda p, repo_root=None: Path(p).resolve())
+    run = subprocess.run
+
+    def refusing(argv: list[str], **options: object) -> subprocess.CompletedProcess:
+        if "worktree" in argv:
+            return subprocess.CompletedProcess(argv, 128, "", f"fatal: cannot create directory at '{'deep/' * 60}': Filename too long\n")
+        return run(argv, **options)
+
+    monkeypatch.setattr("prism.tag_team.subprocess.run", refusing)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    plan = _make_plan(tmp_path, [_make_worker_plan("w1")], run_id="r")
+    run_tag_team(plan, runner="cmd", cmd_template="none", execute=True, worktree_base=tmp_path / "trees", state_dir=tmp_path / "state", readonly=False)
+
+    (board,) = (tmp_path / "state").rglob("board.jsonl")
+    assert "Filename too long" in board.read_text(encoding="utf-8")

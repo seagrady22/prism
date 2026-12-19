@@ -53,3 +53,19 @@ def test_the_server_reads_a_file_with_a_long_path(project: Path) -> None:
     replies = {msg["id"]: msg for line in out.splitlines() if line.strip() and "id" in (msg := json.loads(line))}
     assert "error" not in replies[2]
     assert "far" in json.dumps(replies[2]["result"])
+
+
+def test_replay_keeps_a_file_whose_path_is_too_long_for_git(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git for Windows has a setting of its own for long paths. Replay's copy of a repository lies deeper than the repository."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(project / "none"))
+    git = ["git", "-c", "core.longpaths=true", "-c", "user.name=t", "-c", "user.email=t@t.local"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "base"]):
+        subprocess.run([*git, *args], cwd=project, check=True)
+    tracked = "git ls-files --error-unmatch " + "a_folder_with_a_rather_long_name/" * 8 + "deep.py"
+    spec = {"repo": ".", "base_commit": "HEAD", "arms": [{"name": "a", "prompt": "p"}], "verify_cmd": tracked}
+    (project / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+
+    _run(project, "prism.replay", "--spec", "spec.json", "--dry-run", "--out-json", "out.json")
+
+    assert json.loads((project / "out.json").read_text(encoding="utf-8"))[0]["verify_exit_code"] == 0

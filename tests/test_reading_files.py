@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from prism import bio_primitives, prompt_lint, watchdog
+from prism import bio_primitives, hub, prompt_lint, watchdog
 from prism._safe_io import read_text_file, safe_collect_source_files
 from prism.cli import main
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
@@ -72,6 +72,12 @@ def test_a_diff_redirected_by_powershell_is_linted_like_any_other(tmp_path: Path
         prompt_lint.main(["--file", str(task), "--diff", str(tmp_path / "landed.diff"), "--json"])
         seen.append(json.loads(capsys.readouterr().out))
     assert seen[0] == seen[1]
+
+
+def test_the_hub_hands_a_worker_notes_written_by_powershell(tmp_path: Path) -> None:
+    (tmp_path / "notes.md").write_bytes("# Naïve plan\r\n\r\nGreet → done\r\n".encode("utf-16"))
+    sources, _ = hub._load_node_sources(tmp_path, ["notes.md"])
+    assert sources == {"notes.md": "# Naïve plan\n\nGreet → done\n"}
 
 
 def test_one_unreadable_file_does_not_stop_the_map(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

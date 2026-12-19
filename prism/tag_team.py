@@ -429,7 +429,7 @@ def run_tag_team(
                     "duration_s": round(time.perf_counter() - t0, 2),
                 })
             if wt_proc.returncode != 0:
-                summary_excerpt = f"worktree add failed: {(wt_proc.stderr or wt_proc.stdout).strip()[:240]}"
+                summary_excerpt = f"worktree add failed: {(wt_proc.stderr or wt_proc.stdout).strip()[-240:]}"
                 return _finish({
                     "worker_id": w.worker_id,
                     "stage": w.stage,
