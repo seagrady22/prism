@@ -9,6 +9,7 @@ Call `prism_skeleton` with `{"paths":["items.py","notes.md"],"pack":"lossless"}`
 - `fast` and `dense` keep only names, paths and hashes. `lossless` can include full decoded source text. Treat packets as private.
 - The normal skeleton remains the default. Existing P1 identifier packets remain readable. A stale digest, altered text or ambiguous named selection fails explicitly.
 - Keep original sources available. Reconnect running clients to load the updated tool schema. Large responses retain their existing limits.
+- If you already have 0.19.0 from GitHub, update with `--force-reinstall`. Without it, pip keeps the copy you have while the version number is the same.
 - No runtime dependency was added.
 
 ## On Windows
@@ -22,7 +23,14 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
 - **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism.
 - **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction.
+- **When git can't read a project,** for example because another account owns the folder, the commands say why. They used to show an empty history.
+- **Python 3.15, 32-bit Python and Windows on ARM** work too.
 - **Speed:** on Python's standard library, `prism xray` takes 23 seconds instead of 37, and the map 3.4 instead of 5.7.
+
+## Fixed on every system
+
+- **A folder of a larger repository** now works as a project of its own. `timelapse`, `replay`, `git-evo` and the check for hidden contracts missed its history or named the wrong files. A tag-team worker with its own worktree started in the wrong folder.
+- **Several servers** can share one cache, also when they start at the same moment.
 
 ## Measurement
 

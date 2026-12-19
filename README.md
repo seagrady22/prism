@@ -28,6 +28,8 @@ pip install git+https://github.com/seagrady22/prism                 # or install
 
 These lines install the newest version from GitHub and need Git. Without Git: `pip install https://github.com/seagrady22/prism/archive/main.zip`. On Windows, write `py -m pip` if `pip` is not found.
 
+To update, close your editor and run the `pip` line with `--force-reinstall`. Without it, pip keeps the copy you have while the version number is the same.
+
 Real output on [`allenai/dolma`](https://github.com/allenai/dolma) (commit `669f534`, trimmed):
 
 ```text
@@ -62,6 +64,8 @@ prism mcp-config --client visualstudio --root .
 ```
 
 On Windows, PowerShell needs quotes around the dashes: `claude mcp add prism "--" uvx ...`. In cmd, also write `%CD%` for `$(pwd)`. Or run `prism mcp-config` and paste the line it prints, which works in both.
+
+`uvx` looks for the newest version at every start, so the server needs a connection to start. To work without one, install Prism with `pip` and use what `prism mcp-config` prints.
 
 To share three folders with one Prism server, repeat `--root` for each folder you want it to read.
 The generator prints the configuration and leaves your settings unchanged. With no `--root`, it uses the current directory.
