@@ -312,6 +312,10 @@ def build_git_cochange(
             capture_output=True,
             timeout=timeout_s,
         )
+    except FileNotFoundError as exc:
+        if not root_p.exists():
+            return CochangeHistory({}, {}, 0, error=f"git rev-parse unavailable: {exc}")
+        return CochangeHistory({}, {}, 0, error="git is not installed, or not on the PATH")
     except (OSError, subprocess.SubprocessError) as exc:
         return CochangeHistory({}, {}, 0, error=f"git rev-parse unavailable: {exc}")
 
