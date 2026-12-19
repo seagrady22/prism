@@ -47,7 +47,7 @@ from prism.radiation import (
     strip_comments_and_strings,
 )
 from prism._numeric import tarjan_sccs as _tarjan_sccs
-from prism._safe_io import files_below, read_text_file
+from prism._safe_io import _is_missing_path_error, files_below, read_text_file
 from prism.skeleton import _SKIP_DIRS, estimate_tokens, extract_skeleton
 from prism.skeleton_types import split_source_lines
 
@@ -630,7 +630,9 @@ def analyze_paths_chemistry(
         bp = Path(binary_path)
         try:
             bst = bp.stat()
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError as exc:
+            if not _is_missing_path_error(exc):
+                raise
             bst = None
         if bst is not None and stat.S_ISREG(bst.st_mode):
             bf = analyze_binary_functions(bp, min_insns=8)
@@ -643,7 +645,9 @@ def analyze_paths_chemistry(
         p = Path(raw_p)
         try:
             st = p.stat()
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError as exc:
+            if not _is_missing_path_error(exc):
+                raise
             continue
         if stat.S_ISDIR(st.st_mode):
             for child in sorted(files_below(p, lambda name: name.lower() in _SKIP_DIRS or name.startswith("."), _stop)):
@@ -651,7 +655,9 @@ def analyze_paths_chemistry(
                     continue
                 try:
                     cst = child.stat()
-                except (FileNotFoundError, NotADirectoryError):
+                except OSError as exc:
+                    if not _is_missing_path_error(exc):
+                        raise
                     continue
                 if stat.S_ISREG(cst.st_mode):
                     res = child.resolve()

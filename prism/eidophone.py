@@ -35,7 +35,7 @@ import subprocess
 from typing import Any, Mapping, Sequence
 
 from prism._plain_names import has_signed_names, name_in_code, names_in, names_with_signs
-from prism._safe_io import GIT_PLAIN_NAMES, _notes_folders, files_below, read_text_file
+from prism._safe_io import GIT_PLAIN_NAMES, _is_missing_path_error, _notes_folders, files_below, read_text_file
 
 __all__ = [
     "CodeGraph",
@@ -255,9 +255,9 @@ def _iter_repo_files(
             continue
         try:
             base.stat()
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                continue
             s = rel_base.as_posix()
             left["unreadable"].add(s if s.endswith("/") else f"{s}/")
             continue

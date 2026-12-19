@@ -42,7 +42,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from prism._plain_names import _any_word_rx, has_signed_names, name_in_code, names_in, names_with_signs
-from prism._safe_io import _first_names, _utf8_output, ends_quietly, files_below, read_text_file
+from prism._safe_io import _first_names, _is_missing_path_error, _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
@@ -2089,9 +2089,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     for root in args.paths:
         try:
             root.stat()
-        except (FileNotFoundError, NotADirectoryError):
-            parser.error(f"no such file or folder: {root}")
         except OSError as exc:
+            if _is_missing_path_error(exc):
+                parser.error(f"no such file or folder: {root}")
             if not _is_blocked_path(root):
                 skipped(root.as_posix(), exc)
             continue

@@ -26,7 +26,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _first_names, _notes_folders, _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
+from prism._safe_io import _first_names, _is_missing_path_error, _notes_folders, _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import SCANNED_SUFFIXES, assess_security_posture, scan_python_defects
 from prism.eidophone import _SUPPORTED_GRAPH_EXTS
@@ -131,9 +131,9 @@ def _collect_xray_sources(
     cands: list[Path] = []
     try:
         st_root = root.stat()
-    except (FileNotFoundError, NotADirectoryError):
-        return {}
-    except OSError:
+    except OSError as exc:
+        if _is_missing_path_error(exc):
+            return {}
         left["unreadable"].append(root.name or root.as_posix())
         left["too_large"][:] = sorted(set(left["too_large"]))
         left["unreadable"][:] = sorted(set(left["unreadable"]))
@@ -663,9 +663,9 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
     args = ap.parse_args(list(argv) if argv is not None else None)
     try:
         Path(args.path).stat()
-    except (FileNotFoundError, NotADirectoryError):
-        ap.error(f"no such file or folder: {args.path}")
     except OSError as exc:
+        if _is_missing_path_error(exc):
+            ap.error(f"no such file or folder: {args.path}")
         ap.error(f"cannot access {args.path}: {exc}")
 
     report = run_repo_xray(
@@ -993,9 +993,9 @@ def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
     for root in args.paths:
         try:
             root.stat()
-        except (FileNotFoundError, NotADirectoryError):
-            parser.error(f"no such file or folder: {root}")
         except OSError as exc:
+            if _is_missing_path_error(exc):
+                parser.error(f"no such file or folder: {root}")
             parser.error(f"cannot access {root}: {exc}")
         sources = _collect_xray_sources(root, max_files=max(1, args.max_files), left_out=left_out)
         for rel, src in sources.items():
@@ -1125,19 +1125,20 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
     for raw_p in args.paths:
         try:
             Path(raw_p).stat()
-        except (FileNotFoundError, NotADirectoryError):
-            parser.error(f"path not found: {raw_p}")
         except OSError as exc:
+            if _is_missing_path_error(exc):
+                parser.error(f"path not found: {raw_p}")
             print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
             return 1
     if args.binary:
         try:
             bin_ok = stat.S_ISREG(Path(args.binary).stat().st_mode)
-        except (FileNotFoundError, NotADirectoryError):
-            bin_ok = False
         except OSError as exc:
-            print(f"error: unreadable input path(s): {exc.filename or args.binary} ({type(exc).__name__})", file=sys.stderr)
-            return 1
+            if _is_missing_path_error(exc):
+                bin_ok = False
+            else:
+                print(f"error: unreadable input path(s): {exc.filename or args.binary} ({type(exc).__name__})", file=sys.stderr)
+                return 1
         if not bin_ok:
             parser.error(f"not a readable binary file: {args.binary}")
     if args.max_rows < 1:
@@ -1159,9 +1160,9 @@ def _require_paths_accessible(paths: Sequence[str], parser: argparse.ArgumentPar
     for raw_p in paths:
         try:
             Path(raw_p).stat()
-        except (FileNotFoundError, NotADirectoryError):
-            parser.error(f"path not found: {raw_p}")
         except OSError as exc:
+            if _is_missing_path_error(exc):
+                parser.error(f"path not found: {raw_p}")
             print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
             return False
     return True

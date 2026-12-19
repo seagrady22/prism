@@ -596,6 +596,19 @@ def _notes_folders(note: Callable[[str], object], base: Path) -> Callable[[OSErr
     return _record
 
 
+_MISSING_ERRNOS: frozenset[int] = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EINVAL})
+_MISSING_WINERRORS: frozenset[int] = frozenset({2, 3, 123, 161, 267})
+
+
+def _is_missing_path_error(exc: OSError) -> bool:
+    """True for missing or syntactically invalid paths (including Windows WinError 123 on ``*`` or ``"``), not access errors."""
+    return (
+        isinstance(exc, (FileNotFoundError, NotADirectoryError))
+        or exc.errno in _MISSING_ERRNOS
+        or getattr(exc, "winerror", None) in _MISSING_WINERRORS
+    )
+
+
 def _first_names(names: Sequence[str]) -> str:
     return ", ".join(names[:3]) + (f" and {len(names) - 3:,} more" if len(names) > 3 else "")
 

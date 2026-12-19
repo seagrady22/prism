@@ -416,6 +416,18 @@ def test_unreadable_reporting_edge_cases(
         assert cli._collect_xray_sources(tmp_path / "held.py", left_out=xl) == {}
         assert xl["unreadable"] == ["held.py"]
 
+    # 2b. Syntactically invalid path error (e.g. Windows WinError 123 / EINVAL on '*.cob' or 'no project"') maps to "no such file or folder"
+    with monkeypatch.context() as patch:
+        def bad_name_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if "*" in str(self):
+                raise OSError(22, "The filename, directory name, or volume label syntax is incorrect", str(self))
+            return real_stat(self, *args, **kwargs)
+        patch.setattr(Path, "stat", bad_name_stat)
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main(["src/*.cob"])
+        assert exc_info.value.code == 2
+        assert "no such file or folder" in capsys.readouterr().err
+
     # 3. chem deduplicates overlapping directory + file inputs
     single = func_chem.analyze_paths_chemistry([tmp_path / "app.py"])["molecule_count"]
     both = func_chem.analyze_paths_chemistry([tmp_path, tmp_path / "app.py"])["molecule_count"]
