@@ -51,7 +51,7 @@ from prism.bands import (
     SE_MAJOR_MINOR_PAIRS,
     BandCompressorSpec,
 )
-from prism.eidophone import build_code_graph, sweep_eidophone
+from prism.eidophone import MAX_GRAPH_FILES, build_code_graph, sweep_eidophone
 from prism.lang_yaml import extract_yaml_skeleton as _extract_yaml_core
 from prism.lang_whitepaper import (
     extract_bibtex_skeleton,
@@ -1718,11 +1718,14 @@ def audit_triad_repo_spectral(
         max_files=max_files,
     )
     eido = sweep_eidophone(graph, max_modes=8)
+    files = len(graph.nodes) + len(graph.test_nodes)
+    every_file = not test_subdirs and files < min(max_files, MAX_GRAPH_FILES)  # then the scan would build this very graph
     open_triads = scan_open_triads(
         root_p,
         include_subdirs=include_subdirs,
         min_degree=min_degree,
         max_findings=max_open_triads,
+        graph=graph if every_file else None,
     )
     tagged_triads = [
         {**row, "hub_role": _tag_hub_role(row["file"])}
