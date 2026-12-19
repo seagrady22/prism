@@ -483,6 +483,8 @@ def extract_call_edges(
         if "::" not in ev.event_id or ev.kind in ("doc", "imports", "block"):
             continue
         raw_sym = name_in_code(ev)
+        if raw_sym == "module.exports" and ev.kind != "method":  # each CommonJS file writes it, and none calls another's
+            continue
         short_sym = raw_sym.rsplit(".", 1)[-1]
         owner_cls = raw_sym.rsplit(".", 1)[0] if "." in raw_sym else ""
         # Treat Python single-underscore AND name-mangled `__x` (non-dunder) as private
