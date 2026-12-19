@@ -7,7 +7,7 @@ description: "Pre-LLM token compression via prism-mcp (token skeletons, byte-exa
 
 Keep context lean across **Claude Code** and **Antigravity** (model-agnostic; never pin model versions).
 
-## 1. Primary Interface: `prism-mcp` (`mcp__prism-mcp__*`)
+## 1. Primary Interface: `prism-mcp` (`mcp__prism__*`)
 
 - **Prism vs. raw `Read`:**
   - **`> 150` lines (`> 400` tok), `>= 3` files, or `docs/codebase/*.md`:** call `prism_skeleton` (`4,000`-tok cap; `> 10k`-tok `.md` → headings TOC) or `prism_packet` first.
@@ -26,7 +26,7 @@ Keep context lean across **Claude Code** and **Antigravity** (model-agnostic; ne
 
 ## 2. Fallback (Unregistered Hosts & Helper Agents)
 
-- `Grep` + ranged `Read`, or CLI: `prism <files> [--task "..."] [--key <event_id>]`. Not installed: `PYTHONPATH="$PRISM_ROOT" python3 -m prism <files>`.
+- `Grep` + ranged `Read`, or CLI: `prism <files> [--task "..."] [--key <event_id>]`. Not installed: `PYTHONPATH="$PRISM_ROOT" python3 -m prism <files>`, in PowerShell `$env:PYTHONPATH = $env:PRISM_ROOT; py -m prism <files>`.
 
 ## 3. Blue-Team Data & Architecture Boundaries
 
