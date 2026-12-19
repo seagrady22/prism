@@ -128,6 +128,22 @@ def test_a_here_string_ends_where_powershell_ends_it() -> None:
     for never_closed in ('@"\na', "@'\na", '@"\n$(a'):
         assert code(never_closed + "\nGet-It\n") == "S\n\n\n"
     assert code('Write-It `"a # b') == 'Write-It `"a  '
+    assert code('Write-It ``"a # b"') == 'Write-It ``S'
+    assert code('@"\n$( # )\n@"\ninner\n"@\n)\nfunction Fake {}\n"@\nGet-It\n') == "S\n\n\n\n\n\n\n\nGet-It\n"
+
+
+def test_block_comment_imports_assigned_nested_functions_and_psd1_nesting() -> None:
+    # Block comments must not emit phantom `requires` imports, and assignments with blocks must surface nested functions
+    src = "<#\nImport-Module Fake\n#>\n$x = if ($true) {\n    function Nested-Fn {\n        1\n    }\n}\n"
+    entries = _entries(src)
+    assert "requires" not in entries and entries["Nested-Fn"] == ("func", 5, 7)
+
+    # A comment between `=` and `@{` stays `class`, and an unmatched nested table (numeric key) must not leak or drop following keys
+    psd = "@{\n    A =\n    # note\n    @{\n        K = 1\n    }\n    123 = @{\n        X = 1\n    }\n    B = 2\n}\n"
+    found = [(e.event_id.split("::", 1)[1], e.kind, e.start_line, e.end_line) for e in extract_skeleton(psd, "a.psd1")]
+    assert ("key:A", "class", 2, 6) in found
+    assert not any(name == "key:X" for name, *_ in found)
+    assert ("key:B", "const", 10, 10) in found
 
 
 @pytest.mark.parametrize(

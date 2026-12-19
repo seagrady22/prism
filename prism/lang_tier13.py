@@ -207,6 +207,7 @@ _PS_TYPE = r"\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]\s*"  # [string], [Li
 _PS_TYPES = rf"(?:{_PS_TYPE})*"
 _PS_SCOPE = r"(?:(?:script|global|local|private|variable|env):)?"
 _PS_IMP_RX = re.compile(r"^\s*(?:using\s+(?:module|namespace|assembly)|#\s*requires\b|Import-Module\b|\.\s+[^\s{])", re.I)
+_PS_REQUIRES_RX = re.compile(r"^\s*#\s*requires\b", re.I)
 _PS_CLASS_RX = re.compile(rf"^\s*{_PS_TYPES}(class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
 _PS_FN_RX = re.compile(r"^\s*(?:(?:function|filter|workflow)\s+(?:[A-Za-z_]+:)?|configuration\s+(?=[\w-]+\s*(?:\{|$)))([A-Za-z_][A-Za-z0-9_:-]*)\b", re.I)
 _PS_DATA_RX = re.compile(r"^\s*data\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:-supportedCommand\b[^{]*)?(?:\{|$)", re.I)
@@ -344,7 +345,7 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
         ms = masked[i].strip()
         raw = lines[i].strip()
         if not ms:
-            if _PS_IMP_RX.match(raw):
+            if _PS_REQUIRES_RX.match(raw):
                 st = _attach_ps_doc(lines, i, floor)
                 events.append(_mk(lines, path, st, i, "imports", unique("requires", i + 1), b, _sig_from_line(lines[i])))
                 floor = i + 1
@@ -363,7 +364,7 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
                 if not rj:
                     j += 1
                     continue
-                if _PS_IMP_RX.match(rj):
+                if (_PS_IMP_RX if masked[j].strip() else _PS_REQUIRES_RX).match(rj):
                     end_idx = _find_ps_balanced(masked, j, n)
                     j = end_idx + 1
                     continue
@@ -423,7 +424,9 @@ def extract_powershell_skeleton(source: str, path: str, *, band: str | None = No
         ma = _PS_ASSIGN_RX.match(ms)
         if ma:
             st = _attach_ps_doc(lines, i, floor)
-            end_idx = _find_ps_balanced(masked, i, n)
+            end_idx = _find_ps_balanced(masked, i, n, before_function=True)
+            if end_idx + 1 < n and _PS_FN_RX.match(masked[end_idx + 1]):
+                end_idx = max(i, _attach_ps_doc(lines, end_idx + 1, i + 1) - 1)
             events.append(_mk(lines, path, st, end_idx, "const", unique(ma.group(1), i + 1), b, _sig_from_line(lines[i])))
             floor = end_idx + 1
             i = floor

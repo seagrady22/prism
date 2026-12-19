@@ -323,13 +323,16 @@ def extract_psd1_skeleton(source: str, path: str, *, band: str | None = None) ->
             # Attach all leading comment/template-stub lines back to floor (New-ModuleManifest)
             st = next((k for k in range(floor, i) if lines[k].strip()), i)
             en = _find_ps_balanced(masked, i, n)
-            kind = "class" if _PSD_TABLE_RX.match("\n".join(masked[i : i + 2]).strip()) else "const"
+            head = "\n".join([c for ln in masked[i : en + 1] if (c := ln.strip())][:2])
+            kind = "class" if _PSD_TABLE_RX.match(head) else "const"
             key = m.group(1).strip("'\"")[:28]
             _emit_chunked(events, lines, path, st, en, kind, f"key:{key}", b, _sig_from_line(lines[i]), unique)
             floor = i = en + 1
         elif code.startswith("}"):
             events.append(_mk(lines, path, floor, n - 1, "doc", unique("psd1_close", floor + 1), b, _sig_from_line(lines[i].strip())))
             break
+        elif code:
+            floor = i = _find_ps_balanced(masked, i, n) + 1
         else:
             i += 1
     return tuple(events) if events else _fallback_doc_event(lines, path, b, unique)
