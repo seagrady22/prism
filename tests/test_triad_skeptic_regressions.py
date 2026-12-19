@@ -351,6 +351,34 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     assert sentinel.exists()
     assert sentinel.read_text(encoding="utf-8") == "DO NOT WIPE ME\n"
 
+    # 1b. Nor may it take the branch of an earlier run with the same id
+    subprocess.run(["git", "branch", "tag-team/r-earlier/w1"], cwd=repo, check=True)
+    plan_again = _make_plan(repo, [_make_worker_plan("w1")], run_id="r-earlier")
+    again = run_tag_team(plan_again, runner="cmd", cmd_template="none", execute=True, worktree_base=wt_base, state_dir=tmp_path / "state_again")
+    assert "already exists" in again["results"][0]["error"]
+    subprocess.run(["git", "rev-parse", "--verify", "refs/heads/tag-team/r-earlier/w1"], cwd=repo, check=True)
+
+    # 1c. On Windows git may go on after its time is up, and finish. Then too, nothing of it stays
+    limits, real_run = [], subprocess.run
+
+    def too_slow(argv: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+        done = real_run(argv, **options)
+        if "add" in argv:
+            limits.append(options["timeout"])
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr("prism.tag_team.subprocess.run", too_slow)
+        plan_slow = _make_plan(repo, [_make_worker_plan("w1")], run_id="r-slow")
+        slow = run_tag_team(
+            plan_slow, runner="cmd", cmd_template="none", execute=True, timeout_seconds=77, worktree_base=wt_base, state_dir=tmp_path / "state_slow"
+        )
+    assert "TimeoutExpired" in slow["results"][0]["error"]
+    assert limits == [77]  # as long as the worker itself may take
+    assert not (wt_base / "r-slow-w1").exists()
+    assert real_run(["git", "rev-parse", "--verify", "--quiet", "refs/heads/tag-team/r-slow/w1"], cwd=repo, capture_output=True).returncode != 0
+
     # 2. Explicit `verdict: FAULT` with exit code 0 must FAIL worker and halt Stage 2
     plan2 = _make_plan(
         repo,

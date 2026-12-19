@@ -48,6 +48,7 @@ import secrets
 import shlex
 import subprocess
 import sys
+import textwrap
 import tempfile
 import threading
 import time
@@ -175,6 +176,23 @@ __all__ = [
     "Fixup",
     "KillerCaseRegistry",
 ]
+
+
+def _add_worktree(root: str, tree: Path, branch: str, *, timeout: float) -> subprocess.CompletedProcess[str]:
+    """``git worktree add``. When that fails, git leaves the branch behind, and sometimes the files too: take them back."""
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+    ours = not tree.exists() and git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0
+    made = None
+    try:
+        made = git("worktree", "add", "-b", branch, str(tree), "HEAD")
+        return made
+    finally:
+        if ours and (made is None or made.returncode != 0):  # never what an earlier run made
+            git("worktree", "remove", "--force", "--force", str(tree))
+            git("branch", "-D", branch)
 
 
 def run_tag_team(
@@ -410,13 +428,7 @@ def run_tag_team(
                     )
                     if sha_p.returncode == 0:
                         base_sha = sha_p.stdout.strip()
-                    wt_proc = subprocess.run(
-                        ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(cand_wt), "HEAD"],
-                        capture_output=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=30,
-                    )
+                    wt_proc = _add_worktree(plan.root, cand_wt, branch, timeout=max(30, timeout_seconds))
             except Exception as exc:
                 summary_excerpt = f"worktree add error: {type(exc).__name__}: {exc}"[:240]
                 return _finish({
@@ -433,6 +445,8 @@ def run_tag_team(
             if wt_proc.returncode != 0:
                 detail = (wt_proc.stderr or "").strip() or (wt_proc.stdout or "").strip()
                 summary_excerpt = f"worktree add failed: {detail[-240:]}"
+                if "Filename too long" in detail:  # Windows, where git stops at 260 characters unless told otherwise
+                    summary_excerpt += "\nA shorter --worktree-base helps, or: git config core.longpaths true"
                 return _finish({
                     "worker_id": w.worker_id,
                     "stage": w.stage,
@@ -877,6 +891,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"  [S{r['stage']}]{r_tag:<8} {r['worker_id']:<28} | ok={r['ok']} exit={r['exit_code']} "
                     f"| {r['duration_s']}s{c_s} | log={r.get('raw_log_tokens', 0)}->{r.get('compressed_log_tokens', 0)}t"
                 )
+                if r.get("error"):  # this worker was never started, or did not end by itself
+                    print(textwrap.indent(r["error"], "      "))
         return 0 if res["ok"] else 1
     except (SecurityError, ValueError, FileNotFoundError) as exc:
         sys.stderr.write(f"tag-team error: {exc}\n")
