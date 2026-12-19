@@ -108,9 +108,11 @@ def _nothing_left_out() -> dict[str, Any]:
 
 def _left_out_line(left_out: Mapping[str, Any]) -> str:
     """What a report doesn't cover, or "". Without it, "Clean" passes for the whole project."""
-    over = left_out["over_the_limit"]
+    over = int(left_out.get("over_the_limit") or 0)
+    too_large = left_out.get("too_large") or ()
+    unreadable = left_out.get("unreadable") or ()
     parts = [f"{over:,} {'file' if over == 1 else 'files'} over the limit (--max-files)"] if over else []
-    for files, why in ((left_out["too_large"], f"over {_XRAY_MAX_BYTES // 1000} KB"), (left_out["unreadable"], "can't be read")):
+    for files, why in ((too_large, f"over {_XRAY_MAX_BYTES // 1000} KB"), (unreadable, "can't be read")):
         if files:
             more = f" and {len(files) - 3:,} more" if len(files) > 3 else ""
             parts.append(f"{', '.join(files[:3])}{more} ({why})")
@@ -128,14 +130,22 @@ def _collect_xray_sources(
     left = _nothing_left_out() if left_out is None else left_out
     cands: list[Path] = []
     if root.is_file():
-        cands = [root]
         base = root.parent
+        try:
+            sz = root.stat().st_size
+        except OSError:
+            left["unreadable"].append(root.relative_to(base).as_posix())
+        else:
+            if sz > max_file_bytes:
+                left["too_large"].append(root.relative_to(base).as_posix())
+            elif sz:
+                cands = [root]
     else:
         base = root
         for dirpath, dirnames, filenames in walk_folders(root):
-            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
             dp = Path(dirpath)
-            for fname in filenames:
+            for fname in sorted(filenames):
                 fp = dp / fname
                 if fp.suffix.lower() not in _XRAY_EXTS and not fp.name.lower().endswith(".wp.txt"):
                     continue
@@ -181,6 +191,8 @@ def _collect_xray_sources(
             out[rel] = read_text_file(fp)
         except OSError:
             left["unreadable"].append(rel)
+    left["too_large"].sort()
+    left["unreadable"].sort()
     return out
 
 
@@ -413,8 +425,8 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         extra = len(items) - 5
         return f"{shown} (+{extra} more)" if extra > 0 else shown
 
-    left_out = report.get("files_left_out") or _nothing_left_out()
-    passed_over = left_out["over_the_limit"] + len(left_out["too_large"]) + len(left_out["unreadable"])
+    left_out = {**_nothing_left_out(), **(report.get("files_left_out") or {})}
+    passed_over = int(left_out["over_the_limit"]) + len(left_out["too_large"]) + len(left_out["unreadable"])
     files = f"{report['files_scanned']} of {report['files_scanned'] + passed_over}" if passed_over else report["files_scanned"]
     lines: list[str] = [
         f"PRISM X-RAY · {report['repo_name']} ({files} files · {report['elapsed_ms']} ms · zero external deps)",
@@ -970,7 +982,11 @@ def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
     all_findings = []
     left_out = _nothing_left_out()
     for root in args.paths:
-        if not root.exists():
+        try:
+            exists = root.exists()
+        except OSError as exc:
+            parser.error(f"cannot access {root}: {exc}")
+        if not exists:
             parser.error(f"no such file or folder: {root}")
         sources = _collect_xray_sources(root, max_files=max(1, args.max_files), left_out=left_out)
         for rel, src in sources.items():
