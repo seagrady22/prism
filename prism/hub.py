@@ -36,6 +36,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -409,7 +410,7 @@ class NodeBroker:
             _validate_tmux_session(allowed_tmux_session) if allowed_tmux_session is not None else None
         )
         for sub in (self.state_dir, self.state_dir / "packets", self.state_dir / "logs"):
-            sub.mkdir(parents=True, exist_ok=True)
+            sub.mkdir(mode=0o700, parents=True, exist_ok=True)  # Windows takes the mode here, not from chmod
             try:
                 os.chmod(sub, 0o700)
             except OSError:
@@ -818,6 +819,17 @@ def make_http_server(
                 raise _Refused(413, f"Body over {MAX_BODY_BYTES:,} bytes.")
             return self.rfile.read(length) if length > 0 else b""
 
+        def _skip_body(self) -> None:
+            """Read what is left of a refused request. If it arrives after we hang up, Windows drops our answer."""
+            stop = time.monotonic() + 2
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(2)
+                while time.monotonic() < stop and self.rfile.read1(65_536):
+                    pass
+            except OSError:
+                pass
+
         def _check_caller(self) -> None:
             """Raise `_Refused` unless the request comes from a local client holding the token."""
             bound_port = str(self.server.server_address[1])
@@ -920,6 +932,7 @@ def make_http_server(
                     self._send(404, {"error": f"Unknown route {self.path}"})
             except _Refused as refused:
                 self._send(refused.status, {"error": str(refused)})
+                self._skip_body()
             except PermissionError as exc:
                 self._send(403, {"error": str(exc)})
             except (KeyError, ValueError, TypeError) as exc:
