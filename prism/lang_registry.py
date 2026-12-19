@@ -9,6 +9,7 @@ imports, and ``monkeypatch.setattr`` all work identically without ``__getattr__`
 from __future__ import annotations
 
 import importlib
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -2660,6 +2661,11 @@ def make_lazy_extractor(
     _lazy.__module__ = "prism.skeleton"
     return _lazy
 
+# What begins a VB6 or VBA module, and an Apex class: both use `.cls`, as LaTeX does
+_VB6_HEAD_RX = re.compile(r"^[ \t]*(?:Attribute[ \t]+VB_|Option[ \t]+(?:Explicit|Compare|Base|Private)\b)", re.I | re.M)
+_APEX_CLASS_RX = re.compile(r"^[ \t]*(?:(?:public|private|global|virtual|abstract|with sharing|without sharing)[ \t]+)+(?:class|interface|enum)[ \t]+\w", re.I | re.M)
+
+
 def resolve_extractor_name(path: str, source: str) -> str | None:
     """Resolve the extractor function name for ``path`` in O(1) with exact original precedence."""
     p = Path(path)
@@ -2670,6 +2676,11 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
 
     best_rank = 10_000_000
     best_fn: str | None = None
+
+    if suf in (".cls", ".bas") and _VB6_HEAD_RX.search(source):
+        suf = ".frm"
+    elif suf == ".cls" and _APEX_CLASS_RX.search(source):
+        suf = ".apex"
 
     # 1. Suffix match
     if suf == ".config":

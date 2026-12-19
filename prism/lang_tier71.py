@@ -85,11 +85,11 @@ def extract_git_rules_skeleton(source: str, path: str, *, band: str | None = Non
 
 
 # =============================================================================
-# 2. VBA / VB6 Macros & Forms (.vba, .frm, .ctl)
+# 2. VBA / VB6 Macros & Forms (.vba, .frm, .ctl, and their .cls and .bas)
 # =============================================================================
 
 _VBA_HDR_RX = re.compile(r"^\s*(?:VERSION\s+\d|Option\s+\w+|Attribute\s+VB_|(?:Public|Private)\s+Declare\b)", re.I)
-_VBA_BEGIN_RX = re.compile(r"^\s*Begin\s+([A-Za-z0-9_.]+)\s+([A-Za-z_][A-Za-z0-9_]*)", re.I)
+_VBA_BEGIN_RX = re.compile(r"^\s*Begin\s+([A-Za-z0-9_.]+|\{[0-9A-F-]+\})\s+([A-Za-z_][A-Za-z0-9_]*)", re.I)  # {...}: a form from Excel or Word
 _VBA_TYPE_RX = re.compile(r"^\s*(?:(?:Public|Private)\s+)?(Type|Enum)\s+([A-Za-z_][A-Za-z0-9_]*)", re.I)
 _VBA_PROC_RX = re.compile(
     r"^\s*(?:(?:Public|Private|Friend|Static)\s+)*(Sub|Function|Property\s+(?:Get|Let|Set))\s+([A-Za-z_][A-Za-z0-9_]*)",
@@ -98,7 +98,7 @@ _VBA_PROC_RX = re.compile(
 
 
 def extract_vba_form_skeleton(source: str, path: str, *, band: str | None = None) -> tuple[SkeletonEvent, ...]:
-    """VBA / VB6 (`.vba`, `.frm`, `.ctl`): `VERSION`/`Option`/`Attribute`/`Declare`, `Begin` controls, `Type`/`Enum`, `Sub`/`Function`/`Property`."""
+    """VBA / VB6 (`.vba`, `.frm`, `.ctl`, and their `.cls` and `.bas`): `VERSION`/`Option`/`Attribute`/`Declare`, `Begin` controls, `Type`/`Enum`, `Sub`/`Function`/`Property`."""
     lines = split_source_lines(source)
     if not lines:
         return ()
