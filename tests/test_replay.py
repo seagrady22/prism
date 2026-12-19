@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from prism.replay import (
     OutputSetSpec,
     ReplayArm,
@@ -112,6 +114,16 @@ def test_replay_suite_mock_agent_and_prism_injection(tmp_path: Path) -> None:
 
     # Parent repo HEAD must still be untouched at gold_sha
     assert subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip() == gold_sha
+
+
+def test_a_replay_leaves_nothing_in_the_temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its git objects are read-only. On Windows the clean-up left them there, with the source in them."""
+    repo, base_sha, _ = _init_mini_repo(tmp_path)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    run_replay_suite(repo, base_sha, [ReplayArm(name="a", prompt="p")], verify_cmd="exit 0", dry_run=True, verbose=False)
+    assert list(temp.iterdir()) == []
 
 
 def test_replay_hermetic_snapshot_blocks_future_git_leak(tmp_path: Path) -> None:

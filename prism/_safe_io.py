@@ -30,6 +30,9 @@ __all__ = ["DEFAULT_MAX_SOURCE_BYTES", "read_text_file", "safe_read_regular_file
 DEFAULT_MAX_SOURCE_BYTES: int = 16 * 1024 * 1024  # 16 MiB
 _READ_CHUNK_BYTES: int = 65536
 
+# Start a git command with this to read file names from it. Otherwise git writes été.py as "\303\251t\303\251.py".
+GIT_PLAIN_NAMES: tuple[str, ...] = ("git", "-c", "core.quotepath=false")
+
 
 def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
     """Make a standard stream speak UTF-8, whatever the platform opened it as.

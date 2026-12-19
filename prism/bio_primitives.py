@@ -40,7 +40,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, _utf8_stdio, read_text_file
+from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output, _utf8_stdio, read_text_file
 from prism.eidophone import (
     blind_laplacian_poles,
     find_fiedler_hinge_scissors,
@@ -721,7 +721,7 @@ def compute_git_evolutionary_ms(
 
         # Pathspec-scoped numstat over the last `max_commits` commits (orders of magnitude faster on large repos!)
         # Note: use `HEAD~N..HEAD` when commits_seen == max_commits so `-n` counts repo commits, not filtered commits.
-        log_cmd = ["git", "-C", str(root), "log", "--numstat", "--format=COMMIT:%H"]
+        log_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", "--numstat", "--format=COMMIT:%H"]
         if commits_seen > 0:
             rev_list = subprocess.run(
                 ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "HEAD"],
@@ -752,7 +752,7 @@ def compute_git_evolutionary_ms(
         )
         # Fallback if oldest commit has no parent (`^` on root commit)
         if proc.returncode != 0:
-            fallback_cmd = ["git", "-C", str(root), "log", f"-n{max(1, int(max_commits))}", "--numstat", "--format=COMMIT:%H"]
+            fallback_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", f"-n{max(1, int(max_commits))}", "--numstat", "--format=COMMIT:%H"]
             if len(norm_paths) <= 48:
                 fallback_cmd.extend(["--", *norm_paths])
             proc = subprocess.run(

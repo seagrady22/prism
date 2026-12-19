@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from prism._safe_io import GIT_PLAIN_NAMES
 from prism.defects import scan_python_defects
 from prism.bands import _compute_text_spectrum
 from prism.skeleton import infer_se_band
@@ -57,7 +58,7 @@ _FULL_SHA_RX = re.compile(r"^[0-9a-f]{40}$")
 def _git_run(repo_dir: Path, args: Sequence[str], *, timeout: int = 60) -> str:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
     proc = subprocess.run(
-        ["git", "-C", str(repo_dir), *args],
+        [*GIT_PLAIN_NAMES, "-C", str(repo_dir), *args],
         capture_output=True,
         encoding="utf-8",
         env=env,
