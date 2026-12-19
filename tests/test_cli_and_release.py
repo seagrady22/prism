@@ -221,12 +221,12 @@ def test_the_setup_line_reaches_a_client_installed_with_npm_on_windows(tmp_path:
     roots = [tmp_path / "one", tmp_path / "three's (repo) & co"]
     echo = tmp_path / "echo.py"
     echo.write_text("import json, sys\nprint('GOT' + json.dumps(sys.argv[1:]))\n", encoding="utf-8")
-    (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" "{echo}" %*\r\n', encoding="utf-8")
-    (tmp_path / "claude.ps1").write_text(f'& "{sys.executable}" "{echo}" $args\r\n', encoding="utf-8")
+    (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" "{echo}" %*\r\n', encoding="oem")  # as cmd reads it
+    (tmp_path / "claude.ps1").write_text(f'& "{sys.executable}" "{echo}" $args\r\n', encoding="utf-8-sig")
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     line = render_mcp_config(roots, client="claude")
     if shell == "cmd":
-        proc = subprocess.run(["cmd", "/d", "/q"], input=line + "\n", capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(["cmd", "/d", "/q"], input=line + "\n", capture_output=True, encoding="oem", timeout=60)
     else:
         script = base64.b64encode(line.encode("utf-16-le")).decode("ascii")
         proc = subprocess.run(
