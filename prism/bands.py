@@ -263,8 +263,9 @@ def _stdlib_classify_pole(tok: str) -> str:
 def _stdlib_assess_spectrum(text: str, path: str) -> dict[str, Any]:
     """Pure-stdlib 12-pole spectroscopy with exact parity to ``lab.spectrum.assess_rework_risk``."""
     toks = _TOK_RX.findall(text)
-    sem_toks = [t for t in toks if _SEMANTIC_TOK_RX.match(t)]
-    n = len(sem_toks)
+    # Each word once, with how often it comes: most of them come up again and again.
+    words = {t: times for t, times in Counter(toks).items() if _SEMANTIC_TOK_RX.match(t)}
+    n = sum(words.values())
     h_bits = _shannon_entropy(toks)
     if n == 0:
         return {
@@ -283,7 +284,9 @@ def _stdlib_assess_spectrum(text: str, path: str) -> dict[str, Any]:
             "pole_shares": {p: 0.0 for p in _POLES_12},
         }
 
-    bc = Counter(_stdlib_classify_pole(t) for t in sem_toks)
+    bc: Counter[str] = Counter()
+    for word, times in words.items():
+        bc[_stdlib_classify_pole(word)] += times
     shares = {p: round(bc.get(p, 0) / n, 4) for p in _POLES_12}
     bnd = shares["BND"]
     pressure = shares["SEP"] + shares["ORD"] + shares["END"]
