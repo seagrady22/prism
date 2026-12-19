@@ -741,11 +741,8 @@ def validate_worktree_base(
 
 
 def build_gemini_argv(prompt: str | None = None) -> list[str]:
-    """Build argv for invoking the Gemini CLI runner."""
-    argv = ["gemini", "-p"]
-    if prompt is not None:
-        argv.append(str(prompt))
-    return argv
+    """Build argv for invoking the Gemini CLI runner. The brief comes on stdin, but `-p` stops without a value."""
+    return ["gemini", "-p", str(prompt or "Do the task provided on stdin.")]
 
 
 def _resolve_runner_argv(
