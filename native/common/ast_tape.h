@@ -403,12 +403,17 @@ PRISM_API void prism_free_seam_batch(PrismSeamEdgeBatchOut* out);
 #define PRISM_PARSE_FLAG_NOT_IN_CORPUS      (1u << 7)
 #define PRISM_PARSE_FLAG_SKIP_PARSE         (1u << 8)
 #define PRISM_PARSE_FLAG_PY310_UNPARSE      (1u << 9)
+#define PRISM_PARSE_FLAG_MAX_PY310          (1u << 10)
+#define PRISM_PARSE_FLAG_MAX_PY311          (1u << 11)
+#define PRISM_PARSE_FLAG_MAX_PY312          (1u << 12)
 
 typedef struct PrismRawPyFileIn {
-    PrismBytes path;
-    PrismBytes src;
+    uint32_t struct_size;
     uint32_t flags;
     uint32_t explicit_band_id;
+    uint32_t reserved;
+    PrismBytes path;
+    PrismBytes src;
 } PrismRawPyFileIn;
 
 typedef struct PrismOwnedTape PrismOwnedTape;

@@ -246,6 +246,21 @@ PARSE_FLAG_HAS_EXPLICIT_BAND = 1 << 6
 PARSE_FLAG_NOT_IN_CORPUS = 1 << 7
 PARSE_FLAG_SKIP_PARSE = 1 << 8
 PARSE_FLAG_PY310_UNPARSE = 1 << 9
+PARSE_FLAG_MAX_PY310 = 1 << 10
+PARSE_FLAG_MAX_PY311 = 1 << 11
+PARSE_FLAG_MAX_PY312 = 1 << 12
+
+
+def host_py_parse_flags() -> int:
+    """Return Stage 4 grammar/unparse flags matching the running Python version."""
+    v = sys.version_info[:2]
+    if v < (3, 11):
+        return PARSE_FLAG_PY310_UNPARSE | PARSE_FLAG_MAX_PY310
+    if v < (3, 12):
+        return PARSE_FLAG_MAX_PY311
+    if v < (3, 13):
+        return PARSE_FLAG_MAX_PY312
+    return 0
 
 
 class PrismAbiInfo(ctypes.Structure):
@@ -471,10 +486,12 @@ class PrismSeamEdgeBatchOut(ctypes.Structure):
 
 class PrismRawPyFileIn(ctypes.Structure):
     _fields_ = [
-        ("path", PrismBytes),
-        ("src", PrismBytes),
+        ("struct_size", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
         ("explicit_band_id", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("path", PrismBytes),
+        ("src", PrismBytes),
     ]
 
 

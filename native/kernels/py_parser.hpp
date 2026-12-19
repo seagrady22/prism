@@ -158,10 +158,14 @@ struct Parser {
     size_t pos = 0;
     PrismStatus err = PRISM_OK;
     int depth = 0;
+    int block_depth = 0;
     int func_depth = 0;
+    int max_py_minor = 15;
     static constexpr int kMaxDepth = 180;
+    static constexpr int kMaxBlockDepth = 95;
 
-    Parser(const LexResult& l, ByteSpan s, PyAstArena& a) noexcept : lex(l), src(s), A(a) {}
+    Parser(const LexResult& l, ByteSpan s, PyAstArena& a, int py_minor = 15) noexcept
+        : lex(l), src(s), A(a), max_py_minor(py_minor) {}
 
     bool ok() const noexcept { return err == PRISM_OK; }
     PrismStatus fail(PrismStatus s = PRISM_ERR_UNSUPPORTED) noexcept {
@@ -343,6 +347,7 @@ struct Parser {
     }
 
     bool is_type_alias_lookahead() const noexcept {
+        if (max_py_minor < 12) return false;
         // Soft keyword `type <NAME> [type_params] = <expr>`
         size_t i = pos + 1u;
         if (i >= lex.tokens.len || lex.tokens.data[i].kind != TokKind::NAME) return false;
@@ -362,14 +367,20 @@ struct Parser {
 
     bool parse_suite(Buf<PyEdge>& out_body) noexcept {
         if (accept(TokKind::NEWLINE)) {
-            if (!expect(TokKind::INDENT)) return false;
-            while (!at(TokKind::DEDENT) && !at(TokKind::ENDMARKER) && ok()) {
-                if (accept(TokKind::NEWLINE)) continue;
-                if (!parse_stmt(out_body)) return false;
-            }
-            if (!expect(TokKind::DEDENT)) return false;
-            if (out_body.len == 0) { fail(PRISM_ERR_UNSUPPORTED); return false; }
-            return true;
+            if (++block_depth > kMaxBlockDepth) { --block_depth; fail(PRISM_ERR_UNSUPPORTED); return false; }
+            bool ok_suite = false;
+            do {
+                if (!expect(TokKind::INDENT)) break;
+                while (!at(TokKind::DEDENT) && !at(TokKind::ENDMARKER) && ok()) {
+                    if (accept(TokKind::NEWLINE)) continue;
+                    if (!parse_stmt(out_body)) break;
+                }
+                if (!ok() || !expect(TokKind::DEDENT)) break;
+                if (out_body.len == 0) { fail(PRISM_ERR_UNSUPPORTED); break; }
+                ok_suite = true;
+            } while (false);
+            --block_depth;
+            return ok_suite;
         }
         return parse_simple_stmts(out_body);
     }
@@ -605,6 +616,7 @@ struct Parser {
     uint32_t parse_type_params(Buf<PyEdge>& out_edges) noexcept {
         // PEP 695: `[T, U: B = D, *Ts = D, **P = D]`
         if (!accept(TokKind::LSQB)) return 0u;
+        if (max_py_minor < 12) { fail(PRISM_ERR_UNSUPPORTED); return 0u; }
         while (!at(TokKind::RSQB) && ok()) {
             uint32_t ln = cur().line;
             uint8_t kind = PRISM_AST_TYPE_VAR;
@@ -622,6 +634,7 @@ struct Parser {
                 if (!push_edge(tes, b, PRISM_ROLE_OTHER)) return 0u;
             }
             if (accept(TokKind::EQ)) {
+                if (max_py_minor < 13) { fail(PRISM_ERR_UNSUPPORTED); return 0u; }
                 uint32_t d = parse_named_expr();
                 if (!ok()) return 0u;
                 if (!push_edge(tes, d, PRISM_ROLE_OTHER)) return 0u;
@@ -1132,6 +1145,7 @@ struct Parser {
         while (at(TokKind::KW_EXCEPT) && ok()) {
             const Token& et = advance();
             bool this_star = accept(TokKind::STAR);
+            if (this_star && max_py_minor < 11) { fail(PRISM_ERR_UNSUPPORTED); return false; }
             if (!seen_handler) is_star = this_star;
             else if (is_star != this_star) { fail(PRISM_ERR_UNSUPPORTED); return false; }
             seen_handler = true;
@@ -1809,6 +1823,7 @@ struct Parser {
 
     bool parse_call_args_into(Buf<PyEdge>& es, uint8_t pos_role, uint8_t kw_role) noexcept {
         bool seen_kw = false;
+        uint32_t arg_cnt = 0;
         while (!at(TokKind::RPAR) && ok()) {
             if (accept(TokKind::DOUBLESTAR)) {
                 const Token& st = prev();
@@ -1820,6 +1835,7 @@ struct Parser {
                 PyEdge e{val, PRISM_ROLE_VALUE};
                 if (!A.set_edges_arr(kw, &e, 1u)) { fail(PRISM_ERR_NOMEM); return false; }
                 if (!push_edge(es, kw, kw_role)) return false;
+                ++arg_cnt;
             } else if (accept(TokKind::STAR)) {
                 const Token& st = prev();
                 uint32_t val = parse_named_expr();
@@ -1830,6 +1846,7 @@ struct Parser {
                 PyEdge e{val, PRISM_ROLE_VALUE};
                 if (!A.set_edges_arr(sn, &e, 1u)) { fail(PRISM_ERR_NOMEM); return false; }
                 if (!push_edge(es, sn, pos_role)) return false;
+                ++arg_cnt;
             } else if (at(TokKind::NAME) && peek().kind == TokKind::EQ) {
                 seen_kw = true;
                 const Token& kn = advance();
@@ -1841,17 +1858,22 @@ struct Parser {
                 PyEdge e{val, PRISM_ROLE_VALUE};
                 if (!A.set_edges_arr(kw, &e, 1u)) { fail(PRISM_ERR_NOMEM); return false; }
                 if (!push_edge(es, kw, kw_role)) return false;
+                ++arg_cnt;
             } else {
                 if (seen_kw) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                 uint32_t e0 = parse_named_expr();
                 if (!ok()) return false;
                 if (at(TokKind::KW_FOR) || (at(TokKind::KW_ASYNC) && peek().kind == TokKind::KW_FOR)) {
+                    // CPython requires parens around generator expr if any other arg or trailing arg follows
+                    if (arg_cnt > 0) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                     uint32_t gen = parse_comp_tail(PRISM_AST_GENERATOR_EXP, e0, A.nodes.data[e0].line, false);
                     if (!ok() || !push_edge(es, gen, pos_role)) return false;
-                    accept(TokKind::COMMA);
+                    if (accept(TokKind::COMMA) && !at(TokKind::RPAR)) { fail(PRISM_ERR_UNSUPPORTED); return false; }
+                    if (!at(TokKind::RPAR)) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                     break;
                 }
                 if (!push_edge(es, e0, pos_role)) return false;
+                ++arg_cnt;
             }
             if (!accept(TokKind::COMMA)) break;
         }
@@ -2031,25 +2053,32 @@ struct Parser {
                 if (!push_edge(out_parts, c, PRISM_ROLE_VALUES)) return PRISM_NONE_U32;
             } else if (accept(TokKind::LBRACE)) {
                 uint32_t bln = prev().line;
+                size_t lbrace_end = prev().src_end;
                 size_t expr_src_start = cur().src_start;
                 uint32_t expr = parse_testlist_star_expr(true);
                 if (!ok()) return PRISM_NONE_U32;
                 size_t expr_src_end = prev().src_end;
                 bool has_debug_eq = false;
                 uint8_t conv = 0u;
-                // Check debug `=` specifier (`f"{x=}"`)
+                // Check debug `=` specifier (`f"{x=}"`): fail closed if whitespace/comments appear around `{`, expr, or `=`
                 if (accept(TokKind::EQ)) {
                     has_debug_eq = true;
-                    // Append raw source text `expr=` as literal FSTRING_MIDDLE constant!
-                    // Fail closed if non-trivial whitespace/comments inside debug expr for exact parity
+                    size_t eq_start = prev().src_start;
                     size_t dbg_end = prev().src_end;
+                    if (lbrace_end != expr_src_start || expr_src_end != eq_start || cur().src_start != dbg_end) {
+                        fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32;
+                    }
+                    for (size_t k = expr_src_start; k < dbg_end; ++k) {
+                        if (src.ptr[k] == '#' || src.ptr[k] == '\n' || src.ptr[k] == '\r') {
+                            fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32;
+                        }
+                    }
                     uint32_t dc = new_node(PRISM_AST_CONSTANT, bln, prev().end_line);
                     if (!ok() || !A.set_s1(dc, ByteSpan{src.ptr + expr_src_start, dbg_end - expr_src_start})) {
                         fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32;
                     }
                     A.nodes.data[dc].flags |= PYF_CONST_STR;
                     if (!push_edge(out_parts, dc, PRISM_ROLE_VALUES)) return PRISM_NONE_U32;
-                    (void)expr_src_end;
                 }
                 if (accept(TokKind::EXCLAM)) {
                     if (!at(TokKind::NAME)) { fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32; }
@@ -2388,12 +2417,13 @@ inline PrismStatus parse_py_source(
     bool want_strip_comments,
     LexResult& lex_out,
     PyAstArena& arena,
-    uint32_t* out_root
+    uint32_t* out_root,
+    int max_py_minor = 15
 ) noexcept {
-    Lexer lexer(src, eval_mode, want_noqa, want_strip_comments, lex_out);
+    Lexer lexer(src, eval_mode, want_noqa, want_strip_comments, lex_out, max_py_minor >= 12);
     PrismStatus st = lexer.lex();
     if (st != PRISM_OK) return st;
-    Parser parser(lex_out, src, arena);
+    Parser parser(lex_out, src, arena, max_py_minor);
     uint32_t root = eval_mode ? parser.parse_eval() : parser.parse_module();
     if (parser.err != PRISM_OK) return parser.err;
     if (root == PRISM_NONE_U32) return PRISM_ERR_UNSUPPORTED;

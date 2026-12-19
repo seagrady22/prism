@@ -80,13 +80,14 @@ extern "C" PRISM_API void prism_free_seam_batch(PrismSeamEdgeBatchOut* out) {
 
 struct PrismOwnedTape {
     prism::py::OwnedPrismTape inner;
+    static void* operator new(size_t, void* p) noexcept { return p; }
+    static void operator delete(void*, void*) noexcept {}
 };
 
 static PrismOwnedTape* alloc_owned_tape() noexcept {
-    PrismOwnedTape* p = static_cast<PrismOwnedTape*>(prism::rt::alloc_bytes(sizeof(PrismOwnedTape)));
-    if (!p) return nullptr;
-    prism::rt::mem_set(p, 0, sizeof(PrismOwnedTape));
-    return p;
+    void* mem = prism::rt::alloc_bytes(sizeof(PrismOwnedTape));
+    if (!mem) return nullptr;
+    return new (mem) PrismOwnedTape();
 }
 
 static void destroy_owned_tape(PrismOwnedTape* p) noexcept {
@@ -151,7 +152,15 @@ extern "C" PRISM_API PrismStatus prism_scan_python_defects_raw_batch(
     out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
     if (file_count == 0) return PRISM_OK;
     if (!files || !out_file_status) return PRISM_ERR_INVALID_ARG;
-    if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
+    if (file_count > 0xFFFFFFFFu ||
+        file_count > static_cast<size_t>(-1) / sizeof(PrismOwnedTape*) ||
+        file_count > static_cast<size_t>(-1) / sizeof(PrismAstTape) ||
+        file_count > static_cast<size_t>(-1) / sizeof(uint32_t)) {
+        return PRISM_ERR_OVERFLOW;
+    }
+    for (size_t i = 0; i < file_count; ++i) {
+        if (files[i].struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;
+    }
 
     prism::rt::mem_set(out_file_status, 0, file_count);
     PrismOwnedTape** owned = static_cast<PrismOwnedTape**>(
@@ -237,6 +246,7 @@ extern "C" PRISM_API PrismStatus prism_extract_python_skeleton_raw(
     }
     out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
     if (!file) return PRISM_ERR_INVALID_ARG;
+    if (file->struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;
     if (file->src.len == 0) return PRISM_OK;
     PrismOwnedTape* ot = alloc_owned_tape();
     if (!ot) return PRISM_ERR_NOMEM;
@@ -311,6 +321,14 @@ extern "C" PRISM_API PrismStatus prism_extract_ast_seam_edges_raw(
     if (file_count == 0 || event_count == 0) return PRISM_OK;
     if (!files || !events || !out_file_status) return PRISM_ERR_INVALID_ARG;
 
+    if (file_count > 0xFFFFFFFFu ||
+        file_count > static_cast<size_t>(-1) / sizeof(PrismOwnedTape*) ||
+        file_count > static_cast<size_t>(-1) / sizeof(PrismAstTape)) {
+        return PRISM_ERR_OVERFLOW;
+    }
+    for (size_t i = 0; i < file_count; ++i) {
+        if (files[i].struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;
+    }
     prism::rt::mem_set(out_file_status, 0, file_count);
     PrismOwnedTape** owned = static_cast<PrismOwnedTape**>(
         prism::rt::alloc_bytes(file_count * sizeof(PrismOwnedTape*)));
@@ -341,10 +359,12 @@ extern "C" PRISM_API PrismStatus prism_extract_ast_seam_edges_raw(
             prism::rt::free_bytes(tapes);
             return PRISM_ERR_NOMEM;
         }
+        uint32_t pf = f.flags & (PRISM_PARSE_FLAG_PY310_UNPARSE | PRISM_PARSE_FLAG_MAX_PY310 |
+                                 PRISM_PARSE_FLAG_MAX_PY311 | PRISM_PARSE_FLAG_MAX_PY312);
         PrismStatus pst = prism::py::parse_py_to_owned_tape(
             prism::ds::ByteSpan{f.path.ptr, f.path.len},
             prism::ds::ByteSpan{f.src.ptr, f.src.len},
-            0u,
+            pf,
             0u,
             ot->inner
         );

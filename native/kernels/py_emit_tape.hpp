@@ -27,6 +27,9 @@ enum PrismParseFlags : uint32_t {
     PRISM_PARSE_F_HAS_EXPLICIT_BAND  = 1u << 6,
     PRISM_PARSE_F_NOT_IN_CORPUS      = 1u << 7,
     PRISM_PARSE_F_PY310_UNPARSE      = 1u << 9,
+    PRISM_PARSE_F_MAX_PY310          = 1u << 10,
+    PRISM_PARSE_F_MAX_PY311          = 1u << 11,
+    PRISM_PARSE_F_MAX_PY312          = 1u << 12,
 };
 
 struct OwnedPrismTape {
@@ -364,11 +367,12 @@ struct TapeEmitter {
     bool inc_defects = false;
     bool inc_skeleton = false;
     bool py310_unparse = false;
+    int max_py_minor = 15;
     StrInternMap str_map;
     Buf<uint8_t> elif_marks;
 
-    TapeEmitter(OwnedPrismTape& o, bool d, bool s, bool p310 = false) noexcept
-        : out(o), inc_defects(d), inc_skeleton(s), py310_unparse(p310) {}
+    TapeEmitter(OwnedPrismTape& o, bool d, bool s, bool p310 = false, int py_minor = 15) noexcept
+        : out(o), inc_defects(d), inc_skeleton(s), py310_unparse(p310), max_py_minor(py_minor) {}
 
     PrismStatus intern(ByteSpan s, uint32_t* out_id) noexcept {
         return str_map.intern(s, out, out_id);
@@ -524,13 +528,12 @@ struct TapeEmitter {
             case PRISM_AST_ATTRIBUTE: {
                 uint32_t v = first_role_child(A, nid, PRISM_ROLE_VALUE);
                 if (v == PRISM_NONE_U32) return PRISM_ERR_UNSUPPORTED;
-                // CPython wraps int literal before `.attr`: `(1).bit_length`
+                // CPython puts a space between an int literal and `.attr`: `1 .real`
                 const PyNode& vn = A.nodes.data[v];
-                bool wrap_int = (vn.kind == PRISM_AST_CONSTANT && (vn.flags & PYF_CONST_INT));
-                if (wrap_int && !buf.push('(')) return PRISM_ERR_NOMEM;
+                bool space_int = (vn.kind == PRISM_AST_CONSTANT && (vn.flags & PYF_CONST_INT));
                 PrismStatus st = unparse_node(A, v, 15, buf, d + 1);
                 if (st != PRISM_OK) return st;
-                if (wrap_int && !buf.push(')')) return PRISM_ERR_NOMEM;
+                if (space_int && !buf.push(' ')) return PRISM_ERR_NOMEM;
                 if (!buf.push('.') || !str_append_span(buf, A.str(n.s1_off, n.s1_len))) return PRISM_ERR_NOMEM;
                 return PRISM_OK;
             }
@@ -581,23 +584,13 @@ struct TapeEmitter {
                 if (st != PRISM_OK) return st;
                 if (!buf.push('(')) return PRISM_ERR_NOMEM;
                 bool first = true;
-                uint32_t total_call_items = 0;
-                for (uint32_t i = 0; i < n.edge_count; ++i) {
-                    PyEdge e = A.edges.data[n.first_edge + i];
-                    if (e.role == PRISM_ROLE_ARGS || e.role == PRISM_ROLE_KEYWORDS) ++total_call_items;
-                }
                 for (uint32_t i = 0; i < n.edge_count; ++i) {
                     PyEdge e = A.edges.data[n.first_edge + i];
                     if (e.role != PRISM_ROLE_ARGS && e.role != PRISM_ROLE_KEYWORDS) continue;
                     if (!first && !str_append_cstr(buf, ", ")) return PRISM_ERR_NOMEM;
                     first = false;
-                    // Single generator arg with no keywords omits redundant parens in Call
-                    const PyNode& cn = A.nodes.data[e.child];
-                    if (cn.kind == PRISM_AST_GENERATOR_EXP && total_call_items == 1u) {
-                        st = unparse_comp_body(A, e.child, '(', ')', true, buf, d + 1);
-                    } else {
-                        st = unparse_node(A, e.child, 0, buf, d + 1);
-                    }
+                    // CPython ast.unparse always keeps parens around generator args: `sum((x for x in xs))`
+                    st = unparse_node(A, e.child, 0, buf, d + 1);
                     if (st != PRISM_OK) return st;
                 }
                 return buf.push(')') ? PRISM_OK : PRISM_ERR_NOMEM;
@@ -614,7 +607,8 @@ struct TapeEmitter {
             }
             case PRISM_AST_STARRED: {
                 uint32_t v = first_role_child(A, nid, PRISM_ROLE_VALUE);
-                if (v == PRISM_NONE_U32 || !buf.push('*')) return PRISM_ERR_UNSUPPORTED;
+                if (v == PRISM_NONE_U32) return PRISM_ERR_UNSUPPORTED;
+                if (!buf.push('*')) return PRISM_ERR_NOMEM;
                 return unparse_node(A, v, 4, buf, d + 1);
             }
             case PRISM_AST_TUPLE: {
@@ -658,7 +652,7 @@ struct TapeEmitter {
                     if (i > 0 && !str_append_cstr(buf, ", ")) return PRISM_ERR_NOMEM;
                     if (A.nodes.data[ks.data[i]].kind == PRISM_AST_NONE_SLOT) {
                         if (!str_append_cstr(buf, "**")) return PRISM_ERR_NOMEM;
-                        PrismStatus st = unparse_node(A, vs.data[i], 3, buf, d + 1);
+                        PrismStatus st = unparse_node(A, vs.data[i], 6, buf, d + 1);
                         if (st != PRISM_OK) return st;
                     } else {
                         PrismStatus st = unparse_node(A, ks.data[i], 0, buf, d + 1);
@@ -1207,6 +1201,7 @@ struct TapeEmitter {
                     if (tn.kind == PRISM_AST_COMPARE && tn.edge_count == 3u) {
                         Buf<uint8_t> ub;
                         PrismStatus ust = unparse_node(A, e.child, 0, ub);
+                        if (ust == PRISM_ERR_NOMEM || ust == PRISM_ERR_OVERFLOW) return ust;
                         if (ust == PRISM_OK && prism::ast_ir::span_eq_cstr(ByteSpan{ub.data, ub.len}, "__name__ == '__main__'")) {
                             st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{ub.data, ub.len});
                             if (st != PRISM_OK) return st;
@@ -1234,7 +1229,7 @@ struct TapeEmitter {
                 LexResult sub_lex;
                 PyAstArena sub_arena;
                 uint32_t sub_root = PRISM_NONE_U32;
-                PrismStatus pst = parse_py_source(ann_src, true, false, false, sub_lex, sub_arena, &sub_root);
+                PrismStatus pst = parse_py_source(ann_src, true, false, false, sub_lex, sub_arena, &sub_root, max_py_minor);
                 if (pst == PRISM_ERR_NOMEM) return PRISM_ERR_NOMEM;
                 if (pst == PRISM_OK) {
                     uint32_t ac = 0u;
@@ -1379,10 +1374,15 @@ inline PrismStatus parse_py_to_owned_tape(
     const bool want_strip = inc_defects && (src.contains("tarfile", 7) || src.contains("extract", 7));
     const bool want_noqa = inc_defects && src.contains("506", 3);
 
+    int max_py_minor = 15;
+    if (parse_flags & PRISM_PARSE_F_MAX_PY310) max_py_minor = 10;
+    else if (parse_flags & PRISM_PARSE_F_MAX_PY311) max_py_minor = 11;
+    else if (parse_flags & PRISM_PARSE_F_MAX_PY312) max_py_minor = 12;
+
     LexResult lex_res;
     PyAstArena arena;
     uint32_t py_root = PRISM_NONE_U32;
-    PrismStatus st = parse_py_source(src, false, want_noqa, want_strip, lex_res, arena, &py_root);
+    PrismStatus st = parse_py_source(src, false, want_noqa, want_strip, lex_res, arena, &py_root, max_py_minor);
     if (st != PRISM_OK) return st;
 
     // Copy path & src (note: keep raw src unmodified to match Python file text!)
@@ -1404,7 +1404,7 @@ inline PrismStatus parse_py_to_owned_tape(
     }
 
     const bool py310_unparse = (parse_flags & PRISM_PARSE_F_PY310_UNPARSE) != 0u;
-    TapeEmitter em(out, inc_defects, inc_skeleton, py310_unparse);
+    TapeEmitter em(out, inc_defects, inc_skeleton, py310_unparse, max_py_minor);
     uint32_t tape_root = 0u;
     st = em.emit_module(arena, py_root, &tape_root);
     if (st != PRISM_OK) return st;

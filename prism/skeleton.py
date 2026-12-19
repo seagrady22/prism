@@ -361,6 +361,8 @@ def _extract_python_skeleton_native(
                     body_terms=terms,
                 )
             )
+    except (UnicodeDecodeError, IndexError):
+        return None
     finally:
         lib.prism_free_skel_batch(ctypes.byref(out))
     return tuple(evs)
@@ -374,7 +376,6 @@ def _extract_python_skeleton_stage4_native(
     import ctypes
     from prism._native_loader import (
         PARSE_FLAG_HAS_EXPLICIT_BAND,
-        PARSE_FLAG_PY310_UNPARSE,
         PARSE_FLAG_SKELETON,
         PRISM_OK,
         SE_BAND_NAMES,
@@ -383,15 +384,14 @@ def _extract_python_skeleton_stage4_native(
         PrismRawPyFileIn,
         PrismSkelBatchOut,
         get_stage4_lib,
+        host_py_parse_flags,
         make_prism_bytes,
     )
 
     lib = get_stage4_lib()
     if lib is None:
         return None
-    flags = PARSE_FLAG_SKELETON
-    if sys.version_info < (3, 11):
-        flags |= PARSE_FLAG_PY310_UNPARSE
+    flags = PARSE_FLAG_SKELETON | host_py_parse_flags()
     exp_band_id = 0
     if band is not None:
         bid = SE_BAND_TO_ID.get(band)
@@ -404,7 +404,14 @@ def _extract_python_skeleton_stage4_native(
         sb, sk = make_prism_bytes(source.encode("utf-8"))
     except UnicodeEncodeError:
         return None
-    fin = PrismRawPyFileIn(path=pb, src=sb, flags=flags, explicit_band_id=exp_band_id)
+    fin = PrismRawPyFileIn(
+        struct_size=ctypes.sizeof(PrismRawPyFileIn),
+        flags=flags,
+        explicit_band_id=exp_band_id,
+        reserved=0,
+        path=pb,
+        src=sb,
+    )
     out = PrismSkelBatchOut(struct_size=ctypes.sizeof(PrismSkelBatchOut))
     st = lib.prism_extract_python_skeleton_raw(ctypes.byref(fin), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
     if st != PRISM_OK:
@@ -438,6 +445,8 @@ def _extract_python_skeleton_stage4_native(
                     body_terms=terms,
                 )
             )
+    except (UnicodeDecodeError, IndexError):
+        return None
     finally:
         lib.prism_free_skel_batch(ctypes.byref(out))
     _ = (pk, sk)
@@ -1037,6 +1046,7 @@ def _extract_ast_seam_edges_stage4_native(
         PrismSeamEdgeBatchOut,
         PrismSeamEventIn,
         get_stage4_lib,
+        host_py_parse_flags,
         make_prism_bytes,
     )
 
@@ -1052,6 +1062,8 @@ def _extract_ast_seam_edges_stage4_native(
             all_paths.append(ev.path)
 
     file_count = len(all_paths)
+    raw_sz = ctypes.sizeof(PrismRawPyFileIn)
+    host_flags = host_py_parse_flags()
     files_arr = (PrismRawPyFileIn * file_count)()
     keep: list[Any] = []
     fallback_py_events: list[SkeletonEvent] = []
@@ -1062,16 +1074,28 @@ def _extract_ast_seam_edges_stage4_native(
             keep.append(pk)
             if path not in corpus_paths_set:
                 files_arr[fi] = PrismRawPyFileIn(
-                    path=pb, src=PrismBytes(ptr=None, len=0), flags=PARSE_FLAG_NOT_IN_CORPUS, explicit_band_id=0
+                    struct_size=raw_sz,
+                    flags=PARSE_FLAG_NOT_IN_CORPUS,
+                    explicit_band_id=0,
+                    reserved=0,
+                    path=pb,
+                    src=PrismBytes(ptr=None, len=0),
                 )
             elif path in py_events_by_path:
                 src = sources_by_path.get(path, "")
                 sb, sk = make_prism_bytes(src.encode("utf-8"))
                 keep.append(sk)
-                files_arr[fi] = PrismRawPyFileIn(path=pb, src=sb, flags=0, explicit_band_id=0)
+                files_arr[fi] = PrismRawPyFileIn(
+                    struct_size=raw_sz, flags=host_flags, explicit_band_id=0, reserved=0, path=pb, src=sb
+                )
             else:
                 files_arr[fi] = PrismRawPyFileIn(
-                    path=pb, src=PrismBytes(ptr=None, len=0), flags=PARSE_FLAG_SKIP_PARSE, explicit_band_id=0
+                    struct_size=raw_sz,
+                    flags=PARSE_FLAG_SKIP_PARSE,
+                    explicit_band_id=0,
+                    reserved=0,
+                    path=pb,
+                    src=PrismBytes(ptr=None, len=0),
                 )
 
         ev_list = list(events)
@@ -1659,6 +1683,11 @@ def extract_ast_seam_edges(
         fallback_rank = len(py_ev_rank)
         for dst_id in touched_in_dsts:
             in_edges[dst_id].sort(key=lambda pair: py_ev_rank.get(pair[0], fallback_rank))
+        if out_edges:
+            ordered_out: dict[str, list[tuple[str, str]]] = defaultdict(list)
+            for k in sorted(out_edges.keys(), key=lambda sid: py_ev_rank.get(sid, fallback_rank)):
+                ordered_out[k] = out_edges[k]
+            out_edges = ordered_out
     # 2) Non-Python or unparseable files fall back to hardened `extract_call_edges` scoped by language family!
     fb_events = non_py_events + fallback_py_events
     if fb_events:

@@ -73,12 +73,13 @@ inline bool is_dunder_file_reflect_name(ByteSpan s) noexcept {
     return is_in_list(s, k, sizeof(k) / sizeof(k[0]));
 }
 
-inline bool is_path_prefix_hint_ci(ByteSpan arg_s) noexcept {
+inline bool is_path_prefix_hint_ci(ByteSpan arg_s, bool* out_oom = nullptr) noexcept {
     static const char* const kHints[] = {
         "/", "\\", ".", "models", "http", "https", "file:", "v1", "api", "data", "src", "tmp"
     };
     for (size_t i = 0; i < sizeof(kHints) / sizeof(kHints[0]); ++i) {
-        if (span_contains_ci_ascii(arg_s, kHints[i])) return true;
+        if (span_contains_ci_ascii(arg_s, kHints[i], out_oom)) return true;
+        if (out_oom && *out_oom) return false;
     }
     return false;
 }
@@ -234,11 +235,11 @@ inline ByteSpan utf8_cp_truncate_140(ByteSpan s) noexcept {
 }
 
 // Compute Python slice `src[max(0, idx - back_cp) : idx + fwd_cp]` where `idx` is byte offset of first match.
-inline bool src_find_window_contains_zip_ci(ByteSpan src, ByteSpan needle) noexcept {
+inline bool src_find_window_contains_zip_ci(ByteSpan src, ByteSpan needle, bool* out_oom = nullptr) noexcept {
     if (needle.len == 0) {
         size_t fwd = 0, cp = 0;
         while (fwd < src.len && cp < 50u) { prism::ds::utf8_next(src.ptr, src.len, fwd); ++cp; }
-        return span_contains_ci_ascii(ByteSpan{src.ptr, fwd}, "zip");
+        return span_contains_ci_ascii(ByteSpan{src.ptr, fwd}, "zip", out_oom);
     }
     if (needle.len > src.len) {
         return false; // Python str.find returns -1 -> slice src[0 : -1+50 = 49]
@@ -254,7 +255,7 @@ inline bool src_find_window_contains_zip_ci(ByteSpan src, ByteSpan needle) noexc
         // Python find() returned -1 -> src[max(0, -201) : 49]
         size_t fwd = 0, cp = 0;
         while (fwd < src.len && cp < 49u) { prism::ds::utf8_next(src.ptr, src.len, fwd); ++cp; }
-        return span_contains_ci_ascii(ByteSpan{src.ptr, fwd}, "zip");
+        return span_contains_ci_ascii(ByteSpan{src.ptr, fwd}, "zip", out_oom);
     }
     size_t lo = idx;
     size_t back = 0;
@@ -269,7 +270,7 @@ inline bool src_find_window_contains_zip_ci(ByteSpan src, ByteSpan needle) noexc
         prism::ds::utf8_next(src.ptr, src.len, hi);
         ++fwd;
     }
-    return span_contains_ci_ascii(ByteSpan{src.ptr + lo, hi - lo}, "zip");
+    return span_contains_ci_ascii(ByteSpan{src.ptr + lo, hi - lo}, "zip", out_oom);
 }
 
 struct DefectFlow {
@@ -647,9 +648,8 @@ struct DefectFlow {
             if (k == PRISM_AST_IF || k == PRISM_AST_WITH || k == PRISM_AST_ASYNC_WITH ||
                 k == PRISM_AST_FOR || k == PRISM_AST_ASYNC_FOR || k == PRISM_AST_WHILE) {
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_module_scope_stmts(tv, tmp, out, depth + 1u)) return false;
-                if (tv.role_children(st, PRISM_ROLE_ORELSE, tmp) && tmp.len > 0) {
-                    if (!collect_module_scope_stmts(tv, tmp, out, depth + 1u)) return false;
-                }
+                if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp)) return false;
+                if (tmp.len > 0 && !collect_module_scope_stmts(tv, tmp, out, depth + 1u)) return false;
             } else if (tv.is_try_node(st)) {
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_module_scope_stmts(tv, tmp, out, depth + 1u)) return false;
                 Buf<uint32_t> hs; oom_ok(tv.role_children(st, PRISM_ROLE_HANDLERS, hs));
@@ -680,9 +680,8 @@ struct DefectFlow {
             if (k == PRISM_AST_IF || k == PRISM_AST_WITH || k == PRISM_AST_ASYNC_WITH ||
                 k == PRISM_AST_FOR || k == PRISM_AST_ASYNC_FOR || k == PRISM_AST_WHILE) {
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-                if (tv.role_children(st, PRISM_ROLE_ORELSE, tmp) && tmp.len > 0) {
-                    if (!collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
-                }
+                if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp)) return false;
+                if (tmp.len > 0 && !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
             } else if (tv.is_try_node(st)) {
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_module_scope_classes(tv, tmp, out, depth + 1u)) return false;
                 Buf<uint32_t> hs; oom_ok(tv.role_children(st, PRISM_ROLE_HANDLERS, hs));
@@ -713,9 +712,8 @@ struct DefectFlow {
             if (k == PRISM_AST_IF || k == PRISM_AST_WITH || k == PRISM_AST_ASYNC_WITH ||
                 k == PRISM_AST_FOR || k == PRISM_AST_ASYNC_FOR || k == PRISM_AST_WHILE) {
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_cls_body_stmts(tv, tmp, false, out, depth + 1u)) return false;
-                if (tv.role_children(st, PRISM_ROLE_ORELSE, tmp) && tmp.len > 0) {
-                    if (!collect_cls_body_stmts(tv, tmp, false, out, depth + 1u)) return false;
-                }
+                if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp)) return false;
+                if (tmp.len > 0 && !collect_cls_body_stmts(tv, tmp, false, out, depth + 1u)) return false;
             } else if (tv.is_try_node(st)) {
                 if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_cls_body_stmts(tv, tmp, false, out, depth + 1u)) return false;
                 Buf<uint32_t> hs; oom_ok(tv.role_children(st, PRISM_ROLE_HANDLERS, hs));
@@ -3215,7 +3213,7 @@ struct DefectFlow {
                     for (size_t u = 0; u < uniq_cps.len; ++u) if (uniq_cps.data[u] == cp) { found = true; break; }
                     if (!found && !uniq_cps.push(cp)) { oom = true; return; }
                 }
-                if (cp_len >= 4u && alpha_cnt >= 3u && uniq_cps.len >= 4u && is_path_prefix_hint_ci(s)) {
+                if (cp_len >= 4u && alpha_cnt >= 3u && uniq_cps.len >= 4u && is_path_prefix_hint_ci(s, &oom)) {
                     const char* repl = span_eq_cstr(attr, "lstrip") ? "removeprefix" : "removesuffix";
                     const char* scar = span_eq_cstr(attr, "lstrip") ? "str_lstrip_charset_bug" : "str_rstrip_charset_bug";
                     Buf<uint8_t> d;
@@ -3242,9 +3240,10 @@ struct DefectFlow {
                      (exact_tarfile_extractall_ids.contains(node) ||
                       (rv != PRISM_NONE_U32 && tv.kind(rv) == PRISM_AST_NAME &&
                        (tarfile_vars.contains(tv.name(rv)) ||
-                        span_contains_ci_ascii(tv.name(rv), "tar") ||
-                        span_contains_ci_ascii(tv.name(rv), "tf") ||
-                        span_contains_ci_ascii(tv.name(rv), "archive"))));
+                        span_contains_ci_ascii(tv.name(rv), "tar", &oom) ||
+                        span_contains_ci_ascii(tv.name(rv), "tf", &oom) ||
+                        span_contains_ci_ascii(tv.name(rv), "archive", &oom))));
+        if (oom) return false;
         bool is_ex = span_eq_cstr(attr, "extract") && exact_tarfile_extract_ids.contains(node);
         bool raw_pep706 = pep706_filtered_extract_ids.contains(node);
         bool has_pep706 = raw_pep706 && guard_trusted(PRISM_TAPE_F_DISQ_DATA_FILTER_GUARD);
@@ -3347,7 +3346,9 @@ struct DefectFlow {
                           pre_sp.contains("issym", 5) || pre_sp.contains("islnk", 5))) ||
                         helper_valid;
         bool has_hand = raw_hand && guard_trusted(PRISM_TAPE_F_DISQ_HAND_TAR_GUARD);
-        if (!has_hand && (is_exact_tar || !src_find_window_contains_zip_ci(tv.src(), tv.line_text(nline)))) {
+        bool is_zip_window = !is_exact_tar && src_find_window_contains_zip_ci(tv.src(), tv.line_text(nline), &oom);
+        if (oom) return false;
+        if (!has_hand && (is_exact_tar || !is_zip_window)) {
             const char* note = "";
             if (raw_pep706 && !guard_trusted(PRISM_TAPE_F_DISQ_DATA_FILTER_GUARD)) note = " [guard disqualified: data_filter_guard]";
             else if (raw_hand && !has_hand) note = " [guard disqualified: hand_tar_guard]";

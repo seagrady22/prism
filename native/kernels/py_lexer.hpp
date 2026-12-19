@@ -101,7 +101,8 @@ inline bool is_bin_digit(uint8_t c) noexcept {
 }
 
 inline bool is_ascii_ws(uint8_t c) noexcept {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' ||
+           c == 0x1Cu || c == 0x1Du || c == 0x1Eu || c == 0x1Fu;
 }
 
 inline TokKind lookup_keyword(ByteSpan s) noexcept {
@@ -171,6 +172,7 @@ inline bool validate_utf8_no_surrogates(ByteSpan s) noexcept {
     while (i < s.len) {
         uint8_t b0 = s.ptr[i];
         if (b0 < 0x80u) {
+            if (b0 == 0x00u) return false; // CPython rejects literal NUL bytes everywhere
             ++i;
             continue;
         }
@@ -212,26 +214,31 @@ inline int match_noqa_s506_comment(const uint8_t* p, size_t n) noexcept {
         if (p[i] >= 0x80u) { has_non_ascii = true; break; }
     }
     if (has_non_ascii) return -1;
-    size_t i = 1u;
-    while (i < n && is_ascii_ws(p[i])) ++i;
-    if (i + 4u > n) return 0;
-    if (prism::ds::ascii_lower(p[i]) != 'n' || prism::ds::ascii_lower(p[i + 1u]) != 'o' ||
-        prism::ds::ascii_lower(p[i + 2u]) != 'q' || prism::ds::ascii_lower(p[i + 3u]) != 'a') {
-        return 0;
-    }
-    i += 4u;
-    while (i < n && is_ascii_ws(p[i])) ++i;
-    if (i >= n || p[i] != ':') return 0;
-    ++i;
     auto is_word = [](uint8_t c) noexcept -> bool {
         return is_ascii_ident_cont(c);
     };
-    for (size_t j = i; j + 4u <= n; ++j) {
-        if (p[j] == '#' || p[j] == '\n') break;
-        if (prism::ds::ascii_lower(p[j]) == 's' && p[j + 1u] == '5' && p[j + 2u] == '0' && p[j + 3u] == '6') {
-            bool left_ok = (j == 0) || !is_word(p[j - 1u]);
-            bool right_ok = (j + 4u == n) || !is_word(p[j + 4u]);
-            if (left_ok && right_ok) return 1;
+    // Python uses _NOQA_S506_RE.search() across the full comment, matching ANY `#` inside!
+    for (size_t h = 0; h < n; ++h) {
+        if (p[h] == '\n') break;
+        if (p[h] != '#') continue;
+        size_t i = h + 1u;
+        while (i < n && is_ascii_ws(p[i])) ++i;
+        if (i + 4u > n) continue;
+        if (prism::ds::ascii_lower(p[i]) != 'n' || prism::ds::ascii_lower(p[i + 1u]) != 'o' ||
+            prism::ds::ascii_lower(p[i + 2u]) != 'q' || prism::ds::ascii_lower(p[i + 3u]) != 'a') {
+            continue;
+        }
+        i += 4u;
+        while (i < n && is_ascii_ws(p[i])) ++i;
+        if (i >= n || p[i] != ':') continue;
+        ++i;
+        for (size_t j = i; j + 4u <= n; ++j) {
+            if (p[j] == '#' || p[j] == '\n') break;
+            if (prism::ds::ascii_lower(p[j]) == 's' && p[j + 1u] == '5' && p[j + 2u] == '0' && p[j + 3u] == '6') {
+                bool left_ok = (j == 0) || !is_word(p[j - 1u]);
+                bool right_ok = (j + 4u == n) || !is_word(p[j + 4u]);
+                if (left_ok && right_ok) return 1;
+            }
         }
     }
     return 0;
@@ -285,10 +292,12 @@ struct Lexer {
     int32_t paren_depth = 0;
     bool saw_non_ws_on_logical_line = false;
     bool is_eval_mode = false;
+    bool allow_pep701 = true;
     LexResult& out;
 
-    Lexer(ByteSpan s, bool eval_mode, bool w_noqa, bool w_strip, LexResult& r) noexcept
-        : src(s.ptr), len(s.len), want_noqa(w_noqa), want_strip_comments(w_strip), is_eval_mode(eval_mode), out(r) {}
+    Lexer(ByteSpan s, bool eval_mode, bool w_noqa, bool w_strip, LexResult& r, bool pep701 = true) noexcept
+        : src(s.ptr), len(s.len), want_noqa(w_noqa), want_strip_comments(w_strip),
+          is_eval_mode(eval_mode), allow_pep701(pep701), out(r) {}
 
     bool append_pool(const uint8_t* p, size_t n, uint32_t* off, uint32_t* olen) noexcept {
         if (out.str_pool.len > 0xFFFFFFFFu || n > 0xFFFFFFFFu || out.str_pool.len + n > 0xFFFFFFFFu) {
@@ -589,6 +598,7 @@ struct Lexer {
             if (c == '\\') {
                 ++pos;
                 if (pos >= len) return PRISM_ERR_UNSUPPORTED;
+                if (src[pos] == '{' || src[pos] == '}') return PRISM_ERR_UNSUPPORTED;
                 if (is_raw) {
                     if (src[pos] == '\r' || src[pos] == '\n') {
                         if (!buf.push('\\')) return PRISM_ERR_NOMEM;
@@ -610,62 +620,98 @@ struct Lexer {
         return PRISM_ERR_UNSUPPORTED;
     }
 
+    static bool check_underscores(const uint8_t* p, size_t lo, size_t hi) noexcept {
+        if (lo >= hi) return true;
+        if (p[lo] == '_' || p[hi - 1u] == '_') return false;
+        for (size_t i = lo; i + 1u < hi; ++i) {
+            if (p[i] == '_' && p[i + 1u] == '_') return false;
+        }
+        return true;
+    }
+
     PrismStatus scan_number(uint32_t s0, uint32_t l0) noexcept {
         uint8_t nkind = NUM_INT;
         if (src[pos] == '0' && pos + 1u < len) {
             uint8_t nx = prism::ds::ascii_lower(src[pos + 1u]);
             if (nx == 'x') {
                 pos += 2u;
-                size_t digs = 0;
+                size_t ds0 = pos, digs = 0;
                 while (pos < len && (is_hex_digit(src[pos]) || src[pos] == '_')) {
                     if (is_hex_digit(src[pos])) ++digs;
                     ++pos;
                 }
-                if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+                if (digs == 0 || src[pos - 1u] == '_') return PRISM_ERR_UNSUPPORTED;
+                for (size_t i = ds0; i + 1u < pos; ++i) {
+                    if (src[i] == '_' && src[i + 1u] == '_') return PRISM_ERR_UNSUPPORTED;
+                }
+                if (pos < len && (is_ascii_ident_start(src[pos]) || is_ascii_digit(src[pos]) || src[pos] >= 0x80u)) {
+                    return PRISM_ERR_UNSUPPORTED;
+                }
                 return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, NUM_INT) ? PRISM_OK : PRISM_ERR_NOMEM;
             } else if (nx == 'o') {
                 pos += 2u;
-                size_t digs = 0;
+                size_t ds0 = pos, digs = 0;
                 while (pos < len && (is_oct_digit(src[pos]) || src[pos] == '_')) {
                     if (is_oct_digit(src[pos])) ++digs;
                     ++pos;
                 }
-                if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+                if (digs == 0 || src[pos - 1u] == '_') return PRISM_ERR_UNSUPPORTED;
+                for (size_t i = ds0; i + 1u < pos; ++i) {
+                    if (src[i] == '_' && src[i + 1u] == '_') return PRISM_ERR_UNSUPPORTED;
+                }
+                if (pos < len && (is_ascii_ident_start(src[pos]) || is_ascii_digit(src[pos]) || src[pos] >= 0x80u)) {
+                    return PRISM_ERR_UNSUPPORTED;
+                }
                 return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, NUM_INT) ? PRISM_OK : PRISM_ERR_NOMEM;
             } else if (nx == 'b') {
                 pos += 2u;
-                size_t digs = 0;
+                size_t ds0 = pos, digs = 0;
                 while (pos < len && (is_bin_digit(src[pos]) || src[pos] == '_')) {
                     if (is_bin_digit(src[pos])) ++digs;
                     ++pos;
                 }
-                if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+                if (digs == 0 || src[pos - 1u] == '_') return PRISM_ERR_UNSUPPORTED;
+                for (size_t i = ds0; i + 1u < pos; ++i) {
+                    if (src[i] == '_' && src[i + 1u] == '_') return PRISM_ERR_UNSUPPORTED;
+                }
+                if (pos < len && (is_ascii_ident_start(src[pos]) || is_ascii_digit(src[pos]) || src[pos] >= 0x80u)) {
+                    return PRISM_ERR_UNSUPPORTED;
+                }
                 return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, NUM_INT) ? PRISM_OK : PRISM_ERR_NOMEM;
             }
         }
+        size_t int_start = pos;
         while (pos < len && (is_ascii_digit(src[pos]) || src[pos] == '_')) ++pos;
+        size_t int_end = pos;
+        if (!check_underscores(src, int_start, int_end)) return PRISM_ERR_UNSUPPORTED;
         if (pos < len && src[pos] == '.') {
             nkind = NUM_FLOAT;
             ++pos;
+            size_t frac_start = pos;
             while (pos < len && (is_ascii_digit(src[pos]) || src[pos] == '_')) ++pos;
+            if (!check_underscores(src, frac_start, pos)) return PRISM_ERR_UNSUPPORTED;
         }
         if (pos < len && (src[pos] == 'e' || src[pos] == 'E')) {
             nkind = NUM_FLOAT;
             ++pos;
             if (pos < len && (src[pos] == '+' || src[pos] == '-')) ++pos;
-            size_t digs = 0;
+            size_t exp_start = pos, digs = 0;
             while (pos < len && (is_ascii_digit(src[pos]) || src[pos] == '_')) {
                 if (is_ascii_digit(src[pos])) ++digs;
                 ++pos;
             }
-            if (digs == 0) return PRISM_ERR_UNSUPPORTED;
+            if (digs == 0 || !check_underscores(src, exp_start, pos)) return PRISM_ERR_UNSUPPORTED;
         }
         if (pos < len && (src[pos] == 'j' || src[pos] == 'J')) {
             nkind = NUM_IMAG;
             ++pos;
         }
-        if (pos < len && is_ascii_ident_start(src[pos])) return PRISM_ERR_UNSUPPORTED;
-        if (pos < len && src[pos] >= 0x80u) return PRISM_ERR_UNSUPPORTED;
+        if (nkind == NUM_INT && int_end > int_start && src[int_start] == '0') {
+            for (size_t i = int_start + 1u; i < int_end; ++i) {
+                if (src[i] != '0' && src[i] != '_') return PRISM_ERR_UNSUPPORTED;
+            }
+        }
+        if (pos < len && (is_ascii_ident_start(src[pos]) || src[pos] >= 0x80u)) return PRISM_ERR_UNSUPPORTED;
         return emit(TokKind::NUMBER, s0, static_cast<uint32_t>(pos), l0, line, nkind) ? PRISM_OK : PRISM_ERR_NOMEM;
     }
 
@@ -806,6 +852,16 @@ struct Lexer {
                     saw_non_ws_on_logical_line = true;
                     uint8_t q = src[p];
                     bool is_triple = (p + 2u < len && src[p + 1u] == q && src[p + 2u] == q);
+                    if (!allow_pep701 && fstr_stack.len > 0) {
+                        for (size_t fi = 0; fi < fstr_stack.len; ++fi) {
+                            if (fstr_stack.data[fi].quote == q && fstr_stack.data[fi].is_triple == (is_triple ? 1u : 0u)) {
+                                return PRISM_ERR_UNSUPPORTED;
+                            }
+                            if (!is_triple && fstr_stack.data[fi].quote == q && !fstr_stack.data[fi].is_triple) {
+                                return PRISM_ERR_UNSUPPORTED;
+                            }
+                        }
+                    }
                     pos = p + (is_triple ? 3u : 1u);
                     if (is_f) {
                         if (fstr_stack.len >= 32u) return PRISM_ERR_UNSUPPORTED;
@@ -848,26 +904,24 @@ struct Lexer {
                 continue;
             }
 
-            // Track f-string brace closing & format spec transitions
+            // Track f-string brace closing & format spec transitions (paren_depth handles nested {}, [], ())
             if (fstr_stack.len > 0 && fstr_stack.data[fstr_stack.len - 1u].in_expr != 0u) {
                 FStrState& fs = fstr_stack.data[fstr_stack.len - 1u];
                 if (paren_depth == fs.outer_paren_depth) {
-                    if (c == ':' && fs.expr_brace_depth == 0) {
+                    if (c == ':') {
                         ++pos;
                         fs.in_expr = 0u;
                         fs.in_format_spec = 1u;
                         if (!emit(TokKind::COLON, s0, s0 + 1u, l0, l0)) return PRISM_ERR_NOMEM;
                         continue;
                     }
-                    if (c == '}' && fs.expr_brace_depth == 0) {
+                    if (c == '}') {
                         ++pos;
                         fs.in_expr = 0u;
                         fs.in_format_spec = 0u;
                         if (!emit(TokKind::RBRACE, s0, s0 + 1u, l0, l0)) return PRISM_ERR_NOMEM;
                         continue;
                     }
-                    if (c == '{') ++fs.expr_brace_depth;
-                    else if (c == '}' && fs.expr_brace_depth > 0) --fs.expr_brace_depth;
                 }
             }
 

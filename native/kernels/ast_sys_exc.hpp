@@ -126,7 +126,7 @@ struct SysExcGuardAnalyzer {
         if (depth > 4u) return true;
         Buf<uint32_t> nodes;
         Buf<uint8_t> vis;
-        if (!tv.walk_bfs_safe(ann, nodes, vis)) return true;
+        if (!tv.walk_bfs_safe(ann, nodes, vis)) { oom = true; return true; }
         for (size_t i = 0; i < nodes.len; ++i) {
             uint32_t sub = nodes.data[i];
             uint8_t k = tv.kind(sub);
@@ -218,9 +218,9 @@ struct SysExcGuardAnalyzer {
         uint8_t k = tv.kind(test);
         if (k == PRISM_AST_BOOL_OP && tv.extra(test) == PRISM_BOOLOP_AND) {
             StrSet added, aug;
-            if (!extract_non_none_guard_names(tv, test, added)) return false;
+            if (!extract_non_none_guard_names(tv, test, added)) { oom = true; return false; }
             added.sub_all(reassigned);
-            if (!aug.copy_from(non_none_names) || !aug.add_all(added)) return false;
+            if (!aug.copy_from(non_none_names) || !aug.add_all(added)) { oom = true; return false; }
             bool hit = false;
             tv.each_role(test, PRISM_ROLE_VALUES, [&](uint32_t v) noexcept {
                 if (!hit && is_active_exc_guard_test(v, shadowed, aug, reassigned, depth + 1u)) hit = true;

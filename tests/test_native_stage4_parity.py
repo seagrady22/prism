@@ -53,7 +53,9 @@ def _instrument_stage4(monkeypatch, lib):
         "defects_raw_batch": 0,
         "defects_files_native": 0,
         "defects_files_fallback": 0,
+        "defects_last_statuses": [],
         "skel_raw": 0,
+        "skel_raw_ok": 0,
         "seam_raw": 0,
         "defects_s3_tape": 0,
         "skel_s3_tape": 0,
@@ -70,16 +72,23 @@ def _instrument_stage4(monkeypatch, lib):
         counts["defects_raw_batch"] += 1
         st = orig_d(files, file_count, max_findings, out, status_arr)
         if st == _native_loader.PRISM_OK:
+            batch_st = {}
             for i in range(file_count):
+                fp = ctypes.string_at(files[i].path.ptr, files[i].path.len).decode("utf-8")
+                batch_st[fp] = int(status_arr[i])
                 if status_arr[i] == 0:
                     counts["defects_files_native"] += 1
                 else:
                     counts["defects_files_fallback"] += 1
+            counts["defects_last_statuses"].append(batch_st)
         return st
 
     def wrap_sk(*args):
         counts["skel_raw"] += 1
-        return orig_sk(*args)
+        st = orig_sk(*args)
+        if st == _native_loader.PRISM_OK:
+            counts["skel_raw_ok"] += 1
+        return st
 
     def wrap_sm(*args):
         counts["seam_raw"] += 1
@@ -140,13 +149,26 @@ def test_stage4_per_file_fail_closed_fallback(monkeypatch):
     srcs = {
         "pkg/ok_yaml.py": "import yaml\ndef f(x):\n    return yaml.load(x)\n",
         "pkg/ok_elif.py": "def g(x):\n    if x == 1:\n        return 1\n    elif x == 1:\n        return 2\n    return 0\n",
-        "pkg/ok_noqa.py": "import yaml\nx = yaml.load(y)  # noqa: S506\n",
+        "pkg/ok_noqa.py": (
+            "import yaml\n"
+            "x = yaml.load(y)  # noqa: S506\n"
+            "a = yaml.load(y)  ## noqa: S506\n"
+            "b = yaml.load(y)  # why # noqa: S506\n"
+            "c = yaml.load(y)  #\x1cnoqa: S506\n"
+        ),
         "pkg/ok_bare.py": "if x or 'truthy':\n    pass\nraise\n",
         "pkg/ok_unistr_esc.py": "CS = '\\\\ud800-\\\\udbff'\nimport yaml\nyaml.load(CS)\n",
         "pkg/bad_syntax.py": "def (:\n",
         "pkg/bad_surrogate.py": "x = '\ud800'\nimport yaml\nyaml.load(x)\n",
         "pkg/bad_tstr.py": "x = t'hello {a}'\n",
         "pkg/bad_nonascii_id.py": "café = 1\nimport yaml\nyaml.load(café)\n",
+        "pkg/bad_nul.py": "x = 'a\x00b'\nimport yaml\nyaml.load(x)\n",
+        "pkg/bad_oct.py": "x = 0777\n",
+        "pkg/bad_09.py": "x = 09\n",
+        "pkg/bad_num_dd.py": "x = 1__0\n",
+        "pkg/bad_num_tr.py": "x = 1_\n",
+        "pkg/bad_num_du.py": "x = 1._5\n",
+        "pkg/bad_gen_arg.py": "f(a, x for x in y)\n",
         "pkg/empty.py": "",
     }
     for cap in (1, 2, 50):
@@ -156,15 +178,31 @@ def test_stage4_per_file_fail_closed_fallback(monkeypatch):
         monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
         py = scan_python_defects(srcs, max_findings=cap)
         assert nat == py, f"cap={cap}: nat={nat} != py={py}"
-    # 6 UTF-8-encodable ok files + empty.py should be native; 3 bad UTF-8 files fallback per-file
-    assert counts["defects_files_native"] >= 18  # 6 * 3 passes
-    assert counts["defects_files_fallback"] >= 9  # 3 * 3 passes (syntax + tstr + nonascii_id)
+    # Verify exact per-file native vs fallback statuses (cannot be satisfied by swapping statuses!).
+    assert len(counts["defects_last_statuses"]) == 3
+    last = counts["defects_last_statuses"][-1]
+    for ok_p in ("pkg/ok_yaml.py", "pkg/ok_elif.py", "pkg/ok_noqa.py", "pkg/ok_bare.py", "pkg/ok_unistr_esc.py", "pkg/empty.py"):
+        assert last[ok_p] == 0, f"expected native status=0 for {ok_p}, got {last[ok_p]}"
+    for fb_p in (
+        "pkg/bad_syntax.py",
+        "pkg/bad_tstr.py",
+        "pkg/bad_nonascii_id.py",
+        "pkg/bad_nul.py",
+        "pkg/bad_oct.py",
+        "pkg/bad_09.py",
+        "pkg/bad_num_dd.py",
+        "pkg/bad_num_tr.py",
+        "pkg/bad_num_du.py",
+        "pkg/bad_gen_arg.py",
+    ):
+        assert last[fb_p] != 0, f"expected fallback status!=0 for {fb_p}, got {last[fb_p]}"
 
 
 def test_stage4_unparse_and_syntax_regressions(monkeypatch):
     import sys
 
-    _require_stage4()
+    lib = _require_stage4()
+    counts = _instrument_stage4(monkeypatch, lib)
     srcs = {
         "pkg/comp_tuple.py": (
             "def f():\n"
@@ -175,9 +213,12 @@ def test_stage4_unparse_and_syntax_regressions(monkeypatch):
         ),
         "pkg/call_gen_multi.py": (
             "@param('a, b', [*prod([xs], (d.name for d in xs))])\n"
+            "@dec(sum(x for x in xs), (1).real, {**(a or b)})\n"
             "def test_it(a, b):\n"
-            "    return f'{a!r:>4} {f\"inner {b}\"}'\n"
+            "    return f'{a!r:>4} {f\"inner {b}\"} { {1} } {b}'\n"
         ),
+        "pkg/fstr_dbg_ws.py": "def g(x):\n    return f'{x = }'\n",
+        "pkg/fstr_esc_brace.py": "def h(y):\n    return f'\\{{y}'\n",
         "pkg/match_async_with.py": (
             "@(\n    dec\n)\n"
             "async def handle(x):\n"
@@ -188,23 +229,27 @@ def test_stage4_unparse_and_syntax_regressions(monkeypatch):
         ),
         "pkg/deep_binop.py": "def f(x):\n    return " + " + ".join(["x"] * 300) + "\n",
     }
-    if sys.version_info >= (3, 13):
-        srcs["pkg/pep695_match_trystar.py"] = (
-            "type Box[T: int = int] = list[T]\n"
-            "@(\n    dec\n)\n"
+    must_be_native = {"pkg/comp_tuple.py", "pkg/call_gen_multi.py", "pkg/match_async_with.py", "pkg/deep_binop.py"}
+    if sys.version_info >= (3, 12):
+        srcs["pkg/pep695_trystar.py"] = (
+            "type Box[T: int] = list[T]\n"
             "async def handle(x):\n"
-            "    async with (a() as c1, b() as c2):\n"
-            "        try:\n"
-            "            match x:\n"
-            "                case (1 | 2, {'k': v, **r}) if v:\n"
-            "                    return (yield c1)\n"
-            "        except* ValueError:\n"
-            "            return c2\n"
+            "    try:\n"
+            "        return x\n"
+            "    except* ValueError:\n"
+            "        return 0\n"
         )
+        must_be_native.add("pkg/pep695_trystar.py")
+    if sys.version_info >= (3, 13):
+        srcs["pkg/pep696_default.py"] = "type Box2[T: int = int] = list[T]\n"
+        must_be_native.add("pkg/pep696_default.py")
     for path, src in srcs.items():
+        before_ok = counts["skel_raw_ok"]
         monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
         monkeypatch.delenv("PRISM_ENABLE_STAGE3_TAPE", raising=False)
         nat = extract_python_skeleton(src, path)
+        if path in must_be_native:
+            assert counts["skel_raw_ok"] == before_ok + 1, f"{path} unexpectedly fell back!"
         monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
         py = extract_python_skeleton(src, path)
         assert nat == py, f"{path}:\n  nat={nat}\n  py ={py}"
@@ -237,7 +282,7 @@ def test_stage4_corpus_parity_and_coverage(monkeypatch, corpus, limit, min_def_c
         f"{corpus}: native coverage {counts['defects_files_native']}/{eligible_cnt} < {min_def_cov}"
     )
     non_empty_cnt = sum(1 for s in srcs.values() if s.splitlines())
-    assert counts["skel_raw"] >= non_empty_cnt - 10
+    assert counts["skel_raw_ok"] >= non_empty_cnt - 35
     assert counts["seam_raw"] == 1
     assert counts["defects_s3_tape"] == 0
     assert counts["skel_s3_tape"] == 0

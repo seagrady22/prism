@@ -170,7 +170,7 @@ inline bool span_eq_cstr(ByteSpan s, const char* c) noexcept {
     return s.len == clen && (clen == 0 || prism::rt::mem_cmp(s.ptr, c, clen) == 0);
 }
 
-inline bool span_contains_ci_ascii(ByteSpan hay, const char* needle_lower) noexcept {
+inline bool span_contains_ci_ascii(ByteSpan hay, const char* needle_lower, bool* out_oom = nullptr) noexcept {
     size_t nlen = prism::rt::c_strlen(needle_lower);
     if (nlen == 0) return true;
     if (hay.len < nlen) return false;
@@ -195,10 +195,16 @@ inline bool span_contains_ci_ascii(ByteSpan hay, const char* needle_lower) noexc
     while (pos < hay.len) {
         uint32_t cp = prism::ds::utf8_next(hay.ptr, hay.len, pos);
         if (cp == 0x0130u) {
-            if (!folded.push('i') || !folded.push(0xCCu) || !folded.push(0x87u)) return false;
+            if (!folded.push('i') || !folded.push(0xCCu) || !folded.push(0x87u)) {
+                if (out_oom) *out_oom = true;
+                return false;
+            }
         } else {
             uint32_t lo = lower_cp_for_ascii(cp);
-            if (!prism::ds::utf8_append(folded, lo)) return false;
+            if (!prism::ds::utf8_append(folded, lo)) {
+                if (out_oom) *out_oom = true;
+                return false;
+            }
         }
     }
     return ByteSpan{folded.data, folded.len}.contains(needle_lower, nlen);

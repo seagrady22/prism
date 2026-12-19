@@ -157,6 +157,7 @@ def _scan_defects_stage4_native(
         PrismDefectBatchOut,
         PrismRawPyFileIn,
         get_stage4_lib,
+        host_py_parse_flags,
         make_prism_bytes,
     )
 
@@ -164,7 +165,8 @@ def _scan_defects_stage4_native(
     if lib is None or not eligible:
         return None
     n = len(eligible)
-    base_flags = PARSE_FLAG_DEFECTS | _guard_disq_parse_flags(guard_ledger)
+    base_flags = PARSE_FLAG_DEFECTS | host_py_parse_flags() | _guard_disq_parse_flags(guard_ledger)
+    raw_sz = ctypes.sizeof(PrismRawPyFileIn)
     files_arr = (PrismRawPyFileIn * n)()
     keep: list[Any] = []
     enc_ok_idx: list[int] = []
@@ -177,7 +179,9 @@ def _scan_defects_stage4_native(
             untaped.append((path, src))
             continue
         k = len(enc_ok_idx)
-        files_arr[k] = PrismRawPyFileIn(path=pb, src=sb, flags=base_flags, explicit_band_id=0)
+        files_arr[k] = PrismRawPyFileIn(
+            struct_size=raw_sz, flags=base_flags, explicit_band_id=0, reserved=0, path=pb, src=sb
+        )
         keep.append(pk)
         keep.append(sk)
         enc_ok_idx.append(i)

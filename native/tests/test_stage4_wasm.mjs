@@ -36,8 +36,8 @@ function writeBytes(s) {
   return [p, b.length];
 }
 
-// wasm32 PrismRawPyFileIn: path(ptr,len)=8, src(ptr,len)=8, flags(u32)=4, explicit_band_id(u32)=4 => 24 bytes
-const FILE_SZ = 24;
+// wasm32 PrismRawPyFileIn: struct_size(u32)=4, flags(u32)=4, explicit_band_id(u32)=4, reserved(u32)=4, path(ptr,len)=8, src(ptr,len)=8 => 32 bytes
+const FILE_SZ = 32;
 const OUT_SZ = 24;
 const fArr = ex.prism_alloc(FILE_SZ * 2);
 mem().fill(0, fArr, fArr + FILE_SZ * 2);
@@ -48,19 +48,23 @@ const [p1, l1] = writeBytes("pkg/bad.py");
 const [s1, sl1] = writeBytes("def (:\n");
 
 const d = dv();
-d.setUint32(fArr + 0, p0, true);
-d.setUint32(fArr + 4, l0, true);
-d.setUint32(fArr + 8, s0, true);
-d.setUint32(fArr + 12, sl0, true);
-d.setUint32(fArr + 16, 3, true); // DEFECTS | SKELETON
-d.setUint32(fArr + 20, 0, true);
+d.setUint32(fArr + 0, FILE_SZ, true);
+d.setUint32(fArr + 4, 3, true); // DEFECTS | SKELETON
+d.setUint32(fArr + 8, 0, true);
+d.setUint32(fArr + 12, 0, true);
+d.setUint32(fArr + 16, p0, true);
+d.setUint32(fArr + 20, l0, true);
+d.setUint32(fArr + 24, s0, true);
+d.setUint32(fArr + 28, sl0, true);
 
-d.setUint32(fArr + FILE_SZ + 0, p1, true);
-d.setUint32(fArr + FILE_SZ + 4, l1, true);
-d.setUint32(fArr + FILE_SZ + 8, s1, true);
-d.setUint32(fArr + FILE_SZ + 12, sl1, true);
-d.setUint32(fArr + FILE_SZ + 16, 3, true);
-d.setUint32(fArr + FILE_SZ + 20, 0, true);
+d.setUint32(fArr + FILE_SZ + 0, FILE_SZ, true);
+d.setUint32(fArr + FILE_SZ + 4, 3, true);
+d.setUint32(fArr + FILE_SZ + 8, 0, true);
+d.setUint32(fArr + FILE_SZ + 12, 0, true);
+d.setUint32(fArr + FILE_SZ + 16, p1, true);
+d.setUint32(fArr + FILE_SZ + 20, l1, true);
+d.setUint32(fArr + FILE_SZ + 24, s1, true);
+d.setUint32(fArr + FILE_SZ + 28, sl1, true);
 
 // 2. Parse -> defect scan in 0-import WASM (per-file fallback for bad.py)
 const statP = ex.prism_alloc(4);

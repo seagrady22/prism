@@ -272,44 +272,155 @@ static TapeBuilder build_torture_tape() {
 
 } // namespace
 
-int main() {
-    TapeBuilder tb = build_torture_tape();
-    PrismAstTape t = tb.view(0);
-
-    // Baseline pass without injected OOM to count total allocations and confirm findings exist.
+static int sweep_defects_oom(const char* label, const PrismAstTape* t, size_t min_findings) {
     auto& st = prism::rt::test_oom_state();
     st = {false, 0, 0};
     PrismDefectBatchOut out{};
     out.struct_size = sizeof(out);
-    PrismStatus base = prism::ast_def::scan_python_defects_tape_one(&t, &out);
-    assert(base == PRISM_OK);
+    PrismStatus base = prism::ast_def::scan_python_defects_tape_one(t, &out);
     const size_t total_allocs = st.count;
     const size_t expected_count = out.count;
-    assert(expected_count >= 5);
     free_batch(&out);
+    if (base != PRISM_OK || total_allocs == 0 || expected_count < min_findings) {
+        std::fprintf(stderr, "[%s] bad baseline: status=%d allocs=%zu findings=%zu (min=%zu)\n",
+                     label, static_cast<int>(base), total_allocs, expected_count, min_findings);
+        return 1;
+    }
 
     size_t failures = 0;
     for (size_t i = 0; i < total_allocs; ++i) {
         st = {true, i, 0};
         out = {};
         out.struct_size = sizeof(out);
-        PrismStatus s = prism::ast_def::scan_python_defects_tape_one(&t, &out);
+        PrismStatus s = prism::ast_def::scan_python_defects_tape_one(t, &out);
         st.active = false;
         if (s != PRISM_ERR_NOMEM) {
-            std::fprintf(stderr, "OOM LEAK at alloc #%zu/%zu: got status=%d count=%zu (expected %zu)\n",
-                         i, total_allocs, static_cast<int>(s), out.count, expected_count);
+            std::fprintf(stderr, "[%s] OOM LEAK at alloc #%zu/%zu: got status=%d count=%zu (expected %zu)\n",
+                         label, i, total_allocs, static_cast<int>(s), out.count, expected_count);
             ++failures;
-        } else {
-            assert(out.items == nullptr && out.str_buf == nullptr && out.count == 0);
+        } else if (out.items != nullptr || out.str_buf != nullptr || out.count != 0 || out.str_len != 0) {
+            std::fprintf(stderr, "[%s] OOM DIRTY OUTPUT at alloc #%zu/%zu: items=%p str_buf=%p count=%zu str_len=%zu\n",
+                         label, i, total_allocs, static_cast<void*>(out.items), static_cast<void*>(out.str_buf),
+                         out.count, out.str_len);
+            ++failures;
         }
         free_batch(&out);
     }
     if (failures > 0) {
-        std::fprintf(stderr, "test_ast_tape_oom: FAILED (%zu/%zu alloc sites did not return PRISM_ERR_NOMEM)\n",
-                     failures, total_allocs);
+        std::fprintf(stderr, "[%s] FAILED (%zu/%zu alloc sites)\n", label, failures, total_allocs);
         return 1;
     }
-    std::printf("test_ast_tape_oom: ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM, baseline findings=%zu)\n",
-                total_allocs, total_allocs, expected_count);
+    std::printf("[%s] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM, baseline findings=%zu)\n",
+                label, total_allocs, total_allocs, expected_count);
     return 0;
+}
+
+static TapeBuilder build_sys_exc_and_unicode_tape() {
+    // Exercises: sys.exc_info() + `and`-guard + nullable annotation + long else branch + Unicode-folded tár_archive.extractall()
+    TapeBuilder b;
+    b.path = "pkg/sys_uni.py";
+    b.src = "import sys, tarfile\n"
+            "def f(x: 'int | None', cond):\n"
+            "    if cond:\n"
+            "        pass\n"
+            "    else:\n"
+            "        a=1;b=2;c=3;d=4;e=5;g=6\n"
+            "    if x is not None and sys.exc_info()[1] is not None:\n"
+            "        return x\n"
+            "    t\xC3\xA1r_archive.extractall(p)\n";
+    uint32_t s_sys = b.intern("sys");
+    uint32_t s_exc_info = b.intern("exc_info");
+    uint32_t s_f = b.intern("f");
+    uint32_t s_x = b.intern("x");
+    uint32_t s_cond = b.intern("cond");
+    uint32_t s_ann = b.intern("int | None");
+    uint32_t s_tar_u = b.intern("t\xC3\xA1r_archive");
+    uint32_t s_ea = b.intern("extractall");
+    uint32_t s_p = b.intern("p");
+    uint32_t s_a = b.intern("a");
+
+    uint32_t mod = b.node(PRISM_AST_MODULE, 1, 9);
+    uint32_t imp_sys = b.node(PRISM_AST_IMPORT, 1, 1);
+    uint32_t al_sys = b.node(PRISM_AST_ALIAS, 1, 1, s_sys);
+    b.set_children(imp_sys, {{al_sys, PRISM_ROLE_NAMES}});
+
+    // if cond: pass else: 6 assigns (forces role_children buffer growth on else)
+    uint32_t if1 = b.node(PRISM_AST_IF, 3, 6);
+    uint32_t cnd = b.node(PRISM_AST_NAME, 3, 3, s_cond, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    uint32_t ps1 = b.node(PRISM_AST_PASS, 4, 4);
+    std::vector<std::pair<uint32_t, uint8_t>> if1_ch = {{cnd, PRISM_ROLE_TEST}, {ps1, PRISM_ROLE_BODY}};
+    for (int k = 0; k < 6; ++k) {
+        uint32_t asg = b.node(PRISM_AST_ASSIGN, 6, 6);
+        uint32_t tgt = b.node(PRISM_AST_NAME, 6, 6, s_a, PRISM_NONE_U32, PRISM_NF_CTX_STORE);
+        uint32_t val = b.node(PRISM_AST_CONSTANT, 6, 6, PRISM_NONE_U32, PRISM_NONE_U32, PRISM_NF_CONST_INT | PRISM_NF_INT_FITS_I32, k);
+        b.set_children(asg, {{tgt, PRISM_ROLE_TARGETS}, {val, PRISM_ROLE_VALUE}});
+        if1_ch.push_back({asg, PRISM_ROLE_ORELSE});
+    }
+    b.set_children(if1, if1_ch);
+
+    // if x is not None and sys.exc_info()[1] is not None: return x
+    uint32_t if2 = b.node(PRISM_AST_IF, 7, 8);
+    uint32_t cmp_x = b.node(PRISM_AST_COMPARE, 7, 7);
+    uint32_t xn = b.node(PRISM_AST_NAME, 7, 7, s_x, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    uint32_t op_isnot1 = b.node(PRISM_AST_CMP_OP, 7, 7, PRISM_NONE_U32, PRISM_NONE_U32, 0, PRISM_CMPOP_ISNOT);
+    uint32_t none1 = b.node(PRISM_AST_CONSTANT, 7, 7, PRISM_NONE_U32, PRISM_NONE_U32, PRISM_NF_CONST_NONE);
+    b.set_children(cmp_x, {{xn, PRISM_ROLE_LEFT}, {op_isnot1, PRISM_ROLE_OPS}, {none1, PRISM_ROLE_COMPARATORS}});
+
+    uint32_t sys_n = b.node(PRISM_AST_NAME, 7, 7, s_sys, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    uint32_t sys_attr = b.node(PRISM_AST_ATTRIBUTE, 7, 7, s_exc_info);
+    b.set_children(sys_attr, {{sys_n, PRISM_ROLE_VALUE}});
+    uint32_t sys_call = b.node(PRISM_AST_CALL, 7, 7);
+    b.set_children(sys_call, {{sys_attr, PRISM_ROLE_FUNC}});
+    uint32_t idx1 = b.node(PRISM_AST_CONSTANT, 7, 7, PRISM_NONE_U32, PRISM_NONE_U32, PRISM_NF_CONST_INT | PRISM_NF_INT_FITS_I32, 1);
+    uint32_t sub = b.node(PRISM_AST_SUBSCRIPT, 7, 7);
+    b.set_children(sub, {{sys_call, PRISM_ROLE_VALUE}, {idx1, PRISM_ROLE_SLICE}});
+    uint32_t cmp_e = b.node(PRISM_AST_COMPARE, 7, 7);
+    uint32_t op_isnot2 = b.node(PRISM_AST_CMP_OP, 7, 7, PRISM_NONE_U32, PRISM_NONE_U32, 0, PRISM_CMPOP_ISNOT);
+    uint32_t none2 = b.node(PRISM_AST_CONSTANT, 7, 7, PRISM_NONE_U32, PRISM_NONE_U32, PRISM_NF_CONST_NONE);
+    b.set_children(cmp_e, {{sub, PRISM_ROLE_LEFT}, {op_isnot2, PRISM_ROLE_OPS}, {none2, PRISM_ROLE_COMPARATORS}});
+
+    uint32_t band = b.node(PRISM_AST_BOOL_OP, 7, 7, PRISM_NONE_U32, PRISM_NONE_U32, 0, PRISM_BOOLOP_AND);
+    b.set_children(band, {{cmp_x, PRISM_ROLE_VALUES}, {cmp_e, PRISM_ROLE_VALUES}});
+    uint32_t ret = b.node(PRISM_AST_RETURN, 8, 8);
+    uint32_t rx = b.node(PRISM_AST_NAME, 8, 8, s_x, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    b.set_children(ret, {{rx, PRISM_ROLE_VALUE}});
+    b.set_children(if2, {{band, PRISM_ROLE_TEST}, {ret, PRISM_ROLE_BODY}});
+
+    // tár_archive.extractall(p)
+    uint32_t ev = b.node(PRISM_AST_EXPR, 9, 9);
+    uint32_t tc = b.node(PRISM_AST_CALL, 9, 9);
+    uint32_t tnm = b.node(PRISM_AST_NAME, 9, 9, s_tar_u, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    uint32_t tat = b.node(PRISM_AST_ATTRIBUTE, 9, 9, s_ea);
+    uint32_t tp = b.node(PRISM_AST_NAME, 9, 9, s_p, PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    b.set_children(tat, {{tnm, PRISM_ROLE_VALUE}});
+    b.set_children(tc, {{tat, PRISM_ROLE_FUNC}, {tp, PRISM_ROLE_ARGS}});
+    b.set_children(ev, {{tc, PRISM_ROLE_VALUE}});
+
+    // def f(x: 'int | None', cond): ...
+    uint32_t fd = b.node(PRISM_AST_FUNCTION_DEF, 2, 9, s_f);
+    uint32_t args = b.node(PRISM_AST_ARGUMENTS, 2, 2);
+    uint32_t ax = b.node(PRISM_AST_ARG, 2, 2, s_x);
+    uint32_t ann_s = b.node(PRISM_AST_CONSTANT, 2, 2, s_ann, PRISM_NONE_U32, PRISM_NF_CONST_STR);
+    uint32_t ann_ev = b.node(PRISM_AST_NAME, 2, 2, b.intern("None"), PRISM_NONE_U32, PRISM_NF_CTX_LOAD);
+    b.set_children(ann_s, {{ann_ev, PRISM_ROLE_EVAL_ANN}});
+    b.set_children(ax, {{ann_s, PRISM_ROLE_ANNOTATION}});
+    uint32_t ac = b.node(PRISM_AST_ARG, 2, 2, s_cond);
+    b.set_children(args, {{ax, PRISM_ROLE_ARG_ARGS}, {ac, PRISM_ROLE_ARG_ARGS}});
+    b.set_children(fd, {{args, PRISM_ROLE_PARAM_ARGS}, {if1, PRISM_ROLE_BODY}, {if2, PRISM_ROLE_BODY}, {ev, PRISM_ROLE_BODY}});
+
+    b.set_children(mod, {{imp_sys, PRISM_ROLE_BODY}, {fd, PRISM_ROLE_BODY}});
+    return b;
+}
+
+int main() {
+    TapeBuilder tb1 = build_torture_tape();
+    PrismAstTape t1 = tb1.view(0);
+    int rc = sweep_defects_oom("torture1", &t1, 5);
+    TapeBuilder tb2 = build_sys_exc_and_unicode_tape();
+    PrismAstTape t2 = tb2.view(0);
+    rc |= sweep_defects_oom("torture2_sysexc_uni", &t2, 1);
+    if (rc == 0) {
+        std::printf("test_ast_tape_oom: ALL PASSED\n");
+    }
+    return rc;
 }
