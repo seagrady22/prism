@@ -1101,9 +1101,15 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _typed_id(text: str) -> str:
-    """Event ids use ``/`` on every platform, but Windows completes a typed path with ``\\``."""
-    return text.strip().replace("\\", "/") if os.name == "nt" else text.strip()
+def _typed_id(text: str, *, windows: bool | None = None) -> str:
+    """Event ids use ``/`` on every platform, and shells often prefix ``.\\`` or ``./``."""
+    out = text.strip()
+    use_windows = (os.name == "nt") if windows is None else windows
+    if use_windows:
+        out = out.replace("\\", "/")
+    while out.startswith("./"):
+        out = out[2:]
+    return out
 
 
 def _kinetics_main(argv: Sequence[str] | None = None) -> int:

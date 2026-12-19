@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from prism._safe_io import safe_collect_source_files
-from prism.cli import main
+from prism.cli import _typed_id, main
 
 
 def test_links_between_files_do_not_depend_on_the_path_separator(
@@ -23,12 +23,19 @@ def test_links_between_files_do_not_depend_on_the_path_separator(
     sources, _ = safe_collect_source_files(["pkg"], skip_dirs=frozenset(), allowed_suffixes={".py"})
     assert sorted(sources) == ["pkg/__init__.py", "pkg/app.py", "pkg/util.py"]
 
+    # PowerShell tab completion prepends ".\\" on Windows; POSIX shells often prefix "./".
+    assert _typed_id(r".\pkg\app.py::start", windows=True) == "pkg/app.py::start"
+    assert _typed_id(r"pkg\app.py::start", windows=True) == "pkg/app.py::start"
+    assert _typed_id("./pkg/app.py::start", windows=False) == "pkg/app.py::start"
+
     # A seed may be typed the way the shell completes it, or the way Prism prints it.
     typed = f"{Path('pkg', 'app.py')}::start"
-    for seed in (typed, "pkg/app.py::start"):
+    for seed in (typed, "pkg/app.py::start", "./pkg/app.py::start"):
         assert main(["lobe", "pkg", "--seed", seed, "--json"]) == 0
         report = json.loads(capsys.readouterr().out)["report"]
         assert report["missing_seed_ids"] == []
         assert "pkg/util.py::helper" in report["inflated_ids"] + report["sliced_ids"]
         assert main(["kinetics", "pkg", "--seed", seed, "--json"]) == 0
-        assert "pkg/app.py::start" in capsys.readouterr().out
+        kin = json.loads(capsys.readouterr().out)
+        assert kin["seed_matched"] is True
+        assert kin["impulse_response"]["seed_nodes"] == ["pkg/app.py::start"]
