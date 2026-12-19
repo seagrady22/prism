@@ -253,7 +253,7 @@ def _other_lex_rx(comment: str, string: str) -> re.Pattern[str]:
     """5. PowerShell, VB, batch, C#, SQL and others, whose comments and strings `prism._comments` knows."""
     return re.compile(
         rf"(?P<line_comment>{comment})|(?P<string>{string})|(?P<number>{_NUM_LIT_RX})"
-        r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>->|::|[^A-Za-z0-9_\"'`/#<@$;&|(:\n-]+|[\s\S])"
+        r"|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|(?P<other>->|::|[^A-Za-z0-9_\"'`/#<@$;&|(:\n\[\]-]+|[\s\S])"
     )
 
 
@@ -634,8 +634,12 @@ def _alpha_normalize_generic(
         if kind in ("block_comment", "line_comment"):
             if strip_comments:
                 comments_stripped += 1
-                if kind == "block_comment" and "\n" in tok:
+                if "\n" in tok:
                     out_parts.append("\n")
+                elif out_parts and (out_parts[-1][-1:].isalnum() or out_parts[-1][-1:] == "_") and m_idx + 1 < n_m:
+                    nxt_ch = matches[m_idx + 1].group(0)[:1]
+                    if nxt_ch.isalnum() or nxt_ch == "_":
+                        out_parts.append(" ")
                 continue
             out_parts.append(tok)
             continue

@@ -21,12 +21,12 @@ _COMMAND = rf"\$\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND})*\))*\)
 _SYNTAX: dict[str, tuple[str, str]] = {
     "powershell": (
         r"<#[\s\S]*?(?:#>|\Z)|(?<![\w$`])(?<!\$\{)#[^\n]*",
-        r"""@"[ \t\r]*\n[\s\S]*?\n"@|@'[ \t\r]*\n[\s\S]*?\n'@|'(?:''|[^'])*'"""
+        r"""@"[ \t\r]*\n(?:[\s\S]*?\n)??"@|@'[ \t\r]*\n(?:[\s\S]*?\n)??'@|'(?:''|[^'])*'"""
         rf"""|"(?:`[\s\S]|""|{_COMMAND}|\$(?!\()|[^"`$])*"|"(?:`[\s\S]|""|[^"`])*\"""",
     ),
     "vb": (r"'[^\n]*|(?<![^\s:])(?i:rem)\b[^\n]*", _DOUBLED),
-    "batch": (r"(?im:^[ \t@]*(?:rem\b|::)[^\n]*)|(?<=[&|(])[ \t]*(?i:rem)\b[^\n]*", r'"[^"\n]*"'),
-    "cs": (rf"//[^\n]*|{_BLOCK}", r'\$?@\$?"(?:""|[^"])*"|\${0,3}"""[\s\S]*?"""|\$?"(?:\\.|[^"\\\n])*"' + r"|'(?:\\[^\n']{1,9}|\\'|[^'\\\n])'"),
+    "batch": (r"(?im:^[ \t@]*(?:rem\b|::)[^\n]*)|(?<!\^[&|(])(?<=[&|(])[ \t]*(?i:rem)\b[^\n]*", r'"[^"\n]*"'),
+    "cs": (rf"//[^\n]*|{_BLOCK}", r'\$?@\$?"(?:""|[^"])*"|\${0,3}(?P<q>"{3,})[\s\S]*?(?P=q)|\$?"(?:\\.|[^"\\\n])*"' + r"|'(?:\\[^\n']{1,9}|\\'|[^'\\\n])'"),
     "shell": (r"(?<![^\s;|&()])#[^\n]*", r'"(?:\\.|[^"\\\n])*"' + r"|'[^'\n]*'"),
     "hash": (r"(?<![^\s;|&(),}\]])#[^\n]*", rf'"""[\s\S]*?"""|{_ESCAPED}'),
     "sql": (rf"--[^\n]*|{_BLOCK}", r"'(?:''|[^'])*'|" + _DOUBLED),
@@ -49,13 +49,17 @@ _LANGUAGE: dict[str, str] = {
     for suffix in suffixes.split()
 }
 _VB_CLASS_RX = re.compile(r"(?im)^[ \t]*(?:Attribute VB_|End (?:Sub|Function|Property|If)\b)")
+_NOT_VB_CLASS_RX = re.compile(
+    r"(?im)^[ \t]*(?:\\(?:ProvidesClass|NeedsTeXFormat|LoadClass)\b"
+    r"|(?:(?:public|global|private|virtual|abstract|with\s+sharing|without\s+sharing|inherited\s+sharing)\s+)+class\b)"
+)
 
 
 def comment_and_string(path: str, text: str) -> tuple[str, str] | None:
     """The patterns for a comment and for a string in the language of `path`, or None for languages like C, Python or Rust."""
     suffix = os.path.splitext(path)[1].lower()
     language = _LANGUAGE.get(suffix)
-    if suffix == ".cls" and _VB_CLASS_RX.search(text):  # the ending also belongs to LaTeX and Salesforce
+    if suffix == ".cls" and _VB_CLASS_RX.search(text) and not _NOT_VB_CLASS_RX.search(text):  # the ending also belongs to LaTeX and Salesforce
         language = "vb"
     return _SYNTAX[language] if language else None
 
@@ -65,9 +69,26 @@ def _either_rx(comment: str, string: str) -> re.Pattern[str]:
     return re.compile(rf"(?P<comment>{comment})|(?P<string>{string})")
 
 
+@functools.lru_cache(maxsize=None)
+def _comment_rx(comment: str) -> re.Pattern[str]:
+    return re.compile(comment)
+
+
+def is_comment_only(stripped_line: str, comment_pattern: str) -> bool:
+    """Return True only when `stripped_line` consists entirely of comment(s) and whitespace."""
+    return bool(stripped_line.strip()) and not _comment_rx(comment_pattern).sub("", stripped_line).strip()
+
+
 def without_comments_and_strings(text: str, path: str, *, string: str = " ") -> str | None:
     """`text` with the same number of lines, without comments and with `string` for each string. None: see above."""
     found = comment_and_string(path, text)
     if found is None:
         return None
-    return _either_rx(*found).sub(lambda m: ("" if m.lastgroup == "comment" else string) + "\n" * m.group().count("\n"), text)
+
+    def _repl(m: re.Match[str]) -> str:
+        newlines = m.group().count("\n")
+        if m.lastgroup == "comment":
+            return "\n" * newlines if newlines else " "
+        return string + "\n" * newlines
+
+    return _either_rx(*found).sub(_repl, text)

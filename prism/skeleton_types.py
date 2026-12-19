@@ -17,7 +17,7 @@ import re
 import tokenize
 from typing import Any, Callable, Sequence
 
-from prism._comments import comment_and_string
+from prism._comments import comment_and_string, is_comment_only
 
 __all__ = [
     "SkeletonEvent",
@@ -355,16 +355,16 @@ _DASH_COMMENT_SUFFIXES: frozenset[str] = frozenset(
 )
 
 
-def is_comment_line(stripped_line: str, path: str = "") -> bool:
+def is_comment_line(stripped_line: str, path: str = "", *, source: str = "") -> bool:
     """Return True only when `stripped_line` is a genuine whole-line comment for `path`'s language.
 
     Never discards `*` (C/C++ pointer dereference `*out = 0;`) or `#` on C/C++ (`#if`/`#define`)
     or `--` on C/C++/JS (`--refs;`).
     """
     suf = Path(path).suffix.lower() if path else ""
-    syntax = comment_and_string(path, stripped_line)
+    syntax = comment_and_string(path, source or stripped_line)
     if syntax is not None:
-        return re.match(syntax[0], stripped_line) is not None
+        return is_comment_only(stripped_line, syntax[0])
     if suf in _HASH_COMMENT_SUFFIXES:
         return stripped_line.startswith("#")
     if suf in _SLASH_COMMENT_SUFFIXES:

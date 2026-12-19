@@ -363,16 +363,17 @@ def evaluate_gut_feeling(
 from prism.skeleton_types import is_comment_line as _is_line_comment
 
 
-def _normalize_body(text: str, path: str = "") -> str:
+def _normalize_body(text: str, path: str = "", *, source: str = "") -> str:
     """Indentation- and semantics-preserving canonical body representation (comments ignored per language)."""
     from prism.skeleton_types import split_source_lines
 
+    ctx = source or text
     kept: list[str] = []
     for ln in split_source_lines(text):
         stripped = ln.strip()
         if not stripped:
             continue
-        if _is_line_comment(stripped, path):
+        if _is_line_comment(stripped, path, source=ctx):
             continue
         # Preserve leading indentation (critical for Python/YAML/Makefile control flow!)
         indent_len = len(ln) - len(ln.lstrip(" \t"))
@@ -405,7 +406,7 @@ def compute_node_ids(
             lines_cache[ev.path] = split_source_lines(sources_by_path.get(ev.path, ""))
         lines = lines_cache[ev.path]
         snippet = "\n".join(lines[max(0, ev.start_line - 1) : min(len(lines), ev.end_line)])
-        norm = _normalize_body(snippet, path=ev.path)
+        norm = _normalize_body(snippet, path=ev.path, source=sources_by_path.get(ev.path, ""))
         digest = hashlib.sha256(f"{ev.kind}\0{norm}".encode("utf-8", errors="replace")).hexdigest()[:12]
         event_node_ids[ev.event_id] = digest
         per_file[ev.path].append((ev.event_id, digest))

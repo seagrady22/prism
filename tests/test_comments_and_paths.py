@@ -143,3 +143,50 @@ def test_the_ending_cls_belongs_to_three_languages() -> None:
 def test_languages_like_c_and_python_are_left_to_their_own_patterns() -> None:
     for name in ("a.py", "a.js", "a.ts", "a.rs", "a.c", "a.go", "a.java", "a.md", "Makefile", ""):
         assert comment_and_string(name, "x") is None
+
+
+def test_empty_powershell_here_strings_and_inline_block_comments() -> None:
+    from prism.skeleton_types import is_comment_line
+
+    for sep in ("\n", "\r\n"):
+        ps = f'function F {{\n  $a = @"{sep}"@\n  if ($secretTotal) {{ return 1 }}\n  $b = @"{sep}ok{sep}"@\n}}\n'
+        cleaned = without_comments_and_strings(ps, "a.ps1")
+        assert cleaned is not None and "secretTotal" in cleaned and "return 1" in cleaned
+        assert "secretTotal" not in alpha_normalize_source(ps, "a.ps1").blind_source
+
+    assert not is_comment_line("/* doc */ x = 1;", "a.cs")
+    assert not is_comment_line("<# doc #> Get-Total", "a.ps1")
+    assert not is_comment_line("--[[ doc ]] return x", "a.lua")
+    assert not is_comment_line("/* doc */ SELECT 1;", "a.sql")
+    assert is_comment_line("/* doc */   ", "a.cs")
+    assert is_comment_line("<# unclosed", "a.ps1")
+
+    # Inline block comments keep adjacent tokens separated and multiline comments preserve line breaks
+    assert "return" in (without_comments_and_strings("return--[[x]]eval()", "a.lua") or "").split()
+    assert "SELECT" in (without_comments_and_strings("SELECT/*c*/id", "a.sql") or "").split()
+    cs_blind = alpha_normalize_source("int/* a\n */value;\n", "a.cs").blind_source
+    assert "int\n" in cs_blind and "intv" not in cs_blind
+    cs_inline = alpha_normalize_source("int/* a */value;\n", "a.cs").blind_source
+    assert "int " in cs_inline and "intv" not in cs_inline
+
+    # Lua long bracket strings, C# 4-quote raw strings, batch escaped ^&, and VB/Apex .cls context
+    lua_src = "s = [[hello -- note]]; secretCall(x)\n"
+    lua_blind = alpha_normalize_source(lua_src, "a.lua").blind_source
+    assert "[[hello -- note]]" in lua_blind and "secretCall" not in lua_blind
+
+    cs_raw = 'var s = """"a """ eval(x) b""""; secretCall();\n'
+    assert not any(_extract_epitope_line_positions(cs_raw, "a.cs").values())
+    assert '""""a """ eval(x) b""""' in alpha_normalize_source(cs_raw, "a.cs").blind_source
+
+    assert "rem text" in (without_comments_and_strings("echo a ^& rem text\n", "a.cmd") or "")
+
+    apex_cls = "public class Foo {\n  /*\n  End If\n  */\n  String x = 'ok';\n}\n"
+    assert comment_and_string("Foo.cls", apex_cls) is None
+
+    cls_without = VB.format(note="")
+    cls_with = VB.format(note=f"    ' {NOTE}\n")
+    ids = []
+    for text in (cls_without, cls_with):
+        ev = max(extract_skeleton(text, "Orders.cls"), key=lambda e: e.end_line - e.start_line)
+        ids.append(compute_node_ids([ev], {"Orders.cls": text})[0][ev.event_id])
+    assert ids[0] == ids[1]
