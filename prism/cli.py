@@ -25,7 +25,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, read_text_file
+from prism._safe_io import _utf8_output, git_problem, read_text_file
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import assess_security_posture, scan_python_defects
 from prism.guard_tallies import GuardLedger
@@ -579,6 +579,12 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
         help="Exit with status 1 if any critical scar is detected (CI gate mode)",
     )
     args = ap.parse_args(list(argv) if argv is not None else None)
+    try:
+        exists = Path(args.path).exists()
+    except OSError as exc:
+        ap.error(f"cannot access {args.path}: {exc}")
+    if not exists:
+        ap.error(f"no such file or folder: {args.path}")
 
     report = run_repo_xray(
         args.path,
@@ -644,16 +650,22 @@ def _timelapse_main(argv: Sequence[str]) -> int:
     ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
     args = ap.parse_args(list(argv))
 
+    problems = [git_problem(args.repo, sha) for sha in args.fix_shas or ["HEAD"]]
+    if all(problems):
+        ap.error(problems[0])
     if args.file_path and args.symbol:
-        reports = [
-            trace_security_timelapse(
-                args.repo,
-                args.file_path,
-                args.symbol,
-                fix_shas=args.fix_shas,
-                max_commits=max(1, args.max_commits),
-            )
-        ]
+        try:
+            reports = [
+                trace_security_timelapse(
+                    args.repo,
+                    args.file_path,
+                    args.symbol,
+                    fix_shas=args.fix_shas,
+                    max_commits=max(1, args.max_commits),
+                )
+            ]
+        except ValueError as exc:
+            ap.error(str(exc))
     elif args.fix_shas:
         reports = trace_commit_timelapses(
             args.repo,
@@ -663,6 +675,8 @@ def _timelapse_main(argv: Sequence[str]) -> int:
         )
     else:
         ap.error("Provide either (--file and --symbol) or at least one --fix <sha>.")
+    if not reports:
+        print("No changed Python function to trace.", file=sys.stderr)
 
     if args.as_json:
         print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
@@ -1590,6 +1604,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw or raw[0] in ("-h", "--help", "help"):
         _print_help()
+        return 0
+    if raw[0] in ("-V", "--version"):
+        from prism.mcp_server import SERVER_VERSION  # the package itself imports this file, so this would be a cycle
+
+        print(f"prism {SERVER_VERSION}")
         return 0
 
     cmd, rest = raw[0], raw[1:]
