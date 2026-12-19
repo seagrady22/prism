@@ -18,13 +18,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, read_text_file
+from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, files_named_in, read_text_file
 from prism.bio_primitives import audit_stop_brake_survival, score_diff_blast_radius
 from prism.dsp_fx import (
     _PROSE_BACKTICK_RX,
     _PROSE_FILE_RX,
     _PROSE_NEG_BOUND_RX,
-    _PROSE_PATH_RX,
     vocoder_cross_synth,
 )
 from prism.skeleton import estimate_tokens, extract_file_skeleton
@@ -88,7 +87,7 @@ def lint_prompt(
     tokens = estimate_tokens(text) if text else 0
 
     # Slot 1: Anchor (Sidechain Key) — file paths, filenames, backticked symbols, or surface
-    paths = sorted({m.group(1) for m in _PROSE_PATH_RX.finditer(text)})
+    paths = sorted(set(files_named_in(text)))
     files = sorted({m.group(1) for m in _PROSE_FILE_RX.finditer(text)})
     symbols = sorted({m.group(1) for m in _PROSE_BACKTICK_RX.finditer(text)})
     has_surface = bool(_SURFACE_RX.search(text))
