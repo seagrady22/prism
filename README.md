@@ -57,6 +57,8 @@ codex mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-
 prism mcp-config --client cursor --root .
 # VS Code with Copilot: prints JSON for .mcp.json
 prism mcp-config --client vscode --root .
+# Visual Studio: prints JSON for .vs\mcp.json in the solution folder
+prism mcp-config --client visualstudio --root .
 ```
 
 On Windows, PowerShell needs quotes around the dashes: `claude mcp add prism "--" uvx ...`. In cmd, also write `%CD%` for `$(pwd)`. Or run `prism mcp-config` and paste the line it prints, which works in both.

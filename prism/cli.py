@@ -549,10 +549,10 @@ def render_mcp_config(
     claude_cmd = _paste_line(["claude", "mcp", "add", "prism", "--", cmd, *args])
     codex_cmd = _paste_line(["codex", "mcp", "add", "prism", "--", cmd, *args])
 
-    mcp_json = json.dumps(
-        {"mcpServers": {"prism": {"command": cmd, "args": args}}},
-        indent=2,
-    )
+    server = {"command": cmd, "args": args}
+    mcp_json = json.dumps({"mcpServers": {"prism": server}}, indent=2)
+    copilot_json = json.dumps({"mcpServers": {"prism": {"type": "stdio", **server, "tools": ["*"]}}}, indent=2)
+    visual_studio_json = json.dumps({"servers": {"prism": {"type": "stdio", **server}}}, indent=2)
     codex_toml = (
         "[mcp_servers.prism]\n"
         f"command = {json.dumps(cmd, ensure_ascii=False)}\n"
@@ -564,8 +564,13 @@ def render_mcp_config(
         return claude_cmd
     if client == "codex":
         return f"{codex_cmd}\n\n# Or add to ~/.codex/config.toml:\n{codex_toml}"
-    if client in ("cursor", "vscode", "antigravity", "json"):
+    if client == "vscode":
+        return copilot_json
+    if client == "visualstudio":
+        return visual_studio_json
+    if client in ("cursor", "antigravity", "json"):
         return mcp_json
+    visual_studio = f"\n# 5. Visual Studio (.vs\\mcp.json in the solution folder)\n{visual_studio_json}\n" if os.name == "nt" else ""
     return (
         "# 1. Claude Code (one-line CLI install)\n"
         f"{claude_cmd}\n\n"
@@ -573,8 +578,11 @@ def render_mcp_config(
         f"{codex_cmd}\n\n"
         "#    Or in ~/.codex/config.toml:\n"
         f"{codex_toml}\n\n"
-        "# 3. Cursor (.cursor/mcp.json), VS Code with Copilot (.mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
-        f"{mcp_json}\n"
+        "# 3. Cursor (.cursor/mcp.json), Antigravity, Windsurf, or Claude Desktop\n"
+        f"{mcp_json}\n\n"
+        "# 4. VS Code with Copilot (.mcp.json)\n"
+        f"{copilot_json}\n"
+        f"{visual_studio}"
     )
 
 
@@ -628,12 +636,12 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
 def _mcp_config_main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="prism mcp-config",
-        description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, VS Code, and Antigravity.",
+        description="Print ready-to-paste MCP server setup for Claude Code, Codex CLI, Cursor, VS Code, Visual Studio, and Antigravity.",
     )
     ap.add_argument("--root", action="append", help="Workspace root directory (repeatable, defaults to .)")
     ap.add_argument(
         "--client",
-        choices=("all", "claude", "codex", "cursor", "vscode", "antigravity", "json"),
+        choices=("all", "claude", "codex", "cursor", "vscode", "visualstudio", "antigravity", "json"),
         default="all",
     )
     ap.add_argument(
