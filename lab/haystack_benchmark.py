@@ -695,7 +695,7 @@ def run_haystack_live_showdown(
             "v14_lambdaphone": ctx_v14,
         }
 
-        py = sys.executable
+        py = f'"{sys.executable}"'
         out_sets = [
             OutputSetSpec(name="O0_public", verify_cmd=f"{py} -m pytest -q tests/test_ops_public.py"),
             OutputSetSpec(
