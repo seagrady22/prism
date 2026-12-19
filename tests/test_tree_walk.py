@@ -5,6 +5,7 @@ import ast
 from collections import Counter
 import gc
 from pathlib import Path
+import weakref
 
 import pytest
 
@@ -42,17 +43,45 @@ def test_the_scan_asks_a_node_for_its_children_only_once(monkeypatch: pytest.Mon
 
 def test_what_is_remembered_goes_away_with_the_tree() -> None:
     """The MCP server runs for days. It must not have to wait for the garbage collector here."""
-
-    def left() -> int:
-        return sum(isinstance(thing, ast.Name) and thing.id == "only_in_this_test" for thing in gc.get_objects())
-
+    was_enabled = gc.isenabled()
     gc.disable()
     try:
         tree = ast.parse("def pay(hours):\n    return only_in_this_test + hours\n" * 5)
+        refs = [
+            weakref.ref(n)
+            for n in _tree_walk.walk(tree)
+            if isinstance(n, ast.Name) and n.id == "only_in_this_test"
+        ]
         for node in _tree_walk.walk(tree):
             list(_tree_walk.walk(node))
-        assert left() == 5
+        assert len(refs) == 5 and all(r() is not None for r in refs)
         del tree, node
-        assert left() == 0
+        assert all(r() is None for r in refs)
     finally:
-        gc.enable()
+        if was_enabled:
+            gc.enable()
+
+
+def test_singletons_are_not_mutated_and_readonly_nodes_still_walk() -> None:
+    tree = ast.parse("x = a + b")
+    for node in _tree_walk.walk(tree):
+        list(_tree_walk.walk(node))
+
+    load_ctx = tree.body[0].value.left.ctx  # type: ignore[attr-defined]
+    add_op = tree.body[0].value.op  # type: ignore[attr-defined]
+    assert not hasattr(load_ctx, "_prism_children") and not hasattr(load_ctx, "_prism_below")
+    assert not hasattr(add_op, "_prism_children") and not hasattr(add_op, "_prism_below")
+
+    class _ReadOnly(ast.AST):
+        _fields = ("child",)
+
+        def __init__(self, child: ast.AST) -> None:
+            object.__setattr__(self, "child", child)
+
+        def __setattr__(self, name: str, value: object) -> None:
+            raise AttributeError("read-only")
+
+    leaf = ast.Constant(1)
+    readonly = _ReadOnly(leaf)
+    assert list(_tree_walk.iter_child_nodes(readonly)) == [leaf]
+    assert list(_tree_walk.walk(readonly)) == [readonly, leaf]
