@@ -32,6 +32,8 @@ _READ_CHUNK_BYTES: int = 65536
 
 # Start a git command with this to read file names from it. Otherwise git writes été.py as "\303\251t\303\251.py".
 GIT_PLAIN_NAMES: tuple[str, ...] = ("git", "-c", "core.quotepath=false")
+# A diff that looks the same whatever the person's own git settings are.
+GIT_PLAIN_DIFF: tuple[str, ...] = ("diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:

@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _utf8_output
 from prism._workers import find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
@@ -311,7 +311,7 @@ def build_prism_context_block(
 
 def _git_diff_stats(worktree: Path) -> tuple[str, tuple[str, ...], int, int]:
     diff_txt = subprocess.check_output(
-        [*GIT_PLAIN_NAMES, "-C", str(worktree), "diff", "--no-color"],
+        [*GIT_PLAIN_NAMES, "-C", str(worktree), *GIT_PLAIN_DIFF],
         encoding="utf-8",
         errors="replace",
     )
@@ -370,7 +370,7 @@ def compute_patch_delta(
         return {}
     try:
         gold_diff = subprocess.check_output(
-            [*GIT_PLAIN_NAMES, "-C", str(repo), "diff", "--no-color", base_commit, gold_commit],
+            [*GIT_PLAIN_NAMES, "-C", str(repo), *GIT_PLAIN_DIFF, base_commit, gold_commit],
             encoding="utf-8",
             errors="replace",
         )
@@ -609,8 +609,13 @@ def _materialize_hermetic_snapshot(
             target.unlink(missing_ok=True)
 
     subprocess.run(["git", "-C", str(dest), "init", "-q"], check=True)
-    subprocess.run(["git", "-C", str(dest), "config", "user.email", "replay@prism.local"], check=True)
-    subprocess.run(["git", "-C", str(dest), "config", "user.name", "Prism Replay"], check=True)
+    for key, value in (
+        ("user.email", "replay@prism.local"),
+        ("user.name", "Prism Replay"),
+        ("commit.gpgsign", "false"),  # the person's key is not for this user
+        ("core.hooksPath", "/dev/null"),  # nor are their hooks
+    ):
+        subprocess.run(["git", "-C", str(dest), "config", key, value], check=True)
     subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(dest), "commit", "-q", "--no-verify", "-m", "prism replay base"], check=True)
 
@@ -1073,7 +1078,7 @@ def _build_stage2_reset_prompt(
     """Build a fresh-context Stage-2 continuation prompt from Stage 1's State-Packet Reset + optional Prism map."""
     try:
         diff_stat = subprocess.check_output(
-            [*GIT_PLAIN_NAMES, "-C", str(wt_dir), "diff", "--stat"], encoding="utf-8", errors="replace"
+            [*GIT_PLAIN_NAMES, "-C", str(wt_dir), *GIT_PLAIN_DIFF, "--stat"], encoding="utf-8", errors="replace"
         ).strip()
     except subprocess.CalledProcessError:
         diff_stat = ""
