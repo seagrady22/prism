@@ -25,6 +25,8 @@ pip install -e ".[dev,lab]"
 pytest -q tests lab/tests
 ```
 
+On Windows, write `py` for `python3` everywhere in this guide, and activate the environment with `.venv\Scripts\activate`. In PowerShell, put a command whose lines end in `\` on one line.
+
 | Tier | Package Extra | Runtime Dependencies | What You Get |
 |---|---|---|---|
 | **Core** | `pip install -e .` | **None** (Python 3.10+ stdlib only) | `prism.skeleton`, `prism.bands`, `prism.hub`, `python3 -m prism` |
