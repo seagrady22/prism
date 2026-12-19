@@ -16,15 +16,23 @@ _ESCAPED_ANYWHERE = r'(?<!\\)"(?:\\.|[^"\\\n])*"' + r"|(?<!\\)'(?:\\.|[^'\\\n])*
 _DOUBLED = r'"(?:""|[^"\n])*"'
 _BLOCK = r"/\*[\s\S]*?(?:\*/|\Z)"
 # A PowerShell string may hold a command with strings of its own: "from $(Get-Date -Format "yyyy")"
-_IN_COMMAND = r"""[^()"'`]|`[\s\S]|"[^"`]*"|'[^']*'"""
+# Without an end it goes on to the end of the file, for PowerShell too
+_HERE_STRING = r"""@"[ \t\r]*\n(?:(?!"@)[^\n]*(?:\n|\Z))*(?:"@|\Z)|@'[ \t\r]*\n(?:(?!'@)[^\n]*(?:\n|\Z))*(?:'@|\Z)"""
+_IN_COMMAND = rf"""{_HERE_STRING}|@(?!["'][ \t\r]*\n)|[^()"'`@]|`[\s\S]|"(?:[^"`]|`[\s\S])*"|'[^']*'"""
 _COMMAND = rf"\$\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND}|\((?:{_IN_COMMAND})*\))*\))*\)"
+# Also a here-string: `$(if ($new) { @"`. One that never ends is given up soon, or a file full of them would take minutes
+_HERE_STRING_WITH_COMMANDS = (
+    r"""@"[ \t\r]*\n(?:(?!"@)[^\n$`]*(?:(?:"""
+    + _COMMAND.removesuffix(r"*\)")
+    + r"""{0,400}\)|\$(?!\()|`(?:[^\n]|(?=\n|\Z)))[^\n$`]*)*(?:\n|\Z))*(?:"@|\Z)"""
+)
 
 # Comment and string of each language. In PowerShell, VB, batch and SQL a backslash is a letter like any other: "C:\Temp\" ends there
 _SYNTAX: dict[str, tuple[str, str]] = {
     "powershell": (
         r"<#[\s\S]*?(?:#>|\Z)|(?<![\w$`])(?<!\$\{)#[^\n]*",
-        r"""@"[ \t\r]*\n(?:[\s\S]*?\n)??"@|@'[ \t\r]*\n(?:[\s\S]*?\n)??'@|'(?:''|[^'])*'"""
-        rf"""|"(?:`[\s\S]|""|{_COMMAND}|\$(?!\()|[^"`$])*"|"(?:`[\s\S]|""|[^"`])*\"""",
+        rf"""{_HERE_STRING_WITH_COMMANDS}|{_HERE_STRING}|'(?:''|[^'])*'"""
+        rf"""|(?<!`)"(?:`[\s\S]|""|{_COMMAND}|\$(?!\()|[^"`$])*"|(?<!`)"(?:`[\s\S]|""|[^"`])*\"""",
     ),
     "vb": (r"'[^\n]*|(?<![^\s:])(?i:rem)\b[^\n]*", _DOUBLED),
     "batch": (r"(?im:^[ \t@]*(?:rem\b|::)[^\n]*)|(?<!\^[&|(])(?<=[&|(])[ \t]*(?i:rem)\b[^\n]*", r'"[^"\n]*"'),
