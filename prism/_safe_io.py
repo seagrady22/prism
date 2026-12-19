@@ -580,7 +580,20 @@ def files_below(
 
 def _notes_folders(note: Callable[[str], object], base: Path) -> Callable[[OSError], object]:
     """An ``onerror`` for a walk in ``base``: ``note`` gets the name of each folder that can't be listed, like ``src/shut/``."""
-    return lambda exc: note(f"{Path(exc.filename).relative_to(base).as_posix()}/") if exc.filename else None
+    def _record(exc: OSError) -> None:
+        if not exc.filename:
+            return
+        p = Path(os.fsdecode(exc.filename))
+        try:
+            rel = p.relative_to(base)
+        except ValueError:
+            try:
+                rel = p.resolve().relative_to(base.resolve())
+            except (OSError, ValueError):
+                rel = p
+        s = rel.as_posix()
+        note(s if s.endswith("/") else f"{s}/")
+    return _record
 
 
 def _first_names(names: Sequence[str]) -> str:
@@ -608,7 +621,7 @@ def safe_collect_source_files(
 
     def _walk_err(err: OSError) -> None:
         bad_p = getattr(err, "filename", None)
-        unreadable_paths.append(f"{Path(bad_p)} ({type(err).__name__})" if bad_p else str(err))
+        unreadable_paths.append(f"{Path(os.fsdecode(bad_p))} ({type(err).__name__})" if bad_p else str(err))
 
     for raw_p in paths:
         if isinstance(raw_p, (bytes, bytearray)):
@@ -664,4 +677,4 @@ def safe_collect_source_files(
         else:
             unreadable_paths.append(f"{raw_p} (not a regular file or directory)")
 
-    return sources, unreadable_paths
+    return sources, list(dict.fromkeys(unreadable_paths))

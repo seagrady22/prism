@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import sys
 import time
 from typing import Any, Mapping, Sequence
@@ -128,17 +129,22 @@ def _collect_xray_sources(
     """The files to look at, at most ``max_files`` from all over the project. ``left_out`` notes what it passes over."""
     left = _nothing_left_out() if left_out is None else left_out
     cands: list[Path] = []
-    if root.is_file():
+    try:
+        st_root = root.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError:
+        left["unreadable"].append(root.name or root.as_posix())
+        left["too_large"][:] = sorted(set(left["too_large"]))
+        left["unreadable"][:] = sorted(set(left["unreadable"]))
+        return {}
+    if stat.S_ISREG(st_root.st_mode):
         base = root.parent
-        try:
-            sz = root.stat().st_size
-        except OSError:
-            left["unreadable"].append(root.relative_to(base).as_posix())
-        else:
-            if sz > max_file_bytes:
-                left["too_large"].append(root.relative_to(base).as_posix())
-            elif sz:
-                cands = [root]
+        sz = st_root.st_size
+        if sz > max_file_bytes:
+            left["too_large"].append(root.relative_to(base).as_posix())
+        elif sz:
+            cands = [root]
     else:
         base = root
         for dirpath, dirnames, filenames in walk_folders(root, _notes_folders(left["unreadable"].append, base)):
@@ -190,8 +196,8 @@ def _collect_xray_sources(
             out[rel] = read_text_file(fp)
         except OSError:
             left["unreadable"].append(rel)
-    left["too_large"].sort()
-    left["unreadable"].sort()
+    left["too_large"][:] = sorted(set(left["too_large"]))
+    left["unreadable"][:] = sorted(set(left["unreadable"]))
     return out
 
 
@@ -656,11 +662,11 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
     )
     args = ap.parse_args(list(argv) if argv is not None else None)
     try:
-        exists = Path(args.path).exists()
+        Path(args.path).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        ap.error(f"no such file or folder: {args.path}")
     except OSError as exc:
         ap.error(f"cannot access {args.path}: {exc}")
-    if not exists:
-        ap.error(f"no such file or folder: {args.path}")
 
     report = run_repo_xray(
         args.path,
@@ -986,11 +992,11 @@ def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
     left_out = _nothing_left_out()
     for root in args.paths:
         try:
-            exists = root.exists()
+            root.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            parser.error(f"no such file or folder: {root}")
         except OSError as exc:
             parser.error(f"cannot access {root}: {exc}")
-        if not exists:
-            parser.error(f"no such file or folder: {root}")
         sources = _collect_xray_sources(root, max_files=max(1, args.max_files), left_out=left_out)
         for rel, src in sources.items():
             all_findings.extend(audit_source_phase_delta(src, rel, min_delta=args.min_delta))
@@ -1118,15 +1124,17 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     for raw_p in args.paths:
         try:
-            exists = Path(raw_p).exists()
+            Path(raw_p).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            parser.error(f"path not found: {raw_p}")
         except OSError as exc:
             print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
             return 1
-        if not exists:
-            parser.error(f"path not found: {raw_p}")
     if args.binary:
         try:
-            bin_ok = Path(args.binary).is_file()
+            bin_ok = stat.S_ISREG(Path(args.binary).stat().st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            bin_ok = False
         except OSError as exc:
             print(f"error: unreadable input path(s): {exc.filename or args.binary} ({type(exc).__name__})", file=sys.stderr)
             return 1
@@ -1147,6 +1155,18 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _require_paths_accessible(paths: Sequence[str], parser: argparse.ArgumentParser) -> bool:
+    for raw_p in paths:
+        try:
+            Path(raw_p).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            parser.error(f"path not found: {raw_p}")
+        except OSError as exc:
+            print(f"error: unreadable input path(s): {exc.filename or raw_p} ({type(exc).__name__})", file=sys.stderr)
+            return False
+    return True
+
+
 def _print_unreadable(rep: Mapping[str, Any]) -> None:
     if unreadable := rep.get("unreadable_paths"):
         print(f"\nNot looked at: {_first_names(unreadable)}")
@@ -1163,9 +1183,8 @@ def _topology_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=10, help="Maximum waveguide seams to report (default: 10).")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    for raw_p in args.paths:
-        if not Path(raw_p).exists():
-            parser.error(f"path not found: {raw_p}")
+    if not _require_paths_accessible(args.paths, parser):
+        return 1
     if args.top < 1:
         parser.error("--top must be >= 1")
     rep = analyze_paths_topology(args.paths, top_k=args.top)
@@ -1191,9 +1210,8 @@ def _thermo_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=10, help="Maximum entries per section to report (default: 10).")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    for raw_p in args.paths:
-        if not Path(raw_p).exists():
-            parser.error(f"path not found: {raw_p}")
+    if not _require_paths_accessible(args.paths, parser):
+        return 1
     if args.top < 1:
         parser.error("--top must be >= 1")
     rep = analyze_paths_thermo(args.paths, top_k=args.top)
@@ -1220,9 +1238,8 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=12, help="Maximum entries per section to report (default: 12).")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    for raw_p in args.paths:
-        if not Path(raw_p).exists():
-            parser.error(f"path not found: {raw_p}")
+    if not _require_paths_accessible(args.paths, parser):
+        return 1
     if args.min_ops < 1:
         parser.error("--min-ops must be >= 1")
     if args.top < 1:

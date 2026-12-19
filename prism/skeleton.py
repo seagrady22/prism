@@ -31,7 +31,9 @@ import argparse
 import ast
 import hashlib
 import math
+import os
 import re
+import stat
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
@@ -1987,12 +1989,21 @@ class FrozenPrefixSession:
 
 
 def _is_sensitive_file(path: Path) -> bool:
-    name = path.name.lower()
-    return (
-        name in _SENSITIVE_NAMES
-        or name.startswith(".env.")
-        or path.suffix.lower() in _SENSITIVE_SUFFIXES
-    )
+    for part in path.parts:
+        low = part.lower()
+        if (
+            low in _SENSITIVE_NAMES
+            or low.startswith(".env.")
+            or Path(low).suffix in _SENSITIVE_SUFFIXES
+        ):
+            return True
+    return False
+
+
+def _is_blocked_path(path: Path) -> bool:
+    from prism.security_gate import _matches_deny_list
+
+    return _is_sensitive_file(path) or _matches_deny_list(str(path))
 
 
 def _walk(path: Path, skipped: Callable[[str, OSError | str], object] = lambda name, why: None) -> Iterator[Path]:
@@ -2000,21 +2011,21 @@ def _walk(path: Path, skipped: Callable[[str, OSError | str], object] = lambda n
 
     `skipped` gets the name of what is too large or can't be read, with the reason.
     """
-    from prism.security_gate import _matches_deny_list
-
-    def _is_blocked(p: Path) -> bool:
-        return _is_sensitive_file(p) or _matches_deny_list(str(p))
-
     def _shut(exc: OSError) -> None:
-        if exc.filename and not _is_blocked(Path(exc.filename)):
-            skipped(f"{Path(exc.filename).as_posix()}/", exc)
+        if exc.filename:
+            p = Path(os.fsdecode(exc.filename))
+            if not _is_blocked_path(p):
+                s = p.as_posix()
+                skipped(s if s.endswith("/") else f"{s}/", exc)
 
+    if _is_blocked_path(path):
+        return
     too_large = f"over {MAX_SOURCE_BYTES // 1_000_000} MB"
     try:
-        is_single = path.is_file()
+        st_path = path.stat()
         root_res = path.resolve()
-        if is_single:
-            if not _is_blocked(path) and not _is_blocked(root_res):
+        if stat.S_ISREG(st_path.st_mode):
+            if not _is_blocked_path(root_res):
                 if root_res.stat().st_size <= MAX_SOURCE_BYTES:
                     yield path
                 else:
@@ -2029,11 +2040,20 @@ def _walk(path: Path, skipped: Callable[[str, OSError | str], object] = lambda n
         skipped(path.as_posix(), exc)
         return
     for p in candidates:
+        if _is_blocked_path(p):
+            continue
         try:
-            if _is_blocked(p) or not p.is_file():
-                continue
+            st_p = p.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            skipped(p.as_posix(), exc)
+            continue
+        if not stat.S_ISREG(st_p.st_mode):
+            continue
+        try:
             resolved = p.resolve()
-            if not resolved.is_relative_to(root_res) or _is_blocked(resolved):
+            if not resolved.is_relative_to(root_res) or _is_blocked_path(resolved):
                 continue
             if resolved.stat().st_size > MAX_SOURCE_BYTES:
                 skipped(p.as_posix(), too_large)
@@ -2061,19 +2081,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sources: dict[str, str] = {}
-    left_out: dict[str, list[str]] = {}
+    left_out: dict[str, set[str]] = {}
 
     def skipped(name: str, why: OSError | str) -> None:
-        left_out.setdefault(str(getattr(why, "strerror", None) or why), []).append(name)
+        left_out.setdefault(str(getattr(why, "strerror", None) or why), set()).add(name)
 
     for root in args.paths:
         try:
-            root_exists = root.exists()
-        except OSError as exc:
-            skipped(root.as_posix(), exc)
-            continue
-        if not root_exists:
+            root.stat()
+        except (FileNotFoundError, NotADirectoryError):
             parser.error(f"no such file or folder: {root}")
+        except OSError as exc:
+            if not _is_blocked_path(root):
+                skipped(root.as_posix(), exc)
+            continue
         for f in _walk(root, skipped):
             try:
                 sources[f.as_posix()] = read_text_file(f)

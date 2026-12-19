@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import math
 import pathlib
 import re
+import stat
 import subprocess
 from typing import Any, Mapping, Sequence
 
@@ -246,16 +247,37 @@ def _iter_repo_files(
     found: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
     for base in bases:
-        if not base.exists():
+        try:
+            rel_base = base.relative_to(root)
+        except ValueError:
+            continue
+        if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_base.parts):
+            continue
+        try:
+            base.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            s = rel_base.as_posix()
+            left["unreadable"].add(s if s.endswith("/") else f"{s}/")
             continue
         shut = _notes_folders(left["unreadable"].add, root)
         for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith("."), shut):
-            if fp.suffix.lower() not in suffixes or not fp.is_file() or fp.is_symlink():
+            if fp.suffix.lower() not in suffixes:
                 continue
-            rel_parts = fp.relative_to(root).parts
-            if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):
+            rel = fp.relative_to(root)
+            if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel.parts[:-1]):
                 continue
-            res = fp.resolve()
+            try:
+                st = fp.lstat()
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    continue
+                res = fp.resolve()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                left["unreadable"].add(rel.as_posix())
+                continue
             if res in seen:
                 continue
             seen.add(res)
@@ -365,6 +387,8 @@ def build_code_graph(
 
     nodes = tuple(fp.relative_to(root_p).as_posix() for fp in src_fps)
     test_nodes = tuple(fp.relative_to(root_p).as_posix() for fp in test_fps)
+    if left_out is not None:
+        left_out["over_the_limit"].difference_update(nodes, test_nodes)
     n = len(nodes)
 
     # Lookup indices for multi-language resolution
@@ -390,6 +414,8 @@ def build_code_graph(
             try:
                 stxt = read_text_file(fp)
             except OSError:
+                if left_out is not None:
+                    left_out["unreadable"].add(rel)
                 stxt = ""
             swift_sources_cache[i] = stxt
             for sym in _extract_swift_declared_types(stxt, fp.stem):
@@ -407,6 +433,8 @@ def build_code_graph(
             try:
                 txt = read_text_file(fp)
             except OSError:
+                if left_out is not None:
+                    left_out["unreadable"].add(rel)
                 return hits
         suf = fp.suffix.lower()
         if suf in (".py", ".pyw"):

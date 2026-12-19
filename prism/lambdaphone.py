@@ -1018,17 +1018,20 @@ def focus_repo(
         fp = root_p / rel
         try:
             if fp.is_symlink():
+                left["over_the_limit"].discard(rel)
                 continue
             resolved = fp.resolve()
             if not resolved.is_relative_to(root_p):
+                left["over_the_limit"].discard(rel)
                 continue
             budget = min(_MAX_REPO_FILE_BYTES, max_total_bytes - total_bytes)
             with resolved.open("rb") as fh:
                 raw = fh.read(budget)
+            total_bytes += len(raw)
             text = text_of(raw)
             if text is None:
+                left["over_the_limit"].discard(rel)
                 continue  # skip binary files (e.g. MPEG .ts streams)
-            total_bytes += len(raw)
             sources[rel] = text
         except OSError:
             left["unreadable"].add(rel)
