@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output
+from prism._safe_io import _utf8_output, read_text_file
 from prism.skeleton import estimate_tokens
 
 __all__ = [
@@ -480,7 +480,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    raw = json.loads(args.trajectory_json.read_text(encoding="utf-8", errors="replace"))
+    try:
+        raw = json.loads(read_text_file(args.trajectory_json))
+    except OSError as exc:
+        print(
+            f"error: unreadable input path(s): {exc.filename or args.trajectory_json} ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return 1
     msgs = raw["messages"] if isinstance(raw, dict) and "messages" in raw else raw
     cfg = WatchdogConfig(
         max_assistant_turns=args.max_turns,

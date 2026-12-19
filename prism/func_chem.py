@@ -46,6 +46,7 @@ from prism.radiation import (
     strip_comments_and_strings,
 )
 from prism._numeric import tarjan_sccs as _tarjan_sccs
+from prism._safe_io import read_text_file
 from prism.skeleton import estimate_tokens, extract_skeleton
 from prism.skeleton_types import split_source_lines
 
@@ -633,9 +634,9 @@ def analyze_paths_chemistry(
         if p.is_dir():
             for child in sorted(p.rglob("*")):
                 if child.is_file() and child.suffix.lower() in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rs", ".go"):
-                    molecules.extend(analyze_function_chemistry(child.read_text(encoding="utf-8", errors="replace"), str(child), binary_functions=bin_funcs))
+                    molecules.extend(analyze_function_chemistry(read_text_file(child), str(child), binary_functions=bin_funcs))
         elif p.is_file():
-            molecules.extend(analyze_function_chemistry(p.read_text(encoding="utf-8", errors="replace"), str(p), binary_functions=bin_funcs))
+            molecules.extend(analyze_function_chemistry(read_text_file(p), str(p), binary_functions=bin_funcs))
 
     isomers = find_isomers(molecules)
     reactions = find_reactions(molecules)
