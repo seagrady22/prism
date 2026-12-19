@@ -614,6 +614,8 @@ def _require_path(parser: argparse.ArgumentParser, path: str | Path, *, folder: 
     """End the command with one clear line if ``path`` is not there, or is a file where a folder is needed."""
     try:
         mode = os.stat(path).st_mode
+    except ValueError:
+        parser.error(f"no such {'folder' if folder else 'file or folder'}: {path}")
     except OSError as exc:
         if _is_missing_path_error(exc):
             parser.error(f"no such {'folder' if folder else 'file or folder'}: {path}")

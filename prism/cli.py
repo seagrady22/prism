@@ -698,8 +698,23 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
     )
     args = ap.parse_args(list(argv))
     print(render_mcp_config(args.root or ".", client=args.client, audit_log=args.audit_log))
+    seen_roots: set[str] = set()
     for root in args.root or ():
-        if not os.path.isdir(root):
+        if root in seen_roots:
+            continue
+        seen_roots.add(root)
+        try:
+            mode = os.stat(Path(root).resolve()).st_mode
+        except ValueError:
+            print(f"note: there is no folder {root}, and the server does not start without it", file=sys.stderr)
+            continue
+        except OSError as exc:
+            if _is_missing_path_error(exc):
+                print(f"note: there is no folder {root}, and the server does not start without it", file=sys.stderr)
+            else:
+                print(f"note: cannot access {root}: {exc}", file=sys.stderr)
+            continue
+        if not stat.S_ISDIR(mode):
             print(f"note: there is no folder {root}, and the server does not start without it", file=sys.stderr)
     return 0
 
@@ -819,7 +834,8 @@ def _fingerprint_main(argv: Sequence[str]) -> int:
     if not args.subcmd:
         ap.print_help()
         return 0
-    for path in (*getattr(args, "paths", ()), *getattr(args, "against", ())):
+    trip_paths = (args.trip_path,) if getattr(args, "trip_path", None) else ()
+    for path in (*getattr(args, "paths", ()), *getattr(args, "against", ()), *trip_paths):
         _require_path(ap, path)
 
     if args.subcmd == "verify":

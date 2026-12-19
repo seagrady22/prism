@@ -64,16 +64,28 @@ def test_a_missing_folder_is_named_not_taken_for_an_empty_one(tmp_path: Path, mo
     monkeypatch.setattr("prism.hub.make_http_server", lambda *_, **__: pytest.fail("the hub starts"))
     assert "no such folder: nowhere" in _refusal(capsys, hub_main, ["serve", "--repo", "nowhere", "--port", "0"])
     assert [p.name for p in tmp_path.iterdir()] == ["app.py"]  # the hub made the folder, and served it
-    for argv in (["scan", "nowhere"], ["cluster", ".", "nowhere"], ["identify", "app.py", "--against", "nowhere"]):
+    for argv in (
+        ["scan", "nowhere"],
+        ["cluster", ".", "nowhere"],
+        ["identify", "app.py", "--against", "nowhere"],
+        ["identify", "nowhere", "--against", "."],
+    ):
         assert "no such file or folder: nowhere" in _refusal(capsys, cli_main, ["fingerprint", *argv])
-    assert cli_main(["mcp-config", "--root", ".", "--root", "nowhere"]) == 0
+    assert "no such file or folder:" in _refusal(capsys, cli_main, ["xray", "bad\x00path"])
+    assert cli_main(["mcp-config", "--root", ".", "--root", "nowhere", "--root", "nowhere", "--root", "absent/.."]) == 0
     assert capsys.readouterr().err.splitlines() == ["note: there is no folder nowhere, and the server does not start without it"]
 
-    def denied(path: str, **_: object) -> None:
-        raise PermissionError(13, "denied", path)
+    orig_stat = os.stat
+
+    def denied(path: str | os.PathLike[str], **kw: object) -> os.stat_result:
+        if os.fspath(path).endswith("app.py"):
+            raise PermissionError(13, "denied", path)
+        return orig_stat(path, **kw)
 
     monkeypatch.setattr(os, "stat", denied)
     assert "cannot access app.py: " in _refusal(capsys, cli_main, ["xray", "app.py"])
+    assert cli_main(["mcp-config", "--root", "app.py"]) == 0
+    assert capsys.readouterr().err.splitlines()[0].startswith("note: cannot access app.py:")
 
 
 def test_timelapse_says_why_it_cannot_trace(repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
