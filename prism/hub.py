@@ -29,10 +29,12 @@ from __future__ import annotations
 import argparse
 import copy
 import hmac
+import http.client
 import json
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -41,8 +43,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1050,15 +1050,26 @@ def _api(
     *,
     token: str,
 ) -> dict[str, Any]:
-    url = f"http://127.0.0.1:{port}{path}"
+    """Ask the hub on this computer. ``urllib`` would send the request, and the token, through a company's proxy."""
+    hub = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json", TOKEN_HEADER: token}
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    give_up = time.monotonic() + DEFAULT_DISPATCH_TIMEOUT + 30  # a worker may use all its time before the hub answers
     try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise SystemExit(f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}") from exc
+        hub.request(method, path, data, {"Content-Type": "application/json", TOKEN_HEADER: token})
+        while not select.select([hub.sock], [], [], 0.5)[0]:  # in steps, because Windows hears Ctrl+C only between them
+            if time.monotonic() > give_up:
+                raise TimeoutError("it took too long")
+        if hub.sock is not None:
+            hub.sock.settimeout(max(0.5, give_up - time.monotonic()))
+        resp = hub.getresponse()
+        answer = resp.read().decode("utf-8", errors="replace")
+    except (OSError, http.client.HTTPException) as exc:
+        raise SystemExit(f"No answer from the hub on port {port}: {exc}. Is it still running?") from None
+    finally:
+        hub.close()
+    if resp.status >= 400:
+        raise SystemExit(f"HTTP {resp.status}: {answer}")
+    return json.loads(answer)
 
 
 def _client_state_dir(args: argparse.Namespace) -> Path:
