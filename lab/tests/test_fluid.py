@@ -1,9 +1,13 @@
 """Unit tests for Prism Fluid — 2D Stable Fluids solver, repo telemetry, and ANSI ASCII renderers."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from lab.fluid import (
     BAND_RESOLUTIONS,
@@ -11,6 +15,7 @@ from lab.fluid import (
     SCENES,
     FluidField,
     PrismFluidEngine,
+    _poll_key,
     render_fluid_frame,
     scan_repo_telemetry,
     strip_ansi,
@@ -112,3 +117,15 @@ def test_prism_scene_renders_cleanly_at_4_7_and_12_band_resolutions():
             assert "p2" in joined and "p37 ERR" in joined
         elif res == 7:
             assert "BLUE" in joined and "ORANGE" in joined and "GREEN" in joined
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the keys of a Windows console")
+def test_the_live_demo_reads_keys_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """select takes only sockets there, so the demo ended at its first frame."""
+    import msvcrt
+
+    keys = list("m\xe0Kq")  # the left arrow is two characters, and not the key K
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(msvcrt, "kbhit", lambda: bool(keys))
+    monkeypatch.setattr(msvcrt, "getwch", lambda: keys.pop(0))
+    assert [_poll_key() for _ in range(4)] == ["m", None, "q", None]

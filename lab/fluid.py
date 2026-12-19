@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import re
 import select
 import shutil
@@ -1440,6 +1441,13 @@ def render_fluid_frame(
 def _poll_key() -> str | None:
     if not sys.stdin.isatty():
         return None
+    if os.name == "nt":  # select takes only sockets there
+        import msvcrt
+        key = msvcrt.getwch() if msvcrt.kbhit() else None
+        if key and key in "\0\xe0" and msvcrt.kbhit():  # an arrow or function key: two characters
+            msvcrt.getwch()
+            return None
+        return key
     ready, _, _ = select.select([sys.stdin], [], [], 0.0)
     return sys.stdin.read(1) if ready else None
 
@@ -1568,6 +1576,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--frames", type=int, default=None, help="Render N frames then exit.")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI truecolor escapes (pure ASCII).")
     args = parser.parse_args(argv)
+
+    if os.name == "nt":  # the classic console shows color codes as text until a program switches them on
+        import ctypes
+        console = ctypes.windll.kernel32
+        console.SetConsoleMode(console.GetStdHandle(-11), 7)
 
     telemetry = scan_repo_telemetry(args.repo)
     ts = shutil.get_terminal_size((104, 30))
