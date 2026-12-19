@@ -296,7 +296,7 @@ def tag_python_file_for_cpp(source: str, rel_path: str) -> list[dict[str, Any]]:
     """Parse one Python file and tag all top-level functions and class methods."""
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []
     lines = source.splitlines()
     out: list[dict[str, Any]] = []

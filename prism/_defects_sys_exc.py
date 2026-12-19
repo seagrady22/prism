@@ -106,7 +106,7 @@ class _SysExcGuardAnalyzer:
                 if isinstance(sub.value, str):
                     try:
                         parsed = ast.parse(sub.value, mode="eval").body
-                    except SyntaxError:
+                    except (SyntaxError, ValueError, RecursionError, MemoryError):
                         return True
                     if self._annotation_allows_none(parsed, extra_nullable, _depth + 1):
                         return True

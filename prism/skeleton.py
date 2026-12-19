@@ -316,7 +316,7 @@ def extract_python_skeleton(source: str, path: str, *, band: str | None = None) 
         return ()
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         msg = getattr(exc, "msg", None) or str(exc)
         lineno = getattr(exc, "lineno", None)
         sig = f"(not parsed: {msg} at line {lineno})" if lineno else f"(not parsed: {msg})"
@@ -1199,6 +1199,12 @@ def extract_ast_seam_edges(
             is_class_ev = isinstance(def_node, ast.ClassDef)
             seen: set[str] = set()
 
+            def _walk_scope(stmts: Sequence[ast.stmt], **scope: Any) -> None:
+                try:
+                    _walk_scope_stmts(stmts, **scope)
+                except RecursionError:  # nested too deeply: the calls in its text count
+                    fallback_py_events.append(ev)
+
             if is_class_ev:
                 # 1) Resolve base classes strictly in module scope (NEVER polluted by method-body imports!)
                 for base in def_node.bases:
@@ -1233,7 +1239,7 @@ def extract_ast_seam_edges(
                 cls_non_method_stmts = [
                     s for s in def_node.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
                 ]
-                _walk_scope_stmts(
+                _walk_scope(
                     cls_non_method_stmts,
                     src_id=ev.event_id,
                     cls_target=ev_short,
@@ -1246,7 +1252,7 @@ def extract_ast_seam_edges(
                 )
                 for m_node in def_node.body:
                     if isinstance(m_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        _walk_scope_stmts(
+                        _walk_scope(
                             m_node.body,
                             src_id=ev.event_id,
                             cls_target=ev_short,
@@ -1259,7 +1265,7 @@ def extract_ast_seam_edges(
                         )
             else:
                 assert isinstance(def_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                _walk_scope_stmts(
+                _walk_scope(
                     def_node.body,
                     src_id=ev.event_id,
                     cls_target=owner_cls,
