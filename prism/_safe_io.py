@@ -37,8 +37,8 @@ _READ_CHUNK_BYTES: int = 65536
 
 # Start a git command with this to read file names from it. Otherwise git writes été.py as "\303\251t\303\251.py".
 GIT_PLAIN_NAMES: tuple[str, ...] = ("git", "-c", "core.quotepath=false")
-# A diff that looks the same whatever the person's own git settings are.
-GIT_PLAIN_DIFF: tuple[str, ...] = ("diff", "--no-ext-diff", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/")
+# A diff that looks the same whatever the person's own git settings are. Names start at the folder it runs in.
+GIT_PLAIN_DIFF: tuple[str, ...] = ("diff", "--no-ext-diff", "--no-color", "--relative", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
@@ -254,6 +254,12 @@ def git_problem(repo: str | Path, commit: str = "HEAD") -> str:
     except (OSError, ValueError) as exc:
         return f"git cannot read {commit!r} in {repo}: {exc}"
     return "" if proc.returncode == 0 else proc.stderr.strip() or f"git cannot read {commit} in {repo}"
+
+
+def git_prefix(folder: str | Path) -> str:
+    """Where ``folder`` lies in its repository, in git's words: ``services/pay/``, or "" at the top."""
+    proc = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-prefix"], capture_output=True, encoding="utf-8", errors="replace")
+    return proc.stdout.rstrip("\n") if proc.returncode == 0 else ""
 
 
 def safe_read_regular_file(

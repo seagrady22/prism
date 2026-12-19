@@ -1046,7 +1046,7 @@ def analyze_modal_mismatch(
 
     try:
         proc = subprocess.run(
-            [*GIT_PLAIN_NAMES, "log", f"-n{max_commits}", "--name-only", "--pretty=format:===COMMIT==="],
+            [*GIT_PLAIN_NAMES, "log", f"-n{max_commits}", "--relative", "--name-only", "--pretty=format:===COMMIT==="],
             cwd=str(root_p),
             capture_output=True,
             encoding="utf-8",
