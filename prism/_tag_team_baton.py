@@ -78,7 +78,7 @@ def _git_worktree_changed_files(cwd: str, *, base_ref: str = "") -> list[str]:
                 i += 1
         if base_ref:
             p2 = subprocess.run(
-                ["git", "-C", cwd, "diff", "--name-only", "-z", f"{base_ref}..HEAD"],
+                ["git", "-C", cwd, "diff", "--no-renames", "--name-only", "-z", f"{base_ref}..HEAD"],
                 capture_output=True,
                 text=False,
                 timeout=10,
@@ -174,6 +174,9 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
             dirty = [_norm_rel_path(p) for p in ev["changed_files"]]
         elif wt and os.path.isdir(wt):
             dirty = _git_worktree_changed_files(wt, base_ref=base_sha)
+            if folder := _norm_rel_path(str(ev.get("folder") or "")).rstrip("/"):  # git names files from the top of the repository, the plan from there
+                prefix = f"{folder}/"
+                dirty = [f[len(prefix):] if f.startswith(prefix) else "../" * prefix.count("/") + f for f in dirty]
         else:
             dirty = []
             if plan_writable and ev.get("ok"):
