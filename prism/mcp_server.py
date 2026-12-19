@@ -38,7 +38,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
-from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, walk_folders
+from prism._safe_io import _utf8_output, _utf8_stdio, decoded, ends_quietly, walk_folders
 from prism.audit_ledger import PrismAuditLedger
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -1023,6 +1023,7 @@ class _FileFingerprint:
     real_path: str
     mtime_ns: int
     sha256: str
+    charset: str = ""  # if it is an older one than Unicode
 
 
 @dataclass
@@ -1318,7 +1319,7 @@ class PrismMCPServer:
         return label, real
 
     def _read_safe_file_meta(self, raw_path: str) -> tuple[str, str, str, int, _FileFingerprint]:
-        """Validate and read a single bounded UTF-8 text file.
+        """Validate and read a single bounded text file.
 
         Returns ``(canonical_label, compact_event_label, text, byte_len, fingerprint)``.
         """
@@ -1339,6 +1340,7 @@ class PrismMCPServer:
         if len(raw) > file_cap:
             raise ValueError(f"File {label!r} exceeds per-file size limit ({file_cap:,} bytes).")
         if raw.startswith((b"\xff\xfe", b"\xfe\xff")) and not raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            charset = ""
             try:
                 text = raw.decode("utf-16")
             except UnicodeDecodeError as exc:
@@ -1348,18 +1350,19 @@ class PrismMCPServer:
         else:
             if b"\x00" in raw[:8192]:
                 raise ValueError(f"Binary file refused: {label}")
-            text = raw.decode("utf-8-sig", errors="replace")  # with a byte-order mark, no check can parse it
+            text, charset = decoded(raw)
         compact = self._compact_event_label(real, matched_root)
         fp = _FileFingerprint(
             label=label,
             real_path=real,
             mtime_ns=st.st_mtime_ns,
             sha256=hashlib.sha256(raw).hexdigest(),
+            charset=charset,
         )
         return label, compact, text, len(raw), fp
 
     def _read_safe_file(self, raw_path: str) -> tuple[str, str, int]:
-        """Validate and read a single bounded UTF-8 text file -> ``(label, text, byte_len)``."""
+        """Validate and read a single bounded text file -> ``(label, text, byte_len)``."""
         label, _, text, byte_len, _ = self._read_safe_file_meta(raw_path)
         return label, text, byte_len
 
@@ -2360,6 +2363,8 @@ class PrismMCPServer:
                 f"Guarded {len(guarded_containers)} large container(s) > {LARGE_CONTAINER_TOKENS:,} tok; "
                 "hydrate child_event_ids or pass allow_large=true."
             )
+        if fp.charset:
+            notes.append(f"The file is in {fp.charset}, not UTF-8. Keep that when you write it.")
         if notes:
             result["note"] = " ".join(notes)
         return result

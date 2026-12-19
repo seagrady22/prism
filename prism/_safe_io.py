@@ -22,6 +22,7 @@ import codecs
 import errno
 import functools
 import io
+import locale
 import os
 from pathlib import Path
 import re
@@ -210,6 +211,10 @@ def ends_quietly(command: Callable[..., int]) -> Callable[..., int]:
     return run
 
 
+# Python's rule (PEP 263), which editors and Ruby share: "coding: cp1252" in the first two lines
+_STATED_CHARSET_RX = re.compile(rb"coding[:=][ \t]*[\"']?([-\w.]+)", re.ASCII)
+
+
 def _encoding_of(raw: bytes | bytearray) -> str:
     """Detect BOM-marked Unicode encodings (UTF-32, UTF-16, UTF-8-SIG), defaulting to UTF-8."""
     if raw[:4] in (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE):
@@ -221,21 +226,49 @@ def _encoding_of(raw: bytes | bytearray) -> str:
     return "utf-8"
 
 
+def _own_charset() -> str:
+    """The character set this computer's older programs write: on Windows cp1252 for English, cp932 for Japanese."""
+    return locale.getencoding() if sys.version_info >= (3, 11) else locale.getpreferredencoding(False)
+
+
+def decoded(raw: bytes | bytearray) -> tuple[str, str]:
+    """The text in ``raw`` with its own line endings, and its character set if that is an older one than Unicode.
+
+    Visual C++, PowerShell 5.1 and many SQL and VB tools write such files, mostly without saying which set it
+    is. A file counts as one if more of its special characters are no UTF-8 than are. Otherwise it is UTF-8
+    with a damaged place.
+    """
+    encoding = _encoding_of(raw)
+    try:
+        return raw.decode(encoding), ""
+    except UnicodeDecodeError:
+        text = raw.decode(encoding, errors="replace")
+    special = len(text) - len(text.encode("ascii", errors="ignore"))
+    if encoding != "utf-8" or 2 * text.count("\ufffd") <= special:
+        return text, ""
+    stated = _STATED_CHARSET_RX.search(b"\n".join(raw.split(b"\n", 2)[:2]))
+    for charset in (stated[1].decode() if stated else "", _own_charset()):
+        try:
+            return raw.decode(charset), codecs.lookup(charset).name
+        except (LookupError, UnicodeError):  # macOS and Linux name UTF-8 as their own
+            continue
+    return raw.decode("cp1252", errors="replace"), "cp1252"
+
+
 def text_of(raw: bytes) -> str | None:
     """The text in ``raw`` with ``\\n`` line endings, or None where it is binary (contains NUL)."""
-    encoding = _encoding_of(raw)
-    if encoding.startswith("utf-8") and b"\x00" in raw:
+    if _encoding_of(raw).startswith("utf-8") and b"\x00" in raw:
         return None
-    text = raw.decode(encoding, errors="replace")
+    text, _ = decoded(raw)
     if "\x00" in text:
         return None
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def read_text_file(path: str | Path) -> str:
-    """The text of a UTF-8 or UTF-16 file, with every line ending as ``\\n``."""
-    raw = Path(path).read_bytes()
-    return io.TextIOWrapper(io.BytesIO(raw), encoding=_encoding_of(raw), errors="replace").read()
+    """The text of a file in any character set, with every line ending as ``\\n``."""
+    text, _ = decoded(Path(path).read_bytes())
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def git_problem(repo: str | Path, commit: str = "HEAD") -> str:
@@ -307,8 +340,8 @@ def safe_read_regular_file(
             buf.extend(chunk)
         if len(buf) > max_bytes:
             return None, None, f"{fp} (exceeds {max_bytes} B cap)"
-        text = buf.decode(_encoding_of(buf), errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-        return text, (st_fd.st_dev, st_fd.st_ino), None
+        text, _ = decoded(buf)
+        return text.replace("\r\n", "\n").replace("\r", "\n"), (st_fd.st_dev, st_fd.st_ino), None
     except (OSError, ValueError) as exc:
         return None, None, f"{fp} ({type(exc).__name__})"
     finally:
