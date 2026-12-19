@@ -732,8 +732,23 @@ def validate_worktree_base(
             )
     if repo_root is not None:
         real_repo = Path(os.path.realpath(os.path.expanduser(str(repo_root))))
-        real_repo = next((p for p in (real_repo, *real_repo.parents) if (p / ".git").exists()), real_repo)  # its top
-        if resolved == real_repo or real_repo in resolved.parents:
+        for parent in (real_repo, *real_repo.parents):
+            try:
+                if (parent / ".git").exists():
+                    real_repo = parent
+                    break
+            except OSError:
+                continue
+        nested = resolved == real_repo or real_repo in resolved.parents
+        if not nested:
+            for cand in (resolved, *resolved.parents):
+                try:
+                    if cand.samefile(real_repo):
+                        nested = True
+                        break
+                except OSError:
+                    continue
+        if nested:
             raise SecurityError(
                 f"Refusing worktree base nested inside repo root {str(real_repo)!r}: "
                 "use a persistent sibling directory outside the repository."

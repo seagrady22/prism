@@ -290,13 +290,19 @@ def _add_worktree(root: str, tree: Path, branch: str, *, folder: str = "", timeo
         ours = rev.returncode == 1
 
     made = None
+    verified = False
     try:
         made = git("worktree", "add", "-b", branch, str(tree), "HEAD", limit=timeout)
-        if made.returncode == 0 and folder and not (tree / folder).is_dir():  # a worker would find nothing there
-            made = subprocess.CompletedProcess(made.args, 1, "", f"{folder} is not in the last commit")
+        if made.returncode == 0 and folder:
+            target = tree / folder
+            if not target.is_dir():  # a worker would find nothing there
+                made = subprocess.CompletedProcess(made.args, 1, "", f"{folder} is not in the last commit")
+            elif not Path(os.path.realpath(target)).is_relative_to(Path(os.path.realpath(tree))):
+                made = subprocess.CompletedProcess(made.args, 1, "", f"{folder} escapes the worktree")
+        verified = made.returncode == 0
         return made
     finally:
-        if ours and (made is None or made.returncode != 0):  # never what an earlier run made
+        if ours and not verified:  # never what an earlier run made
             removed = False
             try:
                 rem = git("worktree", "remove", "--force", "--force", str(tree), limit=cleanup_timeout)
@@ -546,7 +552,9 @@ def run_tag_team(
                         timeout=10,
                     )
                     if sha_p.returncode == 0:
-                        base_sha, folder = sha_p.stdout.split("\n")[:2]
+                        head_line, _, rest = sha_p.stdout.partition("\n")
+                        base_sha = head_line.strip()
+                        folder = rest[:-1] if rest.endswith("\n") else rest
                     wt_proc = _add_worktree(plan.root, cand_wt, branch, folder=folder, timeout=max(30, timeout_seconds))
             except Exception as exc:
                 summary_excerpt = f"worktree add error: {type(exc).__name__}: {exc}"[:240]

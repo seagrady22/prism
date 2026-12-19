@@ -426,9 +426,13 @@ def test_tag_team_starts_in_the_same_folder_of_a_worktree(tmp_path: Path) -> Non
     new.mkdir()
     (new / "pay.py").write_text("pay = 0\n", encoding="utf-8")
     trees = len(list((tmp_path / "trees").iterdir()))
+    worktrees_before = subprocess.run([*git, "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    branches_before = subprocess.run([*git, "branch", "--list"], capture_output=True, text=True, check=True).stdout
     code, out, err = _tag_team_run(tmp_path, str(new), "--worktree-base", "trees", work=work)
     assert (code, err) == (1, "")
     assert "services/new/ is not in the last commit" in out and len(list((tmp_path / "trees").iterdir())) == trees
+    assert subprocess.run([*git, "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout == worktrees_before
+    assert subprocess.run([*git, "branch", "--list"], capture_output=True, text=True, check=True).stdout == branches_before
 
 
 def test_tag_team_makes_a_worktree_whatever_the_last_commit_is_called(repo: tuple[Path, str, str], tmp_path: Path) -> None:
