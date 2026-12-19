@@ -1236,8 +1236,10 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             pass
         finally:
-            broker.workers.stop()  # nobody is left to hear their answers
-            srv.server_close()
+            try:
+                broker.workers.stop()  # nobody is left to hear their answers
+            finally:
+                srv.server_close()
         return 0
     if args.cmd == "hyper":
         script = render_hyper_workspace_script(str(args.repo.resolve()), port=args.port)

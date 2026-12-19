@@ -1253,9 +1253,7 @@ def _run_backend_stage(
         try:
             proc_obj.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            _end(proc_obj)
-            if proc_obj.poll() is None:
-                proc_obj.kill()
+            stop_worker(proc_obj)
             try:
                 proc_obj.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -1846,9 +1844,11 @@ def run_replay_arm(
             driver_trip_pdn=trip_pdn,
         )
     finally:
-        workers.stop()  # none is left running, unless Ctrl+C or an error ended this early
-        if not keep_worktree:
-            _remove_tree(tmp_root)
+        try:
+            workers.stop()  # none is left running, unless Ctrl+C or an error ended this early
+        finally:
+            if not keep_worktree:
+                _remove_tree(tmp_root)
 
 
 def run_replay_suite(

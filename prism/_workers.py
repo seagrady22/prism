@@ -216,10 +216,11 @@ class Workers:
 
     def start(self, argv: Sequence[str] | str, **options: Any) -> subprocess.Popen[Any]:
         """``subprocess.Popen`` in a session of its own, so that ``stop_worker`` reaches everything it starts."""
+        options = {**options, "start_new_session": True}
         with self._lock:
             if self.stopped:
                 raise OSError("the run was stopped before this worker started")
-            proc = subprocess.Popen(argv, start_new_session=True, **options)
+            proc = subprocess.Popen(argv, **options)
             self._started = [other for other in self._started if other.returncode is None] + [proc]
             return proc
 
@@ -227,7 +228,9 @@ class Workers:
         """Stop those that run, with everything they started, and let no other start."""
         with self._lock:
             self.stopped = True
-            stops = [threading.Thread(target=stop_worker, args=(proc,)) for proc in self._started if proc.returncode is None]
+            pending = [proc for proc in self._started if proc.returncode is None]
+            self._started.clear()
+        stops = [threading.Thread(target=stop_worker, args=(proc,)) for proc in pending]
         for stop in stops:  # in threads, so that a second Ctrl+C does not cut this short
             stop.start()
         for stop in stops:

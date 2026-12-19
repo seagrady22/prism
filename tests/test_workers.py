@@ -131,17 +131,23 @@ def test_ctrl_c_stops_the_worker_and_starts_no_other(
     try:
         if through == "hub":
             make = hub.make_http_server
+            runs: list[threading.Thread] = []
 
             def make_with_one_worker(broker, **options):
                 srv = make(broker, **options)
                 broker.add_node("N1", "slow")
                 run = threading.Thread(target=broker.dispatch_node, args=("N1",), kwargs={"cmd_override": argv}, daemon=True)
+                runs.append(run)
                 srv.serve_forever = lambda: run.start() or ctrl_c_once_both_are_up()
                 return srv
 
             monkeypatch.setattr(hub, "make_http_server", make_with_one_worker)
             monkeypatch.setattr(hub.signal, "signal", lambda *args: None)
-            assert hub.main(["serve", "--repo", str(repo), "--state-dir", str(tmp_path / "state"), "--port", "0"]) == 0
+            try:
+                assert hub.main(["serve", "--repo", str(repo), "--state-dir", str(tmp_path / "state"), "--port", "0"]) == 0
+            finally:
+                for run in runs:
+                    run.join(timeout=5)
         elif through == "tag team":
             plan = plan_tag_team(root=repo, targets=["."], task="audit", workers=3, budget_per_worker=1000)
             assert len([w for w in plan.workers if w.stage == 1]) > 1
@@ -170,6 +176,45 @@ def test_a_stopped_run_starts_no_worker() -> None:
     workers.stop()
     with pytest.raises(OSError, match="stopped before this worker started"):
         workers.start([sys.executable, "-c", ""])
+
+
+def test_workers_start_accepts_start_new_session_and_stop_dedups(monkeypatch: pytest.MonkeyPatch) -> None:
+    workers = Workers()
+    proc = workers.start([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    stopped: list[int] = []
+    real_stop = _workers.stop_worker
+
+    def spy_stop(p: subprocess.Popen) -> None:
+        stopped.append(p.pid)
+        real_stop(p)
+
+    monkeypatch.setattr(_workers, "stop_worker", spy_stop)
+    try:
+        workers.stop()
+        workers.stop()
+    finally:
+        real_stop(proc)
+        proc.wait(timeout=5)
+    assert stopped == [proc.pid]
+
+
+def test_hub_closes_server_even_on_second_ctrl_c(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[bool] = []
+    make = hub.make_http_server
+
+    def make_srv(broker, **options):
+        srv = make(broker, **options)
+        real_close = srv.server_close
+        srv.server_close = lambda: closed.append(True) or real_close()
+        srv.serve_forever = lambda: (_ for _ in ()).throw(KeyboardInterrupt)
+        broker.workers.stop = lambda: (_ for _ in ()).throw(KeyboardInterrupt)
+        return srv
+
+    monkeypatch.setattr(hub, "make_http_server", make_srv)
+    monkeypatch.setattr(hub.signal, "signal", lambda *args: None)
+    with pytest.raises(KeyboardInterrupt):
+        hub.main(["serve", "--repo", str(tmp_path), "--state-dir", str(tmp_path / "state"), "--port", "0"])
+    assert closed == [True]
 
 
 def test_hub_reports_a_worker_that_cannot_start(tmp_path: Path) -> None:

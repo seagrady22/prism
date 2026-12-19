@@ -654,8 +654,8 @@ def run_tag_team(
         stage_workers = [item for item in exec_workers if item[0].stage == st]
         stage_res: list[dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=min(max_par, len(stage_workers))) as pool:
-            waiting = {pool.submit(_run_unless_cancelled, item) for item in stage_workers}
             try:
+                waiting = {pool.submit(_run_unless_cancelled, item) for item in stage_workers}
                 while waiting:  # Windows hears Ctrl+C only between two waits
                     done, waiting = wait(waiting, timeout=0.5, return_when=FIRST_COMPLETED)
                     stage_res.extend(res for res in (fut.result() for fut in done) if res is not None)
