@@ -40,6 +40,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Tasks in any language:** `prism focus`, the tag team and the map's ranking by task read every alphabet, and accents make no difference. A task in Russian or Japanese used to match nothing.
 - **Long logs:** `prism_log` keeps what failed in the output of PowerShell, cmd, Pester, `dotnet test`, MSBuild, ESLint, Jest, Vitest, Mocha, Cargo, Ruff and git, with the file and line, and the values. It used to drop much of that from the middle of a long log.
 - **After an update,** a running server whose tool fails says that it needs a restart.
+- **One very long expression,** such as a generated sum with thousands of parts, no longer ends every command with a `RecursionError`. Python on Windows gives up on those much earlier than on Linux. `prism xray` now also names the Python files it couldn't read.
 
 ## Measurement
 
