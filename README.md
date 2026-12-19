@@ -102,7 +102,7 @@ Measured from [`prism/skeleton.py`](https://github.com/seagrady22/prism/blob/mai
 
 - **8 core structural extractors:** Python (stdlib `ast`), TypeScript/JavaScript, Rust, Go, Zig, C/C++/CUDA, SQL, and Markdown.
 - **1,246 lightweight extractors:** mostly pattern-based, covering everything from Java and Kotlin to niche config and data formats. Expect shallower structure than the core eight.
-- **5,900 recognized file suffixes** in total. That counts suffixes, not languages.
+- **5,901 recognized file suffixes** in total. That counts suffixes, not languages.
 
 ### MCP tools
 

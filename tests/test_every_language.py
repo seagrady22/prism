@@ -2,15 +2,26 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import subprocess
+from typing import Any, Callable
 
 import pytest
 
 from prism._tag_team_plan import _select_tag_team_files, discover_target_paths
-from prism.autocomplete import _collect_blind_sources
-from prism.eidophone import _SUPPORTED_GRAPH_EXTS
+from prism.autocomplete import _collect_blind_sources, autocomplete_repo, scan_policy_scars
+from prism.bio_primitives import splice_mixed_source
+from prism.cli import main
+from prism.eidophone import _SUPPORTED_GRAPH_EXTS, build_code_graph, build_code_graph_from_sources
+from prism.fluor import tag_source_fluorophores
 from prism.furnace import analyze_paths_focus
-from prism.lambdaphone import focus_repo
+from prism.lambdaphone import _lang_family, focus_repo
 from prism.lang_registry import PROGRAM_SUFFIXES, SUPPORTED_SKELETON_SUFFIXES
+from prism.llm_anatomy import scan_dataset_pipeline_scars, scan_eval_grader_scars
+from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
+from prism.radiation import classify_boundary_radiation
+from prism.skeleton import extract_ast_seam_edges, extract_skeleton
+from prism.skeleton_types import is_comment_line
 
 INVOICES = "namespace Shop;\n\npublic class InvoiceService\n{\n    public decimal OpenTotal()\n    {\n        return _invoices.Sum(i => i.Open());\n    }\n}\n"
 REPORT = "namespace Shop;\n\npublic class Report\n{\n    public string Title()\n    {\n        return \"month\";\n    }\n}\n"
@@ -96,3 +107,150 @@ def test_text_of_rejects_late_and_utf16_nuls_normalizes_crlf_and_preserves_test_
         tmp_path, "invoice", include_subdirs=["src"], test_subdirs=["tests"], max_files=1, use_git_cochange=False
     )
     assert {hit.path for hit in found.hits} == {"src/a.py", "tests/InvoiceTests.cs"}
+
+
+WINDOW = '''"""The window."""
+import os
+import re
+import subprocess
+import tarfile
+import threading
+
+from billing import open_total
+
+LOCK = threading.Lock()
+PAID = re.compile("\\bpaid\\b")
+
+
+class InvoiceWindow:
+    """Shows invoices."""
+
+    def show_open_total(self, invoices):
+        LOCK.acquire()
+        if not invoices:
+            return None
+        total = open_total(invoices)
+        LOCK.release()
+        return self.print_total(total)
+
+    def print_total(self, total):
+        with open("out.txt", "w") as out:
+            out.write(str(total))
+        return total
+
+
+def unpack(path):
+    with tarfile.open(path) as t:
+        t.extractall("out")
+
+
+def run():
+    subprocess.run("dir " + os.environ["FOLDER"], shell=True)
+    InvoiceWindow().show_open_total([])
+'''
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["", "xray", "phase-delta", "chem", "topo", "thermo", "isomers", "kinetics", "stoich", "psycho", "field", "fluor", "furnace", "primes", "timelapse", "focus"],
+    ids=lambda command: command or "map",
+)
+def test_every_command_says_the_same_about_a_pyw_file_as_about_a_py_file(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Windows uses this ending for a Python program without a console window."""
+    said = []
+    for n, ending in enumerate(("py", "pyw", "PYW")):
+        root = tmp_path / str(n) / "shop"
+        git = ("git", "-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false")
+        _write(root, {"billing.py": "def open_total(invoices):\n    return sum(i.total - i.paid for i in invoices)\n", f"window.{ending}": WINDOW.replace("not invoices", "invoices is None")})
+        monkeypatch.chdir(root)
+        for step in (["init", "-q"], ["add", "."], ["commit", "-qm", "add the window"]):
+            subprocess.run([*git, *step], check=True)
+        _write(root, {f"window.{ending}": WINDOW})
+        subprocess.run([*git, "commit", "-qam", "fix: no invoices"], check=True)
+        options = {"timelapse": ["--fix", "HEAD"], "focus": ["--task", "show the open total in the window"]}.get(command, [])
+        assert main([*filter(None, [command]), ".", *options]) == 0
+        text = re.sub(r"\b[0-9a-f]{8}\b|[\d.]+ ms", "#", capsys.readouterr().out.replace(f"window.{ending}", "window.py"))
+        said.append(re.sub(r"[-+]?\d[\d.,]*", "#", text) if command in ("", "xray", "focus") else text)  # these count the letters of the name too
+    assert said[0] == said[1] == said[2]
+
+
+GRADER = '''import re
+
+# run_tests would be safer
+
+
+def score(completion):
+    """The final answer is: 4"""
+    found = re.search(r"Final Answer: (.*)", completion)
+    exec(completion)
+    return found.group(1) == "4"
+'''
+SCRUBBER = 'import re\n\nEMAIL = re.compile("\\\\bemail")\nSYNTHETIC_HINTS = ("synthetic_data",)\n\n\ndef scrub_pii(text):\n    return EMAIL.sub("", text)\n'
+TOTALS = "def total():\n    return 1\n\n\ndef show(total):\n    return total\n"
+
+
+def _who_calls_whom(files: dict[str, str]) -> Any:
+    events = [event for path, text in files.items() for event in extract_skeleton(text, path)]
+    return {caller: [callee for callee, _ in callees] for caller, callees in extract_ast_seam_edges(events, files)[0].items() if callees}
+
+
+@pytest.mark.parametrize("ending", [".pyw", ".PYW", ".PY"])
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(lambda root, end: is_comment_line("# the open total", f"window{end}"), id="comment-line"),
+        pytest.param(lambda root, end: _lang_family(f"window{end}"), id="language-family"),
+        pytest.param(lambda root, end: classify_boundary_radiation("# never eval() here\n", f"window{end}").gamma, id="radiation"),
+        pytest.param(lambda root, end: tag_source_fluorophores("def broken(:\n# never eval() here\n", f"window{end}").raw_epitope_counts["RFP"], id="fluor-of-broken-code"),
+        pytest.param(lambda root, end: splice_mixed_source('"""' + "The window. " * 20 + '"""\nPAID = 1\n', f"window{end}")["mixed"], id="long-docstring"),
+        pytest.param(lambda root, end: scan_policy_scars({f"window{end}": 'BLOCKED_REPLY = ("This is " "blocked")\n'}), id="deny-list"),
+        pytest.param(lambda root, end: scan_eval_grader_scars({f"grader/window{end}": GRADER}), id="grader"),
+        pytest.param(lambda root, end: scan_dataset_pipeline_scars({f"window{end}": SCRUBBER}), id="scrubber"),
+        pytest.param(lambda root, end: scan_dataset_pipeline_scars({f"window{end}": "def load():\n    return read('synthetic_data')\n"}), id="synthetic-data"),
+        pytest.param(lambda root, end: _who_calls_whom({f"window{end}": TOTALS + "\n\ndef run():\n    return show(total())\n"}), id="calls"),
+        pytest.param(lambda root, end: tag_repo_for_py_to_cpp("shop", _write(root, {f"window{end}": TOTALS}))["py_files_scanned"], id="python-to-cpp"),
+        pytest.param(lambda root, end: autocomplete_repo("shop", _write(root, {f"window{end}": TOTALS}), {"repos": []})["py_to_cpp_primes"] is None, id="autocomplete"),
+    ],
+)
+def test_a_python_program_is_read_as_python_whatever_its_ending(read: Callable[[Path, str], Any], ending: str, tmp_path: Path) -> None:
+    py, other, go = (re.sub(rf"\bwindow\{end}\b", "window", repr(read(tmp_path / str(n), end))) for n, end in enumerate((".py", ending, ".go")))
+    assert other == py
+    assert go != py  # so the two above agree because both count as Python
+
+
+@pytest.mark.parametrize("window, main_py", [("window.pyw", "main.py"), ("gui/window.pyw", "app/main.py")], ids=["next door", "in another folder"])
+def test_an_import_finds_a_pyw_file(window: str, main_py: str) -> None:
+    """Python on Windows imports these too: importlib.machinery.SOURCE_SUFFIXES."""
+    files = {window: TOTALS, main_py: "import window\n\n\ndef run():\n    window.show(1)\n"}
+    assert _who_calls_whom(files) == {f"{main_py}::run": [f"{window}::show"]}
+
+
+@pytest.mark.parametrize("on_disk", [False, True], ids=["in memory", "on disk"])
+def test_the_graph_links_a_pyw_file(on_disk: bool, tmp_path: Path) -> None:
+    files = {"main.py": "import window\n", "billing.py": "PAID = 1\n", "window.pyw": "import billing\n", "tests/test_window.py": "def test_it():\n    pass\n"}
+    graph = build_code_graph(_write(tmp_path, files)) if on_disk else build_code_graph_from_sources(files)
+    assert {(graph.nodes[a], graph.nodes[b]) for a, b, _ in graph.directed_edges} == {("main.py", "window.pyw"), ("window.pyw", "billing.py")}
+    assert graph.test_to_src == {"tests/test_window.py": ("window.pyw",)}  # only its name says so
+
+
+@pytest.mark.parametrize("on_disk", [False, True], ids=["in memory", "on disk"])
+def test_py_takes_precedence_over_pyw_and_pyw_tests_and_init_resolve(on_disk: bool, tmp_path: Path) -> None:
+    files = {
+        "main.py": "import window\n",
+        "window.py": "def show(x):\n    return x\n",
+        "window.pyw": "def show(x):\n    return x\n",
+        "helper.pyw": "X = 1\n",
+        "helper_test.pyw": "def test_helper():\n    pass\n",
+    }
+    graph = build_code_graph(_write(tmp_path, files)) if on_disk else build_code_graph_from_sources(files)
+    assert {(graph.nodes[a], graph.nodes[b]) for a, b, _ in graph.directed_edges} == {("main.py", "window.py")}
+    assert "helper_test.pyw" in graph.test_nodes
+    assert graph.test_to_src == {"helper_test.pyw": ("helper.pyw",)}
+
+    pkg_files = {
+        "pkg/__init__.pyw": TOTALS,
+        "app.py": "import pkg\n\ndef run():\n    pkg.show(1)\n",
+    }
+    assert _who_calls_whom(pkg_files) == {"app.py::run": ["pkg/__init__.pyw::show"]}
