@@ -592,10 +592,46 @@ def extract_llm_skeleton(
     if not reclassify_bands:
         return clean_evs
 
+    llm_bands: list[str] | None = None
+    if len(clean_evs) >= 4:
+        from prism._native_loader import PRISM_OK, SE_BAND_NAMES, PrismBytes, get_native_lib, make_prism_bytes
+        import ctypes
+        lib = get_native_lib()
+        if lib is not None:
+            m = len(clean_evs)
+            try:
+                p_b, p_k = make_prism_bytes(path.encode("utf-8"))
+                v_b, v_k = make_prism_bytes((vertex_hint or "").encode("utf-8"))
+                paths_a = (PrismBytes * m)()
+                srcs_a = (PrismBytes * m)()
+                titles_a = (PrismBytes * m)()
+                vhints_a = (PrismBytes * m)()
+                out_ids = (ctypes.c_uint8 * m)()
+                keep: list[Any] = [p_k, v_k]
+                for i, ev in enumerate(clean_evs):
+                    body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
+                    sb, sk = make_prism_bytes(body.encode("utf-8"))
+                    tb, tk = make_prism_bytes(ev.signature.encode("utf-8"))
+                    paths_a[i] = p_b
+                    srcs_a[i] = sb
+                    titles_a[i] = tb
+                    vhints_a[i] = v_b
+                    keep.append(sk)
+                    keep.append(tk)
+                if lib.prism_infer_llm_band_batch(paths_a, srcs_a, titles_a, vhints_a, m, out_ids) == PRISM_OK:
+                    ids = [int(out_ids[i]) for i in range(m)]
+                    if all(bid < len(SE_BAND_NAMES) for bid in ids):
+                        llm_bands = [SE_BAND_NAMES[bid] for bid in ids]
+            except UnicodeEncodeError:
+                llm_bands = None
+
     reclassified: list[SkeletonEvent] = []
-    for ev in clean_evs:
-        body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
-        llm_band = infer_llm_band(path, body, title=ev.signature, vertex_hint=vertex_hint)
+    for idx, ev in enumerate(clean_evs):
+        if llm_bands is not None:
+            llm_band = llm_bands[idx]
+        else:
+            body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
+            llm_band = infer_llm_band(path, body, title=ev.signature, vertex_hint=vertex_hint)
         if llm_band == ev.band:
             reclassified.append(ev)
         else:

@@ -24,6 +24,7 @@
 #define PRISM_ABI_FLAG_NO_EXCEPTIONS (1u << 1)
 #define PRISM_ABI_FLAG_LIBC_ONLY     (1u << 2)
 #define PRISM_ABI_FLAG_HAS_KERNELS   (1u << 3)
+#define PRISM_ABI_FLAG_HAS_STAGE3    (1u << 4)
 
 #ifdef __cplusplus
 extern "C" {

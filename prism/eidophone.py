@@ -1285,6 +1285,24 @@ def _jacobi_eigh(mat: list[list[float]], *, max_sweeps: int = 80, tol: float = 1
     n = len(mat)
     if n < 6:
         return _jacobi_eigh_dense(mat, max_sweeps=max_sweeps, tol=tol)
+    from prism._native_loader import PRISM_OK, get_native_lib
+    lib = get_native_lib()
+    if lib is not None:
+        import ctypes
+        nn = n * n
+        mat_arr = (ctypes.c_double * nn)()
+        for r in range(n):
+            row = mat[r]
+            base = r * n
+            for c in range(n):
+                mat_arr[base + c] = row[c]
+        evals_arr = (ctypes.c_double * n)()
+        evecs_arr = (ctypes.c_double * nn)()
+        if lib.prism_eigh(n, mat_arr, evals_arr, evecs_arr) == PRISM_OK:
+            return (
+                [evals_arr[i] for i in range(n)],
+                [[evecs_arr[r * n + c] for c in range(n)] for r in range(n)],
+            )
     d, e, Q_cols = _householder_tridiag(mat)
     return _tridiag_ql_eigh(d, e, Q_cols)
 
@@ -1470,53 +1488,86 @@ def find_rootless_cycles(graph: CodeGraph) -> dict[str, Any]:
     for u, v, w in graph.directed_edges:
         adj[u].append((v, w))
 
-    # Iterative Tarjan SCC (immune to Python recursion limits on huge repos)
-    index_counter = 0
-    indices = [-1] * n
-    lowlink = [0] * n
-    on_stack = [False] * n
-    tarjan_stack: list[int] = []
     raw_sccs: list[list[int]] = []
+    used_native_scc = False
+    if n >= 32:
+        from prism._native_loader import PRISM_OK, get_native_lib
+        lib = get_native_lib()
+        if lib is not None:
+            import ctypes
+            row_ptr = (ctypes.c_uint32 * (n + 1))()
+            cols_list: list[int] = []
+            valid_adj = True
+            for u in range(n):
+                row_ptr[u] = len(cols_list)
+                for w, _ in adj[u]:
+                    if not (0 <= w < n):
+                        valid_adj = False
+                        break
+                    cols_list.append(w)
+                if not valid_adj:
+                    break
+            if valid_adj:
+                row_ptr[n] = len(cols_list)
+                col_idx = (ctypes.c_uint32 * max(1, len(cols_list)))(*cols_list) if cols_list else (ctypes.c_uint32 * 1)()
+                out_nodes = (ctypes.c_uint32 * n)()
+                out_offs = (ctypes.c_uint32 * (n + 1))()
+                out_num = ctypes.c_size_t(0)
+                if lib.prism_tarjan_sccs(n, row_ptr, col_idx, out_nodes, n, out_offs, n + 1, ctypes.byref(out_num)) == PRISM_OK:
+                    used_native_scc = True
+                    for si in range(out_num.value):
+                        s0 = out_offs[si]
+                        s1 = out_offs[si + 1]
+                        if s1 - s0 >= 2:
+                            raw_sccs.append(sorted(out_nodes[k] for k in range(s0, s1)))
 
-    for start in range(n):
-        if indices[start] != -1:
-            continue
-        call_stack: list[tuple[int, int]] = [(start, 0)]
-        indices[start] = lowlink[start] = index_counter
-        index_counter += 1
-        tarjan_stack.append(start)
-        on_stack[start] = True
+    if not used_native_scc:
+        # Iterative Tarjan SCC (immune to Python recursion limits on huge repos)
+        index_counter = 0
+        indices = [-1] * n
+        lowlink = [0] * n
+        on_stack = [False] * n
+        tarjan_stack: list[int] = []
 
-        while call_stack:
-            v, edge_pos = call_stack[-1]
-            if edge_pos < len(adj[v]):
-                call_stack[-1] = (v, edge_pos + 1)
-                w, _ = adj[v][edge_pos]
-                if indices[w] == -1:
-                    indices[w] = lowlink[w] = index_counter
-                    index_counter += 1
-                    tarjan_stack.append(w)
-                    on_stack[w] = True
-                    call_stack.append((w, 0))
-                elif on_stack[w]:
-                    if indices[w] < lowlink[v]:
-                        lowlink[v] = indices[w]
-            else:
-                call_stack.pop()
-                if call_stack:
-                    parent = call_stack[-1][0]
-                    if lowlink[v] < lowlink[parent]:
-                        lowlink[parent] = lowlink[v]
-                if lowlink[v] == indices[v]:
-                    comp: list[int] = []
-                    while True:
-                        w = tarjan_stack.pop()
-                        on_stack[w] = False
-                        comp.append(w)
-                        if w == v:
-                            break
-                    if len(comp) >= 2:
-                        raw_sccs.append(sorted(comp))
+        for start in range(n):
+            if indices[start] != -1:
+                continue
+            call_stack: list[tuple[int, int]] = [(start, 0)]
+            indices[start] = lowlink[start] = index_counter
+            index_counter += 1
+            tarjan_stack.append(start)
+            on_stack[start] = True
+
+            while call_stack:
+                v, edge_pos = call_stack[-1]
+                if edge_pos < len(adj[v]):
+                    call_stack[-1] = (v, edge_pos + 1)
+                    w, _ = adj[v][edge_pos]
+                    if indices[w] == -1:
+                        indices[w] = lowlink[w] = index_counter
+                        index_counter += 1
+                        tarjan_stack.append(w)
+                        on_stack[w] = True
+                        call_stack.append((w, 0))
+                    elif on_stack[w]:
+                        if indices[w] < lowlink[v]:
+                            lowlink[v] = indices[w]
+                else:
+                    call_stack.pop()
+                    if call_stack:
+                        parent = call_stack[-1][0]
+                        if lowlink[v] < lowlink[parent]:
+                            lowlink[parent] = lowlink[v]
+                    if lowlink[v] == indices[v]:
+                        comp: list[int] = []
+                        while True:
+                            w = tarjan_stack.pop()
+                            on_stack[w] = False
+                            comp.append(w)
+                            if w == v:
+                                break
+                        if len(comp) >= 2:
+                            raw_sccs.append(sorted(comp))
 
     raw_sccs.sort(key=lambda c: (-len(c), c[0]))
     cycle_edge_count = 0

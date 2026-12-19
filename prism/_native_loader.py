@@ -1,0 +1,629 @@
+"""Zero-dependency leaf loader for optional Prism native shared libraries.
+
+Strictly below `prism.skeleton_types` in the import DAG: imports ONLY Python
+standard library modules. Dynamically honors `PRISM_DISABLE_NATIVE=1` on every
+lookup and silently falls back to `None` (pure-Python path) when no compatible
+ABI v1 `.dylib` / `.so` is present.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+import sys
+import threading
+from typing import Optional
+
+PRISM_ABI_VERSION = 1
+PRISM_ABI_FLAG_WASM = 1 << 0
+PRISM_ABI_FLAG_NO_EXCEPTIONS = 1 << 1
+PRISM_ABI_FLAG_LIBC_ONLY = 1 << 2
+PRISM_ABI_FLAG_HAS_KERNELS = 1 << 3
+PRISM_ABI_FLAG_HAS_STAGE3 = 1 << 4
+
+PRISM_OK = 0
+PRISM_NONE_U32 = 0xFFFFFFFF
+
+SE_BAND_NAMES: tuple[str, ...] = (
+    "MODEL", "TYPES", "CONTROLLER", "CONTRACT",
+    "VIEW", "INTERACTION", "INTEGRATION", "UNIT",
+    "DOMAIN", "ARCH", "PROCESS", "DEVOPS",
+)
+SE_BAND_TO_ID: dict[str, int] = {name: i for i, name in enumerate(SE_BAND_NAMES)}
+
+POLE_NAMES: tuple[str, ...] = (
+    "ENT", "SET", "BND", "GEN", "TRN", "END",
+    "LNK", "SEP", "ORD", "MAG", "TRU", "ERR",
+)
+
+RISK_TIER_NAMES: tuple[str, ...] = ("low", "elevated", "high")
+PRESET_NAMES: tuple[str, ...] = ("lean-pocket", "seam-shield", "decompressed-focus")
+PAIR_STATUS_NAMES: tuple[str, ...] = ("dark", "open_major_only", "minor_only", "closed")
+
+# Node kinds (must match native/common/ast_tape.h)
+AST_OTHER = 0
+AST_MODULE = 1
+AST_FUNCTION_DEF = 2
+AST_ASYNC_FUNCTION_DEF = 3
+AST_CLASS_DEF = 4
+AST_RETURN = 5
+AST_DELETE = 6
+AST_ASSIGN = 7
+AST_AUG_ASSIGN = 8
+AST_ANN_ASSIGN = 9
+AST_FOR = 10
+AST_ASYNC_FOR = 11
+AST_WHILE = 12
+AST_IF = 13
+AST_WITH = 14
+AST_ASYNC_WITH = 15
+AST_MATCH = 16
+AST_RAISE = 17
+AST_TRY = 18
+AST_TRY_STAR = 19
+AST_ASSERT = 20
+AST_IMPORT = 21
+AST_IMPORT_FROM = 22
+AST_GLOBAL = 23
+AST_NONLOCAL = 24
+AST_EXPR = 25
+AST_PASS = 26
+AST_BREAK = 27
+AST_CONTINUE = 28
+AST_TYPE_ALIAS = 29
+
+AST_BOOL_OP = 30
+AST_NAMED_EXPR = 31
+AST_BIN_OP = 32
+AST_UNARY_OP = 33
+AST_LAMBDA = 34
+AST_IF_EXP = 35
+AST_DICT = 36
+AST_SET = 37
+AST_LIST_COMP = 38
+AST_SET_COMP = 39
+AST_DICT_COMP = 40
+AST_GENERATOR_EXP = 41
+AST_AWAIT = 42
+AST_YIELD = 43
+AST_YIELD_FROM = 44
+AST_COMPARE = 45
+AST_CALL = 46
+AST_FORMATTED_VALUE = 47
+AST_JOINED_STR = 48
+AST_TEMPLATE_STR = 49
+AST_INTERPOLATION = 50
+AST_CONSTANT = 51
+AST_ATTRIBUTE = 52
+AST_SUBSCRIPT = 53
+AST_STARRED = 54
+AST_NAME = 55
+AST_LIST = 56
+AST_TUPLE = 57
+AST_SLICE = 58
+
+AST_COMPREHENSION = 59
+AST_EXCEPT_HANDLER = 60
+AST_ARGUMENTS = 61
+AST_ARG = 62
+AST_KEYWORD = 63
+AST_ALIAS = 64
+AST_WITHITEM = 65
+AST_MATCH_CASE = 66
+AST_MATCH_VALUE = 67
+AST_MATCH_SINGLETON = 68
+AST_MATCH_SEQUENCE = 69
+AST_MATCH_MAPPING = 70
+AST_MATCH_CLASS = 71
+AST_MATCH_STAR = 72
+AST_MATCH_AS = 73
+AST_MATCH_OR = 74
+AST_TYPE_VAR = 75
+AST_PARAM_SPEC = 76
+AST_TYPE_VAR_TUPLE = 77
+
+AST_IDENT_STR = 78
+AST_NONE_SLOT = 79
+AST_CMP_OP = 80
+
+# Child roles (must match native/common/ast_tape.h)
+ROLE_OTHER = 0
+ROLE_BODY = 1
+ROLE_ORELSE = 2
+ROLE_FINALBODY = 3
+ROLE_HANDLERS = 4
+ROLE_TEST = 5
+ROLE_VALUE = 6
+ROLE_TARGET = 7
+ROLE_TARGETS = 8
+ROLE_FUNC = 9
+ROLE_ARGS = 10
+ROLE_KEYWORDS = 11
+ROLE_LEFT = 12
+ROLE_RIGHT = 13
+ROLE_OPS = 14
+ROLE_COMPARATORS = 15
+ROLE_SLICE = 16
+ROLE_ITER = 17
+ROLE_DECORATORS = 18
+ROLE_BASES = 19
+ROLE_RETURNS = 20
+ROLE_ANNOTATION = 21
+ROLE_ITEMS = 22
+ROLE_CONTEXT_EXPR = 23
+ROLE_OPTIONAL_VARS = 24
+ROLE_NAMES = 25
+ROLE_POSONLYARGS = 26
+ROLE_ARG_ARGS = 27
+ROLE_KWONLYARGS = 28
+ROLE_VARARG = 29
+ROLE_KWARG = 30
+ROLE_DEFAULTS = 31
+ROLE_KW_DEFAULTS = 32
+ROLE_TYPE_PARAMS = 33
+ROLE_EXC = 34
+ROLE_CAUSE = 35
+ROLE_MSG = 36
+ROLE_CASES = 37
+ROLE_PATTERN = 38
+ROLE_GUARD = 39
+ROLE_SUBJECT = 40
+ROLE_GENERATORS = 41
+ROLE_IFS = 42
+ROLE_ELT = 43
+ROLE_KEY = 44
+ROLE_KEYS = 45
+ROLE_VALUES = 46
+ROLE_ELTS = 47
+ROLE_OPERAND = 48
+ROLE_EXC_TYPE = 49
+ROLE_KWD_ATTRS = 50
+ROLE_EVAL_ANN = 51
+ROLE_PARAM_ARGS = 52
+
+# Node flags
+NF_CTX_LOAD = 1 << 0
+NF_CTX_STORE = 1 << 1
+NF_CTX_DEL = 1 << 2
+NF_CONST_NONE = 1 << 3
+NF_CONST_BOOL_TRUE = 1 << 4
+NF_CONST_BOOL_FALSE = 1 << 5
+NF_CONST_INT = 1 << 6
+NF_CONST_STR = 1 << 7
+NF_CONST_BYTES = 1 << 8
+NF_CONST_OTHER = 1 << 9
+NF_COMP_IS_ASYNC = 1 << 10
+NF_INT_FITS_I32 = 1 << 11
+NF_EVAL_ANN_ERR = 1 << 12
+
+# Operator codes
+BOOLOP_AND = 1
+BOOLOP_OR = 2
+UNARYOP_NOT = 1
+UNARYOP_USUB = 2
+BINOP_BITOR = 1
+
+CMPOP_EQ = 1
+CMPOP_NOTEQ = 2
+CMPOP_LT = 3
+CMPOP_LTE = 4
+CMPOP_GT = 5
+CMPOP_GTE = 6
+CMPOP_IS = 7
+CMPOP_ISNOT = 8
+CMPOP_IN = 9
+CMPOP_NOTIN = 10
+
+# Metadata side-table entry kinds
+META_UNPARSE = 1
+META_DUMP_TEST = 2
+META_DUMP_BODY = 3
+META_DOC_FIRST = 4
+META_DEF_ARGS_UNP = 5
+META_CLASS_KWS_UNP = 6
+
+# Tape flags
+TAPE_F_HAS_CODE_LINES = 1 << 0
+TAPE_F_DISQ_DATA_FILTER_GUARD = 1 << 1
+TAPE_F_DISQ_HAND_TAR_GUARD = 1 << 2
+TAPE_F_DISQ_RUAMEL_SAFE_GUARD = 1 << 3
+TAPE_F_DISQ_NOQA_S506_GUARD = 1 << 4
+TAPE_F_HAS_EXPLICIT_BAND = 1 << 5
+TAPE_F_NOT_IN_CORPUS = 1 << 6
+
+SKEL_OPT_COMPUTE_TERMS = 1 << 0
+
+
+class PrismAbiInfo(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+    ]
+
+
+class PrismBytes(ctypes.Structure):
+    _fields_ = [
+        ("ptr", ctypes.c_void_p),
+        ("len", ctypes.c_size_t),
+    ]
+
+
+class PrismChromaticPairResult(ctypes.Structure):
+    _fields_ = [
+        ("major_band", ctypes.c_uint8),
+        ("minor_band", ctypes.c_uint8),
+        ("status", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8),
+        ("major_files", ctypes.c_uint32),
+        ("minor_files", ctypes.c_uint32),
+        ("defects", ctypes.c_uint32),
+        ("major_token_pct", ctypes.c_double),
+        ("minor_token_pct", ctypes.c_double),
+        ("minor_share_of_pair_pct", ctypes.c_double),
+        ("bnd_pct", ctypes.c_double),
+        ("pressure_to_bnd_r", ctypes.c_double),
+    ]
+
+
+class PrismPostureHotspot(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("semantic_tokens", ctypes.c_uint32),
+        ("band", ctypes.c_uint8),
+        ("is_trust_boundary", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 6),
+        ("risk_score", ctypes.c_double),
+        ("pressure_to_bnd_r", ctypes.c_double),
+        ("bnd_pct", ctypes.c_double),
+        ("pressure_pct", ctypes.c_double),
+    ]
+
+
+class PrismPostureResult(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("white_light_score", ctypes.c_int32),
+        ("trust_boundary_score", ctypes.c_int32),
+        ("structural_integrity_score", ctypes.c_int32),
+        ("white_light_grade", ctypes.c_uint8),
+        ("trust_boundary_grade", ctypes.c_uint8),
+        ("structural_integrity_grade", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8),
+        ("trust_boundary_files", ctypes.c_uint32),
+        ("prod_files", ctypes.c_uint32),
+        ("dependency_cycles", ctypes.c_uint32),
+        ("hotspot_count", ctypes.c_uint32),
+        ("tb_hotspot_count", ctypes.c_uint32),
+        ("trust_boundary_bnd_pct", ctypes.c_double),
+        ("trust_boundary_r", ctypes.c_double),
+        ("trust_boundary_tru_err_pct", ctypes.c_double),
+        ("major_band_pct", ctypes.c_double),
+        ("minor_band_pct", ctypes.c_double),
+        ("shannon_entropy_h", ctypes.c_double),
+        ("bnd_pct", ctypes.c_double),
+        ("pressure_pct", ctypes.c_double),
+        ("pressure_to_bnd_r", ctypes.c_double),
+        ("tru_pct", ctypes.c_double),
+        ("err_pct", ctypes.c_double),
+        ("ord_pct", ctypes.c_double),
+        ("mean_risk_score", ctypes.c_double),
+        ("high_risk_file_pct", ctypes.c_double),
+        ("elevated_risk_file_pct", ctypes.c_double),
+        ("unit_band_pct", ctypes.c_double),
+        ("se_band_pcts", ctypes.c_double * 12),
+        ("poles_12_pct", ctypes.c_double * 12),
+        ("chromatic_pairs", PrismChromaticPairResult * 6),
+    ]
+
+
+class PrismAstMetaEntry(ctypes.Structure):
+    _fields_ = [
+        ("node_id", ctypes.c_uint32),
+        ("meta_kind", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 3),
+        ("str_id", ctypes.c_uint32),
+    ]
+
+
+class PrismAstTape(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("root_node", ctypes.c_uint32),
+        ("explicit_band_id", ctypes.c_uint32),
+        ("node_count", ctypes.c_size_t),
+        ("kinds", ctypes.POINTER(ctypes.c_uint8)),
+        ("node_flags", ctypes.POINTER(ctypes.c_uint16)),
+        ("lineno", ctypes.POINTER(ctypes.c_uint32)),
+        ("end_lineno", ctypes.POINTER(ctypes.c_uint32)),
+        ("name_str", ctypes.POINTER(ctypes.c_uint32)),
+        ("aux_str", ctypes.POINTER(ctypes.c_uint32)),
+        ("extra_u32", ctypes.POINTER(ctypes.c_uint32)),
+        ("first_child", ctypes.POINTER(ctypes.c_uint32)),
+        ("child_count", ctypes.POINTER(ctypes.c_uint32)),
+        ("edge_count", ctypes.c_size_t),
+        ("edge_nodes", ctypes.POINTER(ctypes.c_uint32)),
+        ("edge_roles", ctypes.POINTER(ctypes.c_uint8)),
+        ("str_count", ctypes.c_size_t),
+        ("str_offsets", ctypes.POINTER(ctypes.c_uint32)),
+        ("str_bytes", ctypes.c_void_p),
+        ("str_bytes_len", ctypes.c_size_t),
+        ("meta_count", ctypes.c_size_t),
+        ("meta", ctypes.POINTER(PrismAstMetaEntry)),
+        ("path", PrismBytes),
+        ("src", PrismBytes),
+        ("code_no_comments", PrismBytes),
+        ("noqa_s506_lines", ctypes.POINTER(ctypes.c_uint32)),
+        ("noqa_s506_count", ctypes.c_size_t),
+    ]
+
+
+class PrismDefectItem(ctypes.Structure):
+    _fields_ = [
+        ("line", ctypes.c_uint32),
+        ("scar_type_off", ctypes.c_uint32),
+        ("scar_type_len", ctypes.c_uint32),
+        ("severity_off", ctypes.c_uint32),
+        ("severity_len", ctypes.c_uint32),
+        ("detail_off", ctypes.c_uint32),
+        ("detail_len", ctypes.c_uint32),
+        ("recipe_off", ctypes.c_uint32),
+        ("recipe_len", ctypes.c_uint32),
+        ("snippet_off", ctypes.c_uint32),
+        ("snippet_len", ctypes.c_uint32),
+        ("file_index", ctypes.c_uint32),
+    ]
+
+
+class PrismDefectBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismDefectItem)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
+class PrismSkelItem(ctypes.Structure):
+    _fields_ = [
+        ("start_line", ctypes.c_uint32),
+        ("end_line", ctypes.c_uint32),
+        ("raw_tokens", ctypes.c_uint32),
+        ("stub_tokens", ctypes.c_uint32),
+        ("addr_tokens", ctypes.c_uint32),
+        ("full_tokens", ctypes.c_uint32),
+        ("band_id", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 3),
+        ("event_id_off", ctypes.c_uint32),
+        ("event_id_len", ctypes.c_uint32),
+        ("kind_off", ctypes.c_uint32),
+        ("kind_len", ctypes.c_uint32),
+        ("sig_off", ctypes.c_uint32),
+        ("sig_len", ctypes.c_uint32),
+        ("terms_off", ctypes.c_uint32),
+        ("terms_len", ctypes.c_uint32),
+        ("novelty_crest", ctypes.c_double),
+        ("section_progress", ctypes.c_double),
+    ]
+
+
+class PrismSkelBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismSkelItem)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
+class PrismSeamEventIn(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("start_line", ctypes.c_uint32),
+        ("end_line", ctypes.c_uint32),
+        ("is_callable", ctypes.c_uint8),
+        ("is_class", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 2),
+        ("event_id", PrismBytes),
+        ("short_name", PrismBytes),
+    ]
+
+
+class PrismSeamEdgeOut(ctypes.Structure):
+    _fields_ = [
+        ("src_ev_idx", ctypes.c_uint32),
+        ("dst_ev_idx", ctypes.c_uint32),
+        ("reason_off", ctypes.c_uint32),
+        ("reason_len", ctypes.c_uint32),
+    ]
+
+
+class PrismSeamEdgeBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismSeamEdgeOut)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
+_load_lock = threading.Lock()
+_cached_attempted = False
+_cached_kern_lib: Optional[ctypes.CDLL] = None
+_cached_stage3_lib: Optional[ctypes.CDLL] = None
+
+
+def _candidate_paths() -> list[Path]:
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    pkg_dir = Path(__file__).resolve().parent
+    repo_root = pkg_dir.parent
+    paths = [
+        pkg_dir / f"libprism_native.{ext}",
+        repo_root / "native" / "build" / "release" / f"libprism_native.{ext}",
+    ]
+    return paths
+
+
+def _bind_signatures(lib: ctypes.CDLL, flags: int) -> None:
+    lib.prism_abi_get_info.argtypes = [ctypes.POINTER(PrismAbiInfo)]
+    lib.prism_abi_get_info.restype = ctypes.c_int
+
+    if flags & PRISM_ABI_FLAG_HAS_KERNELS:
+        lib.prism_assess_security_posture.argtypes = [
+            ctypes.POINTER(PrismBytes),
+            ctypes.POINTER(PrismBytes),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(PrismPostureResult),
+            ctypes.POINTER(PrismPostureHotspot),
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismPostureHotspot),
+            ctypes.c_size_t,
+        ]
+        lib.prism_assess_security_posture.restype = ctypes.c_int
+
+        lib.prism_infer_llm_band_batch.argtypes = [
+            ctypes.POINTER(PrismBytes),
+            ctypes.POINTER(PrismBytes),
+            ctypes.POINTER(PrismBytes),
+            ctypes.POINTER(PrismBytes),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        lib.prism_infer_llm_band_batch.restype = ctypes.c_int
+
+        lib.prism_eigh.argtypes = [
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        lib.prism_eigh.restype = ctypes.c_int
+
+        lib.prism_tarjan_sccs.argtypes = [
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        lib.prism_tarjan_sccs.restype = ctypes.c_int
+
+    if flags & PRISM_ABI_FLAG_HAS_STAGE3:
+        lib.prism_scan_python_defects_tape.argtypes = [
+            ctypes.POINTER(PrismAstTape),
+            ctypes.POINTER(PrismDefectBatchOut),
+        ]
+        lib.prism_scan_python_defects_tape.restype = ctypes.c_int
+
+        lib.prism_scan_python_defects_tape_batch.argtypes = [
+            ctypes.POINTER(PrismAstTape),
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismDefectBatchOut),
+        ]
+        lib.prism_scan_python_defects_tape_batch.restype = ctypes.c_int
+
+        lib.prism_free_defect_batch.argtypes = [ctypes.POINTER(PrismDefectBatchOut)]
+        lib.prism_free_defect_batch.restype = None
+
+        lib.prism_extract_python_skeleton_tape.argtypes = [
+            ctypes.POINTER(PrismAstTape),
+            ctypes.c_uint32,
+            ctypes.POINTER(PrismSkelBatchOut),
+        ]
+        lib.prism_extract_python_skeleton_tape.restype = ctypes.c_int
+
+        lib.prism_free_skel_batch.argtypes = [ctypes.POINTER(PrismSkelBatchOut)]
+        lib.prism_free_skel_batch.restype = None
+
+        lib.prism_extract_ast_seam_edges_tape.argtypes = [
+            ctypes.POINTER(PrismAstTape),
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismSeamEventIn),
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismBytes),
+            ctypes.c_size_t,
+            ctypes.POINTER(PrismSeamEdgeBatchOut),
+        ]
+        lib.prism_extract_ast_seam_edges_tape.restype = ctypes.c_int
+
+        lib.prism_free_seam_batch.argtypes = [ctypes.POINTER(PrismSeamEdgeBatchOut)]
+        lib.prism_free_seam_batch.restype = None
+
+
+def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:
+    global _cached_attempted, _cached_kern_lib, _cached_stage3_lib
+    if _cached_attempted:
+        return _cached_kern_lib, _cached_stage3_lib
+    with _load_lock:
+        if _cached_attempted:
+            return _cached_kern_lib, _cached_stage3_lib
+        kern_lib: Optional[ctypes.CDLL] = None
+        s3_lib: Optional[ctypes.CDLL] = None
+        if sys.platform != "win32":
+            for cand in _candidate_paths():
+                try:
+                    if not cand.is_file():
+                        continue
+                    lib = ctypes.CDLL(str(cand))
+                    info = PrismAbiInfo(struct_size=ctypes.sizeof(PrismAbiInfo))
+                    st = lib.prism_abi_get_info(ctypes.byref(info))
+                    if st != PRISM_OK or info.abi_version != PRISM_ABI_VERSION:
+                        continue
+                    flags = int(info.flags)
+                    _bind_signatures(lib, flags)
+                    if kern_lib is None and (flags & PRISM_ABI_FLAG_HAS_KERNELS):
+                        kern_lib = lib
+                    if s3_lib is None and (flags & PRISM_ABI_FLAG_HAS_STAGE3):
+                        s3_lib = lib
+                    if kern_lib is not None and s3_lib is not None:
+                        break
+                except Exception:
+                    continue
+        _cached_kern_lib = kern_lib
+        _cached_stage3_lib = s3_lib
+        _cached_attempted = True
+        return _cached_kern_lib, _cached_stage3_lib
+
+
+def native_disabled() -> bool:
+    return os.environ.get("PRISM_DISABLE_NATIVE", "") == "1"
+
+
+def get_native_lib() -> Optional[ctypes.CDLL]:
+    """Return loaded Stage 2+ ABI v1 CDLL, or None if disabled/unavailable."""
+    if native_disabled():
+        return None
+    kern_lib, _ = _load_once()
+    return kern_lib
+
+
+def get_stage3_lib() -> Optional[ctypes.CDLL]:
+    """Return loaded Stage 3 AST-tape ABI v1 CDLL, or None if disabled/unavailable."""
+    if native_disabled():
+        return None
+    _, s3_lib = _load_once()
+    return s3_lib
+
+
+def make_prism_bytes(data: bytes) -> tuple[PrismBytes, Optional[ctypes.Array]]:
+    """Return (PrismBytes, keepalive_buffer) for a Python `bytes` object."""
+    if not data:
+        return PrismBytes(ptr=None, len=0), None
+    buf = ctypes.create_string_buffer(data, len(data))
+    return PrismBytes(ptr=ctypes.cast(buf, ctypes.c_void_p).value, len=len(data)), buf

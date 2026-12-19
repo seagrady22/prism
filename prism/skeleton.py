@@ -303,6 +303,66 @@ def _statement_events(
     return events
 
 
+def _extract_python_skeleton_native(
+    source: str,
+    path: str,
+    tree: ast.Module,
+    band: str | None,
+) -> tuple[SkeletonEvent, ...] | None:
+    import ctypes
+    from prism._ast_tape import build_ast_tape
+    from prism._native_loader import (
+        PRISM_OK,
+        SE_BAND_NAMES,
+        SKEL_OPT_COMPUTE_TERMS,
+        PrismSkelBatchOut,
+        get_stage3_lib,
+    )
+
+    lib = get_stage3_lib()
+    if lib is None:
+        return None
+    bundle = build_ast_tape(path, source, tree, include_skeleton=True, band=band)
+    if bundle is None:
+        return None
+    out = PrismSkelBatchOut(struct_size=ctypes.sizeof(PrismSkelBatchOut))
+    st = lib.prism_extract_python_skeleton_tape(ctypes.byref(bundle.tape), SKEL_OPT_COMPUTE_TERMS, ctypes.byref(out))
+    if st != PRISM_OK:
+        lib.prism_free_skel_batch(ctypes.byref(out))
+        return None
+    evs: list[SkeletonEvent] = []
+    try:
+        sb = out.str_buf
+        for i in range(out.count):
+            it = out.items[i]
+            eid = ctypes.string_at(sb + it.event_id_off, it.event_id_len).decode("utf-8")
+            kind = ctypes.string_at(sb + it.kind_off, it.kind_len).decode("utf-8")
+            sig = ctypes.string_at(sb + it.sig_off, it.sig_len).decode("utf-8")
+            terms_s = ctypes.string_at(sb + it.terms_off, it.terms_len).decode("utf-8") if it.terms_len else ""
+            terms = frozenset(terms_s.split("\n")) if terms_s else frozenset()
+            evs.append(
+                SkeletonEvent(
+                    event_id=eid,
+                    path=path,
+                    start_line=int(it.start_line),
+                    end_line=int(it.end_line),
+                    kind=kind,
+                    band=SE_BAND_NAMES[it.band_id],
+                    signature=sig,
+                    raw_tokens=int(it.raw_tokens),
+                    stub_tokens=int(it.stub_tokens),
+                    addr_tokens=int(it.addr_tokens),
+                    novelty_crest=float(it.novelty_crest),
+                    section_progress=float(it.section_progress),
+                    full_tokens=int(it.full_tokens),
+                    body_terms=terms,
+                )
+            )
+    finally:
+        lib.prism_free_skel_batch(ctypes.byref(out))
+    return tuple(evs)
+
+
 def extract_python_skeleton(
     source: str,
     path: str,
@@ -325,7 +385,8 @@ def extract_python_skeleton(
             lineno = getattr(exc, "lineno", None)
             sig = f"(not parsed: {msg} at line {lineno})" if lineno else f"(not parsed: {msg})"
             return (_make_event(path, f"{path}::__file__", "file", 1, len(lines), sig, lines, band),)
-    evs = tuple(_statement_events(tree.body, path, lines, band))
+    native_evs = _extract_python_skeleton_native(source, path, tree, band)
+    evs = native_evs if native_evs is not None else tuple(_statement_events(tree.body, path, lines, band))
     if not evs:
         nonblank = [idx for idx, ln in enumerate(lines) if ln.strip()]
         if nonblank:
@@ -874,6 +935,126 @@ def _extract_store_names(target: ast.AST) -> set[str]:
     return out
 
 
+def _extract_ast_seam_edges_native(
+    events: Sequence[SkeletonEvent],
+    sources_by_path: Mapping[str, str],
+    sorted_known_paths: Sequence[str],
+    py_events_by_path: Mapping[str, list[SkeletonEvent]],
+    non_py_events: list[SkeletonEvent],
+    callable_kinds: frozenset[str],
+) -> tuple[dict[str, list[tuple[str, str]]], dict[str, list[tuple[str, str]]], list[SkeletonEvent]] | None:
+    import ctypes
+    from prism._ast_tape import build_ast_tape
+    from prism._native_loader import (
+        PRISM_OK,
+        TAPE_F_NOT_IN_CORPUS,
+        PrismAstTape,
+        PrismBytes,
+        PrismSeamEdgeBatchOut,
+        PrismSeamEventIn,
+        get_stage3_lib,
+        make_prism_bytes,
+    )
+
+    lib = get_stage3_lib()
+    if lib is None or not py_events_by_path:
+        return None
+    corpus_paths_set = set(sorted_known_paths)
+    all_paths = list(sorted_known_paths)
+    path_to_idx = {p: i for i, p in enumerate(all_paths)}
+    # Ensure every event's path has a slot in tapes[] (flagged NOT_IN_CORPUS so import matching stays scoped to sources_by_path).
+    for ev in events:
+        if ev.path not in path_to_idx:
+            path_to_idx[ev.path] = len(all_paths)
+            all_paths.append(ev.path)
+
+    file_count = len(all_paths)
+    tapes_arr = (PrismAstTape * file_count)()
+    keep: list[Any] = []
+    fallback_py_events: list[SkeletonEvent] = []
+    tape_sz = ctypes.sizeof(PrismAstTape)
+    try:
+        for fi, path in enumerate(all_paths):
+            in_corpus = path in corpus_paths_set
+            p_evs = py_events_by_path.get(path)
+            if not in_corpus:
+                pb, pk = make_prism_bytes(path.encode("utf-8"))
+                tapes_arr[fi] = PrismAstTape(struct_size=tape_sz, flags=TAPE_F_NOT_IN_CORPUS, path=pb)
+                keep.append(pk)
+            elif p_evs is not None:
+                src = sources_by_path.get(path, "")
+                try:
+                    tree = ast.parse(src)
+                except (SyntaxError, RecursionError, ValueError, MemoryError):
+                    fallback_py_events.extend(p_evs)
+                    pb, pk = make_prism_bytes(path.encode("utf-8"))
+                    tapes_arr[fi] = PrismAstTape(struct_size=tape_sz, path=pb)
+                    keep.append(pk)
+                    continue
+                b = build_ast_tape(path, src, tree)
+                if b is None:
+                    fallback_py_events.extend(p_evs)
+                    pb, pk = make_prism_bytes(path.encode("utf-8"))
+                    tapes_arr[fi] = PrismAstTape(struct_size=tape_sz, path=pb)
+                    keep.append(pk)
+                else:
+                    tapes_arr[fi] = b.tape
+                    keep.append(b)
+            else:
+                pb, pk = make_prism_bytes(path.encode("utf-8"))
+                tapes_arr[fi] = PrismAstTape(struct_size=tape_sz, path=pb)
+                keep.append(pk)
+
+        ev_list = list(events)
+        ev_arr = (PrismSeamEventIn * len(ev_list))()
+        for ei, ev in enumerate(ev_list):
+            eb, ek = make_prism_bytes(ev.event_id.encode("utf-8"))
+            sb, sk = make_prism_bytes(_seam_short_name(ev).encode("utf-8"))
+            ev_arr[ei] = PrismSeamEventIn(
+                file_index=path_to_idx[ev.path],
+                start_line=int(ev.start_line),
+                end_line=int(ev.end_line),
+                is_callable=1 if ev.kind in callable_kinds else 0,
+                is_class=1 if ev.kind == "class" else 0,
+                event_id=eb,
+                short_name=sb,
+            )
+            keep.append(ek)
+            keep.append(sk)
+
+        stdlib_names = sorted(sys.stdlib_module_names)
+        std_arr = (PrismBytes * len(stdlib_names))()
+        for si, sn in enumerate(stdlib_names):
+            sb, sk = make_prism_bytes(sn.encode("utf-8"))
+            std_arr[si] = sb
+            keep.append(sk)
+    except UnicodeEncodeError:
+        return None
+
+    out = PrismSeamEdgeBatchOut(struct_size=ctypes.sizeof(PrismSeamEdgeBatchOut))
+    st = lib.prism_extract_ast_seam_edges_tape(
+        tapes_arr, file_count, ev_arr, len(ev_list), std_arr, len(stdlib_names), ctypes.byref(out)
+    )
+    if st != PRISM_OK:
+        lib.prism_free_seam_batch(ctypes.byref(out))
+        return None
+
+    out_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    in_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    try:
+        sb = out.str_buf
+        for i in range(out.count):
+            it = out.items[i]
+            src_id = ev_list[it.src_ev_idx].event_id
+            dst_id = ev_list[it.dst_ev_idx].event_id
+            reason = ctypes.string_at(sb + it.reason_off, it.reason_len).decode("utf-8")
+            out_edges[src_id].append((dst_id, reason))
+            in_edges[dst_id].append((src_id, f"caller:{src_id.rsplit('::', 1)[-1]}"))
+    finally:
+        lib.prism_free_seam_batch(ctypes.byref(out))
+    return out_edges, in_edges, fallback_py_events
+
+
 def extract_ast_seam_edges(
     events: Sequence[SkeletonEvent],
     sources_by_path: Mapping[str, str],
@@ -901,8 +1082,38 @@ def extract_ast_seam_edges(
         else:
             non_py_events.append(ev)
 
-    out_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    in_edges: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    native_seam = _extract_ast_seam_edges_native(
+        events, sources_by_path, sorted_known_paths, py_events_by_path, non_py_events, callable_kinds
+    )
+    if native_seam is not None:
+        out_edges, in_edges, fallback_py_events = native_seam
+        def _add_edge(src_id: str, dst_id: str, reason: str, seen: set[str]) -> None:
+            if dst_id == src_id or dst_id in seen:
+                return
+            seen.add(dst_id)
+            out_edges[src_id].append((dst_id, reason))
+            in_edges[dst_id].append((src_id, f"caller:{src_id.rsplit('::', 1)[-1]}"))
+        fb_events = non_py_events + fallback_py_events
+        if fb_events:
+            fb_edges = extract_call_edges(events, sources_by_path, directed=True)
+            fb_ids = {e.event_id for e in fb_events}
+            for src_id in sorted(fb_ids):
+                src_ev = ev_by_id.get(src_id)
+                if src_ev is None:
+                    continue
+                src_fam = _seam_lang_family(src_ev.path)
+                seen_fb: set[str] = {d for d, _ in out_edges.get(src_id, ())}
+                for dst_id in fb_edges.get(src_id, ()):
+                    dst_ev = ev_by_id.get(dst_id)
+                    if dst_ev is None:
+                        continue
+                    if _seam_lang_family(dst_ev.path) != src_fam:
+                        continue
+                    _add_edge(src_id, dst_id, "ref_call", seen_fb)
+        return out_edges, in_edges
+
+    out_edges = defaultdict(list)
+    in_edges = defaultdict(list)
 
     def _add_edge(src_id: str, dst_id: str, reason: str, seen: set[str]) -> None:
         if dst_id == src_id or dst_id in seen:

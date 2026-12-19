@@ -1,0 +1,398 @@
+/* Pure-C versioned ABI v1 extension for Stage 3 Flat SoA Python AST Tape IR,
+ * defect scanner (B), Python skeletonizer, and AST seam-edge extractor (Python A).
+ *
+ * Rules:
+ *   - No C++ headers, no exceptions, no RTTI, no std::span across this seam.
+ *   - Every top-level struct carries `struct_size` as its first field.
+ *   - Flat pointer + length buffers; UINT32_MAX denotes null/absent node or string.
+ *   - Output batches returned by *_tape() MUST be released by the paired prism_free_*().
+ */
+#ifndef PRISM_NATIVE_COMMON_AST_TAPE_H
+#define PRISM_NATIVE_COMMON_AST_TAPE_H
+
+#include "abi.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PRISM_NONE_U32 0xFFFFFFFFu
+
+enum PrismAstNodeKind {
+    PRISM_AST_OTHER = 0,
+    PRISM_AST_MODULE = 1,
+    PRISM_AST_FUNCTION_DEF = 2,
+    PRISM_AST_ASYNC_FUNCTION_DEF = 3,
+    PRISM_AST_CLASS_DEF = 4,
+    PRISM_AST_RETURN = 5,
+    PRISM_AST_DELETE = 6,
+    PRISM_AST_ASSIGN = 7,
+    PRISM_AST_AUG_ASSIGN = 8,
+    PRISM_AST_ANN_ASSIGN = 9,
+    PRISM_AST_FOR = 10,
+    PRISM_AST_ASYNC_FOR = 11,
+    PRISM_AST_WHILE = 12,
+    PRISM_AST_IF = 13,
+    PRISM_AST_WITH = 14,
+    PRISM_AST_ASYNC_WITH = 15,
+    PRISM_AST_MATCH = 16,
+    PRISM_AST_RAISE = 17,
+    PRISM_AST_TRY = 18,
+    PRISM_AST_TRY_STAR = 19,
+    PRISM_AST_ASSERT = 20,
+    PRISM_AST_IMPORT = 21,
+    PRISM_AST_IMPORT_FROM = 22,
+    PRISM_AST_GLOBAL = 23,
+    PRISM_AST_NONLOCAL = 24,
+    PRISM_AST_EXPR = 25,
+    PRISM_AST_PASS = 26,
+    PRISM_AST_BREAK = 27,
+    PRISM_AST_CONTINUE = 28,
+    PRISM_AST_TYPE_ALIAS = 29,
+
+    PRISM_AST_BOOL_OP = 30,
+    PRISM_AST_NAMED_EXPR = 31,
+    PRISM_AST_BIN_OP = 32,
+    PRISM_AST_UNARY_OP = 33,
+    PRISM_AST_LAMBDA = 34,
+    PRISM_AST_IF_EXP = 35,
+    PRISM_AST_DICT = 36,
+    PRISM_AST_SET = 37,
+    PRISM_AST_LIST_COMP = 38,
+    PRISM_AST_SET_COMP = 39,
+    PRISM_AST_DICT_COMP = 40,
+    PRISM_AST_GENERATOR_EXP = 41,
+    PRISM_AST_AWAIT = 42,
+    PRISM_AST_YIELD = 43,
+    PRISM_AST_YIELD_FROM = 44,
+    PRISM_AST_COMPARE = 45,
+    PRISM_AST_CALL = 46,
+    PRISM_AST_FORMATTED_VALUE = 47,
+    PRISM_AST_JOINED_STR = 48,
+    PRISM_AST_TEMPLATE_STR = 49,
+    PRISM_AST_INTERPOLATION = 50,
+    PRISM_AST_CONSTANT = 51,
+    PRISM_AST_ATTRIBUTE = 52,
+    PRISM_AST_SUBSCRIPT = 53,
+    PRISM_AST_STARRED = 54,
+    PRISM_AST_NAME = 55,
+    PRISM_AST_LIST = 56,
+    PRISM_AST_TUPLE = 57,
+    PRISM_AST_SLICE = 58,
+
+    PRISM_AST_COMPREHENSION = 59,
+    PRISM_AST_EXCEPT_HANDLER = 60,
+    PRISM_AST_ARGUMENTS = 61,
+    PRISM_AST_ARG = 62,
+    PRISM_AST_KEYWORD = 63,
+    PRISM_AST_ALIAS = 64,
+    PRISM_AST_WITHITEM = 65,
+    PRISM_AST_MATCH_CASE = 66,
+    PRISM_AST_MATCH_VALUE = 67,
+    PRISM_AST_MATCH_SINGLETON = 68,
+    PRISM_AST_MATCH_SEQUENCE = 69,
+    PRISM_AST_MATCH_MAPPING = 70,
+    PRISM_AST_MATCH_CLASS = 71,
+    PRISM_AST_MATCH_STAR = 72,
+    PRISM_AST_MATCH_AS = 73,
+    PRISM_AST_MATCH_OR = 74,
+    PRISM_AST_TYPE_VAR = 75,
+    PRISM_AST_PARAM_SPEC = 76,
+    PRISM_AST_TYPE_VAR_TUPLE = 77,
+
+    PRISM_AST_IDENT_STR = 78,  /* Synthetic child carrying name_str (Global/Nonlocal/MatchClass.kwd_attrs) */
+    PRISM_AST_NONE_SLOT = 79,  /* Placeholder for None in kw_defaults / Dict.keys */
+    PRISM_AST_CMP_OP = 80,     /* Compare operator stored in extra_u32 */
+    PRISM_AST_KIND_COUNT = 81
+};
+
+enum PrismChildRole {
+    PRISM_ROLE_OTHER = 0,
+    PRISM_ROLE_BODY = 1,
+    PRISM_ROLE_ORELSE = 2,
+    PRISM_ROLE_FINALBODY = 3,
+    PRISM_ROLE_HANDLERS = 4,
+    PRISM_ROLE_TEST = 5,
+    PRISM_ROLE_VALUE = 6,
+    PRISM_ROLE_TARGET = 7,
+    PRISM_ROLE_TARGETS = 8,
+    PRISM_ROLE_FUNC = 9,
+    PRISM_ROLE_ARGS = 10,
+    PRISM_ROLE_KEYWORDS = 11,
+    PRISM_ROLE_LEFT = 12,
+    PRISM_ROLE_RIGHT = 13,
+    PRISM_ROLE_OPS = 14,
+    PRISM_ROLE_COMPARATORS = 15,
+    PRISM_ROLE_SLICE = 16,
+    PRISM_ROLE_ITER = 17,
+    PRISM_ROLE_DECORATORS = 18,
+    PRISM_ROLE_BASES = 19,
+    PRISM_ROLE_RETURNS = 20,
+    PRISM_ROLE_ANNOTATION = 21,
+    PRISM_ROLE_ITEMS = 22,
+    PRISM_ROLE_CONTEXT_EXPR = 23,
+    PRISM_ROLE_OPTIONAL_VARS = 24,
+    PRISM_ROLE_NAMES = 25,
+    PRISM_ROLE_POSONLYARGS = 26,
+    PRISM_ROLE_ARG_ARGS = 27,
+    PRISM_ROLE_KWONLYARGS = 28,
+    PRISM_ROLE_VARARG = 29,
+    PRISM_ROLE_KWARG = 30,
+    PRISM_ROLE_DEFAULTS = 31,
+    PRISM_ROLE_KW_DEFAULTS = 32,
+    PRISM_ROLE_TYPE_PARAMS = 33,
+    PRISM_ROLE_EXC = 34,
+    PRISM_ROLE_CAUSE = 35,
+    PRISM_ROLE_MSG = 36,
+    PRISM_ROLE_CASES = 37,
+    PRISM_ROLE_PATTERN = 38,
+    PRISM_ROLE_GUARD = 39,
+    PRISM_ROLE_SUBJECT = 40,
+    PRISM_ROLE_GENERATORS = 41,
+    PRISM_ROLE_IFS = 42,
+    PRISM_ROLE_ELT = 43,
+    PRISM_ROLE_KEY = 44,
+    PRISM_ROLE_KEYS = 45,
+    PRISM_ROLE_VALUES = 46,
+    PRISM_ROLE_ELTS = 47,
+    PRISM_ROLE_OPERAND = 48,
+    PRISM_ROLE_EXC_TYPE = 49,
+    PRISM_ROLE_KWD_ATTRS = 50,
+    PRISM_ROLE_EVAL_ANN = 51,   /* Parsed forward-ref annotation from ast.parse(str, mode="eval") */
+    PRISM_ROLE_PARAM_ARGS = 52  /* FunctionDef/AsyncFunctionDef/Lambda .args node */
+};
+
+/* Node flags (uint16_t) */
+#define PRISM_NF_CTX_LOAD         (1u << 0)
+#define PRISM_NF_CTX_STORE        (1u << 1)
+#define PRISM_NF_CTX_DEL          (1u << 2)
+#define PRISM_NF_CONST_NONE       (1u << 3)
+#define PRISM_NF_CONST_BOOL_TRUE  (1u << 4)
+#define PRISM_NF_CONST_BOOL_FALSE (1u << 5)
+#define PRISM_NF_CONST_INT        (1u << 6)
+#define PRISM_NF_CONST_STR        (1u << 7)
+#define PRISM_NF_CONST_BYTES      (1u << 8)
+#define PRISM_NF_CONST_OTHER      (1u << 9)
+#define PRISM_NF_COMP_IS_ASYNC    (1u << 10)
+#define PRISM_NF_INT_FITS_I32     (1u << 11)
+#define PRISM_NF_EVAL_ANN_ERR     (1u << 12)
+#define PRISM_NF_HAS_NON_STR_DOC  (1u << 13) /* spare */
+
+/* Operator codes stored in extra_u32 */
+#define PRISM_BOOLOP_AND   1u
+#define PRISM_BOOLOP_OR    2u
+#define PRISM_UNARYOP_NOT  1u
+#define PRISM_UNARYOP_USUB 2u
+#define PRISM_BINOP_BITOR  1u
+
+#define PRISM_CMPOP_EQ     1u
+#define PRISM_CMPOP_NOTEQ  2u
+#define PRISM_CMPOP_LT     3u
+#define PRISM_CMPOP_LTE    4u
+#define PRISM_CMPOP_GT     5u
+#define PRISM_CMPOP_GTE    6u
+#define PRISM_CMPOP_IS     7u
+#define PRISM_CMPOP_ISNOT  8u
+#define PRISM_CMPOP_IN     9u
+#define PRISM_CMPOP_NOTIN  10u
+
+/* Metadata side-table entry kinds */
+enum PrismAstMetaKind {
+    PRISM_META_UNPARSE = 1,       /* ast.unparse(node) */
+    PRISM_META_DUMP_TEST = 2,     /* ast.dump(if_node.test) */
+    PRISM_META_DUMP_BODY = 3,     /* ast.dump(ast.Module(body=if_node.body, type_ignores=[])) */
+    PRISM_META_DOC_FIRST = 4,     /* ast.get_docstring(node) stripped first line (full, unclipped or clipped) */
+    PRISM_META_DEF_ARGS_UNP = 5,  /* ast.unparse(func.args) */
+    PRISM_META_CLASS_KWS_UNP = 6  /* pre-unparsed keywords joined or individual via node_id=keyword */
+};
+
+typedef struct PrismAstMetaEntry {
+    uint32_t node_id;
+    uint8_t meta_kind;
+    uint8_t reserved[3];
+    uint32_t str_id;
+} PrismAstMetaEntry;
+
+/* Tape-level flags (uint32_t) */
+#define PRISM_TAPE_F_HAS_CODE_LINES          (1u << 0)
+#define PRISM_TAPE_F_DISQ_DATA_FILTER_GUARD  (1u << 1)
+#define PRISM_TAPE_F_DISQ_HAND_TAR_GUARD     (1u << 2)
+#define PRISM_TAPE_F_DISQ_RUAMEL_SAFE_GUARD  (1u << 3)
+#define PRISM_TAPE_F_DISQ_NOQA_S506_GUARD    (1u << 4)
+#define PRISM_TAPE_F_HAS_EXPLICIT_BAND       (1u << 5)
+#define PRISM_TAPE_F_NOT_IN_CORPUS           (1u << 6)
+
+/* Skeleton extraction option flags */
+#define PRISM_SKEL_OPT_COMPUTE_TERMS (1u << 0)
+
+typedef struct PrismAstTape {
+    uint32_t struct_size;
+    uint32_t flags;
+    uint32_t root_node;
+    uint32_t explicit_band_id; /* valid only when PRISM_TAPE_F_HAS_EXPLICIT_BAND is set */
+
+    /* Flat SoA node arrays (node_count elements) */
+    size_t node_count;
+    const uint8_t* kinds;
+    const uint16_t* node_flags;
+    const uint32_t* lineno;
+    const uint32_t* end_lineno;
+    const uint32_t* name_str;
+    const uint32_t* aux_str;
+    const uint32_t* extra_u32;
+    const uint32_t* first_child;
+    const uint32_t* child_count;
+
+    /* Flat child edge arrays (edge_count elements) */
+    size_t edge_count;
+    const uint32_t* edge_nodes;
+    const uint8_t* edge_roles;
+
+    /* Flat string table (str_count strings, str_offsets has str_count + 1 entries) */
+    size_t str_count;
+    const uint32_t* str_offsets;
+    const uint8_t* str_bytes;
+    size_t str_bytes_len;
+
+    /* Optional metadata side table (ast.unparse, ast.dump, docstrings) */
+    size_t meta_count;
+    const PrismAstMetaEntry* meta;
+
+    /* File source & optional comment-stripped source (from strip_py_comments) */
+    PrismBytes path;
+    PrismBytes src;
+    PrismBytes code_no_comments;
+
+    /* Sorted 1-based line numbers with `# noqa: S506` inside a Python COMMENT token */
+    const uint32_t* noqa_s506_lines;
+    size_t noqa_s506_count;
+} PrismAstTape;
+
+/* ---------------- Defect scanner outputs ---------------- */
+
+typedef struct PrismDefectItem {
+    uint32_t line;
+    uint32_t scar_type_off;
+    uint32_t scar_type_len;
+    uint32_t severity_off;
+    uint32_t severity_len;
+    uint32_t detail_off;
+    uint32_t detail_len;
+    uint32_t recipe_off;
+    uint32_t recipe_len;
+    uint32_t snippet_off;
+    uint32_t snippet_len;
+    uint32_t file_index;
+} PrismDefectItem;
+
+typedef struct PrismDefectBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismDefectItem* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismDefectBatchOut;
+
+/* ---------------- Python skeletonizer outputs ---------------- */
+
+typedef struct PrismSkelItem {
+    uint32_t start_line;
+    uint32_t end_line;
+    uint32_t raw_tokens;
+    uint32_t stub_tokens;
+    uint32_t addr_tokens;
+    uint32_t full_tokens;
+    uint8_t band_id;
+    uint8_t reserved[3];
+    uint32_t event_id_off;
+    uint32_t event_id_len;
+    uint32_t kind_off;
+    uint32_t kind_len;
+    uint32_t sig_off;
+    uint32_t sig_len;
+    uint32_t terms_off;
+    uint32_t terms_len;
+    double novelty_crest;
+    double section_progress;
+} PrismSkelItem;
+
+typedef struct PrismSkelBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismSkelItem* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismSkelBatchOut;
+
+/* ---------------- AST seam-edge extractor inputs/outputs ---------------- */
+
+typedef struct PrismSeamEventIn {
+    uint32_t file_index;
+    uint32_t start_line;
+    uint32_t end_line;
+    uint8_t is_callable;
+    uint8_t is_class;
+    uint8_t reserved[2];
+    PrismBytes event_id;
+    PrismBytes short_name;
+} PrismSeamEventIn;
+
+typedef struct PrismSeamEdgeOut {
+    uint32_t src_ev_idx;
+    uint32_t dst_ev_idx;
+    uint32_t reason_off;
+    uint32_t reason_len;
+} PrismSeamEdgeOut;
+
+typedef struct PrismSeamEdgeBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismSeamEdgeOut* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismSeamEdgeBatchOut;
+
+/* ---------------- Stage 3 ABI entrypoints ---------------- */
+
+PRISM_API PrismStatus prism_scan_python_defects_tape(
+    const PrismAstTape* tape,
+    PrismDefectBatchOut* out
+);
+
+PRISM_API PrismStatus prism_scan_python_defects_tape_batch(
+    const PrismAstTape* tapes,
+    size_t tape_count,
+    size_t max_findings,
+    PrismDefectBatchOut* out
+);
+
+PRISM_API void prism_free_defect_batch(PrismDefectBatchOut* out);
+
+PRISM_API PrismStatus prism_extract_python_skeleton_tape(
+    const PrismAstTape* tape,
+    uint32_t options,
+    PrismSkelBatchOut* out
+);
+
+PRISM_API void prism_free_skel_batch(PrismSkelBatchOut* out);
+
+PRISM_API PrismStatus prism_extract_ast_seam_edges_tape(
+    const PrismAstTape* tapes,
+    size_t file_count,
+    const PrismSeamEventIn* events,
+    size_t event_count,
+    const PrismBytes* stdlib_mod_names,
+    size_t stdlib_count,
+    PrismSeamEdgeBatchOut* out
+);
+
+PRISM_API void prism_free_seam_batch(PrismSeamEdgeBatchOut* out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* PRISM_NATIVE_COMMON_AST_TAPE_H */

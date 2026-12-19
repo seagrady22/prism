@@ -284,9 +284,16 @@ inline size_t match_path_inner(const uint8_t* p, size_t len, size_t pos, int ban
         return 0;
     };
     auto try_wstar = [&](const char* stem) noexcept -> size_t {
-        size_t end = match_alt_word_star(p, len, pos, stem, prism::rt::c_strlen(stem));
-        if (end > 0) {
-            if (end == len || is_path_delim(p[end])) return (end == len) ? end : end + 1;
+        size_t slen = prism::rt::c_strlen(stem);
+        size_t end = match_alt_word_star(p, len, pos, stem, slen);
+        if (end == 0) return 0;
+        // Backtrack `\w*` just like Python's regex engine to find the rightmost delimiter or $.
+        size_t cur = end;
+        while (cur >= pos + slen) {
+            if (cur == len || is_path_delim(p[cur])) return (cur == len) ? cur : cur + 1;
+            if (cur == pos + slen) break;
+            --cur;
+            while (cur > pos + slen && p[cur] >= 0x80u && (p[cur] & 0xC0u) == 0x80u) --cur;
         }
         return 0;
     };

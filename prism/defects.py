@@ -116,6 +116,86 @@ def _scan_one_python_file(
     return emit_ast_defects(flow)
 
 
+def _decode_cstr_slice(buf_ptr: Any, off: int, length: int) -> str:
+    if not buf_ptr or length <= 0:
+        return ""
+    import ctypes
+    return ctypes.string_at(buf_ptr + off, length).decode("utf-8")
+
+
+def _scan_defects_native(
+    eligible: list[tuple[str, str]],
+    *,
+    max_findings: int,
+    guard_ledger: Any,
+    _ast_cache: dict[str, ast.Module | None] | None,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]] | None:
+    import ctypes
+    from prism._ast_tape import build_ast_tape
+    from prism._native_loader import (
+        PRISM_OK,
+        PrismAstTape,
+        PrismDefectBatchOut,
+        get_stage3_lib,
+    )
+
+    lib = get_stage3_lib()
+    if lib is None or not eligible:
+        return None
+    bundles = []
+    taped_paths: list[str] = []
+    untaped: list[tuple[str, str]] = []
+    for path, src in eligible:
+        if _ast_cache is not None and path in _ast_cache:
+            tree = _ast_cache[path]
+            if tree is None:
+                continue
+        else:
+            try:
+                tree = ast.parse(src, filename=path)
+            except (SyntaxError, ValueError):
+                if _ast_cache is not None:
+                    _ast_cache[path] = None
+                continue
+            if _ast_cache is not None:
+                _ast_cache[path] = tree
+        b = build_ast_tape(path, src, tree, include_defects=True, guard_ledger=guard_ledger)
+        if b is None:
+            untaped.append((path, src))
+        else:
+            bundles.append(b)
+            taped_paths.append(path)
+    if not bundles:
+        return [], untaped
+    tape_arr = (PrismAstTape * len(bundles))()
+    for i, b in enumerate(bundles):
+        tape_arr[i] = b.tape
+    out = PrismDefectBatchOut(struct_size=ctypes.sizeof(PrismDefectBatchOut))
+    # If untaped fallback files exist, defer max_findings cap until after merge.
+    c_cap = 0 if untaped else max(0, max_findings)
+    st = lib.prism_scan_python_defects_tape_batch(tape_arr, len(bundles), c_cap, ctypes.byref(out))
+    if st != PRISM_OK:
+        lib.prism_free_defect_batch(ctypes.byref(out))
+        return None
+    findings: list[dict[str, Any]] = []
+    try:
+        sb = out.str_buf
+        for i in range(out.count):
+            it = out.items[i]
+            findings.append({
+                "scar_type": _decode_cstr_slice(sb, it.scar_type_off, it.scar_type_len),
+                "severity": _decode_cstr_slice(sb, it.severity_off, it.severity_len),
+                "file": taped_paths[it.file_index],
+                "line": int(it.line),
+                "detail": _decode_cstr_slice(sb, it.detail_off, it.detail_len),
+                "recipe_id": _decode_cstr_slice(sb, it.recipe_off, it.recipe_len),
+                "snippet": _decode_cstr_slice(sb, it.snippet_off, it.snippet_len),
+            })
+    finally:
+        lib.prism_free_defect_batch(ctypes.byref(out))
+    return findings, untaped
+
+
 def scan_python_defects(
     sources_by_path: Mapping[str, str],
     *,
@@ -129,12 +209,33 @@ def scan_python_defects(
     rule marked disqualified (`contradicted > confirmed`) is refused so it cannot silence
     findings (ADR-0017 fail-toward-visible-error invariant).
     """
-    out: list[dict[str, Any]] = []
-    for path, src in sorted(sources_by_path.items()):
-        if not path.endswith(".py") or _is_test_band(path):
-            continue
-        out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache))
+    eligible = [
+        (path, src)
+        for path, src in sorted(sources_by_path.items())
+        if path.endswith(".py") and not _is_test_band(path)
+    ]
+    if not eligible:
+        return []
+    if max_findings <= 0:
+        return []
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    native_res = _scan_defects_native(
+        eligible,
+        max_findings=max_findings,
+        guard_ledger=guard_ledger,
+        _ast_cache=_ast_cache,
+    )
+    if native_res is not None:
+        out, untaped = native_res
+        if not untaped:
+            return out
+        for path, src in untaped:
+            out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache))
+        out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
+        return out[:max_findings]
+    out = []
+    for path, src in eligible:
+        out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger, _ast_cache=_ast_cache))
     out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
     return out[:max_findings]
 
@@ -163,6 +264,140 @@ def _score_to_grade(score: int) -> str:
     return "F"
 
 
+def _assess_posture_native(
+    sources_by_path: Mapping[str, str],
+    defects: Sequence[Mapping[str, Any]],
+    dependency_cycles: int,
+    top_hotspots: int,
+) -> dict[str, Any] | None:
+    import ctypes
+    from prism._native_loader import (
+        PAIR_STATUS_NAMES,
+        POLE_NAMES,
+        PRISM_OK,
+        SE_BAND_NAMES,
+        PrismBytes,
+        PrismPostureHotspot,
+        PrismPostureResult,
+        get_native_lib,
+        make_prism_bytes,
+    )
+
+    lib = get_native_lib()
+    if lib is None or not sources_by_path or dependency_cycles < 0:
+        return None
+    items = sorted(sources_by_path.items())
+    n = len(items)
+    defects_by_file: Counter[str] = Counter()
+    for d in defects:
+        f = str(d.get("file", ""))
+        if f:
+            defects_by_file[f] += 1
+    paths_arr = (PrismBytes * n)()
+    srcs_arr = (PrismBytes * n)()
+    dcounts_arr = (ctypes.c_uint32 * n)()
+    keep: list[Any] = []
+    sorted_paths: list[str] = []
+    try:
+        for i, (path, src) in enumerate(items):
+            pb, pk = make_prism_bytes(path.encode("utf-8"))
+            sb, sk = make_prism_bytes(src.encode("utf-8"))
+            paths_arr[i] = pb
+            srcs_arr[i] = sb
+            dcounts_arr[i] = defects_by_file.get(path, 0)
+            keep.append(pk)
+            keep.append(sk)
+            sorted_paths.append(path)
+    except UnicodeEncodeError:
+        return None
+    h_cap = max(0, int(top_hotspots))
+    hs_arr = (PrismPostureHotspot * h_cap)() if h_cap > 0 else None
+    tb_arr = (PrismPostureHotspot * h_cap)() if h_cap > 0 else None
+    res = PrismPostureResult(struct_size=ctypes.sizeof(PrismPostureResult))
+    st = lib.prism_assess_security_posture(
+        paths_arr,
+        srcs_arr,
+        dcounts_arr,
+        n,
+        len(defects),
+        dependency_cycles,
+        h_cap,
+        ctypes.byref(res),
+        hs_arr,
+        h_cap,
+        tb_arr,
+        h_cap,
+    )
+    if st != PRISM_OK:
+        return None
+
+    def _hs_row(h: Any) -> dict[str, Any]:
+        return {
+            "file": sorted_paths[h.file_index],
+            "band": SE_BAND_NAMES[h.band],
+            "is_trust_boundary": bool(h.is_trust_boundary),
+            "risk_score": float(h.risk_score),
+            "pressure_to_bnd_r": float(h.pressure_to_bnd_r),
+            "bnd_pct": float(h.bnd_pct),
+            "pressure_pct": float(h.pressure_pct),
+            "semantic_tokens": int(h.semantic_tokens),
+        }
+
+    chromatic_pairs: dict[str, dict[str, Any]] = {}
+    for cp in res.chromatic_pairs:
+        maj = SE_BAND_NAMES[cp.major_band]
+        mn = SE_BAND_NAMES[cp.minor_band]
+        chromatic_pairs[f"{maj}/{mn}"] = {
+            "major_band": maj,
+            "minor_band": mn,
+            "major_files": int(cp.major_files),
+            "minor_files": int(cp.minor_files),
+            "major_token_pct": float(cp.major_token_pct),
+            "minor_token_pct": float(cp.minor_token_pct),
+            "minor_share_of_pair_pct": float(cp.minor_share_of_pair_pct),
+            "bnd_pct": float(cp.bnd_pct),
+            "pressure_to_bnd_r": float(cp.pressure_to_bnd_r),
+            "defects": int(cp.defects),
+            "status": PAIR_STATUS_NAMES[cp.status],
+        }
+    wl_score_int = int(res.white_light_score)
+    wl_grade = chr(res.white_light_grade)
+    return {
+        "white_light_score": wl_score_int,
+        "white_light_grade": wl_grade,
+        "trust_boundary_score": int(res.trust_boundary_score),
+        "trust_boundary_grade": chr(res.trust_boundary_grade),
+        "trust_boundary_files": int(res.trust_boundary_files),
+        "trust_boundary_bnd_pct": float(res.trust_boundary_bnd_pct),
+        "trust_boundary_r": float(res.trust_boundary_r),
+        "trust_boundary_tru_err_pct": float(res.trust_boundary_tru_err_pct),
+        "structural_integrity_score": int(res.structural_integrity_score),
+        "structural_integrity_grade": chr(res.structural_integrity_grade),
+        "major_band_pct": float(res.major_band_pct),
+        "minor_band_pct": float(res.minor_band_pct),
+        "dependency_cycles": int(res.dependency_cycles),
+        "posture_score": wl_score_int,
+        "posture_grade": wl_grade,
+        "prod_files": int(res.prod_files),
+        "shannon_entropy_h": float(res.shannon_entropy_h),
+        "bnd_pct": float(res.bnd_pct),
+        "pressure_pct": float(res.pressure_pct),
+        "pressure_to_bnd_r": float(res.pressure_to_bnd_r),
+        "tru_pct": float(res.tru_pct),
+        "err_pct": float(res.err_pct),
+        "ord_pct": float(res.ord_pct),
+        "mean_risk_score": float(res.mean_risk_score),
+        "high_risk_file_pct": float(res.high_risk_file_pct),
+        "elevated_risk_file_pct": float(res.elevated_risk_file_pct),
+        "unit_band_pct": float(res.unit_band_pct),
+        "chromatic_pairs": chromatic_pairs,
+        "se_band_pcts": {name: float(res.se_band_pcts[i]) for i, name in enumerate(SE_BAND_NAMES)},
+        "poles_12_pct": {name: float(res.poles_12_pct[i]) for i, name in enumerate(POLE_NAMES)},
+        "trust_boundary_hotspots": [_hs_row(tb_arr[i]) for i in range(res.tb_hotspot_count)] if tb_arr is not None else [],
+        "hotspots": [_hs_row(hs_arr[i]) for i in range(res.hotspot_count)] if hs_arr is not None else [],
+    }
+
+
 def assess_security_posture(
     sources_by_path: Mapping[str, str],
     *,
@@ -182,6 +417,9 @@ def assess_security_posture(
         Major/Minor closure (`closed`, `open_major_only`, `minor_only`, `dark`), BND%, R, and defects.
       - Level 3 (12 SE Bands x 12 Semantic Poles): exact band shares and pole spectrum.
     """
+    native_out = _assess_posture_native(sources_by_path, defects, dependency_cycles, top_hotspots)
+    if native_out is not None:
+        return native_out
     from prism.bands import _POLES_12, _compute_text_spectrum
 
     defects_by_file: Counter[str] = Counter()

@@ -1,0 +1,537 @@
+"""Stage 3 differential parity & edge-case suite: Native ON vs PRISM_DISABLE_NATIVE=1."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+
+import pytest
+
+from prism import _native_loader
+from prism._numeric import tarjan_sccs
+from prism.cli import run_repo_xray
+from prism.defects import assess_security_posture, scan_python_defects
+from prism.eidophone import CodeGraph, _jacobi_eigh, find_rootless_cycles
+from prism.guard_tallies import GuardLedger
+from prism.llm_anatomy import extract_llm_skeleton
+from prism.skeleton import extract_ast_seam_edges, extract_python_skeleton
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRATCH_OSS = Path(
+    "/Users/seangrady/.gemini/antigravity/brain/c94cd5df-8e7d-4c04-9f1f-5e5decafc537/scratch/oss"
+)
+
+
+def _require_stage3():
+    if os.environ.get("PRISM_DISABLE_NATIVE") == "1":
+        pytest.skip("PRISM_DISABLE_NATIVE=1 active")
+    lib = _native_loader.get_stage3_lib()
+    if lib is None:
+        if os.environ.get("PRISM_REQUIRE_NATIVE") == "1":
+            pytest.fail("PRISM_REQUIRE_NATIVE=1 but Stage 3 native library failed to load")
+        pytest.skip("Stage 3 native library not built")
+    return lib
+
+
+def _load_py_sources(root: Path, limit: int | None = None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for p in sorted(root.rglob("*.py")):
+        if any(part in {".git", ".venv", "__pycache__", "_refactor_oracle_abc"} for part in p.parts):
+            continue
+        try:
+            out[p.relative_to(root).as_posix()] = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
+def _assert_events_exact(a, b, label: str) -> None:
+    assert len(a) == len(b), f"{label}: len mismatch {len(a)} != {len(b)}"
+    for i, (ea, eb) in enumerate(zip(a, b)):
+        assert ea == eb, f"{label}[{i}]:\n  native={ea!r}\n  python={eb!r}"
+        assert ea.body_terms == eb.body_terms, (
+            f"{label}[{i}] body_terms diff:\n"
+            f"  only_native={sorted(ea.body_terms - eb.body_terms)}\n"
+            f"  only_python={sorted(eb.body_terms - ea.body_terms)}"
+        )
+        assert ea.container_end_line == eb.container_end_line, f"{label}[{i}] container_end_line"
+
+
+def test_stage3_lib_loaded_and_abi_flags():
+    lib = _require_stage3()
+    import ctypes
+
+    info = _native_loader.PrismAbiInfo(struct_size=ctypes.sizeof(_native_loader.PrismAbiInfo))
+    assert lib.prism_abi_get_info(ctypes.byref(info)) == _native_loader.PRISM_OK
+    assert info.abi_version == 1
+    assert info.flags & _native_loader.PRISM_ABI_FLAG_HAS_KERNELS
+    assert info.flags & _native_loader.PRISM_ABI_FLAG_HAS_STAGE3
+    assert info.flags & _native_loader.PRISM_ABI_FLAG_NO_EXCEPTIONS
+    assert info.flags & _native_loader.PRISM_ABI_FLAG_LIBC_ONLY
+
+
+def test_defects_parity_on_prism_pkg(monkeypatch):
+    _require_stage3()
+    srcs = _load_py_sources(REPO_ROOT / "prism")
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat = scan_python_defects(srcs, max_findings=200)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py = scan_python_defects(srcs, max_findings=200)
+    assert nat == py
+
+
+@pytest.mark.parametrize("repo_name", ["pip", "fmt"])
+def test_defects_and_skeleton_parity_on_oss(monkeypatch, repo_name):
+    _require_stage3()
+    repo = SCRATCH_OSS / repo_name
+    if not repo.is_dir():
+        pytest.skip(f"OSS fixture missing: {repo}")
+    srcs = _load_py_sources(repo, limit=250)
+    if not srcs:
+        pytest.skip(f"No Python files in {repo}")
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat_def = scan_python_defects(srcs, max_findings=200)
+    nat_post = assess_security_posture(srcs, defects=nat_def, dependency_cycles=2, top_hotspots=5)
+    nat_skel = {p: extract_python_skeleton(s, p) for p, s in srcs.items()}
+    all_evs = [ev for evs in nat_skel.values() for ev in evs]
+    nat_out, nat_in = extract_ast_seam_edges(all_evs, srcs)
+
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_def = scan_python_defects(srcs, max_findings=200)
+    py_post = assess_security_posture(srcs, defects=py_def, dependency_cycles=2, top_hotspots=5)
+    py_skel = {p: extract_python_skeleton(s, p) for p, s in srcs.items()}
+    py_out, py_in = extract_ast_seam_edges(all_evs, srcs)
+
+    assert nat_def == py_def
+    assert nat_post == py_post
+    for p in srcs:
+        _assert_events_exact(nat_skel[p], py_skel[p], f"{repo_name}:{p}")
+    assert dict(nat_out) == dict(py_out)
+    assert dict(nat_in) == dict(py_in)
+
+
+def test_defects_torture_edge_cases(monkeypatch):
+    _require_stage3()
+    srcs = {
+        "pkg/yaml_cases.py": (
+            "import yaml\n"
+            "from yaml import SafeLoader\n"
+            "class MySafe(SafeLoader):\n"
+            "    pass\n"
+            "class DecoratedSafe(SafeLoader):\n"
+            "    pass\n"
+            "def dec(c): return c\n"
+            "class BadKw(SafeLoader, extra=1):\n"
+            "    pass\n"
+            "@dec\n"
+            "class BadDec(SafeLoader):\n"
+            "    pass\n"
+            "def f(x):\n"
+            "    a = yaml.load(x, Loader=MySafe)\n"
+            "    b = yaml.load(x, Loader=BadKw)\n"
+            "    c = yaml.load(x, Loader=BadDec)\n"
+            "    d = yaml.load(x)  # noqa: S506\n"
+            "    e = yaml.load(x)\n"
+            "    return (a, b, c, d, e)\n"
+            "def g(x):\n"
+            "    from ruamel.yaml import YAML\n"
+            "    y = YAML(typ='safe', pure=True)\n"
+            "    return y.load(x)\n"
+        ),
+        "pkg/tar_trystar.py": (
+            "import tarfile\n"
+            "def f(path, dest):\n"
+            "    with tarfile.open(path) as tf:\n"
+            "        try:\n"
+            "            tf.extractall(dest, filter='data')\n"
+            "        except* Exception:\n"
+            "            tf.extractall(dest)\n"
+            "def g(path, dest):\n"
+            "    # zipfile mention nearby for src.find(line_text) window\n"
+            "    with tarfile.open(path) as tf:\n"
+            "        tf.extractall(dest)\n"
+        ),
+        "pkg/redos_and_elif.py": (
+            "import re\n"
+            "R1 = re.compile(r'(a+)+$')\n"
+            "R2 = re.compile(r'^(a|a?)+$')\n"
+            "def branch(x):\n"
+            "    if x == 1:\n"
+            "        return 1\n"
+            "    elif x == 1:\n"
+            "        return 2\n"
+            "    elif x == 2:\n"
+            "        return 1\n"
+            "    return 0\n"
+        ),
+        "pkg/sys_exc_fwd.py": (
+            "import sys\n"
+            "def h(err: 'None | str') -> 'Optional[int]':\n"
+            "    if err:\n"
+            "        raise\n"
+            "    return 1\n"
+            "def bad_ann(err: '((((') -> 'str':\n"
+            "    if err:\n"
+            "        raise\n"
+            "    return 'x'\n"
+            "def bare():\n"
+            "    raise\n"
+        ),
+        "pkg/path_unicode.py": (
+            "import os\n"
+            "def chk(base, p):\n"
+            "    rp = os.path.realpath(p)\n"
+            "    if rp.startswith(base.lstrip('İıſ')):\n"
+            "        return True\n"
+            "    return False\n"
+            "def match_cls(obj):\n"
+            "    match obj:\n"
+            "        case type(__file__=f):\n"
+            "            return f\n"
+        ),
+        "pkg/broken.py": "def (:\n",
+        "tests/test_ignored.py": "eval('1')\n",
+        "pkg/empty.py": "",
+        "pkg/surrogate.py": "x = '\ud800'\nimport yaml\nyaml.load(x)\n",
+    }
+
+    ledger = GuardLedger()
+    for rule in ("data_filter_guard", "hand_tar_guard", "ruamel_safe_yaml_guard", "noqa_s506_guard"):
+        ledger.record(rule, confirmed=False)
+
+    for gl in (None, ledger):
+        for cap in (0, 5, 100):
+            monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+            nat = scan_python_defects(srcs, max_findings=cap, guard_ledger=gl)
+            monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+            py = scan_python_defects(srcs, max_findings=cap, guard_ledger=gl)
+            assert nat == py, f"Mismatch gl={gl is not None} cap={cap}:\n  nat={nat}\n  py={py}"
+
+
+def test_skeleton_and_seams_torture_edge_cases(monkeypatch):
+    _require_stage3()
+    srcs = {
+        "pkg/__init__.py": "def pkg_fn():\n    return 1\n",
+        "pkg.py": "def shadowed_by_pkg():\n    return 2\n",
+        "pkg/mod.py": (
+            '"""Module doc with trailing spaces   \nmore lines"""\n'
+            "# leading comment\n"
+            "@(\n"
+            "    dec1\n"
+            ")\n"
+            "def alpha(x: int, y=2) -> str:\n"
+            '    """' + ("é" * 120) + '\nsecond"""\n'
+            "    return str(x) + '\x0c' + '\u2028' + '\u2029'\n"
+            "A = 1; B = 2\n"
+            "def dup(): return 1\n"
+            "def dup(): return 2\n"
+            "class Outer(Base, metaclass=type):\n"
+            "    class Inner:\n"
+            "        def m(self): return 1\n"
+            "    def run(self, pkg_fn):\n"
+            "        return pkg_fn()\n"
+            "if __name__ == '__main__':\n"
+            "    alpha(1)\n"
+        ),
+        "pkg/caller.py": (
+            "try:\n"
+            "    from . import pkg_fn\n"
+            "except Exception:\n"
+            "    from .mod import alpha\n"
+            "try:\n"
+            "    from .mod import dup\n"
+            "except* ValueError:\n"
+            "    pass\n"
+            "def go():\n"
+            "    pkg_fn()\n"
+            "    alpha(1)\n"
+            "    dup()\n"
+            "    f = lambda alpha: alpha(2)\n"
+            "    return [dup for dup in range(3)]\n"
+        ),
+        "pkg/comments_only.py": "# just a comment\n\n# another\n",
+        "pkg/empty.py": "",
+        "pkg/broken.py": "def broken(:\n",
+        "pkg/surrogate.py": "def s():\n    return '\ud800'\n",
+        "README.md": "# Title\nSee pkg_fn() and alpha.\n",
+    }
+
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    with pytest.raises(UnicodeEncodeError):
+        extract_python_skeleton(srcs["pkg/surrogate.py"], "pkg/surrogate.py")
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    with pytest.raises(UnicodeEncodeError):
+        extract_python_skeleton(srcs["pkg/surrogate.py"], "pkg/surrogate.py")
+
+    py_only_ok = {p: s for p, s in srcs.items() if p.endswith(".py") and p != "pkg/surrogate.py"}
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat_skels = {p: extract_python_skeleton(s, p) for p, s in py_only_ok.items()}
+    nat_explicit = extract_python_skeleton(srcs["pkg/mod.py"], "pkg/mod.py", band="DOMAIN")
+    all_evs = [ev for evs in nat_skels.values() for ev in evs]
+    nat_out, nat_in = extract_ast_seam_edges(all_evs, srcs)
+
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_skels = {p: extract_python_skeleton(s, p) for p, s in py_only_ok.items()}
+    py_explicit = extract_python_skeleton(srcs["pkg/mod.py"], "pkg/mod.py", band="DOMAIN")
+    py_out, py_in = extract_ast_seam_edges(all_evs, srcs)
+
+    for p in nat_skels:
+        _assert_events_exact(nat_skels[p], py_skels[p], f"skel:{p}")
+    _assert_events_exact(nat_explicit, py_explicit, "skel:explicit_band")
+    assert dict(nat_out) == dict(py_out)
+    assert dict(nat_in) == dict(py_in)
+
+
+def test_posture_llm_eigh_tarjan_parity(monkeypatch):
+    _require_stage3()
+    # Trap 1: Unicode source where len(src)//4 != round(utf8_bytes/4)
+    uni_srcs = {
+        "app/service.py": "def serve():\n    return '" + ("é" * 200) + " tarfile.open'\n",
+        "app/empty.py": "",
+        "app/surrogate.py": "x = '\ud800'\n",
+        "tests/test_app.py": "def test_ok(): assert True\n",
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    assert assess_security_posture({}, defects=()) is not None
+    nat_p = assess_security_posture(uni_srcs, defects=[{"file": "app/service.py"}], top_hotspots=0)
+    nat_p2 = assess_security_posture({k: v for k, v in uni_srcs.items() if k != "app/surrogate.py"}, top_hotspots=5)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_p = assess_security_posture(uni_srcs, defects=[{"file": "app/service.py"}], top_hotspots=0)
+    py_p2 = assess_security_posture({k: v for k, v in uni_srcs.items() if k != "app/surrogate.py"}, top_hotspots=5)
+    assert nat_p == py_p
+    assert nat_p2 == py_p2
+
+    # LLM skeleton with BOM + .pyi + Unicode İ/ı/ſ
+    bom_src = "\ufeffdef f_İstanbul():\n    return 'tokenizer vocab_size'\n\n" + "\n\n".join(
+        f"def fn_{i}():\n    return 'checkpoint wandb {i}'" for i in range(6)
+    )
+    for fname in ("model/x.py", "model/x.pyi"):
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        ne = extract_llm_skeleton(bom_src, fname, reclassify_bands=True)
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        pe = extract_llm_skeleton(bom_src, fname, reclassify_bands=True)
+        _assert_events_exact(ne, pe, f"llm:{fname}")
+
+    # Eigenvalues (n=6, 24)
+    rng = random.Random(42)
+    for n in (6, 24):
+        A = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            for j in range(i, n):
+                v = rng.uniform(-1.0, 1.0)
+                A[i][j] = A[j][i] = v
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        ev_n, vec_n = _jacobi_eigh(A)
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        ev_p, vec_p = _jacobi_eigh(A)
+        assert max(abs(a - b) for a, b in zip(ev_n, ev_p)) < 1e-10
+        assert len(vec_n) == len(vec_p) == n
+
+    # Tarjan SCCs (`_numeric.tarjan_sccs` n=80 + `find_rootless_cycles` n=40)
+    n_t = 80
+    adj = [[(i + 1) % 5 if i < 5 else (i + 1 if i + 1 < n_t else 10)] for i in range(n_t)]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    sn = tarjan_sccs(n_t, adj)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    sp = tarjan_sccs(n_t, adj)
+    assert sn == sp
+
+    nodes = [f"m{i}.py" for i in range(40)]
+    dir_edges = [(i, (i + 1) % 4, 1.0) for i in range(4)] + [(i, i + 1, 2.0) for i in range(4, 39)]
+    dir_edges += [(15, 10, 0.5)]
+    cg = CodeGraph(
+        root=".",
+        nodes=tuple(nodes),
+        test_nodes=(),
+        directed_edges=tuple(dir_edges),
+        undirected_adj=tuple(() for _ in nodes),
+        test_to_src={},
+        components=(),
+        isolated_indices=(),
+    )
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    cn = find_rootless_cycles(cg)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    cp = find_rootless_cycles(cg)
+    assert cn == cp
+
+
+@pytest.mark.parametrize("max_files", [30, 400, 1000])
+def test_run_repo_xray_parity_prism(monkeypatch, max_files):
+    _require_stage3()
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat = run_repo_xray(REPO_ROOT / "prism", max_files=max_files)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py = run_repo_xray(REPO_ROOT / "prism", max_files=max_files)
+    nat.pop("elapsed_ms", None)
+    py.pop("elapsed_ms", None)
+    assert nat == py
+
+
+@pytest.mark.parametrize("repo_name", ["pip", "fmt"])
+def test_run_repo_xray_parity_oss(monkeypatch, repo_name):
+    _require_stage3()
+    repo = SCRATCH_OSS / repo_name
+    if not repo.is_dir():
+        pytest.skip(f"OSS fixture missing: {repo}")
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat = run_repo_xray(repo, max_files=200)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py = run_repo_xray(repo, max_files=200)
+    nat.pop("elapsed_ms", None)
+    py.pop("elapsed_ms", None)
+    assert nat == py
+
+
+def test_triad_fault_regressions(monkeypatch):
+    _require_stage3()
+    # 1. Seam corpus exclusion: helper.py::run is NOT in sources_by_path -> must NOT create import_call edge
+    srcs_seam = {"main.py": "from pkg.helper import run\n\ndef main():\n    run()\n"}
+    helper_src = "def run():\n    pass\n"
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    evs = list(extract_python_skeleton(srcs_seam["main.py"], "main.py")) + list(
+        extract_python_skeleton(helper_src, "pkg/helper.py")
+    )
+    nat_out, nat_in = extract_ast_seam_edges(evs, srcs_seam)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_out, py_in = extract_ast_seam_edges(evs, srcs_seam)
+    assert dict(nat_out) == dict(py_out)
+    assert dict(nat_in) == dict(py_in)
+
+    # 2. Large hex integer (Python 3.15 int_max_str_digits ValueError on ast.unparse/dump)
+    import ast as _ast
+    from prism._ast_tape import build_ast_tape
+
+    big_hex = "0x" + ("f" * 4000)
+    big_src = {"pkg/big.py": f"def f(x={big_hex}):\n    if x:\n        y = {big_hex}\n    elif x == 1:\n        pass\n    return 0\n"}
+    big_tree = _ast.parse(big_src["pkg/big.py"])
+    assert build_ast_tape("pkg/big.py", big_src["pkg/big.py"], big_tree, include_skeleton=True) is None
+    assert build_ast_tape("pkg/big.py", big_src["pkg/big.py"], big_tree, include_defects=True) is None
+    # Both Native ON (via clean fallback) and pure-Python P raise the same ValueError from stdlib ast.unparse/dump.
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    with pytest.raises(ValueError):
+        extract_python_skeleton(big_src["pkg/big.py"], "pkg/big.py")
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    with pytest.raises(ValueError):
+        extract_python_skeleton(big_src["pkg/big.py"], "pkg/big.py")
+
+    # 3. Unicode non-printable repr (\u2028) & Arabic-Indic \d ({٢,3}) in ReDoS + bare raise newline reset
+    u_srcs = {
+        "pkg/u_regex.py": (
+            "import re\n"
+            "A = re.compile('\u2028(a+)+$')\n"
+            "B = re.compile('((a){\u0662,3})+$')\n"
+            "C = re.compile('((a){1,\u0663})+$')\n"
+        ),
+        "pkg/u_raise.py": "raise  # note\n# noqa\n",
+        "pkg/tie.py": (
+            "import re, yaml\n"
+            "def f(x):\n"
+            "    return (yaml.load(x), re.compile(r'(a+)+$'))\n"
+        ),
+    }
+    for cap in (1, 2, 10):
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        nu = scan_python_defects(u_srcs, max_findings=cap)
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        pu = scan_python_defects(u_srcs, max_findings=cap)
+        assert nu == pu, f"cap={cap}:\n  nat={nu}\n  py={pu}"
+
+    # 4. Out-of-range neighbor in tarjan_sccs falls back safely without uint32 wrap
+    n_t = 70
+    adj_neg = [[] for _ in range(n_t)]
+    adj_neg[0] = [-1]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    sn = tarjan_sccs(n_t, adj_neg)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    sp = tarjan_sccs(n_t, adj_neg)
+    assert sn == sp
+
+    adj_big = [[] for _ in range(n_t)]
+    adj_big[0] = [2**32 + 1]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    with pytest.raises(IndexError):
+        tarjan_sccs(n_t, adj_big)
+
+    # 5. Loader PermissionError + Stage2-only then Stage3 candidate discovery
+    class _FakeInfo:
+        def __init__(self, flags):
+            self.abi_version = _native_loader.PRISM_ABI_VERSION
+            self.flags = flags
+
+    class _Fn:
+        def __init__(self, cb=None):
+            self._cb = cb
+
+        def __call__(self, *args):
+            return self._cb(*args) if self._cb else 0
+
+    class _FakeLib:
+        def __init__(self, flags):
+            self._flags = flags
+            self.prism_abi_get_info = _Fn(self._info)
+            for attr in (
+                "prism_assess_security_posture",
+                "prism_infer_llm_band_batch",
+                "prism_eigh",
+                "prism_tarjan_sccs",
+                "prism_scan_python_defects_tape",
+                "prism_scan_python_defects_tape_batch",
+                "prism_free_defect_batch",
+                "prism_extract_python_skeleton_tape",
+                "prism_free_skel_batch",
+                "prism_extract_ast_seam_edges_tape",
+                "prism_free_seam_batch",
+            ):
+                setattr(self, attr, _Fn())
+
+        def _info(self, ptr):
+            obj = ptr._obj
+            obj.abi_version = _native_loader.PRISM_ABI_VERSION
+            obj.flags = self._flags
+            return _native_loader.PRISM_OK
+
+    class _PermPath:
+        def is_file(self):
+            raise PermissionError("blocked")
+
+    class _OkPath:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def is_file(self):
+            return True
+
+        def __str__(self):
+            return self.tag
+
+    saved = (
+        _native_loader._cached_attempted,
+        _native_loader._cached_kern_lib,
+        _native_loader._cached_stage3_lib,
+    )
+    try:
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        _native_loader._cached_attempted = False
+        _native_loader._cached_kern_lib = None
+        _native_loader._cached_stage3_lib = None
+        monkeypatch.setattr(
+            _native_loader,
+            "_candidate_paths",
+            lambda: [_PermPath(), _OkPath("s2"), _OkPath("s3")],
+        )
+        lib_s2 = _FakeLib(_native_loader.PRISM_ABI_FLAG_HAS_KERNELS)
+        lib_s3 = _FakeLib(_native_loader.PRISM_ABI_FLAG_HAS_STAGE3)
+        monkeypatch.setattr(_native_loader.ctypes, "CDLL", lambda p: lib_s2 if p == "s2" else lib_s3)
+        assert _native_loader.get_native_lib() is lib_s2
+        assert _native_loader.get_stage3_lib() is lib_s3
+    finally:
+        (
+            _native_loader._cached_attempted,
+            _native_loader._cached_kern_lib,
+            _native_loader._cached_stage3_lib,
+        ) = saved
