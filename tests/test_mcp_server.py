@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -1646,6 +1647,101 @@ def test_serve_stdio_handles_already_read_stdin_and_cp1252_injected_stdout(
     closed_stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
     closed_stream.close()
     assert _utf8_stdio(closed_stream, "strict") is closed_stream
+
+
+_LOG_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "prism_log", "arguments": {"text": "FAILED tests/test_a.py::test_b\n" * 40}}}
+
+
+def test_a_tool_that_fails_after_an_update_under_the_server_says_to_restart_it(tmp_path: Path) -> None:
+    """pip and git pull put new files under a running server. What it loads from then on may not fit what it has loaded."""
+    copy = tmp_path / "site" / "prism"
+    shutil.copytree(Path(__file__).parents[1] / "prism", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    code = (
+        "import json, pathlib, sys\n"
+        "from prism.mcp_server import PrismMCPServer\n"
+        "server = PrismMCPServer([sys.argv[1]])\n"
+        "pathlib.Path(sys.argv[2]).write_text('from prism._safe_io import a_newer_name\\n')\n"  # prism_log loads it only now
+        "print(json.dumps(server.handle_message(json.loads(sys.argv[3]))))\n"
+    )
+    args = [sys.executable, "-c", code, str(tmp_path), str(copy / "bio_primitives.py"), json.dumps(_LOG_CALL)]
+    (copy / "bio_primitives.py").chmod(0o644)
+    run = subprocess.run(args, env={**os.environ, "PYTHONPATH": str(copy.parent)}, cwd=tmp_path, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    payload, is_error = _tool_payload(json.loads(run.stdout))
+    assert is_error and "Prism was updated" in payload["error"] and "Restart the server" in payload["error"]
+    assert "cannot import name 'a_newer_name'" in run.stderr and "(bio_primitives.py:1)" in run.stderr
+
+
+def test_an_internal_error_leaves_its_reason_on_stderr_and_not_in_the_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+
+    def fails(args: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("the reason")
+
+    server._tool_handlers["prism_log"] = fails
+    answer = {"ok": False, "tool": "prism_log", "error": "Internal tool error."}
+    assert _tool_payload(server.handle_message(_LOG_CALL)) == (answer, True)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "RuntimeError: the reason (test_mcp_server.py:" in line
+
+    gone = io.StringIO()
+    gone.close()
+    for nobody in (gone, None):
+        monkeypatch.setattr(sys, "stderr", nobody)
+        assert _tool_payload(server.handle_message(_LOG_CALL)) == (answer, True)
+    monkeypatch.undo()
+
+    server._files_at_start = set()  # updated since then: what the caller did wrong is still what it hears
+    asked = {**_LOG_CALL, "params": {"name": "prism_hydrate", "arguments": {"path": "no_such_file.py", "lines": ["1-3"]}}}
+    payload, is_error = _tool_payload(server.handle_message(asked))
+    assert is_error and "no_such_file.py" in payload["error"] and "updated" not in payload["error"]
+
+
+def test_internal_error_handles_empty_traceback_unprintable_exc_and_same_tick_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import prism.mcp_server as ms
+
+    server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    answer = {"ok": False, "tool": "prism_log", "error": "Internal tool error."}
+
+    # Empty traceback (e.g. sys.tracebacklimit = 0) and unprintable __str__() must not escape handle_message
+    class _BrokenStrError(RuntimeError):
+        def __str__(self) -> str:
+            raise ValueError("str boom")
+
+    def broken(_args: dict[str, Any]) -> dict[str, Any]:
+        raise _BrokenStrError()
+
+    server._tool_handlers["prism_log"] = broken
+    monkeypatch.setattr(sys, "tracebacklimit", 0, raising=False)
+    monkeypatch.setattr(ms.traceback, "extract_tb", lambda _tb: [])
+    assert _tool_payload(server.handle_message(_LOG_CALL)) == (answer, True)
+    assert "_BrokenStrError: <unprintable>" in capsys.readouterr().err
+    monkeypatch.undo()
+
+    # Transient os.scandir failure at startup or error time must not give false restart advice
+    monkeypatch.setattr(ms.os, "scandir", lambda _p: (_ for _ in ()).throw(OSError("unreadable")))
+    unreadable_server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    assert unreadable_server._files_at_start is None
+    monkeypatch.undo()
+    unreadable_server._tool_handlers["prism_log"] = lambda _a: (_ for _ in ()).throw(RuntimeError("boom"))
+    assert _tool_payload(unreadable_server.handle_message(_LOG_CALL)) == (answer, True)
+
+    # Same-tick write (unchanged st_mtime_ns, changed st_size) must still detect an update
+    copy = tmp_path / "prism_copy"
+    shutil.copytree(Path(__file__).parents[1] / "prism", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    target = copy / "bio_primitives.py"
+    target.chmod(0o644)
+    monkeypatch.setattr(ms, "__file__", str(copy / "mcp_server.py"))
+    same_tick_server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+    same_tick_server._tool_handlers["prism_log"] = lambda _a: (_ for _ in ()).throw(RuntimeError("boom"))
+    st = target.stat()
+    target.write_text("x = 1\n", encoding="utf-8")
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+    payload, is_error = _tool_payload(same_tick_server.handle_message(_LOG_CALL))
+    assert is_error and "Prism was updated" in payload["error"]
 
 
 def test_security_gate_facade_split_and_compatibility() -> None:

@@ -36,6 +36,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
 from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, walk_folders
@@ -1109,6 +1110,24 @@ def _packed_selection(
     return list(dict.fromkeys(selected))
 
 
+def _own_files() -> set[tuple[str, int, int]] | None:
+    """Prism's own files, when each was written, and its size. That changes when pip or git puts another version there."""
+    try:
+        with os.scandir(os.path.dirname(__file__)) as entries:
+            found: set[tuple[str, int, int]] = set()
+            for e in entries:
+                if not e.name.endswith(".py"):
+                    continue
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                found.add((e.name, st.st_mtime_ns, st.st_size))
+            return found
+    except OSError:  # run from a zip file or directory unreadable
+        return None
+
+
 class PrismMCPServer:
     """Blue-Team-hardened MCP server holding root confinement and LRU-bounded sessions."""
 
@@ -1128,6 +1147,7 @@ class PrismMCPServer:
         self._root_aliases: dict[str, str] = _build_root_aliases(self.allowed_roots)
         self.max_sessions = max(1, int(max_sessions))
         self.debug = bool(debug)
+        self._files_at_start = _own_files()
         self._lock = threading.RLock()
         self._sessions: OrderedDict[str, _SessionRecord] = OrderedDict()
         env_src = env if env is not None else os.environ
@@ -1187,10 +1207,14 @@ class PrismMCPServer:
                 self._mem_event_cache.popitem(last=False)
         return evs
 
-    def _log(self, msg: str) -> None:
-        if self.debug:
+    def _log(self, msg: str, *, always: bool = False) -> None:
+        if not (self.debug or always):
+            return
+        try:
             sys.stderr.write(f"[prism-mcp] {msg}\n")
             sys.stderr.flush()
+        except (AttributeError, OSError, ValueError):  # nobody reads it
+            pass
 
     def _record_audit_call(
         self,
@@ -4099,14 +4123,24 @@ class PrismMCPServer:
                     _tool_text_response(err_payload, is_error=True),
                 )
             except Exception as exc:
-                self._log(f"tool {tool_name} internal error: {type(exc).__name__}: {exc}")
-                err_payload = {"ok": False, "tool": tool_name, "error": "Internal tool error."}
+                frames = traceback.extract_tb(exc.__traceback__)
+                where = f" ({os.path.basename(frames[-1].filename)}:{frames[-1].lineno})" if frames else ""
+                try:
+                    detail = str(exc)
+                except Exception:
+                    detail = "<unprintable>"
+                self._log(f"tool {tool_name} internal error: {type(exc).__name__}: {detail}{where}", always=True)
+                error = "Internal tool error."
+                now = _own_files() if self._files_at_start is not None else None
+                if now is not None and now != self._files_at_start:  # what it loads from now on need not fit what it has loaded
+                    error = "Prism was updated while this server was running. Restart the server, for example by restarting your editor."
+                err_payload = {"ok": False, "tool": tool_name, "error": error}
                 self._record_audit_call(
                     tool_name,
                     raw_args,
                     err_payload,
                     is_error=True,
-                    error_text=f"{type(exc).__name__}: {exc}",
+                    error_text=f"{type(exc).__name__}: {detail}",
                     elapsed_ms=int((time.perf_counter() - t0) * 1000),
                 )
                 return _jsonrpc_result(
