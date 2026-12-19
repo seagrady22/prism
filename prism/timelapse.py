@@ -75,6 +75,7 @@ def _parse_file_history_with_paths(repo_dir: Path, rel_path: str, max_commits: i
         [
             "log",
             "--root",
+            "--no-relative",
             "--follow",
             "-m",
             "--name-status",
@@ -183,7 +184,7 @@ def _extract_blame_ancestors(repo_dir: Path, fix_sha: str, file_path: str) -> di
     diff_out = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{fix_sha}^1", fix_sha, "--", file_path])
     actual_path = file_path
     if not diff_out:
-        names = _git_run(repo_dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", fix_sha]).splitlines()
+        names = _git_run(repo_dir, ["diff-tree", "--relative", "--no-commit-id", "--name-only", "-r", fix_sha]).splitlines()
         cand = [n for n in names if Path(n).name == Path(file_path).name]
         if cand:
             actual_path = cand[0]
@@ -351,7 +352,7 @@ def trace_security_timelapse(
 ) -> dict[str, Any]:
     """Trace a function's complete causal security lifetime and Prism spectrum trajectory."""
     repo_dir = Path(repo_path).resolve()
-    if not (repo_dir / ".git").exists():
+    if not _git_run(repo_dir, ["rev-parse", "--git-dir"]):
         raise FileNotFoundError(f"Not a git repository: {repo_dir}")
 
     history = _parse_file_history_with_paths(repo_dir, file_path, max_commits=max_commits)
@@ -523,7 +524,7 @@ def trace_security_timelapse(
 
 def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str]]:
     """Auto-discover ``(file_path, symbol_name)`` pairs modified by a Python fix commit."""
-    changed = _git_run(repo_dir, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha]).splitlines()
+    changed = _git_run(repo_dir, ["diff-tree", "--relative", "--no-commit-id", "--name-only", "-r", sha]).splitlines()
     prod_py = [
         f
         for f in changed
@@ -533,7 +534,7 @@ def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str
     seen: set[tuple[str, str]] = set()
     for path in prod_py:
         diff = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{sha}^1", sha, "--", path])
-        [src] = _batch_read_blobs(repo_dir, [f"{sha}:{path}"])
+        [src] = _batch_read_blobs(repo_dir, [f"{sha}:./{path}"])
         if not diff or not src:
             continue
         new_lines: list[int] = []
