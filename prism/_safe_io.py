@@ -563,16 +563,28 @@ def walk_folders(top: str | Path, onerror: Callable[[OSError], object] | None = 
         yield here, folders, files
 
 
-def files_below(top: str | Path, skip: Callable[[str], bool] | None = None) -> Iterator[Path]:
+def files_below(
+    top: str | Path, skip: Callable[[str], bool] | None = None, onerror: Callable[[OSError], object] | None = None
+) -> Iterator[Path]:
     """The files in ``top`` and in its folders, without those behind a link to another folder.
 
     ``skip`` gets a folder's name and says whether to leave it out. Looking through a node_modules
-    and dropping its files afterwards takes seconds on Windows.
+    and dropping its files afterwards takes seconds on Windows. ``onerror`` gets the error of each
+    folder that can't be listed, as in ``os.walk``.
     """
-    for here, folders, files in walk_folders(top):
+    for here, folders, files in walk_folders(top, onerror):
         if skip is not None:
             folders[:] = [name for name in folders if not skip(name)]
         yield from (Path(here, name) for name in files)
+
+
+def _notes_folders(note: Callable[[str], object], base: Path) -> Callable[[OSError], object]:
+    """An ``onerror`` for a walk in ``base``: ``note`` gets the name of each folder that can't be listed, like ``src/shut/``."""
+    return lambda exc: note(f"{Path(exc.filename).relative_to(base).as_posix()}/") if exc.filename else None
+
+
+def _first_names(names: Sequence[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3:,} more" if len(names) > 3 else "")
 
 
 def safe_collect_source_files(
@@ -596,7 +608,7 @@ def safe_collect_source_files(
 
     def _walk_err(err: OSError) -> None:
         bad_p = getattr(err, "filename", None)
-        unreadable_paths.append(str(bad_p) if bad_p else str(err))
+        unreadable_paths.append(f"{Path(bad_p)} ({type(err).__name__})" if bad_p else str(err))
 
     for raw_p in paths:
         if isinstance(raw_p, (bytes, bytearray)):

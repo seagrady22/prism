@@ -613,6 +613,10 @@ def find_reactions(molecules: Sequence[FunctionMolecule]) -> list[FunctionReacti
     return reactions
 
 
+def _stop(exc: OSError) -> None:
+    raise exc
+
+
 def analyze_paths_chemistry(
     paths: Sequence[str | Path],
     *,
@@ -632,7 +636,7 @@ def analyze_paths_chemistry(
     for raw_p in paths:
         p = Path(raw_p)
         if p.is_dir():
-            for child in sorted(files_below(p, lambda name: name.lower() in _SKIP_DIRS or name.startswith("."))):
+            for child in sorted(files_below(p, lambda name: name.lower() in _SKIP_DIRS or name.startswith("."), _stop)):
                 if child.suffix.lower() in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".pyw", ".rs", ".go") and child.is_file():
                     molecules.extend(analyze_function_chemistry(read_text_file(child), str(child), binary_functions=bin_funcs))
         elif p.is_file():

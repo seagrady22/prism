@@ -37,10 +37,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from prism._plain_names import _any_word_rx, has_signed_names, name_in_code, names_in, names_with_signs
-from prism._safe_io import _utf8_output, ends_quietly, files_below, read_text_file
+from prism._safe_io import _first_names, _utf8_output, ends_quietly, files_below, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
@@ -1995,49 +1995,51 @@ def _is_sensitive_file(path: Path) -> bool:
     )
 
 
-def _walk(path: Path) -> Iterator[Path]:
-    """Yield supported non-sensitive files strictly inside `path` (refusing escaping/sensitive symlinks and >2 MB files)."""
+def _walk(path: Path, skipped: Callable[[str, OSError | str], object] = lambda name, why: None) -> Iterator[Path]:
+    """Yield supported non-sensitive files strictly inside `path` (refusing escaping/sensitive symlinks and >2 MB files).
+
+    `skipped` gets the name of what is too large or can't be read, with the reason.
+    """
     from prism.security_gate import _matches_deny_list
 
     def _is_blocked(p: Path) -> bool:
         return _is_sensitive_file(p) or _matches_deny_list(str(p))
 
+    def _shut(exc: OSError) -> None:
+        if exc.filename and not _is_blocked(Path(exc.filename)):
+            skipped(f"{Path(exc.filename).as_posix()}/", exc)
+
+    too_large = f"over {MAX_SOURCE_BYTES // 1_000_000} MB"
     try:
         is_single = path.is_file()
-    except OSError:
-        return
-    if is_single:
-        try:
-            resolved = path.resolve()
-            if not _is_blocked(path) and not _is_blocked(resolved) and resolved.stat().st_size <= MAX_SOURCE_BYTES:
-                yield path
-        except OSError:
-            pass
-        return
-    try:
         root_res = path.resolve()
+        if is_single:
+            if not _is_blocked(path) and not _is_blocked(root_res):
+                if root_res.stat().st_size <= MAX_SOURCE_BYTES:
+                    yield path
+                else:
+                    skipped(path.as_posix(), too_large)
+            return
         candidates = sorted(
             p
-            for p in files_below(path, lambda name: name in _SKIP_DIRS or name.startswith("."))
+            for p in files_below(path, lambda name: name in _SKIP_DIRS or name.startswith("."), _shut)
             if p.suffix.lower() in SUPPORTED_SKELETON_SUFFIXES or p.name in SUPPORTED_SKELETON_FILENAMES
         )
-    except OSError:
+    except OSError as exc:
+        skipped(path.as_posix(), exc)
         return
     for p in candidates:
         try:
-            if not p.is_file() or _is_blocked(p):
+            if _is_blocked(p) or not p.is_file():
                 continue
-        except OSError:
-            continue
-        try:
             resolved = p.resolve()
-            if not resolved.is_relative_to(root_res):
-                continue
-            if _is_blocked(resolved):
+            if not resolved.is_relative_to(root_res) or _is_blocked(resolved):
                 continue
             if resolved.stat().st_size > MAX_SOURCE_BYTES:
+                skipped(p.as_posix(), too_large)
                 continue
-        except OSError:
+        except OSError as exc:
+            skipped(p.as_posix(), exc)
             continue
         yield p
 
@@ -2059,19 +2061,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sources: dict[str, str] = {}
+    left_out: dict[str, list[str]] = {}
+
+    def skipped(name: str, why: OSError | str) -> None:
+        left_out.setdefault(str(getattr(why, "strerror", None) or why), []).append(name)
+
     for root in args.paths:
         try:
             root_exists = root.exists()
         except OSError as exc:
-            print(f"Skipped {root}: {exc.strerror or exc}", file=sys.stderr)
+            skipped(root.as_posix(), exc)
             continue
         if not root_exists:
             parser.error(f"no such file or folder: {root}")
-        for f in _walk(root):
+        for f in _walk(root, skipped):
             try:
                 sources[f.as_posix()] = read_text_file(f)
             except OSError as exc:
-                print(f"Skipped {f}: {exc.strerror or exc}", file=sys.stderr)
+                skipped(f.as_posix(), exc)
+    for why, names in left_out.items():
+        print(f"Skipped {_first_names(sorted(names))}: {why}", file=sys.stderr)
     events = [ev for rel, src in sources.items() for ev in extract_skeleton(src, rel)]
     if not events:
         print("No supported code or Markdown entries found.", file=sys.stderr)

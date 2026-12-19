@@ -25,7 +25,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
+from prism._safe_io import _first_names, _notes_folders, _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import SCANNED_SUFFIXES, assess_security_posture, scan_python_defects
 from prism.eidophone import _SUPPORTED_GRAPH_EXTS
@@ -106,16 +106,15 @@ def _nothing_left_out() -> dict[str, Any]:
     return {"over_the_limit": 0, "too_large": [], "unreadable": []}
 
 
-def _left_out_line(left_out: Mapping[str, Any]) -> str:
+def _left_out_line(left_out: Mapping[str, Any], limit: str = "--max-files") -> str:
     """What a report doesn't cover, or "". Without it, "Clean" passes for the whole project."""
     over = int(left_out.get("over_the_limit") or 0)
     too_large = left_out.get("too_large") or ()
     unreadable = left_out.get("unreadable") or ()
-    parts = [f"{over:,} {'file' if over == 1 else 'files'} over the limit (--max-files)"] if over else []
+    parts = [f"{over:,} {'file' if over == 1 else 'files'} over the limit ({limit})"] if over else []
     for files, why in ((too_large, f"over {_XRAY_MAX_BYTES // 1000} KB"), (unreadable, "can't be read")):
         if files:
-            more = f" and {len(files) - 3:,} more" if len(files) > 3 else ""
-            parts.append(f"{', '.join(files[:3])}{more} ({why})")
+            parts.append(f"{_first_names(files)} ({why})")
     return f"Not looked at: {' · '.join(parts)}" if parts else ""
 
 
@@ -142,7 +141,7 @@ def _collect_xray_sources(
                 cands = [root]
     else:
         base = root
-        for dirpath, dirnames, filenames in walk_folders(root):
+        for dirpath, dirnames, filenames in walk_folders(root, _notes_folders(left["unreadable"].append, base)):
             dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
             dp = Path(dirpath)
             for fname in sorted(filenames):
@@ -933,16 +932,18 @@ def _focus_main(argv: Sequence[str]) -> int:
     ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
     args = ap.parse_args(list(argv))
 
+    left_out = _nothing_left_out()
     res = focus_repo(
         args.repo,
         args.task,
+        left_out=left_out,
         max_files=max(1, args.max_files),
         use_git_cochange=not bool(args.no_git),
         max_commits=max(1, args.max_commits),
         top_k=max(1, args.top_k),
     )
     if args.as_json:
-        print(json.dumps(res.to_dict(), indent=2))
+        print(json.dumps({**res.to_dict(), "files_left_out": left_out}, indent=2))
         return 0
 
     ch_s = ", ".join(res.active_channels) if res.active_channels else "none"
@@ -953,6 +954,8 @@ def _focus_main(argv: Sequence[str]) -> int:
     err = (res.cochange_error or "").strip()
     if err:
         print(f"  git history not read: {err.splitlines()[0]}")
+    if note := _left_out_line(left_out, "--max-files, or 32 MB in all"):
+        print(f"  {note}")
     print("=" * 78)
     if not res.hits:
         print("  (no lexical/graph/co-change hits matched this task)")
@@ -1144,6 +1147,11 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _print_unreadable(rep: Mapping[str, Any]) -> None:
+    if unreadable := rep.get("unreadable_paths"):
+        print(f"\nNot looked at: {_first_names(unreadable)}")
+
+
 def _topology_main(argv: Sequence[str] | None = None) -> int:
     from prism.harmonics import analyze_paths_topology, format_topology_report
 
@@ -1168,6 +1176,7 @@ def _topology_main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_topology_report(rep))
+        _print_unreadable(rep)
     return 0
 
 
@@ -1195,6 +1204,7 @@ def _thermo_main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_thermo_report(rep))
+        _print_unreadable(rep)
     return 0
 
 
@@ -1225,6 +1235,7 @@ def _isomers_main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(format_isomer_report(rep))
+        _print_unreadable(rep)
     return 0
 
 

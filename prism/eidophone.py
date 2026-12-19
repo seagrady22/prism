@@ -34,7 +34,7 @@ import subprocess
 from typing import Any, Mapping, Sequence
 
 from prism._plain_names import has_signed_names, name_in_code, names_in, names_with_signs
-from prism._safe_io import GIT_PLAIN_NAMES, files_below, read_text_file
+from prism._safe_io import GIT_PLAIN_NAMES, _notes_folders, files_below, read_text_file
 
 __all__ = [
     "CodeGraph",
@@ -238,14 +238,18 @@ def _iter_repo_files(
     include_subdirs: Sequence[str] | None,
     max_files: int,
     suffixes: frozenset[str] = _SUPPORTED_GRAPH_EXTS,
+    left_out: Mapping[str, set[str]] | None = None,
 ) -> list[pathlib.Path]:
+    """At most ``max_files`` of them. ``left_out`` gets the names of the others, and of the folders that can't be listed."""
+    left = defaultdict(set) if left_out is None else left_out
     bases = [root / s for s in include_subdirs] if include_subdirs else [root]
     found: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
     for base in bases:
         if not base.exists():
             continue
-        for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith(".")):
+        shut = _notes_folders(left["unreadable"].add, root)
+        for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith("."), shut):
             if fp.suffix.lower() not in suffixes or not fp.is_file() or fp.is_symlink():
                 continue
             rel_parts = fp.relative_to(root).parts
@@ -257,6 +261,7 @@ def _iter_repo_files(
             seen.add(res)
             found.append(fp)
     found.sort(key=lambda p: p.relative_to(root).as_posix())
+    left["over_the_limit"].update(p.relative_to(root).as_posix() for p in found[max_files:])
     return found[:max_files]
 
 
@@ -331,12 +336,17 @@ def build_code_graph(
     include_subdirs: Sequence[str] | None = None,
     test_subdirs: Sequence[str] | None = None,
     max_files: int = MAX_GRAPH_FILES,
+    left_out: Mapping[str, set[str]] | None = None,
 ) -> CodeGraph:
-    """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust."""
+    """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust.
+
+    ``left_out`` gets names of what isn't in it: files past ``max_files`` under "over_the_limit",
+    and folders that can't be listed under "unreadable".
+    """
     root_p = pathlib.Path(root).resolve()
-    all_fps = _iter_repo_files(root_p, include_subdirs, max_files=max_files)
+    all_fps = _iter_repo_files(root_p, include_subdirs, max_files=max_files, left_out=left_out)
     if test_subdirs:
-        extra_tests = _iter_repo_files(root_p, test_subdirs, max_files=max_files)
+        extra_tests = _iter_repo_files(root_p, test_subdirs, max_files=max_files, left_out=left_out)
         seen_all = {p.resolve() for p in all_fps}
         for fp in extra_tests:
             if fp.resolve() not in seen_all:
