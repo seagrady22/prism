@@ -21,6 +21,7 @@ from __future__ import annotations
 import codecs
 import errno
 import functools
+import glob
 import io
 import locale
 import os
@@ -132,6 +133,67 @@ def _mend_folder_arguments() -> None:
         pass
 
 
+_NON_PATH_VALUE_OPTS: frozenset[str] = frozenset({
+    "--task", "--cmd-template", "--model", "--claude-model", "--codex-model",
+    "--effort", "--runner", "--key", "--focus", "--symbol", "--road",
+    "--drift-mode", "--host", "--tmux", "--tmux-session", "--agent",
+    "--done-when", "--permission-mode", "--budget", "--max-tokens",
+    "--max-files", "--top-k", "--timeout", "--workers", "--concurrency",
+    "--max-commits", "--max-symbols", "--min-degree", "--max-turns",
+    "--max-stuck", "--min-novelty", "--max-card-tokens", "--port",
+})
+
+
+def _expand_arguments() -> None:
+    r"""Turn ``src\*.py`` and ``~\proj`` into real paths. A Linux shell does that itself, PowerShell and cmd do not.
+
+    A name on Windows never has ``*`` or ``?`` in it, but may have brackets, as in ``[id].tsx``. An argument without a
+    match stays as it is, and so does one with ``\\server``: a task that only mentions a network folder must not open it.
+    """
+    if os.name != "nt":
+        return
+    expanded: list[str] = []
+    skip_next = False
+    after_double_dash = False
+    for arg in sys.argv[1:]:
+        if skip_next:
+            skip_next = False
+            expanded.append(arg)
+            continue
+        if not after_double_dash:
+            if arg == "--":
+                after_double_dash = True
+                expanded.append(arg)
+                continue
+            if arg in _NON_PATH_VALUE_OPTS:
+                skip_next = True
+                expanded.append(arg)
+                continue
+            if arg.startswith("--") and "=" in arg:
+                opt, val = arg.split("=", 1)
+                if opt not in _NON_PATH_VALUE_OPTS and re.match(r"~(?:[\\/]|$)", val):
+                    val = os.path.expanduser(val)
+                expanded.append(f"{opt}={val}")
+                continue
+            if arg.startswith("-"):
+                expanded.append(arg)
+                continue
+        if re.match(r"~(?:[\\/]|$)", arg):
+            arg = os.path.expanduser(arg)
+        is_pattern = ("*" in arg or "?" in arg) and not re.match(r"\s*[\\/]{2}", arg)
+        matches: list[str] = []
+        if is_pattern:
+            try:
+                matches = [
+                    os.path.join(".", m) if m.startswith("-") else m
+                    for m in sorted(glob.glob(arg.replace("[", "[[]"), recursive=True))
+                ]
+            except (OSError, ValueError, RecursionError):
+                matches = []
+        expanded += matches or [arg]
+    sys.argv[1:] = expanded
+
+
 def _utf8_output() -> None:
     """Start of every command: print UTF-8, so piped output neither crashes nor depends on the machine.
 
@@ -139,6 +201,7 @@ def _utf8_output() -> None:
     """
     _start_programs_from_path_only()
     _mend_folder_arguments()
+    _expand_arguments()
     for stream in (sys.stdout, sys.stderr):
         _utf8_stdio(stream, "backslashreplace")
     _allow_long_paths()

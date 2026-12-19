@@ -23,6 +23,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Links between functions** are found in PowerShell (`Get-Total`), VB.NET, VBA, VB6, FoxPro and COBOL too, and for names like `Überstunden`. `prism topo`, `kinetics` and `field` had nothing to go on there. And JavaScript files are no longer linked to each other because each says `module.exports`.
 - **C#, Java, PowerShell, VBA, Delphi and many more:** `prism focus`, `prism furnace` and the tag team see the programming languages that the map reads.
 - **Comments in PowerShell, VB, VBA and batch** are no longer taken for code. They changed what `phase-delta`, `isomers`, `fluor` and `primes` said, and a new comment made a function count as changed. And a path like `"C:\Temp\"` now ends at its quote: the code after it used to be visible in the `--blind` map, which hides every name. The same goes for C#, SQL, Lua, shell, Ruby, Perl, R and AutoHotkey.
+- **Typing paths:** `prism src\*.py` and `prism ~\proj` work. PowerShell and cmd pass both on as typed, so Prism looked for a file called `*.py`, and `--out-dir ~\briefs` made a folder called `~`.
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
 - **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism. Claude Code has PowerShell next to Bash on Windows, and its workers may now use both.
 - **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction.
@@ -35,6 +36,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **A folder of a larger repository** now works as a project of its own. `timelapse`, `replay`, `git-evo` and the check for hidden contracts missed its history or named the wrong files. A tag-team worker with its own worktree started in the wrong folder.
 - **Several servers** can share one cache, also when they start at the same moment.
 - **Names with letters outside A to Z,** such as `Überstunden` or `合計`, are in the map as they are written. Most languages cut them or left them out.
+- **The blind map** (`--blind`) also hides names like `größe` or `合計`. It used to cut them, as in `f0ößv0`, or leave them as they are.
 - **Tasks in any language:** `prism focus`, the tag team and the map's ranking by task read every alphabet, and accents make no difference. A task in Russian or Japanese used to match nothing.
 - **After an update,** a running server whose tool fails says that it needs a restart.
 - **One very long expression,** such as a generated sum with thousands of parts, no longer ends every command with a `RecursionError`. Python on Windows gives up on those much earlier than on Linux. `prism xray` now also names the Python files it couldn't read.
