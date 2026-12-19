@@ -25,7 +25,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, git_problem, read_text_file
+from prism._safe_io import _utf8_output, git_problem, read_text_file, walk_folders
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import assess_security_posture, scan_python_defects
 from prism.guard_tallies import GuardLedger
@@ -109,7 +109,7 @@ def _collect_xray_sources(
         base = root.parent
     else:
         base = root
-        for dirpath, dirnames, filenames in os.walk(root):
+        for dirpath, dirnames, filenames in walk_folders(root):
             dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
             dp = Path(dirpath)
             for fname in filenames:

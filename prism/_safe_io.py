@@ -6,7 +6,7 @@ Security invariants:
     empty or NUL-containing path strings.
   - Top-level paths explicitly passed by the caller follow symlinks (e.g. ``~/proj`` or
     ``link.py`` -> ``real.py``) via ``stat()`` while strictly rejecting FIFOs/sockets/devices.
-  - Entries discovered during ``os.walk(..., followlinks=False)`` are opened with
+  - Entries discovered during ``walk_folders`` (no symlinks, no junctions) are opened with
     ``O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC``; ``os.fstat(fd)`` verifies
     ``stat.S_ISREG`` and ``st_size <= max_bytes`` on the open descriptor, and reads are
     strictly bounded to ``max_bytes + 1`` bytes (eliminating TOCTOU FIFO-swap hangs and
@@ -24,7 +24,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
-from typing import Iterable, Sequence, TextIO
+from typing import Callable, Iterable, Iterator, Sequence, TextIO
 
 __all__ = ["DEFAULT_MAX_SOURCE_BYTES", "read_text_file", "safe_read_regular_file", "safe_collect_source_files"]
 
@@ -165,6 +165,27 @@ def safe_read_regular_file(
             pass
 
 
+def _is_junction(folder: str) -> bool:
+    """Whether this is a junction: Windows' link to another folder, which anyone can make. Python calls it no symlink."""
+    try:
+        return os.name == "nt" and os.lstat(folder).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
+
+
+def walk_folders(top: str | Path, onerror: Callable[[OSError], object] | None = None) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` that follows no link. That one leaves symlinks alone but follows junctions, also around a loop."""
+    for here, folders, files in os.walk(top, onerror=onerror):
+        folders[:] = [name for name in folders if not _is_junction(os.path.join(here, name))]
+        yield here, folders, files
+
+
+def files_below(top: str | Path) -> Iterator[Path]:
+    """The files in ``top`` and in its folders, without those behind a link to another folder."""
+    for here, _, files in walk_folders(top):
+        yield from (Path(here, name) for name in files)
+
+
 def safe_collect_source_files(
     paths: Sequence[str | Path],
     *,
@@ -214,7 +235,7 @@ def safe_collect_source_files(
                 seen_inodes.add(inode_key)
                 sources[p.as_posix()] = text
         elif stat.S_ISDIR(st_root.st_mode):
-            for root_dir, dirnames, filenames in os.walk(p, followlinks=False, onerror=_walk_err):
+            for root_dir, dirnames, filenames in walk_folders(p, onerror=_walk_err):
                 dirnames[:] = sorted(
                     d for d in dirnames if d not in skip_dirs and not d.startswith(".")
                 )
