@@ -703,6 +703,53 @@ def test_ingesters_knobs_tag_team_replay_and_cli(tmp_path: Path, capsys: pytest.
     assert "--audit-log" in cfg_txt
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252", "utf-16", "utf-32"])  # utf-16 is what PowerShell 5.1 writes with ">"
+def test_recordings_are_read_in_the_character_set_they_were_saved_in(tmp_path: Path, encoding: str) -> None:
+    call = {"type": "tool_use", "id": "t1", "name": "mcp__prism__prism_skeleton", "input": {"paths": ["prämie.py"]}}
+    recordings = {
+        "worker.jsonl": [{"type": "system", "subtype": "init"}, {"type": "assistant", "message": {"id": "m1", "model": "claude-opus-5-5", "content": [call]}}],
+        "knobs.jsonl": [{"session_id": "S1", "agent": "zoë €", "knob": "hydrate"}],
+        "replay.json": [[{"arm_name": "v9-€", "agent_usage": {"backend": "codex", "resolved_model": "gpt-6.3-astra"}}]],
+    }
+    by_name = {}
+    for name, records in recordings.items():
+        (tmp_path / name).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding=encoding)
+        trips = ingest_path(tmp_path / name)
+        assert len(trips) == 1, name
+        by_name[name] = trips[0]
+    assert by_name["worker.jsonl"].maneuvers[0].path_hashes == hash_target_paths(["prämie.py"])
+    assert by_name["knobs.jsonl"].agent == "zoë €"
+    assert by_name["replay.json"].trip_id == "replay:v9-€"
+
+    # Audit ledgers and tag-team .raw.log files follow the same encoding support
+    seed = tmp_path / "seed_audit.jsonl"
+    PrismAuditLedger(seed, session_id="S1", agent="claude", model="claude-opus-5-5").record_tool_call(
+        "prism_skeleton", {"paths": ["prämie.py"]}, {"ok": True, "raw_tokens": 100, "skeleton_tokens": 20}
+    )
+    audit_p = tmp_path / "audit.jsonl"
+    audit_p.write_text(seed.read_text(encoding="utf-8"), encoding=encoding)
+    audit_trips = ingest_path(audit_p)
+    assert len(audit_trips) == 1 and audit_trips[0].summary_metrics["chain_verified"] is True
+
+    tt_dir = tmp_path / ".prism_tag_team"
+    tt_dir.mkdir()
+    (tt_dir / "w1.raw.log").write_text(
+        json.dumps({"num_turns": 2, "modelUsage": {"claude-opus-5-5": {}}, "usage": {"input_tokens": 50}}),
+        encoding=encoding,
+    )
+    assert len(ingest_tag_team_dir(tt_dir)) == 1
+
+
+def test_open_text_preserves_utf8_char_split_across_sample_boundary(tmp_path: Path) -> None:
+    from prism._safe_io import _READ_CHUNK_BYTES, open_text
+
+    payload = ("a" * (_READ_CHUNK_BYTES - 1)) + "€\n"
+    p = tmp_path / "split_utf8.txt"
+    p.write_text(payload, encoding="utf-8")
+    with open_text(p) as fh:
+        assert fh.read() == payload
+
+
 def test_zero_deps_and_zero_cycles_for_new_modules():
     repo_root = Path(__file__).resolve().parents[1]
     code = """

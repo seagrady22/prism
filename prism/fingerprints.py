@@ -44,6 +44,7 @@ from prism.driver_lang import (
     parse_maneuver,
 )
 from prism._numeric import shannon_entropy_counts as _shannon_bits
+from prism._safe_io import open_text, read_text_file
 from prism.eidophone import solve_laplacian_modes
 
 __all__ = [
@@ -322,7 +323,7 @@ def ingest_worker_transcript(path: str | Path) -> list[DriverTrip]:
     prism_in_init = False
     session_id = p.stem
 
-    with p.open("r", encoding="utf-8", errors="replace") as fh:
+    with open_text(p) as fh:
         for line in fh:
             s = line.strip()
             if not s or not s.startswith("{"):
@@ -489,7 +490,7 @@ def ingest_tag_team_dir(path: str | Path) -> list[DriverTrip]:
             raw_model = ""
             raw_runner = "claude"
             if wid in raw_by_worker:
-                raw_txt = raw_by_worker[wid].read_text(encoding="utf-8", errors="replace").strip()
+                raw_txt = read_text_file(raw_by_worker[wid]).strip()
                 if raw_txt.startswith("{"):
                     try:
                         obj = json.loads(raw_txt)
@@ -557,7 +558,7 @@ def ingest_knobs_ledger(path: str | Path) -> list[DriverTrip]:
     if not p.is_file():
         return []
     by_session: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    with p.open("r", encoding="utf-8", errors="replace") as fh:
+    with open_text(p) as fh:
         for ln in fh:
             s = ln.strip()
             if not s or not s.startswith("{"):
@@ -597,7 +598,7 @@ def ingest_replay_results(path: str | Path) -> list[DriverTrip]:
     if not p.is_file():
         return []
     try:
-        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        data = json.loads(read_text_file(p))
     except json.JSONDecodeError:
         return []
 
@@ -679,7 +680,7 @@ def ingest_replay_results(path: str | Path) -> list[DriverTrip]:
 def _peek_jsonl_kind(path: Path) -> str:
     """Classify a `.jsonl` file by peeking its first non-empty JSON record."""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
+        with open_text(path) as fh:
             for ln in fh:
                 s = ln.strip()
                 if not s:
