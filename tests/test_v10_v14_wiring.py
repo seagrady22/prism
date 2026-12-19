@@ -284,7 +284,7 @@ def test_replay_auto_focuses_and_sets_prism_available_across_backends(tmp_path: 
         repo,
         base_sha,
         arms,
-        verify_cmd=f"{sys.executable} -m pytest -q tests/test_clock.py",
+        verify_cmd=f"\"{sys.executable}\" -m pytest -q tests/test_clock.py",
         custom_agent_cmd=[sys.executable, str(mock_agent)],
         timeout_seconds=30,
         verbose=False,
