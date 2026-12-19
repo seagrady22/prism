@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, text_of
 from prism.defects import scan_python_defects
 from prism.bands import _compute_text_spectrum
 from prism.skeleton import infer_se_band
@@ -270,9 +270,8 @@ def _batch_read_blobs(repo_dir: Path, specs: Sequence[str], chunk_size: int = 10
                 blobs.append(None)
                 continue
             size = int(header.split(" ")[2])
-            content = raw[pos : pos + size].decode("utf-8", errors="replace")
+            blobs.append(text_of(raw[pos : pos + size]))
             pos += size + 1
-            blobs.append(content)
     return blobs
 
 
@@ -534,7 +533,7 @@ def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str
     seen: set[tuple[str, str]] = set()
     for path in prod_py:
         diff = _git_run(repo_dir, [*GIT_PLAIN_DIFF, "-U0", f"{sha}^1", sha, "--", path])
-        src = _git_run(repo_dir, ["show", f"{sha}:{path}"])
+        [src] = _batch_read_blobs(repo_dir, [f"{sha}:{path}"])
         if not diff or not src:
             continue
         new_lines: list[int] = []

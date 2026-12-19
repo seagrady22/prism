@@ -1348,7 +1348,7 @@ class PrismMCPServer:
         else:
             if b"\x00" in raw[:8192]:
                 raise ValueError(f"Binary file refused: {label}")
-            text = raw.decode("utf-8", errors="replace")
+            text = raw.decode("utf-8-sig", errors="replace")  # with a byte-order mark, no check can parse it
         compact = self._compact_event_label(real, matched_root)
         fp = _FileFingerprint(
             label=label,

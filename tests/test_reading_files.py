@@ -4,13 +4,18 @@ from __future__ import annotations
 import codecs
 import json
 from pathlib import Path
+import re
+import subprocess
+from typing import Any
 
 import pytest
 
 from prism import bio_primitives, hub, prompt_lint, watchdog
 from prism._safe_io import read_text_file, safe_collect_source_files
 from prism.cli import main
+from prism.mcp_server import PrismMCPServer
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
+from prism.timelapse import trace_commit_timelapses
 
 CODE = "def greet(name):\n    # naïve → ok\n    return eval(name)\n"
 
@@ -173,3 +178,39 @@ def test_utf8_bom_works_in_json_and_ast_consumers_and_locked_cli_inputs_report_c
     monkeypatch.chdir(tmp_path)
     assert main(["."]) == 0
     assert "hot" in capsys.readouterr().out
+
+
+SHOP = {
+    "billing.py": "import os\n\n\ndef open_total(invoices):\n    return sum(i.total - i.paid for i in invoices)\n\n\ndef export(path):\n    return open(os.path.join('out', path)).read()\n",
+    "window.py": "from billing import open_total\n\n\ndef show(invoices):\n    return open_total(invoices)\n",
+    "test_billing.py": "from billing import open_total\n\n\ndef test_open_total():\n    assert open_total([]) == 0\n",
+}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"focus_top_k": 1}, {"mode": "mid_side"}, {"passthrough_below_tokens": 0}],
+    ids=["which file comes first", "shared imports", "balance"],
+)
+def test_a_byte_order_mark_changes_no_answer_of_the_server(tmp_path: Path, options: dict[str, Any]) -> None:
+    """Visual Studio and PowerShell 5.1 put one at the start of a UTF-8 file."""
+    said = []
+    for encoding in ("utf-8", "utf-8-sig"):
+        for name, text in SHOP.items():
+            (tmp_path / name).write_text(text, encoding=encoding)
+        server = PrismMCPServer(allowed_roots=[str(tmp_path)])
+        answer = server.tool_prism_packet({"paths": [str(tmp_path / name) for name in SHOP], "task": "open total", **options})
+        said.append(re.sub(r"\b[0-9a-f]{8,}\b", "#", json.dumps(answer)))
+    assert said[0] == said[1]
+
+
+def test_timelapse_follows_a_function_in_a_file_with_a_byte_order_mark(tmp_path: Path) -> None:
+    git = ("git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false")
+    subprocess.run([*git, "init", "-q"], check=True)
+    for message, amount in (("add", "i.total"), ("fix: paid invoices", "i.total - i.paid")):
+        (tmp_path / "billing.py").write_text(f"def open_total(invoices):\n    return sum({amount} for i in invoices)\n", encoding="utf-8-sig")
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", message], check=True)
+    fix = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    [report] = trace_commit_timelapses(tmp_path, [fix])
+    assert (report["file"], report["symbol"], len(report["frames"])) == ("billing.py", "open_total", 2)
