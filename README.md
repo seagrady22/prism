@@ -22,9 +22,11 @@
 Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls. Every change is tested on Linux and Windows.
 
 ```bash
-uvx --from prism-tokens prism xray .     # try it without installing
-pip install prism-tokens                 # or install it
+uvx --from git+https://github.com/seagrady22/prism prism xray .     # try it without installing
+pip install git+https://github.com/seagrady22/prism                 # or install it
 ```
+
+These lines install the newest version from GitHub and need Git.
 
 Real output on [`allenai/dolma`](https://github.com/allenai/dolma) (commit `669f534`, trimmed):
 
@@ -47,9 +49,14 @@ Expect seconds on CPU, depending on repo size: 5.6 s here (Apple M1 Max, default
 **Connect your agent** (run from your repo):
 
 ```bash
-claude mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"   # Claude Code
-codex mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"    # Codex
-prism mcp-config --client cursor --root .                                   # Cursor: prints JSON for .cursor/mcp.json
+# Claude Code
+claude mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"
+# Codex
+codex mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"
+# Cursor: prints JSON for .cursor/mcp.json
+prism mcp-config --client cursor --root .
+# VS Code with Copilot: prints JSON for .mcp.json
+prism mcp-config --client vscode --root .
 ```
 
 On Windows, PowerShell needs quotes around the dashes: `claude mcp add prism "--" uvx ...`. In cmd, also write `%CD%` for `$(pwd)`. Or run `prism mcp-config` and paste the line it prints, which works in both.
@@ -136,14 +143,14 @@ Hydration checks the allowed path, SHA-256 of the source bytes and ordered ident
 
 For local indexes, `prism.id_codec.pack_ids(records, dense=True)` and `unpack_ids(packet)` round-trip ordered pairs of paths and identifier tuples. `decode_records(text)` reads the earlier text format. The MCP layer prepends each file's SHA-256 to its identifier tuple. Local archives can keep hashes in a separate manifest.
 
-Cursor, Antigravity, Windsurf, and Claude Desktop use this JSON:
+Cursor, VS Code with Copilot, Antigravity, Windsurf, and Claude Desktop use this JSON:
 
 ```json
 {
   "mcpServers": {
     "prism": {
       "command": "uvx",
-      "args": ["--from", "prism-tokens", "prism-mcp", "--root", "/path/to/your/repo"]
+      "args": ["--from", "git+https://github.com/seagrady22/prism", "prism-mcp", "--root", "/path/to/your/repo"]
     }
   }
 }
