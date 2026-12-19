@@ -13,6 +13,7 @@ namespace {
 static PrismBytes bs(const std::string& s) {
     return PrismBytes{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
 }
+static PrismBytes bs(const std::string&&) = delete;
 
 static std::string slice(const uint8_t* p, uint32_t off, uint32_t len) {
     return (p && len) ? std::string(reinterpret_cast<const char*>(p + off), len) : std::string();
@@ -185,6 +186,7 @@ int main() {
 
     // 9. Deep 257-term expr in tarfile file (both def default and `with` ctx) returns PRISM_ERR_UNSUPPORTED (not PRISM_ERR_NOMEM)
     {
+        const std::string deep_path = "pkg/deep_tar.py";
         std::string deep_expr;
         for (int i = 0; i < 257; ++i) deep_expr += "1+";
         deep_expr += "1";
@@ -193,7 +195,7 @@ int main() {
             "import tarfile\nwith (" + deep_expr + "):\n    tarfile.open(x).extractall()\n",
         };
         for (int ci = 0; ci < 2; ++ci) {
-            PrismRawPyFileIn df{RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0, 0, bs("pkg/deep_tar.py"), bs(cases[ci])};
+            PrismRawPyFileIn df{RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0, 0, bs(deep_path), bs(cases[ci])};
             uint8_t dst[1]{9};
             PrismDefectBatchOut dd{};
             dd.struct_size = sizeof(dd);
