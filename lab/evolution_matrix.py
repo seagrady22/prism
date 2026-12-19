@@ -1568,7 +1568,7 @@ def run_live_replay_matrix(
     billing_sources = {k: v for k, v in BILLING_BENCHMARK_BASE.items() if k.startswith("billing/")}
     with tempfile.TemporaryDirectory(prefix="prism_billing_bench_") as td:
         bench_repo, base_sha, gold_sha = materialize_billing_benchmark_repo(Path(td) / "bench")
-        py = sys.executable
+        py = f'"{sys.executable}"'
         out_sets = [
             OutputSetSpec(name="O0_public", verify_cmd=f"{py} -m pytest -q tests/test_billing_public.py"),
             OutputSetSpec(
