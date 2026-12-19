@@ -9,6 +9,7 @@ imports, and ``monkeypatch.setattr`` all work identically without ``__getattr__`
 from __future__ import annotations
 
 import importlib
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -2660,6 +2661,23 @@ def make_lazy_extractor(
     _lazy.__module__ = "prism.skeleton"
     return _lazy
 
+# What begins a LaTeX class, a VB6/VBA module, and an Apex class (all can end in `.cls`)
+_LATEX_CLS_RX = re.compile(r"^[ \t]*\\(?:ProvidesClass|NeedsTeXFormat|LoadClass)\b", re.M)
+_VB6_HEAD_RX = re.compile(r"^[ \t]*(?:Attribute[ \t]+VB_|Option[ \t]+(?:Explicit|Compare|Private)\b)", re.I | re.M)
+_VB6_CLS_RX = re.compile(
+    r"^[ \t]*(?:VERSION[ \t]+\d+\.\d+[ \t]+CLASS\b|Option[ \t]+Base\b|"
+    r"(?:(?:Public|Private|Friend|Static)[ \t]+)*(?:Sub|Function|Property[ \t]+(?:Get|Let|Set)|"
+    r"Declare[ \t]+(?:PtrSafe[ \t]+)?(?:Sub|Function))\b)",
+    re.I | re.M,
+)
+_APEX_CLASS_RX = re.compile(
+    r"^[ \t]*(?:@[A-Za-z_]\w*(?:\([^)]*\))?[ \t]+)*"
+    r"(?:(?:public|private|global|virtual|abstract|(?:with|without|inherited)[ \t]+sharing)[ \t]+)+"
+    r"(?:class|interface|enum)[ \t]+\w",
+    re.I | re.M,
+)
+
+
 def resolve_extractor_name(path: str, source: str) -> str | None:
     """Resolve the extractor function name for ``path`` in O(1) with exact original precedence."""
     p = Path(path)
@@ -2670,6 +2688,16 @@ def resolve_extractor_name(path: str, source: str) -> str | None:
 
     best_rank = 10_000_000
     best_fn: str | None = None
+
+    body = source.removeprefix("\ufeff")
+    if suf == ".cls":
+        if not _LATEX_CLS_RX.search(body):
+            if _VB6_HEAD_RX.search(body) or _VB6_CLS_RX.search(body):
+                suf = ".frm"
+            elif _APEX_CLASS_RX.search(body):
+                suf = ".apex"
+    elif suf == ".bas" and _VB6_HEAD_RX.search(body):
+        suf = ".frm"
 
     # 1. Suffix match
     if suf == ".config":
