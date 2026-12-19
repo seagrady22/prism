@@ -458,11 +458,15 @@ def extract_llm_skeleton(
         return ()
 
     clean_evs = _enforce_disjoint_events(raw_evs, len(lines))
-    if not reclassify_bands:
-        return clean_evs
+    return _with_llm_bands(clean_evs, lines, path, vertex_hint) if reclassify_bands else clean_evs
 
+
+def _with_llm_bands(
+    events: Sequence[SkeletonEvent], lines: Sequence[str], path: str, vertex_hint: str
+) -> tuple[SkeletonEvent, ...]:
+    """The entries of one file, each on its band of the 12-band LLM/Dataset/Eval SE EQ."""
     reclassified: list[SkeletonEvent] = []
-    for ev in clean_evs:
+    for ev in events:
         body = "\n".join(lines[ev.start_line - 1 : ev.end_line])
         llm_band = infer_llm_band(path, body, title=ev.signature, vertex_hint=vertex_hint)
         reclassified.append(replace(ev, band=llm_band))
@@ -1551,11 +1555,13 @@ def measure_compression_density(
     vertex_hint: str = "",
     rack: Mapping[str, BandCompressorSpec] = DEFAULT_MULTIBAND_RACK,
     hydrate_sample_n: int = 12,
+    events_by_path: Mapping[str, Sequence[SkeletonEvent]] | None = None,
 ) -> dict[str, Any]:
     """Run Prism Skeleton Compression across LLM/Dataset/Eval files and verify lossless hydration.
 
     Reports exact compression ratios per language & per 12-band bucket, stub/address-only
-    skeleton savings, and lossless hydration verification rate.
+    skeleton savings, and lossless hydration verification rate. Pass ``events_by_path`` when
+    ``extract_llm_skeleton(..., reclassify_bands=False)`` has read these files already.
     """
     all_events: list[SkeletonEvent] = []
     parsed_files = 0
@@ -1575,7 +1581,11 @@ def measure_compression_density(
     band_events: Counter[str] = Counter()
 
     for path, src in sorted(sources_by_path.items()):
-        evs = extract_llm_skeleton(src, path, reclassify_bands=True, vertex_hint=vertex_hint)
+        if events_by_path is not None and path in events_by_path:
+            pre = events_by_path[path]
+            evs = _with_llm_bands(pre, src.splitlines(), path, vertex_hint) if pre else ()
+        else:
+            evs = extract_llm_skeleton(src, path, vertex_hint=vertex_hint)
         if not evs:
             skipped_files += 1
             continue
