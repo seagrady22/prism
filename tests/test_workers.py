@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -270,6 +271,30 @@ def test_windows_finds_a_tool_on_path_and_never_in_the_current_folder(tmp_path: 
     assert find_program("claude") is None
     with pytest.raises(FileNotFoundError):
         resolve_argv(["claude", "-p"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks for a program in the current folder")
+def test_a_git_that_lies_in_the_project_is_never_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Someone who looks at a project they just cloned must not run a program from it. Their own check may be one."""
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)  # some editors set it for what they start
+    project = tmp_path / "project"
+    _touch(project / "pay.py", "def pay(hours):\n    return hours\n")
+    _touch(project / "check.bat", "@echo 1 passed\n")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t.local", "commit", "-q", "-m", "base"]):
+        subprocess.run(["git", *args], cwd=project, check=True)
+    shutil.copy(Path(os.environ["SystemRoot"], "System32", "hostname.exe"), project / "git.exe")
+    spec = {"repo": ".", "base_commit": "HEAD", "gold_commit": "HEAD", "verify_cmd": "check.bat", "arms": [{"name": "plain", "prompt": "x"}]}
+    _touch(project / "spec.json", json.dumps(spec))
+
+    def prism(*argv: str) -> tuple[int, str]:
+        env = {**os.environ, "PYTHONPATH": str(Path(_workers.__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
+        proc = subprocess.run([sys.executable, *argv], cwd=project, env=env, capture_output=True, encoding="utf-8", timeout=120)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    code, out = prism("-m", "prism", "timelapse", ".", "--file", "pay.py", "--symbol", "pay")
+    assert (code, "1 file commits" in out) == (0, True), out
+    code, out = prism("-m", "prism.replay", "--spec", "spec.json", "--dry-run")
+    assert (code, "PASS" in out) == (0, True), out
 
 
 def test_arguments_cmd_would_change_are_refused_not_passed() -> None:

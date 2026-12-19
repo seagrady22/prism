@@ -75,11 +75,27 @@ def _allow_long_paths() -> None:
         pass
 
 
+def _start_programs_from_path_only() -> None:
+    """Keep Windows from starting a ``git.exe`` that lies in the project: it looks in the current folder before PATH.
+
+    ``os.environ`` is left as it is. Workers and checks get a copy of that, and a check may be a batch file there.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        ctypes.WinDLL("kernel32").SetEnvironmentVariableW("NoDefaultCurrentDirectoryInExePath", "1")
+    except (ImportError, AttributeError, OSError):
+        pass
+
+
 def _utf8_output() -> None:
     """Start of every command: print UTF-8, so piped output neither crashes nor depends on the machine.
 
-    Long paths are switched on here too, since every command passes through.
+    What else a command needs from Windows is set here too, since every command passes through.
     """
+    _start_programs_from_path_only()
     for stream in (sys.stdout, sys.stderr):
         _utf8_stdio(stream, "backslashreplace")
     _allow_long_paths()
