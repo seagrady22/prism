@@ -197,7 +197,8 @@ def test_workers_end_with_prism_even_if_it_is_killed_on_windows(tmp_path: Path, 
     prism = subprocess.Popen([sys.executable, "-c", RUN, str(script), str(server.getsockname()[1]), "slow"], cwd=Path(_workers.__file__).parents[1])
     links: list[socket.socket] = []
     try:
-        links = [server.accept()[0] for _ in range(2)]
+        for _ in range(2):
+            links.append(server.accept()[0])
         prism.kill()
         assert [_ended(link) for link in links] == [True, True]
     finally:
@@ -255,6 +256,83 @@ def test_workers_start_accepts_start_new_session_and_stop_dedups(monkeypatch: py
         real_stop(proc)
         proc.wait(timeout=5)
     assert stopped == [proc.pid]
+
+
+def test_job_handles_null_failure_none_proc_handle_and_concurrent_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ctypes
+    import types
+
+    def make_api(create_ret: int | None = 42, limit_rets: list[int] | None = None):
+        calls: list[tuple[str, tuple]] = []
+        rets = list(limit_rets) if limit_rets is not None else [1, 1]
+
+        def rec(name: str, ret: int | None = 1):
+            def fn(*args):
+                calls.append((name, args))
+                if name == "SetInformationJobObject":
+                    return rets.pop(0) if rets else 1
+                return ret
+
+            return fn
+
+        api = types.SimpleNamespace(
+            CreateJobObjectW=rec("CreateJobObjectW", create_ret),
+            SetInformationJobObject=rec("SetInformationJobObject"),
+            AssignProcessToJobObject=rec("AssignProcessToJobObject"),
+            CloseHandle=rec("CloseHandle"),
+        )
+        return api, calls
+
+    # 1. CreateJobObjectW returning NULL does not call SetInformationJobObject
+    api_null, calls_null = make_api(create_ret=None)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_null, raising=False)
+    job_null = _workers._Job()
+    assert job_null._handle is None
+    assert [name for name, _ in calls_null] == ["CreateJobObjectW"]
+
+    # 2. Failed SetInformationJobObject in __init__ closes the handle cleanly
+    api_fail, calls_fail = make_api(create_ret=77, limit_rets=[0])
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_fail, raising=False)
+    job_fail = _workers._Job()
+    assert job_fail._handle is None
+    assert [name for name, _ in calls_fail] == ["CreateJobObjectW", "SetInformationJobObject", "CloseHandle"]
+
+    # 3. proc._handle=None stays tracked and concurrent stop() closes the job handle once
+    api_ok, calls_ok = make_api(create_ret=99, limit_rets=[1, 1])
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_ok, raising=False)
+    monkeypatch.setattr(_workers, "_WINDOWS", True)
+    workers = _workers.Workers()
+    fake_proc = types.SimpleNamespace(_handle=None, returncode=None, pid=12345)
+    monkeypatch.setattr(_workers.subprocess, "Popen", lambda *a, **kw: fake_proc)
+    monkeypatch.setattr(_workers, "stop_worker", lambda p: None)
+    assert workers.start(["echo", "hi"]) is fake_proc
+    assert workers._started == [fake_proc]
+
+    barrier = threading.Barrier(2)
+
+    def stop_at_once() -> None:
+        barrier.wait()
+        workers.stop()
+
+    threads = [threading.Thread(target=stop_at_once) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert [name for name, _ in calls_ok].count("CloseHandle") == 1
+    assert [name for name, _ in calls_ok].count("AssignProcessToJobObject") == 0
+
+    # 4. Failed limit-clear in let_go() skips CloseHandle so survivors are not killed
+    api_keep, calls_keep = make_api(create_ret=88, limit_rets=[1, 0])
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_keep, raising=False)
+    job_keep = _workers._Job()
+    job_keep.let_go()
+    assert job_keep._handle is None
+    assert [name for name, _ in calls_keep] == [
+        "CreateJobObjectW",
+        "SetInformationJobObject",
+        "SetInformationJobObject",
+    ]
 
 
 def test_hub_closes_server_even_on_second_ctrl_c(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

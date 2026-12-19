@@ -221,25 +221,35 @@ class _Job:
             self._api.SetInformationJobObject.argtypes = (pointer, ctypes.c_int, pointer, ctypes.c_uint32)
             self._api.AssignProcessToJobObject.argtypes = (pointer, pointer)
             self._api.CloseHandle.argtypes = (pointer,)
-            self._handle = self._api.CreateJobObjectW(None, None)
-            self._limit(0x2800)  # KILL_ON_JOB_CLOSE, and BREAKAWAY_OK: a program may ask to leave the job
+            handle = self._api.CreateJobObjectW(None, None)
+            if handle:
+                if self._limit(0x2800, handle):  # KILL_ON_JOB_CLOSE, and BREAKAWAY_OK: a program may ask to leave the job
+                    self._handle = handle
+                else:
+                    self._api.CloseHandle(handle)
         except (ImportError, AttributeError, OSError):
             pass
 
-    def _limit(self, flags: int) -> None:
+    def _limit(self, flags: int, handle: Any = None) -> bool:
+        target = self._handle if handle is None else handle
+        if not target:
+            return False
         info = struct.pack("@2qI2PIP2I6Q4P", 0, 0, flags, *[0] * 16)  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-        self._api.SetInformationJobObject(self._handle, 9, info, len(info))
+        return bool(self._api.SetInformationJobObject(target, 9, info, len(info)))
 
     def add(self, proc: subprocess.Popen[Any]) -> None:
-        if self._handle:
-            self._api.AssignProcessToJobObject(self._handle, int(getattr(proc, "_handle", 0)))
+        handle = getattr(proc, "_handle", None)
+        if self._handle and handle:
+            try:
+                self._api.AssignProcessToJobObject(self._handle, int(handle))
+            except (OSError, TypeError, ValueError):
+                pass
 
     def let_go(self) -> None:
         """The run ended as planned, so what a worker left running goes on."""
-        if self._handle:
-            self._limit(0)
-            self._api.CloseHandle(self._handle)
-            self._handle = None
+        handle, self._handle = self._handle, None
+        if handle and self._limit(0, handle):
+            self._api.CloseHandle(handle)
 
 
 class Workers:
@@ -258,9 +268,9 @@ class Workers:
             if self.stopped:
                 raise OSError("the run was stopped before this worker started")
             proc = subprocess.Popen(argv, **options)
+            self._started = [other for other in self._started if other.returncode is None] + [proc]
             if self._job:
                 self._job.add(proc)
-            self._started = [other for other in self._started if other.returncode is None] + [proc]
             return proc
 
     def stop(self) -> None:
@@ -269,10 +279,11 @@ class Workers:
             self.stopped = True
             pending = [proc for proc in self._started if proc.returncode is None]
             self._started.clear()
+            job, self._job = self._job, None
         stops = [threading.Thread(target=stop_worker, args=(proc,)) for proc in pending]
         for stop in stops:  # in threads, so that a second Ctrl+C does not cut this short
             stop.start()
         for stop in stops:
             stop.join()
-        if self._job:
-            self._job.let_go()
+        if job:
+            job.let_go()
