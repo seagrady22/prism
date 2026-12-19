@@ -147,6 +147,82 @@ def test_xray_names_python_files_it_could_not_read(tmp_path: Path) -> None:
     assert "Not checked" not in format_xray_report(run_repo_xray(tmp_path / "fine.py"))
 
 
+def test_deep_expressions_in_headers_primes_timelapse_tagger_and_defects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deep expressions in signatures/headers, top-level elif chains, timelapse, C++ tagger, and MemoryError stay safe."""
+    from prism.defects import _PythonFlowState, scan_python_defects
+    from prism.primes import analyze_sources_primes
+    from prism.py_to_cpp_tagger import tag_python_file_for_cpp
+    from prism.skeleton import extract_python_skeleton
+    from prism.timelapse import _extract_symbol_node
+
+    long_sum = " + ".join(["a"] * 1500)
+    long_union = " | ".join(["int"] * 1500)
+    long_attr = ".".join(["a"] * 1500)
+    calls_700 = "a" + ".f()" * 700
+    elif_1100 = "".join(f"elif x == {i}:\n    y = {i}\n" for i in range(1, 1100))
+
+    header_cases = [
+        f"if {long_sum}:\n    x = 1\n",
+        f"def f(x={long_sum}) -> {long_union}:\n    return x\n",
+        f"@dec({long_sum})\ndef f():\n    return 1\n",
+        f"class C({long_sum}, k={long_sum}):\n    pass\n",
+        f"{long_attr} = 1\n",
+    ]
+    for src in header_cases:
+        assert extract_python_skeleton(src, "deep.py")
+
+    # Main guard still matches O(1) without unparse.
+    main_evs = extract_python_skeleton('if __name__ == "__main__":\n    run()\n', "app.py")
+    assert any(ev.event_id == "app.py::__main__" for ev in main_evs)
+
+    # Top-level and class-level deep elif chains never overflow primes._extract_python_units.
+    top_elif = f"if x == 0:\n    y = 0\n{elif_1100}def tail():\n    return 1\n"
+    cls_elif = "class C:\n    if x == 0:\n        def a(self):\n            pass\n" + "".join(
+        f"    elif x == {i}:\n        pass\n" for i in range(1, 1100)
+    )
+    analyze_sources_primes({"top.py": top_elif, "cls.py": cls_elif})
+
+    # Iterative primes expression walk preserves calls after a 1,500-term sum when the parser accepts it.
+    sum_then_call = f"def g(v):\n    return v\n\ndef f(a):\n    x = {long_sum}\n    return g(x)\n"
+    try:
+        ast.parse(sum_then_call)
+        parsed = True
+    except RecursionError:
+        parsed = False
+    tbl = analyze_sources_primes({"t.py": sum_then_call})
+    if parsed:
+        assert [p.canonical_name for p in tbl.primes] == ["g"]
+        assert len(tbl.composites) == 1
+
+    # Timelapse and C++ tagger survive deep expressions, chained calls, and deep elif chains.
+    fn_src, norm, branches = _extract_symbol_node(sum_then_call, "f")
+    if parsed:
+        assert fn_src is not None and norm is not None and branches == 0
+    for src in (
+        sum_then_call,
+        f"def f(a):\n    return {calls_700}\n",
+        "def f(x):\n    if x == 0:\n        return 0\n"
+        + "".join(f"    elif x == {i}:\n        return {i}\n" for i in range(1, 1100)),
+    ):
+        tags = tag_python_file_for_cpp(src, "deep.py")
+        try:
+            ast.parse(src)
+            src_parsed = True
+        except RecursionError:
+            src_parsed = False
+        if src_parsed:
+            assert tags
+
+    # Post-parse MemoryError in defects prescan records the file as unread instead of crashing.
+    def _oom(self: object) -> None:
+        raise MemoryError("simulated oom")
+
+    monkeypatch.setattr(_PythonFlowState, "run_prescan", _oom)
+    unread: list[str] = []
+    assert scan_python_defects({"app.py": "x = 1\n"}, not_read=unread) == []
+    assert unread == ["app.py"]
+
+
 def test_xray_of_a_python_project_names_no_language(tmp_path: Path) -> None:
     for name in ("shop.py", "shop.pyi", "README.md"):
         (tmp_path / name).write_text("PAID = 1\n", encoding="utf-8")
