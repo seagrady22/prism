@@ -26,7 +26,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _first_names, _is_missing_path_error, _notes_folders, _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
+from prism._safe_io import _first_names, _is_missing_path_error, _notes_folders, _require_path, _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import SCANNED_SUFFIXES, assess_security_posture, scan_python_defects
 from prism.eidophone import _SUPPORTED_GRAPH_EXTS
@@ -661,12 +661,7 @@ def xray_main(argv: Sequence[str] | None = None) -> int:
         help="Exit with status 1 if any critical scar is detected (CI gate mode)",
     )
     args = ap.parse_args(list(argv) if argv is not None else None)
-    try:
-        Path(args.path).stat()
-    except OSError as exc:
-        if _is_missing_path_error(exc):
-            ap.error(f"no such file or folder: {args.path}")
-        ap.error(f"cannot access {args.path}: {exc}")
+    _require_path(ap, args.path)
 
     report = run_repo_xray(
         args.path,
@@ -703,6 +698,9 @@ def _mcp_config_main(argv: Sequence[str]) -> int:
     )
     args = ap.parse_args(list(argv))
     print(render_mcp_config(args.root or ".", client=args.client, audit_log=args.audit_log))
+    for root in args.root or ():
+        if not os.path.isdir(root):
+            print(f"note: there is no folder {root}, and the server does not start without it", file=sys.stderr)
     return 0
 
 
@@ -821,6 +819,8 @@ def _fingerprint_main(argv: Sequence[str]) -> int:
     if not args.subcmd:
         ap.print_help()
         return 0
+    for path in (*getattr(args, "paths", ()), *getattr(args, "against", ())):
+        _require_path(ap, path)
 
     if args.subcmd == "verify":
         ver = verify_audit_chain(args.audit_log)
@@ -937,6 +937,7 @@ def _focus_main(argv: Sequence[str]) -> int:
     ap.add_argument("--no-git", action="store_true", help="Disable git co-change channel")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
     args = ap.parse_args(list(argv))
+    _require_path(ap, args.repo, folder=True)
 
     left_out = _nothing_left_out()
     res = focus_repo(
@@ -991,12 +992,7 @@ def _phase_delta_main(argv: Sequence[str] | None = None) -> int:
     all_findings = []
     left_out = _nothing_left_out()
     for root in args.paths:
-        try:
-            root.stat()
-        except OSError as exc:
-            if _is_missing_path_error(exc):
-                parser.error(f"no such file or folder: {root}")
-            parser.error(f"cannot access {root}: {exc}")
+        _require_path(parser, root)
         sources = _collect_xray_sources(root, max_files=max(1, args.max_files), left_out=left_out)
         for rel, src in sources.items():
             all_findings.extend(audit_source_phase_delta(src, rel, min_delta=args.min_delta))

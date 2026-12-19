@@ -48,7 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, read_text_file
+from prism._safe_io import _require_path, _utf8_output, _utf8_stdio, ends_quietly, read_text_file
 from prism._workers import Workers, find_program, resolve_argv, split_command, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
@@ -1237,6 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "_run-ag-sdk":
         return _run_ag_sdk_stdin()
     if args.cmd == "serve":
+        _require_path(parser, args.repo, folder=True)  # or a folder with a misspelled name is made, and served
         broker = NodeBroker(args.repo, state_dir=args.state_dir, allowed_tmux_session=args.tmux_session)
         try:
             srv = make_http_server(broker, host=args.host, port=args.port)

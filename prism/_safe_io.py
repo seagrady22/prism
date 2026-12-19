@@ -18,6 +18,7 @@ and an ending without a traceback.
 """
 from __future__ import annotations
 
+import argparse
 import codecs
 import errno
 import functools
@@ -607,6 +608,18 @@ def _is_missing_path_error(exc: OSError) -> bool:
         or exc.errno in _MISSING_ERRNOS
         or getattr(exc, "winerror", None) in _MISSING_WINERRORS
     )
+
+
+def _require_path(parser: argparse.ArgumentParser, path: str | Path, *, folder: bool = False) -> None:
+    """End the command with one clear line if ``path`` is not there, or is a file where a folder is needed."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError as exc:
+        if _is_missing_path_error(exc):
+            parser.error(f"no such {'folder' if folder else 'file or folder'}: {path}")
+        parser.error(f"cannot access {path}: {exc}")
+    if folder and not stat.S_ISDIR(mode):
+        parser.error(f"not a folder: {path}")
 
 
 def _first_names(names: Sequence[str]) -> str:
