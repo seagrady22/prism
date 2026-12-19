@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import functools
 import math
 import pathlib
 import re
@@ -50,6 +51,7 @@ from prism.eidophone import (
     build_code_graph_from_sources,
 )
 from prism.lang_registry import PROGRAM_SUFFIXES
+from prism.skeleton_types import _LOWER, _PAIRED_RX, _UPPER, _script_mark_class, plain_words
 
 __all__ = [
     "CochangeHistory",
@@ -74,7 +76,13 @@ _MAX_REPO_FILE_BYTES = 1_048_576
 _MAX_REPO_TOTAL_BYTES = 32_000_000
 
 _WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9-]{2,}")
-_CAMEL_SPLIT_RX = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[0-9]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_CAMEL_SPLIT_RX = re.compile(rf"[{_UPPER}]+(?=[{_UPPER}][{_LOWER}]|[0-9]|\b)|[{_UPPER}]?[{_LOWER}]+|[0-9]+")
+
+
+@functools.lru_cache(maxsize=1)
+def _any_word_rx() -> re.Pattern[str]:
+    marks = _script_mark_class()
+    return re.compile(rf"[^\W\d][\w{marks}]+|[^\W\d_][\w{marks}-]{{2,}}")
 _HEX_BYTES: frozenset[int] = frozenset(b"0123456789abcdefABCDEF")
 
 _LANG_FAMILY_BY_SUFFIX: Mapping[str, str] = MappingProxyType(
@@ -140,9 +148,10 @@ def tokenize_code_terms(text: str) -> Counter[str]:
     counts: Counter[str] = Counter()
     if not text:
         return counts
-    for raw in _WORD_RX.findall(text):
+    text = plain_words(text)
+    for raw in (_WORD_RX if text.isascii() else _any_word_rx()).findall(text):
         low = raw.lower()
-        if len(low) >= 3 and low not in _STOP_TERMS:
+        if (len(low) >= 3 or _PAIRED_RX.match(low)) and low not in _STOP_TERMS:
             counts[low] += 1
         subparts = re.split(r"[_-]+", raw)
         if len(subparts) > 1:

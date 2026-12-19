@@ -33,6 +33,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **A folder of a larger repository** now works as a project of its own. `timelapse`, `replay`, `git-evo` and the check for hidden contracts missed its history or named the wrong files. A tag-team worker with its own worktree started in the wrong folder.
 - **Several servers** can share one cache, also when they start at the same moment.
 - **Names with letters outside A to Z,** such as `Überstunden` or `合計`, are in the map as they are written. Most languages cut them or left them out.
+- **Tasks in any language:** `prism focus`, the tag team and the map's ranking by task read every alphabet, and accents make no difference. A task in Russian or Japanese used to match nothing.
 - **After an update,** a running server whose tool fails says that it needs a restart.
 
 ## Measurement
