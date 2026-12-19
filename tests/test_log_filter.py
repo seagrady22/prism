@@ -434,6 +434,50 @@ def test_clip_marker_counts_the_errors_of_msbuild() -> None:
     assert f", {100 - shown} of them failures, to fit 600 tok budget]" in out
 
 
+def test_failures_mentioning_warning_errors_with_zero_failed_and_oversized_fatal_survive() -> None:
+    before = [f"Copying file {i} of 400" for i in range(1, 101)]
+    after = [f"Copying file {i} of 400" for i in range(101, 201)]
+    cases = [
+        ("src/warning.go:4:9: undefined: hourz", "warning.go:4:9"),
+        ("CONFLICT (content): Merge conflict in src/warnings.py", "warnings.py"),
+        ("fatal: cannot read warning.txt", "fatal: cannot read warning.txt"),
+        ("'warning.bat' is not recognized as an internal or external command,", "warning.bat"),
+        ("  ● warning › emits a warning\n    Expected: 1\n    Received: 2", "● warning"),
+        ("F821 Undefined name `hourz`\n --> src/warnings.py:2:12", "warnings.py:2:12"),
+        ("  1) warning helper\n       fails cleanly:", "1) warning helper"),
+        ("Build: 1 error, 0 failed", "Build: 1 error, 0 failed"),
+        ("FAILED test_warn ... ok", "FAILED test_warn ... ok"),
+    ]
+    for snippet, needle in cases:
+        out = compress_log("\n".join([*before, *snippet.splitlines(), *after]), kind="bash")["output"]
+        assert needle in out, snippet
+
+    # Oversized lowercase `fatal:` and multi-fatal clipping preserve the failure and count omitted failures
+    fatals = [f"fatal: error_{i:02d} " + ("界" * 60) for i in range(40)]
+    res = compress_log("\n".join(fatals), kind="bash", max_tokens=120)
+    assert res["clipped"] is True
+    assert res["compressed_tokens"] <= 120
+    assert "fatal: error_" in res["output"]
+    assert "of them failures" in res["output"]
+
+    # Oversized primary non-_FAILED_LINE_RE failure line is truncated cleanly instead of dropped at tight budget
+    huge_conflict = "CONFLICT (content): Merge conflict in " + ("path/" * 120) + "file.py"
+    res_c = compress_log("\n".join([*before[:20], huge_conflict, *after[:20]]), kind="bash", max_tokens=64)
+    assert res_c["compressed_tokens"] <= 64
+    assert "CONFLICT (content): Merge conflict in" in res_c["output"]
+
+
+def test_log_filter_regexes_stay_linear_on_long_dotted_lines() -> None:
+    import time
+    from prism.log_filter import _BEGINS_WITH_FAILURE_RE, _FRAME_RE, _WARNING_DIAG_RE
+
+    long_dots = "a." * 10000
+    t0 = time.perf_counter()
+    for rx in (_BEGINS_WITH_FAILURE_RE, _FRAME_RE, _WARNING_DIAG_RE):
+        assert rx.search(long_dots) is None
+    assert (time.perf_counter() - t0) < 0.5
+
+
 def test_cli_stdin_pipe() -> None:
     raw = ("." * 80 + "\n") * 20 + "42 passed in 0.50s\n"
     proc = subprocess.run(
