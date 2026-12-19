@@ -33,6 +33,24 @@ link = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
 time.sleep(300)
 """
 
+# Starts a helper. Both connect and answer one question; a "quick" worker ends at once instead and leaves its helper behind.
+WITH_HELPER = """
+import socket, subprocess, sys
+port, part = sys.argv[1:]
+if part != "helper":
+    subprocess.Popen([sys.executable, __file__, port, "helper"])
+if part != "quick":
+    link = socket.create_connection(("127.0.0.1", int(port)))
+    link.sendall(link.recv(1))
+"""
+RUN = """
+import sys
+from prism._workers import Workers
+workers = Workers()
+workers.start([sys.executable, *sys.argv[1:]]).wait()
+workers.stop()
+"""
+
 
 @pytest.fixture
 def server():
@@ -172,6 +190,47 @@ def test_ctrl_c_stops_the_worker_and_starts_no_other(
             link.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows ends them for a program that was killed")
+def test_workers_end_with_prism_even_if_it_is_killed_on_windows(tmp_path: Path, server: socket.socket) -> None:
+    """Task Manager and Stop-Process end Prism alone, and no code of Prism runs then."""
+    script = _touch(tmp_path / "worker.py", WITH_HELPER)
+    prism = subprocess.Popen([sys.executable, "-c", RUN, str(script), str(server.getsockname()[1]), "slow"], cwd=Path(_workers.__file__).parents[1])
+    links: list[socket.socket] = []
+    try:
+        for _ in range(2):
+            links.append(server.accept()[0])
+        prism.kill()
+        assert [_ended(link) for link in links] == [True, True]
+    finally:
+        prism.kill()
+        prism.wait(timeout=10)
+        for link in links:
+            link.close()
+
+
+def test_what_a_worker_left_running_goes_on_after_a_run_that_ended_as_planned(tmp_path: Path, server: socket.socket) -> None:
+    script = _touch(tmp_path / "worker.py", WITH_HELPER)
+    run = [sys.executable, "-c", RUN, str(script), str(server.getsockname()[1]), "quick"]
+    assert subprocess.run(run, cwd=Path(_workers.__file__).parents[1], timeout=60).returncode == 0
+    with server.accept()[0] as link:
+        link.settimeout(30)
+        link.sendall(b"?")
+        assert link.recv(1) == b"?"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows job")
+def test_a_worker_may_start_a_program_outside_the_job_on_windows() -> None:
+    """Windows refuses to start a program that asks to leave the job, unless the job allows it."""
+    ask = [sys.executable, "-c", "import subprocess as s, sys; sys.exit(s.call([sys.executable, '-c', ''], creationflags=s.CREATE_BREAKAWAY_FROM_JOB))"]
+    if subprocess.run(ask, capture_output=True, timeout=60).returncode:
+        pytest.skip("refused without Prism, too: the tests run in a job that does not allow it")
+    workers = Workers()
+    try:
+        assert workers.start(ask).wait(timeout=60) == 0
+    finally:
+        workers.stop()
+
+
 def test_a_stopped_run_starts_no_worker() -> None:
     workers = Workers()
     workers.stop()
@@ -197,6 +256,83 @@ def test_workers_start_accepts_start_new_session_and_stop_dedups(monkeypatch: py
         real_stop(proc)
         proc.wait(timeout=5)
     assert stopped == [proc.pid]
+
+
+def test_job_handles_null_failure_none_proc_handle_and_concurrent_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ctypes
+    import types
+
+    def make_api(create_ret: int | None = 42, limit_rets: list[int] | None = None):
+        calls: list[tuple[str, tuple]] = []
+        rets = list(limit_rets) if limit_rets is not None else [1, 1]
+
+        def rec(name: str, ret: int | None = 1):
+            def fn(*args):
+                calls.append((name, args))
+                if name == "SetInformationJobObject":
+                    return rets.pop(0) if rets else 1
+                return ret
+
+            return fn
+
+        api = types.SimpleNamespace(
+            CreateJobObjectW=rec("CreateJobObjectW", create_ret),
+            SetInformationJobObject=rec("SetInformationJobObject"),
+            AssignProcessToJobObject=rec("AssignProcessToJobObject"),
+            CloseHandle=rec("CloseHandle"),
+        )
+        return api, calls
+
+    # 1. CreateJobObjectW returning NULL does not call SetInformationJobObject
+    api_null, calls_null = make_api(create_ret=None)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_null, raising=False)
+    job_null = _workers._Job()
+    assert job_null._handle is None
+    assert [name for name, _ in calls_null] == ["CreateJobObjectW"]
+
+    # 2. Failed SetInformationJobObject in __init__ closes the handle cleanly
+    api_fail, calls_fail = make_api(create_ret=77, limit_rets=[0])
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_fail, raising=False)
+    job_fail = _workers._Job()
+    assert job_fail._handle is None
+    assert [name for name, _ in calls_fail] == ["CreateJobObjectW", "SetInformationJobObject", "CloseHandle"]
+
+    # 3. proc._handle=None stays tracked and concurrent stop() closes the job handle once
+    api_ok, calls_ok = make_api(create_ret=99, limit_rets=[1, 1])
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_ok, raising=False)
+    monkeypatch.setattr(_workers, "_WINDOWS", True)
+    workers = _workers.Workers()
+    fake_proc = types.SimpleNamespace(_handle=None, returncode=None, pid=12345)
+    monkeypatch.setattr(_workers.subprocess, "Popen", lambda *a, **kw: fake_proc)
+    monkeypatch.setattr(_workers, "stop_worker", lambda p: None)
+    assert workers.start(["echo", "hi"]) is fake_proc
+    assert workers._started == [fake_proc]
+
+    barrier = threading.Barrier(2)
+
+    def stop_at_once() -> None:
+        barrier.wait()
+        workers.stop()
+
+    threads = [threading.Thread(target=stop_at_once) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert [name for name, _ in calls_ok].count("CloseHandle") == 1
+    assert [name for name, _ in calls_ok].count("AssignProcessToJobObject") == 0
+
+    # 4. Failed limit-clear in let_go() skips CloseHandle so survivors are not killed
+    api_keep, calls_keep = make_api(create_ret=88, limit_rets=[1, 0])
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _name: api_keep, raising=False)
+    job_keep = _workers._Job()
+    job_keep.let_go()
+    assert job_keep._handle is None
+    assert [name for name, _ in calls_keep] == [
+        "CreateJobObjectW",
+        "SetInformationJobObject",
+        "SetInformationJobObject",
+    ]
 
 
 def test_hub_closes_server_even_on_second_ctrl_c(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
