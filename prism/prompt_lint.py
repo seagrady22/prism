@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from prism._safe_io import _utf8_output, _utf8_stdio
+from prism._safe_io import _utf8_output, _utf8_stdio, read_text_file
 from prism.bio_primitives import audit_stop_brake_survival, score_diff_blast_radius
 from prism.dsp_fx import (
     _PROSE_BACKTICK_RX,
@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.file:
-        text = args.file.read_text(encoding="utf-8", errors="replace")
+        text = read_text_file(args.file)
         plabel = args.file.name
     elif args.stdin or (not args.prompt and not sys.stdin.isatty()):
         text = _utf8_stdio(sys.stdin, "replace").read()
@@ -334,9 +334,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
-    diff_txt = args.diff.read_text(encoding="utf-8", errors="replace") if args.diff else ""
+    diff_txt = read_text_file(args.diff) if args.diff else ""
     dlabel = args.diff.name if args.diff else "landed.diff"
-    comp_txt = args.compressed.read_text(encoding="utf-8", errors="replace") if args.compressed else ""
+    comp_txt = read_text_file(args.compressed) if args.compressed else ""
 
     res = lint_prompt(text, diff_text=diff_txt, diff_label=dlabel, prompt_label=plabel, compressed_prompt=comp_txt)
     if args.json:

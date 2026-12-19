@@ -22,6 +22,7 @@ import pathlib
 import re
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import read_text_file
 from prism.recursive import POLES_12, compute_file_12x12_matrix, hermitian_purity
 from prism.skeleton import estimate_tokens
 
@@ -333,7 +334,7 @@ def tag_repo_for_py_to_cpp(
 
     all_funcs: list[dict[str, Any]] = []
     for rel in py_files:
-        txt = (root / rel).read_text(errors="replace")
+        txt = read_text_file(root / rel)
         all_funcs.extend(tag_python_file_for_cpp(txt, rel))
 
     counts = {

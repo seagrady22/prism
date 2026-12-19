@@ -39,7 +39,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
 
-from prism._safe_io import _utf8_output
+from prism._safe_io import _utf8_output, read_text_file
 from prism.bands import DEFAULT_MULTIBAND_RACK, BandCompressorSpec, multiband_compress_bands
 from prism.radiation import measure_event_radiation
 from prism.skeleton_types import (
@@ -1976,7 +1976,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not root.exists():
             parser.error(f"no such file or folder: {root}")
         for f in _walk(root):
-            sources[f.as_posix()] = f.read_text(encoding="utf-8", errors="replace")
+            try:
+                sources[f.as_posix()] = read_text_file(f)
+            except OSError as exc:
+                print(f"Skipped {f}: {exc.strerror or exc}", file=sys.stderr)
     events = [ev for rel, src in sources.items() for ev in extract_skeleton(src, rel)]
     if not events:
         print("No supported code or Markdown entries found.", file=sys.stderr)

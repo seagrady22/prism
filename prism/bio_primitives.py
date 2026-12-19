@@ -40,7 +40,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, _utf8_stdio
+from prism._safe_io import _utf8_output, _utf8_stdio, read_text_file
 from prism.eidophone import (
     blind_laplacian_poles,
     find_fiedler_hinge_scissors,
@@ -1114,10 +1114,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = ap.parse_args(list(argv) if argv is not None else None)
     if args.cmd == "blind-poles":
-        txt = Path(args.file).read_text(encoding="utf-8", errors="replace")
+        txt = read_text_file(args.file)
         print(json.dumps(blind_laplacian_poles(txt), indent=2, ensure_ascii=False))
     elif args.cmd == "diff-blast":
-        txt = Path(args.file).read_text(encoding="utf-8", errors="replace") if args.file else _utf8_stdio(sys.stdin, "replace").read()
+        txt = read_text_file(args.file) if args.file else _utf8_stdio(sys.stdin, "replace").read()
         print(json.dumps(score_diff_blast_radius(txt), indent=2))
     elif args.cmd == "git-evo":
         print(json.dumps(compute_git_evolutionary_ms(args.repo, args.paths, max_commits=args.commits), indent=2))

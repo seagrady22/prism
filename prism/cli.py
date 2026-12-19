@@ -24,7 +24,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output
+from prism._safe_io import _utf8_output, read_text_file
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import assess_security_posture, scan_python_defects
 from prism.guard_tallies import GuardLedger
@@ -151,7 +151,7 @@ def _collect_xray_sources(
     for fp in cands:
         rel = fp.relative_to(base).as_posix()
         try:
-            out[rel] = fp.read_text(encoding="utf-8", errors="replace")
+            out[rel] = read_text_file(fp)
         except OSError:
             continue
     return out
@@ -911,7 +911,7 @@ def _narrative_main(argv: Sequence[str] | None = None) -> int:
     for p in args.paths:
         if not p.is_file():
             parser.error(f"not a readable file: {p}")
-        text = p.read_text(encoding="utf-8", errors="replace")
+        text = read_text_file(p)
         src_key = str(p) if name_counts.get(p.name, 0) > 1 else p.name
         sources_map[src_key] = text
         reports.append(
@@ -984,7 +984,11 @@ def _chem_main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"not a readable binary file: {args.binary}")
     if args.max_rows < 1:
         parser.error("--max-rows must be >= 1")
-    rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
+    try:
+        rep = analyze_paths_chemistry(args.paths, binary_path=args.binary)
+    except OSError as exc:
+        print(f"error: unreadable input path(s): {exc.filename} ({type(exc).__name__})", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
