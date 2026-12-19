@@ -7,14 +7,16 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import threading
 
 import pytest
 
-from prism import _workers
-from prism._workers import _batch_command, _npm_target, _split_windows, find_program, resolve_argv, split_command, stop_worker
+from prism import _workers, hub
+from prism._workers import Workers, _batch_command, _npm_target, _split_windows, find_program, resolve_argv, split_command, stop_worker
 from prism.hub import NodeBroker, _interactive_deck
 from prism.replay import ReplayArm, _run_check, run_replay_suite
 from prism.tag_team import plan_tag_team, run_tag_team
+from prism.watchdog import TrajectoryWatchdog
 
 NPM = '@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" {flags} "%dp0%\\{target}" %*\r\n'
 NPM_EXE = '@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\{target}"   %*\r\n'
@@ -109,6 +111,110 @@ def test_a_worker_past_its_limit_is_stopped(tmp_path: Path, monkeypatch: pytest.
             stop_worker(p)
         for link in links:
             link.close()
+
+
+@pytest.mark.parametrize("through", ["hub", "tag team", "replay"])
+def test_ctrl_c_stops_the_worker_and_starts_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: socket.socket, through: str,
+) -> None:
+    """A worker costs money for as long as it runs, so none may go on after the run was ended."""
+    argv = [sys.executable, str(_touch(tmp_path / "tree.py", TREE)), str(server.getsockname()[1])]
+    repo = tmp_path / "repo"
+    for name in ("a.py", "b.py", "test_a.py"):
+        _touch(repo / name, "def f():\n    return 1\n")
+    links: list[socket.socket] = []
+
+    def ctrl_c_once_both_are_up(*args, **options):
+        links.extend(server.accept()[0] for _ in range(2))
+        raise KeyboardInterrupt
+
+    try:
+        if through == "hub":
+            make = hub.make_http_server
+            runs: list[threading.Thread] = []
+
+            def make_with_one_worker(broker, **options):
+                srv = make(broker, **options)
+                broker.add_node("N1", "slow")
+                run = threading.Thread(target=broker.dispatch_node, args=("N1",), kwargs={"cmd_override": argv}, daemon=True)
+                runs.append(run)
+                srv.serve_forever = lambda: run.start() or ctrl_c_once_both_are_up()
+                return srv
+
+            monkeypatch.setattr(hub, "make_http_server", make_with_one_worker)
+            monkeypatch.setattr(hub.signal, "signal", lambda *args: None)
+            try:
+                assert hub.main(["serve", "--repo", str(repo), "--state-dir", str(tmp_path / "state"), "--port", "0"]) == 0
+            finally:
+                for run in runs:
+                    run.join(timeout=5)
+        elif through == "tag team":
+            plan = plan_tag_team(root=repo, targets=["."], task="audit", workers=3, budget_per_worker=1000)
+            assert len([w for w in plan.workers if w.stage == 1]) > 1
+            monkeypatch.setattr("prism.tag_team.wait", ctrl_c_once_both_are_up)
+            cmd = " ".join(f'"{arg}"' for arg in argv)
+            with pytest.raises(KeyboardInterrupt):
+                run_tag_team(plan, runner="cmd", cmd_template=cmd, execute=True, state_dir=tmp_path / "state", concurrency=1, timeout_seconds=20)
+            (board,) = (tmp_path / "state").rglob("board.jsonl")
+            assert board.read_text(encoding="utf-8").count('"worker_start"') == 1
+        else:
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.local"]
+            for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "base"]):
+                subprocess.run([*git, *args], cwd=repo, check=True)
+            observe = TrajectoryWatchdog.observe
+            monkeypatch.setattr(TrajectoryWatchdog, "observe", lambda self, role, text: ctrl_c_once_both_are_up() if text == "halfway" else observe(self, role, text))
+            with pytest.raises(KeyboardInterrupt):
+                run_replay_suite(repo, "HEAD", [ReplayArm(name="slow", prompt="do work")], custom_agent_cmd=argv, verbose=False)
+        assert [_ended(link) for link in links] == [True, True]
+    finally:
+        for link in links:
+            link.close()
+
+
+def test_a_stopped_run_starts_no_worker() -> None:
+    workers = Workers()
+    workers.stop()
+    with pytest.raises(OSError, match="stopped before this worker started"):
+        workers.start([sys.executable, "-c", ""])
+
+
+def test_workers_start_accepts_start_new_session_and_stop_dedups(monkeypatch: pytest.MonkeyPatch) -> None:
+    workers = Workers()
+    proc = workers.start([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    stopped: list[int] = []
+    real_stop = _workers.stop_worker
+
+    def spy_stop(p: subprocess.Popen) -> None:
+        stopped.append(p.pid)
+        real_stop(p)
+
+    monkeypatch.setattr(_workers, "stop_worker", spy_stop)
+    try:
+        workers.stop()
+        workers.stop()
+    finally:
+        real_stop(proc)
+        proc.wait(timeout=5)
+    assert stopped == [proc.pid]
+
+
+def test_hub_closes_server_even_on_second_ctrl_c(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[bool] = []
+    make = hub.make_http_server
+
+    def make_srv(broker, **options):
+        srv = make(broker, **options)
+        real_close = srv.server_close
+        srv.server_close = lambda: closed.append(True) or real_close()
+        srv.serve_forever = lambda: (_ for _ in ()).throw(KeyboardInterrupt)
+        broker.workers.stop = lambda: (_ for _ in ()).throw(KeyboardInterrupt)
+        return srv
+
+    monkeypatch.setattr(hub, "make_http_server", make_srv)
+    monkeypatch.setattr(hub.signal, "signal", lambda *args: None)
+    with pytest.raises(KeyboardInterrupt):
+        hub.main(["serve", "--repo", str(tmp_path), "--state-dir", str(tmp_path / "state"), "--port", "0"])
+    assert closed == [True]
 
 
 def test_hub_reports_a_worker_that_cannot_start(tmp_path: Path) -> None:
