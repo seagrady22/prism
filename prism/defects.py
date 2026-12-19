@@ -20,6 +20,7 @@ from prism.skeleton_types import split_source_lines, strip_py_comments as _strip
 
 __all__ = [
     "DEFENSIVE_RECIPES",
+    "SCANNED_SUFFIXES",
     "scan_python_defects",
     "assess_security_posture",
 ]
@@ -106,6 +107,10 @@ def _scan_one_python_file(
     return emit_ast_defects(flow)
 
 
+#: The files `scan_python_defects` reads. `prism xray` names the others it was given.
+SCANNED_SUFFIXES: tuple[str, ...] = (".py",)
+
+
 def scan_python_defects(
     sources_by_path: Mapping[str, str],
     *,
@@ -120,7 +125,7 @@ def scan_python_defects(
     """
     out: list[dict[str, Any]] = []
     for path, src in sorted(sources_by_path.items()):
-        if not path.endswith(".py") or _is_test_band(path):
+        if not path.endswith(SCANNED_SUFFIXES) or _is_test_band(path):
             continue
         out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger))
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}

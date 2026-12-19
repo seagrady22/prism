@@ -82,6 +82,33 @@ def test_prism_xray_end_to_end_json_and_ci_gate(tmp_path: Path, capsys) -> None:
     assert parsed["scars"]["critical"] >= 1
 
 
+def test_xray_names_the_languages_a_part_did_not_read(tmp_path: Path) -> None:
+    """A C# project read "0 source modules" and "Clean", as if those parts had looked at it."""
+    for name, text in {
+        "Invoice.cs": "public class Invoice { public decimal Open() { return 1; } }\n",
+        "Report.cs": "public class Report { public string Title() { return Name; } }\n",
+        "app.js": "export function start() { return 1; }\n",
+        "README.md": "# Shop\n",
+    }.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    report = run_repo_xray(tmp_path)
+    assert report["architecture"]["languages_not_read"] == {".cs": 2}
+    assert report["scars"]["languages_read_in_part"] == {".cs": 2, ".js": 1}
+    text = format_xray_report(report)
+    assert "Not in the graph  : .cs (2f) · it reads Python" in text
+    assert "Checked in part   : .cs (2f), .js (1f) · most of these checks read Python only" in text
+
+    one_file = format_xray_report(run_repo_xray(tmp_path / "Invoice.cs"))
+    assert "Checked in part   : .cs (1f)" in one_file
+
+
+def test_xray_of_a_python_project_names_no_language(tmp_path: Path) -> None:
+    for name in ("shop.py", "shop.pyi", "README.md"):
+        (tmp_path / name).write_text("PAID = 1\n", encoding="utf-8")
+    text = format_xray_report(run_repo_xray(tmp_path))
+    assert "Not in the graph" not in text and "Checked in part" not in text
+
+
 def test_prism_mcp_config_and_backward_compat_skeleton(tmp_path: Path, capsys) -> None:
     cfg = render_mcp_config(tmp_path, client="all")
     assert "claude mcp add prism" in cfg
