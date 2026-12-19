@@ -433,7 +433,7 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
     else:
         assert "[mcp_servers.prism]" in toml_txt
         assert "prism.mcp_server" in toml_txt
-        assert json.dumps(str(repo.resolve())) in toml_txt
+        assert json.dumps(str(repo.resolve()), ensure_ascii=False) in toml_txt
 
     # 3. build_codex_argv enforces sandbox security & wires prism-mcp + strict server disables
     with pytest.raises(SecurityError, match="sandbox"):

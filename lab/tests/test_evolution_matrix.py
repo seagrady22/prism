@@ -15,7 +15,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_evaluate_current_head_reaches_100pct_hardening_and_zero_cycles(tmp_path: Path) -> None:
-    (tmp_path / "link").symlink_to(tmp_path)  # one of the checks makes a symlink too
+    target = tmp_path / "target"
+    target.write_text("", encoding="utf-8")
+    (tmp_path / "link").symlink_to(target)  # one of the checks makes a file symlink too
     row = evaluate_epoch(
         REPO_ROOT,
         EpochSpec("head_check", "HEAD", "Tier-253 + Frontier", "triad+focus"),
