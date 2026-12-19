@@ -360,9 +360,9 @@ def test_hub_worker_gets_the_brief_and_is_heard(tmp_path: Path) -> None:
     assert out.strip() == ascii(HEARD)
 
 
-def _tag_team_run(tmp_path: Path, root: str, *options: str) -> tuple[int, str, str]:
+def _tag_team_run(tmp_path: Path, root: str, *options: str, work: str = WORKER) -> tuple[int, str, str]:
     """`tag_team run` with a real worker. It keeps worktrees out of the temp folder, where tests live: let it."""
-    (tmp_path / "worker.py").write_text(WORKER, encoding="utf-8")
+    (tmp_path / "worker.py").write_text(work, encoding="utf-8")
     worker = f'"{Path(sys.executable).as_posix()}" "{(tmp_path / "worker.py").as_posix()}"'
     run = (
         "import sys\nfrom pathlib import Path\nfrom prism import tag_team\n"
@@ -383,6 +383,23 @@ def test_tag_team_worker_gets_the_brief_and_is_heard(tmp_path: Path) -> None:
     assert (code, err) == (0, "")
     (log,) = (tmp_path / "state").rglob("*.raw.log")
     assert log.read_text(encoding="utf-8").strip() == HEARD
+
+
+def test_tag_team_says_who_changed_what_was_not_theirs(repo: tuple[Path, str, str], tmp_path: Path) -> None:
+    """Each worker did its part, and still the run as a whole has failed: both changed the file of the first."""
+    work = "from pathlib import Path\nPath('pay.py').write_text('pay = 1\\n')\n"
+
+    code, out, err = _tag_team_run(tmp_path, "repo", "--worktree-base", "trees", "--paths", "pay.py", "verify.py", "--workers", "2", work=work)
+
+    assert (code, err) == (1, "")
+    first, second, *why = (line.strip() for line in out.splitlines()[1:])
+    assert "ok=True" in first and "ok=True" in second
+    done = [json.loads(line) for line in (tmp_path / "state" / "board.jsonl").read_text(encoding="utf-8").splitlines()]
+    [outsider] = [ev["worker_id"] for ev in done if ev.get("event") == "worker_done" and "pay.py" not in ev["owned_paths"]]
+    assert why == [
+        f"{outsider} changed files that were not its own: pay.py",
+        "pay.py was changed by w1-core-domain and w2-parity-siblings",
+    ]
 
 
 def test_tag_team_makes_a_worktree_whatever_the_last_commit_is_called(repo: tuple[Path, str, str], tmp_path: Path) -> None:
