@@ -44,10 +44,10 @@ Prism runs **100% locally on CPU** with **zero third-party runtime dependencies*
 
 ```bash
 # Run X-Ray (compression map + dependency cycles + deterministic AST scars) without installing
-uvx --from prism-tokens prism xray .
+uvx --from git+https://github.com/seagrady22/prism prism xray .
 
 # Or install directly
-pip install prism-tokens
+pip install git+https://github.com/seagrady22/prism
 prism xray . --json
 ```
 

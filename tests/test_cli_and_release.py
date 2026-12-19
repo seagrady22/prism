@@ -213,9 +213,10 @@ def test_mcp_config_rejects_empty_root_list() -> None:
         render_mcp_config([])
 
 
-def test_mcp_config_default_root_is_only_used_without_flags(tmp_path: Path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("client", ["json", "vscode"])
+def test_mcp_config_default_root_is_only_used_without_flags(tmp_path: Path, monkeypatch, capsys, client: str) -> None:
     monkeypatch.chdir(tmp_path)
-    assert cli_main(["mcp-config", "--client", "json"]) == 0
+    assert cli_main(["mcp-config", "--client", client]) == 0
     args = json.loads(capsys.readouterr().out)["mcpServers"]["prism"]["args"]
     assert args[args.index("--root"):] == ["--root", str(tmp_path.resolve())]
 
