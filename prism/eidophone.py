@@ -1249,6 +1249,8 @@ def build_code_graph_from_sources(
                 if kind in ("doc", "imports", "block") or "::" not in eid:
                     continue
                 raw_sym = name_in_code(ev)
+                if raw_sym == "module.exports" and kind != "method":
+                    continue
                 for cand in (raw_sym, raw_sym.rsplit(".", 1)[-1]):
                     if cand.lower() not in _GENERIC_SYM_STOP and names_in(cand, _SYM_WORD_RX, (cand,)) == [cand]:
                         sym_owners[cand].add(i)
@@ -1402,8 +1404,11 @@ def _build_symbol_graph(
     sym_to_idxs: dict[str, list[int]] = defaultdict(list)
     short_names: list[str] = []
     for i, (_, ev) in enumerate(code_evs):
-        short = name_in_code(ev).rsplit(".", 1)[-1]
+        raw_sym = name_in_code(ev)
+        short = raw_sym.rsplit(".", 1)[-1]
         short_names.append(short)
+        if raw_sym == "module.exports" and getattr(ev, "kind", "") != "method":
+            continue
         if len(short) > 1 and short.lower() not in _GENERIC_SYM_STOP:
             sym_to_idxs[short].append(i)
     with_signs = names_with_signs(sym_to_idxs)

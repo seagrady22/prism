@@ -150,6 +150,22 @@ def test_a_private_function_is_linked_where_its_module_is_imported(module: str) 
     assert _links(sources) == {(f"a.py::{place}", f"{module}.py::_rate") for place in ("imports", "pay")}
 
 
+def test_files_with_module_exports_are_not_linked_by_it() -> None:
+    sources = {
+        "pay.js": "function rate(x) {\n  return x\n}\n\nmodule.exports = function (x) {\n  return rate(x)\n}\n",
+        "mail.js": "module.exports = async (x) => {\n  return x\n}\n",
+        "stock.js": "exports.count = function (x) {\n  return x\n}\n",
+    }
+    assert _links(sources) == {("pay.js::module.exports", "pay.js::rate")}
+    assert not _links_between_files(sources)
+    sym_graph = _build_symbol_graph(sources, _entries(sources))
+    assert {(sym_graph.nodes[a], sym_graph.nodes[b]) for a, b, _w in sym_graph.directed_edges} == {
+        ("pay.js::module.exports", "pay.js::rate")
+    }
+    python = "class module:\n    def exports(self):\n        return 1\n\n\ndef go():\n    return module().exports()\n"
+    assert ("a.py::go", "a.py::module.exports") in _links({"a.py": python})
+
+
 def test_an_at_sign_in_a_folder_changes_nothing() -> None:
     sources = {"lib/a.kt": "fun load(x: Int) = x\n", "lib/b.kt": "fun load(x: Int) = other.load(x)\n"}
     moved = {f"@{path}": source for path, source in sources.items()}
