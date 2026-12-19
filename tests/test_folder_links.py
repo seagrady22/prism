@@ -46,7 +46,7 @@ def _rel_posix(project: Path, entry: Any) -> str:
     return p.as_posix()
 
 
-@pytest.mark.parametrize(
+every_walk = pytest.mark.parametrize(
     "walk",
     [
         pytest.param(lambda root: skeleton._walk(root), id="map"),
@@ -58,8 +58,24 @@ def _rel_posix(project: Path, entry: Any) -> str:
         pytest.param(lambda root: PrismMCPServer(allowed_roots=[str(root)])._expand_directory_entries(str(root), 99), id="server"),
     ],
 )
+
+
+@every_walk
 def test_a_walk_lists_each_file_of_the_project_once(project: Path, walk: Callable[[Path], Any]) -> None:
     assert sorted(_rel_posix(project, file) for file in walk(project) if str(file).endswith(".py")) == ["app.py", "sub/b.py"]
+
+
+@every_walk
+def test_a_walk_stays_out_of_what_dotnet_makes(tmp_path: Path, walk: Callable[[Path], Any]) -> None:
+    """``bin`` and ``obj`` are build output next to a project file only. Elsewhere ``bin`` holds scripts, and the Go compiler has an ``obj``."""
+    written = ["Shop/app.py", "bin/start.py", "Shop/tools/bin/run.py", "internal/obj/link.py"]
+    made = ["Shop/bin/Release/gen.py", "Shop/obj/Debug/gen.py", "Old/Bin/gen.py", "packages/jQuery.3.7.0/tools/install.py"]
+    for file in [*written, *made, "Shop/Shop.csproj", "Old/Old.VBPROJ", "packages/jQuery.3.7.0/jQuery.3.7.0.nupkg"]:
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).write_text("x = 1\n", encoding="utf-8")
+    assert sorted(_rel_posix(tmp_path, file) for file in walk(tmp_path) if str(file).endswith(".py")) == sorted(written)
+    for asked_for in ("Shop/obj", "packages/jQuery.3.7.0"):
+        assert len([file for file in walk(tmp_path / asked_for) if str(file).endswith(".py")]) == 1
 
 
 def test_counts_leave_linked_folders_out(project: Path) -> None:
