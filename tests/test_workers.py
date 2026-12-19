@@ -13,6 +13,7 @@ import pytest
 from prism import _workers
 from prism._workers import _batch_command, _npm_target, _split_windows, find_program, resolve_argv, split_command, stop_worker
 from prism.hub import NodeBroker
+from prism.replay import ReplayArm, run_replay_suite
 from prism.tag_team import plan_tag_team, run_tag_team
 
 NPM = '@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" {flags} "%dp0%\\{target}" %*\r\n'
@@ -336,3 +337,32 @@ def test_tag_team_handles_resolve_errors_and_preserves_timeout_output(
     (log2,) = (tmp_path / "s3").rglob("*.raw.log")
     txt2 = log2.read_text(encoding="utf-8")
     assert "first only" in txt2 and "e0" in txt2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="on POSIX an agent is asked to end, and ends what it started itself")
+def test_replay_stops_an_agent_and_what_it_started_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: socket.socket,
+) -> None:
+    """A tool installed with npm is a program behind another, so stopping the first one is not enough."""
+    repo = tmp_path / "repo"
+    _touch(repo / "calc.py", "def f():\n    return 1\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.local"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "base"]):
+        subprocess.run([*git, *args], cwd=repo, check=True)
+    script = _touch(tmp_path / "tree.py", TREE)
+    links: list[socket.socket] = []
+    stop = stop_worker
+
+    def note_then_stop(proc):
+        links.extend(server.accept()[0] for _ in range(2))
+        stop(proc)
+
+    monkeypatch.setattr("prism.replay.stop_worker", note_then_stop)
+    res = run_replay_suite(
+        repo, "HEAD", [ReplayArm(name="slow", prompt="do work")], timeout_seconds=1, verbose=False,
+        custom_agent_cmd=[sys.executable, str(script), str(server.getsockname()[1])],
+    )[0]
+    assert res.watchdog_reasons == ("timeout:1s",)
+    assert [_ended(link) for link in links] == [True, True]
+    for link in links:
+        link.close()

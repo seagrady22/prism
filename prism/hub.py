@@ -33,7 +33,6 @@ import json
 import os
 import re
 import secrets
-import selectors
 import shlex
 import shutil
 import signal
@@ -104,7 +103,7 @@ def start_broker_process(
     env = os.environ.copy()
     prism_root = str(Path(__file__).resolve().parents[1])
     existing_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{prism_root}:{existing_pp}" if existing_pp else prism_root
+    env["PYTHONPATH"] = f"{prism_root}{os.pathsep}{existing_pp}" if existing_pp else prism_root
     safe_flag = ["-P"] if sys.version_info >= (3, 11) else []
     cmd = [
         sys.executable,
@@ -133,39 +132,31 @@ def start_broker_process(
         cwd=str(repo_root.resolve()),
     )
 
-    deadline = time.monotonic() + startup_timeout
-    bound_port: int | None = None
-    assert proc.stdout is not None
-    sel = selectors.DefaultSelector()
-    try:
-        sel.register(proc.stdout, selectors.EVENT_READ)
-        while time.monotonic() < deadline:
-            rem = max(0.01, min(0.1, deadline - time.monotonic()))
-            ready = sel.select(timeout=rem)
-            if ready:
-                line = proc.stdout.readline()
-                if line:
-                    stripped = line.strip()
-                    if stripped.startswith("LISTENING "):
-                        addr = stripped.split(" ", 1)[1]
-                        bound_port = int(addr.rsplit(":", 1)[1])
-                        break
-                elif proc.poll() is not None:
-                    err = proc.stderr.read() if proc.stderr else ""
-                    raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
-            elif proc.poll() is not None:
-                err = proc.stderr.read() if proc.stderr else ""
-                raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
-    finally:
-        sel.close()
+    ports: list[int] = []
 
-    if bound_port is None:
-        proc.terminate()
+    def _read_port() -> None:
+        assert proc.stdout is not None
+        for line in iter(proc.stdout.readline, ""):
+            if line.startswith("LISTENING "):
+                ports.append(int(line.strip().rsplit(":", 1)[1]))
+                return
+
+    reader = threading.Thread(target=_read_port, daemon=True)  # select() cannot wait on a pipe on Windows
+    reader.start()
+    reader.join(startup_timeout)
+    if not ports:
         try:
-            proc.wait(timeout=3)
+            proc.wait(timeout=0 if reader.is_alive() else 3)
         except subprocess.TimeoutExpired:
-            proc.kill()
-        raise TimeoutError("Timed out waiting for the broker to bind its port")
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise TimeoutError("Timed out waiting for the broker to bind its port") from None
+        err = proc.stderr.read() if proc.stderr else ""
+        raise RuntimeError(f"broker exited early ({proc.returncode}): {err}")
+    bound_port = ports[0]
 
     token_file = _token_path((state_dir or repo_root / ".prism_hub").resolve(), bound_port)
     return proc, bound_port, token_file.read_text(encoding="utf-8").strip()

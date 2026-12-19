@@ -472,7 +472,7 @@ def test_hub_dispatch_missing_binary_and_replay_silent_timeout(tmp_path: Path) -
         repo,
         base_sha,
         [arm],
-        verify_cmd=f"{sys.executable} -c 'assert True'",
+        verify_cmd=f'"{sys.executable}" -c "assert True"',
         custom_agent_cmd=[sys.executable, str(sleeper)],
         timeout_seconds=1,
         verbose=False,
