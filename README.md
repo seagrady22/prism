@@ -92,7 +92,7 @@ Tokens are estimated as characters / 4, and prompt-cache discounts are excluded.
 
 Additional zero-dependency scientific CLI analyzers (`v0.6.0–v0.16.0`): `prism chem`, `prism topo`, `prism thermo`, `prism isomers`, `prism kinetics`, `prism stoich`, `prism psycho`, `prism field`, `prism fluor` (FRET/NNLS fluorescence cytometry), and `prism furnace` (Gor'kov acoustic focusing & contention ratchet VM). See the **[Technical Whitepaper (`docs/WHITEPAPER.md`)](https://github.com/seagrady22/prism/blob/main/docs/WHITEPAPER.md)** for full equations and verified benchmarks.
 
-X-Ray findings come from deterministic heuristics. Treat them as leads to review, not confirmed bugs.
+X-Ray findings come from deterministic heuristics. Treat them as leads to review, not confirmed bugs. The dependency graph reads Python, JavaScript/TypeScript, C/C++, Rust, and Swift, and most checks read Python only. The report names the languages it did not read.
 
 ### Language coverage
 
@@ -190,6 +190,8 @@ python3 -m prism.watchdog trajectory.json --max-turns 30 --max-stuck 2
 # 3. Hermetic counterfactual prompt-token & budget replay (claude or agy backends)
 python3 -m prism.replay --spec replay_spec.json --out-json results.json
 ```
+
+On Windows, write `py` for `python3`.
 
 <details>
 <summary><b>Three safeguards and their measured effects</b></summary>

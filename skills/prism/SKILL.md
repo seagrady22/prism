@@ -24,9 +24,9 @@ Keep context lean across **Claude Code** and **Antigravity** (model-agnostic; ne
   - `prism_binary(path, k=6, top_n=5)` — Binary Prism X-Ray (`.wasm`/`.dylib`/`.so`/`.o`): lane entropy & masked composites.
 - **Zero `lab.knobs` ceremony:** never run `python -m lab.knobs` mid-ticket.
 
-## 2. Fallback (Windows, Unregistered Hosts & Helper Agents)
+## 2. Fallback (Unregistered Hosts & Helper Agents)
 
-- `Grep` + ranged `Read`, or CLI: `PYTHONPATH="$PRISM_ROOT" python3 -m prism <files> [--task "..."] [--key <event_id>]`.
+- `Grep` + ranged `Read`, or CLI: `prism <files> [--task "..."] [--key <event_id>]`. Not installed: `PYTHONPATH="$PRISM_ROOT" python3 -m prism <files>`.
 
 ## 3. Blue-Team Data & Architecture Boundaries
 
