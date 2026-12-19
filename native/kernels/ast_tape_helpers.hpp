@@ -534,48 +534,95 @@ struct LineSpan {
     size_t end; // excludes line ending
 };
 
-inline bool build_lf_lines(ByteSpan src, Buf<LineSpan>& out) noexcept {
+inline bool build_lf_lines_ex(
+    ByteSpan src,
+    Buf<LineSpan>& out,
+    bool* out_all_lf,
+    bool* out_has_extra_delim
+) noexcept {
     out.clear();
+    if (out_all_lf) *out_all_lf = true;
+    if (out_has_extra_delim) *out_has_extra_delim = false;
     if (src.len == 0) return true;
+    if (src.len >= 256u) {
+        if (!out.reserve(src.len / 32u + 16u)) return false;
+    }
+    const uint8_t* p = src.ptr;
+    const size_t n = src.len;
     size_t pos = 0;
     size_t line_start = 0;
-    while (pos < src.len) {
-        uint8_t c = src.ptr[pos];
-        if (c == '\r') {
-            if (!out.push(LineSpan{line_start, pos})) return false;
+    bool all_lf = true;
+    bool has_extra = false;
+    while (pos < n) {
+        uint8_t c = p[pos];
+        if (c >= 0x20u && c < 0x80u) {
             ++pos;
-            if (pos < src.len && src.ptr[pos] == '\n') ++pos;
-            line_start = pos;
         } else if (c == '\n') {
             if (!out.push(LineSpan{line_start, pos})) return false;
             ++pos;
             line_start = pos;
+        } else if (c == '\r') {
+            all_lf = false;
+            if (!out.push(LineSpan{line_start, pos})) return false;
+            ++pos;
+            if (pos < n && p[pos] == '\n') ++pos;
+            line_start = pos;
+        } else if (c < 0x20u) {
+            if (c == 0x0Bu || c == 0x0Cu || c == 0x1Cu || c == 0x1Du || c == 0x1Eu) {
+                has_extra = true;
+            }
+            ++pos;
         } else {
+            if ((c == 0xC2u && pos + 1u < n && p[pos + 1u] == 0x85u) ||
+                (c == 0xE2u && pos + 2u < n && p[pos + 1u] == 0x80u &&
+                 (p[pos + 2u] == 0xA8u || p[pos + 2u] == 0xA9u))) {
+                has_extra = true;
+            }
             ++pos;
         }
     }
-    if (line_start < src.len) {
-        if (!out.push(LineSpan{line_start, src.len})) return false;
+    if (line_start < n) {
+        if (!out.push(LineSpan{line_start, n})) return false;
     }
+    if (out_all_lf) *out_all_lf = all_lf;
+    if (out_has_extra_delim) *out_has_extra_delim = has_extra;
     return true;
+}
+
+inline bool build_lf_lines(ByteSpan src, Buf<LineSpan>& out) noexcept {
+    return build_lf_lines_ex(src, out, nullptr, nullptr);
 }
 
 inline ByteSpan trim_py_space(ByteSpan s) noexcept {
     size_t lo = 0;
     while (lo < s.len) {
-        size_t next = lo;
-        uint32_t cp = prism::ds::utf8_next(s.ptr, s.len, next);
-        if (!prism::ds::is_py_space(cp)) break;
-        lo = next;
+        const uint8_t b = s.ptr[lo];
+        if (b < 0x80u) {
+            if (b > 0x20u) break;
+            if (!prism::ds::is_py_space(b)) break;
+            ++lo;
+        } else {
+            size_t next = lo;
+            uint32_t cp = prism::ds::utf8_next(s.ptr, s.len, next);
+            if (!prism::ds::is_py_space(cp)) break;
+            lo = next;
+        }
     }
     size_t hi = s.len;
     while (hi > lo) {
-        size_t back = hi - 1u;
-        while (back > lo && (s.ptr[back] & 0xC0u) == 0x80u) --back;
-        size_t next = back;
-        uint32_t cp = prism::ds::utf8_next(s.ptr, s.len, next);
-        if (next != hi || !prism::ds::is_py_space(cp)) break;
-        hi = back;
+        const uint8_t b = s.ptr[hi - 1u];
+        if (b < 0x80u) {
+            if (b > 0x20u) break;
+            if (!prism::ds::is_py_space(b)) break;
+            --hi;
+        } else {
+            size_t back = hi - 1u;
+            while (back > lo && (s.ptr[back] & 0xC0u) == 0x80u) --back;
+            size_t next = back;
+            uint32_t cp = prism::ds::utf8_next(s.ptr, s.len, next);
+            if (next != hi || !prism::ds::is_py_space(cp)) break;
+            hi = back;
+        }
     }
     return ByteSpan{s.ptr + lo, hi - lo};
 }
@@ -583,10 +630,17 @@ inline ByteSpan trim_py_space(ByteSpan s) noexcept {
 inline ByteSpan ltrim_py_space(ByteSpan s) noexcept {
     size_t lo = 0;
     while (lo < s.len) {
-        size_t next = lo;
-        uint32_t cp = prism::ds::utf8_next(s.ptr, s.len, next);
-        if (!prism::ds::is_py_space(cp)) break;
-        lo = next;
+        const uint8_t b = s.ptr[lo];
+        if (b < 0x80u) {
+            if (b > 0x20u) break;
+            if (!prism::ds::is_py_space(b)) break;
+            ++lo;
+        } else {
+            size_t next = lo;
+            uint32_t cp = prism::ds::utf8_next(s.ptr, s.len, next);
+            if (!prism::ds::is_py_space(cp)) break;
+            lo = next;
+        }
     }
     return ByteSpan{s.ptr + lo, s.len - lo};
 }
@@ -607,10 +661,12 @@ struct TapeView {
     const PrismAstTape* t = nullptr;
     Buf<LineSpan> src_lines;
     Buf<LineSpan> code_lines;
+    bool src_all_lf = true;
+    bool src_has_extra_delim = false;
     // Fast lookup: for each node_id, first meta index for quick meta retrieval (optional sorted copy)
     Buf<uint32_t> meta_order;
 
-    bool init(const PrismAstTape* tape, bool* out_oom = nullptr) noexcept {
+    bool init_ex(const PrismAstTape* tape, bool validate, bool need_code_lines, bool* out_oom = nullptr) noexcept {
         if (out_oom) *out_oom = false;
         if (!tape || tape->struct_size < sizeof(PrismAstTape)) return false;
         t = tape;
@@ -630,48 +686,54 @@ struct TapeView {
         if (tape->code_no_comments.len > 0 && !tape->code_no_comments.ptr) return false;
         if (tape->noqa_s506_count > 0 && !tape->noqa_s506_lines) return false;
 
-        // Validate string offsets monotonically within str_bytes_len
-        if (tape->str_count > 0) {
-            if (tape->str_offsets[0] > tape->str_bytes_len) return false;
-            for (size_t i = 0; i < tape->str_count; ++i) {
-                uint32_t a = tape->str_offsets[i];
-                uint32_t b = tape->str_offsets[i + 1u];
-                if (b < a || b > tape->str_bytes_len) return false;
+        if (validate) {
+            // Validate string offsets monotonically within str_bytes_len
+            if (tape->str_count > 0) {
+                if (tape->str_offsets[0] > tape->str_bytes_len) return false;
+                for (size_t i = 0; i < tape->str_count; ++i) {
+                    uint32_t a = tape->str_offsets[i];
+                    uint32_t b = tape->str_offsets[i + 1u];
+                    if (b < a || b > tape->str_bytes_len) return false;
+                }
             }
-        }
-        // Validate node fields, edge spans, and string IDs
-        for (size_t i = 0; i < tape->node_count; ++i) {
-            if (tape->kinds[i] >= PRISM_AST_KIND_COUNT) return false;
-            size_t fc = tape->first_child[i];
-            size_t cc = tape->child_count[i];
-            if (fc > tape->edge_count || cc > tape->edge_count - fc) return false;
-            uint32_t ns = tape->name_str[i];
-            if (ns != PRISM_NONE_U32 && ns >= tape->str_count) return false;
-            uint32_t as = tape->aux_str[i];
-            if (as != PRISM_NONE_U32 && as >= tape->str_count) return false;
-        }
-        // Enforce strict tree invariant: every node has indegree <= 1 and root has indegree 0.
-        // Prevents infinite loops / exponential blowup on cyclic or shared-child malformed tapes.
-        Buf<uint8_t> indeg;
-        if (!indeg.resize_zero(tape->node_count)) { if (out_oom) *out_oom = true; return false; }
-        for (size_t i = 0; i < tape->node_count; ++i) {
-            size_t fc = tape->first_child[i];
-            size_t cc = tape->child_count[i];
-            for (size_t k = 0; k < cc; ++k) {
-                uint32_t ch = tape->edge_nodes[fc + k];
-                if (ch >= tape->node_count) return false;
-                if (ch == tape->root_node) return false;
-                if (indeg.data[ch] != 0u) return false;
-                indeg.data[ch] = 1u;
+            // Validate node fields, edge spans, and string IDs
+            for (size_t i = 0; i < tape->node_count; ++i) {
+                if (tape->kinds[i] >= PRISM_AST_KIND_COUNT) return false;
+                size_t fc = tape->first_child[i];
+                size_t cc = tape->child_count[i];
+                if (fc > tape->edge_count || cc > tape->edge_count - fc) return false;
+                uint32_t ns = tape->name_str[i];
+                if (ns != PRISM_NONE_U32 && ns >= tape->str_count) return false;
+                uint32_t as = tape->aux_str[i];
+                if (as != PRISM_NONE_U32 && as >= tape->str_count) return false;
             }
-        }
-        for (size_t m = 0; m < tape->meta_count; ++m) {
-            if (tape->meta[m].node_id >= tape->node_count) return false;
-            if (tape->meta[m].str_id >= tape->str_count) return false;
+            // Enforce strict tree invariant: every node has indegree <= 1 and root has indegree 0.
+            // Prevents infinite loops / exponential blowup on cyclic or shared-child malformed tapes.
+            Buf<uint8_t> indeg;
+            if (!indeg.resize_zero(tape->node_count)) { if (out_oom) *out_oom = true; return false; }
+            for (size_t i = 0; i < tape->node_count; ++i) {
+                size_t fc = tape->first_child[i];
+                size_t cc = tape->child_count[i];
+                for (size_t k = 0; k < cc; ++k) {
+                    uint32_t ch = tape->edge_nodes[fc + k];
+                    if (ch >= tape->node_count) return false;
+                    if (ch == tape->root_node) return false;
+                    if (indeg.data[ch] != 0u) return false;
+                    indeg.data[ch] = 1u;
+                }
+            }
+            for (size_t m = 0; m < tape->meta_count; ++m) {
+                if (tape->meta[m].node_id >= tape->node_count) return false;
+                if (tape->meta[m].str_id >= tape->str_count) return false;
+            }
         }
 
-        if (!build_lf_lines(ByteSpan{tape->src.ptr, tape->src.len}, src_lines)) { if (out_oom) *out_oom = true; return false; }
-        if ((tape->flags & PRISM_TAPE_F_HAS_CODE_LINES) != 0u) {
+        if (!build_lf_lines_ex(ByteSpan{tape->src.ptr, tape->src.len}, src_lines, &src_all_lf, &src_has_extra_delim)) {
+            if (out_oom) *out_oom = true;
+            return false;
+        }
+        code_lines.clear();
+        if (need_code_lines && (tape->flags & PRISM_TAPE_F_HAS_CODE_LINES) != 0u) {
             if (!build_lf_lines(ByteSpan{tape->code_no_comments.ptr, tape->code_no_comments.len}, code_lines)) {
                 if (out_oom) *out_oom = true;
                 return false;
@@ -681,14 +743,30 @@ struct TapeView {
         meta_order.clear();
         if (tape->meta_count > 0) {
             if (!meta_order.reserve(tape->meta_count)) { if (out_oom) *out_oom = true; return false; }
-            for (size_t i = 0; i < tape->meta_count; ++i) meta_order.push(static_cast<uint32_t>(i));
             const PrismAstMetaEntry* me = tape->meta;
-            prism::ds::sort_span(meta_order.span(), [me](uint32_t a, uint32_t b) noexcept {
-                if (me[a].node_id != me[b].node_id) return me[a].node_id < me[b].node_id;
-                return me[a].meta_kind < me[b].meta_kind;
-            });
+            bool sorted = true;
+            for (size_t i = 0; i < tape->meta_count; ++i) {
+                meta_order.data[i] = static_cast<uint32_t>(i);
+                if (i > 0) {
+                    if (me[i].node_id < me[i - 1u].node_id ||
+                        (me[i].node_id == me[i - 1u].node_id && me[i].meta_kind < me[i - 1u].meta_kind)) {
+                        sorted = false;
+                    }
+                }
+            }
+            meta_order.len = tape->meta_count;
+            if (!sorted) {
+                prism::ds::sort_span(meta_order.span(), [me](uint32_t a, uint32_t b) noexcept {
+                    if (me[a].node_id != me[b].node_id) return me[a].node_id < me[b].node_id;
+                    return me[a].meta_kind < me[b].meta_kind;
+                });
+            }
         }
         return true;
+    }
+
+    bool init(const PrismAstTape* tape, bool* out_oom = nullptr) noexcept {
+        return init_ex(tape, true, true, out_oom);
     }
 
     uint8_t kind(uint32_t id) const noexcept { return t->kinds[id]; }

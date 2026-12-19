@@ -57,31 +57,62 @@ inline bool clip_sig(ByteSpan in, Buf<uint8_t>& out) noexcept {
     size_t pos = 0;
     bool in_word = false;
     bool emitted_any = false;
+    size_t cp_len = 0;
+    size_t cut_97_byte = 0;
     while (pos < in.len) {
-        size_t s = pos;
-        uint32_t cp = prism::ds::utf8_next(in.ptr, in.len, pos);
-        if (prism::ds::is_py_space(cp)) {
-            in_word = false;
-        } else {
-            if (!in_word && emitted_any) {
-                if (!out.push(' ')) return false;
+        const uint8_t b = in.ptr[pos];
+        if (b < 0x80u) {
+            ++pos;
+            if (b <= 0x20u && prism::ds::is_py_space(b)) {
+                in_word = false;
+            } else {
+                if (!in_word && emitted_any) {
+                    if (!out.push(' ')) return false;
+                    ++cp_len;
+                    if (cp_len == kSigMax - 3u) cut_97_byte = out.len;
+                    else if (cp_len > kSigMax) {
+                        out.len = cut_97_byte;
+                        return str_append_cstr(out, "...");
+                    }
+                }
+                if (!out.push(b)) return false;
+                ++cp_len;
+                if (cp_len == kSigMax - 3u) cut_97_byte = out.len;
+                else if (cp_len > kSigMax) {
+                    out.len = cut_97_byte;
+                    return str_append_cstr(out, "...");
+                }
+                in_word = true;
+                emitted_any = true;
             }
-            if (!str_append_bytes(out, in.ptr + s, pos - s)) return false;
-            in_word = true;
-            emitted_any = true;
+        } else {
+            size_t s = pos;
+            uint32_t cp = prism::ds::utf8_next(in.ptr, in.len, pos);
+            if (prism::ds::is_py_space(cp)) {
+                in_word = false;
+            } else {
+                if (!in_word && emitted_any) {
+                    if (!out.push(' ')) return false;
+                    ++cp_len;
+                    if (cp_len == kSigMax - 3u) cut_97_byte = out.len;
+                    else if (cp_len > kSigMax) {
+                        out.len = cut_97_byte;
+                        return str_append_cstr(out, "...");
+                    }
+                }
+                if (!str_append_bytes(out, in.ptr + s, pos - s)) return false;
+                ++cp_len;
+                if (cp_len == kSigMax - 3u) cut_97_byte = out.len;
+                else if (cp_len > kSigMax) {
+                    out.len = cut_97_byte;
+                    return str_append_cstr(out, "...");
+                }
+                in_word = true;
+                emitted_any = true;
+            }
         }
     }
-    size_t cp_len = prism::ds::utf8_codepoint_len(out.data, out.len);
-    if (cp_len <= kSigMax) return true;
-    // Truncate to kSigMax - 3 code points and append "..."
-    size_t keep_cp = kSigMax - 3u;
-    size_t p = 0, seen = 0;
-    while (p < out.len && seen < keep_cp) {
-        prism::ds::utf8_next(out.data, out.len, p);
-        ++seen;
-    }
-    out.len = p;
-    return str_append_cstr(out, "...");
+    return true;
 }
 
 inline bool clip_doc_first_96(ByteSpan doc_first, Buf<uint8_t>& out) noexcept {
@@ -99,14 +130,14 @@ inline bool clip_doc_first_96(ByteSpan doc_first, Buf<uint8_t>& out) noexcept {
     return str_append_cstr(out, "...");
 }
 
-inline bool first_line_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& out) noexcept {
+inline bool first_line_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& tmp, Buf<uint8_t>& out) noexcept {
     ByteSpan raw = tv.line_text(tv.line(node));
     uint32_t el = tv.end_line(node);
-    Buf<uint8_t> tmp;
-    if (!str_append_span(tmp, raw)) return false;
-    if (el > tv.line(node)) {
-        if (!str_append_cstr(tmp, " ...")) return false;
+    if (el <= tv.line(node)) {
+        return clip_sig(raw, out);
     }
+    tmp.clear();
+    if (!str_append_span(tmp, raw) || !str_append_cstr(tmp, " ...")) return false;
     return clip_sig(ByteSpan{tmp.data, tmp.len}, out);
 }
 
@@ -144,7 +175,7 @@ inline uint32_t span_start(const TapeView& tv, uint32_t node, uint32_t floor_lin
     return start;
 }
 
-inline bool build_def_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& out) noexcept {
+inline bool build_def_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& dclip, Buf<uint8_t>& out) noexcept {
     out.clear();
     bool any_dec = false;
     bool ok = true;
@@ -174,14 +205,13 @@ inline bool build_def_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& out) 
     }
     ByteSpan doc = tv.meta_str(node, PRISM_META_DOC_FIRST);
     if (doc.len > 0) {
-        Buf<uint8_t> dclip;
         if (!clip_doc_first_96(doc, dclip)) return false;
         if (!str_append_cstr(out, "  # ") || !str_append_bytes(out, dclip.data, dclip.len)) return false;
     }
     return true;
 }
 
-inline bool build_class_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& out) noexcept {
+inline bool build_class_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& dclip, Buf<uint8_t>& out) noexcept {
     out.clear();
     bool any_dec = false;
     bool ok = true;
@@ -214,7 +244,6 @@ inline bool build_class_sig(const TapeView& tv, uint32_t node, Buf<uint8_t>& out
     if (any_base && !str_append_char(out, ')')) return false;
     ByteSpan doc = tv.meta_str(node, PRISM_META_DOC_FIRST);
     if (doc.len > 0) {
-        Buf<uint8_t> dclip;
         if (!clip_doc_first_96(doc, dclip)) return false;
         if (!str_append_cstr(out, "  # ") || !str_append_bytes(out, dclip.data, dclip.len)) return false;
     }
@@ -234,17 +263,12 @@ inline bool is_docstring_stmt(const TapeView& tv, uint32_t node) noexcept {
     return v != PRISM_NONE_U32 && tv.is_const_str(v);
 }
 
-inline bool has_extra_splitlines_delim(ByteSpan src) noexcept {
-    const uint8_t* p = src.ptr;
-    const size_t n = src.len;
-    for (size_t i = 0; i < n; ++i) {
-        const uint8_t b = p[i];
-        if (b == 0x0Bu || b == 0x0Cu || b == 0x1Cu || b == 0x1Du || b == 0x1Eu) return true;
-        if (b == 0xC2u && i + 1u < n && p[i + 1u] == 0x85u) return true;
-        if (b == 0xE2u && i + 2u < n && p[i + 1u] == 0x80u && (p[i + 2u] == 0xA8u || p[i + 2u] == 0xA9u)) return true;
-    }
-    return false;
-}
+struct SkelSeenSlot {
+    uint64_t hash;
+    uint32_t off;
+    uint32_t len;
+    uint32_t gen;
+};
 
 struct SkelEventScratch {
     prism::skel::PathBandInfo path_info;
@@ -253,12 +277,294 @@ struct SkelEventScratch {
     prism::llm::LlmBandScratch llm;
     bool llm_eligible = false;
     Buf<uint8_t> body;
-    Buf<uint8_t> addr_head;
-    Buf<uint8_t> stub_head;
-    Buf<uint8_t> full_head;
     Buf<uint8_t> sig_low;
     Buf<uint8_t> tbuf;
+    Buf<uint8_t> tmp_line;
+    Buf<uint8_t> tmp_doc;
+    Buf<uint8_t> tmp_name;
+    Buf<uint32_t> tmp_targets;
+    Buf<uint32_t> root_body;
+    Buf<uint8_t> root_seen_arena;
+    Buf<SkelSeenSlot> root_seen_tbl;
+    uint32_t root_seen_gen = 0u;
+    Buf<uint8_t> root_sig_buf;
+    Buf<uint8_t> root_eid_buf;
 };
+
+// Single-pass fused body scanner for novelty_crest + LLM content hits when body[0..min(len,3500)) is pure ASCII.
+// Exact parity with novelty_crest_bytes_scratch(body) + count_llm_content_hits_ascii_ci(body, min(len,3500)).
+inline double scan_body_novelty_and_llm_ascii(
+    ByteSpan src,
+    prism::skel::NoveltyScratch& nov_sc,
+    uint32_t out_cc[12],
+    bool* ok
+) noexcept {
+    *ok = true;
+    prism::rt::mem_set(out_cc, 0, 12u * sizeof(uint32_t));
+    if (src.len == 0) return 0.0;
+    if (!nov_sc.reset_gen()) { *ok = false; return 0.0; }
+
+    const uint8_t* p = src.ptr;
+    const size_t slen = src.len;
+    const size_t llm_lim = slen > 3500u ? 3500u : slen;
+
+    size_t mask = nov_sc.cap - 1u;
+    size_t total_kept = 0;
+    size_t long_kept = 0;
+    size_t unique_kept = 0;
+    size_t res_skip_until = 0;
+    uint8_t stack_w[128];
+
+    auto starts_ci = [&](size_t off, size_t wlen, const char* lit, size_t ll) noexcept -> bool {
+        if (wlen < ll) return false;
+        for (size_t k = 0; k < ll; ++k) {
+            if (prism::llm::kAsciiWordFoldTbl.v[p[off + k]] != static_cast<uint8_t>(lit[k])) return false;
+        }
+        return true;
+    };
+
+    auto nov_insert_slice = [&](size_t s0, size_t s1) noexcept -> bool {
+        const size_t wlen = s1 - s0;
+        if (wlen < 3u) return true;
+        if (wlen <= 8u) {
+            uint64_t packed = 0;
+            for (size_t k = 0; k < wlen; ++k) {
+                const uint8_t lc = prism::skel::kNovLowerTbl.v[p[s0 + k]];
+                stack_w[k] = lc;
+                packed |= static_cast<uint64_t>(lc) << (k * 8u);
+            }
+            if (wlen <= 6u && prism::skel::is_common_stop(ByteSpan{stack_w, wlen})) return true;
+            total_kept += 1u;
+            if (wlen == 8u) long_kept += 1u;
+            if ((unique_kept + 1u) * 10u >= nov_sc.cap * 7u) {
+                if (!nov_sc.grow()) return false;
+                mask = nov_sc.cap - 1u;
+            }
+            const uint64_t sh = (packed * 0x9E3779B97F4A7C15ULL) ^ (packed >> 32u);
+            size_t slot = static_cast<size_t>(sh) & mask;
+            while (nov_sc.table[slot].gen == nov_sc.cur_gen) {
+                if (nov_sc.table[slot].off == UINT32_MAX && nov_sc.table[slot].hash == packed) return true;
+                slot = (slot + 1u) & mask;
+            }
+            nov_sc.table[slot] = prism::skel::NoveltyScratch::HashSlot{packed, UINT32_MAX, static_cast<uint32_t>(wlen), nov_sc.cur_gen};
+            unique_kept += 1u;
+            return true;
+        }
+        uint8_t* wp = stack_w;
+        if (wlen > sizeof(stack_w)) {
+            if (!nov_sc.heap_w.reserve(wlen)) return false;
+            wp = nov_sc.heap_w.data;
+        }
+        for (size_t k = 0; k < wlen; ++k) wp[k] = prism::skel::kNovLowerTbl.v[p[s0 + k]];
+        uint64_t h = prism::ds::fnv1a_bytes(wp, wlen);
+        total_kept += 1u;
+        long_kept += 1u;
+        if ((unique_kept + 1u) * 10u >= nov_sc.cap * 7u) {
+            if (!nov_sc.grow()) return false;
+            mask = nov_sc.cap - 1u;
+        }
+        size_t slot = static_cast<size_t>(h) & mask;
+        while (nov_sc.table[slot].gen == nov_sc.cur_gen) {
+            if (nov_sc.table[slot].off != UINT32_MAX && nov_sc.table[slot].hash == h && nov_sc.table[slot].len == wlen &&
+                prism::rt::mem_cmp(nov_sc.arena.data + nov_sc.table[slot].off, wp, wlen) == 0) {
+                return true;
+            }
+            slot = (slot + 1u) & mask;
+        }
+        if (wlen > static_cast<size_t>(UINT32_MAX) ||
+            nov_sc.arena.len > static_cast<size_t>(UINT32_MAX) - wlen) {
+            return false;
+        }
+        const uint32_t off = static_cast<uint32_t>(nov_sc.arena.len);
+        if (!nov_sc.arena.reserve(nov_sc.arena.len + wlen)) return false;
+        prism::rt::mem_copy(nov_sc.arena.data + off, wp, wlen);
+        nov_sc.arena.len += wlen;
+        nov_sc.table[slot] = prism::skel::NoveltyScratch::HashSlot{h, off, static_cast<uint32_t>(wlen), nov_sc.cur_gen};
+        unique_kept += 1u;
+        return true;
+    };
+
+    size_t i = 0;
+    while (i < slen) {
+        const uint8_t lc0 = prism::skel::kNovLowerTbl.v[p[i]];
+        if (!lc0) { ++i; continue; }
+        if (lc0 <= static_cast<uint8_t>('9')) {
+            // Digit-led run: skip for llm_band (no keyword/prefix/residual starts with digit);
+            // for novelty_crest, scan for first [A-Za-z_] inside the run.
+            size_t j = i + 1u;
+            size_t alpha_pos = slen;
+            while (j < slen) {
+                const uint8_t lc = prism::skel::kNovLowerTbl.v[p[j]];
+                if (!lc) break;
+                if (alpha_pos == slen && lc > static_cast<uint8_t>('9')) alpha_pos = j;
+                ++j;
+            }
+            if (alpha_pos < j && j - alpha_pos >= 3u) {
+                if (!nov_insert_slice(alpha_pos, j)) { *ok = false; return 0.0; }
+            }
+            i = j;
+            continue;
+        }
+
+        // [A-Za-z_]-led word: process BOTH novelty_crest (full [i..j)) and llm_band (when i < llm_lim)
+        stack_w[0] = lc0;
+        uint64_t packed = static_cast<uint64_t>(lc0);
+        size_t j = i + 1u;
+        size_t wlen = 1u;
+        while (j < slen && wlen < 8u) {
+            const uint8_t lc = prism::skel::kNovLowerTbl.v[p[j]];
+            if (!lc) break;
+            stack_w[wlen] = lc;
+            packed |= static_cast<uint64_t>(lc) << (wlen * 8u);
+            ++wlen;
+            ++j;
+        }
+        const bool short_w = (j == slen || prism::skel::kNovLowerTbl.v[p[j]] == 0u);
+        if (short_w) {
+            if (wlen >= 3u && (wlen > 6u || !prism::skel::is_common_stop(ByteSpan{stack_w, wlen}))) {
+                total_kept += 1u;
+                if (wlen == 8u) long_kept += 1u;
+                if ((unique_kept + 1u) * 10u >= nov_sc.cap * 7u) {
+                    if (!nov_sc.grow()) { *ok = false; return 0.0; }
+                    mask = nov_sc.cap - 1u;
+                }
+                const uint64_t sh = (packed * 0x9E3779B97F4A7C15ULL) ^ (packed >> 32u);
+                size_t slot = static_cast<size_t>(sh) & mask;
+                bool found = false;
+                while (nov_sc.table[slot].gen == nov_sc.cur_gen) {
+                    if (nov_sc.table[slot].off == UINT32_MAX && nov_sc.table[slot].hash == packed) {
+                        found = true;
+                        break;
+                    }
+                    slot = (slot + 1u) & mask;
+                }
+                if (!found) {
+                    nov_sc.table[slot] = prism::skel::NoveltyScratch::HashSlot{packed, UINT32_MAX, static_cast<uint32_t>(wlen), nov_sc.cur_gen};
+                    unique_kept += 1u;
+                }
+            }
+        } else {
+            while (j < slen && wlen < sizeof(stack_w)) {
+                const uint8_t lc = prism::skel::kNovLowerTbl.v[p[j]];
+                if (!lc) break;
+                stack_w[wlen++] = lc;
+                ++j;
+            }
+            uint8_t* wp = stack_w;
+            if (j < slen && prism::skel::kNovLowerTbl.v[p[j]] != 0u) {
+                while (j < slen && prism::skel::kNovLowerTbl.v[p[j]] != 0u) ++j;
+                wlen = j - i;
+                if (!nov_sc.heap_w.reserve(wlen)) { *ok = false; return 0.0; }
+                wp = nov_sc.heap_w.data;
+                prism::rt::mem_copy(wp, stack_w, sizeof(stack_w));
+                for (size_t k = sizeof(stack_w); k < wlen; ++k) {
+                    wp[k] = prism::skel::kNovLowerTbl.v[p[i + k]];
+                }
+            }
+            uint64_t h = prism::ds::fnv1a_bytes(wp, wlen);
+            total_kept += 1u;
+            long_kept += 1u;
+            if ((unique_kept + 1u) * 10u >= nov_sc.cap * 7u) {
+                if (!nov_sc.grow()) { *ok = false; return 0.0; }
+                mask = nov_sc.cap - 1u;
+            }
+            size_t slot = static_cast<size_t>(h) & mask;
+            bool found = false;
+            while (nov_sc.table[slot].gen == nov_sc.cur_gen) {
+                if (nov_sc.table[slot].off != UINT32_MAX && nov_sc.table[slot].hash == h && nov_sc.table[slot].len == wlen &&
+                    prism::rt::mem_cmp(nov_sc.arena.data + nov_sc.table[slot].off, wp, wlen) == 0) {
+                    found = true;
+                    break;
+                }
+                slot = (slot + 1u) & mask;
+            }
+            if (!found) {
+                if (wlen > static_cast<size_t>(UINT32_MAX) ||
+                    nov_sc.arena.len > static_cast<size_t>(UINT32_MAX) - wlen) {
+                    *ok = false; return 0.0;
+                }
+                const uint32_t off = static_cast<uint32_t>(nov_sc.arena.len);
+                if (!nov_sc.arena.reserve(nov_sc.arena.len + wlen)) { *ok = false; return 0.0; }
+                prism::rt::mem_copy(nov_sc.arena.data + off, wp, wlen);
+                nov_sc.arena.len += wlen;
+                nov_sc.table[slot] = prism::skel::NoveltyScratch::HashSlot{h, off, static_cast<uint32_t>(wlen), nov_sc.cur_gen};
+                unique_kept += 1u;
+            }
+        }
+
+        if (i < llm_lim) {
+            const size_t j_llm = (j <= llm_lim) ? j : llm_lim;
+            const size_t lw = j_llm - i;
+            if (lw >= 3u && lw <= 23u) {
+                if ((prism::llm::kWordFilter.len_mask[lc0] & (1u << lw)) != 0u) {
+                    const uint8_t wc1 = stack_w[1];
+                    if ((prism::llm::kWordFilter.second_mask[lc0] & (1ULL << prism::llm::kWordFilter.char37[wc1])) != 0ULL) {
+                        uint32_t h32 = (2166136261u ^ lc0) * 16777619u;
+                        h32 = (h32 ^ wc1) * 16777619u;
+                        for (size_t k = 2u; k < lw; ++k) {
+                            h32 = (h32 ^ stack_w[k]) * 16777619u;
+                        }
+                        int bi = prism::llm::lookup_word_band_folded_hashed(stack_w, lw, h32);
+                        if (bi >= 0) out_cc[bi] += 1u;
+                    }
+                }
+            }
+            if (lw >= 6u && (lc0 == 'q' || lc0 == 'd' || lc0 == 'r')) {
+                for (const auto& pr : prism::llm_data::kContentPrefixes) {
+                    if (starts_ci(i, lw, pr.prefix, pr.len)) {
+                        out_cc[pr.band_idx] += 1u;
+                        break;
+                    }
+                }
+            }
+            if (i >= res_skip_until) {
+                bool maybe_res = false;
+                switch (lc0) {
+                case 'p': maybe_res = (lw == 4u && j_llm < llm_lim && p[j_llm] == '@' && starts_ci(i, lw, "pass", 4)); break;
+                case 's': maybe_res = (lw >= 3u && starts_ci(i, lw, "swe", 3)); break;
+                case 'h': maybe_res = (lw == 9u && starts_ci(i, lw, "humaneval", 9)); break;
+                case 'm': maybe_res = (lw == 4u && starts_ci(i, lw, "mbpp", 4)); break;
+                case 'r': maybe_res = (lw == 4u && starts_ci(i, lw, "role", 4)) || (lw >= 3u && starts_ci(i, lw, "red", 3)); break;
+                case 'j': maybe_res = (lw == 5u && starts_ci(i, lw, "jsonl", 5)); break;
+                case 't': maybe_res = (lw == 6u && starts_ci(i, lw, "triton", 6)); break;
+                case 'a': maybe_res = (lw == 6u && starts_ci(i, lw, "apache", 6)); break;
+                case 'c': maybe_res = (lw == 2u && starts_ci(i, lw, "cc", 2)); break;
+                default: break;
+                }
+                if (maybe_res) {
+                    int band = -1;
+                    size_t end = prism::llm::match_residual_at_impl<true>(p, llm_lim, i, &band);
+                    if (end > i && band >= 0) {
+                        out_cc[band] += 1u;
+                        res_skip_until = end;
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+
+    if (total_kept == 0) return 0.0;
+    const double n = static_cast<double>(total_kept);
+    const double unique_ratio = static_cast<double>(unique_kept) / n;
+    const double long_ratio = static_cast<double>(long_kept) / n;
+    double val = 0.65 * unique_ratio + 0.35 * long_ratio;
+    if (val > 1.0) val = 1.0;
+    return prism::rt::round_ndigits(val, 4);
+}
+
+inline size_t u32_dec_len(uint32_t v) noexcept {
+    if (v < 10u) return 1u;
+    if (v < 100u) return 2u;
+    if (v < 1000u) return 3u;
+    if (v < 10000u) return 4u;
+    if (v < 100000u) return 5u;
+    if (v < 1000000u) return 6u;
+    if (v < 10000000u) return 7u;
+    if (v < 100000000u) return 8u;
+    if (v < 1000000000u) return 9u;
+    return 10u;
+}
 
 inline bool make_event(
     const TapeView& tv,
@@ -272,18 +578,28 @@ inline bool make_event(
     Buf<PrismSkelItem>& items,
     Buf<uint8_t>& pool
 ) noexcept {
-    // Build body = "\n".join(lines[start-1 : end])
-    sc.body.clear();
+    // Build body = "\n".join(lines[start-1 : end]); zero-copy slice when source is pure LF.
+    ByteSpan body_sp{nullptr, 0};
     size_t nlines = tv.src_lines.len;
     if (start >= 1u && static_cast<size_t>(start) <= nlines) {
-        size_t hi = end < nlines ? static_cast<size_t>(end) : nlines;
-        for (size_t li = static_cast<size_t>(start) - 1u; li < hi; ++li) {
-            if (li > static_cast<size_t>(start) - 1u && !sc.body.push('\n')) return false;
-            LineSpan ls = tv.src_lines.data[li];
-            if (!str_append_bytes(sc.body, tv.src().ptr + ls.start, ls.end - ls.start)) return false;
+        size_t lo_idx = static_cast<size_t>(start) - 1u;
+        size_t hi_idx = end < nlines ? static_cast<size_t>(end) : nlines;
+        if (lo_idx < hi_idx) {
+            if (tv.src_all_lf) {
+                size_t s0 = tv.src_lines.data[lo_idx].start;
+                size_t s1 = tv.src_lines.data[hi_idx - 1u].end;
+                body_sp = ByteSpan{tv.src().ptr + s0, s1 - s0};
+            } else {
+                sc.body.clear();
+                for (size_t li = lo_idx; li < hi_idx; ++li) {
+                    if (li > lo_idx && !sc.body.push('\n')) return false;
+                    LineSpan ls = tv.src_lines.data[li];
+                    if (!str_append_bytes(sc.body, tv.src().ptr + ls.start, ls.end - ls.start)) return false;
+                }
+                body_sp = ByteSpan{sc.body.data, sc.body.len};
+            }
         }
     }
-    ByteSpan body_sp{sc.body.data, sc.body.len};
     uint8_t band_id = 0;
     if (tv.t->flags & PRISM_TAPE_F_HAS_EXPLICIT_BAND) {
         band_id = static_cast<uint8_t>(tv.t->explicit_band_id < 12u ? tv.t->explicit_band_id : 0u);
@@ -293,41 +609,29 @@ inline bool make_event(
         if (!ok) return false;
     }
     ByteSpan band_nm = prism::ds::cspan(kBandNames[band_id]);
-    uint32_t raw_toks = prism::skel::estimate_tokens_bytes(body_sp);
+    uint32_t raw_toks = prism::skel::estimate_tokens_len(body_sp.len);
 
-    sc.addr_head.clear();
-    if (!str_append_char(sc.addr_head, '[') || !str_append_span(sc.addr_head, band_nm) ||
-        !str_append_cstr(sc.addr_head, ":addr] ") || !str_append_span(sc.addr_head, eid) ||
-        !str_append_cstr(sc.addr_head, " (L") || !str_append_u32_dec(sc.addr_head, start) ||
-        !str_append_cstr(sc.addr_head, "-L") || !str_append_u32_dec(sc.addr_head, end) ||
-        !str_append_char(sc.addr_head, ')')) {
-        return false;
-    }
-    sc.stub_head.clear();
-    if (!str_append_char(sc.stub_head, '[') || !str_append_span(sc.stub_head, band_nm) ||
-        !str_append_cstr(sc.stub_head, ":stub] ") || !str_append_span(sc.stub_head, eid) ||
-        !str_append_cstr(sc.stub_head, " (L") || !str_append_u32_dec(sc.stub_head, start) ||
-        !str_append_cstr(sc.stub_head, "-L") || !str_append_u32_dec(sc.stub_head, end) ||
-        !str_append_char(sc.stub_head, ')')) {
-        return false;
-    }
-    if (sig.len > 0) {
-        if (!str_append_cstr(sc.stub_head, ": ") || !str_append_span(sc.stub_head, sig)) return false;
-    }
-    sc.full_head.clear();
-    if (!str_append_char(sc.full_head, '[') || !str_append_span(sc.full_head, band_nm) ||
-        !str_append_cstr(sc.full_head, ":full] ") || !str_append_span(sc.full_head, eid) ||
-        !str_append_cstr(sc.full_head, " (L") || !str_append_u32_dec(sc.full_head, start) ||
-        !str_append_cstr(sc.full_head, "-L") || !str_append_u32_dec(sc.full_head, end) ||
-        !str_append_char(sc.full_head, ')')) {
-        return false;
-    }
-    uint32_t full_bytes = static_cast<uint32_t>(2u + sc.full_head.len + sc.body.len);
-    double r_full = prism::rt::round_even_d(static_cast<double>(full_bytes) / 4.0);
-    uint32_t full_toks = r_full < 1.0 ? 1u : static_cast<uint32_t>(r_full);
+    // Exact byte lengths of `[<band>:addr|stub|full] <eid> (L<start>-L<end>)[: <sig>]` without materializing strings.
+    const size_t addr_len = 14u + band_nm.len + eid.len + u32_dec_len(start) + u32_dec_len(end);
+    const size_t stub_len = addr_len + (sig.len > 0 ? (2u + sig.len) : 0u);
+    const uint32_t full_bytes = static_cast<uint32_t>(2u + addr_len + body_sp.len);
+    const uint32_t full_toks = prism::skel::estimate_tokens_len(full_bytes);
 
     bool ok_crest = true;
-    double crest = prism::skel::novelty_crest_bytes_scratch(body_sp, sc.novelty, &ok_crest);
+    double crest = 0.0;
+    uint32_t fused_cc[12]{};
+    bool has_fused_cc = false;
+    if (sc.llm_eligible && body_sp.len > 0) {
+        const size_t llm_lim = body_sp.len > 3500u ? 3500u : body_sp.len;
+        if (prism::llm::is_all_ascii_swar(body_sp.ptr, llm_lim)) {
+            crest = scan_body_novelty_and_llm_ascii(body_sp, sc.novelty, fused_cc, &ok_crest);
+            has_fused_cc = true;
+        } else {
+            crest = prism::skel::novelty_crest_bytes_scratch(body_sp, sc.novelty, &ok_crest);
+        }
+    } else {
+        crest = prism::skel::novelty_crest_bytes_scratch(body_sp, sc.novelty, &ok_crest);
+    }
     if (!ok_crest) return false;
     double prog = prism::rt::round_ndigits(
         static_cast<double>(start > 0 ? start - 1u : 0u) / static_cast<double>(nlines > 0 ? nlines : 1u), 3);
@@ -336,8 +640,8 @@ inline bool make_event(
     item.start_line = start;
     item.end_line = end;
     item.raw_tokens = raw_toks;
-    item.stub_tokens = prism::skel::estimate_tokens_bytes(ByteSpan{sc.stub_head.data, sc.stub_head.len});
-    item.addr_tokens = prism::skel::estimate_tokens_bytes(ByteSpan{sc.addr_head.data, sc.addr_head.len});
+    item.stub_tokens = prism::skel::estimate_tokens_len(stub_len);
+    item.addr_tokens = prism::skel::estimate_tokens_len(addr_len);
     item.full_tokens = full_toks;
     item.band_id = band_id;
     item.novelty_crest = crest;
@@ -349,12 +653,14 @@ inline bool make_event(
 
     if (sc.llm_eligible) {
         uint8_t llm_bid = 0u;
-        if (prism::llm::infer_llm_band_one_scratch(tv.path(), body_sp, sig, ByteSpan{nullptr, 0}, sc.llm, &llm_bid) != PRISM_OK) {
+        if (prism::llm::infer_llm_band_one_scratch(
+                tv.path(), body_sp, sig, ByteSpan{nullptr, 0}, sc.llm, &llm_bid,
+                has_fused_cc ? fused_cc : nullptr) != PRISM_OK) {
             return false;
         }
         item.reserved[0] = static_cast<uint8_t>(llm_bid + 1u);
     }
-    if ((options & PRISM_SKEL_OPT_COMPUTE_TERMS) != 0u && sc.body.len > 0) {
+    if ((options & PRISM_SKEL_OPT_COMPUTE_TERMS) != 0u && body_sp.len > 0) {
         PrismStatus st = prism::skel::extract_terms_scratch(body_sp, sc.terms, sc.tbuf);
         if (st != PRISM_OK) return false;
         if (!str_append_str_pool(pool, ByteSpan{sc.tbuf.data, sc.tbuf.len}, &item.terms_off, &item.terms_len)) return false;
@@ -374,32 +680,50 @@ inline bool statement_events(
     Buf<uint8_t>& pool
 ) noexcept {
     if (depth > 256u) return false;
-    Buf<uint8_t> seen_arena;
+    Buf<uint8_t> local_seen_arena;
+    Buf<SkelSeenSlot> local_seen_tbl;
+    Buf<uint8_t> local_sig_buf, local_eid_buf;
+    Buf<uint8_t>& seen_arena = (depth == 0u) ? sc.root_seen_arena : local_seen_arena;
+    Buf<SkelSeenSlot>& seen_tbl = (depth == 0u) ? sc.root_seen_tbl : local_seen_tbl;
+    Buf<uint8_t>& sig_buf = (depth == 0u) ? sc.root_sig_buf : local_sig_buf;
+    Buf<uint8_t>& eid_buf = (depth == 0u) ? sc.root_eid_buf : local_eid_buf;
+    seen_arena.clear();
+    uint32_t seen_gen = 1u;
+    if (depth == 0u) {
+        if (seen_tbl.cap == 0u) {
+            if (!seen_tbl.resize_zero(64u)) return false;
+            sc.root_seen_gen = 1u;
+        } else {
+            ++sc.root_seen_gen;
+            if (sc.root_seen_gen == 0u) {
+                prism::rt::mem_set(seen_tbl.data, 0, seen_tbl.cap * sizeof(SkelSeenSlot));
+                sc.root_seen_gen = 1u;
+            }
+        }
+        seen_gen = sc.root_seen_gen;
+    }
     struct OffsetLen { uint32_t off; uint32_t len; };
-    // Offset-based open-addressing hash set for O(1) duplicate event_id detection.
-    struct SeenSlot { uint64_t hash; uint32_t off; uint32_t len; uint8_t used; };
-    Buf<SeenSlot> seen_tbl;
     size_t seen_count = 0;
     auto seen_grow = [&]() noexcept -> bool {
         size_t ncap = seen_tbl.cap ? seen_tbl.cap * 2u : 64u;
-        Buf<SeenSlot> nt;
+        Buf<SkelSeenSlot> nt;
         if (!nt.resize_zero(ncap)) return false;
         size_t mask = ncap - 1u;
         for (size_t k = 0; k < seen_tbl.cap; ++k) {
-            if (!seen_tbl.data[k].used) continue;
+            if (seen_tbl.data[k].gen != seen_gen) continue;
             size_t s = static_cast<size_t>(seen_tbl.data[k].hash) & mask;
-            while (nt.data[s].used) s = (s + 1u) & mask;
+            while (nt.data[s].gen == seen_gen) s = (s + 1u) & mask;
             nt.data[s] = seen_tbl.data[k];
         }
-        seen_tbl = static_cast<Buf<SeenSlot>&&>(nt);
+        seen_tbl = static_cast<Buf<SkelSeenSlot>&&>(nt);
         return true;
     };
     auto has_seen = [&](ByteSpan s) noexcept -> bool {
-        if (seen_tbl.cap == 0) return false;
+        if (seen_tbl.cap == 0 || seen_count == 0) return false;
         uint64_t h = prism::ds::fnv1a_bytes(s.ptr, s.len);
         size_t mask = seen_tbl.cap - 1u;
         size_t slot = static_cast<size_t>(h) & mask;
-        while (seen_tbl.data[slot].used) {
+        while (seen_tbl.data[slot].gen == seen_gen) {
             const auto& e = seen_tbl.data[slot];
             if (e.hash == h && e.len == s.len &&
                 (s.len == 0 || prism::rt::mem_cmp(seen_arena.data + e.off, s.ptr, s.len) == 0)) {
@@ -414,7 +738,7 @@ inline bool statement_events(
         uint64_t h = prism::ds::fnv1a_bytes(seen_arena.data + off, len);
         size_t mask = seen_tbl.cap - 1u;
         size_t slot = static_cast<size_t>(h) & mask;
-        while (seen_tbl.data[slot].used) {
+        while (seen_tbl.data[slot].gen == seen_gen) {
             const auto& e = seen_tbl.data[slot];
             if (e.hash == h && e.len == len &&
                 (len == 0 || prism::rt::mem_cmp(seen_arena.data + e.off, seen_arena.data + off, len) == 0)) {
@@ -422,7 +746,7 @@ inline bool statement_events(
             }
             slot = (slot + 1u) & mask;
         }
-        seen_tbl.data[slot] = SeenSlot{h, off, len, 1u};
+        seen_tbl.data[slot] = SkelSeenSlot{h, off, len, seen_gen};
         ++seen_count;
         return true;
     };
@@ -443,7 +767,6 @@ inline bool statement_events(
 
     size_t i = 0;
     uint32_t floor = floor_line;
-    Buf<uint8_t> sig_buf, eid_buf;
     while (i < body.len) {
         uint32_t node = body.data[i];
         uint32_t start = span_start(tv, node, floor);
@@ -510,7 +833,7 @@ inline bool statement_events(
         floor = end;
         if (nk == PRISM_AST_FUNCTION_DEF || nk == PRISM_AST_ASYNC_FUNCTION_DEF) {
             const char* kstr = (prefix.len > 0) ? "method" : (nk == PRISM_AST_ASYNC_FUNCTION_DEF ? "async_func" : "func");
-            if (!build_def_sig(tv, node, sig_buf)) return false;
+            if (!build_def_sig(tv, node, sc.tmp_doc, sig_buf)) return false;
             if (!add_ev(tv.name(node), prism::ds::cspan(kstr), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
                 return false;
             }
@@ -537,7 +860,7 @@ inline bool statement_events(
                 while (head_end > start && tv.line_text(head_end).len == 0) --head_end;
                 if (head_end > member_floor) member_floor = head_end;
             }
-            if (!build_class_sig(tv, node, sig_buf)) return false;
+            if (!build_class_sig(tv, node, sc.tmp_doc, sig_buf)) return false;
             if (!add_ev(tv.name(node), prism::ds::cspan("class"), start, head_end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
                 return false;
             }
@@ -566,18 +889,18 @@ inline bool statement_events(
                 return false;
             }
         } else if (nk == PRISM_AST_ASSIGN || nk == PRISM_AST_ANN_ASSIGN || nk == PRISM_AST_AUG_ASSIGN) {
-            Buf<uint32_t> targets;
+            sc.tmp_targets.clear();
             auto push_targets = [&](uint32_t asn) -> bool {
                 if (tv.kind(asn) == PRISM_AST_ASSIGN) {
                     bool ok = true;
                     tv.each_role(asn, PRISM_ROLE_TARGETS, [&](uint32_t tg) noexcept {
                         if (!ok) return;
-                        ok = targets.push(tg);
+                        ok = sc.tmp_targets.push(tg);
                     });
                     return ok;
                 }
                 uint32_t tg = tv.first_role(asn, PRISM_ROLE_TARGET);
-                return tg == PRISM_NONE_U32 || targets.push(tg);
+                return tg == PRISM_NONE_U32 || sc.tmp_targets.push(tg);
             };
             if (!push_targets(node)) return false;
             while (i < body.len) {
@@ -594,32 +917,32 @@ inline bool statement_events(
                 }
             }
             floor = end;
-            Buf<uint8_t> tname;
-            for (size_t k = 0; k < targets.len; ++k) {
-                if (k > 0 && !str_append_cstr(tname, ", ")) return false;
-                ByteSpan u = strip_parens(tv.meta_str(targets.data[k], PRISM_META_UNPARSE));
-                if (!str_append_span(tname, u)) return false;
+            sc.tmp_name.clear();
+            for (size_t k = 0; k < sc.tmp_targets.len; ++k) {
+                if (k > 0 && !str_append_cstr(sc.tmp_name, ", ")) return false;
+                ByteSpan u = strip_parens(tv.meta_str(sc.tmp_targets.data[k], PRISM_META_UNPARSE));
+                if (!str_append_span(sc.tmp_name, u)) return false;
             }
-            if (!first_line_sig(tv, node, sig_buf)) return false;
-            if (!add_ev(ByteSpan{tname.data, tname.len}, prism::ds::cspan("const"), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
+            if (!first_line_sig(tv, node, sc.tmp_line, sig_buf)) return false;
+            if (!add_ev(ByteSpan{sc.tmp_name.data, sc.tmp_name.len}, prism::ds::cspan("const"), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
                 return false;
             }
         } else if (nk == PRISM_AST_IF && span_eq_cstr(tv.meta_str(tv.first_role(node, PRISM_ROLE_TEST), PRISM_META_UNPARSE), "__name__ == '__main__'")) {
-            if (!first_line_sig(tv, node, sig_buf)) return false;
+            if (!first_line_sig(tv, node, sc.tmp_line, sig_buf)) return false;
             if (!add_ev(prism::ds::cspan("__main__"), prism::ds::cspan("block"), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
                 return false;
             }
         } else {
-            Buf<uint8_t> bname;
+            sc.tmp_name.clear();
             const char* kl = stmt_kind_lower(nk, tv.name(node));
             if (nk == PRISM_AST_OTHER && tv.name(node).len > 0) {
-                if (!str_append_span(bname, tv.name(node))) return false;
+                if (!str_append_span(sc.tmp_name, tv.name(node))) return false;
             } else {
-                if (!str_append_cstr(bname, kl)) return false;
+                if (!str_append_cstr(sc.tmp_name, kl)) return false;
             }
-            if (!str_append_cstr(bname, "@L") || !str_append_u32_dec(bname, tv.line(node))) return false;
-            if (!first_line_sig(tv, node, sig_buf)) return false;
-            if (!add_ev(ByteSpan{bname.data, bname.len}, prism::ds::cspan("block"), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
+            if (!str_append_cstr(sc.tmp_name, "@L") || !str_append_u32_dec(sc.tmp_name, tv.line(node))) return false;
+            if (!first_line_sig(tv, node, sc.tmp_line, sig_buf)) return false;
+            if (!add_ev(ByteSpan{sc.tmp_name.data, sc.tmp_name.len}, prism::ds::cspan("block"), start, end, ByteSpan{sig_buf.data, sig_buf.len}, eid_buf)) {
                 return false;
             }
         }
@@ -627,9 +950,12 @@ inline bool statement_events(
     return true;
 }
 
-inline PrismStatus extract_python_skeleton_tape(
+inline PrismStatus extract_python_skeleton_tape_reused(
     const PrismAstTape* tape,
     uint32_t options,
+    bool trusted,
+    TapeView& tv,
+    SkelEventScratch& sc,
     PrismSkelBatchOut* out
 ) noexcept {
     if (!out || out->struct_size < sizeof(PrismSkelBatchOut)) {
@@ -639,23 +965,23 @@ inline PrismStatus extract_python_skeleton_tape(
     out->count = 0;
     out->str_buf = nullptr;
     out->str_len = 0;
-    TapeView tv;
     bool tv_oom = false;
-    if (!tv.init(tape, &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
+    if (!tv.init_ex(tape, !trusted, false, &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
     if (tv.src_lines.len == 0) return PRISM_OK;
 
-    SkelEventScratch sc;
-    if ((options & PRISM_SKEL_OPT_LLM_BAND) != 0u) {
-        sc.llm_eligible = !has_extra_splitlines_delim(tv.src());
-    }
+    sc.llm_eligible = ((options & PRISM_SKEL_OPT_LLM_BAND) != 0u) && !tv.src_has_extra_delim;
     if (!(tv.t->flags & PRISM_TAPE_F_HAS_EXPLICIT_BAND)) {
         if (!prism::skel::init_path_band_info(tv.path(), &sc.path_info)) return PRISM_ERR_NOMEM;
     }
     Buf<PrismSkelItem> items;
     Buf<uint8_t> pool;
-    Buf<uint32_t> body;
-    if (!tv.role_children(tv.t->root_node, PRISM_ROLE_BODY, body)) return PRISM_ERR_NOMEM;
-    if (!statement_events(tv, body, ByteSpan{nullptr, 0}, 0u, options, 0u, sc, items, pool)) return PRISM_ERR_NOMEM;
+    sc.root_body.clear();
+    if (!tv.role_children(tv.t->root_node, PRISM_ROLE_BODY, sc.root_body)) return PRISM_ERR_NOMEM;
+    if (sc.root_body.len > 0) {
+        if (!items.reserve(sc.root_body.len + 4u)) return PRISM_ERR_NOMEM;
+        if (!pool.reserve(sc.root_body.len * 64u + 128u)) return PRISM_ERR_NOMEM;
+    }
+    if (!statement_events(tv, sc.root_body, ByteSpan{nullptr, 0}, 0u, options, 0u, sc, items, pool)) return PRISM_ERR_NOMEM;
 
     if (items.len == 0) {
         size_t first_nb = tv.src_lines.len, last_nb = 0;
@@ -690,6 +1016,16 @@ inline PrismStatus extract_python_skeleton_tape(
         pool.data = nullptr; pool.len = 0; pool.cap = 0;
     }
     return PRISM_OK;
+}
+
+inline PrismStatus extract_python_skeleton_tape(
+    const PrismAstTape* tape,
+    uint32_t options,
+    PrismSkelBatchOut* out
+) noexcept {
+    TapeView tv;
+    SkelEventScratch sc;
+    return extract_python_skeleton_tape_reused(tape, options, false, tv, sc, out);
 }
 
 // ================================================================

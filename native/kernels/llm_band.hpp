@@ -18,34 +18,175 @@ using prism::ds::Buf;
 using prism::ds::ByteSpan;
 using prism::ds::SpanMap;
 
-inline int bsearch_word_band(ByteSpan w) noexcept {
+struct WordHashSlot {
+    uint32_t hash;
+    uint16_t idx;
+    uint8_t len;      // 0 = empty slot
+    uint8_t band_idx;
+};
+
+static constexpr size_t kWordTblSize = 1024u;
+static constexpr size_t kWordTblMask = kWordTblSize - 1u;
+
+constexpr uint32_t fnv1a_32_cstr(const char* s, size_t n) noexcept {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= static_cast<uint8_t>(s[i]);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+struct WordHashTable {
+    WordHashSlot slots[kWordTblSize]{};
+};
+
+static constexpr WordHashTable kWordHashTbl = []() constexpr {
+    WordHashTable tbl{};
     constexpr size_t kN = sizeof(prism::llm_data::kContentWords) / sizeof(prism::llm_data::kContentWords[0]);
-    static_assert([&]() constexpr {
-        for (size_t i = 0; i < kN; ++i) {
-            const auto& e = prism::llm_data::kContentWords[i];
-            if (e.len < 3u || e.len > 23u) return false;
-            const uint8_t c = static_cast<uint8_t>(e.word[0]);
-            if (!(c == '_' || (c >= 'a' && c <= 'z'))) return false;
+    for (size_t i = 0; i < kN; ++i) {
+        const auto& e = prism::llm_data::kContentWords[i];
+        uint32_t h = fnv1a_32_cstr(e.word, e.len);
+        size_t slot = static_cast<size_t>(h) & kWordTblMask;
+        while (tbl.slots[slot].len != 0u) slot = (slot + 1u) & kWordTblMask;
+        tbl.slots[slot] = WordHashSlot{h, static_cast<uint16_t>(i), e.len, e.band_idx};
+    }
+    return tbl;
+}();
+
+static_assert([]() constexpr {
+    constexpr size_t kN = sizeof(prism::llm_data::kContentWords) / sizeof(prism::llm_data::kContentWords[0]);
+    for (size_t i = 0; i < kN; ++i) {
+        const auto& e = prism::llm_data::kContentWords[i];
+        if (e.len < 3u || e.len > 23u) return false;
+        const uint8_t c0 = static_cast<uint8_t>(e.word[0]);
+        if (!(c0 == '_' || (c0 >= 'a' && c0 <= 'z'))) return false;
+        for (size_t k = 0; k < e.len; ++k) {
+            const uint8_t ck = static_cast<uint8_t>(e.word[k]);
+            if (!(ck == '_' || (ck >= 'a' && ck <= 'z') || (ck >= '0' && ck <= '9'))) return false;
         }
-        return true;
-    }(), "kContentWords bounds drifted outside bsearch_word_band guard");
+        uint32_t h = fnv1a_32_cstr(e.word, e.len);
+        size_t slot = static_cast<size_t>(h) & kWordTblMask;
+        bool found = false;
+        while (kWordHashTbl.slots[slot].len != 0u) {
+            const auto& s = kWordHashTbl.slots[slot];
+            if (s.hash == h && s.len == e.len && s.idx == i && s.band_idx == e.band_idx) {
+                found = true;
+                break;
+            }
+            slot = (slot + 1u) & kWordTblMask;
+        }
+        if (!found) return false;
+    }
+    return true;
+}(), "kWordHashTbl compile-time verification failed");
+
+struct AsciiWordFoldTable {
+    uint8_t v[256]{};
+};
+
+static constexpr AsciiWordFoldTable kAsciiWordFoldTbl = []() constexpr {
+    AsciiWordFoldTable t{};
+    for (int c = 'a'; c <= 'z'; ++c) t.v[c] = static_cast<uint8_t>(c);
+    for (int c = 'A'; c <= 'Z'; ++c) t.v[c] = static_cast<uint8_t>(c + 32);
+    for (int c = '0'; c <= '9'; ++c) t.v[c] = static_cast<uint8_t>(c);
+    t.v[static_cast<uint8_t>('_')] = static_cast<uint8_t>('_');
+    return t;
+}();
+
+struct WordPreFilter {
+    uint32_t len_mask[256]{};
+    uint64_t second_mask[256]{};
+    uint8_t char37[256]{};
+};
+
+static constexpr WordPreFilter kWordFilter = []() constexpr {
+    WordPreFilter f{};
+    for (int i = 0; i < 256; ++i) f.char37[i] = 63u;
+    for (int c = 'a'; c <= 'z'; ++c) f.char37[c] = static_cast<uint8_t>(c - 'a');
+    for (int c = '0'; c <= '9'; ++c) f.char37[c] = static_cast<uint8_t>(26 + (c - '0'));
+    f.char37[static_cast<uint8_t>('_')] = 36u;
+    constexpr size_t kN = sizeof(prism::llm_data::kContentWords) / sizeof(prism::llm_data::kContentWords[0]);
+    for (size_t i = 0; i < kN; ++i) {
+        const auto& e = prism::llm_data::kContentWords[i];
+        const uint8_t c0 = static_cast<uint8_t>(e.word[0]);
+        const uint8_t c1 = static_cast<uint8_t>(e.word[1]);
+        f.len_mask[c0] |= (1u << e.len);
+        f.second_mask[c0] |= (1ULL << f.char37[c1]);
+    }
+    return f;
+}();
+
+static_assert([]() constexpr {
+    constexpr size_t kN = sizeof(prism::llm_data::kContentWords) / sizeof(prism::llm_data::kContentWords[0]);
+    for (size_t i = 0; i < kN; ++i) {
+        const auto& e = prism::llm_data::kContentWords[i];
+        const uint8_t c0 = static_cast<uint8_t>(e.word[0]);
+        const uint8_t c1 = static_cast<uint8_t>(e.word[1]);
+        if ((kWordFilter.len_mask[c0] & (1u << e.len)) == 0u) return false;
+        if (kWordFilter.char37[c1] >= 37u) return false;
+        if ((kWordFilter.second_mask[c0] & (1ULL << kWordFilter.char37[c1])) == 0ULL) return false;
+    }
+    return true;
+}(), "kWordFilter compile-time verification failed");
+
+inline bool is_all_ascii_swar(const uint8_t* p, size_t n) noexcept {
+    size_t i = 0;
+    while (i + 8u <= n) {
+        uint64_t w = 0;
+        prism::rt::mem_copy(&w, p + i, 8u);
+        if ((w & 0x8080808080808080ULL) != 0ULL) return false;
+        i += 8u;
+    }
+    while (i < n) {
+        if (p[i] >= 0x80u) return false;
+        ++i;
+    }
+    return true;
+}
+
+inline int lookup_word_band_folded_hashed(const uint8_t* p, size_t len, uint32_t h) noexcept {
+    if (len < 3u || len > 23u) return -1;
+    size_t slot = static_cast<size_t>(h) & kWordTblMask;
+    while (true) {
+        const WordHashSlot& s = kWordHashTbl.slots[slot];
+        if (s.len == 0u) return -1;
+        if (s.hash == h && s.len == len &&
+            prism::rt::mem_cmp(prism::llm_data::kContentWords[s.idx].word, p, len) == 0) {
+            return static_cast<int>(s.band_idx);
+        }
+        slot = (slot + 1u) & kWordTblMask;
+    }
+}
+
+inline int lookup_word_band_ascii_ci_hashed(const uint8_t* p, size_t len, uint32_t h) noexcept {
+    if (len < 3u || len > 23u) return -1;
+    size_t slot = static_cast<size_t>(h) & kWordTblMask;
+    while (true) {
+        const WordHashSlot& s = kWordHashTbl.slots[slot];
+        if (s.len == 0u) return -1;
+        if (s.hash == h && s.len == len) {
+            const char* w = prism::llm_data::kContentWords[s.idx].word;
+            bool eq = true;
+            for (size_t k = 0; k < len; ++k) {
+                if (kAsciiWordFoldTbl.v[p[k]] != static_cast<uint8_t>(w[k])) { eq = false; break; }
+            }
+            if (eq) return static_cast<int>(s.band_idx);
+        }
+        slot = (slot + 1u) & kWordTblMask;
+    }
+}
+
+inline int bsearch_word_band(ByteSpan w) noexcept {
     if (w.len < 3u || w.len > 23u) return -1;
     const uint8_t c0 = w.ptr[0];
     if (!(c0 == '_' || (c0 >= 'a' && c0 <= 'z'))) return -1;
-    size_t lo = 0, hi = kN;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2u;
-        const auto& e = prism::llm_data::kContentWords[mid];
-        const size_t ml = e.len < w.len ? e.len : w.len;
-        int c = ml ? prism::rt::mem_cmp(e.word, w.ptr, ml) : 0;
-        if (c == 0) {
-            if (e.len == w.len) return static_cast<int>(e.band_idx);
-            c = (e.len < w.len) ? -1 : 1;
-        }
-        if (c < 0) lo = mid + 1u;
-        else hi = mid;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < w.len; ++i) {
+        h ^= w.ptr[i];
+        h *= 16777619u;
     }
-    return -1;
+    return lookup_word_band_folded_hashed(w.ptr, w.len, h);
 }
 
 // Lowercase UTF-8 with `_RE_ICASE_NONASCII_TRANS` (İ/ı -> i, ſ -> s) plus common Unicode case folds.
@@ -105,18 +246,42 @@ inline bool is_word_before_utf8(const uint8_t* p, size_t len, size_t pos) noexce
     return prism::ds::is_py_word_cp(prism::ds::utf8_next(p, len, tmp));
 }
 
-// Match a residual pattern at folded position `pos`; returns match end (>pos) or 0 on miss.
-inline size_t match_residual_at(const uint8_t* p, size_t len, size_t pos, int* out_band) noexcept {
-    if (is_word_before_utf8(p, len, pos)) return 0;
+// Match a residual pattern at position `pos`; when AsciiCI==true, `p[0..len)` is verified pure ASCII
+// and compared case-insensitively without copying; when AsciiCI==false, `p` is already UTF-8 folded.
+template <bool AsciiCI>
+inline size_t match_residual_at_impl(const uint8_t* p, size_t len, size_t pos, int* out_band) noexcept {
+    auto is_w_at = [&](size_t idx) noexcept -> bool {
+        if constexpr (AsciiCI) {
+            return idx < len && kAsciiWordFoldTbl.v[p[idx]] != 0u;
+        } else {
+            return is_word_at_utf8(p, len, idx);
+        }
+    };
+    auto is_w_before = [&](size_t idx) noexcept -> bool {
+        if constexpr (AsciiCI) {
+            return idx > 0 && kAsciiWordFoldTbl.v[p[idx - 1u]] != 0u;
+        } else {
+            return is_word_before_utf8(p, len, idx);
+        }
+    };
+    if (is_w_before(pos)) return 0;
     const size_t rem = len - pos;
-    auto eq = [&](size_t off, const char* lit, size_t l) noexcept {
-        return off + l <= len && prism::rt::mem_cmp(p + off, lit, l) == 0;
+    auto eq = [&](size_t off, const char* lit, size_t l) noexcept -> bool {
+        if (off + l > len) return false;
+        if constexpr (!AsciiCI) {
+            return prism::rt::mem_cmp(p + off, lit, l) == 0;
+        } else {
+            for (size_t k = 0; k < l; ++k) {
+                if (prism::ds::ascii_lower(p[off + k]) != static_cast<uint8_t>(lit[k])) return false;
+            }
+            return true;
+        }
     };
     auto check_b_end = [&](size_t end) noexcept -> bool {
-        return !is_word_at_utf8(p, len, end);
+        return !is_w_at(end);
     };
 
-    const uint8_t c = p[pos];
+    const uint8_t c = AsciiCI ? prism::ds::ascii_lower(p[pos]) : p[pos];
     if (c == 'p' && rem >= 6) {
         if (eq(pos, "pass@10", 7) && check_b_end(pos + 7)) { *out_band = 1; return pos + 7; }
         if (eq(pos, "pass@1", 6) && check_b_end(pos + 6)) { *out_band = 1; return pos + 6; }
@@ -128,30 +293,22 @@ inline size_t match_residual_at(const uint8_t* p, size_t len, size_t pos, int* o
     } else if (c == 'h' && rem >= 9 && eq(pos, "humaneval", 9)) {
         // Optional '+' followed by \b: matches "humaneval+" ONLY if followed by \w (rare),
         // else backtracks to "humaneval" if followed by non-\w!
-        if (pos + 9 < len && p[pos + 9] == '+' && is_word_at_utf8(p, len, pos + 10)) {
+        if (pos + 9 < len && p[pos + 9] == '+' && is_w_at(pos + 10)) {
             *out_band = 1; return pos + 10;
         }
         if (check_b_end(pos + 9)) { *out_band = 1; return pos + 9; }
     } else if (c == 'm' && rem >= 4 && eq(pos, "mbpp", 4)) {
-        if (pos + 4 < len && p[pos + 4] == '+' && is_word_at_utf8(p, len, pos + 5)) {
+        if (pos + 4 < len && p[pos + 4] == '+' && is_w_at(pos + 5)) {
             *out_band = 1; return pos + 5;
         }
         if (check_b_end(pos + 4)) { *out_band = 1; return pos + 4; }
     } else if (c == 'r' && eq(pos, "role", 4)) {
         size_t q = pos + 4;
         while (q < len) {
-            if (p[q] < 0x80u) {
+            if constexpr (AsciiCI) {
                 if (prism::ds::is_py_space(p[q])) ++q;
                 else break;
             } else {
-                size_t tmp = q;
-                if (prism::ds::is_py_space(prism::ds::utf8_next(p, len, tmp))) q = tmp;
-                else break;
-            }
-        }
-        if (q < len && (p[q] == ':' || p[q] == '=')) {
-            ++q;
-            while (q < len) {
                 if (p[q] < 0x80u) {
                     if (prism::ds::is_py_space(p[q])) ++q;
                     else break;
@@ -161,10 +318,28 @@ inline size_t match_residual_at(const uint8_t* p, size_t len, size_t pos, int* o
                     else break;
                 }
             }
+        }
+        if (q < len && (p[q] == ':' || p[q] == '=')) {
+            ++q;
+            while (q < len) {
+                if constexpr (AsciiCI) {
+                    if (prism::ds::is_py_space(p[q])) ++q;
+                    else break;
+                } else {
+                    if (p[q] < 0x80u) {
+                        if (prism::ds::is_py_space(p[q])) ++q;
+                        else break;
+                    } else {
+                        size_t tmp = q;
+                        if (prism::ds::is_py_space(prism::ds::utf8_next(p, len, tmp))) q = tmp;
+                        else break;
+                    }
+                }
+            }
             if (q + 8 <= len && (p[q] == '\'' || p[q] == '"') &&
                 eq(q + 1, "system", 6) && (p[q + 7] == '\'' || p[q + 7] == '"')) {
                 // \b after quote requires next char IS a word char.
-                if (is_word_at_utf8(p, len, q + 8)) {
+                if (is_w_at(q + 8)) {
                     *out_band = 4; return q + 8;
                 }
             }
@@ -191,49 +366,57 @@ inline size_t match_residual_at(const uint8_t* p, size_t len, size_t pos, int* o
     return 0;
 }
 
-inline PrismStatus count_llm_content_hits_scratch(
-    ByteSpan src,
-    uint32_t out_counts[12],
-    size_t max_codepoints,
-    Buf<uint8_t>& low
-) noexcept {
+inline size_t match_residual_at(const uint8_t* p, size_t len, size_t pos, int* out_band) noexcept {
+    return match_residual_at_impl<false>(p, len, pos, out_band);
+}
+
+inline void count_llm_content_hits_folded(ByteSpan ls, uint32_t out_counts[12]) noexcept {
     prism::rt::mem_set(out_counts, 0, 12 * sizeof(uint32_t));
-    if (src.len == 0) return PRISM_OK;
-    if (!src.ptr) return PRISM_ERR_INVALID_ARG;
+    if (ls.len == 0) return;
 
-    if (!fold_utf8(src, low, max_codepoints)) return PRISM_ERR_NOMEM;
-    ByteSpan ls{low.data, low.len};
-
-    // Single-pass word scan + inline word-start residual check (zero full-buffer contains() sweeps).
     size_t res_skip_until = 0;
     size_t i = 0;
     while (i < ls.len) {
         size_t next = i;
         uint8_t b0 = ls.ptr[i];
+        bool word_ascii = true;
         if (b0 < 0x80u) {
             next = i + 1u;
             if (!prism::ds::is_ascii_word(b0)) { i = next; continue; }
         } else {
             uint32_t cp = prism::ds::utf8_next(ls.ptr, ls.len, next);
             if (!prism::ds::is_py_word_cp(cp)) { i = next; continue; }
+            word_ascii = false;
         }
         size_t j = next;
         while (j < ls.len) {
-            size_t jn = j;
-            if (ls.ptr[j] < 0x80u) {
-                if (!prism::ds::is_ascii_word(ls.ptr[j])) break;
-                j = j + 1u;
+            uint8_t bj = ls.ptr[j];
+            if (bj < 0x80u) {
+                if (!prism::ds::is_ascii_word(bj)) break;
+                ++j;
             } else {
+                size_t jn = j;
                 uint32_t cj = prism::ds::utf8_next(ls.ptr, ls.len, jn);
                 if (!prism::ds::is_py_word_cp(cj)) break;
+                word_ascii = false;
                 j = jn;
             }
         }
         ByteSpan w{ls.ptr + i, j - i};
-        int bi = bsearch_word_band(w);
-        if (bi >= 0) out_counts[bi] += 1u;
         const uint8_t wc0 = w.ptr[0];
-        if (wc0 == 'q' || wc0 == 'd' || wc0 == 'r') {
+        if (word_ascii && w.len >= 3u && w.len <= 23u) {
+            if ((kWordFilter.len_mask[wc0] & (1u << w.len)) != 0u) {
+                const uint8_t wc1 = w.ptr[1];
+                if ((kWordFilter.second_mask[wc0] & (1ULL << kWordFilter.char37[wc1])) != 0ULL) {
+                    uint32_t h = (2166136261u ^ wc0) * 16777619u;
+                    h = (h ^ wc1) * 16777619u;
+                    for (size_t k = 2u; k < w.len; ++k) h = (h ^ w.ptr[k]) * 16777619u;
+                    int bi = lookup_word_band_folded_hashed(w.ptr, w.len, h);
+                    if (bi >= 0) out_counts[bi] += 1u;
+                }
+            }
+        }
+        if (w.len >= 6u && (wc0 == 'q' || wc0 == 'd' || wc0 == 'r')) {
             for (const auto& pr : prism::llm_data::kContentPrefixes) {
                 if (w.starts_with(pr.prefix, pr.len)) {
                     out_counts[pr.band_idx] += 1u;
@@ -257,7 +440,7 @@ inline PrismStatus count_llm_content_hits_scratch(
             }
             if (maybe_res) {
                 int band = -1;
-                size_t end = match_residual_at(ls.ptr, ls.len, i, &band);
+                size_t end = match_residual_at_impl<false>(ls.ptr, ls.len, i, &band);
                 if (end > i && band >= 0) {
                     out_counts[band] += 1u;
                     res_skip_until = end;
@@ -266,6 +449,96 @@ inline PrismStatus count_llm_content_hits_scratch(
         }
         i = j;
     }
+}
+
+inline void count_llm_content_hits_ascii_ci(const uint8_t* p, size_t n, uint32_t out_counts[12]) noexcept {
+    prism::rt::mem_set(out_counts, 0, 12 * sizeof(uint32_t));
+    if (n == 0) return;
+
+    auto starts_ci = [&](size_t off, size_t wlen, const char* lit, size_t ll) noexcept -> bool {
+        if (wlen < ll) return false;
+        for (size_t k = 0; k < ll; ++k) {
+            if (kAsciiWordFoldTbl.v[p[off + k]] != static_cast<uint8_t>(lit[k])) return false;
+        }
+        return true;
+    };
+
+    size_t res_skip_until = 0;
+    size_t i = 0;
+    while (i < n) {
+        uint8_t wc0 = kAsciiWordFoldTbl.v[p[i]];
+        if (!wc0) { ++i; continue; }
+        size_t j = i + 1u;
+        while (j < n && kAsciiWordFoldTbl.v[p[j]] != 0u) ++j;
+        const size_t wlen = j - i;
+        if (wlen >= 3u && wlen <= 23u) {
+            if ((kWordFilter.len_mask[wc0] & (1u << wlen)) != 0u) {
+                const uint8_t wc1 = kAsciiWordFoldTbl.v[p[i + 1u]];
+                if ((kWordFilter.second_mask[wc0] & (1ULL << kWordFilter.char37[wc1])) != 0ULL) {
+                    uint32_t h = (2166136261u ^ wc0) * 16777619u;
+                    h = (h ^ wc1) * 16777619u;
+                    for (size_t k = i + 2u; k < j; ++k) {
+                        h = (h ^ kAsciiWordFoldTbl.v[p[k]]) * 16777619u;
+                    }
+                    int bi = lookup_word_band_ascii_ci_hashed(p + i, wlen, h);
+                    if (bi >= 0) out_counts[bi] += 1u;
+                }
+            }
+        }
+        if (wlen >= 6u && (wc0 == 'q' || wc0 == 'd' || wc0 == 'r')) {
+            for (const auto& pr : prism::llm_data::kContentPrefixes) {
+                if (starts_ci(i, wlen, pr.prefix, pr.len)) {
+                    out_counts[pr.band_idx] += 1u;
+                    break;
+                }
+            }
+        }
+        if (i >= res_skip_until) {
+            bool maybe_res = false;
+            switch (wc0) {
+            case 'p': maybe_res = (wlen == 4u && j < n && p[j] == '@' && starts_ci(i, wlen, "pass", 4)); break;
+            case 's': maybe_res = (wlen >= 3u && starts_ci(i, wlen, "swe", 3)); break;
+            case 'h': maybe_res = (wlen == 9u && starts_ci(i, wlen, "humaneval", 9)); break;
+            case 'm': maybe_res = (wlen == 4u && starts_ci(i, wlen, "mbpp", 4)); break;
+            case 'r': maybe_res = (wlen == 4u && starts_ci(i, wlen, "role", 4)) || (wlen >= 3u && starts_ci(i, wlen, "red", 3)); break;
+            case 'j': maybe_res = (wlen == 5u && starts_ci(i, wlen, "jsonl", 5)); break;
+            case 't': maybe_res = (wlen == 6u && starts_ci(i, wlen, "triton", 6)); break;
+            case 'a': maybe_res = (wlen == 6u && starts_ci(i, wlen, "apache", 6)); break;
+            case 'c': maybe_res = (wlen == 2u && starts_ci(i, wlen, "cc", 2)); break;
+            default: break;
+            }
+            if (maybe_res) {
+                int band = -1;
+                size_t end = match_residual_at_impl<true>(p, n, i, &band);
+                if (end > i && band >= 0) {
+                    out_counts[band] += 1u;
+                    res_skip_until = end;
+                }
+            }
+        }
+        i = j;
+    }
+}
+
+inline PrismStatus count_llm_content_hits_scratch(
+    ByteSpan src,
+    uint32_t out_counts[12],
+    size_t max_codepoints,
+    Buf<uint8_t>& low
+) noexcept {
+    if (src.len == 0) {
+        prism::rt::mem_set(out_counts, 0, 12 * sizeof(uint32_t));
+        return PRISM_OK;
+    }
+    if (!src.ptr) return PRISM_ERR_INVALID_ARG;
+
+    const size_t limit = (max_codepoints > 0 && src.len > max_codepoints) ? max_codepoints : src.len;
+    if (is_all_ascii_swar(src.ptr, limit)) {
+        count_llm_content_hits_ascii_ci(src.ptr, limit, out_counts);
+        return PRISM_OK;
+    }
+    if (!fold_utf8(src, low, max_codepoints)) return PRISM_ERR_NOMEM;
+    count_llm_content_hits_folded(ByteSpan{low.data, low.len}, out_counts);
     return PRISM_OK;
 }
 
@@ -585,40 +858,215 @@ inline uint16_t path_first_byte_mask(uint8_t c) noexcept {
     }
 }
 
+struct PathSegEntry {
+    const char* seg;
+    uint8_t len;
+    uint8_t band_idx;
+};
+
+static constexpr PathSegEntry kPathFirstSegs[] = {
+    // Band 0 (UNIT)
+    {"grader", 6, 0}, {"grading", 7, 0}, {"scorer", 6, 0}, {"scoring", 7, 0},
+    {"metric", 6, 0}, {"metrics", 7, 0}, {"verify", 6, 0}, {"verifier", 8, 0},
+    {"sandbox", 7, 0}, {"exec", 4, 0}, {"pass", 4, 0}, {"decontaminat", 12, 0},
+    {"canary", 6, 0}, {"test", 4, 0}, {"tests", 5, 0},
+    // Band 1 (INTEGRATION)
+    {"eval", 4, 1}, {"evals", 5, 1}, {"benchmark", 9, 1}, {"benchmarks", 10, 1},
+    {"harness", 7, 1}, {"task", 4, 1}, {"tasks", 5, 1}, {"lm", 2, 1},
+    {"simple", 6, 1}, {"swebench", 8, 1}, {"swe", 3, 1}, {"livecodebench", 13, 1},
+    {"evalplus", 8, 1}, {"humaneval", 9, 1}, {"mbpp", 4, 1}, {"mmlu", 4, 1},
+    {"gsm8k", 5, 1}, {"inspect", 7, 1},
+    // Band 2 (TYPES) -- tokeniz\w*, quant\w* handled by prefix guard
+    {"vocab", 5, 2}, {"bpe", 3, 2}, {"sentencepiece", 13, 2}, {"tiktoken", 8, 2},
+    {"gguf", 4, 2}, {"dtype", 5, 2}, {"dtypes", 6, 2}, {"config", 6, 2},
+    {"configs", 7, 2}, {"schema", 6, 2}, {"type", 4, 2}, {"types", 5, 2},
+    // Band 3 (MODEL)
+    {"modeling", 8, 3}, {"model", 5, 3}, {"attention", 9, 3}, {"moe", 3, 3},
+    {"rope", 4, 3}, {"rotary", 6, 3}, {"transformer", 11, 3}, {"layer", 5, 3},
+    {"layers", 6, 3}, {"mlp", 3, 3}, {"swiglu", 6, 3}, {"rmsnorm", 7, 3},
+    {"losses", 6, 3}, {"loss", 4, 3}, {"rlhf", 4, 3}, {"dpo", 3, 3},
+    {"grpo", 4, 3}, {"ppo", 3, 3}, {"sft", 3, 3}, {"reward", 6, 3},
+    {"trainer", 7, 3}, {"training", 8, 3}, {"train", 5, 3}, {"matmul", 6, 3},
+    {"softmax", 7, 3}, {"flashattn", 9, 3}, {"flash", 5, 3}, {"layernorm", 9, 3},
+    {"crossentropy", 12, 3}, {"cross", 5, 3},
+    // Band 4 (CONTRACT)
+    {"prompt", 6, 4}, {"prompts", 7, 4}, {"chattemplate", 12, 4}, {"chat", 4, 4},
+    {"template", 8, 4}, {"templates", 9, 4}, {"toolcall", 8, 4}, {"tooluse", 7, 4},
+    {"tool", 4, 4}, {"functioncall", 12, 4}, {"function", 8, 4}, {"formatter", 9, 4},
+    {"formatting", 10, 4}, {"format", 6, 4}, {"protocol", 8, 4}, {"openai", 6, 4},
+    {"wire", 4, 4}, {"codec", 5, 4},
+    // Band 5 (CONTROLLER)
+    {"dataset", 7, 5}, {"dataloader", 10, 5}, {"datatrove", 9, 5}, {"data", 4, 5},
+    {"dolma", 5, 5}, {"pipeline", 8, 5}, {"tagger", 6, 5}, {"filter", 6, 5},
+    {"filters", 7, 5}, {"dedup", 5, 5}, {"minhash", 7, 5}, {"bloom", 5, 5},
+    {"mixer", 5, 5}, {"mixing", 6, 5}, {"sampler", 7, 5}, {"ingest", 6, 5},
+    {"crawler", 7, 5}, {"cleaner", 7, 5}, {"cleaning", 8, 5}, {"clean", 5, 5},
+    {"preprocess", 10, 5}, {"sharder", 7, 5}, {"sharding", 8, 5}, {"shard", 5, 5},
+    {"redpajama", 9, 5}, {"fineweb", 7, 5}, {"stack", 5, 5},
+    // Band 6 (VIEW)
+    {"vision", 6, 6}, {"visual", 6, 6}, {"multimodal", 10, 6}, {"vlm", 3, 6},
+    {"image", 5, 6}, {"video", 5, 6}, {"audio", 5, 6}, {"speech", 6, 6},
+    {"ocr", 3, 6}, {"siglip", 6, 6}, {"clip", 4, 6}, {"vit", 3, 6},
+    {"patch", 5, 6}, {"projector", 9, 6}, {"vcot", 4, 6}, {"render", 6, 6},
+    // Band 7 (INTERACTION)
+    {"agentic", 7, 7}, {"agent", 5, 7}, {"agents", 6, 7}, {"solver", 6, 7},
+    {"multiturn", 9, 7}, {"multi", 5, 7}, {"dialogue", 8, 7}, {"dialog", 6, 7},
+    {"conversation", 12, 7}, {"environment", 11, 7}, {"env", 3, 7}, {"trajectory", 10, 7},
+    {"rollout", 7, 7}, {"repl", 4, 7}, {"browser", 7, 7}, {"computer", 8, 7},
+    // Band 8 (ARCH)
+    {"distributed", 11, 8}, {"parallel", 8, 8}, {"fsdp", 4, 8}, {"deepspeed", 9, 8},
+    {"megatron", 8, 8}, {"tensor", 6, 8}, {"pipeline", 8, 8}, {"expert", 6, 8},
+    {"cuda", 4, 8}, {"ggml", 4, 8}, {"backend", 7, 8}, {"arch", 4, 8},
+    {"topology", 8, 8}, {"allreduce", 9, 8}, {"nccl", 4, 8}, {"kvcache", 7, 8},
+    {"kv", 2, 8}, {"pagedattn", 9, 8}, {"paged", 5, 8}, {"kernel", 6, 8}, {"kernels", 7, 8},
+    // Band 9 (DOMAIN)
+    {"scaling", 7, 9}, {"chinchilla", 10, 9}, {"curriculum", 10, 9}, {"midtrain", 8, 9},
+    {"pretrain", 8, 9}, {"posttrain", 9, 9}, {"scheduler", 9, 9}, {"schedule", 8, 9},
+    {"lr", 2, 9}, {"abstract", 8, 9}, {"overview", 8, 9}, {"theory", 6, 9},
+    {"annealing", 9, 9}, {"anneal", 6, 9},
+    // Band 10 (PROCESS) -- licens\w* handled by prefix guard
+    {"license", 7, 10}, {"pii", 3, 10}, {"privacy", 7, 10}, {"safety", 6, 10},
+    {"redteam", 7, 10}, {"red", 3, 10}, {"guardrail", 9, 10}, {"policy", 6, 10},
+    {"governance", 10, 10}, {"ethics", 6, 10}, {"datasheet", 9, 10}, {"dataset", 7, 10},
+    {"model", 5, 10}, {"security", 8, 10}, {"contributing", 12, 10}, {"readme", 6, 10},
+    // Band 11 (DEVOPS) -- reproduc\w* handled by prefix guard
+    {"checkpoint", 10, 11}, {"ckpt", 4, 11}, {"dockerfile", 10, 11}, {"docker", 6, 11},
+    {"slurm", 5, 11}, {"k8s", 3, 11}, {"helm", 4, 11}, {"ci", 2, 11},
+    {"github", 6, 11}, {"workflow", 8, 11}, {"makefile", 8, 11}, {"cmake", 5, 11},
+    {"setup", 5, 11}, {"pyproject", 9, 11}, {"script", 6, 11}, {"scripts", 7, 11},
+    {"infra", 5, 11}, {"cluster", 7, 11}, {"deploy", 6, 11},
+};
+
+struct PathSegSlot {
+    uint32_t hash;
+    uint16_t mask;
+    uint16_t entry_idx; // index into kPathFirstSegs
+    uint8_t len;        // 0 = empty
+};
+
+static constexpr size_t kPathSegTblSize = 512u;
+static constexpr size_t kPathSegTblMask = kPathSegTblSize - 1u;
+
+struct PathSegHashTable {
+    PathSegSlot slots[kPathSegTblSize]{};
+};
+
+constexpr bool cstr_eq_len(const char* a, const char* b, size_t n) noexcept {
+    for (size_t i = 0; i < n; ++i) {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
+static constexpr PathSegHashTable kPathSegTbl = []() constexpr {
+    PathSegHashTable tbl{};
+    constexpr size_t kN = sizeof(kPathFirstSegs) / sizeof(kPathFirstSegs[0]);
+    for (size_t i = 0; i < kN; ++i) {
+        const auto& e = kPathFirstSegs[i];
+        uint32_t h = fnv1a_32_cstr(e.seg, e.len);
+        size_t slot = static_cast<size_t>(h) & kPathSegTblMask;
+        bool merged = false;
+        while (tbl.slots[slot].len != 0u) {
+            auto& s = tbl.slots[slot];
+            if (s.hash == h && s.len == e.len && cstr_eq_len(kPathFirstSegs[s.entry_idx].seg, e.seg, e.len)) {
+                s.mask |= static_cast<uint16_t>(1u << e.band_idx);
+                merged = true;
+                break;
+            }
+            slot = (slot + 1u) & kPathSegTblMask;
+        }
+        if (!merged) {
+            tbl.slots[slot] = PathSegSlot{h, static_cast<uint16_t>(1u << e.band_idx), static_cast<uint16_t>(i), e.len};
+        }
+    }
+    return tbl;
+}();
+
+static_assert([]() constexpr {
+    constexpr size_t kN = sizeof(kPathFirstSegs) / sizeof(kPathFirstSegs[0]);
+    for (size_t i = 0; i < kN; ++i) {
+        const auto& e = kPathFirstSegs[i];
+        if (e.len < 2u || e.len > 13u) return false;
+        uint32_t h = fnv1a_32_cstr(e.seg, e.len);
+        size_t slot = static_cast<size_t>(h) & kPathSegTblMask;
+        bool ok = false;
+        while (kPathSegTbl.slots[slot].len != 0u) {
+            const auto& s = kPathSegTbl.slots[slot];
+            if (s.hash == h && s.len == e.len && cstr_eq_len(kPathFirstSegs[s.entry_idx].seg, e.seg, e.len)) {
+                ok = (s.mask & (1u << e.band_idx)) != 0u;
+                break;
+            }
+            slot = (slot + 1u) & kPathSegTblMask;
+        }
+        if (!ok) return false;
+    }
+    return true;
+}(), "kPathSegTbl compile-time verification failed");
+
+inline uint16_t lookup_path_seg_mask(const uint8_t* p, size_t len, uint32_t h) noexcept {
+    uint16_t m = 0u;
+    if (len >= 2u && len <= 13u) {
+        size_t slot = static_cast<size_t>(h) & kPathSegTblMask;
+        while (true) {
+            const PathSegSlot& s = kPathSegTbl.slots[slot];
+            if (s.len == 0u) break;
+            if (s.hash == h && s.len == len &&
+                prism::rt::mem_cmp(kPathFirstSegs[s.entry_idx].seg, p, len) == 0) {
+                m = s.mask;
+                break;
+            }
+            slot = (slot + 1u) & kPathSegTblMask;
+        }
+    }
+    if (len >= 5u) {
+        const uint8_t c0 = p[0];
+        if (c0 == 'q' && prism::rt::mem_cmp(p, "quant", 5) == 0) m |= (1u << 2);
+        else if (c0 == 'l' && len >= 6u && prism::rt::mem_cmp(p, "licens", 6) == 0) m |= (1u << 10);
+        else if (c0 == 't' && len >= 7u && prism::rt::mem_cmp(p, "tokeniz", 7) == 0) m |= (1u << 2);
+        else if (c0 == 'r' && len >= 8u && prism::rt::mem_cmp(p, "reproduc", 8) == 0) m |= (1u << 11);
+    }
+    return m;
+}
+
 inline void count_all_path_hits(ByteSpan folded, uint32_t out_hits[12]) noexcept {
     prism::rt::mem_set(out_hits, 0, 12u * sizeof(uint32_t));
     if (folded.len == 0) return;
+    const uint8_t* p = folded.ptr;
+    const size_t n = folded.len;
     size_t next_pos[12] = {0};
-    {
-        uint16_t m0 = path_first_byte_mask(folded.ptr[0]);
-        uint16_t m1 = (is_path_delim(folded.ptr[0]) && folded.len > 1u) ? path_first_byte_mask(folded.ptr[1]) : 0u;
-        uint16_t m = m0 | m1;
-        while (m) {
-            int idx = __builtin_ctz(m);
-            m &= static_cast<uint16_t>(m - 1u);
-            if (m0 & (1u << idx)) {
-                size_t end = match_path_inner(folded.ptr, folded.len, 0u, idx);
-                if (end > 0u) { ++out_hits[idx]; next_pos[idx] = end; continue; }
-            }
-            if (m1 & (1u << idx)) {
-                size_t end = match_path_inner(folded.ptr, folded.len, 1u, idx);
-                if (end > 1u) { ++out_hits[idx]; next_pos[idx] = end; }
-            }
+
+    auto eval_seg = [&](size_t pos_check, size_t inner, size_t seg_len, uint32_t h) noexcept {
+        uint16_t m = 0u;
+        if (seg_len == 0u) {
+            if (inner < n && p[inner] == '_') m = (1u << 0);
+        } else {
+            m = lookup_path_seg_mask(p + inner, seg_len, h);
         }
-    }
-    for (size_t pos = 1u; pos + 1u < folded.len; ++pos) {
-        if (!is_path_delim(folded.ptr[pos])) continue;
-        size_t inner = pos + 1u;
-        uint16_t m = path_first_byte_mask(folded.ptr[inner]);
         while (m) {
             int idx = __builtin_ctz(m);
             m &= static_cast<uint16_t>(m - 1u);
-            if (pos < next_pos[idx]) continue;
-            size_t end = match_path_inner(folded.ptr, folded.len, inner, idx);
+            if (pos_check < next_pos[idx]) continue;
+            size_t end = match_path_inner(p, n, inner, idx);
             if (end > inner) {
                 ++out_hits[idx];
                 next_pos[idx] = end;
             }
+        }
+    };
+
+    size_t seg_start = 0u;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0u; i <= n; ++i) {
+        if (i == n || is_path_delim(p[i])) {
+            size_t seg_len = i - seg_start;
+            if (seg_start < n) {
+                size_t pos_check = (seg_start > 1u) ? (seg_start - 1u) : 0u;
+                eval_seg(pos_check, seg_start, seg_len, h);
+            }
+            seg_start = i + 1u;
+            h = 2166136261u;
+        } else {
+            h = (h ^ p[i]) * 16777619u;
         }
     }
 }
@@ -669,7 +1117,8 @@ inline PrismStatus infer_llm_band_one_scratch(
     ByteSpan title,
     ByteSpan vertex_hint,
     LlmBandScratch& sc,
-    uint8_t* out_band_id
+    uint8_t* out_band_id,
+    const uint32_t* precomputed_src_cc = nullptr
 ) noexcept {
     if (!out_band_id) return PRISM_ERR_INVALID_ARG;
     const uint32_t* ph_ptr = nullptr;
@@ -707,19 +1156,25 @@ inline PrismStatus infer_llm_band_one_scratch(
     }
 
     if (has_title) {
-        uint32_t tc[12] = {0};
-        PrismStatus st = count_llm_content_hits_scratch(title, tc, 0, sc.low);
-        if (st != PRISM_OK) return st;
+        if (!title.ptr) return PRISM_ERR_INVALID_ARG;
         if (!fold_utf8(title, sc.t_fold)) return PRISM_ERR_NOMEM;
+        ByteSpan tf{sc.t_fold.data, sc.t_fold.len};
+        uint32_t tc[12] = {0};
+        count_llm_content_hits_folded(tf, tc);
         uint32_t tp[12] = {0};
-        count_all_path_hits(ByteSpan{sc.t_fold.data, sc.t_fold.len}, tp);
+        count_all_path_hits(tf, tp);
         for (int idx = 0; idx < 12; ++idx) {
             uint32_t th = tc[idx] + tp[idx];
             if (th > 0) scores[idx] += title_w * (th > 3u ? 3u : th);
         }
     }
 
-    if (src.len > 0) {
+    if (precomputed_src_cc != nullptr) {
+        for (int idx = 0; idx < 12; ++idx) {
+            uint32_t c = precomputed_src_cc[idx];
+            if (c > 0) scores[idx] += (c > 6u ? 6u : c);
+        }
+    } else if (src.len > 0) {
         uint32_t cc[12] = {0};
         PrismStatus st = count_llm_content_hits_scratch(src, cc, 3500u, sc.low);
         if (st != PRISM_OK) return st;
@@ -733,6 +1188,10 @@ inline PrismStatus infer_llm_band_one_scratch(
         if (scores[idx] > best) best = scores[idx];
     }
     if (best == 0) {
+        if (vertex_hint.len == 0) {
+            *out_band_id = PRISM_BAND_MODEL;
+            return PRISM_OK;
+        }
         // UTF-8 code-point aware trim + plain lowercase (NO _RE_ICASE_NONASCII_TRANS;
         // matches Python `vertex_hint.strip().lower() in ("eval", "dataset")`).
         sc.vh.clear();

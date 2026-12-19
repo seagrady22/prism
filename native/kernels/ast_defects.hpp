@@ -4349,7 +4349,8 @@ inline PrismStatus scan_python_defects_tape_batch_ex(
     size_t tape_count,
     size_t max_findings,
     PrismDefectBatchOut* out,
-    uint8_t* out_file_status
+    uint8_t* out_file_status,
+    bool trusted_tapes = false
 ) noexcept {
     if (!out || out->struct_size < sizeof(PrismDefectBatchOut)) {
         return out ? PRISM_ERR_ABI_MISMATCH : PRISM_ERR_INVALID_ARG;
@@ -4376,11 +4377,11 @@ inline PrismStatus scan_python_defects_tape_batch_ex(
             ByteSpan{tapes[b].path.ptr, tapes[b].path.len}) < 0;
     });
     bool any_depth_fallback = false;
+    TapeView tv;
     for (size_t oi = 0; oi < order.len; ++oi) {
         uint32_t fi = order.data[oi];
-        TapeView tv;
         bool tv_oom = false;
-        if (!tv.init(&tapes[fi], &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
+        if (!tv.init_ex(&tapes[fi], !trusted_tapes, true, &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
         DefectFlow flow(tv, fi, raw, pool);
         if (!flow.run_prescan()) {
             if (flow.depth_exceeded && !flow.oom) {

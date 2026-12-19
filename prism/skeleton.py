@@ -32,6 +32,7 @@ import ast
 import hashlib
 import math
 import re
+import struct
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
@@ -368,6 +369,31 @@ def _extract_python_skeleton_native(
     return tuple(evs)
 
 
+_SKEL_ITEM_STRUCT_CACHE: tuple[struct.Struct, int] | None = None
+_SKEL_ITEM_STRUCT_CHECKED = False
+
+
+def _get_skel_item_struct() -> tuple[struct.Struct, int] | None:
+    global _SKEL_ITEM_STRUCT_CACHE, _SKEL_ITEM_STRUCT_CHECKED
+    if _SKEL_ITEM_STRUCT_CHECKED:
+        return _SKEL_ITEM_STRUCT_CACHE
+    _SKEL_ITEM_STRUCT_CHECKED = True
+    import ctypes
+    from prism._native_loader import PrismSkelItem
+
+    st = struct.Struct("@6I4B8Idd")
+    sz = ctypes.sizeof(PrismSkelItem)
+    if (
+        st.size == sz
+        and PrismSkelItem.event_id_off.offset == 28
+        and PrismSkelItem.terms_len.offset == 56
+        and PrismSkelItem.novelty_crest.offset == st.size - 16
+        and PrismSkelItem.section_progress.offset == st.size - 8
+    ):
+        _SKEL_ITEM_STRUCT_CACHE = (st, sz)
+    return _SKEL_ITEM_STRUCT_CACHE
+
+
 def _materialize_skel_batch(
     out: Any,
     path: str,
@@ -379,52 +405,101 @@ def _materialize_skel_batch(
     cnt = int(out.count)
     if cnt == 0:
         return ()
+    items = out.items
+    if not items:
+        return None
     sbuf_ptr = out.str_buf
     slen = int(out.str_len)
     raw = ctypes.string_at(sbuf_ptr, slen) if (sbuf_ptr and slen > 0) else b""
-    items = out.items
     evs: list[SkeletonEvent] = []
     llm_list: list[str] | None = [] if out_llm_bands is not None else None
     llm_ok = True
     _ev_cls = SkeletonEvent
     _band_names = SE_BAND_NAMES
     _empty_fs: frozenset[str] = frozenset()
+    _append_ev = evs.append
+    _append_llm = llm_list.append if llm_list is not None else None
+    fast = _get_skel_item_struct()
     try:
-        for i in range(cnt):
-            it = items[i]
-            eid = raw[it.event_id_off : it.event_id_off + it.event_id_len].decode("utf-8")
-            kind = raw[it.kind_off : it.kind_off + it.kind_len].decode("utf-8")
-            sig = raw[it.sig_off : it.sig_off + it.sig_len].decode("utf-8")
-            tlen = it.terms_len
-            if tlen:
-                terms_s = raw[it.terms_off : it.terms_off + tlen].decode("utf-8")
-                terms = frozenset(terms_s.split("\n"))
+        if fast is not None:
+            st, isz = fast
+            ibytes = ctypes.string_at(ctypes.addressof(items.contents), cnt * isz)
+            if raw.isascii():
+                raw_s = raw.decode("ascii")
+                for (
+                    sl, el, rtok, stok, atok, ftok,
+                    bid, r0, _r1, _r2,
+                    eid_off, eid_len, kind_off, kind_len,
+                    sig_off, sig_len, terms_off, terms_len,
+                    crest, prog,
+                ) in st.iter_unpack(ibytes):
+                    eid = raw_s[eid_off : eid_off + eid_len]
+                    kind = raw_s[kind_off : kind_off + kind_len]
+                    sig = raw_s[sig_off : sig_off + sig_len]
+                    terms = frozenset(raw_s[terms_off : terms_off + terms_len].split("\n")) if terms_len else _empty_fs
+                    if _append_llm is not None and llm_ok:
+                        if 1 <= r0 <= 12:
+                            _append_llm(_band_names[r0 - 1])
+                        else:
+                            llm_ok = False
+                    _append_ev(
+                        _ev_cls(
+                            eid, path, sl, el, kind, _band_names[bid], sig,
+                            rtok, stok, atok, crest, prog, ftok, "mid", terms, 0,
+                        )
+                    )
             else:
-                terms = _empty_fs
-            if llm_list is not None and llm_ok:
-                r0 = it.reserved[0]
-                if 1 <= r0 <= 12:
-                    llm_list.append(_band_names[r0 - 1])
+                for (
+                    sl, el, rtok, stok, atok, ftok,
+                    bid, r0, _r1, _r2,
+                    eid_off, eid_len, kind_off, kind_len,
+                    sig_off, sig_len, terms_off, terms_len,
+                    crest, prog,
+                ) in st.iter_unpack(ibytes):
+                    eid = raw[eid_off : eid_off + eid_len].decode("utf-8")
+                    kind = raw[kind_off : kind_off + kind_len].decode("utf-8")
+                    sig = raw[sig_off : sig_off + sig_len].decode("utf-8")
+                    terms = (
+                        frozenset(raw[terms_off : terms_off + terms_len].decode("utf-8").split("\n"))
+                        if terms_len
+                        else _empty_fs
+                    )
+                    if _append_llm is not None and llm_ok:
+                        if 1 <= r0 <= 12:
+                            _append_llm(_band_names[r0 - 1])
+                        else:
+                            llm_ok = False
+                    _append_ev(
+                        _ev_cls(
+                            eid, path, sl, el, kind, _band_names[bid], sig,
+                            rtok, stok, atok, crest, prog, ftok, "mid", terms, 0,
+                        )
+                    )
+        else:
+            for i in range(cnt):
+                it = items[i]
+                eid = raw[it.event_id_off : it.event_id_off + it.event_id_len].decode("utf-8")
+                kind = raw[it.kind_off : it.kind_off + it.kind_len].decode("utf-8")
+                sig = raw[it.sig_off : it.sig_off + it.sig_len].decode("utf-8")
+                tlen = it.terms_len
+                if tlen:
+                    terms_s = raw[it.terms_off : it.terms_off + tlen].decode("utf-8")
+                    terms = frozenset(terms_s.split("\n"))
                 else:
-                    llm_ok = False
-            evs.append(
-                _ev_cls(
-                    event_id=eid,
-                    path=path,
-                    start_line=int(it.start_line),
-                    end_line=int(it.end_line),
-                    kind=kind,
-                    band=_band_names[it.band_id],
-                    signature=sig,
-                    raw_tokens=int(it.raw_tokens),
-                    stub_tokens=int(it.stub_tokens),
-                    addr_tokens=int(it.addr_tokens),
-                    novelty_crest=float(it.novelty_crest),
-                    section_progress=float(it.section_progress),
-                    full_tokens=int(it.full_tokens),
-                    body_terms=terms,
+                    terms = _empty_fs
+                if _append_llm is not None and llm_ok:
+                    r0 = it.reserved[0]
+                    if 1 <= r0 <= 12:
+                        _append_llm(_band_names[r0 - 1])
+                    else:
+                        llm_ok = False
+                _append_ev(
+                    _ev_cls(
+                        eid, path, int(it.start_line), int(it.end_line), kind, _band_names[it.band_id], sig,
+                        int(it.raw_tokens), int(it.stub_tokens), int(it.addr_tokens),
+                        float(it.novelty_crest), float(it.section_progress), int(it.full_tokens), "mid", terms, 0,
+                    )
                 )
-            )
     except (UnicodeDecodeError, IndexError):
         return None
     if out_llm_bands is not None and llm_list is not None and llm_ok and len(llm_list) == cnt:
@@ -510,6 +585,8 @@ def _extract_python_skeletons_from_fused(
     lib = get_stage4_lib()
     m = len(py_paths)
     if lib is None or m == 0 or not hasattr(lib, "prism_batch_extract_skeleton"):
+        if out_llm_bands is not None and want_llm_bands:
+            out_llm_bands.clear()
         return {}
     bsz = ctypes.sizeof(PrismSkelBatchOut)
     out_arr = (PrismSkelBatchOut * m)()
@@ -519,11 +596,16 @@ def _extract_python_skeletons_from_fused(
     opts = (SKEL_OPT_COMPUTE_TERMS if compute_terms else 0) | (SKEL_OPT_LLM_BAND if want_llm_bands else 0)
     st = lib.prism_batch_extract_skeleton(py_batch, opts, out_arr, status_arr)
     if st != PRISM_OK:
+        if want_llm_bands and out_llm_bands is not None:
+            out_llm_bands.clear()
         lib.prism_free_skel_batches(out_arr, m)
         return {}
     try:
         res: dict[str, tuple[SkeletonEvent, ...]] = {}
         lmap = out_llm_bands if want_llm_bands else None
+        if lmap is not None:
+            for p in py_paths:
+                lmap.pop(p, None)
         for i in range(m):
             if status_arr[i] != 0:
                 continue

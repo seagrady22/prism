@@ -436,23 +436,48 @@ inline PrismStatus extract_doc_first_line(ByteSpan doc, bool is_module_doc, Buf<
 // ---------------- Emitter ----------------
 
 struct StrInternMap {
-    struct Entry { uint64_t hash; uint32_t sid; uint8_t used; };
+    struct Entry { uint64_t hash; uint32_t sid; uint32_t gen; };
     Entry* table = nullptr;
     size_t cap = 0;
     size_t count = 0;
+    uint32_t cur_gen = 0;
 
     ~StrInternMap() noexcept { if (table) prism::rt::free_bytes(table); }
 
+    bool reset_gen(size_t init_cap = 256u) noexcept {
+        count = 0;
+        if (cap == 0) {
+            size_t ncap = 64u;
+            while (ncap < init_cap) {
+                if (ncap > (static_cast<size_t>(-1) / 2u)) return false;
+                ncap <<= 1u;
+            }
+            if (ncap > static_cast<size_t>(-1) / sizeof(Entry)) return false;
+            table = static_cast<Entry*>(prism::rt::alloc_bytes(ncap * sizeof(Entry)));
+            if (!table) return false;
+            prism::rt::mem_set(table, 0, ncap * sizeof(Entry));
+            cap = ncap;
+            cur_gen = 1u;
+            return true;
+        }
+        ++cur_gen;
+        if (cur_gen == 0u) {
+            prism::rt::mem_set(table, 0, cap * sizeof(Entry));
+            cur_gen = 1u;
+        }
+        return true;
+    }
+
     bool grow(size_t ncap) noexcept {
-        if (ncap == 0 || ncap > static_cast<size_t>(-1) / sizeof(Entry)) return false;
+        if (ncap == 0 || (ncap & (ncap - 1u)) != 0u || ncap > static_cast<size_t>(-1) / sizeof(Entry)) return false;
         Entry* nt = static_cast<Entry*>(prism::rt::alloc_bytes(ncap * sizeof(Entry)));
         if (!nt) return false;
         prism::rt::mem_set(nt, 0, ncap * sizeof(Entry));
         size_t mask = ncap - 1u;
         for (size_t i = 0; i < cap; ++i) {
-            if (!table[i].used) continue;
+            if (table[i].gen != cur_gen) continue;
             size_t slot = static_cast<size_t>(table[i].hash) & mask;
-            while (nt[slot].used) slot = (slot + 1u) & mask;
+            while (nt[slot].gen == cur_gen) slot = (slot + 1u) & mask;
             nt[slot] = table[i];
         }
         if (table) prism::rt::free_bytes(table);
@@ -462,14 +487,16 @@ struct StrInternMap {
     }
 
     PrismStatus intern(ByteSpan s, OwnedPrismTape& out, uint32_t* out_id) noexcept {
-        if (cap == 0 || (count + 1u) * 10u >= cap * 7u) {
-            size_t ncap = cap ? (cap * 2u) : 64u;
-            if (!grow(ncap)) return PRISM_ERR_NOMEM;
+        if (cap == 0 || cur_gen == 0u) {
+            if (!reset_gen(256u)) return PRISM_ERR_NOMEM;
+        } else if ((count + 1u) * 10u >= cap * 7u) {
+            size_t ncap = cap * 2u;
+            if (ncap <= cap || !grow(ncap)) return PRISM_ERR_NOMEM;
         }
         uint64_t h = prism::ds::fnv1a_bytes(s.ptr, s.len);
         size_t mask = cap - 1u;
         size_t slot = static_cast<size_t>(h) & mask;
-        while (table[slot].used) {
+        while (table[slot].gen == cur_gen) {
             if (table[slot].hash == h) {
                 uint32_t sid = table[slot].sid;
                 uint32_t a = out.str_offsets.data[sid];
@@ -497,27 +524,66 @@ struct StrInternMap {
             out.str_bytes.len = old + s.len;
         }
         if (!out.str_offsets.push(static_cast<uint32_t>(out.str_bytes.len))) return PRISM_ERR_NOMEM;
-        table[slot] = Entry{h, static_cast<uint32_t>(id), 1u};
+        table[slot] = Entry{h, static_cast<uint32_t>(id), cur_gen};
         ++count;
         *out_id = static_cast<uint32_t>(id);
         return PRISM_OK;
     }
 };
 
+struct TapeEmitScratch {
+    StrInternMap str_map;
+    Buf<uint8_t> elif_marks;
+    Buf<PyEdge> edge_stack;
+    Buf<uint8_t> tmp_unp;
+    Buf<uint8_t> tmp_doc;
+    Buf<uint8_t> tmp_dt;
+    Buf<uint8_t> tmp_db;
+};
+
 struct TapeEmitter {
     OwnedPrismTape& out;
+    TapeEmitScratch& sc;
     bool inc_defects = false;
     bool inc_skeleton = false;
     bool py310_unparse = false;
     int max_py_minor = 15;
-    StrInternMap str_map;
-    Buf<uint8_t> elif_marks;
+    size_t node_cap_ready = 0u;
 
-    TapeEmitter(OwnedPrismTape& o, bool d, bool s, bool p310 = false, int py_minor = 15) noexcept
-        : out(o), inc_defects(d), inc_skeleton(s), py310_unparse(p310), max_py_minor(py_minor) {}
+    struct EdgeFrame {
+        Buf<PyEdge>& s;
+        size_t base;
+        explicit EdgeFrame(Buf<PyEdge>& st) noexcept : s(st), base(st.len) {}
+        ~EdgeFrame() noexcept { s.len = base; }
+    };
+
+    TapeEmitter(OwnedPrismTape& o, TapeEmitScratch& scratch, bool d, bool s, bool p310 = false, int py_minor = 15) noexcept
+        : out(o), sc(scratch), inc_defects(d), inc_skeleton(s), py310_unparse(p310), max_py_minor(py_minor) {}
+
+    bool ensure_node_cap(size_t need) noexcept {
+        if (need <= node_cap_ready) return true;
+        if (!out.kinds.reserve(need) || !out.node_flags.reserve(need) ||
+            !out.lineno.reserve(need) || !out.end_lineno.reserve(need) ||
+            !out.name_str.reserve(need) || !out.aux_str.reserve(need) ||
+            !out.extra_u32.reserve(need) || !out.first_child.reserve(need) ||
+            !out.child_count.reserve(need)) {
+            return false;
+        }
+        size_t m = out.kinds.cap;
+        if (out.node_flags.cap < m) m = out.node_flags.cap;
+        if (out.lineno.cap < m) m = out.lineno.cap;
+        if (out.end_lineno.cap < m) m = out.end_lineno.cap;
+        if (out.name_str.cap < m) m = out.name_str.cap;
+        if (out.aux_str.cap < m) m = out.aux_str.cap;
+        if (out.extra_u32.cap < m) m = out.extra_u32.cap;
+        if (out.first_child.cap < m) m = out.first_child.cap;
+        if (out.child_count.cap < m) m = out.child_count.cap;
+        node_cap_ready = m;
+        return true;
+    }
 
     PrismStatus intern(ByteSpan s, uint32_t* out_id) noexcept {
-        return str_map.intern(s, out, out_id);
+        return sc.str_map.intern(s, out, out_id);
     }
 
     PrismStatus add_meta(uint32_t nid, uint8_t mkind, ByteSpan txt) noexcept {
@@ -534,38 +600,53 @@ struct TapeEmitter {
 
     PrismStatus alloc_node(uint8_t kind, uint16_t flags, uint32_t ln, uint32_t eln,
                            uint32_t nstr, uint32_t astr, uint32_t ext, uint32_t* out_id) noexcept {
-        if (out.kinds.len >= 0xFFFFFFFEu) return PRISM_ERR_OVERFLOW;
-        uint32_t id = static_cast<uint32_t>(out.kinds.len);
-        if (!out.kinds.push(kind) || !out.node_flags.push(flags) ||
-            !out.lineno.push(ln) || !out.end_lineno.push(eln) ||
-            !out.name_str.push(nstr) || !out.aux_str.push(astr) ||
-            !out.extra_u32.push(ext) || !out.first_child.push(0u) ||
-            !out.child_count.push(0u)) {
+        const size_t id = out.kinds.len;
+        if (id >= 0xFFFFFFFEu) return PRISM_ERR_OVERFLOW;
+        if (id >= node_cap_ready && !ensure_node_cap(id + 1u)) {
             return PRISM_ERR_NOMEM;
         }
-        *out_id = id;
+        out.kinds.data[id] = kind;
+        out.node_flags.data[id] = flags;
+        out.lineno.data[id] = ln;
+        out.end_lineno.data[id] = eln;
+        out.name_str.data[id] = nstr;
+        out.aux_str.data[id] = astr;
+        out.extra_u32.data[id] = ext;
+        out.first_child.data[id] = 0u;
+        out.child_count.data[id] = 0u;
+        const size_t nlen = id + 1u;
+        out.kinds.len = nlen;
+        out.node_flags.len = nlen;
+        out.lineno.len = nlen;
+        out.end_lineno.len = nlen;
+        out.name_str.len = nlen;
+        out.aux_str.len = nlen;
+        out.extra_u32.len = nlen;
+        out.first_child.len = nlen;
+        out.child_count.len = nlen;
+        *out_id = static_cast<uint32_t>(id);
         return PRISM_OK;
     }
 
-    PrismStatus commit_children(uint32_t nid, const Buf<PyEdge>& ch) noexcept {
-        if (out.edge_nodes.len > 0xFFFFFFFFu || ch.len > 0xFFFFFFFFu ||
-            out.edge_nodes.len + ch.len > 0xFFFFFFFFu) {
+    PrismStatus commit_children_arr(uint32_t nid, const PyEdge* arr, size_t cnt) noexcept {
+        if (out.edge_nodes.len > 0xFFFFFFFFu || cnt > 0xFFFFFFFFu ||
+            out.edge_nodes.len + cnt > 0xFFFFFFFFu) {
             return PRISM_ERR_OVERFLOW;
         }
         uint32_t fc = static_cast<uint32_t>(out.edge_nodes.len);
         out.first_child.data[nid] = fc;
-        out.child_count.data[nid] = static_cast<uint32_t>(ch.len);
-        if (ch.len > 0) {
+        out.child_count.data[nid] = static_cast<uint32_t>(cnt);
+        if (cnt > 0) {
             size_t old = out.edge_nodes.len;
-            if (!out.edge_nodes.reserve(old + ch.len) || !out.edge_roles.reserve(old + ch.len)) {
+            if (!out.edge_nodes.reserve(old + cnt) || !out.edge_roles.reserve(old + cnt)) {
                 return PRISM_ERR_NOMEM;
             }
-            for (size_t i = 0; i < ch.len; ++i) {
-                out.edge_nodes.data[old + i] = ch.data[i].child;
-                out.edge_roles.data[old + i] = ch.data[i].role;
+            for (size_t i = 0; i < cnt; ++i) {
+                out.edge_nodes.data[old + i] = arr[i].child;
+                out.edge_roles.data[old + i] = arr[i].role;
             }
-            out.edge_nodes.len = old + ch.len;
-            out.edge_roles.len = old + ch.len;
+            out.edge_nodes.len = old + cnt;
+            out.edge_roles.len = old + cnt;
         }
         return PRISM_OK;
     }
@@ -1228,12 +1309,26 @@ struct TapeEmitter {
         PrismStatus st = alloc_node(n.kind, nf, n.line, n.end_line, nstr, astr, ext, &out_nid);
         if (st != PRISM_OK) return st;
 
-        Buf<PyEdge> ch;
+        // Fast leaf exit for the ~55% of AST nodes with zero children and no post-node metadata
+        if (n.edge_count == 0u &&
+            (n.kind == PRISM_AST_NAME ||
+             (n.kind == PRISM_AST_CONSTANT && !in_ann) ||
+             n.kind == PRISM_AST_CMP_OP ||
+             n.kind == PRISM_AST_ALIAS ||
+             n.kind == PRISM_AST_PASS ||
+             n.kind == PRISM_AST_BREAK ||
+             n.kind == PRISM_AST_CONTINUE)) {
+            out.first_child.data[out_nid] = static_cast<uint32_t>(out.edge_nodes.len);
+            *out_id = out_nid;
+            return PRISM_OK;
+        }
+
+        EdgeFrame ef(sc.edge_stack);
         auto emit_child = [&](uint32_t cid, uint8_t role, bool c_in_ann, int c_ann_d, bool c_skel, uint32_t* got = nullptr) noexcept -> PrismStatus {
             uint32_t oc = 0u;
             PrismStatus es = emit_node(A, cid, c_in_ann, c_ann_d, c_skel, &oc, rec_depth + 1);
             if (es != PRISM_OK) return es;
-            if (!ch.push(PyEdge{oc, role})) return PRISM_ERR_NOMEM;
+            if (!sc.edge_stack.push(PyEdge{oc, role})) return PRISM_ERR_NOMEM;
             if (got) *got = oc;
             return PRISM_OK;
         };
@@ -1253,10 +1348,10 @@ struct TapeEmitter {
                     st = emit_child(e.child, e.role, false, 0, false, &dc);
                     if (st != PRISM_OK) return st;
                     if (inc_skeleton && skel_stmt) {
-                        Buf<uint8_t> ub;
-                        st = unparse_node(A, e.child, 0, ub);
+                        sc.tmp_unp.clear();
+                        st = unparse_node(A, e.child, 0, sc.tmp_unp);
                         if (st != PRISM_OK) return st;
-                        st = add_meta(dc, PRISM_META_UNPARSE, ByteSpan{ub.data, ub.len});
+                        st = add_meta(dc, PRISM_META_UNPARSE, ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len});
                         if (st != PRISM_OK) return st;
                     }
                 } else if (e.role == PRISM_ROLE_RETURNS) {
@@ -1264,10 +1359,10 @@ struct TapeEmitter {
                     st = emit_child(e.child, e.role, inc_defects, 0, false, &rc);
                     if (st != PRISM_OK) return st;
                     if (inc_skeleton && skel_stmt) {
-                        Buf<uint8_t> ub;
-                        st = unparse_node(A, e.child, 0, ub);
+                        sc.tmp_unp.clear();
+                        st = unparse_node(A, e.child, 0, sc.tmp_unp);
                         if (st != PRISM_OK) return st;
-                        st = add_meta(rc, PRISM_META_UNPARSE, ByteSpan{ub.data, ub.len});
+                        st = add_meta(rc, PRISM_META_UNPARSE, ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len});
                         if (st != PRISM_OK) return st;
                     }
                 } else if (e.role == PRISM_ROLE_BODY) {
@@ -1281,19 +1376,19 @@ struct TapeEmitter {
             }
             if (inc_skeleton && skel_stmt) {
                 uint32_t ar = first_role_child(A, nid, PRISM_ROLE_PARAM_ARGS);
-                Buf<uint8_t> ab;
-                st = unparse_args(A, ar, ab, 0);
+                sc.tmp_unp.clear();
+                st = unparse_args(A, ar, sc.tmp_unp, 0);
                 if (st != PRISM_OK) return st;
-                st = add_meta(out_nid, PRISM_META_DEF_ARGS_UNP, ByteSpan{ab.data, ab.len});
+                st = add_meta(out_nid, PRISM_META_DEF_ARGS_UNP, ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len});
                 if (st != PRISM_OK) return st;
                 if (first_body != PRISM_NONE_U32 && A.nodes.data[first_body].kind == PRISM_AST_EXPR) {
                     uint32_t bv = first_role_child(A, first_body, PRISM_ROLE_VALUE);
                     if (bv != PRISM_NONE_U32 && A.nodes.data[bv].kind == PRISM_AST_CONSTANT &&
                         (A.nodes.data[bv].flags & PYF_CONST_STR)) {
-                        Buf<uint8_t> db;
-                        st = extract_doc_first_line(A.str(A.nodes.data[bv].s1_off, A.nodes.data[bv].s1_len), false, db);
+                        sc.tmp_doc.clear();
+                        st = extract_doc_first_line(A.str(A.nodes.data[bv].s1_off, A.nodes.data[bv].s1_len), false, sc.tmp_doc);
                         if (st != PRISM_OK) return st;
-                        st = add_meta(out_nid, PRISM_META_DOC_FIRST, ByteSpan{db.data, db.len});
+                        st = add_meta(out_nid, PRISM_META_DOC_FIRST, ByteSpan{sc.tmp_doc.data, sc.tmp_doc.len});
                         if (st != PRISM_OK) return st;
                     }
                 }
@@ -1307,10 +1402,10 @@ struct TapeEmitter {
                     st = emit_child(e.child, e.role, false, 0, false, &cc);
                     if (st != PRISM_OK) return st;
                     if (inc_skeleton && skel_stmt) {
-                        Buf<uint8_t> ub;
-                        st = unparse_node(A, e.child, 0, ub);
+                        sc.tmp_unp.clear();
+                        st = unparse_node(A, e.child, 0, sc.tmp_unp);
                         if (st != PRISM_OK) return st;
-                        st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{ub.data, ub.len});
+                        st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len});
                         if (st != PRISM_OK) return st;
                     }
                 } else if (e.role == PRISM_ROLE_BODY) {
@@ -1326,10 +1421,10 @@ struct TapeEmitter {
                 uint32_t bv = first_role_child(A, first_body, PRISM_ROLE_VALUE);
                 if (bv != PRISM_NONE_U32 && A.nodes.data[bv].kind == PRISM_AST_CONSTANT &&
                     (A.nodes.data[bv].flags & PYF_CONST_STR)) {
-                    Buf<uint8_t> db;
-                    st = extract_doc_first_line(A.str(A.nodes.data[bv].s1_off, A.nodes.data[bv].s1_len), false, db);
+                    sc.tmp_doc.clear();
+                    st = extract_doc_first_line(A.str(A.nodes.data[bv].s1_off, A.nodes.data[bv].s1_len), false, sc.tmp_doc);
                     if (st != PRISM_OK) return st;
-                    st = add_meta(out_nid, PRISM_META_DOC_FIRST, ByteSpan{db.data, db.len});
+                    st = add_meta(out_nid, PRISM_META_DOC_FIRST, ByteSpan{sc.tmp_doc.data, sc.tmp_doc.len});
                     if (st != PRISM_OK) return st;
                 }
             }
@@ -1341,10 +1436,10 @@ struct TapeEmitter {
                 st = emit_child(e.child, e.role, c_ann, 0, false, &cc);
                 if (st != PRISM_OK) return st;
                 if (inc_skeleton && skel_stmt && (e.role == PRISM_ROLE_TARGET || e.role == PRISM_ROLE_TARGETS)) {
-                    Buf<uint8_t> ub;
-                    st = unparse_node(A, e.child, 0, ub);
+                    sc.tmp_unp.clear();
+                    st = unparse_node(A, e.child, 0, sc.tmp_unp);
                     if (st != PRISM_OK) return st;
-                    st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{ub.data, ub.len});
+                    st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len});
                     if (st != PRISM_OK) return st;
                 }
             }
@@ -1358,27 +1453,28 @@ struct TapeEmitter {
                     // Only need META_UNPARSE on top-level `if __name__ == '__main__':`!
                     const PyNode& tn = A.nodes.data[e.child];
                     if (tn.kind == PRISM_AST_COMPARE && tn.edge_count == 3u) {
-                        Buf<uint8_t> ub;
-                        PrismStatus ust = unparse_node(A, e.child, 0, ub);
+                        sc.tmp_unp.clear();
+                        PrismStatus ust = unparse_node(A, e.child, 0, sc.tmp_unp);
                         if (ust == PRISM_ERR_NOMEM || ust == PRISM_ERR_OVERFLOW) return ust;
-                        if (ust == PRISM_OK && prism::ast_ir::span_eq_cstr(ByteSpan{ub.data, ub.len}, "__name__ == '__main__'")) {
-                            st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{ub.data, ub.len});
+                        if (ust == PRISM_OK && prism::ast_ir::span_eq_cstr(ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len}, "__name__ == '__main__'")) {
+                            st = add_meta(cc, PRISM_META_UNPARSE, ByteSpan{sc.tmp_unp.data, sc.tmp_unp.len});
                             if (st != PRISM_OK) return st;
                         }
                     }
                 }
             }
-            if (inc_defects && elif_marks.data && nid < elif_marks.len && elif_marks.data[nid]) {
+            if (inc_defects && sc.elif_marks.data && nid < sc.elif_marks.len && sc.elif_marks.data[nid]) {
                 uint32_t tst = first_role_child(A, nid, PRISM_ROLE_TEST);
                 if (tst != PRISM_NONE_U32) {
-                    Buf<uint8_t> dt, db;
-                    st = dump_node(A, tst, dt, 0);
+                    sc.tmp_dt.clear();
+                    sc.tmp_db.clear();
+                    st = dump_node(A, tst, sc.tmp_dt, 0);
                     if (st != PRISM_OK) return st;
-                    st = dump_body_stmts(A, nid, db);
+                    st = dump_body_stmts(A, nid, sc.tmp_db);
                     if (st != PRISM_OK) return st;
-                    st = add_meta(out_nid, PRISM_META_DUMP_TEST, ByteSpan{dt.data, dt.len});
+                    st = add_meta(out_nid, PRISM_META_DUMP_TEST, ByteSpan{sc.tmp_dt.data, sc.tmp_dt.len});
                     if (st != PRISM_OK) return st;
-                    st = add_meta(out_nid, PRISM_META_DUMP_BODY, ByteSpan{db.data, db.len});
+                    st = add_meta(out_nid, PRISM_META_DUMP_BODY, ByteSpan{sc.tmp_db.data, sc.tmp_db.len});
                     if (st != PRISM_OK) return st;
                 }
             }
@@ -1394,7 +1490,7 @@ struct TapeEmitter {
                     uint32_t ac = 0u;
                     st = emit_node(sub_arena, sub_root, true, ann_depth + 1, false, &ac, rec_depth + 1);
                     if (st != PRISM_OK) return st;
-                    if (!ch.push(PyEdge{ac, PRISM_ROLE_EVAL_ANN})) return PRISM_ERR_NOMEM;
+                    if (!sc.edge_stack.push(PyEdge{ac, PRISM_ROLE_EVAL_ANN})) return PRISM_ERR_NOMEM;
                 } else {
                     // Fail closed so unsupported valid Python annotations (e.g. t-strings) never masquerade as SyntaxError
                     return PRISM_ERR_UNSUPPORTED;
@@ -1436,17 +1532,16 @@ struct TapeEmitter {
             }
             for (size_t i = spine.len; i > 0; --i) {
                 const BinFrame& bf = spine.data[i - 1u];
-                Buf<PyEdge> bch;
-                if (prev_left_out != PRISM_NONE_U32 && !bch.push(PyEdge{prev_left_out, PRISM_ROLE_LEFT})) {
-                    return PRISM_ERR_NOMEM;
-                }
+                PyEdge bch[2];
+                size_t bcnt = 0;
+                if (prev_left_out != PRISM_NONE_U32) bch[bcnt++] = PyEdge{prev_left_out, PRISM_ROLE_LEFT};
                 if (bf.rhs_py != PRISM_NONE_U32) {
                     uint32_t r_out = 0u;
                     st = emit_node(A, bf.rhs_py, in_ann, ann_depth, false, &r_out, rec_depth + 1);
                     if (st != PRISM_OK) return st;
-                    if (!bch.push(PyEdge{r_out, PRISM_ROLE_RIGHT})) return PRISM_ERR_NOMEM;
+                    bch[bcnt++] = PyEdge{r_out, PRISM_ROLE_RIGHT};
                 }
-                st = commit_children(bf.out_nid, bch);
+                st = commit_children_arr(bf.out_nid, bch, bcnt);
                 if (st != PRISM_OK) return st;
                 prev_left_out = bf.out_nid;
             }
@@ -1469,15 +1564,30 @@ struct TapeEmitter {
             }
         }
 
-        st = commit_children(out_nid, ch);
+        st = commit_children_arr(out_nid, sc.edge_stack.data + ef.base, sc.edge_stack.len - ef.base);
         if (st != PRISM_OK) return st;
         *out_id = out_nid;
         return PRISM_OK;
     }
 
     PrismStatus emit_module(const PyAstArena& A, uint32_t root, uint32_t* out_root) noexcept {
+        if (!sc.str_map.reset_gen(256u)) return PRISM_ERR_NOMEM;
+        sc.edge_stack.clear();
+        if (!sc.edge_stack.reserve(256u)) return PRISM_ERR_NOMEM;
+        if (A.nodes.len > 0) {
+            if (!ensure_node_cap(A.nodes.len)) return PRISM_ERR_NOMEM;
+            if (!out.str_offsets.reserve(A.nodes.len / 4u + 16u)) return PRISM_ERR_NOMEM;
+        }
+        if (A.str_pool.len > 0) {
+            if (!out.str_bytes.reserve(A.str_pool.len / 2u + 64u)) return PRISM_ERR_NOMEM;
+        }
+        if (A.edges.len > 0) {
+            if (!out.edge_nodes.reserve(A.edges.len) || !out.edge_roles.reserve(A.edges.len)) {
+                return PRISM_ERR_NOMEM;
+            }
+        }
         if (inc_defects) {
-            if (!elif_marks.resize_zero(A.nodes.len)) return PRISM_ERR_NOMEM;
+            if (!sc.elif_marks.resize_zero(A.nodes.len)) return PRISM_ERR_NOMEM;
             for (size_t i = 0; i < A.nodes.len; ++i) {
                 const PyNode& nd = A.nodes.data[i];
                 if (nd.kind != PRISM_AST_IF) continue;
@@ -1487,8 +1597,8 @@ struct TapeEmitter {
                     if (e.role == PRISM_ROLE_ORELSE) { ++oe_cnt; oe_id = e.child; }
                 }
                 if (oe_cnt == 1u && A.nodes.data[oe_id].kind == PRISM_AST_IF) {
-                    elif_marks.data[i] = 1u;
-                    elif_marks.data[oe_id] = 1u;
+                    sc.elif_marks.data[i] = 1u;
+                    sc.elif_marks.data[oe_id] = 1u;
                 }
             }
         }
@@ -1503,10 +1613,10 @@ struct TapeEmitter {
                 if (bv != PRISM_NONE_U32 && A.nodes.data[bv].kind == PRISM_AST_CONSTANT &&
                     (A.nodes.data[bv].flags & PYF_CONST_STR)) {
                     uint32_t doc0_tape_id = out.edge_nodes.data[out.first_child.data[*out_root]];
-                    Buf<uint8_t> db;
-                    st = extract_doc_first_line(A.str(A.nodes.data[bv].s1_off, A.nodes.data[bv].s1_len), true, db);
+                    sc.tmp_doc.clear();
+                    st = extract_doc_first_line(A.str(A.nodes.data[bv].s1_off, A.nodes.data[bv].s1_len), true, sc.tmp_doc);
                     if (st != PRISM_OK) return st;
-                    st = add_meta(doc0_tape_id, PRISM_META_DOC_FIRST, ByteSpan{db.data, db.len});
+                    st = add_meta(doc0_tape_id, PRISM_META_DOC_FIRST, ByteSpan{sc.tmp_doc.data, sc.tmp_doc.len});
                     if (st != PRISM_OK) return st;
                 }
             }
@@ -1529,6 +1639,7 @@ inline PrismStatus emit_arena_to_owned_tape_impl(
     uint32_t parse_flags,
     uint32_t explicit_band_id,
     bool borrow_views,
+    TapeEmitScratch& sc,
     OwnedPrismTape& out
 ) noexcept {
     const bool inc_defects = (parse_flags & PRISM_PARSE_F_DEFECTS) != 0u;
@@ -1562,7 +1673,7 @@ inline PrismStatus emit_arena_to_owned_tape_impl(
     }
 
     const bool py310_unparse = (parse_flags & PRISM_PARSE_F_PY310_UNPARSE) != 0u;
-    TapeEmitter em(out, inc_defects, inc_skeleton, py310_unparse, max_py_minor);
+    TapeEmitter em(out, sc, inc_defects, inc_skeleton, py310_unparse, max_py_minor);
     uint32_t tape_root = 0u;
     PrismStatus st = em.emit_module(arena, py_root, &tape_root);
     if (st != PRISM_OK) return st;
@@ -1603,9 +1714,10 @@ inline PrismStatus emit_arena_to_owned_tape(
     uint32_t explicit_band_id,
     OwnedPrismTape& out
 ) noexcept {
+    TapeEmitScratch sc;
     return emit_arena_to_owned_tape_impl(
         path, src, arena, py_root, has_code_no_comments, code_no_comments,
-        noqa_lines, noqa_count, parse_flags, explicit_band_id, false, out
+        noqa_lines, noqa_count, parse_flags, explicit_band_id, false, sc, out
     );
 }
 
@@ -1622,9 +1734,30 @@ inline PrismStatus emit_arena_to_owned_tape_borrowed(
     uint32_t explicit_band_id,
     OwnedPrismTape& out
 ) noexcept {
+    TapeEmitScratch sc;
     return emit_arena_to_owned_tape_impl(
         path, src, arena, py_root, has_code_no_comments, code_no_comments,
-        noqa_lines, noqa_count, parse_flags, explicit_band_id, true, out
+        noqa_lines, noqa_count, parse_flags, explicit_band_id, true, sc, out
+    );
+}
+
+inline PrismStatus emit_arena_to_owned_tape_borrowed_scratch(
+    ByteSpan path,
+    ByteSpan src,
+    const PyAstArena& arena,
+    uint32_t py_root,
+    bool has_code_no_comments,
+    ByteSpan code_no_comments,
+    const uint32_t* noqa_lines,
+    size_t noqa_count,
+    uint32_t parse_flags,
+    uint32_t explicit_band_id,
+    TapeEmitScratch& sc,
+    OwnedPrismTape& out
+) noexcept {
+    return emit_arena_to_owned_tape_impl(
+        path, src, arena, py_root, has_code_no_comments, code_no_comments,
+        noqa_lines, noqa_count, parse_flags, explicit_band_id, true, sc, out
     );
 }
 
@@ -1653,6 +1786,7 @@ inline PrismStatus parse_py_to_owned_tape(
     uint32_t py_root = PRISM_NONE_U32;
     PrismStatus st = parse_py_source(src, false, want_noqa, want_strip, lex_res, arena, &py_root, max_py_minor);
     if (st != PRISM_OK) return st;
+    if (inc_defects && lex_res.defects_lex_unsupported) return PRISM_ERR_UNSUPPORTED;
 
     return emit_arena_to_owned_tape(
         path,

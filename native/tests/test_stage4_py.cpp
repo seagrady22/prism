@@ -287,18 +287,21 @@ int main() {
         const std::string isrc2 = "def (:\n";
         const std::string ip3 = "pkg/a.b.";
         const std::string isrc3 = "from . import sib\n";
-        PrismRawPyFileIn ifi[4]{
+        const std::string ip4 = "pkg/..py";
+        const std::string isrc4 = "from . import sib2\n";
+        PrismRawPyFileIn ifi[5]{
             {RFSZ, 0u, 0u, 0u, bs(ip0), bs(isrc0)},
             {RFSZ, 0u, 0u, 0u, bs(ip1), bs(isrc1)},
             {RFSZ, 0u, 0u, 0u, bs(ip2), bs(isrc2)},
             {RFSZ, 0u, 0u, 0u, bs(ip3), bs(isrc3)},
+            {RFSZ, 0u, 0u, 0u, bs(ip4), bs(isrc4)},
         };
         PrismPyImportBatchOut ib{};
         ib.struct_size = sizeof(ib);
-        uint8_t ist[4]{9, 9, 9, 9};
-        assert(prism_extract_py_imports_raw_batch(ifi, 4, &ib, ist) == PRISM_OK);
-        assert(ist[0] == 0u && ist[1] == 0u && ist[2] == 1u && ist[3] == 0u);
-        assert(ib.count == 13u);
+        uint8_t ist[5]{9, 9, 9, 9, 9};
+        assert(prism_extract_py_imports_raw_batch(ifi, 5, &ib, ist) == PRISM_OK);
+        assert(ist[0] == 0u && ist[1] == 0u && ist[2] == 1u && ist[3] == 0u && ist[4] == 0u);
+        assert(ib.count == 14u);
         assert(ib.items[0].file_index == 0u && slice(ib.str_buf, ib.items[0].base_off, ib.items[0].base_len) == "os");
         assert(ib.items[1].file_index == 0u && slice(ib.str_buf, ib.items[1].base_off, ib.items[1].base_len) == "sys");
         assert(ib.items[2].file_index == 0u && slice(ib.str_buf, ib.items[2].base_off, ib.items[2].base_len) == "pkg.core");
@@ -317,11 +320,15 @@ int main() {
         assert(ib.items[9].file_index == 1u && slice(ib.str_buf, ib.items[9].base_off, ib.items[9].base_len) == "b");
         assert(ib.items[10].file_index == 1u && slice(ib.str_buf, ib.items[10].base_off, ib.items[10].base_len) == "c");
         assert(ib.items[11].file_index == 1u && slice(ib.str_buf, ib.items[11].base_off, ib.items[11].base_len) == "a");
-        // Trailing-dot relative path: PurePosixPath("pkg/a.b.").with_suffix("").parts is
-        // ("pkg", "a.b.") on Py3.10 vs ("pkg", "a.b") on Py3.14+; either way level==1 drops the
-        // final segment, yielding base "pkg" and submodule "pkg.sib".
+        // Trailing-dot & double-dot relative paths:
+        // - PurePosixPath("pkg/a.b.").with_suffix("").parts is ("pkg", "a.b.") on Py3.10 (suffix == "")
+        //   vs ("pkg", "a.b") on Py3.14+ (suffix == "."); level==1 drops the final segment either way -> "pkg.sib".
+        // - PurePosixPath("pkg/..py").with_suffix("").parts is ("pkg", ".") on Py3.10 (suffix == ".py")
+        //   vs ("pkg", "..py") on Py3.14+ (suffix == ""); both have 2 parts so level==1 drops the final segment -> "pkg.sib2".
         assert(ib.items[12].file_index == 3u && slice(ib.str_buf, ib.items[12].base_off, ib.items[12].base_len) == "pkg");
         assert(slice(ib.str_buf, ib.items[12].subs_off, ib.items[12].subs_len) == "pkg.sib");
+        assert(ib.items[13].file_index == 4u && slice(ib.str_buf, ib.items[13].base_off, ib.items[13].base_len) == "pkg");
+        assert(slice(ib.str_buf, ib.items[13].subs_off, ib.items[13].subs_len) == "pkg.sib2");
         prism_free_py_import_batch(&ib);
     }
 
@@ -625,6 +632,52 @@ int main() {
         }
         for (auto& th : threads) th.join();
         prism_free_parsed_batch(tbatch);
+    }
+
+    // 14. Stage 8a regressions: non-ASCII comment with "506" in file, # noqa: ſ506, non-fatal defect-lex fallback in fused, rf"\{{{x}\}}"
+    {
+        // Non-ASCII comment (em-dash) in file mentioning "506" parses cleanly under DEFECTS
+        assert(parse_check("emdash_506.py", "# em-dash \xE2\x80\x94 comment\nCODE = 'S506'\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_OK);
+        // Unicode long-s `# noqa: ſ506` parses cleanly and suppresses yaml.load natively
+        {
+            std::string lp = "long_s.py";
+            std::string ls = "import yaml\nyaml.load(x)  # noqa: \xC5\xBF" "506\n";
+            PrismRawPyFileIn lf[1]{{RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(lp), bs(ls)}};
+            PrismDefectBatchOut ld{}; ld.struct_size = sizeof(ld);
+            uint8_t lst[1]{9};
+            assert(prism_scan_python_defects_raw_batch(lf, 1, 10, &ld, lst) == PRISM_OK);
+            assert(lst[0] == 0u && ld.count == 0u);
+            prism_free_defect_batch(&ld);
+        }
+        // Ambiguous non-ASCII noqa (`#\xC2\xA0noqa: S506`) fails closed standalone, but fused keeps skeleton+imports native while failing defects per-file
+        {
+            std::string np = "nbsp_noqa.py";
+            std::string ns = "import yaml\ndef f():\n    return yaml.load(x)  #\xC2\xA0noqa: S506\n";
+            assert(parse_check(np.c_str(), ns.c_str(), PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+            PrismRawPyFileIn nf[1]{{RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0u, 0u, bs(np), bs(ns)}};
+            PrismParsedBatch* nb = nullptr;
+            uint8_t nfst[1]{9};
+            assert(prism_parse_py_batch_fused(nf, 1, &nb, nfst) == PRISM_OK && nb != nullptr && nfst[0] == 0u);
+            PrismSkelBatchOut nso[1]{}; nso[0].struct_size = sizeof(PrismSkelBatchOut);
+            uint8_t nsst[1]{9};
+            assert(prism_batch_extract_skeleton(nb, PRISM_SKEL_OPT_LLM_BAND, nso, nsst) == PRISM_OK);
+            assert(nsst[0] == 0u && nso[0].count == 2u);
+            prism_free_skel_batches(nso, 1);
+            PrismDefectBatchOut ndo{}; ndo.struct_size = sizeof(ndo);
+            uint8_t ndst[1]{9};
+            assert(prism_batch_scan_defects(nb, 0u, 10u, &ndo, ndst) == PRISM_OK);
+            assert(ndst[0] == 1u);
+            prism_free_defect_batch(&ndo);
+            prism_free_parsed_batch(nb);
+        }
+        // f-string backslash before brace (`rf"\\end\{{{x}\}}"`, `f"\{x}"`, `f"{x:\}}}"`) vs invalid (`rf"\{"`, `f"{x:\}}"`)
+        assert(parse_check("rf_brace.py", "r = rf\"\\\\end\\{{{x}\\}}\"\na = f\"\\{x}\"\nb = f\"{x:\\}}}\"\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_OK);
+        assert(parse_check("rf_brace_bad1.py", "r = rf\"\\{\"\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("rf_brace_bad2.py", "r = f\"{x:\\}}\"\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        // Nested f-string backslash must reject pre-PEP 701 (Py3.10/3.11) and accept Py3.12+
+        assert(parse_check("nested_f_bs_10.py", "s = f\"{rf'\\{x}'}\"\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY310) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("nested_f_bs_11.py", "s = f\"{rf'\\{x}'}\"\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY311) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("nested_f_bs_12.py", "s = f\"{rf'\\{x}'}\"\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY312) == PRISM_OK);
     }
 
     std::puts("test_stage4_py: ALL PASSED");

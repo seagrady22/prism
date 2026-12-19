@@ -592,3 +592,101 @@ def test_stage5_fuzz_regressions_and_depth_fallback(monkeypatch):
     assert g_nat.directed_edges == g_py.directed_edges
     assert g_nat.undirected_adj == g_py.undirected_adj
     assert g_nat.test_to_src == g_py.test_to_src
+
+
+def test_stage8ab_regressions(monkeypatch):
+    import ctypes
+    from prism._native_loader import (
+        PARSE_FLAG_DEFECTS,
+        PRISM_OK,
+        host_py_parse_flags,
+        pack_raw_py_files,
+    )
+    from prism.skeleton import _extract_python_skeletons_from_fused
+
+    lib = _require_stage4()
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+
+    # 1) prism/skeleton.py:521: global non-OK clears pre-populated out_llm_bands cleanly
+    items = [("a.py", "def f():\n    return 1\n")]
+    fa, _keep, ok_idx, _ = pack_raw_py_files(items, PARSE_FLAG_DEFECTS | host_py_parse_flags())
+    assert len(ok_idx) == 1
+    bp = ctypes.c_void_p()
+    sa = (ctypes.c_uint8 * 1)()
+    assert lib.prism_parse_py_batch_fused(fa, 1, ctypes.byref(bp), sa) == PRISM_OK and bp.value
+    try:
+        orig_fn = lib.prism_batch_extract_skeleton
+        monkeypatch.setattr(lib, "prism_batch_extract_skeleton", lambda *_a, **_kw: 3)
+        stale = {"a.py": ("STALE",), "other.py": ("STALE2",)}
+        res = _extract_python_skeletons_from_fused(
+            bp, ["a.py"], [items[0][1]], compute_terms=False, want_llm_bands=True, out_llm_bands=stale
+        )
+        assert res == {}
+        assert stale == {}
+        # When want_llm_bands=False, caller dict must remain untouched even on global non-OK
+        keep_d = {"other.py": ("MODEL",)}
+        res_nw = _extract_python_skeletons_from_fused(
+            bp, ["a.py"], [items[0][1]], compute_terms=False, want_llm_bands=False, out_llm_bands=keep_d
+        )
+        assert res_nw == {}
+        assert keep_d == {"other.py": ("MODEL",)}
+        monkeypatch.setattr(lib, "prism_batch_extract_skeleton", orig_fn)
+
+        # Normal call populates out_llm_bands and replaces stale keys cleanly
+        stale2 = {"a.py": ("STALE",)}
+        res2 = _extract_python_skeletons_from_fused(
+            bp, ["a.py"], [items[0][1]], compute_terms=False, want_llm_bands=True, out_llm_bands=stale2
+        )
+        assert "a.py" in res2 and "a.py" in stale2 and stale2["a.py"] != ("STALE",)
+    finally:
+        lib.prism_free_parsed_batch(bp)
+
+    # 2) Stage 8a: _defects_regex.py, guard_tallies.py, lang_whitepaper.py all native with exact P parity
+    target_paths = ["prism/_defects_regex.py", "prism/guard_tallies.py", "prism/lang_whitepaper.py"]
+    src_map = {p: (REPO_ROOT / p).read_text(encoding="utf-8") for p in target_paths}
+    py_items = list(src_map.items())
+    fa2, _keep2, ok2, _ = pack_raw_py_files(py_items, PARSE_FLAG_DEFECTS | host_py_parse_flags())
+    assert len(ok2) == len(py_items)
+    bp2 = ctypes.c_void_p()
+    sa2 = (ctypes.c_uint8 * len(ok2))()
+    assert lib.prism_parse_py_batch_fused(fa2, len(ok2), ctypes.byref(bp2), sa2) == PRISM_OK and bp2.value
+    try:
+        assert list(sa2) == [0] * len(ok2)
+        from prism._native_loader import PrismDefectBatchOut
+        dbo = PrismDefectBatchOut()
+        dbo.struct_size = ctypes.sizeof(PrismDefectBatchOut)
+        ds2 = (ctypes.c_uint8 * len(ok2))()
+        assert lib.prism_batch_scan_defects(bp2, 0, 0, ctypes.byref(dbo), ds2) == PRISM_OK
+        assert list(ds2) == [0] * len(ok2), f"Unexpected defect fallback: {dict(zip(target_paths, ds2))}"
+        lib.prism_free_defect_batch(ctypes.byref(dbo))
+    finally:
+        lib.prism_free_parsed_batch(bp2)
+
+    nat_def = scan_python_defects(src_map, max_findings=200)
+    nat_skl = {p: extract_python_skeleton(s, p) for p, s in src_map.items()}
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_def = scan_python_defects(src_map, max_findings=200)
+    py_skl = {p: extract_python_skeleton(s, p) for p, s in src_map.items()}
+    assert nat_def == py_def
+    assert nat_skl == py_skl
+
+    # 3) Stage 8a/8b: non-ASCII UTF-8 signatures + fused novelty/llm_band + pkg/..py import parity
+    from prism.eidophone import _extract_py_imports_ast, _extract_py_imports_batch_stage4_native
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    imp_res = _extract_py_imports_batch_stage4_native([("pkg/..py", "from . import sib\n")])
+    assert imp_res is not None and imp_res["pkg/..py"] == _extract_py_imports_ast("from . import sib\n", "pkg/..py")
+
+    uni_src = (
+        "# em-dash \u2014 comment in file with 506\n"
+        "import yaml\n"
+        "def gr\u00e4de_eval(x: str = 'pass@1') -> str:\n"
+        "    '''Doc with \u2014 dash and \u03b1.'''\n"
+        "    r = rf\"\\\\end\\{{{x}\\}}\"\n"
+        "    yaml.load(x)  # noqa: \u017f506\n"
+        "    return r\n"
+    )
+    nat_u_skl = extract_python_skeleton(uni_src, "evals/uni_test.py")
+    nat_u_def = scan_python_defects({"evals/uni_test.py": uni_src}, max_findings=20)
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    assert nat_u_skl == extract_python_skeleton(uni_src, "evals/uni_test.py")
+    assert nat_u_def == scan_python_defects({"evals/uni_test.py": uni_src}, max_findings=20)

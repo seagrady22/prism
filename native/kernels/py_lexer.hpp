@@ -169,11 +169,31 @@ inline TokKind lookup_keyword(ByteSpan s) noexcept {
 // Validate UTF-8 and reject lone UTF-16 surrogates (0xD800..0xDFFF).
 inline bool validate_utf8_no_surrogates(ByteSpan s) noexcept {
     size_t i = 0;
+    while (i + 8u <= s.len) {
+        uint64_t w = 0;
+        prism::rt::mem_copy(&w, s.ptr + i, 8u);
+        if ((w & 0x8080808080808080ULL) == 0ULL &&
+            ((w - 0x0101010101010101ULL) & 0x8080808080808080ULL) == 0ULL) {
+            i += 8u;
+            continue;
+        }
+        break;
+    }
     while (i < s.len) {
         uint8_t b0 = s.ptr[i];
         if (b0 < 0x80u) {
             if (b0 == 0x00u) return false; // CPython rejects literal NUL bytes everywhere
             ++i;
+            while (i + 8u <= s.len) {
+                uint64_t w = 0;
+                prism::rt::mem_copy(&w, s.ptr + i, 8u);
+                if ((w & 0x8080808080808080ULL) == 0ULL &&
+                    ((w - 0x0101010101010101ULL) & 0x8080808080808080ULL) == 0ULL) {
+                    i += 8u;
+                    continue;
+                }
+                break;
+            }
             continue;
         }
         if (b0 >= 0xC2u && b0 <= 0xDFu) {
@@ -206,16 +226,33 @@ inline bool validate_utf8_no_surrogates(ByteSpan s) noexcept {
 }
 
 // Match Python `re.compile(r"#\s*noqa\s*:\s*[^#\n]*\bS506\b", re.IGNORECASE)` on a COMMENT token.
-// Returns: 1 = match, 0 = no match, -1 = non-ASCII byte (fail-closed fallback).
+// Returns: 1 = match, 0 = no match, -1 = ambiguous non-ASCII edge (fail-closed fallback).
+// Proof: across all 1,114,112 Unicode code points under Python re.IGNORECASE, '#', 'n', 'o', 'q', 'a',
+// ':', '5', '0', '6' match ONLY their ASCII bytes; 's' matches 'S', 's', and U+017F (UTF-8 C5 BF).
 inline int match_noqa_s506_comment(const uint8_t* p, size_t n) noexcept {
     if (n < 10 || p[0] != '#') return 0;
     bool has_non_ascii = false;
+    bool has_506 = false;
+    bool has_noqa = false;
+    bool has_colon = false;
     for (size_t i = 0; i < n; ++i) {
-        if (p[i] >= 0x80u) { has_non_ascii = true; break; }
+        const uint8_t b = p[i];
+        if (b >= 0x80u) {
+            has_non_ascii = true;
+        } else if (b == ':') {
+            has_colon = true;
+        } else if (b == '5' && i + 2u < n && p[i + 1u] == '0' && p[i + 2u] == '6') {
+            has_506 = true;
+        } else if ((b == 'n' || b == 'N') && i + 3u < n &&
+                   prism::ds::ascii_lower(p[i + 1u]) == 'o' &&
+                   prism::ds::ascii_lower(p[i + 2u]) == 'q' &&
+                   prism::ds::ascii_lower(p[i + 3u]) == 'a') {
+            has_noqa = true;
+        }
     }
-    if (has_non_ascii) return -1;
-    auto is_word = [](uint8_t c) noexcept -> bool {
-        return is_ascii_ident_cont(c);
+    if (!has_506 || !has_noqa || !has_colon) return 0;
+    auto is_ascii_non_word = [](uint8_t c) noexcept -> bool {
+        return c < 0x80u && !is_ascii_ident_cont(c);
     };
     // Python uses _NOQA_S506_RE.search() across the full comment, matching ANY `#` inside!
     for (size_t h = 0; h < n; ++h) {
@@ -232,16 +269,22 @@ inline int match_noqa_s506_comment(const uint8_t* p, size_t n) noexcept {
         while (i < n && is_ascii_ws(p[i])) ++i;
         if (i >= n || p[i] != ':') continue;
         ++i;
-        for (size_t j = i; j + 4u <= n; ++j) {
+        for (size_t j = i; j < n; ++j) {
             if (p[j] == '#' || p[j] == '\n') break;
-            if (prism::ds::ascii_lower(p[j]) == 's' && p[j + 1u] == '5' && p[j + 2u] == '0' && p[j + 3u] == '6') {
-                bool left_ok = (j == 0) || !is_word(p[j - 1u]);
-                bool right_ok = (j + 4u == n) || !is_word(p[j + 4u]);
+            if (j + 4u <= n && prism::ds::ascii_lower(p[j]) == 's' &&
+                p[j + 1u] == '5' && p[j + 2u] == '0' && p[j + 3u] == '6') {
+                bool left_ok = (j == 0) || is_ascii_non_word(p[j - 1u]);
+                bool right_ok = (j + 4u == n) || is_ascii_non_word(p[j + 4u]);
+                if (left_ok && right_ok) return 1;
+            } else if (j + 5u <= n && p[j] == 0xC5u && p[j + 1u] == 0xBFu &&
+                       p[j + 2u] == '5' && p[j + 3u] == '0' && p[j + 4u] == '6') {
+                bool left_ok = (j == 0) || is_ascii_non_word(p[j - 1u]);
+                bool right_ok = (j + 5u == n) || is_ascii_non_word(p[j + 5u]);
                 if (left_ok && right_ok) return 1;
             }
         }
     }
-    return 0;
+    return has_non_ascii ? -1 : 0;
 }
 
 struct FStrState {
@@ -266,6 +309,16 @@ struct LexResult {
     Buf<uint32_t> noqa_s506_lines;
     Buf<uint8_t> code_no_comments;
     bool has_code_no_comments = false;
+    bool defects_lex_unsupported = false;
+
+    void clear_for_reuse() noexcept {
+        tokens.clear();
+        str_pool.clear();
+        noqa_s506_lines.clear();
+        code_no_comments.clear();
+        has_code_no_comments = false;
+        defects_lex_unsupported = false;
+    }
 
     ByteSpan token_src(ByteSpan src, const Token& t) const noexcept {
         return ByteSpan{src.ptr + t.src_start, static_cast<size_t>(t.src_end - t.src_start)};
@@ -341,10 +394,11 @@ struct Lexer {
         if (want_strip_comments) {
             if (!comments.push(CommentSpan{cstart, cend})) return PRISM_ERR_NOMEM;
         }
-        if (want_noqa) {
+        if (want_noqa && !out.defects_lex_unsupported) {
             int m = match_noqa_s506_comment(src + cstart, cend - cstart);
-            if (m < 0) return PRISM_ERR_UNSUPPORTED;
-            if (m > 0) {
+            if (m < 0) {
+                out.defects_lex_unsupported = true;
+            } else if (m > 0) {
                 if (out.noqa_s506_lines.len == 0 ||
                     out.noqa_s506_lines.data[out.noqa_s506_lines.len - 1u] != cline) {
                     if (!out.noqa_s506_lines.push(cline)) return PRISM_ERR_NOMEM;
@@ -602,9 +656,15 @@ struct Lexer {
                 return PRISM_ERR_UNSUPPORTED;
             }
             if (c == '\\') {
+                if (fstr_stack.len > 1u && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                 ++pos;
                 if (pos >= len) return PRISM_ERR_UNSUPPORTED;
-                if (src[pos] == '{' || src[pos] == '}') return PRISM_ERR_UNSUPPORTED;
+                // In Python f-strings (raw & non-raw, Py3.10-3.15), `\` never escapes `{` or `}`:
+                // emit literal `\` and leave `{` or `}` for the next iteration (`{{`/`}}`/`{expr}`).
+                if (src[pos] == '{' || src[pos] == '}') {
+                    if (!buf.push('\\')) return PRISM_ERR_NOMEM;
+                    continue;
+                }
                 if (is_raw) {
                     if (src[pos] == '\r' || src[pos] == '\n') {
                         if (!buf.push('\\')) return PRISM_ERR_NOMEM;
@@ -1061,9 +1121,14 @@ struct Lexer {
         }
 
         // Pure-Python strip_py_comments / _comment_noqa_s506_lines use io.StringIO(src),
-        // which does not split bare CR line endings; fail closed to match P identically.
+        // which does not split bare CR line endings; mark defect lex metadata unsupported
+        // so standalone defect scans fail closed while fused batch keeps AST/skeleton/imports native.
         if (has_bare_cr && (want_strip_comments || want_noqa)) {
-            return PRISM_ERR_UNSUPPORTED;
+            out.defects_lex_unsupported = true;
+            return PRISM_OK;
+        }
+        if (out.defects_lex_unsupported) {
+            return PRISM_OK;
         }
 
         // Materialize comment-stripped source buffer (preserving exact Unicode column count with ASCII spaces)

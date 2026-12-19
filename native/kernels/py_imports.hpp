@@ -42,10 +42,11 @@ inline bool extract_py_imports_from_arena(
         if (i == rel_path.len || rel_path.ptr[i] == '/') {
             size_t slen = i - seg_start;
             if (slen > 0u) {
+                const bool orig_is_dot = (slen == 1u && rel_path.ptr[seg_start] == '.');
                 if (i == rel_path.len && slen > 1u && rel_path.ptr[seg_start + slen - 1u] != '.') {
                     // Strip last suffix if it is not the entire segment and segment does not end with '.'
                     // (Py3.10 PurePosixPath.with_suffix(""); Py3.14+ strips trailing '.' and keeps "..py",
-                    // yielding identical parent parts for level>=1 on normal .py and "pkg/a.b." paths).
+                    // yielding identical parent parts for level>=1 on normal .py, "pkg/a.b.", and "pkg/..py").
                     for (size_t d = slen; d > 1u; --d) {
                         if (rel_path.ptr[seg_start + d - 1u] == '.') {
                             slen = d - 1u;
@@ -53,7 +54,7 @@ inline bool extract_py_imports_from_arena(
                         }
                     }
                 }
-                if (slen > 0u && !(slen == 1u && rel_path.ptr[seg_start] == '.')) {
+                if (slen > 0u && !orig_is_dot) {
                     if (!cur_parts.push(prism::ds::ByteSpan{rel_path.ptr + seg_start, slen})) return false;
                 }
             }

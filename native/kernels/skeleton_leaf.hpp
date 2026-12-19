@@ -14,12 +14,17 @@ using prism::ds::Buf;
 using prism::ds::ByteSpan;
 using prism::ds::SpanMap;
 
+inline uint32_t estimate_tokens_len(size_t nbytes) noexcept {
+    size_t q = nbytes >> 2u;
+    size_t r = nbytes & 3u;
+    if (r == 3u || (r == 2u && (q & 1u) != 0u)) ++q;
+    if (q <= 1u) return 1u;
+    if (q >= static_cast<size_t>(UINT32_MAX)) return UINT32_MAX;
+    return static_cast<uint32_t>(q);
+}
+
 inline uint32_t estimate_tokens_bytes(ByteSpan src) noexcept {
-    const double nbytes = static_cast<double>(src.len);
-    const double rd = prism::rt::round_even_d(nbytes / 4.0);
-    if (rd <= 1.0) return 1u;
-    if (rd >= static_cast<double>(UINT32_MAX)) return UINT32_MAX;
-    return static_cast<uint32_t>(rd);
+    return estimate_tokens_len(src.len);
 }
 
 // Strict CRLF / LF / CR splitting matching split_source_lines(text, keepends=False).
@@ -221,7 +226,10 @@ struct NoveltyScratch {
         size_t nmask = ncap - 1u;
         for (size_t s = 0; s < cap; ++s) {
             if (table[s].gen != cur_gen) continue;
-            size_t slot = static_cast<size_t>(table[s].hash) & nmask;
+            uint64_t sh = (table[s].off == UINT32_MAX)
+                ? ((table[s].hash * 0x9E3779B97F4A7C15ULL) ^ (table[s].hash >> 32u))
+                : table[s].hash;
+            size_t slot = static_cast<size_t>(sh) & nmask;
             while (nt[slot].gen == cur_gen) slot = (slot + 1u) & nmask;
             nt[slot] = table[s];
         }
@@ -232,6 +240,19 @@ struct NoveltyScratch {
     }
 };
 
+struct NovLowerTable {
+    uint8_t v[256]{};
+};
+
+static constexpr NovLowerTable kNovLowerTbl = []() constexpr {
+    NovLowerTable t{};
+    for (int c = '0'; c <= '9'; ++c) t.v[c] = static_cast<uint8_t>(c);
+    for (int c = 'a'; c <= 'z'; ++c) t.v[c] = static_cast<uint8_t>(c);
+    for (int c = 'A'; c <= 'Z'; ++c) t.v[c] = static_cast<uint8_t>(c + 32);
+    t.v[static_cast<uint8_t>('_')] = static_cast<uint8_t>('_');
+    return t;
+}();
+
 inline double novelty_crest_bytes_scratch(ByteSpan src, NoveltyScratch& sc, bool* ok) noexcept {
     *ok = true;
     if (src.len == 0) return 0.0;
@@ -241,55 +262,95 @@ inline double novelty_crest_bytes_scratch(ByteSpan src, NoveltyScratch& sc, bool
     size_t long_kept = 0;
     size_t unique_kept = 0;
     uint8_t stack_w[128];
+    const uint8_t* p = src.ptr;
+    const size_t slen = src.len;
     size_t i = 0;
-    while (i < src.len) {
-        const uint8_t c = src.ptr[i];
-        if (prism::ds::is_ascii_alpha(c) || c == '_') {
-            size_t j = i + 1;
-            while (j < src.len && prism::ds::is_ascii_word(src.ptr[j])) ++j;
-            const size_t wlen = j - i;
-            if (wlen >= 3u) {
-                uint8_t* wp = stack_w;
-                if (wlen > sizeof(stack_w)) {
-                    if (!sc.heap_w.reserve(wlen)) { *ok = false; return 0.0; }
-                    wp = sc.heap_w.data;
-                }
-                uint64_t h = 14695981039346656037ULL;
-                for (size_t k = 0; k < wlen; ++k) {
-                    const uint8_t lc = prism::ds::ascii_lower(src.ptr[i + k]);
-                    wp[k] = lc;
-                    h ^= static_cast<uint64_t>(lc);
-                    h *= 1099511628211ULL;
-                }
-                if (!is_common_stop(ByteSpan{wp, wlen})) {
+    while (i < slen) {
+        const uint8_t lc0 = kNovLowerTbl.v[p[i]];
+        if (lc0 > static_cast<uint8_t>('9')) {
+            stack_w[0] = lc0;
+            uint64_t packed = static_cast<uint64_t>(lc0);
+            size_t j = i + 1u;
+            size_t wlen = 1u;
+            while (j < slen && wlen < 8u) {
+                const uint8_t lc = kNovLowerTbl.v[p[j]];
+                if (!lc) break;
+                stack_w[wlen] = lc;
+                packed |= static_cast<uint64_t>(lc) << (wlen * 8u);
+                ++wlen;
+                ++j;
+            }
+            if (j == slen || kNovLowerTbl.v[p[j]] == 0u) {
+                // Fast inline path: wlen <= 8 (packed uniquely encodes characters + length; zero arena copy/memcmp)
+                if (wlen >= 3u && (wlen > 6u || !is_common_stop(ByteSpan{stack_w, wlen}))) {
                     total_kept += 1u;
-                    if (wlen >= 8u) long_kept += 1u;
+                    if (wlen == 8u) long_kept += 1u;
                     if ((unique_kept + 1u) * 10u >= sc.cap * 7u) {
                         if (!sc.grow()) { *ok = false; return 0.0; }
                         mask = sc.cap - 1u;
                     }
-                    size_t slot = static_cast<size_t>(h) & mask;
+                    const uint64_t sh = (packed * 0x9E3779B97F4A7C15ULL) ^ (packed >> 32u);
+                    size_t slot = static_cast<size_t>(sh) & mask;
                     bool found = false;
                     while (sc.table[slot].gen == sc.cur_gen) {
-                        if (sc.table[slot].hash == h && sc.table[slot].len == wlen &&
-                            prism::rt::mem_cmp(sc.arena.data + sc.table[slot].off, wp, wlen) == 0) {
+                        if (sc.table[slot].off == UINT32_MAX && sc.table[slot].hash == packed) {
                             found = true;
                             break;
                         }
                         slot = (slot + 1u) & mask;
                     }
                     if (!found) {
-                        if (wlen > static_cast<size_t>(UINT32_MAX) ||
-                            sc.arena.len > static_cast<size_t>(UINT32_MAX) - wlen) {
-                            *ok = false; return 0.0;
-                        }
-                        const uint32_t off = static_cast<uint32_t>(sc.arena.len);
-                        if (!sc.arena.reserve(sc.arena.len + wlen)) { *ok = false; return 0.0; }
-                        prism::rt::mem_copy(sc.arena.data + off, wp, wlen);
-                        sc.arena.len += wlen;
-                        sc.table[slot] = NoveltyScratch::HashSlot{h, off, static_cast<uint32_t>(wlen), sc.cur_gen};
+                        sc.table[slot] = NoveltyScratch::HashSlot{packed, UINT32_MAX, static_cast<uint32_t>(wlen), sc.cur_gen};
                         unique_kept += 1u;
                     }
+                }
+            } else {
+                // Long word path: wlen >= 9 (never a stop word since max stop len == 6)
+                while (j < slen && wlen < sizeof(stack_w)) {
+                    const uint8_t lc = kNovLowerTbl.v[p[j]];
+                    if (!lc) break;
+                    stack_w[wlen++] = lc;
+                    ++j;
+                }
+                uint8_t* wp = stack_w;
+                if (j < slen && kNovLowerTbl.v[p[j]] != 0u) {
+                    while (j < slen && kNovLowerTbl.v[p[j]] != 0u) ++j;
+                    wlen = j - i;
+                    if (!sc.heap_w.reserve(wlen)) { *ok = false; return 0.0; }
+                    wp = sc.heap_w.data;
+                    prism::rt::mem_copy(wp, stack_w, sizeof(stack_w));
+                    for (size_t k = sizeof(stack_w); k < wlen; ++k) {
+                        wp[k] = kNovLowerTbl.v[p[i + k]];
+                    }
+                }
+                uint64_t h = prism::ds::fnv1a_bytes(wp, wlen);
+                total_kept += 1u;
+                long_kept += 1u;
+                if ((unique_kept + 1u) * 10u >= sc.cap * 7u) {
+                    if (!sc.grow()) { *ok = false; return 0.0; }
+                    mask = sc.cap - 1u;
+                }
+                size_t slot = static_cast<size_t>(h) & mask;
+                bool found = false;
+                while (sc.table[slot].gen == sc.cur_gen) {
+                    if (sc.table[slot].off != UINT32_MAX && sc.table[slot].hash == h && sc.table[slot].len == wlen &&
+                        prism::rt::mem_cmp(sc.arena.data + sc.table[slot].off, wp, wlen) == 0) {
+                        found = true;
+                        break;
+                    }
+                    slot = (slot + 1u) & mask;
+                }
+                if (!found) {
+                    if (wlen > static_cast<size_t>(UINT32_MAX) ||
+                        sc.arena.len > static_cast<size_t>(UINT32_MAX) - wlen) {
+                        *ok = false; return 0.0;
+                    }
+                    const uint32_t off = static_cast<uint32_t>(sc.arena.len);
+                    if (!sc.arena.reserve(sc.arena.len + wlen)) { *ok = false; return 0.0; }
+                    prism::rt::mem_copy(sc.arena.data + off, wp, wlen);
+                    sc.arena.len += wlen;
+                    sc.table[slot] = NoveltyScratch::HashSlot{h, off, static_cast<uint32_t>(wlen), sc.cur_gen};
+                    unique_kept += 1u;
                 }
             }
             i = j;

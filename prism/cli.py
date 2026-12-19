@@ -430,25 +430,60 @@ def _init_xray_fused(
         )
         skl_map: dict[str, Any] = {}
         for p, evs in raw_skl.items():
-            total_ln = len(sources[p].splitlines())
-            clean = _enforce_disjoint_events(evs, total_ln)
-            skl_map[p] = clean
-            if out_llm_bands is not None and raw_llm is not None and p in raw_llm:
-                lb = raw_llm[p]
-                if len(clean) == len(evs) and clean == evs:
-                    out_llm_bands[p] = lb
-                else:
-                    kept_b: list[str] = []
-                    prev_end = 0
-                    for ev, b in sorted(zip(evs, lb), key=lambda pair: (pair[0].start_line, pair[0].end_line)):
-                        if ev.start_line < 1 or ev.end_line > total_ln or ev.start_line > ev.end_line:
-                            continue
-                        if ev.start_line <= prev_end or not ev.signature.strip():
-                            continue
-                        kept_b.append(b)
-                        prev_end = ev.end_line
-                    if len(kept_b) == len(clean):
-                        out_llm_bands[p] = tuple(kept_b)
+            src_p = sources[p]
+            # When C++ populated raw_llm[p], it already proved no extra splitlines delimiters exist.
+            if (
+                "\r" not in src_p
+                and (
+                    (raw_llm is not None and p in raw_llm)
+                    or (
+                        src_p.isascii()
+                        and "\x0b" not in src_p
+                        and "\x0c" not in src_p
+                        and "\x1c" not in src_p
+                        and "\x1d" not in src_p
+                        and "\x1e" not in src_p
+                    )
+                )
+            ):
+                total_ln = src_p.count("\n") + (1 if src_p and not src_p.endswith("\n") else 0)
+            else:
+                total_ln = len(src_p.splitlines())
+            prev_end = 0
+            all_clean = True
+            for ev in evs:
+                sl = ev.start_line
+                el = ev.end_line
+                sig = ev.signature
+                if sl < 1 or el > total_ln or sl > el or sl <= prev_end or not sig or (sig[0].isspace() and not sig.strip()):
+                    all_clean = False
+                    break
+                prev_end = el
+            if all_clean:
+                skl_map[p] = evs
+                if out_llm_bands is not None and raw_llm is not None and p in raw_llm:
+                    lb = raw_llm[p]
+                    if len(lb) == len(evs):
+                        out_llm_bands[p] = lb
+            else:
+                clean = _enforce_disjoint_events(evs, total_ln)
+                skl_map[p] = clean
+                if out_llm_bands is not None and raw_llm is not None and p in raw_llm:
+                    lb = raw_llm[p]
+                    if len(clean) == len(evs) and clean == evs:
+                        out_llm_bands[p] = lb
+                    else:
+                        kept_b: list[str] = []
+                        prev_end = 0
+                        for ev, b in sorted(zip(evs, lb), key=lambda pair: (pair[0].start_line, pair[0].end_line)):
+                            if ev.start_line < 1 or ev.end_line > total_ln or ev.start_line > ev.end_line:
+                                continue
+                            if ev.start_line <= prev_end or not ev.signature.strip():
+                                continue
+                            kept_b.append(b)
+                            prev_end = ev.end_line
+                        if len(kept_b) == len(clean):
+                            out_llm_bands[p] = tuple(kept_b)
         imp_map = _extract_py_imports_from_fused(batch_ptr, py_paths)
         return lib, batch_ptr, fused_ctx, skl_map, imp_map
     except BaseException:
