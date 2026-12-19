@@ -590,6 +590,55 @@ def test_mend_folder_arguments_guards_parity_unc_null_and_local_free(tmp_path: P
         assert sys.argv == argv
 
 
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere the shell does this before a command starts")
+@pytest.mark.parametrize(
+    ("line", "shown", "not_shown"),
+    [
+        (r"src\*.py", ["## src/mail.py", "## src/pay.py"], "notes"),
+        ("src/pa?.py", ["## src/pay.py"], "mail"),
+        (r'"my project\*.py"', ["## my project/stock.py"], "error"),
+        (r"**\*.py", ["## app/[id]/page.py", "## my project/stock.py", "## src/pay.py"], "notes"),
+        (r"app\[id]\*.py", ["## app/[id]/page.py"], "app/i/"),
+        (r"~\work", ["home/work/hours.py"], "error"),
+        ("~", ["home/work/hours.py"], "error"),
+        ("~/work/*.py", ["home/work/hours.py"], "error"),
+        (r"src\*.cob", [r"no such file or folder: src\*.cob"], "pay.py"),
+        (r'focus src --task "who calls pay in src\*.py?"', ["pay.py  (bm25"], "error"),
+    ],
+    ids=["stars", "question mark", "folder with a space", "all folders", "brackets in a name", "folder at home", "home", "stars at home", "no match", "stars in a task"],
+)
+def test_patterns_and_the_home_folder_work_in_powershell_and_cmd(tmp_path: Path, line: str, shown: list[str], not_shown: str) -> None:
+    for name in ("src/pay.py", "src/mail.py", "my project/stock.py", "app/[id]/page.py", "app/i/page.py", "home/work/hours.py"):
+        _touch(tmp_path / name, f"def {Path(name).stem}(hours):\n    return hours\n")
+    _touch(tmp_path / "src" / "notes.md", "# Notes\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(_workers.__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8", "USERPROFILE": str(tmp_path / "home")}
+    proc = subprocess.run(f'"{sys.executable}" -m prism {line}', cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=60)
+    out = proc.stdout + proc.stderr
+    assert all(part in out for part in shown) and not_shown not in out, out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere the shell does this before a command starts")
+def test_an_option_never_makes_a_folder_called_tilde(tmp_path: Path) -> None:
+    _touch(tmp_path / "pay.py", "def pay(hours):\n    return hours\n")
+    (tmp_path / "home").mkdir()
+    env = {**os.environ, "PYTHONPATH": str(Path(_workers.__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8", "USERPROFILE": str(tmp_path / "home")}
+    line = r"brief --paths pay.py --task pay --out-dir ~\briefs"
+    proc = subprocess.run(f'"{sys.executable}" -m prism.tag_team {line}', cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=60)
+    assert (proc.returncode, len(list((tmp_path / "home" / "briefs").glob("*.md"))), (tmp_path / "~").exists()) == (0, 1, False), proc.stderr
+
+
+def test_a_network_folder_in_a_task_is_not_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prism import _safe_io
+
+    looked: list[str] = []
+    typed = ["prism", "--task", r"\\evil.invalid\share\*.py", "//evil.invalid/share/?", "~"]
+    monkeypatch.setattr(sys, "argv", list(typed))
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(_safe_io.glob, "glob", lambda pattern, **_: looked.append(pattern) or [])
+    _safe_io._expand_arguments()
+    assert (sys.argv[:-1], looked) == (typed[:-1], [])
+
+
 def test_arguments_cmd_would_change_are_refused_not_passed() -> None:
     assert _batch_command("C:\\my tools\\x.cmd", ["a|b", "C:\\dir\\"]) == '"C:\\my tools\\x.cmd" "a|b" "C:\\dir\\\\"'
     for bad in ('say "hi"', "%PATH%", "one\ntwo"):
