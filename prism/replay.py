@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _is_junction, _utf8_output, ends_quietly, git_problem, read_text_file
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _is_junction, _utf8_output, ends_quietly, git_prefix, git_problem, read_text_file
 from prism._workers import Workers, find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
@@ -461,9 +461,7 @@ def _evaluate_output_set(
             for tfp in spec.inject_files:
                 out_p = wt_dir / tfp
                 backups[out_p] = out_p.read_bytes() if out_p.exists() else None
-                content = subprocess.check_output(
-                    ["git", "-C", str(repo), "show", f"{spec.commit}:{tfp}"],
-                )
+                content = _file_at(repo, spec.commit, tfp)
                 out_p.parent.mkdir(parents=True, exist_ok=True)
                 out_p.write_bytes(content)
 
@@ -502,12 +500,20 @@ def _evaluate_output_set(
                 out_p.write_bytes(orig)
 
 
+def _file_at(repo: Path, commit: str, path: str) -> bytes:
+    """A file of a commit. Its path starts at ``repo``, which can be a folder of a larger repository."""
+    rel = str(path).replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return subprocess.check_output(["git", "-C", str(repo), "show", f"{commit}:{git_prefix(repo)}{rel}"])
+
+
 def _gold_files(repo: Path, gold_commit: str) -> set[str]:
     if not gold_commit:
         return set()
     try:
         out = subprocess.check_output(
-            [*GIT_PLAIN_NAMES, "-C", str(repo), "show", "--name-only", "--format=", gold_commit],
+            [*GIT_PLAIN_NAMES, "-C", str(repo), "show", "--relative", "--name-only", "--format=", gold_commit],
             encoding="utf-8",
             errors="replace",
         )
@@ -1729,9 +1735,7 @@ def run_replay_arm(
         # Inject held-out gold test files from parent repo ONLY AFTER the agent finishes
         if gold_commit and gold_test_files:
             for tfp in gold_test_files:
-                content = subprocess.check_output(
-                    ["git", "-C", str(repo), "show", f"{gold_commit}:{tfp}"],
-                )
+                content = _file_at(repo, gold_commit, tfp)
                 out_p = wt_dir / tfp
                 out_p.parent.mkdir(parents=True, exist_ok=True)
                 out_p.write_bytes(content)

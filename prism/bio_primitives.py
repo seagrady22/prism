@@ -722,7 +722,7 @@ def compute_git_evolutionary_ms(
 
         # Pathspec-scoped numstat over the last `max_commits` commits (orders of magnitude faster on large repos!)
         # Note: use `HEAD~N..HEAD` when commits_seen == max_commits so `-n` counts repo commits, not filtered commits.
-        log_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", "--numstat", "--format=COMMIT:%H"]
+        log_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", "--relative", "--numstat", "--format=COMMIT:%H"]
         if commits_seen > 0:
             rev_list = subprocess.run(
                 ["git", "-C", str(root), "rev-list", f"--max-count={max(1, int(max_commits))}", "HEAD"],
@@ -753,7 +753,7 @@ def compute_git_evolutionary_ms(
         )
         # Fallback if oldest commit has no parent (`^` on root commit)
         if proc.returncode != 0:
-            fallback_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", f"-n{max(1, int(max_commits))}", "--numstat", "--format=COMMIT:%H"]
+            fallback_cmd = [*GIT_PLAIN_NAMES, "-C", str(root), "log", f"-n{max(1, int(max_commits))}", "--relative", "--numstat", "--format=COMMIT:%H"]
             if len(norm_paths) <= 48:
                 fallback_cmd.extend(["--", *norm_paths])
             proc = subprocess.run(
@@ -1114,7 +1114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_diff.add_argument("file", nargs="?", help="Path to diff file (reads stdin if omitted)")
 
     p_evo = sub.add_parser("git-evo", help="Git-history Evolutionary Mid/Side (Heme Core vs Outer Shell)")
-    p_evo.add_argument("repo", help="Git repository root")
+    p_evo.add_argument("repo", help="Git repository, or a folder of one")
     p_evo.add_argument("paths", nargs="+", help="Relative file paths inside repo")
     p_evo.add_argument("--commits", type=int, default=80)
 
