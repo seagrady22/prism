@@ -140,7 +140,9 @@ def test_ctrl_c_ends_a_client_that_waits_for_the_hub() -> None:
             with pytest.raises(KeyboardInterrupt):
                 hub._api(busy.getsockname()[1], "GET", "/status", token="t")
         finally:
-            hang_up.cancel()
+            for timer in (stop, hang_up):
+                timer.cancel()
+                timer.join(timeout=1)
     assert time.monotonic() - started < 10
 
 
@@ -150,3 +152,23 @@ def test_the_client_says_so_when_no_hub_answers() -> None:
         port = gone.getsockname()[1]
     with pytest.raises(SystemExit, match=f"No answer from the hub on port {port}"):
         hub._api(port, "GET", "/status", token="t")
+
+
+def test_the_client_handles_http_protocol_errors_cleanly() -> None:
+    """A non-HTTP reply or dropped response still exits with a clear one-line message."""
+    with socket.create_server(("127.0.0.1", 0)) as bogus:
+        port = bogus.getsockname()[1]
+
+        def serve_garbage() -> None:
+            conn, _ = bogus.accept()
+            with conn:
+                conn.recv(1024)
+                conn.sendall(b"NOT_HTTP\r\n\r\n")
+
+        t = threading.Thread(target=serve_garbage, daemon=True)
+        t.start()
+        try:
+            with pytest.raises(SystemExit, match=f"No answer from the hub on port {port}"):
+                hub._api(port, "GET", "/status", token="t")
+        finally:
+            t.join(timeout=2)

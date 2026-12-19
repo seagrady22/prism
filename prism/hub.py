@@ -1050,7 +1050,7 @@ def _api(
     token: str,
 ) -> dict[str, Any]:
     """Ask the hub on this computer. ``urllib`` would send the request, and the token, through a company's proxy."""
-    hub = http.client.HTTPConnection("127.0.0.1", port)
+    hub = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     give_up = time.monotonic() + DEFAULT_DISPATCH_TIMEOUT + 30  # a worker may use all its time before the hub answers
     try:
@@ -1058,9 +1058,11 @@ def _api(
         while not select.select([hub.sock], [], [], 0.5)[0]:  # in steps, because Windows hears Ctrl+C only between them
             if time.monotonic() > give_up:
                 raise TimeoutError("it took too long")
+        if hub.sock is not None:
+            hub.sock.settimeout(max(0.5, give_up - time.monotonic()))
         resp = hub.getresponse()
         answer = resp.read().decode("utf-8", errors="replace")
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise SystemExit(f"No answer from the hub on port {port}: {exc}. Is it still running?") from None
     finally:
         hub.close()
