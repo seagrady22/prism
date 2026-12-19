@@ -27,7 +27,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Windows paths in text:** when `prism replay` starts a second worker, it knows which files the first one used. The prompt linter counts `src\Pay.cs` as a named file. Both knew only `/`.
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
 - **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism. Claude Code has PowerShell next to Bash on Windows, and its workers may now use both.
-- **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction.
+- **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction. `python -m prism` no longer runs a `secrets.py`, `random.py` or `lab` folder of the project in place of Python's and Prism's own.
 - **When git can't read a project,** for example because another account owns the folder, the commands say why. They used to show an empty history.
 - **Python 3.15, 32-bit Python and Windows on ARM** work too.
 - **Speed:** on Python's standard library, `prism xray` takes 23 seconds instead of 37, and the map 3.4 instead of 5.7.
@@ -45,7 +45,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **After an update,** a running server whose tool fails says that it needs a restart.
 - **Virtual environments** stay out of the map and of every command, whatever their name is. Before, one that wasn't called `.venv` or `venv` put all of its packages in, and the MCP server could give nothing else. `prism chem` read even `.venv` and `node_modules`.
 - **One very long expression,** such as a generated sum with thousands of parts, no longer ends every command with a `RecursionError`. Python on Windows gives up on those much earlier than on Linux. `prism xray` now also names the Python files it couldn't read.
-- **What a report leaves out:** `prism xray` and `prism phase-delta` look at 400 files at most, and at none over 260 KB. Now they say what that leaves out, so "Clean" no longer passes for the whole project. `phase-delta` has `--max-files` too.
+- **What a report leaves out:** `prism xray` and `prism phase-delta` look at 400 files at most, and at none over 260 KB. Now they say what that leaves out, so "Clean" no longer passes for the whole project. `phase-delta` has `--max-files` too. `prism focus` counts the files over its limit of 2,000. All three, the map, `topo`, `thermo`, `isomers` and `chem` also name the files and folders they can't read, for example those of another account, or OneDrive's online-only files while OneDrive isn't running.
 
 ## Measurement
 

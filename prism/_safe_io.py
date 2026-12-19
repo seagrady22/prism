@@ -563,16 +563,54 @@ def walk_folders(top: str | Path, onerror: Callable[[OSError], object] | None = 
         yield here, folders, files
 
 
-def files_below(top: str | Path, skip: Callable[[str], bool] | None = None) -> Iterator[Path]:
+def files_below(
+    top: str | Path, skip: Callable[[str], bool] | None = None, onerror: Callable[[OSError], object] | None = None
+) -> Iterator[Path]:
     """The files in ``top`` and in its folders, without those behind a link to another folder.
 
     ``skip`` gets a folder's name and says whether to leave it out. Looking through a node_modules
-    and dropping its files afterwards takes seconds on Windows.
+    and dropping its files afterwards takes seconds on Windows. ``onerror`` gets the error of each
+    folder that can't be listed, as in ``os.walk``.
     """
-    for here, folders, files in walk_folders(top):
+    for here, folders, files in walk_folders(top, onerror):
         if skip is not None:
             folders[:] = [name for name in folders if not skip(name)]
         yield from (Path(here, name) for name in files)
+
+
+def _notes_folders(note: Callable[[str], object], base: Path) -> Callable[[OSError], object]:
+    """An ``onerror`` for a walk in ``base``: ``note`` gets the name of each folder that can't be listed, like ``src/shut/``."""
+    def _record(exc: OSError) -> None:
+        if not exc.filename:
+            return
+        p = Path(os.fsdecode(exc.filename))
+        try:
+            rel = p.relative_to(base)
+        except ValueError:
+            try:
+                rel = p.resolve().relative_to(base.resolve())
+            except (OSError, ValueError):
+                rel = p
+        s = rel.as_posix()
+        note(s if s.endswith("/") else f"{s}/")
+    return _record
+
+
+_MISSING_ERRNOS: frozenset[int] = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EINVAL})
+_MISSING_WINERRORS: frozenset[int] = frozenset({2, 3, 123, 161, 267})
+
+
+def _is_missing_path_error(exc: OSError) -> bool:
+    """True for missing or syntactically invalid paths (including Windows WinError 123 on ``*`` or ``"``), not access errors."""
+    return (
+        isinstance(exc, (FileNotFoundError, NotADirectoryError))
+        or exc.errno in _MISSING_ERRNOS
+        or getattr(exc, "winerror", None) in _MISSING_WINERRORS
+    )
+
+
+def _first_names(names: Sequence[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3:,} more" if len(names) > 3 else "")
 
 
 def safe_collect_source_files(
@@ -596,7 +634,7 @@ def safe_collect_source_files(
 
     def _walk_err(err: OSError) -> None:
         bad_p = getattr(err, "filename", None)
-        unreadable_paths.append(str(bad_p) if bad_p else str(err))
+        unreadable_paths.append(f"{Path(os.fsdecode(bad_p))} ({type(err).__name__})" if bad_p else str(err))
 
     for raw_p in paths:
         if isinstance(raw_p, (bytes, bytearray)):
@@ -652,4 +690,4 @@ def safe_collect_source_files(
         else:
             unreadable_paths.append(f"{raw_p} (not a regular file or directory)")
 
-    return sources, unreadable_paths
+    return sources, list(dict.fromkeys(unreadable_paths))
