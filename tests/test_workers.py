@@ -33,6 +33,24 @@ link = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
 time.sleep(300)
 """
 
+# Starts a helper. Both connect and answer one question; a "quick" worker ends at once instead and leaves its helper behind.
+WITH_HELPER = """
+import socket, subprocess, sys
+port, part = sys.argv[1:]
+if part != "helper":
+    subprocess.Popen([sys.executable, __file__, port, "helper"])
+if part != "quick":
+    link = socket.create_connection(("127.0.0.1", int(port)))
+    link.sendall(link.recv(1))
+"""
+RUN = """
+import sys
+from prism._workers import Workers
+workers = Workers()
+workers.start([sys.executable, *sys.argv[1:]]).wait()
+workers.stop()
+"""
+
 
 @pytest.fixture
 def server():
@@ -170,6 +188,46 @@ def test_ctrl_c_stops_the_worker_and_starts_no_other(
     finally:
         for link in links:
             link.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows ends them for a program that was killed")
+def test_workers_end_with_prism_even_if_it_is_killed_on_windows(tmp_path: Path, server: socket.socket) -> None:
+    """Task Manager and Stop-Process end Prism alone, and no code of Prism runs then."""
+    script = _touch(tmp_path / "worker.py", WITH_HELPER)
+    prism = subprocess.Popen([sys.executable, "-c", RUN, str(script), str(server.getsockname()[1]), "slow"], cwd=Path(_workers.__file__).parents[1])
+    links: list[socket.socket] = []
+    try:
+        links = [server.accept()[0] for _ in range(2)]
+        prism.kill()
+        assert [_ended(link) for link in links] == [True, True]
+    finally:
+        prism.kill()
+        prism.wait(timeout=10)
+        for link in links:
+            link.close()
+
+
+def test_what_a_worker_left_running_goes_on_after_a_run_that_ended_as_planned(tmp_path: Path, server: socket.socket) -> None:
+    script = _touch(tmp_path / "worker.py", WITH_HELPER)
+    run = [sys.executable, "-c", RUN, str(script), str(server.getsockname()[1]), "quick"]
+    assert subprocess.run(run, cwd=Path(_workers.__file__).parents[1], timeout=60).returncode == 0
+    with server.accept()[0] as link:
+        link.settimeout(30)
+        link.sendall(b"?")
+        assert link.recv(1) == b"?"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows job")
+def test_a_worker_may_start_a_program_outside_the_job_on_windows() -> None:
+    """Windows refuses to start a program that asks to leave the job, unless the job allows it."""
+    ask = [sys.executable, "-c", "import subprocess as s, sys; sys.exit(s.call([sys.executable, '-c', ''], creationflags=s.CREATE_BREAKAWAY_FROM_JOB))"]
+    if subprocess.run(ask, capture_output=True, timeout=60).returncode:
+        pytest.skip("refused without Prism, too: the tests run in a job that does not allow it")
+    workers = Workers()
+    try:
+        assert workers.start(ask).wait(timeout=60) == 0
+    finally:
+        workers.stop()
 
 
 def test_a_stopped_run_starts_no_worker() -> None:

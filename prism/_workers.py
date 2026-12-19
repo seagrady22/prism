@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import threading
 from typing import Any, Sequence
@@ -206,11 +207,47 @@ def stop_worker(proc: subprocess.Popen[Any]) -> None:
         proc.kill()
 
 
+class _Job:
+    """A Windows job. Windows ends what is in it as soon as Prism's process is gone, even if Prism was killed."""
+
+    def __init__(self) -> None:
+        self._handle = None
+        try:
+            import ctypes
+
+            self._api, pointer = ctypes.WinDLL("kernel32"), ctypes.c_void_p
+            self._api.CreateJobObjectW.restype = pointer
+            self._api.CreateJobObjectW.argtypes = (pointer, pointer)
+            self._api.SetInformationJobObject.argtypes = (pointer, ctypes.c_int, pointer, ctypes.c_uint32)
+            self._api.AssignProcessToJobObject.argtypes = (pointer, pointer)
+            self._api.CloseHandle.argtypes = (pointer,)
+            self._handle = self._api.CreateJobObjectW(None, None)
+            self._limit(0x2800)  # KILL_ON_JOB_CLOSE, and BREAKAWAY_OK: a program may ask to leave the job
+        except (ImportError, AttributeError, OSError):
+            pass
+
+    def _limit(self, flags: int) -> None:
+        info = struct.pack("@2qI2PIP2I6Q4P", 0, 0, flags, *[0] * 16)  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        self._api.SetInformationJobObject(self._handle, 9, info, len(info))
+
+    def add(self, proc: subprocess.Popen[Any]) -> None:
+        if self._handle:
+            self._api.AssignProcessToJobObject(self._handle, int(getattr(proc, "_handle", 0)))
+
+    def let_go(self) -> None:
+        """The run ended as planned, so what a worker left running goes on."""
+        if self._handle:
+            self._limit(0)
+            self._api.CloseHandle(self._handle)
+            self._handle = None
+
+
 class Workers:
     """The workers of one run. Each costs money for as long as it runs, so whoever ends the run stops them all."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._job = _Job() if _WINDOWS else None
         self._started: list[subprocess.Popen[Any]] = []
         self.stopped = False
 
@@ -221,6 +258,8 @@ class Workers:
             if self.stopped:
                 raise OSError("the run was stopped before this worker started")
             proc = subprocess.Popen(argv, **options)
+            if self._job:
+                self._job.add(proc)
             self._started = [other for other in self._started if other.returncode is None] + [proc]
             return proc
 
@@ -235,3 +274,5 @@ class Workers:
             stop.start()
         for stop in stops:
             stop.join()
+        if self._job:
+            self._job.let_go()
