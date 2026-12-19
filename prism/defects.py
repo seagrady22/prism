@@ -97,14 +97,18 @@ def _scan_one_python_file(
     src: str,
     *,
     guard_ledger: Any = None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
+    """The findings, or None for a file that this Python cannot read: new syntax, a mistake, or nested too deeply."""
     try:
         tree = ast.parse(src, filename=path)
-    except SyntaxError:
-        return []
-    flow = _PythonFlowState(path, src, tree, guard_ledger=guard_ledger)
-    flow.run_prescan()
-    return emit_ast_defects(flow)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    try:
+        flow = _PythonFlowState(path, src, tree, guard_ledger=guard_ledger)
+        flow.run_prescan()
+        return emit_ast_defects(flow)
+    except RecursionError:  # these checks call themselves for each level, and `"a" + "b" + ...` has a level per part
+        return None
 
 
 #: The files `scan_python_defects` reads. `prism xray` names the others it was given.
@@ -116,8 +120,11 @@ def scan_python_defects(
     *,
     max_findings: int = 40,
     guard_ledger: Any = None,
+    not_read: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 deterministic Python AST defect & security-boundary scar scanner.
+
+    The paths of files that this Python cannot read are added to `not_read`.
 
     When `guard_ledger` (`prism.guard_tallies.GuardLedger`) is provided, any suppression
     rule marked disqualified (`contradicted > confirmed`) is refused so it cannot silence
@@ -127,7 +134,10 @@ def scan_python_defects(
     for path, src in sorted(sources_by_path.items()):
         if not path.lower().endswith(SCANNED_SUFFIXES) or _is_test_band(path):
             continue
-        out.extend(_scan_one_python_file(path, src, guard_ledger=guard_ledger))
+        found = _scan_one_python_file(path, src, guard_ledger=guard_ledger)
+        if found is None and not_read is not None:
+            not_read.append(path)
+        out.extend(found or ())
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     out.sort(key=lambda r: (sev_order.get(r["severity"], 9), r["file"], r["line"]))
     return out[:max_findings]

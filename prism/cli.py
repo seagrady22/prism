@@ -271,7 +271,8 @@ def run_repo_xray(
     }
     non_atomic = scan_non_atomic_writes(sources, events_by_path, max_findings=10)
     policy_scars = scan_policy_scars(sources, max_findings=10)
-    ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger)
+    python_not_read: list[str] = []
+    ast_defects = scan_python_defects(sources, max_findings=20, guard_ledger=active_ledger, not_read=python_not_read)
 
     # Dependency graph spectral audit (for directories)
     spectral: dict[str, Any] | None = None
@@ -354,6 +355,7 @@ def run_repo_xray(
         "llm_audit_active": llm_active,
         "scars": {
             "languages_read_in_part": _not_read(sources, frozenset(SCANNED_SUFFIXES)),
+            "python_files_not_read": python_not_read,
             "total": len(all_scars),
             "critical": critical_count,
             "high": high_count,
@@ -444,6 +446,9 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
         )
     if s.get("languages_read_in_part"):
         lines.append(f"   Checked in part   : {_endings(s['languages_read_in_part'])} · most of these checks read Python only")
+    if unread := s.get("python_files_not_read"):
+        more = f" and {len(unread) - 3} more" if len(unread) > 3 else ""
+        lines.append(f"   Not checked       : {', '.join(unread[:3])}{more} · Python {sys.version_info[0]}.{sys.version_info[1]} cannot read this")
     if s["total"] == 0:
         lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
     else:

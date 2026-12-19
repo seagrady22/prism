@@ -39,6 +39,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **The blind map** (`--blind`) also hides names like `größe` or `合計`. It used to cut them, as in `f0ößv0`, or leave them as they are.
 - **Tasks in any language:** `prism focus`, the tag team and the map's ranking by task read every alphabet, and accents make no difference. A task in Russian or Japanese used to match nothing.
 - **After an update,** a running server whose tool fails says that it needs a restart.
+- **One very long expression,** such as a generated sum with thousands of parts, no longer ends every command with a `RecursionError`. Python on Windows gives up on those much earlier than on Linux. `prism xray` now also names the Python files it couldn't read.
 
 ## Measurement
 

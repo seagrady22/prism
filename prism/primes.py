@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
@@ -2550,7 +2551,7 @@ def _extract_python_units(path: str, source: str) -> tuple[list[dict[str, Any]],
 
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return [], False
 
     lines = source.splitlines()
@@ -2934,14 +2935,15 @@ def analyze_sources_primes(
             _walk_stmt_list(stmts)
 
         init_locals = _fn_param_names(fn_node)
-        _walk_fn_scope(
-            fn_node.body,
-            dict(top_mods),
-            dict(top_syms),
-            dict(top_ext_mods),
-            dict(top_ext_syms),
-            init_locals,
-        )
+        with suppress(RecursionError):  # nested too deeply: what was found until then counts
+            _walk_fn_scope(
+                fn_node.body,
+                dict(top_mods),
+                dict(top_syms),
+                dict(top_ext_mods),
+                dict(top_ext_syms),
+                init_locals,
+            )
         return resolved_refs, external_calls
 
     concepts: list[ConceptSpec] = []

@@ -102,6 +102,51 @@ def test_xray_names_the_languages_a_part_did_not_read(tmp_path: Path) -> None:
     assert "Checked in part   : .cs (1f)" in one_file
 
 
+COMMANDS_ON_A_PROJECT = (
+    ".", "xray .", "focus . --task rate", "topo .", "kinetics .", "chem .", "isomers .", "fluor .", "primes .", "thermo .", "psycho .", "field .",
+    "furnace .", "furnace . --mode lobe --seed pay.py::rate", "phase-delta .", "skeleton . --blind", "skeleton . --radiation",
+)
+
+
+@pytest.mark.parametrize("parser_gives_up", [False, True], ids=["deep", "too-deep-for-the-parser"])
+def test_one_very_long_expression_stops_no_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], parser_gives_up: bool
+) -> None:
+    """`a + a + ...` with 1,500 parts is a tree 1,500 levels deep. Python 3.13 reads 3,000 on Windows and 1,000 on Windows for ARM."""
+    (tmp_path / "pay.py").write_text("def rate(hours):\n    return hours * 40\n", encoding="utf-8")
+    long = " + ".join(["a"] * 1500)
+    (tmp_path / "table.py").write_text(f"import pay\n\n\ndef table(a):\n    return {long}\n\n\ndef after():\n    return pay.rate(1)\n", encoding="utf-8")
+    if parser_gives_up:
+        parse = ast.parse
+
+        def limited(source: str, *args: object, **kw: object) -> ast.AST:
+            if str(source).startswith("import pay"):
+                raise RecursionError("maximum recursion depth exceeded during ast construction")
+            return parse(source, *args, **kw)  # type: ignore[call-overload,no-any-return]
+
+        monkeypatch.setattr(ast, "parse", limited)
+    monkeypatch.chdir(tmp_path)
+    shown = {}
+    for command in COMMANDS_ON_A_PROJECT:
+        assert cli_main(command.split()) == 0, command
+        shown[command] = capsys.readouterr().out
+    assert "rate" in shown["."]
+    if parser_gives_up:
+        assert "::__file__ (L1-L9): (not parsed: maximum recursion depth" in shown["."]
+    assert f"Not checked       : table.py · Python {sys.version_info[0]}.{sys.version_info[1]} cannot read this" in shown["xray ."]
+
+
+def test_xray_names_python_files_it_could_not_read(tmp_path: Path) -> None:
+    """A file with a mistake in it, or with syntax newer than this Python, was left out without a word."""
+    for name in ("a", "b", "c", "d", "e"):
+        (tmp_path / f"{name}.py").write_text("def broken(:\n    return 1\n", encoding="utf-8")
+    (tmp_path / "fine.py").write_text("PAID = 1\n", encoding="utf-8")
+    report = run_repo_xray(tmp_path)
+    assert report["scars"]["python_files_not_read"] == ["a.py", "b.py", "c.py", "d.py", "e.py"]
+    assert "Not checked       : a.py, b.py, c.py and 2 more · Python" in format_xray_report(report)
+    assert "Not checked" not in format_xray_report(run_repo_xray(tmp_path / "fine.py"))
+
+
 def test_xray_of_a_python_project_names_no_language(tmp_path: Path) -> None:
     for name in ("shop.py", "shop.pyi", "README.md"):
         (tmp_path / name).write_text("PAID = 1\n", encoding="utf-8")

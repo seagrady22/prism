@@ -119,7 +119,7 @@ def _extract_symbol_node(src: str, symbol: str) -> tuple[str | None, str | None,
     """Return ``(source_slice, normalized_ast_dump, branch_count)`` for ``symbol``."""
     try:
         tree = ast.parse(src)
-    except SyntaxError:
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None, None, 0
 
     lines = src.splitlines()
@@ -546,7 +546,7 @@ def _discover_symbols_in_commit(repo_dir: Path, sha: str) -> list[tuple[str, str
                 new_lines.extend(range(s, s + max(c, 1)))
         try:
             tree = ast.parse(src)
-        except SyntaxError:
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
