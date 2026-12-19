@@ -649,8 +649,14 @@ class SummaryBlockCache:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         """Commit, then close: a connection's own ``with`` only commits, and Windows cannot delete an open file."""
         with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if "locked" not in msg and "busy" not in msg:
+                    raise
+            else:
+                conn.execute("PRAGMA synchronous=NORMAL;")
             yield conn
 
     def _init_db(self) -> None:
