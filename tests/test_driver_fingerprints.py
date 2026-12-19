@@ -279,19 +279,53 @@ def test_audit_ledger_takes_turns_between_processes(tmp_path: Path):
         "    ledger.record_tool_call('prism_log', {'kind': 'bash'}, {'ok': True}, elapsed_ms=1)\n"
     )
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
-    writers = [
-        subprocess.Popen([sys.executable, "-c", code, str(shared)], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        for _ in range(4)
-    ]
-    assert [w.stdout.readline().strip() for w in writers] == ["ready"] * 4
-    for w in writers:
-        w.stdin.write("go\n")
-        w.stdin.flush()
-    for w in writers:
-        w.communicate(timeout=60)
-    assert [w.returncode for w in writers] == [0] * 4
+    writers: list[subprocess.Popen[str]] = []
+    try:
+        for _ in range(4):
+            writers.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", code, str(shared)],
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+            )
+        assert [w.stdout.readline().strip() for w in writers] == ["ready"] * 4
+        for w in writers:
+            w.stdin.write("go\n")
+            w.stdin.flush()
+        for w in writers:
+            w.communicate(timeout=60)
+        assert [w.returncode for w in writers] == [0] * 4
+    finally:
+        for w in writers:
+            if w.poll() is None:
+                w.kill()
+                try:
+                    w.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            for stream in (w.stdin, w.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
     ver = verify_audit_chain(shared)
     assert (ver.ok, ver.entry_count, ver.valid_links) == (True, 100, 100)
+
+
+def test_audit_ledger_does_not_unlock_when_lock_acquisition_fails(tmp_path: Path, monkeypatch) -> None:
+    import prism.audit_ledger as al
+
+    unlocked = []
+    monkeypatch.setattr(al, "_lock_file", lambda fd: (_ for _ in ()).throw(OSError("lock timed out")))
+    monkeypatch.setattr(al, "_unlock_file", lambda fd: unlocked.append(fd))
+    ledger = PrismAuditLedger(tmp_path / "locked.jsonl")
+    with pytest.raises(OSError, match="lock timed out"):
+        ledger.record_tool_call("prism_log", {"kind": "bash"}, {"ok": True}, elapsed_ms=1)
+    assert unlocked == []
 
 
 def test_mcp_server_records_blackbox_audit_end_to_end(tmp_path: Path):

@@ -350,6 +350,7 @@ class PrismAuditLedger:
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         fd = os.open(str(self.path), flags, 0o600)
+        locked = False
         try:
             if os.name != "nt":  # Windows has no owner-only mode, and before Python 3.13 no chmod for an open file
                 try:
@@ -357,6 +358,7 @@ class PrismAuditLedger:
                 except OSError:
                     pass
             _lock_file(fd)
+            locked = True
             with os.fdopen(fd, "r+", encoding="utf-8", closefd=False) as fobj:
                 last_seq, prev_hash = self._read_tail_state(fobj)
                 entry_body["seq"] = last_seq + 1
@@ -375,10 +377,11 @@ class PrismAuditLedger:
             self._write_errors += 1
             raise
         finally:
-            try:
-                _unlock_file(fd)
-            except OSError:
-                pass
+            if locked:
+                try:
+                    _unlock_file(fd)
+                except OSError:
+                    pass
             try:
                 os.close(fd)
             except OSError:
