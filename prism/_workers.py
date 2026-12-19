@@ -208,7 +208,10 @@ def stop_worker(proc: subprocess.Popen[Any]) -> None:
 
 
 class _Job:
-    """A Windows job. Windows ends what is in it as soon as Prism's process is gone, even if Prism was killed."""
+    """A Windows job. Windows ends what is in it as soon as Prism's process is gone, even if Prism was killed.
+
+    What a worker starts is in it too, unless the worker is a Python from the Microsoft Store.
+    """
 
     def __init__(self) -> None:
         self._handle = None
@@ -280,10 +283,12 @@ class Workers:
             pending = [proc for proc in self._started if proc.returncode is None]
             self._started.clear()
             job, self._job = self._job, None
-        stops = [threading.Thread(target=stop_worker, args=(proc,)) for proc in pending]
-        for stop in stops:  # in threads, so that a second Ctrl+C does not cut this short
-            stop.start()
-        for stop in stops:
-            stop.join()
-        if job:
-            job.let_go()
+        try:
+            stops = [threading.Thread(target=stop_worker, args=(proc,)) for proc in pending]
+            for stop in stops:  # in threads, so that a second Ctrl+C does not cut this short
+                stop.start()
+            for stop in stops:
+                stop.join()
+        finally:
+            if job:
+                job.let_go()
