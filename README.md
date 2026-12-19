@@ -22,9 +22,11 @@
 Prism gives your agent 4-8x smaller code maps with 100% byte-exact source hydration on demand. The map leaves out function bodies; the agent fetches the exact lines it needs. It runs locally on CPU, with no dependencies and no LLM calls. Every change is tested on Linux and Windows.
 
 ```bash
-uvx --from prism-tokens prism xray .     # try it without installing
-pip install prism-tokens                 # or install it
+uvx --from git+https://github.com/seagrady22/prism prism xray .     # try it without installing
+pip install git+https://github.com/seagrady22/prism                 # or install it
 ```
+
+These lines install the newest version from GitHub and need Git.
 
 Real output on [`allenai/dolma`](https://github.com/allenai/dolma) (commit `669f534`, trimmed):
 
@@ -47,8 +49,8 @@ Expect seconds on CPU, depending on repo size: 5.6 s here (Apple M1 Max, default
 **Connect your agent** (run from your repo):
 
 ```bash
-claude mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"   # Claude Code
-codex mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"    # Codex
+claude mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"   # Claude Code
+codex mcp add prism -- uvx --from git+https://github.com/seagrady22/prism prism-mcp --root "$(pwd)"    # Codex
 prism mcp-config --client cursor --root .                                   # Cursor: prints JSON for .cursor/mcp.json
 ```
 
@@ -143,7 +145,7 @@ Cursor, Antigravity, Windsurf, and Claude Desktop use this JSON:
   "mcpServers": {
     "prism": {
       "command": "uvx",
-      "args": ["--from", "prism-tokens", "prism-mcp", "--root", "/path/to/your/repo"]
+      "args": ["--from", "git+https://github.com/seagrady22/prism", "prism-mcp", "--root", "/path/to/your/repo"]
     }
   }
 }
