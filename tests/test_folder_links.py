@@ -69,8 +69,21 @@ def test_a_walk_lists_each_file_of_the_project_once(project: Path, walk: Callabl
 def test_a_walk_stays_out_of_what_dotnet_makes(tmp_path: Path, walk: Callable[[Path], Any]) -> None:
     """``bin`` and ``obj`` are build output next to a project file only. Elsewhere ``bin`` holds scripts, and the Go compiler has an ``obj``."""
     written = ["Shop/app.py", "bin/start.py", "Shop/tools/bin/run.py", "internal/obj/link.py"]
-    made = ["Shop/bin/Release/gen.py", "Shop/obj/Debug/gen.py", "Old/Bin/gen.py", "packages/jQuery.3.7.0/tools/install.py"]
-    for file in [*written, *made, "Shop/Shop.csproj", "Old/Old.VBPROJ", "packages/jQuery.3.7.0/jQuery.3.7.0.nupkg"]:
+    made = [
+        "Shop/bin/Release/gen.py",
+        "Shop/obj/Debug/gen.py",
+        "Old/Bin/gen.py",
+        "packages/jQuery.3.7.0/tools/install.py",
+        "packages/Newtonsoft.Json.13.0.3/lib/net8.0/gen.py",
+    ]
+    for file in [
+        *written,
+        *made,
+        "Shop/Shop.csproj",
+        "Old/Old.VBPROJ",
+        "packages/jQuery.3.7.0/jQuery.3.7.0.nupkg",
+        "packages/Newtonsoft.Json.13.0.3/newtonsoft.json.13.0.3.nupkg",
+    ]:
         (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / file).write_text("x = 1\n", encoding="utf-8")
     assert sorted(_rel_posix(tmp_path, file) for file in walk(tmp_path) if str(file).endswith(".py")) == sorted(written)

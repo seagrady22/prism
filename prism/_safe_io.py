@@ -312,9 +312,11 @@ def walk_folders(top: str | Path, onerror: Callable[[OSError], object] | None = 
     """
     top = os.fspath(top)
     for here, folders, files in os.walk(top, onerror=onerror):
-        if here != top and f"{os.path.basename(here)}.nupkg" in files:
-            folders.clear()
-            continue
+        if here != top:
+            marker = f"{os.path.basename(here)}.nupkg".casefold()
+            if any(name.casefold() == marker for name in files):
+                folders.clear()
+                continue
         built = {name for name in folders if name.lower() in ("bin", "obj")}
         if built and not any(name.lower().endswith(_DOTNET_PROJECTS) for name in files):
             built.clear()
