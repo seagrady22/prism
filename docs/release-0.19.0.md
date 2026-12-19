@@ -11,6 +11,19 @@ Call `prism_skeleton` with `{"paths":["items.py","notes.md"],"pack":"lossless"}`
 - Keep original sources available. Reconnect running clients to load the updated tool schema. Large responses retain their existing limits.
 - No runtime dependency was added.
 
+## On Windows
+
+Most of the work since 0.18.1 went into Windows, and every change is now tested there too.
+
+- **Output to a file or another program.** `prism kinetics . > report.txt` and four more commands stopped with an error, and the MCP server ended at the first `→` in a reply. Both work now.
+- **More files are read:** UTF-16 from PowerShell 5.1 and SQL Server's editor, paths over 260 characters, and accented names in `timelapse` and `replay`. What .NET builds and NuGet unpacks is left out.
+- **Links between files** are found. On Windows, imports used to lead nowhere.
+- **C#, Java and PowerShell:** `prism focus`, `prism furnace` and the tag team see every language that the map reads.
+- **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
+- **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started.
+- **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction.
+- **Speed:** on Python's standard library, `prism xray` takes 23 seconds instead of 37, and the map 3.4 instead of 5.7.
+
 ## Measurement
 
 A local benchmark on 1,430,868 distinct files reduced the bulk map and fallback payload from 29,043,588 to 23,369,064 Prism-estimated tokens. Sharing name lists across files and repacking fallback pieces saved 19.54%. The o200k_base tokenizer measured a 19.53% reduction for the same standard representation. These are bulk results. An individual MCP call can have a different ratio.
