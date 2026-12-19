@@ -125,5 +125,112 @@ assert.ok(owned !== 0);
 assert.ok(ex.prism_owned_tape_view(owned) !== 0);
 ex.prism_free_owned_tape(owned);
 
+// 6. Stage 6 WASM exports smoke (fused parse-once + batch skel/defects/imports + na/pol/ds/eval)
+{
+  const writeFileRec = (arr, idx, pStr, sStr, flags) => {
+    const [pp, pl] = writeBytes(pStr);
+    const [sp, sl] = writeBytes(sStr);
+    const base = arr + idx * FILE_SZ;
+    const w = dv();
+    w.setUint32(base + 0, FILE_SZ, true);
+    w.setUint32(base + 4, flags, true);
+    w.setUint32(base + 8, 0, true);
+    w.setUint32(base + 12, 0, true);
+    w.setUint32(base + 16, pp, true);
+    w.setUint32(base + 20, pl, true);
+    w.setUint32(base + 24, sp, true);
+    w.setUint32(base + 28, sl, true);
+  };
+  const s6Files = ex.prism_alloc(FILE_SZ * 4);
+  mem().fill(0, s6Files, s6Files + FILE_SZ * 4);
+  writeFileRec(s6Files, 0, "pkg/db.py", "import os\ndef save(c):\n    insert_row(c)\n    update_row(c)\n", 1);
+  writeFileRec(s6Files, 1, "pkg/pol.py", "BLOCKED_IPS = {'1.2.3.4'}\n", 1);
+  writeFileRec(s6Files, 2, "data_pipeline/pii.py", "import re\nRX = re.compile(\"email\\\\b\")\nx = 'synthetic_data'\n", 1);
+  writeFileRec(s6Files, 3, "evals/g.py", "def g(completion):\n    temperature = 0.5\n    exec(completion)\n    return completion.strip().lower() == 'Final Answer:'\n", 1);
+
+  const batchOutP = ex.prism_alloc(4);
+  dv().setUint32(batchOutP, 0, true);
+  const st4 = ex.prism_alloc(4);
+  assert.equal(ex.prism_parse_py_batch_fused(s6Files, 4, batchOutP, st4), 0);
+  const batchP = dv().getUint32(batchOutP, true);
+  assert.ok(batchP !== 0);
+  for (let i = 0; i < 4; i++) assert.equal(mem()[st4 + i], 0);
+
+  const idxMap = ex.prism_alloc(16);
+  for (let i = 0; i < 4; i++) dv().setUint32(idxMap + i * 4, i, true);
+
+  // Batch skeleton
+  const skArr = ex.prism_alloc(OUT_SZ * 4);
+  mem().fill(0, skArr, skArr + OUT_SZ * 4);
+  for (let i = 0; i < 4; i++) dv().setUint32(skArr + i * OUT_SZ, OUT_SZ, true);
+  assert.equal(ex.prism_batch_extract_skeleton(batchP, 1, skArr, st4), 0);
+  assert.equal(dv().getUint32(skArr + 12, true), 2);
+  ex.prism_free_skel_batches(skArr, 4);
+
+  // Batch defects
+  const dfOut = ex.prism_alloc(OUT_SZ);
+  mem().fill(0, dfOut, dfOut + OUT_SZ);
+  dv().setUint32(dfOut, OUT_SZ, true);
+  assert.equal(ex.prism_batch_scan_defects(batchP, 0, 20, dfOut, st4), 0);
+  ex.prism_free_defect_batch(dfOut);
+
+  // Batch imports
+  const imOut = ex.prism_alloc(OUT_SZ);
+  mem().fill(0, imOut, imOut + OUT_SZ);
+  dv().setUint32(imOut, OUT_SZ, true);
+  assert.equal(ex.prism_batch_extract_imports(batchP, imOut, st4), 0);
+  assert.equal(dv().getUint32(imOut + 12, true), 2);
+  ex.prism_free_py_import_batch(imOut);
+
+  // Non-atomic batch (PrismNonAtomicEventIn=16B, PrismNonAtomicBatchOut=16B, Item=16B)
+  const naEv = ex.prism_alloc(16);
+  dv().setUint32(naEv + 0, 0, true);
+  dv().setUint32(naEv + 4, 0, true);
+  dv().setUint32(naEv + 8, 2, true);
+  dv().setUint32(naEv + 12, 4, true);
+  const naOut = ex.prism_alloc(16);
+  mem().fill(0, naOut, naOut + 16);
+  dv().setUint32(naOut, 16, true);
+  assert.equal(ex.prism_scan_non_atomic_writes_batch(s6Files, 4, naEv, 1, naOut, st4), 0);
+  assert.equal(dv().getUint32(naOut + 12, true), 1);
+  const naItems = dv().getUint32(naOut + 8, true);
+  assert.equal(dv().getUint32(naItems + 8, true), 2);
+  ex.prism_free_non_atomic_batch(naOut);
+
+  // Policy fused (PrismPolicyBatchOut=24B, Item=20B)
+  const polOut = ex.prism_alloc(OUT_SZ);
+  mem().fill(0, polOut, polOut + OUT_SZ);
+  dv().setUint32(polOut, OUT_SZ, true);
+  assert.equal(ex.prism_scan_policy_scars_fused(s6Files, 4, batchP, idxMap, polOut, st4), 0);
+  assert.equal(dv().getUint32(polOut + 12, true), 1);
+  const pItems = dv().getUint32(polOut + 8, true);
+  const pStr = dv().getUint32(polOut + 16, true);
+  const symOff = dv().getUint32(pItems + 12, true);
+  const symLen = dv().getUint32(pItems + 16, true);
+  assert.equal(dec.decode(mem().subarray(pStr + symOff, pStr + symOff + symLen)), "BLOCKED_IPS");
+  ex.prism_free_policy_batch(polOut);
+
+  // Dataset fused (PrismDatasetBatchOut=40B: count@28, has_pipeline_file@16, first_pipeline_file_idx@12)
+  const DS_OUT_SZ = 40;
+  const dsOut = ex.prism_alloc(DS_OUT_SZ);
+  mem().fill(0, dsOut, dsOut + DS_OUT_SZ);
+  dv().setUint32(dsOut, DS_OUT_SZ, true);
+  assert.equal(ex.prism_scan_dataset_scars_fused(s6Files, 4, batchP, idxMap, dsOut, st4), 0);
+  assert.equal(dv().getUint32(dsOut + 12, true), 2);
+  assert.equal(dv().getUint32(dsOut + 16, true), 1);
+  assert.equal(dv().getUint32(dsOut + 28, true), 3);
+  ex.prism_free_dataset_batch(dsOut);
+
+  // Eval fused (PrismEvalBatchOut=24B)
+  const evOut = ex.prism_alloc(OUT_SZ);
+  mem().fill(0, evOut, evOut + OUT_SZ);
+  dv().setUint32(evOut, OUT_SZ, true);
+  assert.equal(ex.prism_scan_eval_scars_fused(s6Files, 4, 3, batchP, idxMap, evOut, st4), 0);
+  assert.equal(dv().getUint32(evOut + 12, true), 4);
+  ex.prism_free_eval_batch(evOut);
+
+  ex.prism_free_parsed_batch(batchP);
+}
+
 ex.prism_wasm_reset_arena();
 console.log(`test_stage4_wasm: ALL PASSED (${bytes.length} bytes, 0 imports)`);

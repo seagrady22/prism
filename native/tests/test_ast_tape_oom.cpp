@@ -979,6 +979,52 @@ static int sweep_tarfile_and_stage4_oom() {
                 if (fails > 0) rc = 1;
                 else std::printf("[stage6_fused_eval] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", ef_allocs, ef_allocs);
             }
+            // Fused dataset (with non-null ArenaLookupFn + syntax-error fallback rollback)
+            {
+                const std::string ds_pii_p = "data_pipeline/pii_u.py";
+                const std::string ds_bad_p = "data_pipeline/bad.py";
+                const std::string ds_bad_s = "def (:\nx = 'synthetic_data'\n";
+                PrismRawPyFileIn dsf[2] = {
+                    {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(ds_pii_p), pb(fs_ds)},
+                    {sizeof(PrismRawPyFileIn), 0u, 0u, 0u, pb(ds_bad_p), pb(ds_bad_s)},
+                };
+                struct DsCtx { const prism::py::PyAstArena* ar; uint32_t rt; } dctx{&ar_d, rt_d};
+                auto dlk = [](const void* c, size_t idx, const prism::py::PyAstArena** oa, uint32_t* ort) noexcept -> bool {
+                    const auto* dc = static_cast<const DsCtx*>(c);
+                    if (idx != 0u) return false;
+                    *oa = dc->ar;
+                    *ort = dc->rt;
+                    return true;
+                };
+                uint8_t dfst[2]{9, 9};
+                st = {false, 0, 0};
+                PrismDatasetBatchOut dbo{}; dbo.struct_size = sizeof(dbo);
+                PrismStatus dfs = prism::scar::scan_dataset_scars_impl(dsf, 2, &dctx, dlk, &dbo, dfst);
+                size_t df_allocs = st.count;
+                size_t df_cnt = dbo.count;
+                if (dbo.items) prism::rt::free_bytes(dbo.items);
+                if (dbo.str_buf) prism::rt::free_bytes(dbo.str_buf);
+                if (dfs != PRISM_OK || df_allocs == 0 || df_cnt != 3u || dfst[0] != 0u || dfst[1] != 1u) {
+                    std::fprintf(stderr, "[stage6_fused_ds] bad baseline: st=%d allocs=%zu cnt=%zu fst=%u,%u\n",
+                                 static_cast<int>(dfs), df_allocs, df_cnt, dfst[0], dfst[1]);
+                    rc = 1;
+                } else {
+                    size_t fails = 0;
+                    for (size_t i = 0; i < df_allocs; ++i) {
+                        st = {true, i, 0};
+                        dbo = {}; dbo.struct_size = sizeof(dbo);
+                        PrismStatus s = prism::scar::scan_dataset_scars_impl(dsf, 2, &dctx, dlk, &dbo, dfst);
+                        st.active = false;
+                        if (s != PRISM_ERR_NOMEM || dbo.items != nullptr || dbo.str_buf != nullptr || dbo.count != 0) {
+                            ++fails;
+                        }
+                        if (dbo.items) prism::rt::free_bytes(dbo.items);
+                        if (dbo.str_buf) prism::rt::free_bytes(dbo.str_buf);
+                    }
+                    if (fails > 0) rc = 1;
+                    else std::printf("[stage6_fused_ds] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", df_allocs, df_allocs);
+                }
+            }
         }
     }
     return rc;

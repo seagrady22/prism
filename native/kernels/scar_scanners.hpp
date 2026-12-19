@@ -150,6 +150,35 @@ inline bool match_lit_ci(const uint8_t* p, size_t len, size_t pos, const char* l
     return match_lit_ci(p, len, pos, lit, prism::rt::c_strlen(lit), out_end);
 }
 
+inline bool match_lit_ascii_ci(const uint8_t* p, size_t len, size_t pos, const char* lit, size_t llen) noexcept {
+    if (pos + llen > len) return false;
+    for (size_t i = 0; i < llen; ++i) {
+        if (prism::ds::ascii_lower(p[pos + i]) != prism::ds::ascii_lower(static_cast<uint8_t>(lit[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Match ASCII literal `lit` case-insensitively (with İ/ı/ſ/K) ending immediately at byte offset `end`.
+inline bool match_lit_ci_before(const uint8_t* p, size_t end, const char* lit, size_t llen) noexcept {
+    size_t cur = end;
+    for (size_t k = llen; k > 0u; --k) {
+        if (cur == 0u) return false;
+        size_t st = cur - 1u;
+        if (p[st] >= 0x80u) {
+            while (st > 0u && (p[st] & 0xC0u) == 0x80u) --st;
+        }
+        size_t tmp = st;
+        uint32_t cp = (p[st] < 0x80u) ? (tmp = st + 1u, p[st]) : prism::ds::utf8_next(p, cur, tmp);
+        if (tmp != cur) return false;
+        uint8_t want = prism::ds::ascii_lower(static_cast<uint8_t>(lit[k - 1u]));
+        if (icase_cp(cp) != want) return false;
+        cur = st;
+    }
+    return true;
+}
+
 inline bool match_lit_cs(const uint8_t* p, size_t len, size_t pos, const char* lit, size_t llen, size_t* out_end) noexcept {
     if (pos + llen > len) return false;
     if (llen > 0 && prism::rt::mem_cmp(p + pos, lit, llen) != 0) return false;
@@ -280,15 +309,19 @@ inline bool snip_utf8(ByteSpan in, size_t limit, Buf<uint8_t>& out) noexcept {
 
 inline ByteSpan path_suffix_lower(ByteSpan p, Buf<uint8_t>& buf, bool* out_ok) noexcept {
     *out_ok = true;
-    // Match pathlib.Path(p).suffix.lower() (POSIX)
-    size_t slash = p.len;
-    for (size_t i = p.len; i > 0; --i) {
-        if (p.ptr[i - 1u] == '/' || p.ptr[i - 1u] == '\\') { slash = i - 1u; break; }
+    // Match POSIX pathlib.Path(p).suffix.lower(): strip trailing '/', treat only '/' as separator.
+    // Callers that normalize '\\' -> '/' first (ds, eval) pass pnorm directly.
+    size_t end = p.len;
+    while (end > 0u && p.ptr[end - 1u] == '/') --end;
+    if (end == 0u) return ByteSpan{nullptr, 0};
+    size_t slash = end;
+    for (size_t i = end; i > 0u; --i) {
+        if (p.ptr[i - 1u] == '/') { slash = i - 1u; break; }
     }
-    size_t name_start = (slash == p.len) ? 0u : slash + 1u;
-    ByteSpan name{p.ptr + name_start, p.len - name_start};
+    size_t name_start = (slash == end) ? 0u : slash + 1u;
+    ByteSpan name{p.ptr + name_start, end - name_start};
     if (name.len <= 1u || name.ptr[name.len - 1u] == '.') return ByteSpan{nullptr, 0};
-    // Strip leading dots check (Path(".foo").suffix == "")
+    // Strip leading dots check (Path(".foo").suffix == "", Path("..py").suffix == "")
     size_t lead = 0;
     while (lead < name.len && name.ptr[lead] == '.') ++lead;
     if (lead >= name.len) return ByteSpan{nullptr, 0};
@@ -733,6 +766,7 @@ inline PrismStatus scan_non_atomic_writes_batch(
     out->count = 0;
     if (file_count == 0 || event_count == 0) return PRISM_OK;
     if (!files || !events || !out_file_status) return PRISM_ERR_INVALID_ARG;
+    if (file_count > 0xFFFFFFFFu || event_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     for (size_t i = 0; i < file_count; ++i) {
         if (files[i].struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;
     }
@@ -1159,6 +1193,7 @@ inline PrismStatus scan_policy_scars_impl(
     out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
     if (file_count == 0) return PRISM_OK;
     if (!files || !out_file_status) return PRISM_ERR_INVALID_ARG;
+    if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     for (size_t i = 0; i < file_count; ++i) {
         if (files[i].struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;
@@ -1681,14 +1716,17 @@ inline bool match_provenance_signal(ByteSpan s) noexcept {
         uint32_t c0 = first_cp_ci_byte(s.ptr, s.len, i);
         if (c0 != 'p' && c0 != 'd' && c0 != 's' && c0 != 'l' && c0 != 'g' && c0 != 'i' && c0 != 'o' && c0 != 'm' && c0 != 'w' && c0 != 'a') continue;
         if (!at_word_boundary(s.ptr, s.len, i)) continue;
-        // Negative lookbehind (?<!without\s)(?<!no\s)
+        // Negative lookbehind (?<!without\s)(?<!no\s) — walk back UTF-8 code points (İ/ı are 2 bytes!)
         bool lb_bad = false;
         if (i > 0 && prism::ds::is_py_space(cp_before(s.ptr, i))) {
             size_t sp_start = i - 1u;
-            while (sp_start > 0 && (s.ptr[sp_start] & 0xC0u) == 0x80u) --sp_start;
-            size_t e = 0;
-            if (sp_start >= 7u && match_lit_ci(s.ptr, s.len, sp_start - 7u, "without", 7u, &e) && e == sp_start) lb_bad = true;
-            if (!lb_bad && sp_start >= 2u && match_lit_ci(s.ptr, s.len, sp_start - 2u, "no", 2u, &e) && e == sp_start) lb_bad = true;
+            if (s.ptr[sp_start] >= 0x80u) {
+                while (sp_start > 0 && (s.ptr[sp_start] & 0xC0u) == 0x80u) --sp_start;
+            }
+            if (match_lit_ci_before(s.ptr, sp_start, "without", 7u) ||
+                match_lit_ci_before(s.ptr, sp_start, "no", 2u)) {
+                lb_bad = true;
+            }
         }
         if (lb_bad) continue;
         for (size_t k = 0; k < sizeof(kWords) / sizeof(kWords[0]); ++k) {
@@ -1736,6 +1774,7 @@ inline bool synth_match_in_marker_const(const prism::py::PyAstArena& A, uint32_t
 }
 
 inline bool is_ds_test_path(ByteSpan p_norm) noexcept {
+    // Match Python `pt.lower()` (ASCII-only here: no non-ASCII code point lowercases into {t,e,s,_}).
     size_t last_slash = p_norm.len;
     for (size_t i = 0; i < p_norm.len; ++i) {
         if (p_norm.ptr[i] == '/') last_slash = i;
@@ -1744,17 +1783,15 @@ inline bool is_ds_test_path(ByteSpan p_norm) noexcept {
     for (size_t i = 0; i < p_norm.len; ++i) {
         if (p_norm.ptr[i] == '/') {
             ByteSpan part{p_norm.ptr + ps, i - ps};
-            size_t dummy = 0;
-            if ((part.len == 5u && match_lit_ci(part.ptr, 5u, 0, "tests", 5u, &dummy)) ||
-                (part.len == 4u && match_lit_ci(part.ptr, 4u, 0, "test", 4u, &dummy))) {
+            if ((part.len == 5u && match_lit_ascii_ci(part.ptr, 5u, 0, "tests", 5u)) ||
+                (part.len == 4u && match_lit_ascii_ci(part.ptr, 4u, 0, "test", 4u))) {
                 return true;
             }
             ps = i + 1u;
         }
     }
     size_t base_st = (last_slash == p_norm.len) ? 0u : last_slash + 1u;
-    size_t e = 0;
-    return match_lit_ci(p_norm.ptr, p_norm.len, base_st, "test_", 5u, &e);
+    return match_lit_ascii_ci(p_norm.ptr, p_norm.len, base_st, "test_", 5u);
 }
 
 inline PrismStatus scan_dataset_scars_impl(
@@ -1774,6 +1811,7 @@ inline PrismStatus scan_dataset_scars_impl(
     out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
     if (file_count == 0) return PRISM_OK;
     if (!files || !out_file_status) return PRISM_ERR_INVALID_ARG;
+    if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     for (size_t i = 0; i < file_count; ++i) {
         if (files[i].struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;
@@ -1968,6 +2006,7 @@ inline bool match_eval_file_hint(ByteSpan pnorm) noexcept {
 }
 
 inline bool is_eval_self_test_path(ByteSpan p_norm) noexcept {
+    // Match Python `pt.lower()` (ASCII-only here: no non-ASCII code point lowercases into {t,e,s,u,n,i,_}).
     size_t last_slash = p_norm.len;
     for (size_t i = 0; i < p_norm.len; ++i) {
         if (p_norm.ptr[i] == '/') last_slash = i;
@@ -1976,18 +2015,16 @@ inline bool is_eval_self_test_path(ByteSpan p_norm) noexcept {
     for (size_t i = 0; i < p_norm.len; ++i) {
         if (p_norm.ptr[i] == '/') {
             ByteSpan part{p_norm.ptr + ps, i - ps};
-            size_t e = 0;
-            if ((part.len == 5u && match_lit_ci(part.ptr, 5u, 0, "tests", 5u, &e)) ||
-                (part.len == 4u && match_lit_ci(part.ptr, 4u, 0, "test", 4u, &e)) ||
-                (part.len == 10u && match_lit_ci(part.ptr, 10u, 0, "unit_tests", 10u, &e))) {
+            if ((part.len == 5u && match_lit_ascii_ci(part.ptr, 5u, 0, "tests", 5u)) ||
+                (part.len == 4u && match_lit_ascii_ci(part.ptr, 4u, 0, "test", 4u)) ||
+                (part.len == 10u && match_lit_ascii_ci(part.ptr, 10u, 0, "unit_tests", 10u))) {
                 return true;
             }
             ps = i + 1u;
         }
     }
     size_t base_st = (last_slash == p_norm.len) ? 0u : last_slash + 1u;
-    size_t e = 0;
-    return match_lit_ci(p_norm.ptr, p_norm.len, base_st, "test_", 5u, &e);
+    return match_lit_ascii_ci(p_norm.ptr, p_norm.len, base_st, "test_", 5u);
 }
 
 inline bool match_eval_robust_grader(ByteSpan s) noexcept {
@@ -2383,6 +2420,7 @@ inline PrismStatus scan_eval_scars_impl(
     out->items = nullptr; out->count = 0; out->str_buf = nullptr; out->str_len = 0;
     if (file_count == 0) return PRISM_OK;
     if (!files || !out_file_status) return PRISM_ERR_INVALID_ARG;
+    if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     if (file_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     for (size_t i = 0; i < file_count; ++i) {
         if (files[i].struct_size < sizeof(PrismRawPyFileIn)) return PRISM_ERR_ABI_MISMATCH;

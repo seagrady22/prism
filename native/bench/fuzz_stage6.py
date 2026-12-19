@@ -153,6 +153,13 @@ def _fuzz_comp(rng: random.Random, iters: int) -> tuple[int, list[str]]:
     d = _first_diff(py, nat)
     if d:
         mismatches.append(f"[comp] {d}")
+    # Lone surrogate in vertex_hint must fall back cleanly instead of raising UnicodeEncodeError.
+    py_vh, nat_vh = _run_py_vs_native(
+        lambda: measure_compression_density(sources, vertex_hint="eval\ud800", hydrate_sample_n=4)
+    )
+    d_vh = _first_diff(py_vh, nat_vh)
+    if d_vh:
+        mismatches.append(f"[comp_surrogate_vh] {d_vh}")
     return len(sources), mismatches
 
 
@@ -205,6 +212,9 @@ def _fuzz_scanners(rng: random.Random, iters: int) -> tuple[int, list[str]]:
         "pkg/p_remote_ok.js": "const r = /https:\\/\\/github\\.com\\/org\\/repo(\\.git)?\\/?$/;\n",
         "pkg/p_bad.py": "def (:\nBLOCKED_X = [1]\n",
         "pkg/p_uni_bad.py": "def (:\nＦＯＲＢＩＤＤＥＮ_X = [1]\n",
+        "dir/a.js/": "req.on('data', c => { if (n > 10) res.end('Too Large'); });\n",
+        "dir/a.py/": "BLOCKED_X = 'scalar'\n",
+        "dir/a.py\\": "BLOCKED_X = [1]\n",
     }
     py_pol, nat_pol = _run_py_vs_native(lambda: scan_policy_scars(pol_cases, max_findings=100))
     d = _first_diff(py_pol, nat_pol)
@@ -220,6 +230,11 @@ def _fuzz_scanners(rng: random.Random, iters: int) -> tuple[int, list[str]]:
         "data_pipeline/synth_real.py": "x = 'self-instruct'\n",
         "data_pipeline/synth_prov.py": "x = 'self-instruct'\ny = 'watermark'\n",
         "data_pipeline/synth_no_prov.py": "x = 'self-instruct without watermark'\n",
+        "data_pipeline/synth_doti_prov.py": "x = 'synth_data'  # w\u0130thout provenance\n",
+        "data_pipeline/synth_dotless_prov.py": "x = 'synth_data'  # w\u0131thout\u00a0provenance\n",
+        "te\u017ft_longs.py": "import dolma\nx = 'synthetic data'\n",
+        "dolma/a.md/": "x = 'synthetic data'\n",
+        "dolma/a.py\\": "x = 'synthetic data'\n",
         "data_pipeline/bad_synth.py": "def (:\nx = 'magpie'\n",
         "pipeline/ctx.py": ("α" * 1495) + " dataset\n",
         "pkg/dedup_mod.py": "def run():\n    return exact_dedup()\n",
@@ -241,6 +256,9 @@ def _fuzz_scanners(rng: random.Random, iters: int) -> tuple[int, list[str]]:
         "evals/t.yaml": "metric: exact_match\nregexes_to_ignore: []\nfilter_list: [a]\ntemperature: 0.010\n",
         "evals/t_ok.yaml": "regexes_to_ignore: []  # empty\nfilter_list: []\ndo_sample: true\nseed: 42\n",
         "evals/g8.py": "def f(completion):\n    assert '<answer>' in completion\n",
+        "eval/te\u017ft_longs.py": "def f():\n    exact_match(a, b)\n",
+        "eval/a.py/": "def f():\n    exact_match(a, b)\n",
+        "eval/a.py\\": "def f():\n    exact_match(a, b)\n",
     }
     for lname, ledger in [("trusted", None), ("disq", GuardLedger(tallies={}))]:
         if ledger is not None:

@@ -2149,24 +2149,28 @@ def measure_compression_density(
         lib = get_native_lib()
         if lib is not None:
             arena = PackedBytesArena()
-            vh_b = (vertex_hint or "").encode("utf-8")
-            vh_idx = arena.add(vh_b)
+            try:
+                vh_b = (vertex_hint or "").encode("utf-8")
+            except UnicodeEncodeError:
+                vh_b = None
+            vh_idx = arena.add(vh_b) if vh_b is not None else -1
             triples: list[tuple[int, int, int, int, int]] = []
-            for fi, (path, src, evs_t) in enumerate(per_file_raw):
-                lines = src.splitlines()
-                if not lines:
-                    continue
-                try:
-                    p_idx = arena.add(path.encode("utf-8"))
-                    f_triples: list[tuple[int, int, int, int, int]] = []
-                    for ei, ev in enumerate(evs_t):
-                        body = "\n".join(lines[ev.start_line - 1 : ev.end_line])[:3500]
-                        b_idx = arena.add(body.encode("utf-8"))
-                        t_idx = arena.add(ev.signature.encode("utf-8"))
-                        f_triples.append((fi, ei, p_idx, b_idx, t_idx))
-                    triples.extend(f_triples)
-                except UnicodeEncodeError:
-                    continue
+            if vh_b is not None:
+                for fi, (path, src, evs_t) in enumerate(per_file_raw):
+                    lines = src.splitlines()
+                    if not lines:
+                        continue
+                    try:
+                        p_idx = arena.add(path.encode("utf-8"))
+                        f_triples: list[tuple[int, int, int, int, int]] = []
+                        for ei, ev in enumerate(evs_t):
+                            body = "\n".join(lines[ev.start_line - 1 : ev.end_line])[:3500]
+                            b_idx = arena.add(body.encode("utf-8"))
+                            t_idx = arena.add(ev.signature.encode("utf-8"))
+                            f_triples.append((fi, ei, p_idx, b_idx, t_idx))
+                        triples.extend(f_triples)
+                    except UnicodeEncodeError:
+                        continue
             if triples:
                 spans, keep = arena.finalize()
                 m = len(triples)

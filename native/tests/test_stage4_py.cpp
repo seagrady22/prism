@@ -463,6 +463,65 @@ int main() {
         assert(bad_na_st == PRISM_ERR_ABI_MISMATCH);
         PrismStatus bad_pb_st = prism_parse_py_batch_fused(fbatch, 1, nullptr, fst4);
         assert(bad_pb_st == PRISM_ERR_INVALID_ARG);
+
+        // Regressions for Stage 6 review fixes:
+        // (a) is_ds_test_path / is_eval_self_test_path must match Python pt.lower() (not fold İ/ı/ſ).
+        // (b) match_provenance_signal must walk UTF-8 code points across multi-byte İ/ı in `wİthout`.
+        // (c) path_suffix_lower must strip trailing '/' and NOT split on '\\' before caller normalizes.
+        {
+            std::string lp_ds = "te\xC5\xBFt_foo.py"; // teſt_foo.py
+            std::string ls_ds = "import dolma\nx = 'synthetic data'\n";
+            std::string pp_ds = "dolma/prov.py";
+            std::string ps_ds = "x = 'synth_data'  # w\xC4\xB0thout provenance\n";
+            std::string mp_ds = "dolma/a.md/";
+            std::string ms_ds = "x = 'synthetic data'\n";
+            PrismRawPyFileIn rds[3] = {
+                {RFSZ, 0u, 0u, 0u, bs(lp_ds), bs(ls_ds)},
+                {RFSZ, 0u, 0u, 0u, bs(pp_ds), bs(ps_ds)},
+                {RFSZ, 0u, 0u, 0u, bs(mp_ds), bs(ms_ds)},
+            };
+            PrismDatasetBatchOut rdbo{}; rdbo.struct_size = sizeof(rdbo);
+            uint8_t rdst[3]{9, 9, 9};
+            PrismStatus rds_st = prism_scan_dataset_scars_fused(rds, 3, nullptr, nullptr, &rdbo, rdst);
+            assert(rds_st == PRISM_OK);
+            // file 0 (teſt_foo.py) -> untracked_synthetic_feedback_loop; file 1 (wİthout) -> untracked; file 2 (.md/) -> skipped
+            assert(rdbo.count == 2u && rdbo.items[0].file_index == 0u && rdbo.items[1].file_index == 1u);
+            prism_free_dataset_batch(&rdbo);
+
+            std::string lp_ev = "eval/te\xC5\xBFt_foo.py";
+            std::string ls_ev = "exact_match(a, b)\n";
+            std::string sp_ev = "eval/a.py/";
+            std::string bp_ev = "eval/a.py\\";
+            PrismRawPyFileIn rev[3] = {
+                {RFSZ, 0u, 0u, 0u, bs(lp_ev), bs(ls_ev)},
+                {RFSZ, 0u, 0u, 0u, bs(sp_ev), bs(ls_ev)},
+                {RFSZ, 0u, 0u, 0u, bs(bp_ev), bs(ls_ev)},
+            };
+            PrismEvalBatchOut rebo{}; rebo.struct_size = sizeof(rebo);
+            uint8_t rest[3]{9, 9, 9};
+            PrismStatus rev_st = prism_scan_eval_scars_fused(rev, 3, 0u, nullptr, nullptr, &rebo, rest);
+            assert(rev_st == PRISM_OK && rebo.count == 3u);
+            prism_free_eval_batch(&rebo);
+
+            std::string sp_js = "dir/a.js/";
+            std::string ss_js = "s.on('data', () => { throw 'too large'; })\n";
+            PrismRawPyFileIn rpol[1] = {{RFSZ, 0u, 0u, 0u, bs(sp_js), bs(ss_js)}};
+            PrismPolicyBatchOut rpbo{}; rpbo.struct_size = sizeof(rpbo);
+            uint8_t rpst[1]{9};
+            PrismStatus rpol_st = prism_scan_policy_scars_fused(rpol, 1, nullptr, nullptr, &rpbo, rpst);
+            assert(rpol_st == PRISM_OK && rpbo.count == 1u && rpbo.items[0].kind == 2u);
+            prism_free_policy_batch(&rpbo);
+
+            std::string sp_ln = "app.lean/";
+            std::string ss_ln = "def f():\n    insert_a()\n    insert_b()\n";
+            PrismRawPyFileIn rna[1] = {{RFSZ, 0u, 0u, 0u, bs(sp_ln), bs(ss_ln)}};
+            PrismNonAtomicEventIn rnae[1] = {{0u, 0u, 1u, 3u}};
+            PrismNonAtomicBatchOut rnabo{}; rnabo.struct_size = sizeof(rnabo);
+            uint8_t rnast[1]{9};
+            PrismStatus rna_st = prism_scan_non_atomic_writes_batch(rna, 1, rnae, 1, &rnabo, rnast);
+            assert(rna_st == PRISM_OK && rnabo.count == 0u);
+            prism_free_non_atomic_batch(&rnabo);
+        }
     }
 
     // 12. ABI mismatch & null checks
