@@ -2545,12 +2545,20 @@ SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = (
 )
 
 #: The part of them that people write programs in. Whoever picks files to read or to change for a task picks from these.
+#: Endings that mostly hold something else are left out, such as `.d` (gcc's dependency lists) and `.pro` (Qt projects).
 PROGRAM_SUFFIXES: frozenset[str] = frozenset(
-    ".py .pyw .pyi .js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte "
-    ".c .h .cc .hh .cpp .hpp .cxx .hxx .rs .go .swift .zig .nim "
-    ".cs .csx .vb .fs .fsx .razor .cshtml .java .kt .kts .scala .groovy .clj "
-    ".php .rb .pl .pm .lua .dart .r .jl .ex .exs .erl .hs .ml "
-    ".sh .bash .zsh .fish .ps1 .psm1 .bat .cmd .sql".split()
+    ".py .pyw .pyi .pyx .pxd .js .jsx .mjs .cjs .ts .tsx .mts .cts .coffee .vue .svelte .astro "
+    ".c .h .cc .hh .cpp .hpp .cxx .hxx .ino .m .mm .rs .go .swift .zig .nim .cr .odin .vala .hx .gd "
+    ".cs .csx .vb .fs .fsi .fsx .razor .cshtml .vbhtml .xaml .axaml .asp .aspx .ascx .ashx .asmx .master "
+    ".vbs .vba .bas .cls .frm .ctl .wsf .hta .ahk .ahk2 .au3 .iss .nsi .nsh "
+    ".pas .dpr .dpk .lpr .pp .prg .mq4 .mq5 .mqh .abap .al .apex .trigger .cfm .cfc "
+    ".java .kt .kts .scala .groovy .gradle .clj .cljs .cljc "
+    ".php .phtml .rb .erb .pl .pm .raku .rakumod .lua .dart .r .jl .ex .exs .erl .hrl "
+    ".hs .lhs .ml .mli .sml .re .rei .res .resi .elm .purs .lean .lisp .lsp .cl .el .scm .ss .rkt "
+    ".f .for .f90 .f95 .f03 .f08 .cob .cbl .cpy .ada .adb .ads .sas .wl .asm .s "
+    ".sol .vy .move .cairo .v .vh .sv .svh .vhd .vhdl .glsl .vert .frag .comp .hlsl .wgsl .metal .shader "
+    ".sh .bash .zsh .fish .ksh .csh .nu .awk .tcl .applescript .ps1 .psm1 .bat .cmd .cmake "
+    ".sql .psql .plsql .pks .pkb .tsql .kql .dax .pq".split()
 )
 
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(

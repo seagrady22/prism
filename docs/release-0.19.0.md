@@ -19,7 +19,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **Output to a file or another program.** `prism kinetics . > report.txt` and four more commands stopped with an error, and the MCP server ended at the first `→` in a reply. Both work now.
 - **More files are read:** UTF-16 from PowerShell 5.1 and SQL Server's editor, `.pyw` programs, files that start with a byte-order mark, paths over 260 characters, and accented names in `timelapse` and `replay`. What .NET builds and NuGet unpacks is left out.
 - **Links between files** are found. On Windows, imports used to lead nowhere.
-- **C#, Java and PowerShell:** `prism focus`, `prism furnace` and the tag team see every language that the map reads.
+- **C#, Java, PowerShell, VBA, Delphi and many more:** `prism focus`, `prism furnace` and the tag team see the programming languages that the map reads.
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
 - **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism.
 - **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction.
