@@ -105,6 +105,21 @@ def test_xray_names_the_languages_a_part_did_not_read(tmp_path: Path) -> None:
     assert "Checked in part   : .cs (1f)" in one_file
 
 
+def test_xray_calls_a_project_it_did_not_read_neither_clean_nor_safe(tmp_path: Path) -> None:
+    """Files that are only in the cloud, or too large, can leave it with nothing. It said "Clean" and "A (100/100)" then."""
+    (tmp_path / "rates.py").write_text("def rate(x):\n    return eval(x)\n" + "# a comment\n" * 25_000, encoding="utf-8")
+    for target in (tmp_path, tmp_path / "rates.py"):
+        report = run_repo_xray(target)
+        assert report["files_scanned"] == 0 and report["security_posture"] is None
+        text = format_xray_report(report)
+        assert "Not looked at: rates.py (over 260 KB)" in text and "Nothing checked — no file was read." in text
+        assert "Clean" not in text and "grade" not in text
+
+    (tmp_path / "pay.py").write_text("def pay(hours):\n    return hours * 40\n", encoding="utf-8")
+    text = format_xray_report(run_repo_xray(tmp_path))
+    assert "Clean —" in text and "White-Light grade : A" in text
+
+
 COMMANDS_ON_A_PROJECT = (
     ".", "xray .", "focus . --task rate", "topo .", "kinetics .", "chem .", "isomers .", "fluor .", "primes .", "thermo .", "psycho .", "field .",
     "furnace .", "furnace . --mode lobe --seed pay.py::rate", "phase-delta .", "skeleton . --blind", "skeleton . --radiation",
