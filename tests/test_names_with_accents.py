@@ -63,6 +63,8 @@ def test_a_name_in_other_letters_is_found_like_any_other(path: str, language: st
 def test_a_heading_gets_the_anchor_that_github_gives_it() -> None:
     found = extract_skeleton("# Über Cafés\n\ntext\n\n## 安装\n\ntext\n", "README.md")
     assert [e.event_id for e in found] == ["README.md#über-cafés", "README.md#安装"]
+    underscored = extract_skeleton("# 東京_日本\n\ntext\n\n## intro été_test end\n\ntext\n", "x.md")
+    assert [e.event_id for e in underscored] == ["x.md#東京-日本", "x.md#intro-été-test-end"]
 
 
 def test_a_text_that_was_cut_short_ends_in_its_own_letters() -> None:
@@ -114,3 +116,20 @@ def test_the_server_finds_a_method_by_its_name(tmp_path: Path) -> None:
     for name, line in [("Löhne.Überstunden", "return 7;"), ("Löhne.hours", "return 8;")]:
         [span] = server.tool_prism_hydrate({"path": "Lohn.cs", "event_ids": [name]})["spans"]
         assert span["event_id"] == f"Lohn.cs::{name}" and line in span["source"]
+
+
+def test_combining_marks_distinct_forms_and_reserved_stand_ins() -> None:
+    # Indic, Thai, Hebrew and Arabic combining marks stay part of the identifier
+    for name in ("नमस्ते", "हिंदी", "สวัสดี", "שָׁלוֹם", "عَرَبِيّ"):
+        evs = extract_skeleton(f"public class {name} {{\n  public int run() {{ return 1; }}\n}}\n", "a.cs")
+        assert [e.event_id for e in evs] == [f"a.cs::{name}", f"a.cs::{name}.run"]
+
+    # Distinct Unicode forms with identical lower/upper flags never share a stand-in
+    forms = plain_names("\u00c5a \u212ba a\u01c5 a\u01c6")
+    assert len(forms) == len(set(forms.values())) == 4
+
+    # Stand-ins never turn into parser @L<n> line tags or reserved keywords like "class"
+    reserve_l2 = " ".join(f"{c}2" for c in "qxzjkvwybpfghmducrt")
+    assert plain_names(f"// {reserve_l2}\nfunction É2() {{}}\n").get("É2") != "L2"
+    reserve_class = " ".join(f"{c}lass" for c in "qxzjkvwybpfghmdu")
+    assert plain_names(f"// {reserve_class}\nfunction çlass() {{}}\n").get("çlass") != "class"
