@@ -1110,13 +1110,22 @@ def _packed_selection(
     return list(dict.fromkeys(selected))
 
 
-def _own_files() -> set[tuple[str, int]]:
-    """Prism's own files and when each was written. That changes when pip or git puts another version there."""
+def _own_files() -> set[tuple[str, int, int]] | None:
+    """Prism's own files, when each was written, and its size. That changes when pip or git puts another version there."""
     try:
         with os.scandir(os.path.dirname(__file__)) as entries:
-            return {(e.name, e.stat().st_mtime_ns) for e in entries if e.name.endswith(".py")}
-    except OSError:  # run from a zip file
-        return set()
+            found: set[tuple[str, int, int]] = set()
+            for e in entries:
+                if not e.name.endswith(".py"):
+                    continue
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                found.add((e.name, st.st_mtime_ns, st.st_size))
+            return found
+    except OSError:  # run from a zip file or directory unreadable
+        return None
 
 
 class PrismMCPServer:
@@ -4114,11 +4123,16 @@ class PrismMCPServer:
                     _tool_text_response(err_payload, is_error=True),
                 )
             except Exception as exc:
-                at = traceback.extract_tb(exc.__traceback__)[-1]
-                where = f"{os.path.basename(at.filename)}:{at.lineno}"
-                self._log(f"tool {tool_name} internal error: {type(exc).__name__}: {exc} ({where})", always=True)
+                frames = traceback.extract_tb(exc.__traceback__)
+                where = f" ({os.path.basename(frames[-1].filename)}:{frames[-1].lineno})" if frames else ""
+                try:
+                    detail = str(exc)
+                except Exception:
+                    detail = "<unprintable>"
+                self._log(f"tool {tool_name} internal error: {type(exc).__name__}: {detail}{where}", always=True)
                 error = "Internal tool error."
-                if _own_files() != self._files_at_start:  # what it loads from now on need not fit what it has loaded
+                now = _own_files() if self._files_at_start is not None else None
+                if now is not None and now != self._files_at_start:  # what it loads from now on need not fit what it has loaded
                     error = "Prism was updated while this server was running. Restart the server, for example by restarting your editor."
                 err_payload = {"ok": False, "tool": tool_name, "error": error}
                 self._record_audit_call(
@@ -4126,7 +4140,7 @@ class PrismMCPServer:
                     raw_args,
                     err_payload,
                     is_error=True,
-                    error_text=f"{type(exc).__name__}: {exc}",
+                    error_text=f"{type(exc).__name__}: {detail}",
                     elapsed_ms=int((time.perf_counter() - t0) * 1000),
                 )
                 return _jsonrpc_result(
