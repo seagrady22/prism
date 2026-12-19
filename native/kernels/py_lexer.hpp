@@ -725,6 +725,9 @@ struct Lexer {
             out.bom_stripped = true;
         }
         if (len > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
+        if (is_eval_mode && pos < len && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\f')) {
+            return PRISM_ERR_UNSUPPORTED; // CPython ast.parse(..., mode="eval") raises IndentationError
+        }
 
         while (pos < len) {
             if (in_fstr_literal()) {

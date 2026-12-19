@@ -299,6 +299,102 @@ def test_stage4_corpus_parity_and_coverage(monkeypatch, corpus, limit, min_def_c
     assert dict(nat_in) == dict(py_in)
 
 
+def test_stage4_adversarial_unparse_syntax_dump_and_ann(monkeypatch):
+    import sys
+
+    lib = _require_stage4()
+    counts = _instrument_stage4(monkeypatch, lib)
+
+    # 1) Unparse precedence / call ordering / BoolOp / Lambda / Await / 0x1f docstring regressions
+    unparse_cases = {
+        "pkg/star_prec.py": (
+            "def f(\n"
+            "    a=f(*(x and y)), b=f(*(x == y)), c=f(*(not x)),\n"
+            "    d=[*(x and y)], e=[*(x == y)], g=[*(not x)],\n"
+            "    h={*(x and y)}, i={*(x == y)}, j={**(x == y)},\n"
+            "    k=(*(x and y),), l=(*(x == y),), m=(*(not x),),\n"
+            "): pass\n"
+        ),
+        "pkg/await_bool_call.py": (
+            "def f(\n"
+            "    a=lambda: await (x ** y),\n"
+            "    b=lambda: (await x) ** y,\n"
+            "    c=lambda: await (await x),\n"
+            "    d=lambda: (await x).attr,\n"
+            "    e=lambda: -(await x),\n"
+            "    g=lambda: await (-x),\n"
+            "    h=x and y and (z == w),\n"
+            "    i=x or y or (z and w),\n"
+            "    j=call(a, b=1, *c, **d),\n"
+            "    k=[v for v in (p if q else r) if (s if t else u)],\n"
+            "    l=lambda p: p if q else r,\n"
+            "    m=a if b else (lambda p: p),\n"
+            "    n=(lambda p: p) if b else a,\n"
+            "):\n"
+            "    '\\x1fhello'\n"
+            "    pass\n"
+        ),
+    }
+    for path, src in unparse_cases.items():
+        before_ok = counts["skel_raw_ok"]
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        nat = extract_python_skeleton(src, path)
+        assert counts["skel_raw_ok"] == before_ok + 1, f"{path} unexpectedly fell back!"
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        py = extract_python_skeleton(src, path)
+        assert nat == py, f"{path}:\n  nat={nat}\n  py ={py}"
+
+    # 2) Invalid syntax that Stage 4 previously silently accepted MUST fail closed (status != 0)
+    invalid_srcs = {
+        "pkg/inv_del_tstar.py": "del (a, *b)\n",
+        "pkg/inv_del_lstar.py": "del [a, *b]\n",
+        "pkg/inv_ann_tup.py": "a, b: int\n",
+        "pkg/inv_ann_list.py": "[a]: int\n",
+        "pkg/inv_ann_star.py": "*a: int\n",
+        "pkg/inv_tp_def.py": "def f[](): pass\n",
+        "pkg/inv_tp_cls.py": "class C[]: pass\n",
+        "pkg/inv_tp_alias.py": "type X[] = int\n",
+        "pkg/inv_match_star_subj.py": "match *a:\n    case 1: pass\n",
+        "pkg/inv_match_no_cases.py": "match x:\n    pass\n",
+        "pkg/inv_match_bare_star.py": "match x:\n    case *r: pass\n",
+        "pkg/inv_match_cplx.py": "match x:\n    case 1 + 2: pass\n",
+        "pkg/inv_paren_star.py": "x = (*a)\n",
+        "pkg/inv_dict_star_key.py": "x = {*a: 1}\n",
+        "pkg/inv_call_kw_star.py": "f(**kw, *a)\n",
+        "pkg/inv_call_gen_comma.py": "f(x for x in y,)\n",
+        "pkg/inv_cls_gen.py": "class C(x for x in y): pass\n",
+        "pkg/inv_bare_exc_star.py": "try: pass\nexcept*: pass\n",
+        "pkg/inv_def_bare_star.py": "def f(*): pass\n",
+        "pkg/inv_def_star_comma.py": "def f(a, *,): pass\n",
+    }
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    _ = scan_python_defects(invalid_srcs, max_findings=50)
+    last_st = counts["defects_last_statuses"][-1]
+    for p in invalid_srcs:
+        assert last_st[p] != 0, f"Stage 4 silently accepted invalid syntax in {p}"
+
+    # 3) Duplicate-elif dump & eval_ann regressions must match pure Python exactly
+    def_cases = {
+        "pkg/elif_float.py": "def f(x):\n    if x == 1.0:\n        return 1\n    elif x == 1e0:\n        return 2\n",
+        "pkg/elif_cplx.py": "def f(x):\n    if x == 1j:\n        return 1\n    elif x == 1.0j:\n        return 2\n",
+        "pkg/elif_async_comp.py": "def f(a):\n    if [x for x in a]:\n        return 1\n    elif [x async for x in a]:\n        return 2\n",
+        "pkg/elif_ann_paren.py": "def f():\n    if a:\n        x: int = 1\n    elif a:\n        (x): int = 1\n",
+        "pkg/ann_ws.py": "import sys\ndef f(x: '  int'):\n    if x is sys.exc_info()[1]:\n        raise\n",
+    }
+    if sys.version_info >= (3, 14):
+        def_cases["pkg/ann_tstr.py"] = "import sys\ndef f(x: 't\"a\"'):\n    if x is sys.exc_info()[1]:\n        raise\n"
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat_d = scan_python_defects(def_cases, max_findings=50)
+    st_def = counts["defects_last_statuses"][-1]
+    assert st_def["pkg/elif_float.py"] == 0
+    assert st_def["pkg/elif_cplx.py"] == 0
+    assert st_def["pkg/elif_async_comp.py"] == 0
+    assert st_def["pkg/elif_ann_paren.py"] == 0
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_d = scan_python_defects(def_cases, max_findings=50)
+    assert nat_d == py_d, f"nat={nat_d}\npy ={py_d}"
+
+
 @pytest.mark.parametrize("target,max_files", [
     ("prism", 30),
     ("prism", 1000),

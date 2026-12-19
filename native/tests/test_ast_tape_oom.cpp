@@ -5,10 +5,13 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "ast_defects.hpp"
+#include "ast_skeleton.hpp"
+#include "py_emit_tape.hpp"
 
 namespace {
 
@@ -412,6 +415,164 @@ static TapeBuilder build_sys_exc_and_unicode_tape() {
     return b;
 }
 
+static int sweep_tarfile_and_stage4_oom() {
+    auto& st = prism::rt::test_oom_state();
+    int rc = 0;
+
+    // 1) Stage 4 parse_py_to_owned_tape + ast_tarfile.hpp + skeleton + seam edges
+    const std::string tar_src =
+        "\"\"\"Tarfile OOM module.\"\"\"\n"
+        "import tarfile\n"
+        "import yaml\n"
+        "def unpack(p, flag, xs, y: 'int | None'):\n"
+        "    \"\"\"Unpack archive safely.\"\"\"\n"
+        "    tf = tarfile.open(p)\n"
+        "    h = hasattr(tarfile, 'data_filter')\n"
+        "    if h:\n"
+        "        tf.extraction_filter = getattr(tarfile, 'data_filter', None)\n"
+        "        tf.extractall(p, filter='data')\n"
+        "    else:\n"
+        "        tf.extractall(p)\n"
+        "    with tarfile.open(p) as t2:\n"
+        "        for m in [x for x in xs if x]:\n"
+        "            t2.extract(m)\n"
+        "    while flag:\n"
+        "        try:\n"
+        "            t3 = tarfile.open(p)\n"
+        "            t3.extractall(p)\n"
+        "        except Exception as exc:\n"
+        "            return exc\n"
+        "        finally:\n"
+        "            flag = False\n"
+        "    match flag:\n"
+        "        case True as tv if tv:\n"
+        "            pass\n"
+        "        case _:\n"
+        "            pass\n"
+        "    if y == 1:\n"
+        "        return 1\n"
+        "    elif y == 1:\n"
+        "        return 2\n"
+        "    f = lambda z: z\n"
+        "    return yaml.load(p)  # noqa: S506\n";
+    const std::string tar_path = "pkg/tar_oom.py";
+    prism::ds::ByteSpan ps{reinterpret_cast<const uint8_t*>(tar_path.data()), tar_path.size()};
+    prism::ds::ByteSpan ss{reinterpret_cast<const uint8_t*>(tar_src.data()), tar_src.size()};
+    const uint32_t pf = prism::py::PRISM_PARSE_F_DEFECTS | prism::py::PRISM_PARSE_F_SKELETON;
+
+    // Baseline parse
+    prism::py::OwnedPrismTape base_tape;
+    st = {false, 0, 0};
+    PrismStatus bst = prism::py::parse_py_to_owned_tape(ps, ss, pf, 0u, base_tape);
+    size_t parse_allocs = st.count;
+    if (bst != PRISM_OK || parse_allocs == 0) {
+        std::fprintf(stderr, "[stage4_parse] bad baseline: st=%d allocs=%zu\n", static_cast<int>(bst), parse_allocs);
+        return 1;
+    }
+
+    size_t parse_fails = 0;
+    for (size_t i = 0; i < parse_allocs; ++i) {
+        prism::py::OwnedPrismTape ot;
+        st = {true, i, 0};
+        PrismStatus s = prism::py::parse_py_to_owned_tape(ps, ss, pf, 0u, ot);
+        st.active = false;
+        if (s != PRISM_ERR_NOMEM) {
+            std::fprintf(stderr, "[stage4_parse] OOM LEAK at #%zu/%zu: got %d\n", i, parse_allocs, static_cast<int>(s));
+            ++parse_fails;
+        }
+    }
+    if (parse_fails > 0) rc = 1;
+    else std::printf("[stage4_parse] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", parse_allocs, parse_allocs);
+
+    // 2) Tarfile defects sweep on Stage-4-parsed tape
+    rc |= sweep_defects_oom("torture3_tarfile", &base_tape.tape, 1);
+
+    // 3) Skeleton sweep
+    {
+        st = {false, 0, 0};
+        PrismSkelBatchOut sk{};
+        sk.struct_size = sizeof(sk);
+        PrismStatus bsk = prism::ast_skel::extract_python_skeleton_tape(&base_tape.tape, PRISM_SKEL_OPT_COMPUTE_TERMS, &sk);
+        size_t sk_allocs = st.count;
+        size_t sk_cnt = sk.count;
+        if (sk.items) prism::rt::free_bytes(sk.items);
+        if (sk.str_buf) prism::rt::free_bytes(sk.str_buf);
+        if (bsk != PRISM_OK || sk_allocs == 0 || sk_cnt == 0) {
+            std::fprintf(stderr, "[stage4_skeleton] bad baseline: st=%d allocs=%zu cnt=%zu\n", static_cast<int>(bsk), sk_allocs, sk_cnt);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < sk_allocs; ++i) {
+                st = {true, i, 0};
+                sk = {}; sk.struct_size = sizeof(sk);
+                PrismStatus s = prism::ast_skel::extract_python_skeleton_tape(&base_tape.tape, PRISM_SKEL_OPT_COMPUTE_TERMS, &sk);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || sk.items != nullptr || sk.str_buf != nullptr || sk.count != 0 || sk.str_len != 0) {
+                    std::fprintf(stderr, "[stage4_skeleton] OOM LEAK/DIRTY at #%zu/%zu: st=%d items=%p cnt=%zu\n",
+                                 i, sk_allocs, static_cast<int>(s), static_cast<void*>(sk.items), sk.count);
+                    ++fails;
+                }
+                if (sk.items) prism::rt::free_bytes(sk.items);
+                if (sk.str_buf) prism::rt::free_bytes(sk.str_buf);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage4_skeleton] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", sk_allocs, sk_allocs);
+        }
+    }
+
+    // 4) Seam-edges sweep across 2 files
+    {
+        const std::string p0 = "pkg/a.py", s0 = "from pkg.b import helper\nclass Sub(helper):\n    def run(self):\n        return helper()\n";
+        const std::string p1 = "pkg/b.py", s1 = "def helper():\n    return 1\n";
+        prism::py::OwnedPrismTape t0, t1;
+        st = {false, 0, 0};
+        if (prism::py::parse_py_to_owned_tape({reinterpret_cast<const uint8_t*>(p0.data()), p0.size()},
+                                              {reinterpret_cast<const uint8_t*>(s0.data()), s0.size()}, 0u, 0u, t0) != PRISM_OK ||
+            prism::py::parse_py_to_owned_tape({reinterpret_cast<const uint8_t*>(p1.data()), p1.size()},
+                                              {reinterpret_cast<const uint8_t*>(s1.data()), s1.size()}, 0u, 0u, t1) != PRISM_OK) {
+            std::fprintf(stderr, "[stage4_seam] failed to parse baseline fixtures\n");
+            return 1;
+        }
+        PrismAstTape tapes[2] = {t0.tape, t1.tape};
+        auto pb = [](const char* x) { return PrismBytes{reinterpret_cast<const uint8_t*>(x), std::strlen(x)}; };
+        PrismSeamEventIn evs[3] = {
+            {0u, 2u, 4u, 1u, 1u, {0, 0}, pb("pkg/a.py::Sub"), pb("Sub")},
+            {0u, 3u, 4u, 1u, 0u, {0, 0}, pb("pkg/a.py::Sub.run"), pb("Sub.run")},
+            {1u, 1u, 2u, 1u, 0u, {0, 0}, pb("pkg/b.py::helper"), pb("helper")},
+        };
+        PrismBytes stdlib[1] = {pb("sys")};
+        st = {false, 0, 0};
+        PrismSeamEdgeBatchOut sm{}; sm.struct_size = sizeof(sm);
+        PrismStatus bsm = prism::ast_skel::extract_ast_seam_edges_tape(tapes, 2, evs, 3, stdlib, 1, &sm);
+        size_t sm_allocs = st.count;
+        size_t sm_cnt = sm.count;
+        if (sm.items) prism::rt::free_bytes(sm.items);
+        if (sm.str_buf) prism::rt::free_bytes(sm.str_buf);
+        if (bsm != PRISM_OK || sm_allocs == 0 || sm_cnt == 0) {
+            std::fprintf(stderr, "[stage4_seam] bad baseline: st=%d allocs=%zu cnt=%zu\n", static_cast<int>(bsm), sm_allocs, sm_cnt);
+            rc = 1;
+        } else {
+            size_t fails = 0;
+            for (size_t i = 0; i < sm_allocs; ++i) {
+                st = {true, i, 0};
+                sm = {}; sm.struct_size = sizeof(sm);
+                PrismStatus s = prism::ast_skel::extract_ast_seam_edges_tape(tapes, 2, evs, 3, stdlib, 1, &sm);
+                st.active = false;
+                if (s != PRISM_ERR_NOMEM || sm.items != nullptr || sm.str_buf != nullptr || sm.count != 0 || sm.str_len != 0) {
+                    std::fprintf(stderr, "[stage4_seam] OOM LEAK/DIRTY at #%zu/%zu: st=%d items=%p cnt=%zu\n",
+                                 i, sm_allocs, static_cast<int>(s), static_cast<void*>(sm.items), sm.count);
+                    ++fails;
+                }
+                if (sm.items) prism::rt::free_bytes(sm.items);
+                if (sm.str_buf) prism::rt::free_bytes(sm.str_buf);
+            }
+            if (fails > 0) rc = 1;
+            else std::printf("[stage4_seam] ALL PASSED (%zu/%zu injected OOMs returned PRISM_ERR_NOMEM)\n", sm_allocs, sm_allocs);
+        }
+    }
+    return rc;
+}
+
 int main() {
     TapeBuilder tb1 = build_torture_tape();
     PrismAstTape t1 = tb1.view(0);
@@ -419,6 +580,7 @@ int main() {
     TapeBuilder tb2 = build_sys_exc_and_unicode_tape();
     PrismAstTape t2 = tb2.view(0);
     rc |= sweep_defects_oom("torture2_sysexc_uni", &t2, 1);
+    rc |= sweep_tarfile_and_stage4_oom();
     if (rc == 0) {
         std::printf("test_ast_tape_oom: ALL PASSED\n");
     }

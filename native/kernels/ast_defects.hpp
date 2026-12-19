@@ -2777,7 +2777,7 @@ struct DefectFlow {
             if (oom) return false;
         }
         if (needs_tarfile_flow) {
-            TarfileScopeAnalyzer ta{tv, {}, {}, {}, false, {}};
+            TarfileScopeAnalyzer ta{tv, {}, {}, {}, false, {}, false};
             if (!ta.init(all_nodes)) return false;
             StrSet e;
             if (!ta.analyze_scope(body_stmts, e, e, e, e, true, false, e, e, e)) return false;

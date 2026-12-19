@@ -614,7 +614,8 @@ inline PrismStatus extract_python_skeleton_tape(
     out->str_buf = nullptr;
     out->str_len = 0;
     TapeView tv;
-    if (!tv.init(tape)) return PRISM_ERR_INVALID_ARG;
+    bool tv_oom = false;
+    if (!tv.init(tape, &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
     if (tv.src_lines.len == 0) return PRISM_OK;
 
     Buf<PrismSkelItem> items;
@@ -866,9 +867,12 @@ struct SeamCtx {
         return intern_copy(b.data, b.len);
     }
 
-    uint32_t lookup_path_name(ByteSpan path, ByteSpan name) const noexcept {
+    uint32_t lookup_path_name(ByteSpan path, ByteSpan name, bool* out_oom = nullptr) const noexcept {
         Buf<uint8_t> k;
-        if (!str_append_span(k, path) || !k.push(0) || !str_append_span(k, name)) return PRISM_NONE_U32;
+        if (!str_append_span(k, path) || !k.push(0) || !str_append_span(k, name)) {
+            if (out_oom) *out_oom = true;
+            return PRISM_NONE_U32;
+        }
         const uint32_t* v = by_path_name.find(k.data, k.len);
         return (v && *v > 0) ? (*v - 1u) : PRISM_NONE_U32;
     }
@@ -952,13 +956,15 @@ struct SeamCtx {
         return intern_buf(out);
     }
 
-    ByteSpan match_corpus_path(ByteSpan rel_prefix, bool is_rel, ByteSpan top_root) const noexcept {
+    ByteSpan match_corpus_path(ByteSpan rel_prefix, bool is_rel, ByteSpan top_root, bool* out_oom = nullptr) const noexcept {
         if (rel_prefix.len == 0) return ByteSpan{nullptr, 0};
         Buf<uint8_t> cand_init, cand_py;
         if (!str_append_span(cand_init, rel_prefix) || !str_append_cstr(cand_init, "/__init__.py")) {
+            if (out_oom) *out_oom = true;
             return ByteSpan{nullptr, 0};
         }
         if (!str_append_span(cand_py, rel_prefix) || !str_append_cstr(cand_py, ".py")) {
+            if (out_oom) *out_oom = true;
             return ByteSpan{nullptr, 0};
         }
         ByteSpan ci{cand_init.data, cand_init.len};
@@ -1020,7 +1026,9 @@ struct SeamCtx {
                 for (size_t i = 0; i < aname.len; ++i) {
                     if (!slash.push(aname.ptr[i] == '.' ? '/' : aname.ptr[i])) { ok = false; return; }
                 }
-                ByteSpan matched = match_corpus_path(ByteSpan{slash.data, slash.len}, false, top_root);
+                bool m_oom = false;
+                ByteSpan matched = match_corpus_path(ByteSpan{slash.data, slash.len}, false, top_root, &m_oom);
+                if (m_oom) { ok = false; return; }
                 st.mods.erase(local_key);
                 st.syms.erase(local_key);
                 st.ext_mods.erase(local_key);
@@ -1036,7 +1044,9 @@ struct SeamCtx {
             ByteSpan top_root = is_rel ? ByteSpan{nullptr, 0} : first_dot_seg(mod);
             ByteSpan prefix = resolve_rel_module(caller_path, mod, lvl);
             if (!prefix.ptr) return false;
-            ByteSpan mod_path = match_corpus_path(prefix, is_rel, top_root);
+            bool m_oom = false;
+            ByteSpan mod_path = match_corpus_path(prefix, is_rel, top_root, &m_oom);
+            if (m_oom) return false;
             Buf<uint8_t> ext_base_b;
             if (mod.len > 0) {
                 if (!str_append_span(ext_base_b, mod)) return false;
@@ -1064,7 +1074,9 @@ struct SeamCtx {
                 }
                 if (!str_append_span(sub_p, aname)) { ok = false; return; }
                 ByteSpan sub_root = top_root.len > 0 ? top_root : aname;
-                ByteSpan sub_mod = match_corpus_path(ByteSpan{sub_p.data, sub_p.len}, is_rel, sub_root);
+                bool sm_oom = false;
+                ByteSpan sub_mod = match_corpus_path(ByteSpan{sub_p.data, sub_p.len}, is_rel, sub_root, &sm_oom);
+                if (sm_oom) { ok = false; return; }
                 if (sub_mod.ptr) ok = ok && st.mods.set(local_name, sub_mod);
                 if (mod_path.ptr) ok = ok && st.syms.set(local_name, mod_path, aname);
                 if (!sub_mod.ptr && !mod_path.ptr) {
@@ -1274,14 +1286,18 @@ inline bool walk_seam_expr(
                     if (!sh.contains(fname) && !scope.ext_syms.get(fname, nullptr)) {
                         ByteSpan tp, orig;
                         if (scope.syms.get(fname, &tp, &orig)) {
-                            uint32_t tid = ctx.lookup_path_name(tp, orig);
+                            bool lk_oom = false;
+                            uint32_t tid = ctx.lookup_path_name(tp, orig, &lk_oom);
+                            if (lk_oom) return false;
                             if (tid != PRISM_NONE_U32) {
                                 r.clear();
                                 if (!str_append_cstr(r, "import_call:") || !str_append_span(r, orig)) return false;
                                 if (!add_seam_edge(src_idx, tid, ByteSpan{r.data, r.len}, seen, edges, pool)) return false;
                             }
                         } else {
-                            uint32_t tid = ctx.lookup_path_name(caller_path, fname);
+                            bool lk_oom = false;
+                            uint32_t tid = ctx.lookup_path_name(caller_path, fname, &lk_oom);
+                            if (lk_oom) return false;
                             if (tid != PRISM_NONE_U32) {
                                 r.clear();
                                 if (!str_append_cstr(r, "local_call:") || !str_append_span(r, fname)) return false;
@@ -1290,7 +1306,10 @@ inline bool walk_seam_expr(
                         }
                     }
                 } else if (fk == PRISM_AST_ATTRIBUTE) {
-                    if (tv.attr_chain(fn, chain) && chain.len >= 2u) {
+                    bool ac_oom = false;
+                    if (!tv.attr_chain(fn, chain, &ac_oom)) {
+                        if (ac_oom) return false;
+                    } else if (chain.len >= 2u) {
                         ByteSpan root_id = chain.data[0];
                         bool root_is_self = span_eq_cstr(root_id, "self") || span_eq_cstr(root_id, "cls");
                         if (!(sh.contains(root_id) && !root_is_self)) {
@@ -1304,7 +1323,9 @@ inline bool walk_seam_expr(
                             if (!scope.ext_mods.get(mod_key, nullptr)) {
                                 ByteSpan tp;
                                 if (scope.mods.get(mod_key, &tp)) {
-                                    uint32_t tid = ctx.lookup_path_name(tp, attr);
+                                    bool lk_oom = false;
+                                    uint32_t tid = ctx.lookup_path_name(tp, attr, &lk_oom);
+                                    if (lk_oom) return false;
                                     if (tid != PRISM_NONE_U32) {
                                         r.clear();
                                         if (!str_append_cstr(r, "mod_call:") || !str_append_span(r, mod_key) ||
@@ -1314,7 +1335,9 @@ inline bool walk_seam_expr(
                                 } else if (chain.len == 2u && root_is_self && cls_target.len > 0) {
                                     full.clear();
                                     if (!str_append_span(full, cls_target) || !full.push('.') || !str_append_span(full, attr)) return false;
-                                    uint32_t tid = ctx.lookup_path_name(caller_path, ByteSpan{full.data, full.len});
+                                    bool lk_oom = false;
+                                    uint32_t tid = ctx.lookup_path_name(caller_path, ByteSpan{full.data, full.len}, &lk_oom);
+                                    if (lk_oom) return false;
                                     if (tid != PRISM_NONE_U32) {
                                         r.clear();
                                         if (!str_append_cstr(r, "self_call:") || !str_append_span(r, attr)) return false;
@@ -1628,7 +1651,8 @@ inline PrismStatus extract_ast_seam_edges_tape(
         if (tapes[fi].struct_size < sizeof(PrismAstTape)) return PRISM_ERR_ABI_MISMATCH;
         if (tapes[fi].node_count == 0) continue;
         TapeView tv;
-        if (!tv.init(&tapes[fi])) return PRISM_ERR_INVALID_ARG;
+        bool tv_oom = false;
+        if (!tv.init(&tapes[fi], &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
         ByteSpan path = tv.path();
 
         Buf<uint32_t> top_body, top_imps;
@@ -1710,20 +1734,26 @@ inline PrismStatus extract_ast_seam_edges_tape(
                 tv.each_role(matched->node, PRISM_ROLE_BASES, [&](uint32_t base) noexcept {
                     if (!ok) return;
                     Buf<ByteSpan> chain;
-                    if (!tv.attr_chain(base, chain) || chain.len == 0) return;
+                    bool ac_oom = false;
+                    if (!tv.attr_chain(base, chain, &ac_oom)) { if (ac_oom) ok = false; return; }
+                    if (chain.len == 0) return;
                     if (chain.len == 1u) {
                         ByteSpan bn = chain.data[0];
                         if (top_scope.ext_syms.get(bn, nullptr)) return;
                         ByteSpan tp, orig;
                         if (top_scope.syms.get(bn, &tp, &orig)) {
-                            uint32_t tid = ctx.lookup_path_name(tp, orig);
+                            bool lk_oom = false;
+                            uint32_t tid = ctx.lookup_path_name(tp, orig, &lk_oom);
+                            if (lk_oom) { ok = false; return; }
                             if (tid != PRISM_NONE_U32) {
                                 Buf<uint8_t> r;
                                 ok = ok && str_append_cstr(r, "base_class:") && str_append_span(r, orig) &&
                                      add_seam_edge(ei, tid, ByteSpan{r.data, r.len}, seen, edges, pool);
                             }
                         } else {
-                            uint32_t tid = ctx.lookup_path_name(path, bn);
+                            bool lk_oom = false;
+                            uint32_t tid = ctx.lookup_path_name(path, bn, &lk_oom);
+                            if (lk_oom) { ok = false; return; }
                             if (tid != PRISM_NONE_U32) {
                                 Buf<uint8_t> r;
                                 ok = ok && str_append_cstr(r, "base_class:") && str_append_span(r, bn) &&
@@ -1740,7 +1770,9 @@ inline PrismStatus extract_ast_seam_edges_tape(
                         ByteSpan battr = chain.data[chain.len - 1u];
                         ByteSpan tp;
                         if (top_scope.mods.get(bmod_key, &tp)) {
-                            uint32_t tid = ctx.lookup_path_name(tp, battr);
+                            bool lk_oom = false;
+                            uint32_t tid = ctx.lookup_path_name(tp, battr, &lk_oom);
+                            if (lk_oom) { ok = false; return; }
                             if (tid != PRISM_NONE_U32) {
                                 Buf<uint8_t> r;
                                 ok = ok && str_append_cstr(r, "base_class:") && str_append_span(r, bmod_key) &&

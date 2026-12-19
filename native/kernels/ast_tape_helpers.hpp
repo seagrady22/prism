@@ -954,19 +954,19 @@ struct TapeView {
     }
 
     // Extract dotted attribute chain a.b.c; returns false if non-identifier receiver.
-    bool attr_chain(uint32_t id, Buf<ByteSpan>& out) const noexcept {
+    bool attr_chain(uint32_t id, Buf<ByteSpan>& out, bool* out_oom = nullptr) const noexcept {
         out.clear();
         uint32_t cur = id;
         size_t guard = 0;
         while (cur != PRISM_NONE_U32 && kind(cur) == PRISM_AST_ATTRIBUTE && guard++ < t->node_count) {
-            if (!out.push(name(cur))) return false;
+            if (!out.push(name(cur))) { if (out_oom) *out_oom = true; return false; }
             cur = first_role(cur, PRISM_ROLE_VALUE);
         }
         if (cur == PRISM_NONE_U32 || kind(cur) != PRISM_AST_NAME) {
             out.clear();
             return false;
         }
-        if (!out.push(name(cur))) return false;
+        if (!out.push(name(cur))) { if (out_oom) *out_oom = true; return false; }
         for (size_t i = 0; i < out.len / 2u; ++i) {
             ByteSpan tmp = out.data[i];
             out.data[i] = out.data[out.len - 1u - i];

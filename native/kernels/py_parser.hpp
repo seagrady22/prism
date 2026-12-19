@@ -244,6 +244,7 @@ struct Parser {
                     n.ctx = ctx;
                     break;
                 case PRISM_AST_STARRED:
+                    if (ctx == PY_CTX_DEL) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                     n.ctx = ctx;
                     if (n.edge_count > 0) {
                         if (!stk.push(A.edges.data[n.first_edge].child)) { fail(PRISM_ERR_NOMEM); return false; }
@@ -617,6 +618,7 @@ struct Parser {
         // PEP 695: `[T, U: B = D, *Ts = D, **P = D]`
         if (!accept(TokKind::LSQB)) return 0u;
         if (max_py_minor < 12) { fail(PRISM_ERR_UNSUPPORTED); return 0u; }
+        uint32_t tp_cnt = 0u;
         while (!at(TokKind::RSQB) && ok()) {
             uint32_t ln = cur().line;
             uint8_t kind = PRISM_AST_TYPE_VAR;
@@ -642,8 +644,10 @@ struct Parser {
             if (!A.set_edges(tp, tes)) { fail(PRISM_ERR_NOMEM); return 0u; }
             A.nodes.data[tp].end_line = prev().end_line;
             if (!push_edge(out_edges, tp, PRISM_ROLE_TYPE_PARAMS)) return 0u;
+            ++tp_cnt;
             if (!accept(TokKind::COMMA)) break;
         }
+        if (tp_cnt == 0u) { fail(PRISM_ERR_UNSUPPORTED); return 0u; }
         expect(TokKind::RSQB);
         return 1u;
     }
@@ -697,13 +701,18 @@ struct Parser {
 
         // Annotated assignment `x: T [= val]`
         if (accept(TokKind::COLON)) {
+            uint8_t fk = A.nodes.data[first].kind;
+            if (fk != PRISM_AST_NAME && fk != PRISM_AST_ATTRIBUTE && fk != PRISM_AST_SUBSCRIPT) {
+                fail(PRISM_ERR_UNSUPPORTED);
+                return PRISM_NONE_U32;
+            }
             uint32_t ann = parse_named_expr();
             if (!ok()) return PRISM_NONE_U32;
             uint32_t ann_eln = prev().end_line;
             uint32_t nid = new_node(PRISM_AST_ANN_ASSIGN, ln, ann_eln);
             if (!ok()) return PRISM_NONE_U32;
             if (!set_target_ctx(first, PY_CTX_STORE)) return PRISM_NONE_U32;
-            if (A.nodes.data[first].kind == PRISM_AST_NAME && !starts_lpar) {
+            if (fk == PRISM_AST_NAME && !starts_lpar) {
                 A.nodes.data[nid].flags |= PYF_ANN_SIMPLE;
             }
             Buf<PyEdge> es;
@@ -930,6 +939,10 @@ struct Parser {
             }
             if (!accept(TokKind::COMMA)) break;
         }
+        if (seen_star && vararg == PRISM_NONE_U32 && kwonly.len == 0) {
+            fail(PRISM_ERR_UNSUPPORTED);
+            return PRISM_NONE_U32;
+        }
         Buf<PyEdge> es;
         for (size_t i = 0; i < posonly.len; ++i) if (!push_edge(es, posonly.data[i], PRISM_ROLE_POSONLYARGS)) return PRISM_NONE_U32;
         for (size_t i = 0; i < reg.len; ++i) if (!push_edge(es, reg.data[i], PRISM_ROLE_ARG_ARGS)) return PRISM_NONE_U32;
@@ -957,7 +970,7 @@ struct Parser {
         parse_type_params(es);
         if (!ok()) return false;
         if (accept(TokKind::LPAR)) {
-            if (!parse_call_args_into(es, PRISM_ROLE_BASES, PRISM_ROLE_KEYWORDS)) return false;
+            if (!parse_call_args_into(es, PRISM_ROLE_BASES, PRISM_ROLE_KEYWORDS, false)) return false;
             if (!expect(TokKind::RPAR)) return false;
         }
         if (!expect(TokKind::COLON)) return false;
@@ -1161,6 +1174,9 @@ struct Parser {
                     const Token& as_t = advance();
                     if (!A.set_s1(h, tok_src(as_t))) { fail(PRISM_ERR_NOMEM); return false; }
                 }
+            } else if (this_star) {
+                fail(PRISM_ERR_UNSUPPORTED);
+                return false;
             }
             if (!expect(TokKind::COLON)) return false;
             Buf<PyEdge> hb;
@@ -1204,12 +1220,14 @@ struct Parser {
         Buf<PyEdge> es;
         if (!push_edge(es, subj, PRISM_ROLE_SUBJECT)) return false;
         uint32_t last_end = t.end_line;
+        uint32_t case_cnt = 0u;
         while (!at(TokKind::DEDENT) && !at(TokKind::ENDMARKER) && ok()) {
             if (accept(TokKind::NEWLINE)) continue;
             if (!is_soft_kw("case")) { fail(PRISM_ERR_UNSUPPORTED); return false; }
+            ++case_cnt;
             const Token& ct = advance();
             uint32_t mc = new_node(PRISM_AST_MATCH_CASE, ct.line, ct.end_line);
-            uint32_t pat = parse_pattern();
+            uint32_t pat = parse_pattern(true);
             if (!ok()) return false;
             Buf<PyEdge> ces;
             if (!push_edge(ces, pat, PRISM_ROLE_PATTERN)) return false;
@@ -1228,41 +1246,47 @@ struct Parser {
             if (!push_edge(es, mc, PRISM_ROLE_CASES)) return false;
         }
         if (!expect(TokKind::DEDENT)) return false;
+        if (case_cnt == 0u) { fail(PRISM_ERR_UNSUPPORTED); return false; }
         if (!A.set_edges(nid, es)) { fail(PRISM_ERR_NOMEM); return false; }
         A.nodes.data[nid].end_line = last_end;
         return push_edge(out_body, nid, PRISM_ROLE_BODY);
     }
 
-    uint32_t parse_pattern() noexcept {
+    uint32_t parse_pattern(bool in_seq = false) noexcept {
         if (!enter()) return PRISM_NONE_U32;
         uint32_t ln = cur().line;
-        uint32_t p = parse_or_pattern();
+        uint32_t p = parse_or_pattern(in_seq);
         if (!ok()) { leave(); return PRISM_NONE_U32; }
         if (accept(TokKind::COMMA)) {
             Buf<PyEdge> seq;
             if (!push_edge(seq, p, PRISM_ROLE_PATTERN)) { leave(); return PRISM_NONE_U32; }
             while (!at(TokKind::COLON) && !at(TokKind::KW_IF) && !at(TokKind::RPAR) && !at(TokKind::RSQB) && ok()) {
-                uint32_t nx = parse_or_pattern();
+                uint32_t nx = parse_or_pattern(true);
                 if (!ok() || !push_edge(seq, nx, PRISM_ROLE_PATTERN)) { leave(); return PRISM_NONE_U32; }
                 if (!accept(TokKind::COMMA)) break;
             }
             uint32_t ms = new_node(PRISM_AST_MATCH_SEQUENCE, ln, prev().end_line);
             if (!ok() || !A.set_edges(ms, seq)) { fail(PRISM_ERR_NOMEM); leave(); return PRISM_NONE_U32; }
             p = ms;
+        } else if (A.nodes.data[p].kind == PRISM_AST_MATCH_STAR) {
+            fail(PRISM_ERR_UNSUPPORTED);
+            leave();
+            return PRISM_NONE_U32;
         }
         leave();
         return p;
     }
 
-    uint32_t parse_or_pattern() noexcept {
+    uint32_t parse_or_pattern(bool allow_star = false) noexcept {
         uint32_t ln = cur().line;
-        uint32_t p = parse_closed_pattern();
+        uint32_t p = parse_closed_pattern(allow_star);
         if (!ok()) return PRISM_NONE_U32;
         if (at(TokKind::PIPE)) {
+            if (A.nodes.data[p].kind == PRISM_AST_MATCH_STAR) { fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32; }
             Buf<PyEdge> pats;
             if (!push_edge(pats, p, PRISM_ROLE_PATTERN)) return PRISM_NONE_U32;
             while (accept(TokKind::PIPE)) {
-                uint32_t nx = parse_closed_pattern();
+                uint32_t nx = parse_closed_pattern(false);
                 if (!ok() || !push_edge(pats, nx, PRISM_ROLE_PATTERN)) return PRISM_NONE_U32;
             }
             uint32_t mo = new_node(PRISM_AST_MATCH_OR, ln, prev().end_line);
@@ -1270,6 +1294,7 @@ struct Parser {
             p = mo;
         }
         if (accept(TokKind::KW_AS)) {
+            if (A.nodes.data[p].kind == PRISM_AST_MATCH_STAR) { fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32; }
             if (!at(TokKind::NAME)) { fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32; }
             const Token& nm = advance();
             uint32_t ma = new_node(PRISM_AST_MATCH_AS, ln, nm.end_line);
@@ -1281,7 +1306,7 @@ struct Parser {
         return p;
     }
 
-    uint32_t parse_closed_pattern() noexcept {
+    uint32_t parse_closed_pattern(bool allow_star = false) noexcept {
         if (!enter()) return PRISM_NONE_U32;
         const Token& t = cur();
         uint32_t res = PRISM_NONE_U32;
@@ -1293,6 +1318,7 @@ struct Parser {
                     : (t.kind == TokKind::KW_TRUE ? PYF_CONST_TRUE : PYF_CONST_FALSE);
             }
         } else if (t.kind == TokKind::STAR) {
+            if (!allow_star) { fail(PRISM_ERR_UNSUPPORTED); leave(); return PRISM_NONE_U32; }
             advance();
             uint32_t eln = cur().end_line;
             ByteSpan nm{};
@@ -1309,14 +1335,14 @@ struct Parser {
             if (accept(TokKind::RPAR)) {
                 res = new_node(PRISM_AST_MATCH_SEQUENCE, t.line, prev().end_line);
             } else {
-                res = parse_pattern();
+                res = parse_pattern(true);
                 if (ok()) expect(TokKind::RPAR);
             }
         } else if (t.kind == TokKind::LSQB) {
             advance();
             Buf<PyEdge> pats;
             while (!at(TokKind::RSQB) && ok()) {
-                uint32_t el = parse_or_pattern();
+                uint32_t el = parse_or_pattern(true);
                 if (!ok() || !push_edge(pats, el, PRISM_ROLE_PATTERN)) { leave(); return PRISM_NONE_U32; }
                 if (!accept(TokKind::COMMA)) break;
             }
@@ -1433,6 +1459,7 @@ struct Parser {
         if (accept(TokKind::MINUS)) {
             const Token& m = prev();
             if (!at(TokKind::NUMBER)) { fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32; }
+            uint8_t lhs_nk = cur().num_kind;
             uint32_t num = parse_number_const();
             if (!ok()) return PRISM_NONE_U32;
             uint32_t u = new_node(PRISM_AST_UNARY_OP, m.line, A.nodes.data[num].end_line);
@@ -1442,7 +1469,9 @@ struct Parser {
             if (!A.set_edges_arr(u, &e, 1u)) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
             if (accept(TokKind::PLUS) || accept(TokKind::MINUS)) {
                 TokKind opk = prev().kind;
-                if (!at(TokKind::NUMBER)) { fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32; }
+                if (!at(TokKind::NUMBER) || lhs_nk == NUM_IMAG || cur().num_kind != NUM_IMAG) {
+                    fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32;
+                }
                 uint32_t im = parse_number_const();
                 if (!ok()) return PRISM_NONE_U32;
                 uint32_t b = new_node(PRISM_AST_BIN_OP, m.line, A.nodes.data[im].end_line);
@@ -1455,11 +1484,14 @@ struct Parser {
             return u;
         }
         if (at(TokKind::NUMBER)) {
+            uint8_t lhs_nk = cur().num_kind;
             uint32_t num = parse_number_const();
             if (!ok()) return PRISM_NONE_U32;
             if (at(TokKind::PLUS) || at(TokKind::MINUS)) {
                 TokKind opk = advance().kind;
-                if (!at(TokKind::NUMBER)) { fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32; }
+                if (!at(TokKind::NUMBER) || lhs_nk == NUM_IMAG || cur().num_kind != NUM_IMAG) {
+                    fail(PRISM_ERR_UNSUPPORTED); return PRISM_NONE_U32;
+                }
                 uint32_t im = parse_number_const();
                 if (!ok()) return PRISM_NONE_U32;
                 uint32_t b = new_node(PRISM_AST_BIN_OP, A.nodes.data[num].line, A.nodes.data[im].end_line);
@@ -1482,7 +1514,13 @@ struct Parser {
         uint32_t ln = cur().line;
         uint32_t first = parse_star_or_named_expr();
         if (!ok()) return PRISM_NONE_U32;
-        if (!at(TokKind::COMMA)) return first;
+        if (!at(TokKind::COMMA)) {
+            if (A.nodes.data[first].kind == PRISM_AST_STARRED) {
+                fail(PRISM_ERR_UNSUPPORTED);
+                return PRISM_NONE_U32;
+            }
+            return first;
+        }
         Buf<PyEdge> elts;
         if (!push_edge(elts, first, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
         while (accept(TokKind::COMMA)) {
@@ -1517,7 +1555,13 @@ struct Parser {
         };
         uint32_t first = one();
         if (!ok()) return PRISM_NONE_U32;
-        if (!at(TokKind::COMMA)) return first;
+        if (!at(TokKind::COMMA)) {
+            if (A.nodes.data[first].kind == PRISM_AST_STARRED) {
+                fail(PRISM_ERR_UNSUPPORTED);
+                return PRISM_NONE_U32;
+            }
+            return first;
+        }
         Buf<PyEdge> elts;
         if (!push_edge(elts, first, PRISM_ROLE_ELTS)) return PRISM_NONE_U32;
         while (accept(TokKind::COMMA)) {
@@ -1821,13 +1865,15 @@ struct Parser {
         return parse_primary();
     }
 
-    bool parse_call_args_into(Buf<PyEdge>& es, uint8_t pos_role, uint8_t kw_role) noexcept {
+    bool parse_call_args_into(Buf<PyEdge>& es, uint8_t pos_role, uint8_t kw_role, bool allow_genexp = true) noexcept {
         bool seen_kw = false;
+        bool seen_kw_unpack = false;
         uint32_t arg_cnt = 0;
         while (!at(TokKind::RPAR) && ok()) {
             if (accept(TokKind::DOUBLESTAR)) {
                 const Token& st = prev();
                 seen_kw = true;
+                seen_kw_unpack = true;
                 uint32_t val = parse_named_expr();
                 if (!ok()) return false;
                 uint32_t kw = new_node(PRISM_AST_KEYWORD, st.line, A.nodes.data[val].end_line);
@@ -1837,6 +1883,7 @@ struct Parser {
                 if (!push_edge(es, kw, kw_role)) return false;
                 ++arg_cnt;
             } else if (accept(TokKind::STAR)) {
+                if (seen_kw_unpack) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                 const Token& st = prev();
                 uint32_t val = parse_named_expr();
                 if (!ok()) return false;
@@ -1864,11 +1911,10 @@ struct Parser {
                 uint32_t e0 = parse_named_expr();
                 if (!ok()) return false;
                 if (at(TokKind::KW_FOR) || (at(TokKind::KW_ASYNC) && peek().kind == TokKind::KW_FOR)) {
-                    // CPython requires parens around generator expr if any other arg or trailing arg follows
-                    if (arg_cnt > 0) { fail(PRISM_ERR_UNSUPPORTED); return false; }
+                    // CPython requires parens around generator expr if not the sole call arg or in class bases
+                    if (!allow_genexp || arg_cnt > 0) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                     uint32_t gen = parse_comp_tail(PRISM_AST_GENERATOR_EXP, e0, A.nodes.data[e0].line, false);
                     if (!ok() || !push_edge(es, gen, pos_role)) return false;
-                    if (accept(TokKind::COMMA) && !at(TokKind::RPAR)) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                     if (!at(TokKind::RPAR)) { fail(PRISM_ERR_UNSUPPORTED); return false; }
                     break;
                 }
@@ -2278,6 +2324,7 @@ struct Parser {
                             } else fail(PRISM_ERR_NOMEM);
                         }
                     } else {
+                        if (A.nodes.data[first].kind == PRISM_AST_STARRED) { fail(PRISM_ERR_UNSUPPORTED); break; }
                         if (expect(TokKind::RPAR)) res = first;
                     }
                 }
@@ -2353,6 +2400,7 @@ struct Parser {
                 uint32_t first = parse_star_or_named_expr();
                 if (!ok()) break;
                 if (accept(TokKind::COLON)) {
+                    if (A.nodes.data[first].kind == PRISM_AST_STARRED) { fail(PRISM_ERR_UNSUPPORTED); break; }
                     uint32_t v0 = parse_named_expr();
                     if (!ok()) break;
                     if (at(TokKind::KW_FOR) || (at(TokKind::KW_ASYNC) && peek().kind == TokKind::KW_FOR)) {
