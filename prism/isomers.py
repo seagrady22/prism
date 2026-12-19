@@ -46,6 +46,7 @@ import re
 import textwrap
 from typing import Any, Iterable, Mapping, Sequence
 
+from prism._comments import without_comments_and_strings
 from prism._numeric import normalize_edges as _normalize_edges
 
 __all__ = [
@@ -107,7 +108,6 @@ COMMUTATOR_PAIRS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], str], ...] 
 _PY_SUFFIXES: frozenset[str] = frozenset({".py", ".pyi", ".pyw"})
 _RUST_SUFFIXES: frozenset[str] = frozenset({".rs"})
 _JS_SUFFIXES: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
-_HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset({".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".mk", ".yaml", ".yml", ".toml"})
 _NON_CODE_SUFFIXES: frozenset[str] = frozenset({".md", ".rst", ".txt", ".adoc"})
 _SKIP_EVENT_KINDS: frozenset[str] = frozenset(
     {
@@ -151,10 +151,6 @@ _JS_STRIP_RX = re.compile(
     r'(?<=[=(,:!&|?\[])\s*/(?:\\.|[^/\\\n])+/[gimsuy]*)',
     re.DOTALL,
 )
-_HASH_STRIP_RX = re.compile(
-    r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|#[^\n]*)',
-    re.DOTALL,
-)
 _CLIKE_STRIP_RX = re.compile(
     r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*.*?\*/|//[^\n]*)',
     re.DOTALL,
@@ -173,6 +169,9 @@ def _split_physical_lines(src: str) -> list[str]:
 
 def _strip_comments_and_strings(text: str, *, path: str = "snippet.py") -> str:
     """Language-aware comment & literal stripping preserving physical newlines and Rust lifetimes."""
+    cleaned = without_comments_and_strings(text, path, string='""')
+    if cleaned is not None:
+        return cleaned
     suffix = Path(path).suffix.lower()
     if suffix in _PY_SUFFIXES:
         rx = _PY_STRIP_RX
@@ -180,8 +179,6 @@ def _strip_comments_and_strings(text: str, *, path: str = "snippet.py") -> str:
         rx = _RUST_STRIP_RX
     elif suffix in _JS_SUFFIXES:
         rx = _JS_STRIP_RX
-    elif suffix in _HASH_COMMENT_SUFFIXES:
-        rx = _HASH_STRIP_RX
     else:
         rx = _CLIKE_STRIP_RX
 
