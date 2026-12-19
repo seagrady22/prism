@@ -347,7 +347,7 @@ def run_repo_xray(
         defects=all_scars,
         dependency_cycles=(spectral["rootless_cycles"]["cycle_count"] if spectral is not None else 0),
         top_hotspots=5,
-    )
+    ) if sources else None  # no file was read: that is no grade A
     critical_count = sum(1 for s in all_scars if s.get("severity") == "critical")
     high_count = sum(1 for s in all_scars if s.get("severity") == "high")
 
@@ -496,7 +496,9 @@ def format_xray_report(report: Mapping[str, Any]) -> str:
     if unread := s.get("python_files_not_read"):
         more = f" and {len(unread) - 3} more" if len(unread) > 3 else ""
         lines.append(f"   Not checked       : {', '.join(unread[:3])}{more} · Python {sys.version_info[0]}.{sys.version_info[1]} cannot read this")
-    if s["total"] == 0:
+    if not report["files_scanned"]:
+        lines.append("   Nothing checked — no file was read.")
+    elif s["total"] == 0:
         lines.append("   Clean — zero deterministic reliability, security, eval, or dataset scars flagged.")
     else:
         shown = 0
