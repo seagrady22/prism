@@ -139,8 +139,9 @@ def test_mcp_config_preserves_three_roots(tmp_path: Path, monkeypatch, capsys, u
         assert _words(line) == [client, "mcp", "add", "prism", "--", command, *args]
     toml_args = next(s for s in output.splitlines() if s.startswith("args = "))
     assert json.loads(toml_args.removeprefix("args = ")) == args
-    config = json.loads(output[output.index("{\n"):])
+    config, end = json.JSONDecoder().raw_decode(output, output.index("{\n"))
     assert config["mcpServers"]["prism"] == {"command": command, "args": args}
+    assert ("# 4. Visual Studio" in output[end:]) == (os.name == "nt")  # it runs on Windows only
 
 
 def test_the_windows_setup_line_suits_cmd_and_powershell() -> None:
@@ -206,6 +207,17 @@ def test_the_printed_server_does_not_run_code_from_the_repo(tmp_path: Path, monk
         cwd=tmp_path, env=env, input=json.dumps(hello) + "\n", capture_output=True, text=True, timeout=60,
     )
     assert '"serverInfo"' in proc.stdout, proc.stderr
+
+
+def test_mcp_config_prints_what_microsoft_documents_for_its_two_editors(tmp_path: Path, capsys) -> None:
+    """VS Code: learn its .mcp.json from the example there. Visual Studio: another key, `servers`."""
+    printed = {}
+    for client in ("json", "vscode", "visualstudio"):
+        assert cli_main(["mcp-config", "--client", client, "--root", str(tmp_path)]) == 0
+        printed[client] = json.loads(capsys.readouterr().out)
+    server = printed["json"]["mcpServers"]["prism"]
+    assert printed["vscode"] == {"mcpServers": {"prism": {"type": "stdio", **server, "tools": ["*"]}}}
+    assert printed["visualstudio"] == {"servers": {"prism": {"type": "stdio", **server}}}
 
 
 def test_mcp_config_rejects_empty_root_list() -> None:
