@@ -54,7 +54,7 @@ import time
 from typing import Any, Mapping, Protocol, Sequence
 
 
-from prism._safe_io import _utf8_output
+from prism._safe_io import _utf8_output, ends_quietly
 from prism._workers import Workers, resolve_argv, stop_worker
 from prism._tag_team_baton import (
     _BOARD_LOCK,
@@ -711,6 +711,7 @@ def run_tag_team(
 run_swarm = run_tag_team
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
     _utf8_output()
     parser = argparse.ArgumentParser(

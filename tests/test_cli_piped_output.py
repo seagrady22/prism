@@ -487,3 +487,54 @@ def test_worker_text_stdio_matches_parent_utf8_pipe(tmp_path: Path) -> None:
     assert (code2, err2) == (0, "")
     (log,) = (tmp_path / "tt_state").rglob("*.raw.log")
     assert log.read_text(encoding="utf-8").strip() == expected
+
+
+# --------------------------------------------------------------------------- ended early
+
+
+def _read_only(lines: int, cwd: Path, *argv: str) -> tuple[int, bytes]:
+    """Run Python, read some lines and leave, as ``head`` does: ``(exit code, stderr)``."""
+    env = {**os.environ, "PYTHONPATH": str(PRISM_ROOT)}
+    with subprocess.Popen([sys.executable, *argv], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        assert proc.stdout is not None and proc.stderr is not None
+        assert all(proc.stdout.readline() for _ in range(lines))
+        proc.stdout.close()
+        err = proc.stderr.read()
+    return proc.returncode, err
+
+
+@pytest.mark.parametrize("lines", [0, 1], ids=["already gone", "after one line"])
+def test_a_reader_may_leave_before_the_end(tmp_path: Path, lines: int) -> None:
+    """``prism . | head`` is how people look at a large map."""
+    functions = "".join(f"def function_{n}(value):\n    return value\n" for n in range(4000))
+    (tmp_path / "large.py").write_text(functions, encoding="utf-8")
+
+    assert _read_only(lines, tmp_path, "-m", "prism", ".") == (1, b"")
+
+
+def test_a_check_keeps_its_result_though_nobody_reads_the_report(project: Path) -> None:
+    assert _read_only(0, project, "-m", "prism.watchdog", "trajectory.json") == (2, b"")
+
+
+@pytest.mark.parametrize("entry", ENTRY_POINTS)
+def test_ctrl_c_shows_no_traceback(tmp_path: Path, entry: str) -> None:
+    module, main = entry.split(":")
+    script = (
+        f"import sys\nimport {module} as command\n"
+        "def ctrl_c():\n    raise KeyboardInterrupt\n"
+        f"command._utf8_output = ctrl_c\nsys.exit(command.{main}([]))\n"
+    )
+
+    code, out, err = _spawn(tmp_path, "-c", script)
+
+    assert (out, err) == ("", "")
+    assert code in (-2, 0xC000013A)  # how POSIX and Windows mark a program that Ctrl+C ended
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs Linux's disk that is always full")
+def test_a_full_disk_is_still_an_error(tmp_path: Path) -> None:
+    env = {**os.environ, "PYTHONPATH": str(PRISM_ROOT)}
+    with open("/dev/full", "w") as full:
+        proc = subprocess.run([sys.executable, "-m", "prism", "--help"], cwd=tmp_path, env=env, stdout=full, stderr=subprocess.PIPE)
+
+    assert proc.returncode != 0 and b"No space left" in proc.stderr

@@ -13,18 +13,21 @@ Security invariants:
     growing-file OOM bypasses).
   - Deduplicates by ``(st_dev, st_ino)`` on the open descriptor.
 
-Also home to the UTF-8 switch for the standard streams that every command starts with.
+Also home to what every command starts and ends with: the UTF-8 switch for the standard streams,
+and an ending without a traceback.
 """
 from __future__ import annotations
 
 import codecs
+import errno
+import functools
 import io
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
-from typing import Callable, Iterable, Iterator, Sequence, TextIO
+from typing import Any, Callable, Iterable, Iterator, Sequence, TextIO
 
 __all__ = ["DEFAULT_MAX_SOURCE_BYTES", "read_text_file", "safe_read_regular_file", "safe_collect_source_files"]
 
@@ -80,6 +83,40 @@ def _utf8_output() -> None:
     for stream in (sys.stdout, sys.stderr):
         _utf8_stdio(stream, "backslashreplace")
     _allow_long_paths()
+
+
+def _reader_has_left() -> bool:
+    """Whether the program that read our output has gone, as ``head`` does once it has its lines."""
+    try:
+        print(flush=True)
+    except OSError as exc:
+        return exc.errno in (errno.EPIPE, errno.EINVAL)  # Windows says EINVAL if it left between two writes
+    return False
+
+
+def ends_quietly(command: Callable[..., int]) -> Callable[..., int]:
+    """For a command's ``main``: no traceback when someone presses Ctrl+C, or when ``head`` has seen enough."""
+
+    @functools.wraps(command)
+    def run(*args: Any, **options: Any) -> int:
+        code = 1  # no success if the reader leaves before the command has its result
+        try:
+            try:
+                code = command(*args, **options)
+                return code
+            finally:
+                print(end="", flush=True)  # now, because Python reports by itself if its own flush at exit fails
+        except KeyboardInterrupt:
+            show = sys.excepthook
+            sys.excepthook = lambda kind, exc, tb: None if kind is KeyboardInterrupt else show(kind, exc, tb)
+            raise  # Python then ends the way a shell expects after Ctrl+C
+        except OSError:
+            if not _reader_has_left():
+                raise
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # for what Python still flushes at exit
+            return code
+
+    return run
 
 
 def _encoding_of(raw: bytes | bytearray) -> str:

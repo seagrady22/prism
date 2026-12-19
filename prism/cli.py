@@ -25,7 +25,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, git_problem, read_text_file, walk_folders
+from prism._safe_io import _utf8_output, ends_quietly, git_problem, read_text_file, walk_folders
 from prism.autocomplete import scan_non_atomic_writes, scan_policy_scars
 from prism.defects import assess_security_posture, scan_python_defects
 from prism.guard_tallies import GuardLedger
@@ -557,6 +557,7 @@ def render_mcp_config(
     )
 
 
+@ends_quietly
 def xray_main(argv: Sequence[str] | None = None) -> int:
     _utf8_output()
     ap = argparse.ArgumentParser(
@@ -1599,6 +1600,7 @@ def _print_help() -> None:
     )
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
     _utf8_output()
     raw = list(sys.argv[1:] if argv is None else argv)

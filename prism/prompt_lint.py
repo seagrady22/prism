@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from prism._safe_io import _utf8_output, _utf8_stdio, read_text_file
+from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, read_text_file
 from prism.bio_primitives import audit_stop_brake_survival, score_diff_blast_radius
 from prism.dsp_fx import (
     _PROSE_BACKTICK_RX,
@@ -293,6 +293,7 @@ def format_lint_report(res: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
     parser = argparse.ArgumentParser(description="Lint a prompt against the 4-part Signal-Dense Prompt Contract.")

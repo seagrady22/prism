@@ -19,7 +19,7 @@ import re
 import sys
 from typing import Any
 
-from prism._safe_io import _utf8_output, _utf8_stdio
+from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly
 from prism.skeleton import estimate_tokens
 
 __all__ = ["compress_log", "detect_log_kind", "main"]
@@ -392,6 +392,7 @@ def compress_log(
     return out
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
     parser = argparse.ArgumentParser(

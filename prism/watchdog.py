@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, read_text_file
+from prism._safe_io import _utf8_output, ends_quietly, read_text_file
 from prism.skeleton import estimate_tokens
 
 __all__ = [
@@ -470,6 +470,7 @@ def analyze_trajectory(
     }
 
 
+@ends_quietly
 def main(argv: list[str] | None = None) -> int:
     _utf8_output()
     parser = argparse.ArgumentParser(description="Prism Rabbit-Hole Trajectory Watchdog.")

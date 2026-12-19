@@ -38,7 +38,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
-from prism._safe_io import _utf8_output, _utf8_stdio, walk_folders
+from prism._safe_io import _utf8_output, _utf8_stdio, ends_quietly, walk_folders
 from prism.audit_ledger import PrismAuditLedger
 from prism.bands import (
     DEFAULT_MULTIBAND_RACK,
@@ -4415,6 +4415,7 @@ def serve_stdio(
     return 0
 
 
+@ends_quietly
 def main(argv: Sequence[str] | None = None) -> int:
     _utf8_output()
     parser = argparse.ArgumentParser(
