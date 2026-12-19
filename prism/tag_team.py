@@ -1013,9 +1013,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 if r.get("error"):  # this worker was never started, or did not end by itself
                     print(textwrap.indent(r["error"], "      "))
-            for worker, files in res["out_of_scope_writes"].items():
+            for worker, files in (res.get("out_of_scope_writes") or {}).items():
                 print(f"  {worker} changed files that were not its own: {', '.join(files)}")
-            for file, workers in res["overlapping_writes"].items():
+            for file, workers in (res.get("overlapping_writes") or {}).items():
                 print(f"  {file} was changed by {' and '.join(workers)}")
         return 0 if res["ok"] else 1
     except (SecurityError, ValueError, FileNotFoundError) as exc:

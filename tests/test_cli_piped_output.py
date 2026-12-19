@@ -394,8 +394,10 @@ def test_tag_team_says_who_changed_what_was_not_theirs(repo: tuple[Path, str, st
     assert (code, err) == (1, "")
     first, second, *why = (line.strip() for line in out.splitlines()[1:])
     assert "ok=True" in first and "ok=True" in second
+    done = [json.loads(line) for line in (tmp_path / "state" / "board.jsonl").read_text(encoding="utf-8").splitlines()]
+    [outsider] = [ev["worker_id"] for ev in done if ev.get("event") == "worker_done" and "pay.py" not in ev["owned_paths"]]
     assert why == [
-        "w2-parity-siblings changed files that were not its own: pay.py",
+        f"{outsider} changed files that were not its own: pay.py",
         "pay.py was changed by w1-core-domain and w2-parity-siblings",
     ]
 
