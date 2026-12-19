@@ -275,7 +275,7 @@ def build_prism_context_block(
             continue
         if not fp.is_file():
             continue
-        txt = fp.read_text(encoding="utf-8", errors="replace")
+        txt = read_text_file(fp)
         file_events = extract_file_skeleton(txt, rp)
         if not file_events:
             continue

@@ -11,10 +11,11 @@ from typing import Any
 import pytest
 
 from prism import bio_primitives, hub, prompt_lint, watchdog
-from prism._safe_io import read_text_file, safe_collect_source_files
+from prism._safe_io import decoded, read_text_file, safe_collect_source_files, text_of
 from prism.cli import main
 from prism.mcp_server import PrismMCPServer
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
+from prism.replay import build_prism_context_block
 from prism.timelapse import trace_commit_timelapses
 
 CODE = "def greet(name):\n    # naïve → ok\n    return eval(name)\n"
@@ -30,6 +31,86 @@ def test_the_encoding_is_read_from_the_file(tmp_path: Path, encoding: str, newli
     sources, unreadable = safe_collect_source_files([str(path)], skip_dirs=frozenset(), allowed_suffixes={".py"})
     assert list(sources.values()) == [CODE]
     assert unreadable == []
+
+
+OLDER = [
+    ("cp1252", "def begrüßung():\r\n    return 'Grüße für Zoë'\r\n"),
+    ("cp1251", "def счет():\r\n    return 'итого'\r\n"),
+    ("cp932", "def 合計():\r\n    return '表示する'\r\n"),
+]
+
+
+@pytest.mark.parametrize(("charset", "text"), OLDER)
+def test_a_file_in_this_computers_older_character_set_keeps_its_letters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, charset: str, text: str
+) -> None:
+    monkeypatch.setattr("prism._safe_io._own_charset", lambda: charset)
+    raw = text.encode(charset)
+    assert decoded(raw) == (text, charset)
+    path = tmp_path / "old.py"
+    path.write_bytes(raw)
+    plain = text.replace("\r\n", "\n")
+    sources, _ = safe_collect_source_files([str(path)], skip_dirs=frozenset(), allowed_suffixes={".py"})
+    assert [read_text_file(path), text_of(raw), *sources.values()] == [plain] * 3
+
+
+def test_a_file_in_a_foreign_character_set_is_read_as_it_says_or_as_the_usual_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("prism._safe_io._own_charset", lambda: "utf-8")  # Linux and macOS
+    assert decoded("SELECT 'Aufträge' -- größer".encode("cp1252")) == ("SELECT 'Aufträge' -- größer", "cp1252")
+    for head, name in [("#!/usr/bin/env python\n# -*- coding: windows-1251 -*-\n", "cp1251"), ("<?xml version='1.0' encoding='koi8-r'?>\n", "koi8-r")]:
+        assert decoded((head + "итого").encode(name)) == (head + "итого", name)
+        assert decoded(("\n\n" + head + "für").encode("cp1252"))[1] == "cp1252"  # only the first two lines count
+    for wrong in ("no-such-set", "rot13", "undefined", "utf-8", "utf-16", "utf-16-le", "utf-32", "unicode-escape", "raw-unicode-escape", "utf-7", "idna", "cp037"):
+        text = f"# coding: {wrong}\nname = 'für'\n "  # even byte length exercises UTF-16 decoding too
+        assert decoded(text.encode("cp1252")) == (text, "cp1252")
+    assert decoded(b"# coding: unicode-escape\n# \\xff\\ndef ghost(): pass\n\xe9") == (
+        "# coding: unicode-escape\n# \\xff\\ndef ghost(): pass\né",
+        "cp1252",
+    )
+    assert decoded(b'# coding: gbk\nx="\xc3\xa9"\n') == ('# coding: gbk\nx="茅"\n', "gbk")
+    for non_header in (b'encoding="cp1251"\nf\xfcr\n', b"x='coding: cp1251'\nf\xfcr\n", b"# decoding=cp1251\nf\xfcr\n", b"#1\r#2\r# coding: cp1251\rf\xfcr\r"):
+        assert decoded(non_header)[1] == "cp1252" and "für" in decoded(non_header)[0]
+    assert decoded(b"name = 'f\xfcr \x81'\n") == ("name = 'für \ufffd'\n", "cp1252")  # 0x81 means nothing in cp1252
+
+
+def test_a_damaged_place_does_not_turn_utf8_into_an_older_character_set() -> None:
+    good = "name = 'für größere Aufträge'\n"
+    assert decoded(good.encode() + b"cut = '\xc3'\n") == (good + "cut = '\ufffd'\n", "")
+    assert decoded("mark = '\ufffd'\n".encode()) == ("mark = '\ufffd'\n", "")
+    assert decoded(b"\xef\xbf\xbd\xff") == ("\ufffd\ufffd", "")
+    assert decoded(codecs.BOM_UTF8 + b"x = '\xfc'\n") == ("x = '\ufffd'\n", "")
+
+
+def test_the_map_and_the_server_read_an_older_character_set_and_say_which(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("prism._safe_io._own_charset", lambda: "cp1252")
+    charset, text = OLDER[0]
+    maps, spans, notes, packed_notes = [], [], [], []
+    for encoding in ("utf-8", charset):
+        folder = tmp_path / encoding
+        folder.mkdir()
+        (folder / "old.py").write_bytes(text.encode(encoding))
+        (folder / "note.sql").write_bytes("SELECT 'Aufträge'\r\n".encode(encoding))
+        monkeypatch.chdir(folder)
+        assert main(["."]) == 0
+        maps.append(capsys.readouterr().out + build_prism_context_block(folder, ["old.py"], task="")[0])
+        server = PrismMCPServer(allowed_roots=[str(folder)])
+        answer = server.tool_prism_hydrate({"path": "old.py", "event_ids": ["begrüßung"]})
+        spans.append(answer["spans"])
+        notes.append(answer.get("note", ""))
+        packed = server.tool_prism_skeleton({"paths": ["old.py"], "pack": "lossless"})["packed_ids"]
+        packed_answer = server.tool_prism_hydrate({"path": "old.py", "packed_ids": packed})
+        assert packed_answer["ok"]
+        packed_sql = server.tool_prism_skeleton({"paths": ["note.sql"], "pack": "lossless"})["packed_ids"]
+        sql_answer = server.tool_prism_hydrate({"path": "note.sql", "packed_ids": packed_sql})
+        assert sql_answer["ok"] and "Aufträge" in sql_answer["spans"][0]["source"]
+        packed_notes.append((packed_answer.get("note", ""), sql_answer.get("note", "")))
+    assert "begrüßung" in maps[0] and maps[0] == maps[1]
+    assert "Grüße für Zoë" in spans[0][0]["source"] and spans[0] == spans[1]
+    expected_note = "The file is in cp1252, not UTF-8. Keep that when you write it."
+    assert notes == ["", expected_note]
+    assert packed_notes == [("", ""), (expected_note, expected_note)]
 
 
 def test_empty_and_short_files_decode_cleanly(tmp_path: Path) -> None:
