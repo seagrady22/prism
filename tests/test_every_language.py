@@ -66,11 +66,18 @@ def test_focus_keeps_to_its_folders_and_its_limit_in_every_language(tmp_path: Pa
     assert past_the_limit.total_files == 2  # one from each, and no more because the limit was passed
 
 
-def test_the_tag_team_and_the_furnace_take_every_language(tmp_path: Path) -> None:
+def test_focus_the_tag_team_and_the_furnace_take_every_language(tmp_path: Path) -> None:
     files = {f"Invoice{suffix}" for suffix in PROGRAM_SUFFIXES}
     _write(tmp_path, {name: "invoice = open_total(month)\n" for name in files} | {"photo.png": "", "notes.txt": ""})
     assert set(discover_target_paths(tmp_path, ["."], max_files=500)) == files
     assert analyze_paths_focus([str(tmp_path)])["files_analyzed"] == len(files)
+    assert {hit.path for hit in focus_repo(tmp_path, "open total", top_k=500, use_git_cochange=False).hits} == files
+
+
+@pytest.mark.parametrize("name", ["Invoice.cls", "Invoice.bas", "frmMain.frm", "pay.vbs", "Main.dfm.pas", "keys.ahk", "setup.iss", "setup.nsi", "Main.xaml", "Default.aspx", "View.mm", "solver.f90", "PAYROLL.CBL", "Token.sol"])
+def test_focus_finds_a_file_in_a_language_that_it_used_to_skip(tmp_path: Path, name: str) -> None:
+    _write(tmp_path, {f"src/{name}": "ComputeOvertime(hours)\n", "src/other.py": "rate = 2\n"})
+    assert [hit.path for hit in focus_repo(tmp_path, "ComputeOvertime is wrong", use_git_cochange=False).hits] == [f"src/{name}"]
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
