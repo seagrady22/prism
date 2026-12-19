@@ -11,6 +11,8 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
+from prism import _tree_walk
+
 __all__ = [
     "TarfileAnalysisResult",
     "analyze_tarfile_scopes",
@@ -71,7 +73,7 @@ def _collect_expr_nodes_in_scope(stmts: list[ast.stmt]) -> list[ast.AST]:
         if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         out.append(cur)
-        stack.extend(ast.iter_child_nodes(cur))
+        stack.extend(_tree_walk.iter_child_nodes(cur))
     return out
 
 
@@ -99,7 +101,7 @@ def _is_tar_open_expr(
 def _target_store_names(node: ast.AST) -> list[str]:
     return [
         inner.id
-        for inner in ast.walk(node)
+        for inner in _tree_walk.walk(node)
         if isinstance(inner, ast.Name) and isinstance(inner.ctx, (ast.Store, ast.Del))
     ]
 
@@ -117,7 +119,7 @@ def _collect_invalidated_vars(sub_stmts: list[ast.stmt]) -> set[str]:
 
 
 def _invalidate_attr_store_targets(tgt: ast.AST, cur: set[str]) -> None:
-    for inner in ast.walk(tgt):
+    for inner in _tree_walk.walk(tgt):
         if isinstance(inner, ast.Attribute) and inner.attr == "extraction_filter" and isinstance(inner.value, ast.Name):
             cur.discard(inner.value.id)
         elif isinstance(inner, ast.Name) and isinstance(inner.ctx, (ast.Store, ast.Del)):
@@ -127,14 +129,14 @@ def _invalidate_attr_store_targets(tgt: ast.AST, cur: set[str]) -> None:
 def _detect_tarfile_filter_mutation(tree: ast.Module) -> bool:
     """Fail-closed detector for any tarfile module escape, reflection, or filter monkeypatch."""
     all_tarfile_mod_names: set[str] = {"tarfile"}
-    for imn in ast.walk(tree):
+    for imn in _tree_walk.walk(tree):
         if isinstance(imn, ast.Import):
             for al in imn.names:
                 if al.name == "tarfile":
                     all_tarfile_mod_names.add(al.asname or "tarfile")
     allowed_tarfile_mod_load_ids: set[int] = set()
     mutated = False
-    for tfn in ast.walk(tree):
+    for tfn in _tree_walk.walk(tree):
         if isinstance(tfn, ast.ImportFrom) and tfn.level == 0 and tfn.module == "tarfile":
             if any(al.name.startswith("__") for al in tfn.names):
                 mutated = True
@@ -185,7 +187,7 @@ def _detect_tarfile_filter_mutation(tree: ast.Module) -> bool:
                         ):
                             mutated = True
     if not mutated:
-        for tfn in ast.walk(tree):
+        for tfn in _tree_walk.walk(tree):
             if (
                 isinstance(tfn, ast.Name)
                 and isinstance(tfn.ctx, ast.Load)
@@ -206,7 +208,7 @@ class _TarfileScopeAnalyzer:
         self.pep706_filtered_extract_call_ids: set[int] = set()
         self.filter_attrs_mutated = _detect_tarfile_filter_mutation(tree)
         self.tar_global_mutated: set[str] = set()
-        for gn in ast.walk(tree):
+        for gn in _tree_walk.walk(tree):
             if isinstance(gn, ast.Global):
                 self.tar_global_mutated.update(gn.names)
 
@@ -329,7 +331,7 @@ class _TarfileScopeAnalyzer:
                         local_non_tar_import_names.add(h.name)
             elif hasattr(st, "cases"):
                 for mc in getattr(st, "cases", []):
-                    for pat_node in ast.walk(mc.pattern):
+                    for pat_node in _tree_walk.walk(mc.pattern):
                         for pat_attr in ("name", "rest"):
                             pv = getattr(pat_node, pat_attr, None)
                             if isinstance(pv, str) and type(pat_node).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
@@ -435,7 +437,7 @@ class _TarfileScopeAnalyzer:
                 target_ids.add(id(node))
             elif _is_tar_open_expr(recv, eff_mod - comp_shadowed, eff_fn - comp_shadowed):
                 target_ids.add(id(node))
-        for child in ast.iter_child_nodes(node):
+        for child in _tree_walk.iter_child_nodes(node):
             self._scan_exprs_for_extract(child, comp_shadowed, pure_tar, eff_mod, eff_fn)
 
     def _compute_untrackable_vars(
@@ -459,13 +461,13 @@ class _TarfileScopeAnalyzer:
 
         for st_n in scope_stmts:
             if isinstance(st_n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                for sub_n in ast.walk(st_n):
+                for sub_n in _tree_walk.walk(st_n):
                     if isinstance(sub_n, ast.Name):
                         untrackable_flags.add(sub_n.id)
         scope_exprs = _collect_expr_nodes_in_scope(stmts)
         for expr_n in scope_exprs:
             if isinstance(expr_n, ast.Lambda):
-                for sub_n in ast.walk(expr_n.body):
+                for sub_n in _tree_walk.walk(expr_n.body):
                     if isinstance(sub_n, ast.Name):
                         untrackable_flags.add(sub_n.id)
             elif isinstance(expr_n, ast.GeneratorExp):
@@ -476,7 +478,7 @@ class _TarfileScopeAnalyzer:
                     lazy_parts.append(gen.target)
                     lazy_parts.extend(gen.ifs)
                 for lp in lazy_parts:
-                    for sub_n in ast.walk(lp):
+                    for sub_n in _tree_walk.walk(lp):
                         if isinstance(sub_n, ast.NamedExpr) and isinstance(sub_n.target, ast.Name):
                             untrackable_flags.add(sub_n.target.id)
                         elif (
@@ -555,7 +557,7 @@ class _TarfileScopeAnalyzer:
             and isinstance(rhs.args[1], ast.Constant)
             and isinstance(rhs.args[1].value, str)
             and rhs.args[1].value in ("data_filter", "tar_filter")
-            and (len(rhs.args) == 2 or not any(isinstance(n, ast.NamedExpr) for n in ast.walk(rhs.args[2])))
+            and (len(rhs.args) == 2 or not any(isinstance(n, ast.NamedExpr) for n in _tree_walk.walk(rhs.args[2])))
         ):
             return True
         return False
@@ -631,7 +633,7 @@ class _TarfileScopeAnalyzer:
         if isinstance(node, ast.GeneratorExp):
             if node.generators:
                 self._eval_pep706_expr(node.generators[0].iter, cur, comp_shadowed, flags)
-            for sn in ast.walk(node):
+            for sn in _tree_walk.walk(node):
                 if isinstance(sn, ast.NamedExpr) and isinstance(sn.target, ast.Name):
                     cur.discard(sn.target.id)
                     if flags is not None:
@@ -680,7 +682,7 @@ class _TarfileScopeAnalyzer:
             ):
                 self.pep706_filtered_extract_call_ids.add(id(node))
             return
-        for ch in ast.iter_child_nodes(node):
+        for ch in _tree_walk.iter_child_nodes(node):
             self._eval_pep706_expr(ch, cur, comp_shadowed, flags)
 
     def _walk_pep706_stmts(
@@ -855,7 +857,7 @@ class _TarfileScopeAnalyzer:
             if isinstance(st, (ast.For, ast.AsyncFor)):
                 self._eval_pep706_expr(st.iter, cur, frozenset(), flags)
                 loop_inv = _collect_invalidated_vars(st.body) | set(_target_store_names(st.target))
-                for inner in ast.walk(st.target):
+                for inner in _tree_walk.walk(st.target):
                     if isinstance(inner, ast.Attribute) and inner.attr == "extraction_filter" and isinstance(inner.value, ast.Name):
                         loop_inv.add(inner.value.id)
                 loop_in = cur - loop_inv
@@ -918,7 +920,7 @@ class _TarfileScopeAnalyzer:
                 for mc in getattr(st, "cases", []):
                     c_in = set(cur) - cum_guard_inv - pat_captured
                     c_flags = set(flags) - cum_guard_inv - pat_captured
-                    for pat_node in ast.walk(mc.pattern):
+                    for pat_node in _tree_walk.walk(mc.pattern):
                         for pat_attr in ("name", "rest"):
                             pv = getattr(pat_node, pat_attr, None)
                             if isinstance(pv, str) and type(pat_node).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
@@ -942,7 +944,7 @@ class _TarfileScopeAnalyzer:
                         cur.discard(nm)
                         flags.discard(nm)
                 continue
-            for ch in ast.iter_child_nodes(st):
+            for ch in _tree_walk.iter_child_nodes(st):
                 self._eval_pep706_expr(ch, cur, frozenset(), flags)
         return cur
 
@@ -1053,7 +1055,7 @@ class _TarfileScopeAnalyzer:
                     )
                 }
                 child_nonlocal_mut: set[str] = set()
-                for nested_n in ast.walk(st):
+                for nested_n in _tree_walk.walk(st):
                     if nested_n is not st and isinstance(nested_n, ast.Nonlocal):
                         child_nonlocal_mut.update(nested_n.names)
                 self.analyze_scope(
@@ -1084,7 +1086,7 @@ class _TarfileScopeAnalyzer:
                     enc_shadowed_builtins=child_enc_sh_builtins,
                 )
             else:
-                for child in ast.iter_child_nodes(st):
+                for child in _tree_walk.iter_child_nodes(st):
                     if isinstance(child, (ast.stmt, ast.ExceptHandler)) or type(child).__name__ == "match_case":
                         continue
                     self._scan_exprs_for_extract(child, frozenset(), pure_tar, eff_mod, eff_fn)
