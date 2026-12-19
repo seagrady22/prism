@@ -340,7 +340,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res = run_tag_team(
         plan1,
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"hi\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"hi\")'",
         execute=True,
         worktree_base=wt_base,
         state_dir=state_rb,
@@ -392,7 +392,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res2 = run_tag_team(
         plan2,
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"verdict: FAULT\\nblocking bug\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"verdict: FAULT\\nblocking bug\")'",
         execute=True,
         state_dir=state_fault,
         readonly=True,
@@ -411,7 +411,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res_w = run_tag_team(
         _make_plan(repo, [_make_worker_plan("w1")], run_id="r-writable"),
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"done\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"done\")'",
         execute=True,
         worktree_base=None,
         state_dir=state_w,
@@ -427,7 +427,7 @@ def test_tag_team_rollback_ownership_fault_verdict_writable_audit_and_baton(
     res3 = run_tag_team(
         plan_ok,
         runner="cmd",
-        cmd_template=f"{sys.executable} -c 'print(\"verdict: HOLDS\")'",
+        cmd_template=f"\"{sys.executable}\" -c 'print(\"verdict: HOLDS\")'",
         execute=True,
         state_dir=state_fault,  # Reusing failed state_dir!
         readonly=True,
