@@ -85,7 +85,7 @@ def extract_austral_vale_carbon_skeleton(source: str, path: str, *, band: str | 
 
 
 # 3. Dynamics 365 AL & Salesforce Apex (.al, .apex, .trigger)
-_AL_OBJ_RE = re.compile(r"^(?:(?:public|private|global|virtual|abstract|with\s+sharing|without\s+sharing)\s+)*(table|tableextension|page|pageextension|codeunit|report|query|xmlport|enum|enumextension|interface|class|trigger)\s+(?:\d+\s+)?\"?([A-Za-z0-9_ .-]+?)\"?(?:\s+on\b|\s+extends\b|\s+implements\b|\s*\{|$)", re.I)
+_AL_OBJ_RE = re.compile(r"^(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:(?:public|private|global|virtual|abstract|(?:with|without|inherited)\s+sharing)\s+)*(table|tableextension|page|pageextension|codeunit|report|query|xmlport|enum|enumextension|interface|class|trigger)\s+(?:\d+\s+)?\"?([A-Za-z0-9_ .-]+?)\"?(?:\s+on\b|\s+extends\b|\s+implements\b|\s*\{|$)", re.I)
 _AL_PROC_RE = re.compile(r"^\s*(?:local\s+|internal\s+)?(procedure|trigger)\s+([A-Za-z_][A-Za-z0-9_]*)", re.I)
 
 

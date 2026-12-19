@@ -68,8 +68,28 @@ def test_a_form(kind: str) -> None:
 
 def test_an_apex_class() -> None:
     assert _names(_APEX, "InvoiceService.cls") == _names(_APEX, "InvoiceService.apex") == ["erp:class:InvoiceService"]
+    inherited = "public inherited sharing class SharedService {\n}\n"
+    assert _names(inherited, "SharedService.cls") == _names(inherited, "SharedService.apex") == ["erp:class:SharedService"]
+    same_line = "@isTest private class InvoiceTest {\n}\n"
+    assert _names(same_line, "InvoiceTest.cls") == _names(same_line, "InvoiceTest.apex") == ["erp:class:InvoiceTest"]
+
+
+def test_headerless_vb6_class_and_latex_protection_and_guid_validation() -> None:
+    # Headerless VB6/VBA class module without Option Explicit or Attribute VB_
+    no_option = _CLASS.replace("Option Explicit\n", "")
+    assert _names(no_option, "Invoice.cls") == ["property_get:Total", "property_let:Total", "sub:AddLine"]
+    assert _names("\ufeff" + _HEAD + no_option, "Invoice.cls")[-3:] == ["property_get:Total", "property_let:Total", "sub:AddLine"]
+
+    # LaTeX class stays LaTeX even when a comment or verbatim block mentions Apex/VB keywords
+    latex_with_example = _LATEX + "\\iffalse\npublic class Example {}\nOption Explicit\n\\fi\n"
+    assert _names(latex_with_example, "letter.cls")[:2] == ["pkg_header", "sender"]
+
+    # Malformed GUIDs in .frm Begin lines are not mistaken for Excel/Word UserForm controls
+    bad_form = 'VERSION 5.00\nBegin {---} frmBad\nEnd\nPrivate Sub Run()\nEnd Sub\n'
+    assert "form:frmBad" not in _names(bad_form, "frmBad.frm")
 
 
 def test_other_files_with_these_endings_are_read_as_before() -> None:
     assert _names(_LATEX, "letter.cls") == ["pkg_header", "sender"]
     assert _names("Public Sub Main()\nEnd Sub\n", "main.bas") == ["Sub:Main"]
+    assert _names("Option Base 1\nPublic Sub Main()\nEnd Sub\n", "classic.bas") == ["vb_imports", "Sub:Main"]
