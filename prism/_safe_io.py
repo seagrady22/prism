@@ -62,8 +62,10 @@ def _allow_long_paths() -> None:
 
         process_block = ctypes.WinDLL("ntdll").RtlGetCurrentPeb
         process_block.restype = ctypes.c_void_p
-        ctypes.c_ubyte.from_address(process_block() + 3).value |= 0x80  # IsLongPathAwareProcess
-    except (ImportError, AttributeError, OSError):
+        peb = process_block()
+        if peb:
+            ctypes.c_ubyte.from_address(peb + 3).value |= 0x80  # IsLongPathAwareProcess
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
         pass
 
 

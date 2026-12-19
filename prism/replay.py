@@ -1164,12 +1164,14 @@ def _run_backend_stage(
 
     def _send_prompt_bg(stream: Any) -> None:
         """Give a tool its prompt on stdin: Windows takes no command line over 32,767 characters."""
+        if stream is None:
+            return
 
         def _write() -> None:
             try:
                 with stream:
                     stream.write(prompt.encode("utf-8", errors="replace"))
-            except OSError:
+            except (OSError, ValueError):
                 pass  # the tool ended before it had read everything
 
         threading.Thread(target=_write, daemon=True).start()
