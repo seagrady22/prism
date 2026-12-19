@@ -301,10 +301,26 @@ def _is_junction(folder: str) -> bool:
         return False
 
 
+#: Next to one of these, ``bin`` and ``obj`` are what .NET made of the project.
+_DOTNET_PROJECTS = (".csproj", ".vbproj", ".fsproj", ".sqlproj", ".wixproj")
+
+
 def walk_folders(top: str | Path, onerror: Callable[[OSError], object] | None = None) -> Iterator[tuple[str, list[str], list[str]]]:
-    """``os.walk`` that follows no link. That one leaves symlinks alone but follows junctions, also around a loop."""
+    """``os.walk`` that follows no link. That one leaves symlinks alone but follows junctions, also around a loop.
+
+    It also stays out of what .NET puts into a project: what it built, and the packages NuGet unpacked there.
+    """
+    top = os.fspath(top)
     for here, folders, files in os.walk(top, onerror=onerror):
-        folders[:] = [name for name in folders if not _is_junction(os.path.join(here, name))]
+        if here != top:
+            marker = f"{os.path.basename(here)}.nupkg".casefold()
+            if any(name.casefold() == marker for name in files):
+                folders.clear()
+                continue
+        built = {name for name in folders if name.lower() in ("bin", "obj")}
+        if built and not any(name.lower().endswith(_DOTNET_PROJECTS) for name in files):
+            built.clear()
+        folders[:] = [name for name in folders if name not in built and not _is_junction(os.path.join(here, name))]
         yield here, folders, files
 
 
