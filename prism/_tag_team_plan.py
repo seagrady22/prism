@@ -35,9 +35,9 @@ __all__ = [
 
 _CODE_EXTS: frozenset[str] = PROGRAM_SUFFIXES | frozenset(
     {
-        ".md", ".s", ".asm", ".ld", ".lds", ".mk", ".kconfig", ".config",
+        ".md", ".ld", ".lds", ".mk", ".kconfig", ".config",
         ".dts", ".dtsi", ".dtso", ".nix", ".bb", ".bbclass", ".spec",
-        ".ebuild", ".patch", ".diff", ".scm", ".yaml", ".yml", ".toml", ".json",
+        ".ebuild", ".patch", ".diff", ".yaml", ".yml", ".toml", ".json",
     }
 )
 _EXACT_TARGET_NAMES: frozenset[str] = frozenset(
