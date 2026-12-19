@@ -646,7 +646,7 @@ def _seam_short_name(ev: Any) -> str:
     eid = str(ev.event_id)
     if "::" in eid:
         return _AT_LINE_RX.sub("", eid.rsplit("::", 1)[1])
-    return str(ev.name)
+    return eid.rsplit("#", 1)[-1]  # a Markdown heading: README.md#install
 
 
 def _seam_lang_family(path: str) -> str:

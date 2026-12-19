@@ -1354,3 +1354,13 @@ def test_v0181_slicer_antinode_and_partial_seed_overlap_regressions():
         assert "line3" not in s2_sp.text
         assert "\r\n" in s2_sp.text
 
+
+
+def test_lobe_works_in_a_folder_with_markdown(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A heading's id has no ``::``, so its short name is the part after ``#``."""
+    (tmp_path / "util.py").write_text("def helper(x):\n    return x * 2\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("from util import helper\n\n\ndef main():\n    return helper(2)\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Title\n\nWhat main does.\n\n## Use helper\n\nCall it from main.\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert cli_main(["lobe", ".", "--seed", "app.py::main"]) == 0
+    assert "util.py::helper" in capsys.readouterr().out
