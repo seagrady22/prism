@@ -142,7 +142,7 @@ def _is_test_rel(rel: str) -> bool:
     ext_low = f".{raw_ext.lower()}" if dot else ""
     if (
         name.startswith("test_")
-        or name.endswith(("_test.py", "_test.go", "_test.rs"))
+        or name.endswith(("_test.py", "_test.pyw", "_test.go", "_test.rs"))
         or name.endswith(
             (
                 ".test.mjs",
@@ -371,7 +371,7 @@ def build_code_graph(
         suf = fp.suffix.lower()
         if suf in (".py", ".pyw"):
             mod = _py_mod_name(rel)
-            if mod:
+            if mod and (suf == ".py" or mod not in mod_to_idx):
                 mod_to_idx[mod] = i
         elif suf == ".rs":
             rust_stem_to_idx[fp.stem] = i
@@ -1226,7 +1226,7 @@ def build_code_graph_from_sources(
         suf = pp.suffix.lower()
         if suf in (".py", ".pyw"):
             mod = _py_mod_name(pp.as_posix())
-            if mod:
+            if mod and (suf == ".py" or mod not in mod_to_idx):
                 mod_to_idx[mod] = i
         elif suf == ".rs":
             rust_stem_to_idx[pp.stem] = i

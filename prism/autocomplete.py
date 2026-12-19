@@ -667,7 +667,7 @@ def scan_open_triads(
 
     findings: list[dict[str, Any]] = []
     for i, fn in enumerate(graph.nodes):
-        if i in covered or fn.endswith("__init__.py"):
+        if i in covered or fn.lower().endswith(("__init__.py", "__init__.pyw")):
             continue
         deg = len(graph.undirected_adj[i])
         if deg >= min_degree:

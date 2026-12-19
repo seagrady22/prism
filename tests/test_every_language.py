@@ -233,3 +233,24 @@ def test_the_graph_links_a_pyw_file(on_disk: bool, tmp_path: Path) -> None:
     graph = build_code_graph(_write(tmp_path, files)) if on_disk else build_code_graph_from_sources(files)
     assert {(graph.nodes[a], graph.nodes[b]) for a, b, _ in graph.directed_edges} == {("main.py", "window.pyw"), ("window.pyw", "billing.py")}
     assert graph.test_to_src == {"tests/test_window.py": ("window.pyw",)}  # only its name says so
+
+
+@pytest.mark.parametrize("on_disk", [False, True], ids=["in memory", "on disk"])
+def test_py_takes_precedence_over_pyw_and_pyw_tests_and_init_resolve(on_disk: bool, tmp_path: Path) -> None:
+    files = {
+        "main.py": "import window\n",
+        "window.py": "def show(x):\n    return x\n",
+        "window.pyw": "def show(x):\n    return x\n",
+        "helper.pyw": "X = 1\n",
+        "helper_test.pyw": "def test_helper():\n    pass\n",
+    }
+    graph = build_code_graph(_write(tmp_path, files)) if on_disk else build_code_graph_from_sources(files)
+    assert {(graph.nodes[a], graph.nodes[b]) for a, b, _ in graph.directed_edges} == {("main.py", "window.py")}
+    assert "helper_test.pyw" in graph.test_nodes
+    assert graph.test_to_src == {"helper_test.pyw": ("helper.pyw",)}
+
+    pkg_files = {
+        "pkg/__init__.pyw": TOTALS,
+        "app.py": "import pkg\n\ndef run():\n    pkg.show(1)\n",
+    }
+    assert _who_calls_whom(pkg_files) == {"app.py::run": ["pkg/__init__.pyw::show"]}

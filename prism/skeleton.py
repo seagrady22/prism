@@ -685,26 +685,22 @@ def _match_py_corpus_path(
     """Resolve a module prefix against corpus paths with Python package (`__init__.py`) precedence."""
     if not rel_prefix:
         return None
-    # Python gives packages (`pkg/__init__.py`) precedence over sibling module files (`pkg.py`)!
+    # Python gives packages (`pkg/__init__.py`) precedence over sibling module files (`pkg.py`), and `.py` over `.pyw`!
     cand_init = rel_prefix + "/__init__.py"
-    if cand_init in known_paths_set:
-        return cand_init
     cand_py = rel_prefix + ".py"
-    if cand_py in known_paths_set:
-        return cand_py
-    if cand_py + "w" in known_paths_set:  # on Windows, Python imports window.pyw too
-        return cand_py + "w"
+    cands = (cand_init, cand_init + "w", cand_py, cand_py + "w")
+    for cand in cands:
+        if cand in known_paths_set:
+            return cand
     # Only fall back to suffix matching when non-stdlib (prevents `import json` matching `vendor/json.py`)
     if not is_relative and top_root and top_root in sys.stdlib_module_names:
         return None
     if cand_py.startswith("/"):
         return None
-    for kp in sorted_known_paths:
-        if kp.endswith("/" + cand_init) or kp == cand_init:
-            return kp
-    for kp in sorted_known_paths:
-        if kp.endswith(("/" + cand_py, "/" + cand_py + "w")) or kp == cand_py:
-            return kp
+    for cand in cands:
+        for kp in sorted_known_paths:
+            if kp.endswith("/" + cand) or kp == cand:
+                return kp
     return None
 
 
