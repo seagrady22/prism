@@ -14,8 +14,9 @@ from typing import Any, Callable
 
 import pytest
 
-from prism import cli
+from prism import cli, skeleton
 from prism.cli import _paste_line, _server_command, format_xray_report, main as cli_main, render_mcp_config, run_repo_xray
+from prism.lambdaphone import focus_repo
 from prism.mcp_server import PrismMCPServer
 from prism.skeleton import SUPPORTED_SKELETON_SUFFIXES
 
@@ -267,7 +268,7 @@ def test_a_report_says_which_files_it_did_not_look_at(
         patch.setattr(Path, "is_symlink", refused("m2.py", Path.is_symlink))
         # Simulate reversed filesystem traversal order (as Linux ext4/tmpfs can return)
         real_walk = cli.walk_folders
-        patch.setattr(cli, "walk_folders", lambda p: ((dp, list(reversed(ds)), list(reversed(fs))) for dp, ds, fs in real_walk(p)))
+        patch.setattr(cli, "walk_folders", lambda *p: ((dp, list(reversed(ds)), list(reversed(fs))) for dp, ds, fs in real_walk(*p)))
         left = cli._nothing_left_out()
         assert list(cli._collect_xray_sources(tmp_path, left_out=left)) == ["m3.py", "m4.py"]
     assert left["unreadable"] == ["m0.py", "m1.py", "m2.py"]
@@ -280,6 +281,190 @@ def test_a_report_says_which_files_it_did_not_look_at(
     assert cli._left_out_line({"over_the_limit": 1, "too_large": list("abcde"), "unreadable": []}) == (
         "Not looked at: 1 file over the limit (--max-files) · a, b, c and 2 more (over 260 KB)"
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "said"),
+    [
+        ([], "Skipped app/held.py, shut/: Permission denied"),
+        (["xray"], "Not looked at: app/held.py, shut/ (can't be read)"),
+        (["phase-delta"], "Not looked at: app/held.py, shut/ (can't be read)"),
+        (["focus", "--task", "pay"], "Not looked at: app/held.py, shut/ (can't be read)"),
+        (["topo"], "Not looked at: app/held.py (PermissionError), shut (PermissionError)"),
+        (["thermo"], "Not looked at: app/held.py (PermissionError), shut (PermissionError)"),
+        (["isomers"], "Not looked at: app/held.py (PermissionError), shut (PermissionError)"),
+    ],
+)
+def test_a_command_names_what_it_cannot_read(
+    command: list[str], said: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for file in ("pay.py", "app/held.py", "shut/pay.py"):
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_text("def pay(hours):\n    return hours * 2\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def run() -> str:
+        assert cli_main([*command, "."]) == 0
+        seen = capsys.readouterr()
+        return (seen.out + seen.err).replace("\\", "/")
+
+    assert "Not looked at" not in (out := run()) and "Skipped" not in out
+
+    def refused(real: Callable[..., Any]) -> Callable[..., Any]:
+        def call(path: Any, *rest: Any, **options: Any) -> Any:
+            if Path(path).name in ("shut", "held.py"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *rest, **options)
+        return call
+
+    for owner, name in ((os, "scandir"), (os, "open"), (Path, "open"), (cli, "read_text_file"), (skeleton, "read_text_file")):
+        monkeypatch.setattr(owner, name, refused(getattr(owner, name)))
+    assert said in run()
+
+
+def test_a_folder_that_cannot_be_listed_stops_chem_and_one_of_secrets_is_not_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "app.py").write_text("def pay(hours):\n    return hours * 2\n", encoding="utf-8")
+    (tmp_path / "prod.pem").mkdir()
+    scandir = os.scandir
+
+    def locked(path: Any) -> Any:
+        if Path(path).name == "prod.pem":
+            raise PermissionError(13, "Permission denied", str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", locked)
+    assert cli_main([str(tmp_path)]) == 0
+    seen = capsys.readouterr()
+    assert seen.err == "" and "prod.pem" not in seen.out
+    assert cli_main(["chem", str(tmp_path)]) == 1
+    assert capsys.readouterr().err == f"error: unreadable input path(s): {tmp_path / 'prod.pem'} (PermissionError)\n"
+
+
+def test_focus_counts_the_files_over_its_limits(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for file in ("src/a.py", "src/b.py", "src/c.py", "src/run.ps1", "src/send.ps1", "tests/test_a.py", "tests/test_b.py"):
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_bytes(b"rate = 1\n")
+    assert cli_main(["focus", str(tmp_path), "--task", "rate", "--max-files", "6"]) == 0
+    assert "Not looked at: 1 file over the limit (--max-files, or 32 MB in all)" in capsys.readouterr().out
+    assert cli_main(["focus", str(tmp_path), "--task", "rate", "--max-files", "3", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["files_left_out"] == {"over_the_limit": 4, "too_large": [], "unreadable": []}
+
+    def over(**options: Any) -> int:
+        left_out: dict[str, Any] = {}
+        looked_at = focus_repo(tmp_path, "rate", use_git_cochange=False, left_out=left_out, **options).total_files
+        assert looked_at + left_out["over_the_limit"] == 7
+        return left_out["over_the_limit"]
+
+    assert over() == 0
+    assert over(max_total_bytes=len(b"rate = 1\n") * 2) == 5
+    assert over(include_subdirs=["src"], test_subdirs=["tests"], max_files=1) == 5
+    assert over(test_subdirs=["tests"], max_files=3) == 2  # the whole project has no place left for the tests, their folder has
+
+
+def test_unreadable_reporting_edge_cases(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prism import _safe_io, eidophone, func_chem
+
+    # 1. _notes_folders handles bytes filenames and non-subpath filenames without crashing
+    noted: list[str] = []
+    rec = _safe_io._notes_folders(noted.append, tmp_path)
+    rec(PermissionError(13, "Permission denied", os.fsencode(str(tmp_path / "shut"))))
+    rec(PermissionError(13, "Permission denied", "/other/dir"))
+    assert noted == ["shut/", "/other/dir/"]
+
+    # 2. Subfolder of sensitive directory and unreadable blocked explicit path are not leaked by map
+    (tmp_path / "app.py").write_text("def pay(hours):\n    return hours * 2\n", encoding="utf-8")
+    (tmp_path / "private.key" / "sub").mkdir(parents=True)
+    (tmp_path / ".env.private").write_text("SECRET=1\n", encoding="utf-8")
+    (tmp_path / "held.py").write_text("x = 1\n", encoding="utf-8")
+    real_scandir = os.scandir
+    real_stat = Path.stat
+
+    def locked_scandir(path: Any) -> Any:
+        if Path(path).name == "sub":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_scandir(path)
+
+    def locked_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name in (".env.private", "held.py"):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.chdir(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", locked_scandir)
+        patch.setattr(Path, "stat", locked_stat)
+        assert cli_main(["."]) == 0
+        seen = capsys.readouterr()
+        assert "private.key" not in seen.out and "private.key" not in seen.err
+        assert "Skipped held.py: Permission denied" in seen.err
+        assert cli_main([".env.private"]) == 1
+        seen = capsys.readouterr()
+        assert ".env.private" not in seen.err and ".env.private" not in seen.out
+        # Repeated path deduplicates skipped entries
+        assert cli_main(["held.py", "held.py"]) == 1
+        assert capsys.readouterr().err == "Skipped held.py: Permission denied\nNo supported code or Markdown entries found.\n"
+        # topo/thermo/isomers/chem propagate stat PermissionError cleanly as exit 1
+        for cmd in ("topo", "thermo", "isomers", "chem"):
+            assert cli_main([cmd, "held.py"]) == 1
+            assert "error: unreadable input path(s):" in capsys.readouterr().err
+        # _collect_xray_sources records unreadable explicit root instead of crashing
+        xl = cli._nothing_left_out()
+        assert cli._collect_xray_sources(tmp_path / "held.py", left_out=xl) == {}
+        assert xl["unreadable"] == ["held.py"]
+
+    # 2b. Syntactically invalid path error (e.g. Windows WinError 123 / EINVAL on '*.cob' or 'no project"') maps to "no such file or folder"
+    with monkeypatch.context() as patch:
+        def bad_name_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if "*" in str(self):
+                raise OSError(22, "The filename, directory name, or volume label syntax is incorrect", str(self))
+            return real_stat(self, *args, **kwargs)
+        patch.setattr(Path, "stat", bad_name_stat)
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main(["src/*.cob"])
+        assert exc_info.value.code == 2
+        assert "no such file or folder" in capsys.readouterr().err
+
+    # 3. chem deduplicates overlapping directory + file inputs
+    single = func_chem.analyze_paths_chemistry([tmp_path / "app.py"])["molecule_count"]
+    both = func_chem.analyze_paths_chemistry([tmp_path, tmp_path / "app.py"])["molecule_count"]
+    assert single == 1 and both == single
+
+    # 4. build_code_graph removes admitted test_subdirs from over_the_limit, skips node_modules subdirs, and records unreadable files
+    g_root = tmp_path / "g"
+    for rel, body in (("a.py", "x = 1\n"), ("tests/test_b.py", "y = 2\n"), ("node_modules/priv/c.py", "z = 3\n")):
+        (g_root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (g_root / rel).write_bytes(body.encode("utf-8"))
+    g_left: dict[str, set[str]] = {"over_the_limit": set(), "unreadable": set()}
+    g = eidophone.build_code_graph(g_root, test_subdirs=["tests"], max_files=1, left_out=g_left)
+    assert "tests/test_b.py" in g.test_nodes and "tests/test_b.py" not in g_left["over_the_limit"]
+    nm_left: dict[str, set[str]] = {"over_the_limit": set(), "unreadable": set()}
+    eidophone._iter_repo_files(g_root, ["node_modules/priv"], max_files=5, left_out=nm_left)
+    assert nm_left["unreadable"] == set()
+
+    # 5. focus_repo counts binary bytes toward max_total_bytes
+    b_root = tmp_path / "b"
+    b_root.mkdir()
+    (b_root / "a.ts").write_bytes(b"\x00\x00\x00\x00")
+    (b_root / "b.py").write_bytes(b"x=1\n")
+    b_left: dict[str, Any] = {}
+    focus_repo(b_root, "x", use_git_cochange=False, max_total_bytes=4, left_out=b_left)
+    assert b_left["over_the_limit"] == 1
+
+
+def test_the_map_says_which_files_are_too_large(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(skeleton, "MAX_SOURCE_BYTES", 1_000_000)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text("def pay(hours):\n    return hours * 2\n", encoding="utf-8")
+    for name in ("d.py", "c.py", "b.py", "a.py", "credentials.json"):
+        (tmp_path / name).write_text("x = 1\n" * 170_000, encoding="utf-8")
+    assert cli_main(["."]) == 0
+    assert capsys.readouterr().err == "Skipped a.py, b.py, c.py and 1 more: over 1 MB\n"
+    assert cli_main(["a.py"]) == 1
+    assert capsys.readouterr().err == "Skipped a.py: over 1 MB\nNo supported code or Markdown entries found.\n"
 
 
 def test_xray_scans_uppercase_py_and_reports_more_than_five_unread_languages(tmp_path: Path) -> None:
