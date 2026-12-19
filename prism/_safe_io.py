@@ -32,7 +32,7 @@ import subprocess
 import sys
 from typing import Any, Callable, Iterable, Iterator, Sequence, TextIO
 
-__all__ = ["DEFAULT_MAX_SOURCE_BYTES", "read_text_file", "safe_read_regular_file", "safe_collect_source_files"]
+__all__ = ["DEFAULT_MAX_SOURCE_BYTES", "open_text", "read_text_file", "safe_read_regular_file", "safe_collect_source_files"]
 
 DEFAULT_MAX_SOURCE_BYTES: int = 16 * 1024 * 1024  # 16 MiB
 _READ_CHUNK_BYTES: int = 65536
@@ -385,10 +385,58 @@ def text_of(raw: bytes) -> str | None:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# A file with its folder: src/pay.py, src\pay.py, C:\proj\src\pay.py or /proj/src/pay.py. JSON doubles each backslash.
+# Of other letters, only those of languages with blanks between words belong to it: in "修正src/pay.py中" just the middle is a path
+_IN_FILE_NAME = r"-A-Za-z0-9_.\u00c0-\u052f"
+_NAMED_FILE_RX = re.compile(
+    rf"(?<![{_IN_FILE_NAME}/\\])(?:[A-Za-z]:[\\/]+|/)?"
+    rf"[{_IN_FILE_NAME}]+(?:[\\/]+[{_IN_FILE_NAME}]+)+\.[A-Za-z0-9]{{1,8}}(?![A-Za-z0-9_\u00c0-\u052f])"
+)
+
+
+def files_named_in(text: str) -> list[str]:
+    """The files that a text names together with their folder, with ``/`` on every system."""
+    out: list[str] = []
+    for name in _NAMED_FILE_RX.findall(text):
+        norm = re.sub(r"[\\/]+", "/", name)
+        while norm.startswith("./"):
+            norm = norm[2:]
+        out.append(norm)
+    return out
+
+
 def read_text_file(path: str | Path) -> str:
     """The text of a file in any character set, with every line ending as ``\\n``."""
     text, _ = decoded(Path(path).read_bytes())
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _trim_incomplete_utf8(sample: bytes) -> bytes:
+    """Drop a trailing UTF-8 codepoint cut in half at a fixed-size read boundary."""
+    n = len(sample)
+    i = n - 1
+    while i >= max(0, n - 4) and (sample[i] & 0xC0) == 0x80:
+        i -= 1
+    if i >= 0 and sample[i] >= 0xC0:
+        lead = sample[i]
+        need = 2 if lead < 0xE0 else (3 if lead < 0xF0 else 4)
+        if n - i < need:
+            return sample[:i]
+    return sample
+
+
+def open_text(path: str | Path) -> TextIO:
+    """A large text file to read line by line, in UTF-8, legacy ANSI, or the UTF-16 that PowerShell 5.1 writes with ``>``."""
+    with open(path, "rb") as fh:
+        sample = fh.read(_READ_CHUNK_BYTES)
+    encoding = _encoding_of(sample[:4])
+    if encoding == "utf-8" and sample:
+        if len(sample) == _READ_CHUNK_BYTES:
+            sample = _trim_incomplete_utf8(sample)
+        _, legacy = decoded(sample)
+        if legacy:
+            encoding = legacy
+    return open(path, encoding=encoding, errors="replace")
 
 
 def git_problem(repo: str | Path, commit: str = "HEAD") -> str:

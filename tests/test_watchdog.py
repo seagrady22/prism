@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from prism.watchdog import (
     TrajectoryWatchdog,
@@ -84,6 +87,67 @@ def test_watchdog_trips_on_novelty_collapse_and_computes_saved_tokens(tmp_path: 
     assert parsed["tripped"] is True
 
 
+@pytest.mark.parametrize("answer", ["def rate(hours): return hours * 42", [{"type": "text", "text": "def rate(hours): return hours * 42"}]])
+def test_a_tool_that_answers_the_same_again_and_again_is_a_loop_in_claudes_format_too(answer: str | list[dict[str, str]]) -> None:
+    call = {"role": "assistant", "content": [{"type": "text", "text": "Reading it again."}, {"type": "tool_use", "name": "Read", "input": {}}]}
+    result = {"role": "user", "content": [{"type": "tool_result", "content": answer}]}
+    res = analyze_trajectory([call, result] * 4)
+    assert (res["verdict"]["status"], res["verdict"]["stuck_tool_loops"]) == ("trip", 3)
+    assert "last_tool: def rate(hours): return hours * 42" in res["state_packet_reset"]
+
+
+def test_mixed_user_text_and_tool_result_blocks_are_observed_separately() -> None:
+    # Repeated user reminder prose beside distinct tool outputs must not trigger a false tool loop,
+    # and the user's goal text must still be captured instead of discarded into the tool turn.
+    msgs = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "content": f"unique_module_{i} distinct_symbol_{i} value_{i} alpha_{i}"},
+                {"type": "text", "text": "Keep debugging billing tax rounding carefully without breaking existing exports."},
+            ],
+        }
+        for i in range(4)
+    ]
+    res = analyze_trajectory(msgs)
+    assert res["verdict"]["tool_turns"] == 4
+    assert res["verdict"]["stuck_tool_loops"] == 0
+    assert "1. Goal: Keep debugging billing tax rounding" in res["state_packet_reset"]
+
+
+def test_assistant_message_with_tool_result_block_stays_assistant() -> None:
+    msg = {"role": "assistant", "content": [{"type": "tool_result", "content": "def rate(hours): return hours * 42"}]}
+    res = analyze_trajectory([msg] * 3)
+    assert res["verdict"]["assistant_turns"] == 3
+    assert res["verdict"]["tool_turns"] == 0
+
+
+def test_deeply_nested_content_and_json_do_not_raise_recursion_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    nested: dict[str, object] = {"type": "text", "text": "leaf_symbol_value_123"}
+    for _ in range(1500):
+        nested = {"content": [nested]}
+    res = analyze_trajectory([{"role": "assistant", "content": [nested]}])
+    assert res["verdict"]["assistant_turns"] == 1
+
+    deep_json = tmp_path / "deep.json"
+    deep_json.write_text("[" * 2500 + "]" * 2500, encoding="utf-8")
+    assert main([str(deep_json)]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("error: ") and "deep.json" in error and error.count("\n") == 1
+
+
+@pytest.mark.parametrize("content", ["Copying pay.txt", "", "42", '["a"]', '{"a": 1}'])
+def test_a_file_without_messages_ends_with_one_line_and_no_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    (tmp_path / "session.json").write_text(content, encoding="utf-8")
+    assert main([str(tmp_path / "session.json")]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("error: ") and "session.json" in error and error.count("\n") == 1
+
+
 def test_watchdog_ignores_edit_success_receipts() -> None:
     wd = TrajectoryWatchdog(WatchdogConfig(max_stuck_tool_loops=2))
     wd.observe("user", "Apply multi-hunk refactor across module.py")
@@ -129,3 +193,75 @@ def test_watchdog_ignores_placeholder_steps_in_state_packet() -> None:
     assert "(agent_step_1)" not in pkt
     assert "(planning / tool call)" not in pkt
     assert "Edited pkg/parser.py" in pkt
+
+
+@pytest.mark.parametrize(
+    ("text", "files"),
+    [
+        (r"Edited src\pay.py and .\tests\test_pay.py", ("src/pay.py", "tests/test_pay.py")),
+        (r"The file C:\proj\src\pay.py has been updated successfully.", ("C:/proj/src/pay.py",)),
+        (r'{"file_path": "C:\\proj\\src\\pay.py"}', ("C:/proj/src/pay.py",)),
+        ("The file /home/Zoë/src/pay.py has been updated successfully.", ("/home/Zoë/src/pay.py",)),
+        ("修正src/pay.py中", ("src/pay.py",)),
+        (r"https://example.com/docs/index.html, \\server\share\pay.py, split on \n or \d+\.\d+, main.py", ()),
+    ],
+)
+def test_watchdog_finds_files_in_windows_and_linux_spelling(text: str, files: tuple[str, ...]) -> None:
+    wd = TrajectoryWatchdog()
+    wd.observe("tool", text)
+    assert wd.verdict().touched_files == files
+
+
+def test_watchdog_names_files_relative_to_the_agents_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "Zoë's work" / "wt"
+    folder.mkdir(parents=True)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except OSError:  # Windows without the right to make one
+        if os.name != "nt":
+            raise
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    for name, expected in ((os.path.join("src", "pay.py"), "src/pay.py"), ("main.py", "main.py")):
+        path = str(folder / name)
+        spellings = [path, path.replace("\\", "/"), json.dumps(path, ensure_ascii=False), str(link / name)]
+        if os.name == "nt":
+            git_bash = "/" + path[0].lower() + path[2:].replace("\\", "/")
+            spellings += [path.lower(), git_bash]
+        for spelling in spellings:
+            wd = TrajectoryWatchdog(goal="Raise the rate", folder=link)
+            wd.observe("tool", f"The file {spelling} has been updated successfully.")
+            wd.observe("tool", r"See C:\Python\Lib\case.py and /usr/lib/python3/case.py")  # not in the folder
+            packet = wd.state_packet_reset()
+            assert f"3. Files: {expected}\n" in packet and f"Edited {expected} |" in packet, spelling
+
+
+def test_watchdog_folder_rx_is_linear_and_rejects_foreign_and_escape_paths(tmp_path: Path) -> None:
+    import time
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    wd = TrajectoryWatchdog(folder=wt)
+    t0 = time.perf_counter()
+    assert wd.relative("/" * 20000) == "/" * 20000
+    assert (time.perf_counter() - t0) < 0.5
+
+    # Foreign drive, URL, nested prefix, and parent escape paths must not register as touched in `wt`
+    wd.observe("tool", f"Edited C:{wt.as_posix()}/src/pay.py")
+    wd.observe("tool", f"Edited https:/{wt.as_posix()}/src/pay.py")
+    wd.observe("tool", f"Edited /other/{wt.as_posix()}/src/pay.py")
+    wd.observe("tool", f"Edited {wt.as_posix()}/../outside/secret.py")
+    assert wd.verdict().touched_files == ()
+
+    # Root folder does not corrupt URLs or operators
+    if os.name != "nt":
+        wd_root = TrajectoryWatchdog(folder="/")
+        assert wd_root.relative("https://example.com/a/b.py") == "https://example.com/a/b.py"
+        assert wd_root.relative("a / b") == "a / b"
+
+    # Repeated `./` collapses cleanly and accented trailing letter does not truncate extension
+    wd_plain = TrajectoryWatchdog()
+    wd_plain.observe("tool", r"Edited ././src/pay.py and .\.\pkg\mod.py and src/pay.pyé")
+    assert wd_plain.verdict().touched_files == ("src/pay.py", "pkg/mod.py")

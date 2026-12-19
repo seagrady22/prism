@@ -43,6 +43,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from prism._safe_io import files_named_in
 from prism.bands import SE_BIN_KEYS
 from prism.radiation import RadiationSpectrum, measure_event_radiation
 from prism.recursive import POLES_12, _score_unit_poles
@@ -140,9 +141,6 @@ _MOD_STOP: frozenset[str] = frozenset(
 _PROSE_SUFFIXES: frozenset[str] = frozenset({".md", ".markdown", ".txt", ".rst", ".org", ".adoc"})
 _PROSE_DATE_RX = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b", re.IGNORECASE)
 _PROSE_WORD_RX = re.compile(r"[a-z][a-z0-9_.-]{2,}")
-_PROSE_PATH_RX = re.compile(
-    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8})\b"
-)
 _PROSE_FILE_RX = re.compile(
     r"\b([A-Za-z0-9_-]{2,48}\.(?:py|ts|tsx|js|jsx|rs|go|cpp|hpp|c|h|sql|sh|ps1|md|json|yaml|yml|toml))\b"
 )
@@ -1735,9 +1733,7 @@ def vocoder_cross_synth(
     if effective_mode == "prose":
         # Prose-carrier truth auditor: paths, basenames, diff-defined symbols, bigrams, and negative bounds
         diff_files_raw = [m.group(1) for m in _DIFF_FILE_RX.finditer(modulator_text) if m.group(1) != "/dev/null"]
-        mod_paths = {p.lower() for p in diff_files_raw} | {
-            m.group(1).lower() for m in _PROSE_PATH_RX.finditer(mod_plus_task)
-        }
+        mod_paths = {p.lower() for p in diff_files_raw} | {p.lower() for p in files_named_in(mod_plus_task)}
         mod_basenames = {p.rsplit("/", 1)[-1] for p in mod_paths} | {
             m.group(1).lower() for m in _PROSE_FILE_RX.finditer(mod_plus_task)
         }
@@ -1768,7 +1764,7 @@ def vocoder_cross_synth(
             body = _slice_event_body(ev, src)
             band_gain = 0.75 + 0.35 * envelope.get(ev.band, 0.0)
 
-            ev_paths = {m.group(1).lower() for m in _PROSE_PATH_RX.finditer(body)}
+            ev_paths = {p.lower() for p in files_named_in(body)}
             ev_files = {p.rsplit("/", 1)[-1] for p in ev_paths} | {
                 m.group(1).lower() for m in _PROSE_FILE_RX.finditer(body)
             }

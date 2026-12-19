@@ -24,6 +24,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **C#, Java, PowerShell, VBA, Delphi and many more:** `prism focus`, `prism furnace` and the tag team see the programming languages that the map reads.
 - **Comments in PowerShell, VB, VBA and batch** are no longer taken for code. They changed what `phase-delta`, `isomers`, `fluor` and `primes` said, and a new comment made a function count as changed. And a path like `"C:\Temp\"` now ends at its quote: the code after it used to be visible in the `--blind` map, which hides every name. The same goes for C#, SQL, Lua, shell, Ruby, Perl, R and AutoHotkey.
 - **Typing paths:** `prism src\*.py` and `prism ~\proj` work. PowerShell and cmd pass both on as typed, so Prism looked for a file called `*.py`, and `--out-dir ~\briefs` made a folder called `~`.
+- **Windows paths in text:** when `prism replay` starts a second worker, it knows which files the first one used. The prompt linter counts `src\Pay.cs` as a named file. Both knew only `/`.
 - **Set-up:** `prism mcp-config` prints a line that PowerShell and cmd read the same way, and now also the JSON for VS Code and Visual Studio.
 - **AI tools as workers:** `claude`, `codex` and `gemini` also start when npm installed them. A time limit or Ctrl+C stops a worker together with everything it started, and so does Task Manager when it ends Prism. Claude Code has PowerShell next to Bash on Windows, and its workers may now use both.
 - **Safety:** commands no longer start a `git.exe` that lies in the project, and they follow no folder junction.
@@ -39,6 +40,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 - **The blind map** (`--blind`) also hides names like `größe` or `合計`. It used to cut them, as in `f0ößv0`, or leave them as they are.
 - **Tasks in any language:** `prism focus`, the tag team and the map's ranking by task read every alphabet, and accents make no difference. A task in Russian or Japanese used to match nothing.
 - **Long logs:** `prism_log` keeps what failed in the output of PowerShell, cmd, Pester, `dotnet test`, MSBuild, ESLint, Jest, Vitest, Mocha, Cargo, Ruff and git, with the file and line, and the values. It used to drop much of that from the middle of a long log.
+- **Recorded sessions:** `prism fingerprint` reads recordings that PowerShell 5.1 saved with `>`. They are in UTF-16, and the table stayed empty. And `python -m prism.watchdog` sees a tool give the same answer again and again in Claude's message format too.
 - **After an update,** a running server whose tool fails says that it needs a restart.
 - **One very long expression,** such as a generated sum with thousands of parts, no longer ends every command with a `RecursionError`. Python on Windows gives up on those much earlier than on Linux. `prism xray` now also names the Python files it couldn't read.
 - **What a report leaves out:** `prism xray` and `prism phase-delta` look at 400 files at most, and at none over 260 KB. Now they say what that leaves out, so "Clean" no longer passes for the whole project. `phase-delta` has `--max-files` too.

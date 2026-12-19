@@ -21,6 +21,7 @@ import math
 import os
 import queue
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -753,7 +754,7 @@ def _parse_claude_stream_line(
             elif bt == "tool_use":
                 tname = str(blk.get("name") or "tool")
                 inp = blk.get("input") or {}
-                hint = str(inp.get("file_path") or inp.get("path") or inp.get("command") or "")[:48]
+                hint = wd.relative(str(inp.get("file_path") or inp.get("path") or inp.get("command") or ""))[:48]
                 tools.append(f"{tname}({hint})" if hint else tname)
                 _record_replay_maneuver(
                     driver_trace,
@@ -887,9 +888,7 @@ def _parse_agy_stream_line(
                 or params.get("CommandLine")
                 or ""
             )
-            if "/wt/" in raw_hint:
-                raw_hint = raw_hint.split("/wt/", 1)[1]
-            path_hint = raw_hint[:80]
+            path_hint = wd.relative(raw_hint)[:80]
             out_str = str(tinfo.get("output") or "").strip()
             low_out = out_str.lower()
             is_edit = tname in (
@@ -943,6 +942,35 @@ def _parse_agy_stream_line(
     return False, ""
 
 
+_CODEX_SHELLS: frozenset[str] = frozenset(
+    {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "pwsh", "powershell", "cmd"}
+)
+
+
+def _strip_outer_quotes(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
+        return tok[1:-1]
+    return tok
+
+
+def _typed_command(command: str) -> str:
+    """The command without the shell around it, with which Codex reports it. On Windows that is a path of about 60 characters."""
+    try:
+        parts = shlex.split(command, posix=False)
+    except ValueError:  # not a shell and its switch
+        return command
+    if len(parts) < 3:
+        return command
+    exe = re.split(r"[\\/]", _strip_outer_quotes(parts[0]))[-1].lower().removesuffix(".exe")
+    if exe not in _CODEX_SHELLS:
+        return command
+    for idx in range(1, len(parts) - 1):
+        if parts[idx].lower() in ("-command", "/c", "-lc", "-c"):
+            rest = parts[idx + 1 :]
+            return _strip_outer_quotes(rest[0]) if len(rest) == 1 else " ".join(rest)
+    return command
+
+
 def _parse_codex_stream_line(
     line: str,
     wd: TrajectoryWatchdog,
@@ -994,7 +1022,7 @@ def _parse_codex_stream_line(
                     )
                 return (v.status == "trip"), ", ".join(v.reasons)
         elif itype == "command_execution":
-            cmd_str = str(item.get("command") or "")[:64]
+            cmd_str = wd.relative(_typed_command(str(item.get("command") or "")))[:64]
             out_s = str(item.get("aggregated_output") or "")[:240]
             _record_replay_maneuver(
                 driver_trace,
@@ -1595,6 +1623,7 @@ def run_replay_arm(
         wd = TrajectoryWatchdog(
             config=arm.watchdog_config or WatchdogConfig(max_assistant_turns=arm.max_turns),
             goal=arm.prompt[:180],
+            folder=wt_dir,
         )
         wd.observe("user", effective_prompt)
         usage_out: dict[str, Any] = dict(prism_meta)
@@ -1666,6 +1695,7 @@ def run_replay_arm(
                 stage2_wd = TrajectoryWatchdog(
                     config=WatchdogConfig(max_assistant_turns=arm.stage2_max_turns),
                     goal=arm.prompt[:180],
+                    folder=wt_dir,
                 )
                 stage2_wd.observe("user", s2_prompt)
                 if verbose:
