@@ -102,3 +102,54 @@ def test_junction_pruning_logic_runs_on_every_platform(tmp_path: Path, monkeypat
         for fn in files
     ]
     assert found == ["real/ok.py"]
+
+
+@pytest.mark.parametrize(
+    ("walk", "skipped"),
+    [
+        pytest.param(lambda root: list(skeleton._walk(root)), "node_modules", id="map"),
+        pytest.param(lambda root: autocomplete._collect_blind_sources(root), "node_modules", id="autocomplete"),
+        pytest.param(lambda root: list(eidophone._iter_repo_files(root, None, 99)), "node_modules", id="eidophone"),
+        pytest.param(lambda root: py_to_cpp_tagger.tag_repo_for_py_to_cpp("p", root), "__pycache__", id="py-to-cpp"),
+    ],
+)
+def test_a_walk_never_opens_a_folder_it_leaves_out(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    walk: Callable[[Path], Any],
+    skipped: str,
+) -> None:
+    """A node_modules can hold 20,000 files, and asking Windows about each of them takes seconds."""
+    (project / skipped / "lib").mkdir(parents=True)
+    opened: list[str] = []
+    scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda folder: opened.append(str(folder)) or scandir(folder))
+    walk(project)
+    root = project.resolve()
+    opened_skipped = [
+        folder
+        for folder in opened
+        if Path(folder).resolve().is_relative_to(root)
+        and skipped in Path(folder).resolve().relative_to(root).parts
+    ]
+    assert opened and not opened_skipped
+
+
+def test_files_below_honors_falsey_skip_callable(tmp_path: Path) -> None:
+    """A callable skip object with __bool__ returning False must still prune matching folders."""
+    from prism._safe_io import files_below
+
+    (tmp_path / "keep").mkdir()
+    (tmp_path / "skip_me").mkdir()
+    (tmp_path / "keep" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "skip_me" / "b.py").write_text("x = 2\n", encoding="utf-8")
+
+    class _FalseySkip:
+        def __bool__(self) -> bool:
+            return False
+
+        def __call__(self, name: str) -> bool:
+            return name == "skip_me"
+
+    found = sorted(p.relative_to(tmp_path).as_posix() for p in files_below(tmp_path, skip=_FalseySkip()))
+    assert found == ["keep/a.py"]

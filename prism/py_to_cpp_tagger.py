@@ -324,7 +324,7 @@ def tag_repo_for_py_to_cpp(
     else:
         all_rel = sorted(
             str(p.relative_to(root).as_posix())
-            for p in files_below(root)
+            for p in files_below(root, lambda name: name in (".git", "__pycache__"))
             if p.is_file() and ".git" not in p.parts and "__pycache__" not in p.parts
         )
 

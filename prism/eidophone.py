@@ -234,7 +234,7 @@ def _iter_repo_files(
     for base in bases:
         if not base.exists():
             continue
-        for fp in files_below(base):
+        for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith(".")):
             if not fp.is_file() or fp.is_symlink():
                 continue
             rel_parts = fp.relative_to(root).parts

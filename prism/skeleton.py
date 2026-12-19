@@ -1943,7 +1943,7 @@ def _walk(path: Path) -> Iterator[Path]:
         return
     try:
         root_res = path.resolve()
-        candidates = sorted(files_below(path))
+        candidates = sorted(files_below(path, lambda name: name in _SKIP_DIRS or name.startswith(".")))
     except OSError:
         return
     for p in candidates:

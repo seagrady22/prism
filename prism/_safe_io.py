@@ -180,9 +180,15 @@ def walk_folders(top: str | Path, onerror: Callable[[OSError], object] | None = 
         yield here, folders, files
 
 
-def files_below(top: str | Path) -> Iterator[Path]:
-    """The files in ``top`` and in its folders, without those behind a link to another folder."""
-    for here, _, files in walk_folders(top):
+def files_below(top: str | Path, skip: Callable[[str], bool] | None = None) -> Iterator[Path]:
+    """The files in ``top`` and in its folders, without those behind a link to another folder.
+
+    ``skip`` gets a folder's name and says whether to leave it out. Looking through a node_modules
+    and dropping its files afterwards takes seconds on Windows.
+    """
+    for here, folders, files in walk_folders(top):
+        if skip is not None:
+            folders[:] = [name for name in folders if not skip(name)]
         yield from (Path(here, name) for name in files)
 
 
