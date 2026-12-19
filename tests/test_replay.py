@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ from prism.replay import (
     ReplayArm,
     _parse_agy_stream_line,
     _parse_claude_stream_line,
+    _parse_codex_stream_line,
+    _typed_command,
     build_prism_context_block,
     format_comparison_table,
     run_replay_suite,
@@ -412,6 +415,52 @@ def test_watchdog_stage2_state_packet_reset_recovers(tmp_path: Path) -> None:
     assert "1. Goal:" in res.state_packet_reset and "6. Next:" in res.state_packet_reset
 
 
+def test_the_second_worker_learns_which_files_the_first_one_used(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, base_sha, gold_sha = _init_mini_repo(tmp_path)
+    agent = tmp_path / "agent.py"
+    agent.write_text(
+        "import json, os, pathlib\n"
+        "calc, prompt = os.path.abspath('calc.py'), os.environ['PRISM_REPLAY_PROMPT']\n"
+        "if 'FRESH CONTEXT CONTINUATION' in prompt:\n"
+        "    pathlib.Path(__file__).with_name('second.txt').write_text(prompt, encoding='utf-8')\n"
+        "for n in range(2):\n"
+        "    use = {'type': 'tool_use', 'name': 'Read', 'input': {'file_path': calc}}\n"
+        "    print(json.dumps({'type': 'assistant', 'message': {'id': f'm{n}', 'content': [use]}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    arm = ReplayArm(
+        name="reset",
+        prompt="Raise the fee.",
+        watchdog_config=WatchdogConfig(max_assistant_turns=2),
+        reset_on_watchdog_trip=True,
+        watchdog_checkpoint_gate=False,
+    )
+    command = [sys.executable, str(agent)]
+    run_replay_suite(repo, base_sha, [arm], verify_cmd="exit 0", gold_commit=gold_sha, custom_agent_cmd=command)
+    second = (tmp_path / "second.txt").read_text(encoding="utf-8")
+    assert "3. Files: calc.py\n" in second and "## calc.py" in second
+    assert capsys.readouterr().out.count(f"Read(.{os.sep}calc.py)") == 4
+
+
+@pytest.mark.parametrize("tool", ["claude", "agy", "codex"])
+def test_files_are_found_in_a_worktree_with_a_long_path(tmp_path: Path, tool: str) -> None:
+    folder = tmp_path / ("long" * 20) / "wt"
+    file = str(folder / "src" / "pay.py")
+    wd = TrajectoryWatchdog(folder=folder)
+    if tool == "claude":
+        use = {"type": "tool_use", "name": "Read", "input": {"file_path": file}}
+        event = {"type": "assistant", "message": {"id": "m1", "content": [use]}}
+        _parse_claude_stream_line(json.dumps(event), wd, "arm", {}, set(), {}, verbose=False)
+    elif tool == "agy":
+        info = {"parameters": {"Path": file}, "output": "Applied 1 edit"}
+        step = {"step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "edit_file", "tool_info": info}
+        _parse_agy_stream_line(json.dumps({"event": "step_update", "step_update": step}), wd, "arm", {}, {}, {}, verbose=False)
+    else:
+        item = {"type": "file_change", "changes": [{"path": file}]}
+        _parse_codex_stream_line(json.dumps({"type": "item.completed", "item": item}), wd, "arm", {}, {}, verbose=False)
+    assert wd.verdict().touched_files == ("src/pay.py",)
+
+
 def test_proportional_prism_budget_preserves_all_files(tmp_path: Path) -> None:
     """Tight multi-file budgets allocate proportionally per file instead of amputating tail files."""
     files = []
@@ -469,10 +518,31 @@ def test_replay_checkpoint_gate_defers_clean_read_so_agent_lands_edit(tmp_path: 
     assert res.agent_usage.get("checkpoint_gate_deferred") is True
 
 
+@pytest.mark.parametrize(
+    "shell",
+    [
+        r"'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe' -Command",
+        r"'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -Command",
+        r"'C:\WINDOWS\system32\cmd.exe' /c",
+        "/bin/bash -lc",
+        "/bin/sh -c",
+    ],
+)
+def test_codex_commands_are_told_apart_by_what_was_typed(shell: str) -> None:
+    wd = TrajectoryWatchdog(folder=Path.cwd())
+    file = Path.cwd() / "src" / "pay.py"
+    for command in (f"type {file}", "copy rates.csv build", "mkdir reports"):
+        assert _typed_command(f"{shell} '{command}'") == command
+        item = {"type": "command_execution", "command": f"{shell} '{command}'", "aggregated_output": ""}
+        _parse_codex_stream_line(json.dumps({"type": "item.completed", "item": item}), wd, "arm", {}, {}, verbose=False)
+    verdict = wd.verdict()
+    assert (verdict.stuck_tool_loops, verdict.touched_files) == (0, ("src/pay.py",))
+    for other in ("ls", "git log -1", "echo 'not closed"):
+        assert _typed_command(other) == other
+
+
 def test_parse_codex_stream_line_tracks_usage_and_watchdog() -> None:
     """Codex JSONL streaming feeds Watchdog and normalizes cumulative/cached token usage."""
-    from prism.replay import _parse_codex_stream_line
-
     wd = TrajectoryWatchdog(goal="fix billing bug")
     usage: dict[str, object] = {"backend": "codex"}
     state: dict[str, object] = {}

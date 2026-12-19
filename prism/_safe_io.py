@@ -385,6 +385,20 @@ def text_of(raw: bytes) -> str | None:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# A file with its folder: src/pay.py, src\pay.py, C:\proj\src\pay.py or /proj/src/pay.py. JSON doubles each backslash.
+# Of other letters, only those of languages with blanks between words belong to it: in "修正src/pay.py中" just the middle is a path
+_IN_FILE_NAME = r"-A-Za-z0-9_.\u00c0-\u052f"
+_NAMED_FILE_RX = re.compile(
+    rf"(?<![{_IN_FILE_NAME}/\\])(?:[A-Za-z]:[\\/]+|/)?"
+    rf"[{_IN_FILE_NAME}]+(?:[\\/]+[{_IN_FILE_NAME}]+)+\.[A-Za-z0-9]{{1,8}}(?![A-Za-z0-9_])"
+)
+
+
+def files_named_in(text: str) -> list[str]:
+    """The files that a text names together with their folder, with ``/`` on every system."""
+    return [re.sub(r"[\\/]+", "/", name).removeprefix("./") for name in _NAMED_FILE_RX.findall(text)]
+
+
 def read_text_file(path: str | Path) -> str:
     """The text of a file in any character set, with every line ending as ``\\n``."""
     text, _ = decoded(Path(path).read_bytes())

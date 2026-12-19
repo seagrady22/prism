@@ -18,13 +18,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, ends_quietly, read_text_file
+from prism._safe_io import _utf8_output, ends_quietly, files_named_in, read_text_file
 from prism.skeleton import estimate_tokens
 
 __all__ = [
@@ -38,9 +39,6 @@ __all__ = [
 ]
 
 _WORD_RX = re.compile(r"[a-z_][a-z0-9_]{3,}")
-_PATH_RX = re.compile(
-    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8})\b"
-)
 _PROGRESS_TOOL_RECEIPT_RX = re.compile(
     r"^(?:the file .+ has been updated successfully|file created successfully|"
     r"successfully wrote|edited |updated |read .+:\s*\d+\s+lines)",
@@ -76,6 +74,17 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)
+
+
+def _folder_rx(folder: str | Path) -> re.Pattern[str]:
+    r"""Finds ``folder`` in front of a file, as a tool may write it: ``C:\wt\``, ``c:/wt/``, Git Bash's ``/c/wt/``, or doubled in JSON."""
+    spellings: set[str] = set()
+    for path in (os.path.abspath(folder), os.path.realpath(folder)):  # they differ for RUNNER~1 on Windows and /var on macOS
+        drive, *parts = re.split(r"[\\/]+", path.rstrip("\\/"))
+        start = f"(?:{drive}|/{drive[0]})" if re.fullmatch("[A-Za-z]:", drive) else re.escape(drive)
+        spellings.add(r"[\\/]+".join([start, *map(re.escape, parts), ""]))
+    longest_first = sorted(spellings, key=len, reverse=True)
+    return re.compile(rf"(?<![\w.-])(?:{'|'.join(longest_first)})", re.IGNORECASE if os.name == "nt" else 0)
 
 
 @dataclass(frozen=True)
@@ -135,9 +144,13 @@ class WatchdogVerdict:
 class TrajectoryWatchdog:
     """Stateful streaming rabbit-hole monitor for live coding-agent sessions."""
 
-    def __init__(self, config: WatchdogConfig | None = None, *, goal: str = "") -> None:
+    def __init__(
+        self, config: WatchdogConfig | None = None, *, goal: str = "", folder: str | Path | None = None
+    ) -> None:
+        """``folder`` is where the agent works: files in it are named relative to it, and others don't count."""
         self.config = config or WatchdogConfig()
         self.goal = goal.strip()
+        self._folder_rx = _folder_rx(folder) if folder else None
         self._turn_idx = 0
         self._asst_turns = 0
         self._tool_turns = 0
@@ -155,6 +168,14 @@ class TrajectoryWatchdog:
         self._last_tool_snippet = ""
         self.history: list[TurnTelemetry] = []
 
+    def relative(self, text: str) -> str:
+        """``text`` with ``.`` in place of the agent's folder."""
+        return self._folder_rx.sub(lambda _: "." + os.sep, text) if self._folder_rx else text
+
+    def _files_in(self, text: str) -> list[str]:
+        files = files_named_in(self.relative(text))
+        return [fp for fp in files if fp[0] != "/" and fp[1:2] != ":"] if self._folder_rx else files
+
     def observe(self, role: str, text: str) -> WatchdogVerdict:
         """Record one message (`user` | `assistant` | `tool` | `system`) and return live verdict."""
         norm_role = (role or "unknown").strip().lower()
@@ -162,8 +183,7 @@ class TrajectoryWatchdog:
         tok = estimate_tokens(text) if text else 0
         self._context_tokens += tok
 
-        for m in _PATH_RX.finditer(text or ""):
-            fp = m.group(1)
+        for fp in self._files_in(text or ""):
             if fp not in self._touched_set and len(self._touched_files) < 24:
                 self._touched_set.add(fp)
                 self._touched_files.append(fp)
@@ -197,8 +217,7 @@ class TrajectoryWatchdog:
             # Short Edit/Write success receipts are forward progress, never stuck error loops
             is_progress_receipt = len(stripped) < 280 and bool(_PROGRESS_TOOL_RECEIPT_RX.match(stripped))
             if _EDIT_RECEIPT_RX.match(stripped):
-                for m in _PATH_RX.finditer(stripped):
-                    efp = m.group(1)
+                for efp in self._files_in(stripped):
                     if efp not in self._edited_set and len(self._edited_files) < 24:
                         self._edited_set.add(efp)
                         self._edited_files.append(efp)

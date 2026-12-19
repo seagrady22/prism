@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from prism.watchdog import (
     TrajectoryWatchdog,
@@ -129,3 +132,44 @@ def test_watchdog_ignores_placeholder_steps_in_state_packet() -> None:
     assert "(agent_step_1)" not in pkt
     assert "(planning / tool call)" not in pkt
     assert "Edited pkg/parser.py" in pkt
+
+
+@pytest.mark.parametrize(
+    ("text", "files"),
+    [
+        (r"Edited src\pay.py and .\tests\test_pay.py", ("src/pay.py", "tests/test_pay.py")),
+        (r"The file C:\proj\src\pay.py has been updated successfully.", ("C:/proj/src/pay.py",)),
+        (r'{"file_path": "C:\\proj\\src\\pay.py"}', ("C:/proj/src/pay.py",)),
+        ("The file /home/Zoë/src/pay.py has been updated successfully.", ("/home/Zoë/src/pay.py",)),
+        ("修正src/pay.py中", ("src/pay.py",)),
+        (r"https://example.com/docs/index.html, \\server\share\pay.py, split on \n or \d+\.\d+, main.py", ()),
+    ],
+)
+def test_watchdog_finds_files_in_windows_and_linux_spelling(text: str, files: tuple[str, ...]) -> None:
+    wd = TrajectoryWatchdog()
+    wd.observe("tool", text)
+    assert wd.verdict().touched_files == files
+
+
+def test_watchdog_names_files_relative_to_the_agents_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "Zoë's work" / "wt"
+    folder.mkdir(parents=True)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except OSError:  # Windows without the right to make one
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    for name, expected in ((os.path.join("src", "pay.py"), "src/pay.py"), ("main.py", "main.py")):
+        path = str(folder / name)
+        spellings = [path, path.replace("\\", "/"), json.dumps(path, ensure_ascii=False), str(link / name)]
+        if os.name == "nt":
+            git_bash = "/" + path[0].lower() + path[2:].replace("\\", "/")
+            spellings += [path.lower(), git_bash]
+        for spelling in spellings:
+            wd = TrajectoryWatchdog(goal="Raise the rate", folder=link)
+            wd.observe("tool", f"The file {spelling} has been updated successfully.")
+            wd.observe("tool", r"See C:\Python\Lib\case.py and /usr/lib/python3/case.py")  # not in the folder
+            packet = wd.state_packet_reset()
+            assert f"3. Files: {expected}\n" in packet and f"Edited {expected} |" in packet, spelling
