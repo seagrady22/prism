@@ -193,6 +193,8 @@ python3 -m prism.watchdog trajectory.json --max-turns 30 --max-stuck 2
 python3 -m prism.replay --spec replay_spec.json --out-json results.json
 ```
 
+On Windows, write `py` for `python3`.
+
 <details>
 <summary><b>Three safeguards and their measured effects</b></summary>
 
