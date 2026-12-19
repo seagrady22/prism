@@ -50,6 +50,7 @@ from prism.eidophone import (
     build_code_graph_from_sources,
 )
 from prism.lang_registry import PROGRAM_SUFFIXES
+from prism.skeleton_types import _LOWER, _PAIRED_RX, _UPPER, plain_words
 
 __all__ = [
     "CochangeHistory",
@@ -74,7 +75,8 @@ _MAX_REPO_FILE_BYTES = 1_048_576
 _MAX_REPO_TOTAL_BYTES = 32_000_000
 
 _WORD_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9-]{2,}")
-_CAMEL_SPLIT_RX = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[0-9]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_ANY_WORD_RX = re.compile(r"[^\W\d]\w+|[^\W\d_][\w-]{2,}")  # slower, so only for text that needs it
+_CAMEL_SPLIT_RX = re.compile(rf"[{_UPPER}]+(?=[{_UPPER}][{_LOWER}]|[0-9]|\b)|[{_UPPER}]?[{_LOWER}]+|[0-9]+")
 _HEX_BYTES: frozenset[int] = frozenset(b"0123456789abcdefABCDEF")
 
 _LANG_FAMILY_BY_SUFFIX: Mapping[str, str] = MappingProxyType(
@@ -140,9 +142,10 @@ def tokenize_code_terms(text: str) -> Counter[str]:
     counts: Counter[str] = Counter()
     if not text:
         return counts
-    for raw in _WORD_RX.findall(text):
+    text = plain_words(text)
+    for raw in (_WORD_RX if text.isascii() else _ANY_WORD_RX).findall(text):
         low = raw.lower()
-        if len(low) >= 3 and low not in _STOP_TERMS:
+        if (len(low) >= 3 or _PAIRED_RX.match(low)) and low not in _STOP_TERMS:
             counts[low] += 1
         subparts = re.split(r"[_-]+", raw)
         if len(subparts) > 1:
