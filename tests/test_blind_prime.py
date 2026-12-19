@@ -678,3 +678,17 @@ def test_names_with_other_letters_are_hidden_like_any_other(path: str, source: s
     norm = alpha_normalize_source(source.format(f=f, a=a, b=b), path)
     assert norm.blind_source == alpha_normalize_source(source.format(f="read_size", a="length", b="all_of_it"), path).blind_source
     assert set(names) <= set(norm.reverse_map)
+
+
+def test_fstring_operators_quotes_and_regex_flags_preserved() -> None:
+    import re
+    from prism.blind_prime import _with_other_letters
+
+    src = "def f(é, 合計):\n    return f\"{é != 合計} {'é'} {é:02d}\"\n"
+    norm = alpha_normalize_source(src, "a.py")
+    assert "合計" not in norm.blind_source
+    assert "'é'" in norm.blind_source
+    assert "!= " in norm.blind_source
+    flagged = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.MULTILINE | re.DOTALL)
+    upgraded = _with_other_letters(flagged)
+    assert (upgraded.flags & (re.MULTILINE | re.DOTALL)) == (re.MULTILINE | re.DOTALL)
