@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import prism
-from prism._plain_names import plain_names
+from prism._plain_names import _other_word_rx, plain_names, _STRETCH_RX
 from prism.lang_registry import LANG_WRAPPERS
 from prism.mcp_server import PrismMCPServer
 from prism.skeleton import KNOWS_OTHER_LETTERS, extract_skeleton
@@ -133,3 +133,10 @@ def test_combining_marks_distinct_forms_and_reserved_stand_ins() -> None:
     assert plain_names(f"// {reserve_l2}\nfunction É2() {{}}\n").get("É2") != "L2"
     reserve_class = " ".join(f"{c}lass" for c in "qxzjkvwybpfghmdu")
     assert plain_names(f"// {reserve_class}\nfunction çlass() {{}}\n").get("çlass") != "class"
+
+
+def test_searching_in_two_steps_finds_the_same_words() -> None:
+    text = "été_1 x→y “für” naïve—über12 हिंदी, a合計b(шаг2) 𑀓𑀸𑀫 e\u0301tat É\n—\u0301a 3é é3 _ü ü_ Straße/Öl plain"
+    exact = _other_word_rx()
+    assert [word for stretch in _STRETCH_RX.findall(text) for word in exact.findall(stretch)] == exact.findall(text)
+    assert len(exact.findall(text)) == 17
