@@ -46,15 +46,18 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
+import textwrap
 import tempfile
 import threading
 import time
 from typing import Any, Mapping, Protocol, Sequence
 
 
-from prism._safe_io import _utf8_output, ends_quietly
+from prism._safe_io import _is_junction, _utf8_output, ends_quietly
 from prism._workers import Workers, resolve_argv, stop_worker
 from prism._tag_team_baton import (
     _BOARD_LOCK,
@@ -175,6 +178,136 @@ __all__ = [
     "Fixup",
     "KillerCaseRegistry",
 ]
+
+
+def _path_present(path: Path) -> bool:
+    """True when *path* exists on disk — including dangling symlinks — or cannot be probed."""
+    try:
+        os.lstat(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _remove_owned_path(path: Path) -> None:
+    """Delete a failed worktree path we created, without following symlinks or junctions."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    if _is_junction(str(path)):
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
+        return
+    root_abs = Path(os.path.abspath(path))
+
+    def _make_writable(p: str) -> None:
+        if not p:
+            return
+        p_abs = Path(os.path.abspath(p))
+        if not p_abs.is_relative_to(root_abs) or os.path.islink(p) or _is_junction(p):
+            return
+        os.chmod(p, 0o700 if os.path.isdir(p) else (stat.S_IWRITE | stat.S_IREAD))
+
+    def retry(delete: Any, p: str, _error: Any) -> None:
+        try:
+            _make_writable(os.path.dirname(p))
+            _make_writable(p)
+            delete(p)
+        except OSError:
+            pass
+
+    for _ in range(2):
+        if not _path_present(path):
+            return
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=retry)
+            else:
+                shutil.rmtree(path, onerror=retry)
+        except OSError:
+            pass
+
+
+def _drop_stale_worktree_entry(root: str, tree: Path, git: Any, *, limit: float) -> None:
+    """Remove only the `.git/worktrees/<entry>` metadata pointing at *tree*, leaving other worktrees alone."""
+    try:
+        common = git("rev-parse", "--git-common-dir", limit=limit)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if common.returncode != 0:
+        return
+    raw_common = common.stdout.strip()
+    if not raw_common:
+        return
+    common_dir = Path(raw_common)
+    if not common_dir.is_absolute():
+        common_dir = Path(root) / common_dir
+    wt_admin = common_dir / "worktrees"
+    if not wt_admin.is_dir():
+        return
+    target = os.path.normcase(os.path.realpath(tree))
+    try:
+        entries = list(wt_admin.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            raw = (entry / "gitdir").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        pointed = Path(raw)
+        if not pointed.is_absolute():
+            pointed = (entry / pointed).resolve()
+        if os.path.normcase(os.path.realpath(pointed.parent)) == target:
+            _remove_owned_path(entry)
+
+
+def _add_worktree(root: str, tree: Path, branch: str, *, timeout: float) -> subprocess.CompletedProcess[str]:
+    """``git worktree add``. When that fails, git leaves the branch behind, and sometimes the files too: take them back."""
+    cleanup_timeout = min(30.0, max(1.0, float(timeout)))
+
+    def git(*args: str, limit: float = timeout) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, encoding="utf-8", errors="replace", timeout=limit)
+
+    ours = False
+    if not _path_present(tree):
+        rev = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", limit=cleanup_timeout)
+        ours = rev.returncode == 1
+
+    made = None
+    try:
+        made = git("worktree", "add", "-b", branch, str(tree), "HEAD", limit=timeout)
+        return made
+    finally:
+        if ours and (made is None or made.returncode != 0):  # never what an earlier run made
+            removed = False
+            try:
+                rem = git("worktree", "remove", "--force", "--force", str(tree), limit=cleanup_timeout)
+                removed = rem.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if not removed or _path_present(tree):
+                _remove_owned_path(tree)
+                _drop_stale_worktree_entry(root, tree, git, limit=cleanup_timeout)
+            try:
+                git("branch", "-D", branch, limit=cleanup_timeout)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
 
 def run_tag_team(
@@ -410,13 +543,7 @@ def run_tag_team(
                     )
                     if sha_p.returncode == 0:
                         base_sha = sha_p.stdout.strip()
-                    wt_proc = subprocess.run(
-                        ["git", "-C", plan.root, "worktree", "add", "-b", branch, str(cand_wt), "HEAD"],
-                        capture_output=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=30,
-                    )
+                    wt_proc = _add_worktree(plan.root, cand_wt, branch, timeout=max(30, timeout_seconds))
             except Exception as exc:
                 summary_excerpt = f"worktree add error: {type(exc).__name__}: {exc}"[:240]
                 return _finish({
@@ -433,6 +560,13 @@ def run_tag_team(
             if wt_proc.returncode != 0:
                 detail = (wt_proc.stderr or "").strip() or (wt_proc.stdout or "").strip()
                 summary_excerpt = f"worktree add failed: {detail[-240:]}"
+                if "Filename too long" in detail:  # Windows, where git stops at 260 characters unless told otherwise
+                    hint = (
+                        "A shorter --worktree-base helps, or: git config core.longpaths true"
+                        if os.name == "nt"
+                        else "A shorter --worktree-base helps"
+                    )
+                    summary_excerpt += f"\n{hint}"
                 return _finish({
                     "worker_id": w.worker_id,
                     "stage": w.stage,
@@ -877,6 +1011,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"  [S{r['stage']}]{r_tag:<8} {r['worker_id']:<28} | ok={r['ok']} exit={r['exit_code']} "
                     f"| {r['duration_s']}s{c_s} | log={r.get('raw_log_tokens', 0)}->{r.get('compressed_log_tokens', 0)}t"
                 )
+                if r.get("error"):  # this worker was never started, or did not end by itself
+                    print(textwrap.indent(r["error"], "      "))
         return 0 if res["ok"] else 1
     except (SecurityError, ValueError, FileNotFoundError) as exc:
         sys.stderr.write(f"tag-team error: {exc}\n")

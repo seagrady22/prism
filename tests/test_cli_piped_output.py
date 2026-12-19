@@ -393,6 +393,48 @@ def test_tag_team_makes_a_worktree_whatever_the_last_commit_is_called(repo: tupl
     assert len(list((tmp_path / "trees").glob("*/pay.py"))) == 1
 
 
+def test_tag_team_leaves_nothing_of_a_worktree_that_failed_and_says_why(repo: tuple[Path, str, str], tmp_path: Path) -> None:
+    """A hook that fails makes ``git worktree add`` fail after all is done. Git then keeps the files and the branch."""
+    root, _, _ = repo
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\necho 'the hook says no' >&2\nexit 3\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", str(hook.parent)], check=True)
+    before_wt = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+
+    code, out, err = _tag_team_run(tmp_path, "repo", "--worktree-base", "trees")
+
+    assert (code, err) == (1, "")
+    assert "the hook says no" in out
+    assert not list((tmp_path / "trees").iterdir())
+    branches = subprocess.run(["git", "-C", str(root), "branch", "--list", "tag-team/*"], capture_output=True, text=True, check=True)
+    assert branches.stdout == ""
+    after_wt = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    assert after_wt == before_wt
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only git on Windows stops at 260 characters")
+def test_tag_team_says_what_helps_when_a_path_is_too_long(repo: tuple[Path, str, str], tmp_path: Path) -> None:
+    root, _, _ = repo
+    git = ("git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false")
+    blob = subprocess.run([*git, "rev-parse", "HEAD:pay.py"], capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run([*git, "config", "core.longpaths", "false"], check=True)
+    subprocess.run([*git, "update-index", "--add", "--cacheinfo", f"100644,{blob},{'d' * 120}/{'f' * 120}.py"], check=True)
+    subprocess.run([*git, "commit", "-qm", "a long path"], check=True)
+    before_wt = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+
+    code, out, err = _tag_team_run(tmp_path, "repo", "--worktree-base", "trees")
+
+    assert (code, err) == (1, "")
+    assert "Filename too long" in out and "core.longpaths true" in out
+    assert not list((tmp_path / "trees").iterdir())
+    branches = subprocess.run(["git", "-C", str(root), "branch", "--list", "tag-team/*"], capture_output=True, text=True, check=True)
+    assert branches.stdout == ""
+    after_wt = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    assert after_wt == before_wt
+
+
 def test_replay_injects_utf8_files_losslessly(repo: tuple[Path, str, str], tmp_path: Path) -> None:
     """Injected git-show files must keep exact UTF-8 bytes even when the host locale is not UTF-8."""
     root, _, _ = repo
