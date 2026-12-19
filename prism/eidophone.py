@@ -33,7 +33,7 @@ import re
 import subprocess
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import read_text_file
+from prism._safe_io import GIT_PLAIN_NAMES, read_text_file
 
 __all__ = [
     "CodeGraph",
@@ -1032,7 +1032,7 @@ def analyze_modal_mismatch(
 
     try:
         proc = subprocess.run(
-            ["git", "log", f"-n{max_commits}", "--name-only", "--pretty=format:===COMMIT==="],
+            [*GIT_PLAIN_NAMES, "log", f"-n{max_commits}", "--name-only", "--pretty=format:===COMMIT==="],
             cwd=str(root_p),
             capture_output=True,
             encoding="utf-8",

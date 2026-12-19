@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from prism.replay import (
     OutputSetSpec,
     ReplayArm,
@@ -112,6 +114,55 @@ def test_replay_suite_mock_agent_and_prism_injection(tmp_path: Path) -> None:
 
     # Parent repo HEAD must still be untouched at gold_sha
     assert subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip() == gold_sha
+
+
+def test_a_replay_leaves_nothing_in_the_temp_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its git objects are read-only. On Windows the clean-up left them there, with the source in them."""
+    import os
+    import stat
+    import tempfile
+    from prism.replay import _remove_tree
+
+    repo, base_sha, _ = _init_mini_repo(tmp_path)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    created: list[str] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def spy_mkdtemp(*args, **kwargs):
+        d = real_mkdtemp(*args, **kwargs)
+        created.append(d)
+        return d
+
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    monkeypatch.setattr("prism.replay.tempfile.mkdtemp", spy_mkdtemp)
+    run_replay_suite(repo, base_sha, [ReplayArm(name="a", prompt="p")], verify_cmd="exit 0", dry_run=True, verbose=False)
+    assert created and all(Path(d).parent == temp for d in created)
+    assert list(temp.iterdir()) == []
+
+    # _remove_tree removes read-only dirs/files and never chmods an external symlink target
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    os.chmod(victim, 0o444)
+    victim_mode = stat.S_IMODE(victim.stat().st_mode)
+    box = tmp_path / "ro_box"
+    inner = box / "ro_dir"
+    inner.mkdir(parents=True)
+    ro_file = inner / "obj"
+    ro_file.write_text("data", encoding="utf-8")
+    os.chmod(ro_file, 0o444)
+    try:
+        os.symlink(victim, box / "link.txt")
+    except OSError:
+        pass  # Windows without symlink privileges
+    if os.name != "nt":
+        os.chmod(inner, 0o500)
+    try:
+        _remove_tree(box)
+        assert not box.exists()
+        assert stat.S_IMODE(victim.stat().st_mode) == victim_mode
+    finally:
+        os.chmod(victim, 0o644)
 
 
 def test_replay_hermetic_snapshot_blocks_future_git_leak(tmp_path: Path) -> None:

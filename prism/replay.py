@@ -22,6 +22,7 @@ import os
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -32,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output
+from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output
 from prism._workers import find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
@@ -310,13 +311,13 @@ def build_prism_context_block(
 
 def _git_diff_stats(worktree: Path) -> tuple[str, tuple[str, ...], int, int]:
     diff_txt = subprocess.check_output(
-        ["git", "-C", str(worktree), "diff", "--no-color"],
+        [*GIT_PLAIN_NAMES, "-C", str(worktree), "diff", "--no-color"],
         encoding="utf-8",
         errors="replace",
     )
     # Include untracked files list for awareness
     untracked = subprocess.check_output(
-        ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
+        [*GIT_PLAIN_NAMES, "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
         encoding="utf-8",
         errors="replace",
     ).splitlines()
@@ -369,7 +370,7 @@ def compute_patch_delta(
         return {}
     try:
         gold_diff = subprocess.check_output(
-            ["git", "-C", str(repo), "diff", "--no-color", base_commit, gold_commit],
+            [*GIT_PLAIN_NAMES, "-C", str(repo), "diff", "--no-color", base_commit, gold_commit],
             encoding="utf-8",
             errors="replace",
         )
@@ -506,13 +507,43 @@ def _gold_files(repo: Path, gold_commit: str) -> set[str]:
         return set()
     try:
         out = subprocess.check_output(
-            ["git", "-C", str(repo), "show", "--name-only", "--format=", gold_commit],
+            [*GIT_PLAIN_NAMES, "-C", str(repo), "show", "--name-only", "--format=", gold_commit],
             encoding="utf-8",
             errors="replace",
         )
         return {ln.strip() for ln in out.splitlines() if ln.strip()}
     except subprocess.CalledProcessError:
         return set()
+
+
+def _remove_tree(root: Path) -> None:
+    """Delete a folder, making read-only entries writable without ever following symlinks."""
+    root_abs = Path(os.path.abspath(root))
+
+    def _make_writable(p: str) -> None:
+        if not p:
+            return
+        p_abs = Path(os.path.abspath(p))
+        if not p_abs.is_relative_to(root_abs) or os.path.islink(p):
+            return
+        mode = 0o700 if os.path.isdir(p) else (stat.S_IWRITE | stat.S_IREAD)
+        os.chmod(p, mode)
+
+    def retry(delete: Any, path: str, _error: Any) -> None:
+        try:
+            _make_writable(os.path.dirname(path))
+            _make_writable(path)
+            delete(path)
+        except OSError:
+            pass
+
+    for _ in range(2):
+        if not root.exists() and not root.is_symlink():
+            return
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(root, onexc=retry)
+        else:
+            shutil.rmtree(root, onerror=retry)
 
 
 def _materialize_hermetic_snapshot(
@@ -1042,7 +1073,7 @@ def _build_stage2_reset_prompt(
     """Build a fresh-context Stage-2 continuation prompt from Stage 1's State-Packet Reset + optional Prism map."""
     try:
         diff_stat = subprocess.check_output(
-            ["git", "-C", str(wt_dir), "diff", "--stat"], encoding="utf-8", errors="replace"
+            [*GIT_PLAIN_NAMES, "-C", str(wt_dir), "diff", "--stat"], encoding="utf-8", errors="replace"
         ).strip()
     except subprocess.CalledProcessError:
         diff_stat = ""
@@ -1787,7 +1818,7 @@ def run_replay_arm(
         )
     finally:
         if not keep_worktree:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+            _remove_tree(tmp_root)
 
 
 def run_replay_suite(
