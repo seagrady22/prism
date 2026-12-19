@@ -52,6 +52,8 @@ codex mcp add prism -- uvx --from prism-tokens prism-mcp --root "$(pwd)"    # Co
 prism mcp-config --client cursor --root .                                   # Cursor: prints JSON for .cursor/mcp.json
 ```
 
+On Windows, PowerShell needs quotes around the dashes: `claude mcp add prism "--" uvx ...`. In cmd, also write `%CD%` for `$(pwd)`. Or run `prism mcp-config` and paste the line it prints, which works in both.
+
 To share three folders with one Prism server, repeat `--root` for each folder you want it to read.
 The generator prints the configuration and leaves your settings unchanged. With no `--root`, it uses the current directory.
 

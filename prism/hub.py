@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import _utf8_output, _utf8_stdio
+from prism._workers import find_program, resolve_argv, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
     SkeletonEvent,
@@ -238,7 +239,7 @@ def detect_installed_adapters() -> dict[str, dict[str, Any]]:
             except Exception:
                 ok, path = False, None
         else:
-            path = shutil.which(ad.binary)
+            path = find_program(ad.binary)
             ok = path is not None
         out[key] = {"available": ok, "path": path, "install_hint": ad.install_hint}
     out["tmux"] = {"available": shutil.which("tmux") is not None, "path": shutil.which("tmux")}
@@ -603,7 +604,7 @@ class NodeBroker:
         worker_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8:replace"}
         try:
             proc_p = subprocess.Popen(
-                argv,
+                resolve_argv(argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -613,35 +614,63 @@ class NodeBroker:
                 cwd=self.repo_root,
                 start_new_session=True,
             )
-            try:
-                out_raw, err_raw = proc_p.communicate(input=packet, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc_p.pid, signal.SIGKILL)
-                except OSError:
-                    proc_p.kill()
-                try:
-                    proc_p.communicate(timeout=5)
-                except Exception:
-                    pass
-                with self._lock:
-                    node.status = "error"
-                    node.found = f"worker timed out after {timeout:.0f}s"
-                return {
-                    "node_id": node_id,
-                    "status": "error",
-                    "returncode": -1,
-                    "found": node.found,
-                    "output_tail": "",
-                }
         except FileNotFoundError:
             with self._lock:
                 node.status = "error"
                 node.found = f"adapter executable not found: {argv[0]!r}"
+                node.output_tail = ""
             return {
                 "node_id": node_id,
                 "status": "error",
                 "returncode": 127,
+                "found": node.found,
+                "output_tail": "",
+            }
+        except (OSError, ValueError) as exc:
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker could not run: {exc}"[:240]
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": 126,
+                "found": node.found,
+                "output_tail": "",
+            }
+        try:
+            out_raw, err_raw = proc_p.communicate(input=packet, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_worker(proc_p)
+            try:
+                proc_p.communicate(timeout=5)
+            except Exception:
+                pass
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker timed out after {timeout:.0f}s"
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": -1,
+                "found": node.found,
+                "output_tail": "",
+            }
+        except (OSError, ValueError) as exc:
+            stop_worker(proc_p)
+            try:
+                proc_p.communicate(timeout=5)
+            except Exception:
+                pass
+            with self._lock:
+                node.status = "error"
+                node.found = f"worker could not run: {exc}"[:240]
+                node.output_tail = ""
+            return {
+                "node_id": node_id,
+                "status": "error",
+                "returncode": 126,
                 "found": node.found,
                 "output_tail": "",
             }
