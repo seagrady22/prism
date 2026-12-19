@@ -732,6 +732,7 @@ def validate_worktree_base(
             )
     if repo_root is not None:
         real_repo = Path(os.path.realpath(os.path.expanduser(str(repo_root))))
+        real_repo = next((p for p in (real_repo, *real_repo.parents) if (p / ".git").exists()), real_repo)  # its top
         if resolved == real_repo or real_repo in resolved.parents:
             raise SecurityError(
                 f"Refusing worktree base nested inside repo root {str(real_repo)!r}: "

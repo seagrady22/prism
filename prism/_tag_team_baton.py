@@ -174,6 +174,8 @@ def build_relay_baton(state_dir: str | Path) -> dict[str, Any]:
             dirty = [_norm_rel_path(p) for p in ev["changed_files"]]
         elif wt and os.path.isdir(wt):
             dirty = _git_worktree_changed_files(wt, base_ref=base_sha)
+            if folder := str(ev.get("folder") or ""):  # git names files from the top of the repository, the plan from there
+                dirty = [f[len(folder):] if f.startswith(folder) else "../" * folder.count("/") + f for f in dirty]
         else:
             dirty = []
             if plan_writable and ev.get("ok"):

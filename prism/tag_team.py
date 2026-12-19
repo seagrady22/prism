@@ -277,7 +277,7 @@ def _drop_stale_worktree_entry(root: str, tree: Path, git: Any, *, limit: float)
             _remove_owned_path(entry)
 
 
-def _add_worktree(root: str, tree: Path, branch: str, *, timeout: float) -> subprocess.CompletedProcess[str]:
+def _add_worktree(root: str, tree: Path, branch: str, *, folder: str = "", timeout: float) -> subprocess.CompletedProcess[str]:
     """``git worktree add``. When that fails, git leaves the branch behind, and sometimes the files too: take them back."""
     cleanup_timeout = min(30.0, max(1.0, float(timeout)))
 
@@ -292,6 +292,8 @@ def _add_worktree(root: str, tree: Path, branch: str, *, timeout: float) -> subp
     made = None
     try:
         made = git("worktree", "add", "-b", branch, str(tree), "HEAD", limit=timeout)
+        if made.returncode == 0 and folder and not (tree / folder).is_dir():  # a worker would find nothing there
+            made = subprocess.CompletedProcess(made.args, 1, "", f"{folder} is not in the last commit")
         return made
     finally:
         if ours and (made is None or made.returncode != 0):  # never what an earlier run made
@@ -474,6 +476,7 @@ def run_tag_team(
         wt_path: Path | None = None
         wt_created = False
         base_sha = ""
+        folder = ""  # where plan.root lies in its repository, such as services/pay/
         worker_tel: dict[str, Any] | None = None
         summary_excerpt = ""
         audit_log_path = base_state / f"{w.worker_id}.prism_audit.jsonl"
@@ -502,6 +505,7 @@ def run_tag_team(
                 "stage": w.stage,
                 "owned_paths": w.owned_paths,
                 "base_sha": base_sha,
+                "folder": folder,
                 "ok": res_dict["ok"],
                 "exit_code": res_dict["exit_code"],
                 "duration_s": res_dict["duration_s"],
@@ -535,15 +539,15 @@ def run_tag_team(
                     cand_wt = wt_root / f"{plan.run_id}-{w.worker_id}"
                     branch = f"tag-team/{plan.run_id}/{w.worker_id}"
                     sha_p = subprocess.run(
-                        ["git", "-C", plan.root, "rev-parse", "HEAD"],
+                        ["git", "-C", plan.root, "rev-parse", "HEAD", "--show-prefix"],
                         capture_output=True,
                         encoding="utf-8",
                         errors="replace",
                         timeout=10,
                     )
                     if sha_p.returncode == 0:
-                        base_sha = sha_p.stdout.strip()
-                    wt_proc = _add_worktree(plan.root, cand_wt, branch, timeout=max(30, timeout_seconds))
+                        base_sha, folder = sha_p.stdout.split("\n")[:2]
+                    wt_proc = _add_worktree(plan.root, cand_wt, branch, folder=folder, timeout=max(30, timeout_seconds))
             except Exception as exc:
                 summary_excerpt = f"worktree add error: {type(exc).__name__}: {exc}"[:240]
                 return _finish({
@@ -580,7 +584,7 @@ def run_tag_team(
                 })
             wt_path = cand_wt
             wt_created = True
-            cwd = str(wt_path)
+            cwd = str(wt_path / folder)
 
         mcp_cfg_path: Path | None = None
         worker_session_label = f"{plan.run_id}:{w.worker_id}"

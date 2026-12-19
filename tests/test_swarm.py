@@ -316,6 +316,15 @@ def test_ch6_branching_envelope_follower_and_ssl_dual_release() -> None:
     assert 0.5 < e3["level"] < e2["level"]
 
 
+def test_worktrees_of_a_folder_stay_outside_its_whole_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    top = Path.home() / ".prism_test_nonexistent_repo"  # not in the temp folder, which is refused anyway
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "exists", lambda path: path == top / ".git")
+        with pytest.raises(SecurityError, match="nested inside repo root"):
+            validate_worktree_base(top / "services" / "trees", repo_root=top / "services" / "pay")
+        validate_worktree_base(top.parent / "trees", repo_root=top / "services" / "pay")
+
+
 def test_tag_team_security_weighted_cache_ownership_and_stage_gating(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "pkg").mkdir(parents=True)
