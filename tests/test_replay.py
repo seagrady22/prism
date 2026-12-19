@@ -555,6 +555,15 @@ def test_codex_commands_are_told_apart_by_what_was_typed(shell: str) -> None:
 def test_a_command_is_read_the_way_codex_quotes_it_on_windows(quoted: str, typed: str) -> None:
     shell = r'''"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '''
     assert _typed_command(shell + quoted) == typed
+    bare_shell = r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -Command "
+    assert _typed_command(bare_shell + quoted) == typed
+
+
+def test_typed_command_handles_posix_escapes_and_unterminated_payload() -> None:
+    assert _typed_command(r"bash -c echo\ hi") == "echo hi"
+    assert _typed_command(r"bash -c e\cho") == "echo"
+    unterminated = r'C:\Windows\powershell.exe -Command "echo \"'
+    assert _typed_command(unterminated) == unterminated
 
 
 def test_parse_codex_stream_line_tracks_usage_and_watchdog() -> None:

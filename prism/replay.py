@@ -945,8 +945,36 @@ def _parse_agy_stream_line(
 _CODEX_SHELLS: frozenset[str] = frozenset(
     {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "pwsh", "powershell", "cmd"}
 )
+_WINDOWS_SHELLS: frozenset[str] = frozenset({"pwsh", "powershell", "cmd"})
 
 _QUOTED_RX = re.compile(r'''"(?:[^"\\]|\\.)*"?|'[^']*'?''')
+
+
+def _next_shell_token(command: str, pos: int) -> tuple[str, int] | None:
+    """Read one shell prefix token from ``pos``, honoring quotes in strict O(N) time."""
+    n = len(command)
+    while pos < n and command[pos].isspace():
+        pos += 1
+    if pos >= n:
+        return None
+    start = pos
+    while pos < n and not command[pos].isspace():
+        ch = command[pos]
+        if ch == "'":
+            end = command.find("'", pos + 1)
+            if end < 0:
+                return None
+            pos = end + 1
+        elif ch == '"':
+            pos += 1
+            while pos < n and command[pos] != '"':
+                pos += 2 if command[pos] == "\\" and pos + 1 < n else 1
+            if pos >= n:
+                return None
+            pos += 1
+        else:
+            pos += 1
+    return command[start:pos], pos
 
 
 def _strip_outer_quotes(tok: str) -> str:
@@ -957,21 +985,41 @@ def _strip_outer_quotes(tok: str) -> str:
 
 def _typed_command(command: str) -> str:
     """The command without the shell around it, with which Codex reports it. On Windows that is a path of about 60 characters."""
-    # Codex quotes each word with a backslash in it and doubles the backslash. One outside of quotes is meant as it stands
-    quoted = "\\" not in _QUOTED_RX.sub("", command)
+    first = _next_shell_token(command, 0)
+    if first is None:
+        return command
+    head_tok, pos = first
     try:
-        parts = shlex.split(command, posix=quoted)
-    except ValueError:  # not a shell and its switch
+        head_parts = shlex.split(head_tok, posix="\\" not in _QUOTED_RX.sub("", head_tok))
+    except ValueError:
         return command
-    if len(parts) < 3:
+    if not head_parts:
         return command
-    exe = re.split(r"[\\/]", _strip_outer_quotes(parts[0]))[-1].lower().removesuffix(".exe")
+    exe = re.split(r"[\\/]", _strip_outer_quotes(head_parts[0]))[-1].lower().removesuffix(".exe")
     if exe not in _CODEX_SHELLS:
         return command
-    for idx in range(1, len(parts) - 1):
-        if parts[idx].lower() in ("-command", "/c", "-lc", "-c"):
-            rest = parts[idx + 1 :]
-            return _strip_outer_quotes(rest[0]) if len(rest) == 1 and not quoted else " ".join(rest)
+
+    while pos < len(command):
+        nxt = _next_shell_token(command, pos)
+        if nxt is None:
+            return command
+        tok, pos = nxt
+        if tok.lower() in ("-command", "/c", "-lc", "-c"):
+            tail = command[pos:].lstrip()
+            if not tail:
+                return command
+            # Codex quotes each word with a backslash in it and doubles the backslash.
+            # Check only the payload after the switch so an unquoted Windows shell path
+            # does not disable POSIX decoding of a quoted payload, and POSIX shells
+            # always decode backslash escapes.
+            posix_tail = exe not in _WINDOWS_SHELLS or "\\" not in _QUOTED_RX.sub("", tail)
+            try:
+                rest = shlex.split(tail, posix=posix_tail)
+            except ValueError:
+                return command
+            if not rest:
+                return command
+            return _strip_outer_quotes(rest[0]) if len(rest) == 1 and not posix_tail else " ".join(rest)
     return command
 
 
