@@ -10,6 +10,8 @@ import sys
 import pytest
 
 import prism
+from prism.bio_primitives import compute_git_evolutionary_ms
+from prism.cli import main as cli_main
 from prism.eidophone import _is_test_rel, build_code_graph, find_rootless_cycles
 from prism.lambdaphone import (
     DEFAULT_LAMBDAPHONES,
@@ -25,6 +27,8 @@ from prism.lambdaphone import (
     score_test_sibling,
     tokenize_code_terms,
 )
+from prism.mcp_server import PrismMCPServer
+from prism.tag_team import main as tag_team_main
 
 
 def test_tokenize_code_terms_handles_polyglot_snake_camel_acronyms_and_kebab() -> None:
@@ -247,6 +251,30 @@ def test_git_cochange_on_non_git_dir_propagates_error_into_focus_repo(tmp_path: 
     assert res.cochange_commits_scanned == 0
     assert res.cochange_error is not None
     assert "cochange_error" in res.to_dict()
+
+
+@pytest.mark.parametrize(
+    "variable, value, reason",
+    [("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1", "dubious ownership"), ("PATH", "", "git is not installed")],
+    ids=["another user's repository", "no git"],
+)
+def test_every_answer_says_why_the_git_history_was_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], variable: str, value: str, reason: str,
+) -> None:
+    """Git refuses a repository of another user: on Windows, one that was cloned in an administrator's window."""
+    for name in ("alpha.py", "beta.py"):
+        (tmp_path / name).write_text(f"def {name[:-3]}():\n    return 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "none"))  # one that allows every owner would hide it
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv(variable, value)
+    assert cli_main(["focus", str(tmp_path), "--task", "alpha"]) == 0
+    assert tag_team_main(["plan", "--root", str(tmp_path), "--paths", ".", "--task", "alpha", "--focus"]) == 0
+    assert capsys.readouterr().out.count("git history not read: ") == 2
+    packet = PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({"paths": [str(tmp_path)], "task": "alpha", "focus_top_k": 1})
+    assert reason in json.dumps(packet)
+    assert reason in compute_git_evolutionary_ms(tmp_path, ["alpha.py"])["error"]
+    assert reason in str(build_git_cochange(tmp_path).error)
 
 
 def test_custom_replacement_graph_channel_immutability_and_min_peak() -> None:

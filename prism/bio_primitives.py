@@ -40,7 +40,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output, _utf8_stdio, ends_quietly, read_text_file
+from prism._safe_io import GIT_PLAIN_NAMES, _utf8_output, _utf8_stdio, ends_quietly, git_problem, read_text_file
 from prism.eidophone import (
     blind_laplacian_poles,
     find_fiedler_hinge_scissors,
@@ -786,6 +786,7 @@ def compute_git_evolutionary_ms(
     if not git_ok:
         return {
             "git_available": False,
+            "error": git_problem(root) or "git did not answer",
             "commits_scanned": 0,
             "heme_core": [],
             "outer_shell": [],

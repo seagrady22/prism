@@ -903,6 +903,8 @@ def _focus_main(argv: Sequence[str]) -> int:
         f"PRISM FOCUS (N-Lambdaphone) · {Path(args.repo).resolve().name} "
         f"| {len(res.hits)}/{res.total_files} files | channels=[{ch_s}] | cochange_commits={res.cochange_commits_scanned}"
     )
+    if res.cochange_error:
+        print(f"  git history not read: {res.cochange_error.splitlines()[0]}")
     print("=" * 78)
     if not res.hits:
         print("  (no lexical/graph/co-change hits matched this task)")

@@ -1594,6 +1594,8 @@ class PrismMCPServer:
                 for h in focus_res.hits
             ],
         }
+        if focus_res.cochange_error:
+            meta["cochange_error"] = focus_res.cochange_error
         if fallback_reason:
             meta["fallback"] = fallback_reason
         return selected_reals, meta
