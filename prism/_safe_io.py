@@ -106,7 +106,10 @@ def safe_collect_source_files(
     allowed_filenames: frozenset[str] | set[str] = frozenset(),
     max_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
 ) -> tuple[dict[str, str], list[str]]:
-    """Safely collect regular UTF-8 source files from ``paths`` into ``(sources, unreadable_paths)``."""
+    """Safely collect regular UTF-8 source files from ``paths`` into ``(sources, unreadable_paths)``.
+
+    ``sources`` is keyed by path with ``/`` on every platform: imports are looked up that way.
+    """
     if isinstance(paths, (str, bytes, bytearray, Path)):
         raise ValueError("paths must be a sequence of path strings/Path objects, not a bare str/bytes/Path")
 
@@ -142,7 +145,7 @@ def safe_collect_source_files(
                 unreadable_paths.append(err)
             elif text is not None and inode_key is not None and inode_key not in seen_inodes:
                 seen_inodes.add(inode_key)
-                sources[str(p)] = text
+                sources[p.as_posix()] = text
         elif stat.S_ISDIR(st_root.st_mode):
             for root_dir, dirnames, filenames in os.walk(p, followlinks=False, onerror=_walk_err):
                 dirnames[:] = sorted(
@@ -168,7 +171,7 @@ def safe_collect_source_files(
                         unreadable_paths.append(err)
                     elif text is not None and inode_key is not None and inode_key not in seen_inodes:
                         seen_inodes.add(inode_key)
-                        sources[str(fp)] = text
+                        sources[fp.as_posix()] = text
         else:
             unreadable_paths.append(f"{raw_p} (not a regular file or directory)")
 
