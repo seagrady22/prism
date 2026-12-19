@@ -356,7 +356,7 @@ def _collect_blind_sources(
     for base in roots_to_scan:
         if not base.exists():
             continue
-        for fp in files_below(base):
+        for fp in files_below(base, lambda name: name.lower() in BLIND_EXCLUDE_DIRS or name.startswith(".")):
             if not fp.is_file() or fp.is_symlink():
                 continue
             rel = fp.relative_to(root).as_posix()

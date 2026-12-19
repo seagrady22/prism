@@ -102,3 +102,21 @@ def test_junction_pruning_logic_runs_on_every_platform(tmp_path: Path, monkeypat
         for fn in files
     ]
     assert found == ["real/ok.py"]
+
+
+@pytest.mark.parametrize(
+    "walk",
+    [
+        pytest.param(lambda root: skeleton._walk(root), id="map"),
+        pytest.param(lambda root: autocomplete._collect_blind_sources(root), id="autocomplete"),
+        pytest.param(lambda root: eidophone._iter_repo_files(root, None, 99), id="eidophone"),
+    ],
+)
+def test_a_walk_never_opens_a_folder_it_leaves_out(project: Path, monkeypatch: pytest.MonkeyPatch, walk: Callable[[Path], Any]) -> None:
+    """A node_modules can hold 20,000 files, and asking Windows about each of them takes seconds."""
+    (project / "node_modules" / "lib").mkdir(parents=True)
+    opened: list[str] = []
+    scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda folder: opened.append(str(folder)) or scandir(folder))
+    list(walk(project))
+    assert opened and not [folder for folder in opened if "node_modules" in folder]
