@@ -93,3 +93,37 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_abi.cpp)
     target_link_libraries(test_native_abi PRIVATE prism_native)
     add_test(NAME test_native_abi COMMAND test_native_abi)
 endif()
+
+if((PRISM_ENABLE_STAGE3 OR PRISM_ENABLE_STAGE4) AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ast_tape.cpp)
+    add_executable(test_ast_tape tests/test_ast_tape.cpp)
+    target_include_directories(test_ast_tape PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_compile_options(test_ast_tape PRIVATE -UNDEBUG -ffp-contract=off -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(test_ast_tape PRIVATE prism_native)
+    add_test(NAME test_ast_tape COMMAND test_ast_tape)
+endif()
+
+if(PRISM_ENABLE_STAGE4 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stage4_py.cpp)
+    add_executable(test_stage4_py tests/test_stage4_py.cpp)
+    target_include_directories(test_stage4_py PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_compile_options(test_stage4_py PRIVATE -UNDEBUG -ffp-contract=off -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(test_stage4_py PRIVATE prism_native)
+    add_test(NAME test_stage4_py COMMAND test_stage4_py)
+endif()
+
+if((PRISM_ENABLE_STAGE3 OR PRISM_ENABLE_STAGE4) AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ast_tape_oom.cpp)
+    add_executable(test_ast_tape_oom tests/test_ast_tape_oom.cpp)
+    target_include_directories(test_ast_tape_oom PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/kernels
+    )
+    target_compile_definitions(test_ast_tape_oom PRIVATE PRISM_TEST_OOM_HOOK=1)
+    target_compile_options(test_ast_tape_oom PRIVATE -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti)
+    add_test(NAME test_ast_tape_oom COMMAND test_ast_tape_oom)
+endif()

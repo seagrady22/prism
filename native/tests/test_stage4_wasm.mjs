@@ -90,7 +90,22 @@ assert.equal(ex.prism_extract_python_skeleton_raw(fArr, 1, sout), 0);
 assert.equal(dv().getUint32(sout + 12, true), 2);
 ex.prism_free_skel_batch(sout);
 
-// 4. Fail-closed parse_py_to_tape on bad.py returns PRISM_ERR_UNSUPPORTED (8)
+// 4. Parse -> Python import extraction in 0-import WASM
+const iout = ex.prism_alloc(OUT_SZ);
+mem().fill(0, iout, iout + OUT_SZ);
+dv().setUint32(iout, OUT_SZ, true);
+assert.equal(ex.prism_extract_py_imports_raw_batch(fArr, 2, iout, statP), 0);
+assert.equal(mem()[statP], 0);
+assert.equal(mem()[statP + 1], 1);
+assert.equal(dv().getUint32(iout + 12, true), 1);
+const iItemsP = dv().getUint32(iout + 8, true);
+const iStrBufP = dv().getUint32(iout + 16, true);
+const bOff = dv().getUint32(iItemsP + 4, true);
+const bLen = dv().getUint32(iItemsP + 8, true);
+assert.equal(dec.decode(mem().subarray(iStrBufP + bOff, iStrBufP + bOff + bLen)), "yaml");
+ex.prism_free_py_import_batch(iout);
+
+// 5. Fail-closed parse_py_to_tape on bad.py returns PRISM_ERR_UNSUPPORTED (8)
 //    Note: wasm32 LLVM C ABI passes 2-word PrismBytes structs by indirect pointer.
 function writePrismBytesStruct(p, l) {
   const sp = ex.prism_alloc(8);

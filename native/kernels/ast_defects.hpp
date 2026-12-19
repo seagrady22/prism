@@ -4344,11 +4344,12 @@ inline PrismStatus scan_python_defects_tape_one(
     return finalize_defect_batch(tape, 1u, 0u, false, raw, pool, out);
 }
 
-inline PrismStatus scan_python_defects_tape_batch(
+inline PrismStatus scan_python_defects_tape_batch_ex(
     const PrismAstTape* tapes,
     size_t tape_count,
     size_t max_findings,
-    PrismDefectBatchOut* out
+    PrismDefectBatchOut* out,
+    uint8_t* out_file_status
 ) noexcept {
     if (!out || out->struct_size < sizeof(PrismDefectBatchOut)) {
         return out ? PRISM_ERR_ABI_MISMATCH : PRISM_ERR_INVALID_ARG;
@@ -4357,6 +4358,9 @@ inline PrismStatus scan_python_defects_tape_batch(
     if (tape_count == 0) return PRISM_OK;
     if (tape_count > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
     if (!tapes) return PRISM_ERR_INVALID_ARG;
+    if (out_file_status) {
+        prism::rt::mem_set(out_file_status, 0, tape_count);
+    }
     Buf<DefectFindingRec> raw;
     Buf<uint8_t> pool;
     // Process files in sorted path order matching scan_python_defects
@@ -4371,16 +4375,38 @@ inline PrismStatus scan_python_defects_tape_batch(
             ByteSpan{tapes[a].path.ptr, tapes[a].path.len},
             ByteSpan{tapes[b].path.ptr, tapes[b].path.len}) < 0;
     });
+    bool any_depth_fallback = false;
     for (size_t oi = 0; oi < order.len; ++oi) {
         uint32_t fi = order.data[oi];
         TapeView tv;
         bool tv_oom = false;
         if (!tv.init(&tapes[fi], &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
         DefectFlow flow(tv, fi, raw, pool);
-        if (!flow.run_prescan()) return (flow.depth_exceeded && !flow.oom) ? PRISM_ERR_UNSUPPORTED : PRISM_ERR_NOMEM;
+        if (!flow.run_prescan()) {
+            if (flow.depth_exceeded && !flow.oom) {
+                if (out_file_status) {
+                    out_file_status[fi] = 1u;
+                    any_depth_fallback = true;
+                    continue;
+                }
+                return PRISM_ERR_UNSUPPORTED;
+            }
+            return PRISM_ERR_NOMEM;
+        }
         if (!flow.emit_all()) return PRISM_ERR_NOMEM;
     }
-    return finalize_defect_batch(tapes, tape_count, max_findings, true, raw, pool, out);
+    // Defer max_findings cap when any file fell back so caller merges/sorts/caps identically to pure Python.
+    size_t eff_cap = any_depth_fallback ? 0u : max_findings;
+    return finalize_defect_batch(tapes, tape_count, eff_cap, true, raw, pool, out);
+}
+
+inline PrismStatus scan_python_defects_tape_batch(
+    const PrismAstTape* tapes,
+    size_t tape_count,
+    size_t max_findings,
+    PrismDefectBatchOut* out
+) noexcept {
+    return scan_python_defects_tape_batch_ex(tapes, tape_count, max_findings, out, nullptr);
 }
 
 } // namespace prism::ast_def

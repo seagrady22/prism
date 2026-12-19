@@ -60,6 +60,8 @@ def _instrument_stage4(monkeypatch, lib):
         "defects_s3_tape": 0,
         "skel_s3_tape": 0,
         "posture": 0,
+        "imports_raw_batch": 0,
+        "imports_files_native": 0,
     }
     orig_d = lib.prism_scan_python_defects_raw_batch
     orig_sk = lib.prism_extract_python_skeleton_raw
@@ -67,6 +69,7 @@ def _instrument_stage4(monkeypatch, lib):
     orig_s3d = lib.prism_scan_python_defects_tape_batch
     orig_s3k = lib.prism_extract_python_skeleton_tape
     orig_po = lib.prism_assess_security_posture
+    orig_imp = getattr(lib, "prism_extract_py_imports_raw_batch", None)
 
     def wrap_d(files, file_count, max_findings, out, status_arr):
         counts["defects_raw_batch"] += 1
@@ -112,6 +115,14 @@ def _instrument_stage4(monkeypatch, lib):
     monkeypatch.setattr(lib, "prism_scan_python_defects_tape_batch", wrap_s3d)
     monkeypatch.setattr(lib, "prism_extract_python_skeleton_tape", wrap_s3k)
     monkeypatch.setattr(lib, "prism_assess_security_posture", wrap_po)
+    if orig_imp is not None:
+        def wrap_imp(files, file_count, out, status_arr):
+            counts["imports_raw_batch"] += 1
+            st = orig_imp(files, file_count, out, status_arr)
+            if st == _native_loader.PRISM_OK:
+                counts["imports_files_native"] += sum(1 for i in range(file_count) if status_arr[i] == 0)
+            return st
+        monkeypatch.setattr(lib, "prism_extract_py_imports_raw_batch", wrap_imp)
     return counts
 
 
@@ -426,3 +437,120 @@ def test_stage4_run_repo_xray_parity(monkeypatch, target, max_files):
     nat.pop("elapsed_ms", None)
     py.pop("elapsed_ms", None)
     assert nat == py
+
+
+def test_stage5_fuzz_regressions_and_depth_fallback(monkeypatch):
+    import sys
+    from prism.eidophone import build_code_graph
+
+    lib = _require_stage4()
+    counts = _instrument_stage4(monkeypatch, lib)
+
+    # 1) Unparse regressions found by Stage 5 differential fuzzer (NamedExpr ATOM prec + bool.attr space)
+    unp_cases = {
+        "pkg/walrus.py": (
+            "class C(B, k=(n := 0 + False)):\n"
+            "    def m(self, x=(k := 1 if 'x' else 'y'), y=(p := a @ 'b')):\n"
+            "        return (n := 1 if 'x' else 'y')\n"
+        ),
+        "pkg/bool_attr.py": (
+            "def f(a=True.attr, b=+False.attr):\n"
+            "    return b\n"
+        ),
+        "pkg/u_prefix.py": (
+            "def f(a=u'\\u00e9', b=U'\\u00e9', c=u'a' 'b', d='a' u'b'):\n"
+            "    return a\n"
+        ),
+    }
+    for path, src in unp_cases.items():
+        before_ok = counts["skel_raw_ok"]
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        nat = extract_python_skeleton(src, path)
+        assert counts["skel_raw_ok"] == before_ok + 1, f"{path} unexpectedly fell back"
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        py = extract_python_skeleton(src, path)
+        assert nat == py, f"{path}:\n  nat={nat}\n  py ={py}"
+
+    # 2) Lexer fail-closed regressions: BOM, indented backslash continuation, bare CR + noqa, PEP 701 <3.12
+    fb_cases = {
+        "pkg/bom_yaml.py": "\ufeffimport yaml\nyaml.load(x)\n",
+        "pkg/bs_ind.py": "def f():\n    x = 1\n  \\\n    return x\n",
+        "pkg/cr_noqa.py": "import yaml\ryaml.load(x)  # noqa: S506\r",
+        "pkg/deep_tar.py": "import tarfile\ndef f(x=" + "+".join(["1"] * 258) + "):\n    tarfile.open(x).extractall()\n",
+        "pkg/good_yaml.py": "import yaml\na = yaml.load(x)\nb = yaml.load(y)\n",
+    }
+    if sys.version_info < (3, 12):
+        fb_cases["pkg/pep701_cmt.py"] = "x = f'{a # c\n + 1}'\n"
+        fb_cases["pkg/pep701_bs.py"] = "x = f\"{'\\n'}\"\n"
+        fb_cases["pkg/pep701_q_st.py"] = "x = f'{'''a'''}'\n"
+
+    for cap in (1, 10):
+        monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+        nat_d = scan_python_defects(fb_cases, max_findings=cap)
+        last_st = counts["defects_last_statuses"][-1]
+        assert last_st["pkg/good_yaml.py"] == 0
+        assert last_st["pkg/deep_tar.py"] != 0
+        assert last_st["pkg/bom_yaml.py"] != 0
+        assert last_st["pkg/bs_ind.py"] != 0
+        assert last_st["pkg/cr_noqa.py"] != 0
+        if sys.version_info < (3, 12):
+            assert last_st["pkg/pep701_cmt.py"] != 0
+            assert last_st["pkg/pep701_bs.py"] != 0
+            assert last_st["pkg/pep701_q_st.py"] != 0
+        monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+        py_d = scan_python_defects(fb_cases, max_findings=cap)
+        assert nat_d == py_d, f"cap={cap}: nat={nat_d}\npy ={py_d}"
+
+    # 3) Direct extract_python_skeleton on BOM matches pure Python P identically
+    bom_py = "\ufeffimport sys\ndef f(): return 1\n"
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat_bom_sk = extract_python_skeleton(bom_py, "bom.py")
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    py_bom_sk = extract_python_skeleton(bom_py, "bom.py")
+    assert nat_bom_sk == py_bom_sk
+
+    # 4) Lazy _ast_cache: extract_llm_skeleton skips eager ast.parse() when Stage 4 C++20 is active
+    from prism.llm_anatomy import extract_llm_skeleton
+
+    cache: dict = {}
+    before_ok = counts["skel_raw_ok"]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    evs_nat = extract_llm_skeleton("def f(x: int) -> int:\n    return x\n", "lazy.py", reclassify_bands=False, _ast_cache=cache)
+    assert cache == {}, f"Expected lazy _ast_cache to stay empty under Stage 4, got {list(cache)}"
+    assert counts["skel_raw_ok"] == before_ok + 1
+    assert len(evs_nat) == 1
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    evs_py = extract_llm_skeleton("def f(x: int) -> int:\n    return x\n", "lazy.py", reclassify_bands=False, _ast_cache=cache)
+    assert "lazy.py" in cache and cache["lazy.py"] is not None
+    assert evs_nat == evs_py
+
+    # 5) Direct import-extractor parity + build_code_graph parity (assert native actually ran!)
+    from prism.eidophone import _extract_py_imports_ast, _extract_py_imports_batch_stage4_native
+
+    imp_cases = [
+        ("pkg/sub/__init__.py", "from . import mod\nfrom .. import top\nfrom . import *\nfrom ...out import x\n"),
+        ("pkg/ctrl.py", "try:\n    import a\nexcept Exception:\n    import b\nelse:\n    import c\nfinally:\n    import d\nmatch z:\n    case 1:\n        import e\n"),
+        ("pkg/bad_exc.py", "try:\n    import a\nexcept e := ValueError:\n    pass\n"),
+    ]
+    if sys.version_info >= (3, 11):
+        imp_cases.append(("pkg/star.py", "try:\n    import a\nexcept* ValueError:\n    import b\n"))
+    before_imp_calls = counts["imports_raw_batch"]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    nat_imps = _extract_py_imports_batch_stage4_native(imp_cases)
+    assert nat_imps is not None and counts["imports_raw_batch"] == before_imp_calls + 1
+    assert "pkg/bad_exc.py" not in nat_imps  # must fail closed natively
+    for rel, txt in imp_cases:
+        if rel in nat_imps:
+            assert nat_imps[rel] == _extract_py_imports_ast(txt, rel), f"import mismatch for {rel}"
+
+    before_imp_files = counts["imports_files_native"]
+    monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
+    g_nat = build_code_graph(REPO_ROOT / "prism", max_files=1000)
+    assert counts["imports_raw_batch"] >= before_imp_calls + 2
+    assert counts["imports_files_native"] > before_imp_files + 200
+    monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
+    g_py = build_code_graph(REPO_ROOT / "prism", max_files=1000)
+    assert g_nat.nodes == g_py.nodes
+    assert g_nat.directed_edges == g_py.directed_edges
+    assert g_nat.undirected_adj == g_py.undirected_adj
+    assert g_nat.test_to_src == g_py.test_to_src

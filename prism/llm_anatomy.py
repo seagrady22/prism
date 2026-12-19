@@ -578,11 +578,16 @@ def extract_llm_skeleton(
                 if path in _ast_cache:
                     tree = _ast_cache[path]
                 else:
-                    try:
-                        tree = ast.parse(source, filename=path)
-                    except (SyntaxError, ValueError):
-                        tree = None
-                    _ast_cache[path] = tree
+                    # Keep _ast_cache lazy when Stage 4 C++20 is loaded so extract_python_skeleton
+                    # hits native C++20 directly instead of eagerly paying Python ast.parse() up front.
+                    from prism._native_loader import get_stage4_lib
+
+                    if get_stage4_lib() is None:
+                        try:
+                            tree = ast.parse(source, filename=path)
+                        except (SyntaxError, ValueError):
+                            tree = None
+                        _ast_cache[path] = tree
             raw_evs = extract_skeleton(source, path, tree=tree)
         else:
             return ()

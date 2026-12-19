@@ -328,6 +328,77 @@ def _extract_py_imports_ast(txt: str, rel_posix: str) -> list[tuple[str, tuple[s
     return _extract_py_imports_from_tree(tree, rel_posix)
 
 
+def _extract_py_imports_batch_stage4_native(
+    py_items: Sequence[tuple[str, str]],
+) -> dict[str, list[tuple[str, tuple[str, ...]]]] | None:
+    """Batch-extract Python imports via Stage 4 C++20 parser; returns only files with status==0."""
+    if not py_items:
+        return None
+    import ctypes
+    from prism._native_loader import (
+        PRISM_OK,
+        PrismPyImportBatchOut,
+        PrismRawPyFileIn,
+        get_stage4_lib,
+        host_py_parse_flags,
+        make_prism_bytes,
+    )
+
+    lib = get_stage4_lib()
+    if lib is None or not hasattr(lib, "prism_extract_py_imports_raw_batch"):
+        return None
+    n = len(py_items)
+    hf = host_py_parse_flags()
+    raw_sz = ctypes.sizeof(PrismRawPyFileIn)
+    files_arr = (PrismRawPyFileIn * n)()
+    keep: list[Any] = []
+    enc_rels: list[str] = []
+    for rel, txt in py_items:
+        try:
+            pb, pk = make_prism_bytes(rel.encode("utf-8"))
+            sb, sk = make_prism_bytes(txt.encode("utf-8"))
+        except UnicodeEncodeError:
+            continue
+        k = len(enc_rels)
+        files_arr[k] = PrismRawPyFileIn(
+            struct_size=raw_sz, flags=hf, explicit_band_id=0, reserved=0, path=pb, src=sb
+        )
+        keep.append(pk)
+        keep.append(sk)
+        enc_rels.append(rel)
+    m = len(enc_rels)
+    if m == 0:
+        return None
+    status_arr = (ctypes.c_uint8 * m)()
+    out = PrismPyImportBatchOut(struct_size=ctypes.sizeof(PrismPyImportBatchOut))
+    st = lib.prism_extract_py_imports_raw_batch(files_arr, m, ctypes.byref(out), status_arr)
+    if st != PRISM_OK:
+        lib.prism_free_py_import_batch(ctypes.byref(out))
+        return None
+    result: dict[str, list[tuple[str, tuple[str, ...]]]] = {
+        enc_rels[k]: [] for k in range(m) if status_arr[k] == 0
+    }
+    try:
+        sbuf = out.str_buf
+        for i in range(out.count):
+            it = out.items[i]
+            rel = enc_rels[it.file_index]
+            if rel not in result:
+                continue
+            base = ctypes.string_at(sbuf + it.base_off, it.base_len).decode("utf-8") if it.base_len else ""
+            if it.subs_len:
+                subs_s = ctypes.string_at(sbuf + it.subs_off, it.subs_len).decode("utf-8")
+                subs = tuple(subs_s.split("\n"))
+            else:
+                subs = ()
+            result[rel].append((base, subs))
+    except (UnicodeDecodeError, IndexError):
+        return None
+    finally:
+        lib.prism_free_py_import_batch(ctypes.byref(out))
+    return result
+
+
 def _has_odd_backslashes(s: str, pos: int) -> bool:
     c = 0
     j = pos - 1
@@ -880,6 +951,31 @@ def build_code_graph(
         sym: next(iter(owners)) for sym, owners in swift_sym_owners.items() if len(owners) == 1
     }
 
+    py_tmp_sources: dict[str, str] = {}
+    native_py_imports: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+    py_batch_in: list[tuple[str, str]] = []
+    seen_py_rels: set[str] = set()
+    for fp, rel in (*zip(src_fps, nodes), *zip(test_fps, test_nodes)):
+        if fp.suffix.lower() != ".py" or rel in seen_py_rels:
+            continue
+        seen_py_rels.add(rel)
+        if _ast_cache is not None and rel in _ast_cache:
+            continue
+        if _sources_cache is not None and rel in _sources_cache:
+            txt = _sources_cache[rel]
+        else:
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            py_tmp_sources[rel] = txt
+        if "import" in txt and len(txt) <= _PY_IMPORT_AST_MAX_CHARS:
+            py_batch_in.append((rel, txt))
+    if py_batch_in:
+        got = _extract_py_imports_batch_stage4_native(py_batch_in)
+        if got is not None:
+            native_py_imports = got
+
     def _find_targets_for_file(fp: pathlib.Path, rel: str, self_idx: int | None) -> Counter[int]:
         hits: Counter[int] = Counter()
         suf = fp.suffix.lower()
@@ -887,9 +983,13 @@ def build_code_graph(
             if _ast_cache is not None and rel in _ast_cache:
                 cached_tree = _ast_cache[rel]
                 py_imps = _extract_py_imports_from_tree(cached_tree, rel) if cached_tree is not None else []
+            elif rel in native_py_imports:
+                py_imps = native_py_imports[rel]
             else:
                 if _sources_cache is not None and rel in _sources_cache:
                     txt = _sources_cache[rel]
+                elif rel in py_tmp_sources:
+                    txt = py_tmp_sources[rel]
                 else:
                     try:
                         txt = fp.read_text(encoding="utf-8", errors="replace")

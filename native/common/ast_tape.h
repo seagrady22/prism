@@ -453,6 +453,33 @@ PRISM_API PrismStatus prism_extract_python_skeleton_raw_batch(
 
 PRISM_API void prism_free_skel_batches(PrismSkelBatchOut* batches, size_t count);
 
+typedef struct PrismPyImportItem {
+    uint32_t file_index;
+    uint32_t base_off;
+    uint32_t base_len;
+    uint32_t subs_off; /* '\n'-joined candidate submodule names (may be empty) */
+    uint32_t subs_len;
+    uint32_t reserved;
+} PrismPyImportItem;
+
+typedef struct PrismPyImportBatchOut {
+    uint32_t struct_size;
+    uint32_t reserved;
+    PrismPyImportItem* items;
+    size_t count;
+    uint8_t* str_buf;
+    size_t str_len;
+} PrismPyImportBatchOut;
+
+PRISM_API PrismStatus prism_extract_py_imports_raw_batch(
+    const PrismRawPyFileIn* files,
+    size_t file_count,
+    PrismPyImportBatchOut* out,
+    uint8_t* out_file_status
+);
+
+PRISM_API void prism_free_py_import_batch(PrismPyImportBatchOut* out);
+
 PRISM_API PrismStatus prism_extract_ast_seam_edges_raw(
     const PrismRawPyFileIn* files,
     size_t file_count,

@@ -484,6 +484,28 @@ class PrismSeamEdgeBatchOut(ctypes.Structure):
     ]
 
 
+class PrismPyImportItem(ctypes.Structure):
+    _fields_ = [
+        ("file_index", ctypes.c_uint32),
+        ("base_off", ctypes.c_uint32),
+        ("base_len", ctypes.c_uint32),
+        ("subs_off", ctypes.c_uint32),
+        ("subs_len", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+    ]
+
+
+class PrismPyImportBatchOut(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("items", ctypes.POINTER(PrismPyImportItem)),
+        ("count", ctypes.c_size_t),
+        ("str_buf", ctypes.c_void_p),
+        ("str_len", ctypes.c_size_t),
+    ]
+
+
 class PrismRawPyFileIn(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -661,6 +683,18 @@ def _bind_signatures(lib: ctypes.CDLL, flags: int) -> None:
             ctypes.POINTER(ctypes.c_uint8),
         ]
         lib.prism_extract_ast_seam_edges_raw.restype = ctypes.c_int
+
+        if hasattr(lib, "prism_extract_py_imports_raw_batch") and hasattr(lib, "prism_free_py_import_batch"):
+            lib.prism_extract_py_imports_raw_batch.argtypes = [
+                ctypes.POINTER(PrismRawPyFileIn),
+                ctypes.c_size_t,
+                ctypes.POINTER(PrismPyImportBatchOut),
+                ctypes.POINTER(ctypes.c_uint8),
+            ]
+            lib.prism_extract_py_imports_raw_batch.restype = ctypes.c_int
+
+            lib.prism_free_py_import_batch.argtypes = [ctypes.POINTER(PrismPyImportBatchOut)]
+            lib.prism_free_py_import_batch.restype = None
 
 
 def _load_once() -> tuple[Optional[ctypes.CDLL], Optional[ctypes.CDLL], Optional[ctypes.CDLL]]:

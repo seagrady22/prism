@@ -44,6 +44,7 @@ enum PyNodeFlags : uint16_t {
     PYF_EVAL_ANN_ERR = 1u << 12,
     PYF_IS_DOCSTRING = 1u << 13,
     PYF_RAW_STR_QUOTED = 1u << 14,
+    PYF_CONST_U_PREFIX = 1u << 15,
 };
 
 struct PyEdge {
@@ -1166,7 +1167,7 @@ struct Parser {
             if (!ok()) return false;
             Buf<PyEdge> hes;
             if (!at(TokKind::COLON)) {
-                uint32_t ty = parse_named_expr();
+                uint32_t ty = parse_expr_no_walrus();
                 if (!ok()) return false;
                 if (!push_edge(hes, ty, PRISM_ROLE_EXC_TYPE)) return false;
                 if (accept(TokKind::KW_AS)) {
@@ -2197,6 +2198,7 @@ struct Parser {
     uint32_t parse_concat_strings() noexcept {
         uint32_t ln = cur().line, eln = cur().end_line;
         bool is_bytes = (cur().kind == TokKind::BYTES);
+        bool first_is_u = (cur().kind == TokKind::STRING && (cur().flags & 8u) != 0u);
         bool has_fstr = false;
         Buf<uint8_t> flat;
         Buf<PyEdge> jparts;
@@ -2249,7 +2251,7 @@ struct Parser {
         }
         uint32_t c = new_node(PRISM_AST_CONSTANT, ln, eln);
         if (!ok() || !A.set_s1(c, ByteSpan{flat.data, flat.len})) { fail(PRISM_ERR_NOMEM); return PRISM_NONE_U32; }
-        A.nodes.data[c].flags |= is_bytes ? PYF_CONST_BYTES : PYF_CONST_STR;
+        A.nodes.data[c].flags |= is_bytes ? PYF_CONST_BYTES : static_cast<uint16_t>(PYF_CONST_STR | (first_is_u ? PYF_CONST_U_PREFIX : 0u));
         return c;
     }
 

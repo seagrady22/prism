@@ -266,7 +266,6 @@ struct LexResult {
     Buf<uint32_t> noqa_s506_lines;
     Buf<uint8_t> code_no_comments;
     bool has_code_no_comments = false;
-    bool bom_stripped = false;
 
     ByteSpan token_src(ByteSpan src, const Token& t) const noexcept {
         return ByteSpan{src.ptr + t.src_start, static_cast<size_t>(t.src_end - t.src_start)};
@@ -294,6 +293,7 @@ struct Lexer {
     bool is_eval_mode = false;
     bool eval_seen_first_tok = false;
     bool allow_pep701 = true;
+    bool has_bare_cr = false;
     LexResult& out;
 
     Lexer(ByteSpan s, bool eval_mode, bool w_noqa, bool w_strip, LexResult& r, bool pep701 = true) noexcept
@@ -358,6 +358,7 @@ struct Lexer {
         if (pos < len && src[pos] == '\r') {
             ++pos;
             if (pos < len && src[pos] == '\n') ++pos;
+            else has_bare_cr = true;
         } else if (pos < len && src[pos] == '\n') {
             ++pos;
         }
@@ -442,8 +443,9 @@ struct Lexer {
         }
     }
 
-    PrismStatus scan_normal_string(uint32_t s0, uint32_t l0, uint8_t q, bool is_triple, bool is_raw, bool is_bytes) noexcept {
+    PrismStatus scan_normal_string(uint32_t s0, uint32_t l0, uint8_t q, bool is_triple, bool is_raw, bool is_bytes, bool is_lower_u = false) noexcept {
         Buf<uint8_t> buf;
+        const uint16_t u_fl = is_lower_u ? 8u : 0u;
         while (pos < len) {
             uint8_t c = src[pos];
             if (is_triple) {
@@ -451,11 +453,12 @@ struct Lexer {
                     pos += 3u;
                     uint32_t voff = 0, vlen = 0;
                     if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
-                    uint16_t fl = static_cast<uint16_t>((is_triple ? 2u : 0u) | (is_raw ? 4u : 0u));
+                    uint16_t fl = static_cast<uint16_t>((is_triple ? 2u : 0u) | (is_raw ? 4u : 0u) | u_fl);
                     return emit(is_bytes ? TokKind::BYTES : TokKind::STRING, s0, static_cast<uint32_t>(pos), l0, line, 0, fl, voff, vlen)
                         ? PRISM_OK : PRISM_ERR_NOMEM;
                 }
                 if (c == '\r' || c == '\n') {
+                    if (fstr_stack.len > 0 && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                     advance_newline();
                     if (!buf.push('\n')) return PRISM_ERR_NOMEM;
                     continue;
@@ -465,13 +468,14 @@ struct Lexer {
                     ++pos;
                     uint32_t voff = 0, vlen = 0;
                     if (!append_pool(buf.data, buf.len, &voff, &vlen)) return PRISM_ERR_NOMEM;
-                    uint16_t fl = static_cast<uint16_t>(is_raw ? 4u : 0u);
+                    uint16_t fl = static_cast<uint16_t>((is_raw ? 4u : 0u) | u_fl);
                     return emit(is_bytes ? TokKind::BYTES : TokKind::STRING, s0, static_cast<uint32_t>(pos), l0, line, 0, fl, voff, vlen)
                         ? PRISM_OK : PRISM_ERR_NOMEM;
                 }
                 if (c == '\r' || c == '\n') return PRISM_ERR_UNSUPPORTED;
             }
             if (c == '\\') {
+                if (fstr_stack.len > 0 && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                 ++pos;
                 if (pos >= len) return PRISM_ERR_UNSUPPORTED;
                 if (is_raw) {
@@ -531,6 +535,7 @@ struct Lexer {
                         ? PRISM_OK : PRISM_ERR_NOMEM;
                 }
                 if (c == '\r' || c == '\n') {
+                    if (fstr_stack.len > 1u && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                     advance_newline();
                     if (!buf.push('\n')) return PRISM_ERR_NOMEM;
                     continue;
@@ -720,11 +725,9 @@ struct Lexer {
         if (!validate_utf8_no_surrogates(ByteSpan{src, len})) return PRISM_ERR_UNSUPPORTED;
         if (!indent_stack.push(0u)) return PRISM_ERR_NOMEM;
 
-        // Skip leading UTF-8 BOM in module mode only (matches Python ast.parse on utf-8-sig files,
-        // while eval-mode annotation strings preserve and reject U+FEFF like CPython).
-        if (!is_eval_mode && len >= 3u && src[0] == 0xEFu && src[1] == 0xBBu && src[2] == 0xBFu) {
-            pos = 3u;
-            out.bom_stripped = true;
+        // Reject leading UTF-8 BOM to match CPython ast.parse(str) (extract_skeleton strips BOM before entry).
+        if (len >= 3u && src[0] == 0xEFu && src[1] == 0xBBu && src[2] == 0xBFu) {
+            return PRISM_ERR_UNSUPPORTED;
         }
         if (len > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
 
@@ -797,6 +800,7 @@ struct Lexer {
                     continue;
                 }
                 if (c == '\\' && pos + 1u < len && (src[pos + 1u] == '\n' || src[pos + 1u] == '\r')) {
+                    if (col > 0u) return PRISM_ERR_UNSUPPORTED;
                     ++pos;
                     advance_newline();
                     continue;
@@ -838,6 +842,7 @@ struct Lexer {
 
             // Comment
             if (c == '#') {
+                if (fstr_stack.len > 0 && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                 while (pos < len && src[pos] != '\n' && src[pos] != '\r') ++pos;
                 PrismStatus st = record_comment(s0, static_cast<uint32_t>(pos), l0);
                 if (st != PRISM_OK) return st;
@@ -846,6 +851,7 @@ struct Lexer {
 
             // Backslash line continuation
             if (c == '\\') {
+                if (fstr_stack.len > 0 && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                 ++pos;
                 if (pos >= len || (src[pos] != '\r' && src[pos] != '\n')) return PRISM_ERR_UNSUPPORTED;
                 advance_newline();
@@ -854,6 +860,7 @@ struct Lexer {
 
             // Newline
             if (c == '\r' || c == '\n') {
+                if (fstr_stack.len > 0 && !allow_pep701) return PRISM_ERR_UNSUPPORTED;
                 advance_newline();
                 if (paren_depth == 0 && (fstr_stack.len == 0)) {
                     if (saw_non_ws_on_logical_line && !is_eval_mode) {
@@ -891,10 +898,7 @@ struct Lexer {
                     bool is_triple = (p + 2u < len && src[p + 1u] == q && src[p + 2u] == q);
                     if (!allow_pep701 && fstr_stack.len > 0) {
                         for (size_t fi = 0; fi < fstr_stack.len; ++fi) {
-                            if (fstr_stack.data[fi].quote == q && fstr_stack.data[fi].is_triple == (is_triple ? 1u : 0u)) {
-                                return PRISM_ERR_UNSUPPORTED;
-                            }
-                            if (!is_triple && fstr_stack.data[fi].quote == q && !fstr_stack.data[fi].is_triple) {
+                            if (fstr_stack.data[fi].quote == q && (!fstr_stack.data[fi].is_triple || is_triple)) {
                                 return PRISM_ERR_UNSUPPORTED;
                             }
                         }
@@ -915,7 +919,7 @@ struct Lexer {
                         if (!emit(TokKind::FSTRING_START, s0, static_cast<uint32_t>(pos), l0, l0, 0, fl)) return PRISM_ERR_NOMEM;
                         continue;
                     }
-                    PrismStatus st = scan_normal_string(s0, l0, q, is_triple, is_raw, is_bytes);
+                    PrismStatus st = scan_normal_string(s0, l0, q, is_triple, is_raw, is_bytes, is_u && src[s0] == 'u');
                     if (st != PRISM_OK) return st;
                     continue;
                 }
@@ -1052,6 +1056,12 @@ struct Lexer {
         }
         if (!emit(TokKind::ENDMARKER, static_cast<uint32_t>(len), static_cast<uint32_t>(len), line, line)) {
             return PRISM_ERR_NOMEM;
+        }
+
+        // Pure-Python strip_py_comments / _comment_noqa_s506_lines use io.StringIO(src),
+        // which does not split bare CR line endings; fail closed to match P identically.
+        if (has_bare_cr && (want_strip_comments || want_noqa)) {
+            return PRISM_ERR_UNSUPPORTED;
         }
 
         // Materialize comment-stripped source buffer (preserving exact Unicode column count with ASCII spaces)

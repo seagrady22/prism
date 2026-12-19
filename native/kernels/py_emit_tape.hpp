@@ -599,6 +599,7 @@ struct TapeEmitter {
                     return append_u64_dec(buf, v) ? PRISM_OK : PRISM_ERR_NOMEM;
                 }
                 if (n.flags & PYF_CONST_STR) {
+                    if ((n.flags & PYF_CONST_U_PREFIX) && !buf.push('u')) return PRISM_ERR_NOMEM;
                     return append_py_str_repr_exact(buf, A.str(n.s1_off, n.s1_len)) ? PRISM_OK : PRISM_ERR_NOMEM;
                 }
                 if (n.flags & PYF_CONST_BYTES) {
@@ -609,9 +610,9 @@ struct TapeEmitter {
             case PRISM_AST_ATTRIBUTE: {
                 uint32_t v = first_role_child(A, nid, PRISM_ROLE_VALUE);
                 if (v == PRISM_NONE_U32) return PRISM_ERR_UNSUPPORTED;
-                // CPython puts a space between an int literal and `.attr`: `1 .real`
+                // CPython puts a space between an int/bool literal and `.attr`: `1 .real`, `True .attr`
                 const PyNode& vn = A.nodes.data[v];
-                bool space_int = (vn.kind == PRISM_AST_CONSTANT && (vn.flags & PYF_CONST_INT));
+                bool space_int = (vn.kind == PRISM_AST_CONSTANT && (vn.flags & (PYF_CONST_INT | PYF_CONST_TRUE | PYF_CONST_FALSE)));
                 PrismStatus st = unparse_node(A, v, 16, buf, d + 1);
                 if (st != PRISM_OK) return st;
                 if (space_int && !buf.push(' ')) return PRISM_ERR_NOMEM;
@@ -848,10 +849,10 @@ struct TapeEmitter {
             }
             case PRISM_AST_NAMED_EXPR: {
                 if (!buf.push('(')) return PRISM_ERR_NOMEM;
-                PrismStatus st = unparse_node(A, first_role_child(A, nid, PRISM_ROLE_TARGET), 0, buf, d + 1);
+                PrismStatus st = unparse_node(A, first_role_child(A, nid, PRISM_ROLE_TARGET), 16, buf, d + 1);
                 if (st != PRISM_OK) return st;
                 if (!str_append_cstr(buf, " := ")) return PRISM_ERR_NOMEM;
-                st = unparse_node(A, first_role_child(A, nid, PRISM_ROLE_VALUE), 0, buf, d + 1);
+                st = unparse_node(A, first_role_child(A, nid, PRISM_ROLE_VALUE), 16, buf, d + 1);
                 if (st != PRISM_OK) return st;
                 return buf.push(')') ? PRISM_OK : PRISM_ERR_NOMEM;
             }
@@ -1006,7 +1007,7 @@ struct TapeEmitter {
         if (n.kind == PRISM_AST_CONSTANT) {
             uint16_t type_tag = static_cast<uint16_t>(n.flags & (PYF_CONST_NONE | PYF_CONST_TRUE | PYF_CONST_FALSE |
                                                                   PYF_CONST_INT | PYF_CONST_FLOAT | PYF_CONST_COMPLEX |
-                                                                  PYF_CONST_STR | PYF_CONST_BYTES | PYF_CONST_ELLIPSIS));
+                                                                  PYF_CONST_STR | PYF_CONST_BYTES | PYF_CONST_ELLIPSIS | PYF_CONST_U_PREFIX));
             if (!str_append_u32_dec(buf, type_tag) || !buf.push(':')) return PRISM_ERR_NOMEM;
             if (n.flags & PYF_CONST_INT) {
                 uint64_t v = 0;

@@ -90,6 +90,9 @@ if [ -x "$WASM_CXX" ] && [ -x "$WASM_LD" ]; then
     "${WASM_OBJS[@]}" -o "$BUILD/wasm/prism_native.wasm"
   if command -v node >/dev/null 2>&1; then
     node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const imp=WebAssembly.Module.imports(m);if(imp.length!==0){console.error("WASM imports must be empty:",imp);process.exit(1);}' "$BUILD/wasm/prism_native.wasm"
+    if [ "$STAGE4_MODE" = "1" ] && [ -f "$ROOT/tests/test_stage4_wasm.mjs" ]; then
+      node "$ROOT/tests/test_stage4_wasm.mjs" "$BUILD/wasm/prism_native.wasm"
+    fi
   elif [ "$REQUIRE_WASM" = "1" ]; then
     echo "ERROR: PRISM_REQUIRE_WASM=1 but node not found; cannot verify 0-import WASM check" >&2
     exit 1
@@ -106,3 +109,40 @@ else
 fi
 
 ls -lh "$BUILD/release/libprism_native.$EXT" "$BUILD/asan/libprism_native.$EXT" "$BUILD/tsan/libprism_native.$EXT"
+
+if [ "$STAGE3_MODE" = "1" ] || [ "$STAGE4_MODE" = "1" ]; then
+  echo "[5/5] Building & running instrumented C++ tests ({release,asan,tsan}) ..."
+  rm -rf "$BUILD/tests"
+  mkdir -p "$BUILD/tests"
+  TEST_COMMON=(-std=c++20 -UNDEBUG -ffp-contract=off -Wall -Wextra -Wpedantic -Werror -I"$ROOT/common" -I"$ROOT/include")
+  run_instr_test() {
+    local tname="$1"
+    local tsrc="$ROOT/tests/${tname}.cpp"
+    for cfg in release asan tsan; do
+      local extra=()
+      case "$cfg" in
+        release) extra=(-O2) ;;
+        asan)    extra=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer) ;;
+        tsan)    extra=(-O1 -g -fsanitize=thread -fno-omit-frame-pointer) ;;
+      esac
+      local bin="$BUILD/tests/${tname}_${cfg}"
+      "$CXX" "${TEST_COMMON[@]}" "${extra[@]}" "$tsrc" \
+        -L"$BUILD/$cfg" -Wl,-rpath,"$BUILD/$cfg" -lprism_native -o "$bin"
+      "$bin"
+    done
+  }
+  if [ -f "$ROOT/tests/test_ast_tape.cpp" ]; then
+    run_instr_test test_ast_tape
+  fi
+  if [ "$STAGE4_MODE" = "1" ] && [ -f "$ROOT/tests/test_stage4_py.cpp" ]; then
+    run_instr_test test_stage4_py
+  fi
+  if [ -f "$ROOT/tests/test_ast_tape_oom.cpp" ]; then
+    "$CXX" "${TEST_COMMON[@]}" -O2 -fno-exceptions -fno-rtti -I"$ROOT/kernels" \
+      -DPRISM_TEST_OOM_HOOK=1 "$ROOT/tests/test_ast_tape_oom.cpp" -o "$BUILD/tests/test_ast_tape_oom_release"
+    "$BUILD/tests/test_ast_tape_oom_release"
+    "$CXX" "${TEST_COMMON[@]}" -O1 -g -fno-exceptions -fno-rtti -fsanitize=address,undefined -fno-omit-frame-pointer \
+      -I"$ROOT/kernels" -DPRISM_TEST_OOM_HOOK=1 "$ROOT/tests/test_ast_tape_oom.cpp" -o "$BUILD/tests/test_ast_tape_oom_asan"
+    "$BUILD/tests/test_ast_tape_oom_asan"
+  fi
+fi

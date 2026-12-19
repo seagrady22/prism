@@ -47,10 +47,9 @@ int main() {
     assert((info.flags & PRISM_ABI_FLAG_NO_EXCEPTIONS) != 0u);
     assert((info.flags & PRISM_ABI_FLAG_LIBC_ONLY) != 0u);
 
-    // 2. Syntax coverage: BOM, CRLF/CR, PEP 701 f-strings, match/case, except*, PEP 695, multiline decorators, parenthesized with
+    // 2. Syntax coverage: CRLF/CR, PEP 701 f-strings, match/case, except*, PEP 695, multiline decorators, parenthesized with
     size_t nc = 0;
     const std::string kitchen_sink =
-        "\xEF\xBB\xBF"
         "\"\"\"Module doc\r\nsecond\"\"\"\r\n"
         "from __future__ import annotations\r"
         "import os, yaml  # unicode comment: \xC3\xA9\xE2\x9C\x93\n"
@@ -184,9 +183,10 @@ int main() {
     assert(eout.items[0].src_ev_idx == 0 && eout.items[0].dst_ev_idx == 1);
     prism_free_seam_batch(&eout);
 
-    // 9. Deep 257-term expr in tarfile file (both def default and `with` ctx) returns PRISM_ERR_UNSUPPORTED (not PRISM_ERR_NOMEM)
+    // 9. Tarfile depth_exceeded (>256 nested expr) must fall back PER-FILE (never poison batch or truncate sibling findings)
     {
         const std::string deep_path = "pkg/deep_tar.py";
+        const std::string good_path = "pkg/good_def.py";
         std::string deep_expr;
         for (int i = 0; i < 257; ++i) deep_expr += "1+";
         deep_expr += "1";
@@ -200,10 +200,26 @@ int main() {
             PrismDefectBatchOut dd{};
             dd.struct_size = sizeof(dd);
             PrismStatus rc = prism_scan_python_defects_raw_batch(&df, 1, 20, &dd, dst);
-            assert(rc == PRISM_ERR_UNSUPPORTED);
+            assert(rc == PRISM_OK);
+            assert(dst[0] == 1u);
             assert(dd.items == nullptr && dd.count == 0);
             prism_free_defect_batch(&dd);
         }
+        // 2-file batch with max_findings=1: good file has 2 findings; deep_tar falls back so cap MUST be deferred!
+        const std::string good_src = "import yaml\na = yaml.load(x)\nb = yaml.load(y)\n";
+        PrismRawPyFileIn bf[2]{
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0, 0, bs(good_path), bs(good_src)},
+            {RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0, 0, bs(deep_path), bs(cases[0])},
+        };
+        uint8_t bst[2]{9, 9};
+        PrismDefectBatchOut bd{};
+        bd.struct_size = sizeof(bd);
+        assert(prism_scan_python_defects_raw_batch(bf, 2, 1, &bd, bst) == PRISM_OK);
+        assert(bst[0] == 0u && bst[1] == 1u);
+        assert(bd.count == 2u);
+        assert(bd.items[0].file_index == 0u && bd.items[1].file_index == 0u);
+        assert(bd.items[0].line == 2u && bd.items[1].line == 3u);
+        prism_free_defect_batch(&bd);
     }
 
     // 10. eval-mode leading/trailing whitespace, comment, form-feed, BOM, backslash parity (matches CPython ast.parse(..., mode="eval"))
@@ -215,18 +231,80 @@ int main() {
             "def f(x: '  \\fint'): return x\n",
             "def f(x: 'int\\n  #c\\n'): return x\n",
             "def f(x: 'int\\n\\f'): return x\n",
-            "def f(x: '\\tint'): return x\n", // fails closed via eval_ann fallback
         };
-        for (int i = 0; i < 6; ++i) {
+        for (size_t i = 0; i < sizeof(ok_eval) / sizeof(ok_eval[0]); ++i) {
             assert(parse_check("ev.py", ok_eval[i], PRISM_PARSE_FLAG_DEFECTS) == PRISM_OK);
         }
         // IndentationError / BOM / backslash-at-line-start cases MUST fail closed
+        const char* bad_eval_tab = "def f(x: '\\tint'): return x\n";
         assert(parse_check("ev_bad1.py", "def f(x: '\\n int'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
         assert(parse_check("ev_bad2.py", "def f(x: '#c\\n\\tint'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
-        assert(parse_check("ev_bad3.py", ok_eval[6], PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("ev_bad3.py", bad_eval_tab, PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
         assert(parse_check("ev_bad4.py", "def f(x: 'int\\n  '): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
         assert(parse_check("ev_bad5.py", "def f(x: '\\\\\\n int'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
         assert(parse_check("ev_bad6.py", "def f(x: '\\ufeffint'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+    }
+
+    // 10b. Stage 5 fuzz regressions: leading BOM, indented backslash continuation, bare CR + noqa, PEP 701 <3.12, imports extractor
+    {
+        assert(parse_check("bom.py", "\xEF\xBB\xBFx = 1\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("bom.py", "\xEF\xBB\xBFx = 1\n", PRISM_PARSE_FLAG_SKELETON) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("bs_ind.py", "def f():\n    x = 1\n  \\\n    return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("bs_ind0.py", "  \\\nx = 1\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("cr_noqa.py", "import yaml\ryaml.load(x)  # noqa: S506\r", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("pep701_cmt.py", "x = f'{a # c\n + 1}'\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY310) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("pep701_bs.py", "x = f\"{'\\n'}\"\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY310) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("pep701_nl.py", "x = f'{a\n + 1}'\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY311) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("pep701_q_st.py", "x = f'{'''a'''}'\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY311) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("pep701_q_ts.py", "x = f'''{'a'}'''\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY311) == PRISM_OK);
+        assert(parse_check("pep701_ok12.py", "x = f'{a # c\n + 1}'\n", PRISM_PARSE_FLAG_DEFECTS | PRISM_PARSE_FLAG_MAX_PY312) == PRISM_OK);
+        assert(parse_check("exc_walrus.py", "try:\n    pass\nexcept e := ValueError:\n    pass\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+
+        const std::string ip0 = "pkg/sub/mod.py";
+        const std::string isrc0 =
+            "import os, sys as s\n"
+            "from ..core import util, helper as h\n"
+            "from . import sibling\n"
+            "from ....deep import root_mod\n"
+            "from . import *\n"
+            "def f():\n"
+            "    from json import loads\n";
+        const std::string ip1 = "pkg/ctrl.py";
+        const std::string isrc1 =
+            "try:\n    import a\nexcept* ValueError:\n    import b\nelse:\n    import c\nfinally:\n    import d\n"
+            "match x:\n    case 1:\n        import e\n";
+        const std::string ip2 = "pkg/bad.py";
+        const std::string isrc2 = "def (:\n";
+        PrismRawPyFileIn ifi[3]{
+            {RFSZ, 0u, 0u, 0u, bs(ip0), bs(isrc0)},
+            {RFSZ, 0u, 0u, 0u, bs(ip1), bs(isrc1)},
+            {RFSZ, 0u, 0u, 0u, bs(ip2), bs(isrc2)},
+        };
+        PrismPyImportBatchOut ib{};
+        ib.struct_size = sizeof(ib);
+        uint8_t ist[3]{9, 9, 9};
+        assert(prism_extract_py_imports_raw_batch(ifi, 3, &ib, ist) == PRISM_OK);
+        assert(ist[0] == 0u && ist[1] == 0u && ist[2] == 1u);
+        assert(ib.count == 12u);
+        assert(ib.items[0].file_index == 0u && slice(ib.str_buf, ib.items[0].base_off, ib.items[0].base_len) == "os");
+        assert(ib.items[1].file_index == 0u && slice(ib.str_buf, ib.items[1].base_off, ib.items[1].base_len) == "sys");
+        assert(ib.items[2].file_index == 0u && slice(ib.str_buf, ib.items[2].base_off, ib.items[2].base_len) == "pkg.core");
+        assert(slice(ib.str_buf, ib.items[2].subs_off, ib.items[2].subs_len) == "pkg.core.util\npkg.core.helper");
+        assert(ib.items[3].file_index == 0u && slice(ib.str_buf, ib.items[3].base_off, ib.items[3].base_len) == "pkg.sub");
+        assert(slice(ib.str_buf, ib.items[3].subs_off, ib.items[3].subs_len) == "pkg.sub.sibling");
+        assert(ib.items[4].file_index == 0u && slice(ib.str_buf, ib.items[4].base_off, ib.items[4].base_len) == "deep");
+        assert(slice(ib.str_buf, ib.items[4].subs_off, ib.items[4].subs_len) == "deep.root_mod");
+        assert(ib.items[5].file_index == 0u && slice(ib.str_buf, ib.items[5].base_off, ib.items[5].base_len) == "pkg.sub");
+        assert(ib.items[5].subs_len == 0u);
+        assert(ib.items[6].file_index == 0u && slice(ib.str_buf, ib.items[6].base_off, ib.items[6].base_len) == "json");
+        assert(slice(ib.str_buf, ib.items[6].subs_off, ib.items[6].subs_len) == "json.loads");
+        // LIFO stack order for try/except*/else/finally/match: match case runs before try's finalbody->handler->orelse->body
+        assert(ib.items[7].file_index == 1u && slice(ib.str_buf, ib.items[7].base_off, ib.items[7].base_len) == "e");
+        assert(ib.items[8].file_index == 1u && slice(ib.str_buf, ib.items[8].base_off, ib.items[8].base_len) == "d");
+        assert(ib.items[9].file_index == 1u && slice(ib.str_buf, ib.items[9].base_off, ib.items[9].base_len) == "b");
+        assert(ib.items[10].file_index == 1u && slice(ib.str_buf, ib.items[10].base_off, ib.items[10].base_len) == "c");
+        assert(ib.items[11].file_index == 1u && slice(ib.str_buf, ib.items[11].base_off, ib.items[11].base_len) == "a");
+        prism_free_py_import_batch(&ib);
     }
 
     // 11. ABI mismatch & null checks
