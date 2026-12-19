@@ -340,8 +340,10 @@ def test_stage4_adversarial_unparse_syntax_dump_and_ann(monkeypatch):
         monkeypatch.delenv("PRISM_DISABLE_NATIVE", raising=False)
         nat = extract_python_skeleton(src, path)
         assert counts["skel_raw_ok"] == before_ok + 1, f"{path} unexpectedly fell back!"
+        after_nat_ok = counts["skel_raw_ok"]
         monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
         py = extract_python_skeleton(src, path)
+        assert counts["skel_raw_ok"] == after_nat_ok, f"PRISM_DISABLE_NATIVE=1 failed to disable Stage 4 on {path}"
         assert nat == py, f"{path}:\n  nat={nat}\n  py ={py}"
 
     # 2) Invalid syntax that Stage 4 previously silently accepted MUST fail closed (status != 0)
@@ -390,8 +392,14 @@ def test_stage4_adversarial_unparse_syntax_dump_and_ann(monkeypatch):
     assert st_def["pkg/elif_cplx.py"] == 0
     assert st_def["pkg/elif_async_comp.py"] == 0
     assert st_def["pkg/elif_ann_paren.py"] == 0
+    # Eval-mode annotation edge cases intentionally fail closed per-file to pure Python.
+    assert st_def["pkg/ann_ws.py"] != 0
+    if sys.version_info >= (3, 14):
+        assert st_def["pkg/ann_tstr.py"] != 0
+    before_def_calls = counts["defects_raw_batch"]
     monkeypatch.setenv("PRISM_DISABLE_NATIVE", "1")
     py_d = scan_python_defects(def_cases, max_findings=50)
+    assert counts["defects_raw_batch"] == before_def_calls, "PRISM_DISABLE_NATIVE=1 failed to disable Stage 4 defects"
     assert nat_d == py_d, f"nat={nat_d}\npy ={py_d}"
 
 

@@ -183,7 +183,51 @@ int main() {
     assert(eout.items[0].src_ev_idx == 0 && eout.items[0].dst_ev_idx == 1);
     prism_free_seam_batch(&eout);
 
-    // 9. ABI mismatch & null checks
+    // 9. Deep 257-term expr in tarfile file (both def default and `with` ctx) returns PRISM_ERR_UNSUPPORTED (not PRISM_ERR_NOMEM)
+    {
+        std::string deep_expr;
+        for (int i = 0; i < 257; ++i) deep_expr += "1+";
+        deep_expr += "1";
+        std::string cases[2]{
+            "import tarfile\ndef f(x=" + deep_expr + "):\n    tarfile.open(x).extractall()\n",
+            "import tarfile\nwith (" + deep_expr + "):\n    tarfile.open(x).extractall()\n",
+        };
+        for (int ci = 0; ci < 2; ++ci) {
+            PrismRawPyFileIn df{RFSZ, PRISM_PARSE_FLAG_DEFECTS, 0, 0, bs("pkg/deep_tar.py"), bs(cases[ci])};
+            uint8_t dst[1]{9};
+            PrismDefectBatchOut dd{};
+            dd.struct_size = sizeof(dd);
+            PrismStatus rc = prism_scan_python_defects_raw_batch(&df, 1, 20, &dd, dst);
+            assert(rc == PRISM_ERR_UNSUPPORTED);
+            assert(dd.items == nullptr && dd.count == 0);
+            prism_free_defect_batch(&dd);
+        }
+    }
+
+    // 10. eval-mode leading/trailing whitespace, comment, form-feed, BOM, backslash parity (matches CPython ast.parse(..., mode="eval"))
+    {
+        const char* ok_eval[] = {
+            "def f(x: ' #c\\nint'): return x\n",
+            "def f(x: '  \\nint'): return x\n",
+            "def f(x: '\\fint'): return x\n",
+            "def f(x: '  \\fint'): return x\n",
+            "def f(x: 'int\\n  #c\\n'): return x\n",
+            "def f(x: 'int\\n\\f'): return x\n",
+            "def f(x: '\\tint'): return x\n", // fails closed via eval_ann fallback
+        };
+        for (int i = 0; i < 6; ++i) {
+            assert(parse_check("ev.py", ok_eval[i], PRISM_PARSE_FLAG_DEFECTS) == PRISM_OK);
+        }
+        // IndentationError / BOM / backslash-at-line-start cases MUST fail closed
+        assert(parse_check("ev_bad1.py", "def f(x: '\\n int'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("ev_bad2.py", "def f(x: '#c\\n\\tint'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("ev_bad3.py", ok_eval[6], PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("ev_bad4.py", "def f(x: 'int\\n  '): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("ev_bad5.py", "def f(x: '\\\\\\n int'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+        assert(parse_check("ev_bad6.py", "def f(x: '\\ufeffint'): return x\n", PRISM_PARSE_FLAG_DEFECTS) == PRISM_ERR_UNSUPPORTED);
+    }
+
+    // 11. ABI mismatch & null checks
     PrismDefectBatchOut bad_out{};
     assert(prism_scan_python_defects_raw_batch(files, 1, 10, &bad_out, status) == PRISM_ERR_ABI_MISMATCH);
     PrismRawPyFileIn bad_fin{};

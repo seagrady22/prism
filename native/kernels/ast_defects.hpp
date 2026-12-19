@@ -346,6 +346,7 @@ struct DefectFlow {
     bool dunder_tainted_cached = false;
     bool dunder_tainted_val = false;
     mutable bool oom = false;
+    mutable bool depth_exceeded = false;
     bool oom_ok(bool ok) const noexcept {
         if (!ok) oom = true;
         return ok;
@@ -2777,10 +2778,18 @@ struct DefectFlow {
             if (oom) return false;
         }
         if (needs_tarfile_flow) {
-            TarfileScopeAnalyzer ta{tv, {}, {}, {}, false, {}, false};
-            if (!ta.init(all_nodes)) return false;
+            TarfileScopeAnalyzer ta{tv, {}, {}, {}, false, {}, false, false};
+            if (!ta.init(all_nodes)) {
+                if (ta.depth_exceeded && !ta.oom) depth_exceeded = true;
+                else oom = true;
+                return false;
+            }
             StrSet e;
-            if (!ta.analyze_scope(body_stmts, e, e, e, e, true, false, e, e, e)) return false;
+            if (!ta.analyze_scope(body_stmts, e, e, e, e, true, false, e, e, e)) {
+                if (ta.depth_exceeded && !ta.oom) depth_exceeded = true;
+                else oom = true;
+                return false;
+            }
             exact_tarfile_extract_ids = static_cast<U32Set&&>(ta.exact_extract_ids);
             exact_tarfile_extractall_ids = static_cast<U32Set&&>(ta.exact_extractall_ids);
             pep706_filtered_extract_ids = static_cast<U32Set&&>(ta.pep706_filtered_ids);
@@ -4330,7 +4339,7 @@ inline PrismStatus scan_python_defects_tape_one(
     Buf<DefectFindingRec> raw;
     Buf<uint8_t> pool;
     DefectFlow flow(tv, 0u, raw, pool);
-    if (!flow.run_prescan()) return PRISM_ERR_NOMEM;
+    if (!flow.run_prescan()) return (flow.depth_exceeded && !flow.oom) ? PRISM_ERR_UNSUPPORTED : PRISM_ERR_NOMEM;
     if (!flow.emit_all()) return PRISM_ERR_NOMEM;
     return finalize_defect_batch(tape, 1u, 0u, false, raw, pool, out);
 }
@@ -4368,7 +4377,7 @@ inline PrismStatus scan_python_defects_tape_batch(
         bool tv_oom = false;
         if (!tv.init(&tapes[fi], &tv_oom)) return tv_oom ? PRISM_ERR_NOMEM : PRISM_ERR_INVALID_ARG;
         DefectFlow flow(tv, fi, raw, pool);
-        if (!flow.run_prescan()) return PRISM_ERR_NOMEM;
+        if (!flow.run_prescan()) return (flow.depth_exceeded && !flow.oom) ? PRISM_ERR_UNSUPPORTED : PRISM_ERR_NOMEM;
         if (!flow.emit_all()) return PRISM_ERR_NOMEM;
     }
     return finalize_defect_batch(tapes, tape_count, max_findings, true, raw, pool, out);

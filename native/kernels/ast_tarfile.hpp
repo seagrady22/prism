@@ -76,9 +76,10 @@ inline bool collect_tar_scope_stmts(
     const TapeView& tv,
     const Buf<uint32_t>& stmts,
     Buf<uint32_t>& out,
-    uint32_t depth = 0
+    uint32_t depth = 0,
+    bool* out_depth_exceeded = nullptr
 ) noexcept {
-    if (depth > 256u) return false;
+    if (depth > 256u) { if (out_depth_exceeded) *out_depth_exceeded = true; return false; }
     Buf<uint32_t> tmp;
     for (size_t i = 0; i < stmts.len; ++i) {
         uint32_t st = stmts.data[i];
@@ -88,24 +89,24 @@ inline bool collect_tar_scope_stmts(
             continue;
         }
         if (k == PRISM_AST_IF || k == PRISM_AST_FOR || k == PRISM_AST_ASYNC_FOR || k == PRISM_AST_WHILE) {
-            if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
-            if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
+            if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
+            if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
         } else if (tv.is_try_node(st)) {
-            if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
+            if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
             Buf<uint32_t> hs;
             if (!tv.role_children(st, PRISM_ROLE_HANDLERS, hs)) return false;
             for (size_t hi = 0; hi < hs.len; ++hi) {
-                if (!tv.role_children(hs.data[hi], PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
+                if (!tv.role_children(hs.data[hi], PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
             }
-            if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
-            if (!tv.role_children(st, PRISM_ROLE_FINALBODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
+            if (!tv.role_children(st, PRISM_ROLE_ORELSE, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
+            if (!tv.role_children(st, PRISM_ROLE_FINALBODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
         } else if (k == PRISM_AST_WITH || k == PRISM_AST_ASYNC_WITH) {
-            if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
+            if (!tv.role_children(st, PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
         } else if (k == PRISM_AST_MATCH) {
             Buf<uint32_t> cs;
             if (!tv.role_children(st, PRISM_ROLE_CASES, cs)) return false;
             for (size_t ci = 0; ci < cs.len; ++ci) {
-                if (!tv.role_children(cs.data[ci], PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u)) return false;
+                if (!tv.role_children(cs.data[ci], PRISM_ROLE_BODY, tmp) || !collect_tar_scope_stmts(tv, tmp, out, depth + 1u, out_depth_exceeded)) return false;
             }
         }
     }
@@ -287,7 +288,9 @@ struct TarfileScopeAnalyzer {
     bool filter_attrs_mutated = false;
     StrSet tar_global_mutated;
     mutable bool oom = false;
-    bool oom_ok(bool ok) const noexcept { if (!ok) oom = true; return ok; }
+    mutable bool depth_exceeded = false;
+    bool oom_ok(bool ok) const noexcept { if (!ok && !depth_exceeded) oom = true; return ok; }
+    bool fail_any() const noexcept { return oom || depth_exceeded; }
 
     bool init(const Buf<uint32_t>& all_nodes) noexcept {
         if (!detect_tarfile_filter_mutation(tv, all_nodes, &filter_attrs_mutated)) { oom = true; return false; }
@@ -415,7 +418,8 @@ struct TarfileScopeAnalyzer {
     }
 
     bool eval_pep706_expr(uint32_t node, StrSet& cur, const StrSet& comp_shadowed, StrSet* flags, uint32_t depth = 0) noexcept {
-        if (node == PRISM_NONE_U32 || depth > 256u) return depth <= 256u;
+        if (node == PRISM_NONE_U32) return true;
+        if (depth > 256u) { depth_exceeded = true; return false; }
         uint8_t k = tv.kind(node);
         if (k == PRISM_AST_FUNCTION_DEF || k == PRISM_AST_ASYNC_FUNCTION_DEF || k == PRISM_AST_CLASS_DEF) {
             return true;
@@ -534,7 +538,7 @@ struct TarfileScopeAnalyzer {
         StrSet& out_cur,
         uint32_t depth = 0
     ) noexcept {
-        if (depth > 256u) return false;
+        if (depth > 256u) { depth_exceeded = true; return false; }
         StrSet cur, flags, empty_sh;
         if (!cur.copy_from(in_cur) || !flags.copy_from(in_flags)) return false;
         cur.sub_all(untrackable_pep706);
@@ -545,24 +549,24 @@ struct TarfileScopeAnalyzer {
             uint32_t st = stmt_list.data[i];
             uint8_t k = tv.kind(st);
             if (k == PRISM_AST_FUNCTION_DEF || k == PRISM_AST_ASYNC_FUNCTION_DEF) {
-                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!oom) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags)); });
+                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!fail_any()) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags)); });
                 uint32_t args = tv.func_args_node(st);
                 if (args != PRISM_NONE_U32) {
-                    tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { if (!oom) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags)); });
+                    tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { if (!fail_any()) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags)); });
                     tv.each_role(args, PRISM_ROLE_KW_DEFAULTS, [&](uint32_t d) noexcept {
-                        if (!oom && tv.kind(d) != PRISM_AST_NONE_SLOT) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags));
+                        if (!fail_any() && tv.kind(d) != PRISM_AST_NONE_SLOT) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags));
                     });
                 }
-                if (oom) return false;
+                if (fail_any()) return false;
                 cur.erase(tv.name(st));
                 flags.erase(tv.name(st));
                 continue;
             }
             if (k == PRISM_AST_CLASS_DEF) {
-                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!oom) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags)); });
-                tv.each_role(st, PRISM_ROLE_BASES, [&](uint32_t b) noexcept { if (!oom) oom_ok(eval_pep706_expr(b, cur, empty_sh, &flags)); });
-                tv.each_role(st, PRISM_ROLE_KEYWORDS, [&](uint32_t kw) noexcept { if (!oom) oom_ok(eval_pep706_expr(tv.first_role(kw, PRISM_ROLE_VALUE), cur, empty_sh, &flags)); });
-                if (oom) return false;
+                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!fail_any()) oom_ok(eval_pep706_expr(d, cur, empty_sh, &flags)); });
+                tv.each_role(st, PRISM_ROLE_BASES, [&](uint32_t b) noexcept { if (!fail_any()) oom_ok(eval_pep706_expr(b, cur, empty_sh, &flags)); });
+                tv.each_role(st, PRISM_ROLE_KEYWORDS, [&](uint32_t kw) noexcept { if (!fail_any()) oom_ok(eval_pep706_expr(tv.first_role(kw, PRISM_ROLE_VALUE), cur, empty_sh, &flags)); });
+                if (fail_any()) return false;
                 cur.erase(tv.name(st));
                 flags.erase(tv.name(st));
                 continue;
@@ -651,8 +655,8 @@ struct TarfileScopeAnalyzer {
             }
             if (k == PRISM_AST_WITH || k == PRISM_AST_ASYNC_WITH) {
                 tv.each_role(st, PRISM_ROLE_ITEMS, [&](uint32_t wi) noexcept {
-                    if (oom) return;
-                    if (!eval_pep706_expr(tv.first_role(wi, PRISM_ROLE_CONTEXT_EXPR), cur, empty_sh, &flags)) { oom = true; return; }
+                    if (fail_any()) return;
+                    if (!eval_pep706_expr(tv.first_role(wi, PRISM_ROLE_CONTEXT_EXPR), cur, empty_sh, &flags)) { oom_ok(false); return; }
                     uint32_t ov = tv.first_role(wi, PRISM_ROLE_OPTIONAL_VARS);
                     if (ov != PRISM_NONE_U32) {
                         if (!invalidate_attr_store_targets(tv, ov, cur)) { oom = true; return; }
@@ -661,7 +665,7 @@ struct TarfileScopeAnalyzer {
                         flags.sub_all(sn);
                     }
                 });
-                if (oom || !tv.role_children(st, PRISM_ROLE_BODY, tmp)) return oom_ok(false);
+                if (fail_any() || !tv.role_children(st, PRISM_ROLE_BODY, tmp)) return oom_ok(false);
                 StrSet body_inv, body_out, next_cur;
                 if (!collect_invalidated_vars(tv, tmp, body_inv)) return oom_ok(false);
                 if (!walk_pep706_stmts(tmp, cur, flags, local_all_bound, untrackable_flags, untrackable_pep706,
@@ -933,16 +937,16 @@ struct TarfileScopeAnalyzer {
                 continue;
             }
             tv.each_child(st, [&](uint32_t ch, uint8_t) noexcept {
-                if (oom) return;
+                if (fail_any()) return;
                 uint8_t ck = tv.kind(ch);
                 if (ck != PRISM_AST_IDENT_STR && ck != PRISM_AST_NONE_SLOT && ck != PRISM_AST_CMP_OP) {
                     oom_ok(eval_pep706_expr(ch, cur, empty_sh, &flags));
                 }
             });
-            if (oom) return false;
+            if (fail_any()) return false;
         }
         out_cur = static_cast<StrSet&&>(cur);
-        return !oom;
+        return !fail_any();
     }
 
     bool scan_exprs_for_extract(
@@ -953,7 +957,8 @@ struct TarfileScopeAnalyzer {
         const StrSet& eff_fn,
         uint32_t depth = 0
     ) noexcept {
-        if (node == PRISM_NONE_U32 || depth > 256u) return depth <= 256u;
+        if (node == PRISM_NONE_U32) return true;
+        if (depth > 256u) { depth_exceeded = true; return false; }
         uint8_t k = tv.kind(node);
         if (k == PRISM_AST_FUNCTION_DEF || k == PRISM_AST_ASYNC_FUNCTION_DEF || k == PRISM_AST_CLASS_DEF) {
             return true;
@@ -964,12 +969,12 @@ struct TarfileScopeAnalyzer {
             if (!lsh.copy_from(comp_shadowed)) return oom_ok(false);
             if (args != PRISM_NONE_U32) {
                 tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept {
-                    if (!oom) oom_ok(scan_exprs_for_extract(d, comp_shadowed, pure_tar, eff_mod, eff_fn, depth + 1u));
+                    if (!fail_any()) oom_ok(scan_exprs_for_extract(d, comp_shadowed, pure_tar, eff_mod, eff_fn, depth + 1u));
                 });
                 tv.each_role(args, PRISM_ROLE_KW_DEFAULTS, [&](uint32_t d) noexcept {
-                    if (!oom && tv.kind(d) != PRISM_AST_NONE_SLOT) oom_ok(scan_exprs_for_extract(d, comp_shadowed, pure_tar, eff_mod, eff_fn, depth + 1u));
+                    if (!fail_any() && tv.kind(d) != PRISM_AST_NONE_SLOT) oom_ok(scan_exprs_for_extract(d, comp_shadowed, pure_tar, eff_mod, eff_fn, depth + 1u));
                 });
-                if (oom || !tv.collect_fn_params(node, lsh)) return oom_ok(false);
+                if (fail_any() || !tv.collect_fn_params(node, lsh)) return oom_ok(false);
             }
             return scan_exprs_for_extract(tv.first_role(node, PRISM_ROLE_BODY), lsh, pure_tar, eff_mod, eff_fn, depth + 1u);
         }
@@ -984,9 +989,9 @@ struct TarfileScopeAnalyzer {
                 if (!scan_exprs_for_extract(tv.first_role(g, PRISM_ROLE_ITER), csh, pure_tar, eff_mod, eff_fn, depth + 1u)) return oom_ok(false);
                 if (!tv.collect_store_or_del_names(tv.first_role(g, PRISM_ROLE_TARGET), true, false, csh)) return oom_ok(false);
                 tv.each_role(g, PRISM_ROLE_IFS, [&](uint32_t ife) noexcept {
-                    if (!oom) oom_ok(scan_exprs_for_extract(ife, csh, pure_tar, eff_mod, eff_fn, depth + 1u));
+                    if (!fail_any()) oom_ok(scan_exprs_for_extract(ife, csh, pure_tar, eff_mod, eff_fn, depth + 1u));
                 });
-                if (oom) return false;
+                if (fail_any()) return false;
             }
             if (k == PRISM_AST_DICT_COMP) {
                 if (!scan_exprs_for_extract(tv.first_role(node, PRISM_ROLE_KEY), csh, pure_tar, eff_mod, eff_fn, depth + 1u)) return oom_ok(false);
@@ -1035,9 +1040,9 @@ struct TarfileScopeAnalyzer {
         const StrSet& enc_sh_builtins,
         uint32_t depth = 0
     ) noexcept {
-        if (depth > 256u) return false;
+        if (depth > 256u) { depth_exceeded = true; return false; }
         Buf<uint32_t> scope_stmts, scope_exprs;
-        if (!collect_tar_scope_stmts(tv, stmts, scope_stmts)) return false;
+        if (!collect_tar_scope_stmts(tv, stmts, scope_stmts, 0u, &depth_exceeded)) return oom_ok(false);
         if (!collect_expr_nodes_in_scope(tv, stmts, scope_exprs)) return false;
 
         StrSet loc_mod, loc_fn, loc_flt, loc_non_tar_imp, loc_all_bound, loc_non_tar_vars;
@@ -1448,15 +1453,15 @@ struct TarfileScopeAnalyzer {
             uint32_t st = scope_stmts.data[i];
             uint8_t k = tv.kind(st);
             if (k == PRISM_AST_FUNCTION_DEF || k == PRISM_AST_ASYNC_FUNCTION_DEF) {
-                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!oom) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn)); });
+                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!fail_any()) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn)); });
                 uint32_t args = tv.func_args_node(st);
                 if (args != PRISM_NONE_U32) {
-                    tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { if (!oom) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn)); });
+                    tv.each_role(args, PRISM_ROLE_DEFAULTS, [&](uint32_t d) noexcept { if (!fail_any()) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn)); });
                     tv.each_role(args, PRISM_ROLE_KW_DEFAULTS, [&](uint32_t d) noexcept {
-                        if (!oom && tv.kind(d) != PRISM_AST_NONE_SLOT) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn));
+                        if (!fail_any() && tv.kind(d) != PRISM_AST_NONE_SLOT) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn));
                     });
                 }
-                if (oom) return false;
+                if (fail_any()) return false;
                 StrSet cp, c_nl;
                 if (!tv.collect_fn_params(st, cp)) return oom_ok(false);
                 Buf<uint32_t> ns; Buf<uint8_t> vis;
@@ -1464,32 +1469,32 @@ struct TarfileScopeAnalyzer {
                 for (size_t j = 0; j < ns.len; ++j) {
                     if (ns.data[j] != st && tv.kind(ns.data[j]) == PRISM_AST_NONLOCAL) {
                         tv.each_role(ns.data[j], PRISM_ROLE_NAMES, [&](uint32_t idn) noexcept { if (!oom) oom_ok(c_nl.insert(tv.name(idn))); });
-                        if (oom) return false;
+                        if (fail_any()) return false;
                     }
                 }
                 Buf<uint32_t> fb;
                 if (!tv.role_children(st, PRISM_ROLE_BODY, fb)) return oom_ok(false);
                 if (!analyze_scope(fb, cp, child_mod, child_fn, child_tar, false, false, c_nl, child_flt, child_sh, depth + 1u)) return oom_ok(false);
             } else if (k == PRISM_AST_CLASS_DEF) {
-                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!oom) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn)); });
-                tv.each_role(st, PRISM_ROLE_BASES, [&](uint32_t b) noexcept { if (!oom) oom_ok(scan_exprs_for_extract(b, empty_s, pure_tar, eff_mod, eff_fn)); });
-                tv.each_role(st, PRISM_ROLE_KEYWORDS, [&](uint32_t kw) noexcept { if (!oom) oom_ok(scan_exprs_for_extract(tv.first_role(kw, PRISM_ROLE_VALUE), empty_s, pure_tar, eff_mod, eff_fn)); });
-                if (oom) return false;
+                tv.each_role(st, PRISM_ROLE_DECORATORS, [&](uint32_t d) noexcept { if (!fail_any()) oom_ok(scan_exprs_for_extract(d, empty_s, pure_tar, eff_mod, eff_fn)); });
+                tv.each_role(st, PRISM_ROLE_BASES, [&](uint32_t b) noexcept { if (!fail_any()) oom_ok(scan_exprs_for_extract(b, empty_s, pure_tar, eff_mod, eff_fn)); });
+                tv.each_role(st, PRISM_ROLE_KEYWORDS, [&](uint32_t kw) noexcept { if (!fail_any()) oom_ok(scan_exprs_for_extract(tv.first_role(kw, PRISM_ROLE_VALUE), empty_s, pure_tar, eff_mod, eff_fn)); });
+                if (fail_any()) return false;
                 Buf<uint32_t> cb;
                 if (!tv.role_children(st, PRISM_ROLE_BODY, cb)) return oom_ok(false);
                 if (!analyze_scope(cb, empty_s, child_mod, child_fn, child_tar, false, true, empty_s, child_flt, child_sh, depth + 1u)) return oom_ok(false);
             } else {
                 tv.each_child(st, [&](uint32_t ch, uint8_t) noexcept {
-                    if (oom) return;
+                    if (fail_any()) return;
                     uint8_t ck = tv.kind(ch);
                     if (ck == PRISM_AST_IDENT_STR || ck == PRISM_AST_NONE_SLOT || ck == PRISM_AST_CMP_OP) return;
                     if (ck <= PRISM_AST_TYPE_ALIAS || ck == PRISM_AST_EXCEPT_HANDLER || ck == PRISM_AST_MATCH_CASE) return;
                     oom_ok(scan_exprs_for_extract(ch, empty_s, pure_tar, eff_mod, eff_fn));
                 });
-                if (oom) return false;
+                if (fail_any()) return false;
             }
         }
-        return !oom;
+        return !fail_any();
     }
 };
 

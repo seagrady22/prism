@@ -292,6 +292,7 @@ struct Lexer {
     int32_t paren_depth = 0;
     bool saw_non_ws_on_logical_line = false;
     bool is_eval_mode = false;
+    bool eval_seen_first_tok = false;
     bool allow_pep701 = true;
     LexResult& out;
 
@@ -719,21 +720,54 @@ struct Lexer {
         if (!validate_utf8_no_surrogates(ByteSpan{src, len})) return PRISM_ERR_UNSUPPORTED;
         if (!indent_stack.push(0u)) return PRISM_ERR_NOMEM;
 
-        // Skip leading UTF-8 BOM (matches Python ast.parse / utf-8-sig handling)
-        if (len >= 3u && src[0] == 0xEFu && src[1] == 0xBBu && src[2] == 0xBFu) {
+        // Skip leading UTF-8 BOM in module mode only (matches Python ast.parse on utf-8-sig files,
+        // while eval-mode annotation strings preserve and reject U+FEFF like CPython).
+        if (!is_eval_mode && len >= 3u && src[0] == 0xEFu && src[1] == 0xBBu && src[2] == 0xBFu) {
             pos = 3u;
             out.bom_stripped = true;
         }
         if (len > 0xFFFFFFFFu) return PRISM_ERR_OVERFLOW;
-        if (is_eval_mode && pos < len && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\f')) {
-            return PRISM_ERR_UNSUPPORTED; // CPython ast.parse(..., mode="eval") raises IndentationError
-        }
 
         while (pos < len) {
             if (in_fstr_literal()) {
                 PrismStatus st = scan_fstring_middle();
                 if (st != PRISM_OK) return st;
                 continue;
+            }
+
+            // Eval-mode line-start check matching CPython ast.parse(src, mode="eval"):
+            // skip blank/comment lines; `\f` resets col to 0; reject col > 0 on token lines and
+            // on trailing whitespace-only lines after the first token; fail closed on `\` at line start.
+            if (is_eval_mode && at_line_start && paren_depth == 0 && fstr_stack.len == 0) {
+                uint32_t col = 0u;
+                while (pos < len) {
+                    uint8_t ch = src[pos];
+                    if (ch == ' ') { ++col; ++pos; }
+                    else if (ch == '\t') { col = (col + 8u) & ~7u; ++pos; }
+                    else if (ch == '\f') { col = 0u; ++pos; }
+                    else break;
+                }
+                if (pos >= len) {
+                    if (eval_seen_first_tok && col > 0u) return PRISM_ERR_UNSUPPORTED;
+                    break;
+                }
+                uint8_t ch = src[pos];
+                if (ch == '#') {
+                    uint32_t cs = static_cast<uint32_t>(pos);
+                    uint32_t cl = line;
+                    while (pos < len && src[pos] != '\n' && src[pos] != '\r') ++pos;
+                    PrismStatus st = record_comment(cs, static_cast<uint32_t>(pos), cl);
+                    if (st != PRISM_OK) return st;
+                    if (pos < len) advance_newline();
+                    continue;
+                }
+                if (ch == '\r' || ch == '\n') {
+                    advance_newline();
+                    continue;
+                }
+                if (ch == '\\' || col > 0u) return PRISM_ERR_UNSUPPORTED;
+                at_line_start = false;
+                eval_seen_first_tok = true;
             }
 
             // Indentation handling at start of physical/logical line
