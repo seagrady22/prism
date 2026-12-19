@@ -221,6 +221,14 @@ def _encoding_of(raw: bytes | bytearray) -> str:
     return "utf-8"
 
 
+def text_of(raw: bytes) -> str | None:
+    """The text in ``raw``, or None where it is no text. UTF-16, which Windows programs still write, is full of zero bytes."""
+    encoding = _encoding_of(raw)
+    if encoding.startswith("utf-8") and b"\x00" in raw[:8192]:
+        return None
+    return raw.decode(encoding, errors="replace")
+
+
 def read_text_file(path: str | Path) -> str:
     """The text of a UTF-8 or UTF-16 file, with every line ending as ``\\n``."""
     raw = Path(path).read_bytes()

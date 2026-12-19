@@ -123,6 +123,12 @@ class CodeGraph:
     isolated_indices: tuple[int, ...]  # zero-degree source nodes
 
 
+#: PowerShell's tests lie next to the script: Get-Invoice.ps1, Get-Invoice.Tests.ps1.
+_TEST_FILE_ENDINGS: tuple[str, ...] = tuple(
+    word + suffix for word in ("Test", "Tests") for suffix in (".swift", ".cs", ".vb", ".fs", ".java", ".kt", ".scala", ".php", ".ps1")
+)
+
+
 def _is_test_rel(rel: str) -> bool:
     raw_parts = rel.replace("\\", "/").split("/")
     parts = [p.lower() for p in raw_parts]
@@ -151,7 +157,7 @@ def _is_test_rel(rel: str) -> bool:
                 ".spec.tsx",
             )
         )
-        or raw_name.endswith(("Tests.swift", "Test.swift"))
+        or raw_name.endswith(_TEST_FILE_ENDINGS)
     ):
         return True
     return False
@@ -227,6 +233,7 @@ def _iter_repo_files(
     root: pathlib.Path,
     include_subdirs: Sequence[str] | None,
     max_files: int,
+    suffixes: frozenset[str] = _SUPPORTED_GRAPH_EXTS,
 ) -> list[pathlib.Path]:
     bases = [root / s for s in include_subdirs] if include_subdirs else [root]
     found: list[pathlib.Path] = []
@@ -235,7 +242,7 @@ def _iter_repo_files(
         if not base.exists():
             continue
         for fp in files_below(base, lambda name: name in _SKIP_DIRS or name.startswith(".")):
-            if fp.suffix.lower() not in _SUPPORTED_GRAPH_EXTS or not fp.is_file() or fp.is_symlink():
+            if fp.suffix.lower() not in suffixes or not fp.is_file() or fp.is_symlink():
                 continue
             rel_parts = fp.relative_to(root).parts
             if any(pt in _SKIP_DIRS or pt.startswith(".") for pt in rel_parts[:-1]):

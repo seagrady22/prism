@@ -40,12 +40,16 @@ import subprocess
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
+from prism._safe_io import text_of
 from prism.eidophone import (
+    _SUPPORTED_GRAPH_EXTS,
     CodeGraph,
     _is_test_rel,
+    _iter_repo_files,
     build_code_graph,
     build_code_graph_from_sources,
 )
+from prism.lang_registry import PROGRAM_SUFFIXES
 
 __all__ = [
     "CochangeHistory",
@@ -177,9 +181,9 @@ def _normalize_stem(rel_posix: str) -> str:
     if low_stem.endswith("_test") and len(low_stem) > 5:
         return low_stem[:-5]
     if raw_stem.endswith("Tests") and len(raw_stem) > 5:
-        return raw_stem[:-5].lower()
+        return raw_stem[:-5].rstrip(".").lower()
     if raw_stem.endswith("Test") and len(raw_stem) > 4:
-        return raw_stem[:-4].lower()
+        return raw_stem[:-4].rstrip(".").lower()
     return low_stem
 
 
@@ -967,7 +971,11 @@ def focus_repo(
         test_subdirs=safe_tests,
         max_files=max_files,
     )
-    all_rels = tuple(graph.nodes) + tuple(graph.test_nodes)
+    all_rels = list(graph.nodes + graph.test_nodes)
+    # The graph follows the imports of a few languages. A file's words and its git history count in every one.
+    for subdirs in (safe_inc, safe_tests) if safe_tests else (safe_inc,):
+        others = _iter_repo_files(root_p, subdirs, max(0, max_files - len(all_rels)), PROGRAM_SUFFIXES - _SUPPORTED_GRAPH_EXTS)
+        all_rels += [rel for rel in (fp.relative_to(root_p).as_posix() for fp in others) if rel not in all_rels]
     sources: dict[str, str] = {}
     total_bytes = 0
     for rel in all_rels:
@@ -983,10 +991,11 @@ def focus_repo(
             budget = min(_MAX_REPO_FILE_BYTES, max_total_bytes - total_bytes)
             with resolved.open("rb") as fh:
                 raw = fh.read(budget)
-            if b"\x00" in raw:
+            text = text_of(raw)
+            if text is None:
                 continue  # skip binary files (e.g. MPEG .ts streams)
             total_bytes += len(raw)
-            sources[rel] = raw.decode("utf-8", errors="replace")
+            sources[rel] = text
         except OSError:
             continue
 

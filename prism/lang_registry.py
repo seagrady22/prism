@@ -18,6 +18,7 @@ __all__ = [
     "LANG_WRAPPERS",
     "SUPPORTED_SKELETON_SUFFIXES",
     "SUPPORTED_SKELETON_FILENAMES",
+    "PROGRAM_SUFFIXES",
     "all_dispatched_extractors",
     "make_lazy_extractor",
     "resolve_extractor_name",
@@ -2541,6 +2542,15 @@ for _rank, _fn_name, _sufs in _SUFFIX_RULES:
 
 SUPPORTED_SKELETON_SUFFIXES: frozenset[str] = (
     frozenset(SUFFIX_DISPATCH) | frozenset({".config", ".physicMaterial", ".overrideController"})
+)
+
+#: The part of them that people write programs in. Whoever picks files to read or to change for a task picks from these.
+PROGRAM_SUFFIXES: frozenset[str] = frozenset(
+    ".py .pyi .js .jsx .mjs .cjs .ts .tsx .mts .cts .vue .svelte "
+    ".c .h .cc .hh .cpp .hpp .cxx .hxx .rs .go .swift .zig .nim "
+    ".cs .csx .vb .fs .fsx .razor .cshtml .java .kt .kts .scala .groovy .clj "
+    ".php .rb .pl .pm .lua .dart .r .jl .ex .exs .erl .hs .ml "
+    ".sh .bash .zsh .fish .ps1 .psm1 .bat .cmd .sql".split()
 )
 
 SUPPORTED_SKELETON_FILENAMES: frozenset[str] = frozenset(

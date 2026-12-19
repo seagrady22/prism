@@ -25,7 +25,7 @@ import pathlib
 import re
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import files_below
+from prism._safe_io import files_below, text_of
 from prism.demand_cache import evaluate_gut_feeling
 from prism.eidophone import build_code_graph
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
@@ -391,9 +391,9 @@ def _collect_blind_sources(
             raw = fp.read_bytes()
         except OSError:
             continue
-        if b"\x00" in raw[:4096]:
-            continue
-        out[rel] = raw.decode("utf-8", errors="replace")
+        text = text_of(raw)
+        if text is not None:
+            out[rel] = text
     return out
 
 
