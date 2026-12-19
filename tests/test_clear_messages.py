@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 import prism
 from prism._safe_io import git_problem
 from prism.cli import main as cli_main
+from prism.hub import main as hub_main
 from prism.replay import main as replay_main
 
 
@@ -50,6 +52,40 @@ def test_xray_names_a_missing_folder(capsys: pytest.CaptureFixture[str]) -> None
     assert "no such file or folder: nowhere" in _refusal(capsys, cli_main, ["xray", "nowhere"])
     msg = _refusal(capsys, cli_main, ["xray", "x" * 5000])
     assert "no such file or folder" in msg or "cannot access" in msg
+
+
+def test_a_missing_folder_is_named_not_taken_for_an_empty_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text("def pay(x):\n    return x\n", encoding="utf-8")
+    assert "no such file or folder: nowhere" in _refusal(capsys, cli_main, ["phase-delta", "app.py", "nowhere"])
+    for option in ([], ["--no-git"], ["--json"]):
+        assert "no such folder: nowhere" in _refusal(capsys, cli_main, ["focus", "nowhere", "--task", "pay", *option])
+    assert "not a folder: app.py" in _refusal(capsys, cli_main, ["focus", "app.py", "--task", "pay"])
+    monkeypatch.setattr("prism.hub.make_http_server", lambda *_, **__: pytest.fail("the hub starts"))
+    assert "no such folder: nowhere" in _refusal(capsys, hub_main, ["serve", "--repo", "nowhere", "--port", "0"])
+    assert [p.name for p in tmp_path.iterdir()] == ["app.py"]  # the hub made the folder, and served it
+    for argv in (
+        ["scan", "nowhere"],
+        ["cluster", ".", "nowhere"],
+        ["identify", "app.py", "--against", "nowhere"],
+        ["identify", "nowhere", "--against", "."],
+    ):
+        assert "no such file or folder: nowhere" in _refusal(capsys, cli_main, ["fingerprint", *argv])
+    assert "no such file or folder:" in _refusal(capsys, cli_main, ["xray", "bad\x00path"])
+    assert cli_main(["mcp-config", "--root", ".", "--root", "nowhere", "--root", "nowhere", "--root", "absent/.."]) == 0
+    assert capsys.readouterr().err.splitlines() == ["note: there is no folder nowhere, and the server does not start without it"]
+
+    orig_stat = os.stat
+
+    def denied(path: str | os.PathLike[str], **kw: object) -> os.stat_result:
+        if os.fspath(path).endswith("app.py"):
+            raise PermissionError(13, "denied", path)
+        return orig_stat(path, **kw)
+
+    monkeypatch.setattr(os, "stat", denied)
+    assert "cannot access app.py: " in _refusal(capsys, cli_main, ["xray", "app.py"])
+    assert cli_main(["mcp-config", "--root", "app.py"]) == 0
+    assert capsys.readouterr().err.splitlines()[0].startswith("note: cannot access app.py:")
 
 
 def test_timelapse_says_why_it_cannot_trace(repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

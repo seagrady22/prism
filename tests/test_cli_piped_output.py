@@ -85,8 +85,8 @@ REPORTS: dict[str, tuple[Callable[..., int], list[str], str]] = {
     "fingerprint": (cli.main, ["fingerprint", "scan", "."], "·"),
     "skeleton": (cli.main, ["skeleton", "."], ODD),
     "path shortcut": (cli.main, ["."], ODD),
-    "mcp-config": (cli.main, ["mcp-config", "--root", "pay→"], "pay→"),
-    "half a character": (cli.main, ["mcp-config", "--root", "pay\udcff"], r"pay\udcff"),  # a path that is not UTF-8
+    "mcp-config": (cli.main, ["mcp-config", "--audit-log", "pay→"], "pay→"),
+    "half a character": (cli.main, ["mcp-config", "--audit-log", "pay\udcff"], r"pay\udcff"),  # a path that is not UTF-8
     "prism-xray": (cli.xray_main, ["."], "pay→.py"),
     "prism-skeleton": (skeleton.main, ["."], ODD),
     "prism-hub": (hub.main, ["hyper", "--repo", "pay→"], "pay→"),
