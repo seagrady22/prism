@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _is_junction, _utf8_output, git_problem, read_text_file
-from prism._workers import find_program, resolve_argv, stop_worker
+from prism._workers import Workers, find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
     DriverTrip,
@@ -1116,6 +1116,7 @@ def _run_backend_stage(
     watchdog_abort: bool,
     checkpoint_gate: bool = False,
     custom_agent_cmd: Sequence[str] | None,
+    workers: Workers,
     timeout_seconds: int,
     verbose: bool,
     driver_trace: list[dict[str, Any]] | None = None,
@@ -1263,7 +1264,7 @@ def _run_backend_stage(
 
     if custom_agent_cmd:
         cmd = list(custom_agent_cmd)
-        proc = subprocess.Popen(
+        proc = workers.start(
             resolve_argv(cmd),
             cwd=str(wt_dir),
             env={**env, "PRISM_REPLAY_PROMPT": prompt},
@@ -1327,7 +1328,7 @@ def _run_backend_stage(
         ]
         if model:
             cmd.extend(["--model", model])
-        proc = subprocess.Popen(
+        proc = workers.start(
             resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
@@ -1390,7 +1391,7 @@ def _run_backend_stage(
         ]
         if model:
             cmd.extend(["--model", model])
-        proc = subprocess.Popen(
+        proc = workers.start(
             resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
@@ -1461,7 +1462,7 @@ def _run_backend_stage(
             "-",
         ]
         codex_state: dict[str, Any] = {}
-        proc = subprocess.Popen(
+        proc = workers.start(
             resolve_argv(cmd),
             cwd=str(wt_dir),
             env=dict(env),
@@ -1537,6 +1538,7 @@ def run_replay_arm(
     tmp_root = Path(tempfile.mkdtemp(prefix=f"prism_replay_{re.sub(r'[^a-zA-Z0-9_-]', '_', arm.name)}_"))
     wt_dir = tmp_root / "wt"
     env = sanitized_replay_env()
+    workers = Workers()
     t0 = time.monotonic()
 
     try:
@@ -1619,6 +1621,7 @@ def run_replay_arm(
                 watchdog_abort=arm.watchdog_abort or arm.reset_on_watchdog_trip,
                 checkpoint_gate=arm.watchdog_checkpoint_gate,
                 custom_agent_cmd=custom_agent_cmd,
+                workers=workers,
                 timeout_seconds=timeout_seconds,
                 verbose=verbose,
                 driver_trace=driver_trace,
@@ -1676,6 +1679,7 @@ def run_replay_arm(
                     arm_label=f"{arm.name}:S2",
                     watchdog_abort=False,
                     custom_agent_cmd=custom_agent_cmd,
+                    workers=workers,
                     timeout_seconds=timeout_seconds,
                     verbose=verbose,
                     driver_trace=driver_trace,
@@ -1842,6 +1846,7 @@ def run_replay_arm(
             driver_trip_pdn=trip_pdn,
         )
     finally:
+        workers.stop()  # none is left running, unless Ctrl+C or an error ended this early
         if not keep_worktree:
             _remove_tree(tmp_root)
 

@@ -13,9 +13,10 @@ import shlex
 import shutil
 import signal
 import subprocess
+import threading
 from typing import Any, Sequence
 
-__all__ = ["find_program", "resolve_argv", "split_command", "stop_worker"]
+__all__ = ["Workers", "find_program", "resolve_argv", "split_command", "stop_worker"]
 
 _WINDOWS = os.name == "nt"
 _STARTABLE = (".com", ".exe", ".bat", ".cmd")  # what CreateProcess can start, in the order cmd.exe tries them
@@ -203,3 +204,31 @@ def stop_worker(proc: subprocess.Popen[Any]) -> None:
         pass
     if proc.poll() is None:
         proc.kill()
+
+
+class Workers:
+    """The workers of one run. Each costs money for as long as it runs, so whoever ends the run stops them all."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._started: list[subprocess.Popen[Any]] = []
+        self.stopped = False
+
+    def start(self, argv: Sequence[str] | str, **options: Any) -> subprocess.Popen[Any]:
+        """``subprocess.Popen`` in a session of its own, so that ``stop_worker`` reaches everything it starts."""
+        with self._lock:
+            if self.stopped:
+                raise OSError("the run was stopped before this worker started")
+            proc = subprocess.Popen(argv, start_new_session=True, **options)
+            self._started = [other for other in self._started if other.returncode is None] + [proc]
+            return proc
+
+    def stop(self) -> None:
+        """Stop those that run, with everything they started, and let no other start."""
+        with self._lock:
+            self.stopped = True
+            stops = [threading.Thread(target=stop_worker, args=(proc,)) for proc in self._started if proc.returncode is None]
+        for stop in stops:  # in threads, so that a second Ctrl+C does not cut this short
+            stop.start()
+        for stop in stops:
+            stop.join()
