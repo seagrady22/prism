@@ -467,6 +467,28 @@ def test_failures_mentioning_warning_errors_with_zero_failed_and_oversized_fatal
     assert "CONFLICT (content): Merge conflict in" in res_c["output"]
 
 
+def test_a_failure_too_long_for_the_room_does_not_push_out_the_others() -> None:
+    copied, checked = ([f"{word} file {i} of 60" for i in range(60)] for word in ("Copying", "Checking"))
+    names = [f"    × pays {i} hours" for i in range(5)]
+    long_names = [f"    × pays {i} hours {'at the night rate ' * 11}" for i in range(5, 10)]
+    out = compress_log("\n".join([*copied, *names, *long_names, *checked]), max_tokens=150)["output"]
+    assert [name for name in names if name not in out] == []
+
+
+@pytest.mark.parametrize("line", [
+    "[WARNING] Could not find artifact com.acme:pay:jar:1.0 in central",
+    "##[warning]Unable to find the cache folder",
+    "::warning file=pay.py,line=3::cannot find the rates",
+    "CMake Warning (dev): cannot find Doxygen",
+    "2026-12-19 08:00:01,123 - pay - WARNING - cannot open rates.txt, using the old ones",
+    "\u2714 shows 1 error (0.4ms)",
+    "ok 12 - finds 1 error",
+])
+def test_a_warning_or_a_passed_test_is_no_failure(line: str) -> None:
+    copied, checked = ([f"{word} file {i} of 60" for i in range(60)] for word in ("Copying", "Checking"))
+    assert line not in compress_log("\n".join([*copied, line, *checked]), max_tokens=150)["output"]
+
+
 def test_log_filter_regexes_stay_linear_on_long_dotted_lines() -> None:
     import time
     from prism.log_filter import _BEGINS_WITH_FAILURE_RE, _FRAME_RE, _WARNING_DIAG_RE

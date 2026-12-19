@@ -59,12 +59,16 @@ _SAYS_FAILURE_RE = re.compile(  # in small letters, and each begins with one, wh
 _WARNING_DIAG_RE = re.compile(
     r"^\s*(?:\d+:\d+\s+)?warning(?:\[[^\]]+\]|\s+[A-Z]+\d+)?\s*:|"
     r"^\s*\d+:\d+\s+warning\b|"
-    r"(?::|\))\s*(?:\w*warning|warning(?:\s+[A-Z]+\d+)?)\s*:",
+    r"(?::|\))\s*(?:\w*warning|warning(?:\s+[A-Z]+\d+)?)\s*:|"
+    r"\[warning\]|^\s*(?:::|! |CMake )warning\b|"  # Maven, GitHub Actions, CMake
+    r"(?<![\w./\\'-])(?-i:WARNING)(?![\w./\\'-])",  # the level in a log line
     re.IGNORECASE,
 )
 # Tests that passed, whatever their names say, and what CMake reports as it looks around
 _PASSED_RE = re.compile(r"^\s*(?:[✔✓√]|\[\+\]|ok\s+\S|Passed \w|--- PASS)|(?:\.\.\. ok| PASSED(?: +\[ *\d+%\])?|\b0 failed)$|^-- (?!Configuring incomplete)")
-_HARD_FAILURE_OVERRIDE_RE = re.compile(r"^\s*(?:FAILED|ERROR|FATAL|fatal)(?::|[ \t]\S)|\b[1-9]\d*\s+errors?\b")
+_HARD_FAILURE_OVERRIDE_RE = re.compile(
+    r"^\s*(?:FAILED|ERROR|FATAL|fatal)(?::|[ \t]\S)|^(?=.*\b0 failed$).*?\b[1-9]\d*\s+errors?\b"  # but not "ok 3 - finds 1 error"
+)
 # Stands below what it is about, which says nothing that could be found by itself
 _BELOW_ITS_MESSAGE_RE = re.compile(r"    \+ CategoryInfo |Line \|$| *--> \S+:\d")
 # Belongs to the failure above it, however it is indented: a stack frame, a place, or source code behind a "|"
@@ -384,14 +388,15 @@ def _clip_to_budget(lines: list[str], max_tokens: int, kind: str = "bash") -> tu
     # Then the other lines about it: those that say what it was before those that belong to them
     room = max(0, content_budget - sum(_utf8_len(ln) + 5 for ln in kept.values())) * 5 // 6
     about = _about_failures(lines) if kind != "diff" else {}
-    for i in sorted(about.keys() - kept.keys(), key=lambda i: (about[i], -i)):
-        ln = lines[i]
-        need = _utf8_len(ln) + 5
-        if need > room and about[i] == 0 and room >= 48:
-            ln = _truncate_utf8_right(ln, room - 8) + "..."
-            need = _utf8_len(ln) + 5
+    ranked = sorted(about.keys() - kept.keys(), key=lambda i: (about[i], -i))
+    failures = [i for i in ranked if about[i] == 0]
+    if failures and not failed_matches and room >= 48 and min(_utf8_len(lines[i]) for i in failures) + 5 > room:
+        kept[failures[0]] = _truncate_utf8_right(lines[failures[0]], room - 8) + "..."  # none fits, so the last one is cut
+        room = 0
+    for i in ranked:
+        need = _utf8_len(lines[i]) + 5
         if need <= room:
-            kept[i] = ln
+            kept[i] = lines[i]
             room -= need
 
     # Then the head (errors start here) and the tail (final summary/verdict) under a strict byte cap
