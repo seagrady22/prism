@@ -50,10 +50,31 @@ def _utf8_stdio(stream: TextIO, errors: str) -> TextIO:
     return stream
 
 
+def _allow_long_paths() -> None:
+    """Let this process open paths over 260 characters on Windows, also where the system setting for it is off.
+
+    Go programs set the same flag at their start. It says that the program copes with such paths, as Python does.
+    """
+    if os.name != "nt" or sys.getwindowsversion()[:3] < (10, 0, 15063):
+        return
+    try:
+        import ctypes
+
+        process_block = ctypes.WinDLL("ntdll").RtlGetCurrentPeb
+        process_block.restype = ctypes.c_void_p
+        ctypes.c_ubyte.from_address(process_block() + 3).value |= 0x80  # IsLongPathAwareProcess
+    except (ImportError, AttributeError, OSError):
+        pass
+
+
 def _utf8_output() -> None:
-    """Start of every command: print UTF-8, so piped output neither crashes nor depends on the machine."""
+    """Start of every command: print UTF-8, so piped output neither crashes nor depends on the machine.
+
+    Long paths are switched on here too, since every command passes through.
+    """
     for stream in (sys.stdout, sys.stderr):
         _utf8_stdio(stream, "backslashreplace")
+    _allow_long_paths()
 
 
 def _encoding_of(raw: bytes | bytearray) -> str:
