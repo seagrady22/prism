@@ -259,6 +259,9 @@ def _iter_repo_files(
     return found[:max_files]
 
 
+MAX_GRAPH_FILES = 2000
+
+
 def _py_mod_name(rel_posix: str) -> str:
     p = pathlib.PurePosixPath(rel_posix).with_suffix("")
     parts = list(p.parts)
@@ -276,7 +279,10 @@ def _extract_py_imports(txt: str, rel_posix: str) -> list[tuple[str, tuple[str, 
         return []
     cur_parts = list(pathlib.PurePosixPath(rel_posix).with_suffix("").parts)
     out: list[tuple[str, tuple[str, ...]]] = []
-    for node in ast.walk(tree):
+    todo: list[ast.AST] = [tree]
+    for node in todo:  # it grows while this runs. Only statements: no expression holds an import, and most nodes are in one
+        for part in ("body", "handlers", "cases", "orelse", "finalbody"):
+            todo.extend(getattr(node, part, ()))
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name:
@@ -323,7 +329,7 @@ def build_code_graph(
     *,
     include_subdirs: Sequence[str] | None = None,
     test_subdirs: Sequence[str] | None = None,
-    max_files: int = 2000,
+    max_files: int = MAX_GRAPH_FILES,
 ) -> CodeGraph:
     """Build directed + undirected dependency graph across Python, JS/TS/MJS, C/C++, and Rust."""
     root_p = pathlib.Path(root).resolve()

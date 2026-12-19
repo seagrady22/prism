@@ -27,7 +27,7 @@ from typing import Any, Mapping, Sequence
 
 from prism._safe_io import files_below, text_of
 from prism.demand_cache import evaluate_gut_feeling
-from prism.eidophone import build_code_graph
+from prism.eidophone import CodeGraph, build_code_graph
 from prism.py_to_cpp_tagger import tag_repo_for_py_to_cpp
 from prism.recursive import (
     POLES_12,
@@ -636,10 +636,14 @@ def scan_open_triads(
     include_subdirs: Sequence[str] | None = None,
     min_degree: int = 4,
     max_findings: int = 12,
+    graph: CodeGraph | None = None,
 ) -> list[dict[str, Any]]:
     """Stage-1 Open-Triad Scanner: flag load-bearing production modules (`degree >= min_degree`)
-    that have ZERO direct or transitive test coverage (missing the `Test` vertex of their triad)."""
-    graph = build_code_graph(root, include_subdirs=include_subdirs)
+    that have ZERO direct or transitive test coverage (missing the `Test` vertex of their triad).
+
+    Pass ``graph`` when the graph of the same files is already there."""
+    if graph is None:
+        graph = build_code_graph(root, include_subdirs=include_subdirs)
     if not graph.test_nodes:
         return []
     fwd: dict[int, list[int]] = {}
