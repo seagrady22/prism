@@ -48,7 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import _utf8_output, _utf8_stdio
+from prism._safe_io import _utf8_output, _utf8_stdio, read_text_file
 from prism._workers import find_program, resolve_argv, split_command, stop_worker
 from prism.skeleton import (
     MAX_SOURCE_BYTES,
@@ -315,7 +315,7 @@ def _load_node_sources(repo_root: Path, files: Sequence[str]) -> tuple[dict[str,
             continue
         if path.stat().st_size > MAX_SOURCE_BYTES:
             raise ValueError(f"{rel!r} exceeds the {MAX_SOURCE_BYTES:,}-byte per-file limit.")
-        txt = path.read_text(encoding="utf-8", errors="replace")
+        txt = read_text_file(path)
         sources[norm] = txt
         events.extend(extract_skeleton(txt, norm))
     return sources, events
