@@ -22,6 +22,7 @@ import io
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 from typing import Iterable, Sequence, TextIO
 
@@ -73,6 +74,17 @@ def read_text_file(path: str | Path) -> str:
     """The text of a UTF-8 or UTF-16 file, with every line ending as ``\\n``."""
     raw = Path(path).read_bytes()
     return io.TextIOWrapper(io.BytesIO(raw), encoding=_encoding_of(raw), errors="replace").read()
+
+
+def git_problem(repo: str | Path, commit: str = "HEAD") -> str:
+    """Why git cannot read ``commit`` in ``repo``, in its own words, or "" if it can."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True, encoding="utf-8", errors="replace"
+        )
+    except FileNotFoundError:
+        return "git is not installed, or not on the PATH"
+    return "" if proc.returncode == 0 else proc.stderr.strip() or f"git cannot read {commit} in {repo}"
 
 
 def safe_read_regular_file(

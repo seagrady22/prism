@@ -1,0 +1,83 @@
+"""A wrong path, commit or file gets one clear line. Before, it got a traceback, or no word at all."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import prism
+from prism.cli import main as cli_main
+from prism.replay import main as replay_main
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The current folder: a repository with two commits, of which only the second changes a function."""
+    monkeypatch.setenv("LC_ALL", "C")  # git's own words, in English
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.local", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    for step in range(2):
+        (root / "app.py").write_text(f"def f(x):\n    return x + {step}\n", encoding="utf-8")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", f"step {step}"], check=True)
+    return root
+
+
+def _spec(repo: Path, encoding: str = "utf-8", /, **changes: str) -> list[str]:
+    spec = {"repo": str(repo), "base_commit": "HEAD", "verify_cmd": "exit 0", "arms": [{"name": "a", "prompt": "p"}], **changes}
+    path = repo.parent / "spec.json"
+    path.write_text(json.dumps(spec), encoding=encoding)
+    return ["--dry-run", "--spec", str(path)]
+
+
+def _refusal(capsys: pytest.CaptureFixture[str], main, argv: list[str]) -> str:
+    with pytest.raises(SystemExit) as stop:
+        main(argv)
+    assert stop.value.code == 2
+    return capsys.readouterr().err.splitlines()[-1]
+
+
+def test_xray_names_a_missing_folder(capsys: pytest.CaptureFixture[str]) -> None:
+    assert "no such file or folder: nowhere" in _refusal(capsys, cli_main, ["xray", "nowhere"])
+
+
+def test_timelapse_says_why_it_cannot_trace(repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert "nowhere" in _refusal(capsys, cli_main, ["timelapse", ".", "--fix", "nowhere"])
+    assert "not a git repository" in _refusal(capsys, cli_main, ["timelapse", str(tmp_path), "--fix", "HEAD"])
+    assert "Symbol 'g' not found" in _refusal(capsys, cli_main, ["timelapse", ".", "--file", "app.py", "--symbol", "g"])
+    assert cli_main(["timelapse", ".", "--fix", "HEAD~1"]) == 0  # the first commit has nothing before it
+    assert "No changed Python function" in capsys.readouterr().err
+    assert cli_main(["timelapse", ".", "--fix", "nowhere", "--fix", "HEAD", "--json"]) == 0  # one good commit is enough
+    assert json.loads(capsys.readouterr().out)["symbol"] == "f"
+
+
+def test_replay_says_why_it_cannot_start(repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert "nowhere" in _refusal(capsys, replay_main, _spec(repo, base_commit="nowhere"))
+    assert "nowhere" in _refusal(capsys, replay_main, _spec(repo, gold_commit="nowhere"))
+    assert "not a git repository" in _refusal(capsys, replay_main, _spec(repo, repo=str(tmp_path)))
+    assert "cannot read gone.json" in _refusal(capsys, replay_main, ["--spec", "gone.json"])
+    (tmp_path / "spec.json").write_text("{not json", encoding="utf-8")
+    assert "cannot read" in _refusal(capsys, replay_main, ["--spec", str(tmp_path / "spec.json")])
+
+
+def test_both_say_when_git_is_missing(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    argv = _spec(repo)
+    monkeypatch.setenv("PATH", str(repo))
+    assert "git is not installed" in _refusal(capsys, replay_main, argv)
+    assert "git is not installed" in _refusal(capsys, cli_main, ["timelapse", ".", "--fix", "HEAD"])
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig"])
+def test_replay_reads_a_spec_that_powershell_wrote(repo: Path, encoding: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert replay_main(_spec(repo, encoding)) == 0
+    assert "PROMPT-TOKEN COMPARISON" in capsys.readouterr().out
+
+
+def test_version(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli_main(["--version"]) == 0
+    assert capsys.readouterr().out == f"prism {prism.__version__}\n"

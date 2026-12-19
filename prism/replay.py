@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _utf8_output
+from prism._safe_io import GIT_PLAIN_DIFF, GIT_PLAIN_NAMES, _utf8_output, git_problem, read_text_file
 from prism._workers import find_program, resolve_argv, stop_worker
 from prism.driver_lang import (
     DriverManeuver,
@@ -1925,8 +1925,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-json", type=Path, help="Optional path to save full JSON comparison report.")
     args = parser.parse_args(argv)
 
-    spec = json.loads(args.spec.read_text(encoding="utf-8"))
+    try:
+        spec = json.loads(read_text_file(args.spec))
+    except (OSError, ValueError) as exc:
+        parser.error(f"cannot read {args.spec}: {exc}")
     repo = Path(spec["repo"])
+    for commit in filter(None, (spec["base_commit"], spec.get("gold_commit"))):
+        if problem := git_problem(repo, commit):
+            parser.error(problem)
     arms = []
     for a in spec["arms"]:
         wd_cfg = None
