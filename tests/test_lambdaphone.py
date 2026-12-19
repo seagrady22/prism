@@ -267,14 +267,24 @@ def test_every_answer_says_why_the_git_history_was_not_read(
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "none"))  # one that allows every owner would hide it
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv(variable, value)
     assert cli_main(["focus", str(tmp_path), "--task", "alpha"]) == 0
+    focus_out = capsys.readouterr().out
+    assert "git history not read: " in focus_out and reason in focus_out
     assert tag_team_main(["plan", "--root", str(tmp_path), "--paths", ".", "--task", "alpha", "--focus"]) == 0
-    assert capsys.readouterr().out.count("git history not read: ") == 2
+    plan_out = capsys.readouterr().out
+    assert "git history not read: " in plan_out and reason in plan_out
     packet = PrismMCPServer(allowed_roots=[str(tmp_path)]).tool_prism_packet({"paths": [str(tmp_path)], "task": "alpha", "focus_top_k": 1})
-    assert reason in json.dumps(packet)
+    assert reason in packet["lambdaphone"]["cochange_error"]
     assert reason in compute_git_evolutionary_ms(tmp_path, ["alpha.py"])["error"]
     assert reason in str(build_git_cochange(tmp_path).error)
+
+
+def test_build_git_cochange_missing_dir_does_not_claim_git_missing(tmp_path: Path) -> None:
+    res = build_git_cochange(tmp_path / "does_not_exist")
+    assert res.error is not None
+    assert "git is not installed" not in res.error
 
 
 def test_custom_replacement_graph_channel_immutability_and_min_peak() -> None:

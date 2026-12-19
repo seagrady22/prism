@@ -930,8 +930,9 @@ def _format_plan_table(plan: TagTeamPlan) -> str:
             f"  Focus:   N-Lambdaphone {lf.get('selected_files', plan.total_files)}/{lf.get('scanned_files', plan.total_files)} "
             f"files ({ch_s}, cochange_commits={lf.get('cochange_commits', 0)})"
         )
-        if lf.get("cochange_error"):
-            lines.append(f"           git history not read: {lf['cochange_error'].splitlines()[0]}")
+        err = str(lf.get("cochange_error") or "").strip()
+        if err:
+            lines.append(f"           git history not read: {err.splitlines()[0]}")
     lines.append("  Shards (disjoint write ownership + auto prism-mcp confinement):")
     for w in plan.workers:
         dep = f" after={','.join(w.depends_on)}" if w.depends_on else ""
