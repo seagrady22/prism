@@ -533,6 +533,28 @@ def test_codex_astra_argv_toml_security_and_jsonl_telemetry(tmp_path: Path) -> N
         assert "[mcp_servers.prism]" in toml_out.read_text(encoding="utf-8")
 
 
+def test_gemini_gets_a_value_for_its_prompt_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gemini's `-p` takes one value and stops without it. The brief comes on stdin."""
+    (tmp_path / "a.py").write_text(CORE_A, encoding="utf-8")
+    plan = plan_swarm(root=tmp_path, targets=["a.py"], task="audit billing rate", workers=1, budget_per_worker=1000)
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_gemini = fake_bin / "gemini"
+    fake_gemini.write_text(
+        f"#!{sys.executable}\n"
+        "import argparse, sys\n"
+        "parser = argparse.ArgumentParser()\n"
+        "parser.add_argument('-p', required=True)\n"
+        "assert parser.parse_args().p.strip() and 'audit billing rate' in sys.stdin.read()\n"
+        "print('VERDICT: HOLDS')\n",
+        encoding="utf-8",
+    )
+    fake_gemini.chmod(0o755)
+    _use_tools(monkeypatch, fake_bin)
+    executed = run_swarm(plan, runner="gemini", execute=True, state_dir=tmp_path / "state")
+    assert [r["ok"] for r in executed["results"]] == [True], executed
+
+
 def test_codex_astra_end_to_end_exec_baton_and_mixed_runner_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
