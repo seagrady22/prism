@@ -66,12 +66,12 @@ _SUFFIXES = (("ies", "y"), ("ing", ""), ("ion", ""), ("ed", ""), ("es", ""), ("e
 _SIG_MAX = 100
 
 
-@lru_cache(maxsize=1)
-def _script_mark_class() -> str:
-    """Compact regex character-class ranges for Indic and Southeast Asian combining marks (Mn/Mc)."""
+@lru_cache(maxsize=None)
+def _script_mark_class(first: int = 0x0900, end: int = 0x1800) -> str:
+    """Compact regex character-class ranges for combining marks (Mn/Mc), by default the Indic and Southeast Asian ones."""
     from unicodedata import category
 
-    marks = [cp for cp in range(0x0900, 0x1800) if category(chr(cp)) in ("Mn", "Mc")]
+    marks = [cp for cp in range(first, end) if category(chr(cp)) in ("Mn", "Mc")]
     parts: list[str] = []
     start = prev = -2
     for cp in marks:
