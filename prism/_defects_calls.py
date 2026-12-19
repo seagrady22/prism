@@ -5,6 +5,7 @@ import ast
 import re
 from typing import Any
 
+from prism import _tree_walk
 from prism._defects_flow import _PythonFlowState, _iter_func_body_nodes
 from prism._defects_regex import (
     _PATH_PREFIX_HINTS,
@@ -112,7 +113,7 @@ def _check_if_assert_compare(node: ast.AST, flow: _PythonFlowState) -> None:
             has_stateful_call = any(
                 isinstance(sub, ast.Call)
                 and not (isinstance(sub.func, ast.Name) and sub.func.id in _PURE_CALL_NAMES)
-                for sub in ast.walk(cur.test)
+                for sub in _tree_walk.walk(cur.test)
             )
             cond_dump = ast.dump(cur.test)
             body_dump = ast.dump(ast.Module(body=cur.body, type_ignores=[]))
@@ -179,7 +180,7 @@ def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
     for h in node.handlers:
         rebound_in_handler: set[str] = set()
         close_counts_in_handler: dict[str, int] = {}
-        for hsub in ast.walk(h):
+        for hsub in _tree_walk.walk(h):
             if isinstance(hsub, ast.Name) and isinstance(hsub.ctx, ast.Store):
                 rebound_in_handler.add(hsub.id)
             elif isinstance(hsub, ast.ExceptHandler) and hsub.name:
@@ -216,7 +217,7 @@ def _check_try_double_os_close(node: ast.Try, flow: _PythonFlowState) -> None:
                         f"`os.close({fd_nm})` called both mid-try and in `except` handler (EBADF / CWE-675 FD-reuse risk)",
                         "atomic_persistence_and_fds",
                     )
-            for child in ast.iter_child_nodes(cur_node):
+            for child in _tree_walk.iter_child_nodes(cur_node):
                 _walk_except_for_close(child, g_none, g_neg)
 
         for hst in h.body:
@@ -390,7 +391,7 @@ def _check_call_tarfile_extract(node: ast.Call, flow: _PythonFlowState) -> bool:
     )
     is_local_zipfile_var = False
     if recv_name is not None:
-        for znode in ast.walk(flow.tree):
+        for znode in _tree_walk.walk(flow.tree):
             if isinstance(znode, ast.With) and getattr(znode, "lineno", 0) <= node.lineno <= getattr(znode, "end_lineno", 0):
                 for zitem in znode.items:
                     if (
@@ -562,7 +563,7 @@ def _check_call_yaml_load(node: ast.Call, flow: _PythonFlowState) -> None:
 
 
 def emit_ast_defects(flow: _PythonFlowState) -> list[dict[str, Any]]:
-    for node in ast.walk(flow.tree):
+    for node in _tree_walk.walk(flow.tree):
         _check_if_assert_compare(node, flow)
         if isinstance(node, ast.Try):
             _check_try_double_os_close(node, flow)
