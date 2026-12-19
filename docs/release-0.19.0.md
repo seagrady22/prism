@@ -35,6 +35,7 @@ Most of the work since 0.18.1 went into Windows, and every change is now tested 
 ## Fixed on every system
 
 - **A folder of a larger repository** now works as a project of its own. `timelapse`, `replay`, `git-evo` and the check for hidden contracts missed its history or named the wrong files. A tag-team worker with its own worktree started in the wrong folder.
+- **Imports in TypeScript and Python** are followed in many more projects: `./hours.service`, `./rates.js` for `rates.ts`, `@/lib/rates`, a package in `src` or an app in `backend`, and a look at a package's own folder, such as `prism xray src/shop`. Their files used to stand alone, so `xray` found no cycle among them.
 - **Several servers** can share one cache, also when they start at the same moment.
 - **Names with letters outside A to Z,** such as `Überstunden` or `合計`, are in the map as they are written. Most languages cut them or left them out.
 - **The blind map** (`--blind`) also hides names like `größe` or `合計`. It used to cut them, as in `f0ößv0`, or leave them as they are.
