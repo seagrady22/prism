@@ -149,28 +149,31 @@ def _extract_symbol_node(src: str, symbol: str) -> tuple[str | None, str | None,
 
     # Normalize AST by stripping docstrings and pure type annotations so chore-only edits
     # stay classified as invisible churn rather than behavioral mutations.
-    node_copy = copy.deepcopy(target_node)
-    if (
-        node_copy.body
-        and isinstance(node_copy.body[0], ast.Expr)
-        and isinstance(node_copy.body[0].value, ast.Constant)
-        and isinstance(node_copy.body[0].value.value, str)
-    ):
-        node_copy.body = node_copy.body[1:]
-    node_copy.returns = None
-    for arg in (
-        list(node_copy.args.posonlyargs)
-        + list(node_copy.args.args)
-        + list(node_copy.args.kwonlyargs)
-        + ([node_copy.args.vararg] if node_copy.args.vararg else [])
-        + ([node_copy.args.kwarg] if node_copy.args.kwarg else [])
-    ):
-        arg.annotation = None
-    for sub in ast.walk(node_copy):
-        if isinstance(sub, ast.AnnAssign):
-            sub.annotation = ast.Constant(value=None)
+    try:
+        node_copy = copy.deepcopy(target_node)
+        if (
+            node_copy.body
+            and isinstance(node_copy.body[0], ast.Expr)
+            and isinstance(node_copy.body[0].value, ast.Constant)
+            and isinstance(node_copy.body[0].value.value, str)
+        ):
+            node_copy.body = node_copy.body[1:]
+        node_copy.returns = None
+        for arg in (
+            list(node_copy.args.posonlyargs)
+            + list(node_copy.args.args)
+            + list(node_copy.args.kwonlyargs)
+            + ([node_copy.args.vararg] if node_copy.args.vararg else [])
+            + ([node_copy.args.kwarg] if node_copy.args.kwarg else [])
+        ):
+            arg.annotation = None
+        for sub in ast.walk(node_copy):
+            if isinstance(sub, ast.AnnAssign):
+                sub.annotation = ast.Constant(value=None)
 
-    norm = ast.dump(node_copy, include_attributes=False)
+        norm = ast.dump(node_copy, include_attributes=False)
+    except (RecursionError, MemoryError):
+        norm = slice_src
     branches = sum(
         1
         for n in ast.walk(target_node)
