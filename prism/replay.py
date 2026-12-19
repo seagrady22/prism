@@ -95,6 +95,8 @@ _CLAUDE_ALLOWED_TOOLS: str = (
     "Bash(git diff:*),Bash(git status:*),"
     "Bash(wc:*),Bash(head:*),Bash(tail:*),Bash(sed -n:*),Bash(grep:*)"
 )
+if os.name == "nt":  # PowerShell needs rules of its own, though none for reading files or `git diff`
+    _CLAUDE_ALLOWED_TOOLS += ",Bash(py -m pytest:*),PowerShell(pytest:*),PowerShell(python -m pytest:*),PowerShell(py -m pytest:*)"
 
 
 @dataclass(frozen=True)
